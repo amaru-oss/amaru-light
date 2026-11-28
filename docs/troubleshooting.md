@@ -202,4 +202,5 @@ left. Blocked tickets keep theirs for `workspace.keep_blocked` (7 days by
 default; lower it, or set `0`). To free space at once, in the container:
 `/app/bin/amaru --config /config/amaru.yaml clean --dry-run`, then without
 `--dry-run`; add `--blocked` to also delete the worktrees of blocked
-tickets. Their branches stay, and unblocking recreates the worktree.
+tickets. Their branches stay, and unblocking recreates the worktree. The
+**Disk** page of the web interface does the same with a button.

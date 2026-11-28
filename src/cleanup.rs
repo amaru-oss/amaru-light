@@ -8,7 +8,11 @@ use crate::{
     worktree::disk_usage,
 };
 use anyhow::Result;
-use std::{collections::HashSet, path::PathBuf};
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 /// What to delete besides the worktrees of finished tickets.
 #[derive(Clone, Debug, Default)]
@@ -24,7 +28,7 @@ pub struct Sweep {
 
 /// One worktree deleted, or that a dry run would delete, or that could not
 /// be deleted.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Removed {
     pub repo: String,
     pub path: PathBuf,
@@ -105,6 +109,97 @@ fn in_use(svc: &Services, options: &Sweep) -> Result<HashSet<String>> {
         }
     }
     Ok(keep)
+}
+
+/// Whether a worktree on disk is still needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Usage {
+    /// An unfinished ticket works in it.
+    Active,
+    /// Its ticket is blocked: kept for `workspace.keep_blocked`.
+    Blocked,
+    /// No unfinished ticket uses it; the next cleanup deletes it.
+    Leftover,
+}
+
+/// A worktree on disk, with its size and the ticket it belongs to.
+#[derive(Clone, Debug, Serialize)]
+pub struct Worktree {
+    pub repo: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// The ticket of its branch: an unfinished one first, else the newest.
+    pub ticket: Option<i64>,
+    pub reference: Option<String>,
+    pub state: Option<State>,
+    pub usage: Usage,
+}
+
+/// The ticket of each worktree path: an unfinished one when there is one,
+/// else the newest, so a reused branch names its latest ticket.
+fn owners(svc: &Services) -> Result<HashMap<String, Ticket>> {
+    let mut owners = HashMap::new();
+    for ticket in svc.store.unfinished()? {
+        for path in paths(svc, &ticket) {
+            owners.insert(path, ticket.clone());
+        }
+    }
+    for ticket in svc.store.recent(i64::MAX)? {
+        for path in paths(svc, &ticket) {
+            owners.entry(path).or_insert_with(|| ticket.clone());
+        }
+    }
+    Ok(owners)
+}
+
+/// Every worktree on disk with its size, its ticket, and whether a cleanup
+/// would delete it. Sizes take a walk over every file, so this is slow on
+/// large build trees: call it when asked, not on every poll.
+pub async fn survey(svc: &Services) -> Result<Vec<Worktree>> {
+    let found = svc.workspace.worktrees()?;
+    let owners = owners(svc)?;
+    let mut all = Vec::new();
+    for (repo, path) in found {
+        let owner = owners.get(&key(&path));
+        let usage = match owner.map(|t| t.state) {
+            Some(State::Blocked) => Usage::Blocked,
+            Some(s) if !s.is_terminal() => Usage::Active,
+            _ => Usage::Leftover,
+        };
+        let measured = path.clone();
+        let bytes = tokio::task::spawn_blocking(move || disk_usage(&measured)).await?;
+        all.push(Worktree {
+            repo,
+            path,
+            bytes,
+            ticket: owner.map(|t| t.id),
+            reference: owner.map(Ticket::reference),
+            state: owner.map(|t| t.state),
+            usage,
+        });
+    }
+    Ok(all)
+}
+
+/// The size and free space, in bytes, of the file system that holds the
+/// worktrees, as `df` reports them; `None` when `df` cannot tell.
+pub async fn disk(svc: &Services) -> Option<(u64, u64)> {
+    let mut dir = svc.workspace.root().to_path_buf();
+    while !dir.is_dir() {
+        dir = dir.parent()?.to_path_buf();
+    }
+    let timeout = std::time::Duration::from_secs(10);
+    // Run in the directory itself: a relative state_dir is relative to the
+    // daemon, not to `dir`.
+    let out = crate::process::capture("df", &["-Pk", "."], &dir, timeout)
+        .await
+        .ok()?;
+    // Filesystem 1024-blocks Used Available Capacity Mounted-on
+    let fields: Vec<&str> = out.lines().nth(1)?.split_whitespace().collect();
+    let size: u64 = fields.get(1)?.parse().ok()?;
+    let free: u64 = fields.get(3)?.parse().ok()?;
+    Some((size * 1024, free * 1024))
 }
 
 /// Bytes as a short human-readable size.

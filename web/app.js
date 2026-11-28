@@ -1,4 +1,5 @@
-// Amaru Light web page: tickets, one ticket's timeline, and projects.
+// Amaru Light web page: tickets, one ticket's timeline, projects, agents
+// and the worktrees on disk.
 // Plain DOM, no framework; every value from the API goes in as text.
 "use strict";
 
@@ -713,6 +714,111 @@ function agentCard(a) {
   };
 }
 
+// ---------- disk ----------
+
+const USAGE = {
+  active: ["In use", "active"],
+  blocked: ["Blocked", "blocked"],
+  leftover: ["Left over", "cancelled"],
+};
+
+function size(bytes) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let n = bytes;
+  let unit = 0;
+  while (n >= 1024 && unit < units.length - 1) {
+    n /= 1024;
+    unit += 1;
+  }
+  return unit ? `${n.toFixed(1)} ${units[unit]}` : `${bytes} B`;
+}
+
+async function showDisk(note) {
+  clearTimeout(timer);
+  const message = h("div");
+  if (note) fill(message, note);
+  const counts = h("div", { class: "counts" });
+  const actions = h("div");
+  const list = h("div", { class: "card list" }, h("div", { class: "empty" }, "Measuring the worktrees…"));
+  render(
+    h("div", { class: "head" },
+      h("div", {}, h("h1", {}, "Disk"),
+        h("p", { class: "sub" }, "One worktree per ticket, with its build output. The daemon deletes the left-over ones on every poll; delete them here at once.")),
+      h("button", { type: "button", class: "ghost", onclick: () => showDisk() }, "Refresh")),
+    message, counts, actions, list);
+  let data;
+  try {
+    data = await api("/api/worktrees");
+  } catch (error) {
+    return handle(list)(error);
+  }
+  const all = data.worktrees.sort((a, b) => b.bytes - a.bytes);
+  const of = (usage) => all.filter((w) => w.usage === usage);
+  const sum = (ws) => ws.reduce((n, w) => n + w.bytes, 0);
+  const leftover = of("leftover");
+  const blocked = of("blocked");
+  const tile = (value, name) => h("div", { class: "count" }, h("b", {}, value), h("span", {}, name));
+  fill(counts,
+    tile(data.disk ? size(data.disk.free_bytes) : "—",
+      data.disk ? `free of ${size(data.disk.size_bytes)}` : "free space unknown"),
+    tile(size(data.total_bytes), `in ${all.length} ${all.length === 1 ? "worktree" : "worktrees"}`),
+    tile(size(sum(leftover)), `left over (${leftover.length})`),
+    tile(size(sum(blocked)), `blocked tickets (${blocked.length})`));
+  drawClean(actions, message, leftover, blocked);
+  if (!all.length) return fill(list, h("div", { class: "empty" }, "No worktrees on disk."));
+  fill(list,
+    h("div", { class: "row header wt" },
+      h("span", {}, "Ticket"), h("span", {}, "Worktree"), h("span", {}, "Use"), h("span", { class: "when" }, "Size")),
+    all.map(worktreeRow));
+}
+
+function worktreeRow(w) {
+  const [name, group] = USAGE[w.usage] || [w.usage, "cancelled"];
+  const folder = w.path.split("/").pop();
+  const ticket = w.ticket
+    ? h("a", { href: `#/tickets/${w.ticket}` }, w.reference)
+    : h("b", {}, "No ticket");
+  return h("div", { class: "row wt" },
+    h("span", { class: "title" }, ticket,
+      h("small", { title: w.path }, w.state ? `${label(w.state)} · ${folder}` : folder)),
+    h("span", { class: "title" }, h("small", { title: w.path }, w.path)),
+    h("span", { class: `state ${group}` }, name),
+    h("span", { class: "when" }, size(w.bytes)));
+}
+
+function drawClean(container, message, leftover, blocked) {
+  const include = h("input", { type: "checkbox", name: "blocked", disabled: !blocked.length });
+  const button = h("button", { type: "button", class: "danger", disabled: !leftover.length && !blocked.length });
+  const update = () => {
+    const ws = include.checked ? leftover.concat(blocked) : leftover;
+    const bytes = ws.reduce((n, w) => n + w.bytes, 0);
+    button.textContent = `Delete ${ws.length} ${ws.length === 1 ? "worktree" : "worktrees"} (${size(bytes)})`;
+    button.disabled = !ws.length;
+  };
+  include.addEventListener("change", update);
+  update();
+  button.addEventListener("click", async () => {
+    const what = include.checked ? "left-over worktrees and those of blocked tickets" : "left-over worktrees";
+    if (!window.confirm(`Delete the ${what}, build output included? Branches stay.`)) return;
+    button.disabled = true;
+    button.textContent = "Deleting…";
+    try {
+      const r = await api("/api/worktrees/clean", { method: "POST", body: JSON.stringify({ blocked: include.checked }) });
+      const notes = [h("p", { class: "notice" },
+        `Deleted ${r.deleted.length} ${r.deleted.length === 1 ? "worktree" : "worktrees"}, freed ${size(r.freed_bytes)}.`)];
+      for (const f of r.failed) notes.push(h("p", { class: "notice bad" }, `Could not delete ${f.path}: ${f.error}`));
+      showDisk(notes);
+    } catch (error) {
+      if (error instanceof Unauthorized) return showLogin();
+      fill(message, h("p", { class: "notice bad" }, error.message));
+      update();
+    }
+  });
+  fill(container, h("div", { class: "card clean" },
+    button,
+    h("label", {}, include, " Also delete the worktrees of blocked tickets. Their branches stay, and unblocking recreates them.")));
+}
+
 /** Text with its web links made clickable. */
 function linkify(text) {
   return text.split(/(https?:\/\/[^\s"'<>]+)/g).map((part, i) =>
@@ -752,7 +858,8 @@ function route() {
   const hash = location.hash || "#/";
   const ticket = hash.match(/^#\/tickets\/(\d+)/);
   const page = hash.startsWith("#/projects") ? "projects"
-    : hash.startsWith("#/agents") ? "agents" : "tickets";
+    : hash.startsWith("#/agents") ? "agents"
+    : hash.startsWith("#/disk") ? "disk" : "tickets";
   for (const link of document.querySelectorAll("[data-nav]")) {
     link.classList.toggle("on", link.dataset.nav === page);
   }
@@ -760,6 +867,7 @@ function route() {
   if (ticket) return showTicket(ticket[1]);
   if (page === "projects") return showProjects();
   if (page === "agents") return showAgents();
+  if (page === "disk") return showDisk();
   return showTickets();
 }
 

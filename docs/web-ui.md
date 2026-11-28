@@ -19,6 +19,12 @@ offers the same actions as the command line:
   and restart the daemon to change them.
 - **Agents**: whether each agent CLI is signed in, and signing it in. See
   [Signing agents in](#signing-agents-in).
+- **Disk**: every ticket worktree with its size, its ticket and whether it is
+  still in use, and the free disk space. **Delete** removes the left-over
+  worktrees, build output included, as `amaru clean` does; tick the box to
+  also delete the worktrees of blocked tickets. Branches stay. The daemon
+  deletes left-over worktrees on every poll anyway; this is for when the
+  disk is full now.
 
 The page is built into the `amaru` binary; there is nothing else to install
 or run. `amaru drain` and `amaru claim --now` do not start it.
@@ -177,6 +183,8 @@ something are `POST` requests and must carry an `X-Amaru-Action` header
 | `GET /api/agents/{name}/login` | The sign-in's output and outcome. |
 | `POST /api/agents/{name}/login/input` `{"text": "..."}` | Send a line to the sign-in. |
 | `POST /api/agents/{name}/login/cancel` | Stop the sign-in. |
+| `GET /api/worktrees` | Every worktree with its size, ticket and use (`active`, `blocked`, `leftover`), their total, and the disk's size and free space. |
+| `POST /api/worktrees/clean` `{"blocked": false}` | Delete the left-over worktrees, and with `blocked` those of blocked tickets too; see `amaru clean`. |
 
 ```sh
 curl -s -X POST -H 'X-Amaru-Action: 1' -H 'Content-Type: application/json' \

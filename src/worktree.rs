@@ -248,6 +248,11 @@ impl Workspace {
         Ok(found)
     }
 
+    /// The directory that holds every clone and worktree.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Where the worktree of `branch` is, used or not.
     pub fn path_of(&self, repo: &str, branch: &str) -> PathBuf {
         self.worktree_path(repo, branch)

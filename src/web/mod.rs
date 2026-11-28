@@ -7,6 +7,7 @@
 mod agents;
 mod api;
 mod assets;
+mod disk;
 
 use crate::{lifecycle::Services, login::Logins, scheduler::log};
 use anyhow::{Context, Result};
@@ -46,6 +47,7 @@ pub fn router(svc: Arc<Services>, token: Option<String>) -> Router {
     };
     let api = api::routes()
         .merge(agents::routes())
+        .merge(disk::routes())
         .layer(middleware::from_fn_with_state(web.clone(), guard));
     assets::routes().merge(api).with_state(web)
 }
