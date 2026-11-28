@@ -196,3 +196,40 @@ async fn lists_how_each_agent_is_installed() {
     let (status, _) = call(&app, post("/api/agents/claude/install/cancel", "")).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn lists_and_cleans_worktrees() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let mut ticket = fake.drive(fake.claim(1).await).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::write(worktree.join("big"), vec![0u8; 4096]).unwrap();
+    let (status, body) = call(&app, get("/api/worktrees")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["worktrees"][0]["usage"], "active");
+    assert_eq!(body["worktrees"][0]["ticket"], ticket.id);
+    assert_eq!(body["worktrees"][0]["reference"], "me/app#1");
+    assert!(body["total_bytes"].as_u64().unwrap() >= 4096);
+
+    ticket.state = crate::ticket::State::Blocked;
+    fake.svc.store.save(&ticket).unwrap();
+    let (_, body) = call(&app, get("/api/worktrees")).await;
+    assert_eq!(body["worktrees"][0]["usage"], "blocked");
+    let (status, body) = call(&app, post("/api/worktrees/clean", "{}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["deleted"].as_array().unwrap().len(), 0);
+    assert!(worktree.exists());
+
+    let (status, body) = call(&app, post("/api/worktrees/clean", r#"{"blocked":true}"#)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["deleted"].as_array().unwrap().len(), 1);
+    assert!(body["freed_bytes"].as_u64().unwrap() >= 4096);
+    assert!(!worktree.exists());
+    let (_, body) = call(&app, get("/api/worktrees")).await;
+    assert_eq!(body["worktrees"].as_array().unwrap().len(), 0);
+    // Changes need the action header.
+    let bare = Request::post("/api/worktrees/clean")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(&app, bare).await.0, StatusCode::FORBIDDEN);
+}

@@ -98,7 +98,9 @@ default). Branches always stay, so unblocking recreates the worktree.
 
 `amaru clean` does the same at once, also while the daemon runs;
 `--blocked` also deletes the worktrees of blocked tickets, and `--dry-run`
-lists what would go and how much space it takes.
+lists what would go and how much space it takes. The **Disk** page of the
+[web interface](docs/web-ui.md) shows every worktree with its size and
+ticket, and the free space, and deletes them with a button.
 
 ## Direct pushes or a fork
 

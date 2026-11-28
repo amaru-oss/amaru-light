@@ -97,6 +97,15 @@ impl Scheduler {
     /// update tickets, start what can run, and delete the worktrees of
     /// tickets that are finished.
     pub async fn tick(self: &Arc<Self>) -> Result<()> {
+        let result = self.poll().await;
+        // Even when GitHub cannot be reached, the disk is freed.
+        if let Err(e) = self.sweep().await {
+            log(&format!("worktree cleanup failed: {e:#}"));
+        }
+        result
+    }
+
+    async fn poll(self: &Arc<Self>) -> Result<()> {
         self.check_agents().await;
         self.claim_new().await?;
         for ticket in self.svc.store.unfinished()? {
@@ -104,11 +113,7 @@ impl Scheduler {
                 log(&format!("ticket update failed: {e:#}"));
             }
         }
-        self.dispatch()?;
-        if let Err(e) = self.sweep().await {
-            log(&format!("worktree cleanup failed: {e:#}"));
-        }
-        Ok(())
+        self.dispatch()
     }
 
     /// Delete the worktrees no unfinished ticket uses, build output and all.
