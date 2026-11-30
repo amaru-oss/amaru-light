@@ -72,6 +72,14 @@ impl Scheduler {
         if project.jira.is_some() && store.was_done(&project.repo, issue.number)? {
             return Ok(false);
         }
+        // An analyzed issue keeps its label, since the bot often may not
+        // remove it: one analysis is enough.
+        let analyze = project.intake.analyze_label.as_deref();
+        if analyze.is_some_and(|l| has_label(issue, l))
+            && store.was_done(&project.repo, issue.number)?
+        {
+            return Ok(false);
+        }
         let skipped = project
             .intake
             .skip_labels
