@@ -296,3 +296,17 @@ async fn a_ticket_waits_only_for_its_own_agent() {
         [(1, State::AwaitingReview), (2, State::AwaitingReview)]
     );
 }
+
+#[tokio::test]
+async fn an_issue_is_analyzed_once_even_when_its_label_stays() {
+    let extra = "intake: {labels: [amaru], analyze_label: \"amaru:analyze\"}\n";
+    let fake = Fake::with_project("false", extra).await;
+    // The label stays: the bot may not remove it.
+    fake.forge
+        .update_issue(1, |i| i.labels = vec!["amaru:analyze".into()]);
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Done)]);
+}
