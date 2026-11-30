@@ -133,6 +133,7 @@ fn project(svc: &Services, p: &ProjectSettings) -> Value {
         "agent": agent,
         "configured_agent": p.agent,
         "labels": p.intake.labels,
+        "analyze_label": p.intake.analyze_label,
         "assignee": p.intake.assignee,
         "checks": p.checks.iter().map(|c| &c.name).collect::<Vec<_>>(),
         "self_review": format!("{:?}", p.review.self_review),
