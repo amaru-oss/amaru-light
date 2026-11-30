@@ -2,7 +2,7 @@
 
 use super::{Scheduler, has_label, lock, log};
 use crate::{
-    lifecycle::{BLOCKED_LABEL, poll_review, unblock},
+    lifecycle::{BLOCKED_LABEL, finish, poll_review, unblock},
     settings::Retention,
     ticket::{State, Ticket},
 };
@@ -17,9 +17,7 @@ impl Scheduler {
         }
         let issue = self.svc.source.issue(&ticket.repo, ticket.number).await?;
         if !issue.open {
-            ticket.state = State::Cancelled;
-            log(&format!("{} was closed; cancelled", ticket.reference()));
-            return self.svc.store.save(&ticket);
+            return self.closed(ticket).await;
         }
         match ticket.state {
             State::Blocked
@@ -35,6 +33,25 @@ impl Scheduler {
             State::AwaitingReview => poll_review(&self.svc, ticket).await.map(|_| ()),
             _ => Ok(()),
         }
+    }
+
+    /// A closed issue ends its ticket. Merging a pull request that says
+    /// "Closes #N" closes the issue too, often before the ticket sees the
+    /// merge: the ticket is then done, not cancelled.
+    async fn closed(&self, mut ticket: Ticket) -> Result<()> {
+        if let Some(number) = ticket.pr_number
+            && self.svc.forge.pr(&ticket.repo, number).await?.merged
+        {
+            finish(&self.svc, &mut ticket).await?;
+            log(&format!(
+                "{}: pull request merged; done",
+                ticket.reference()
+            ));
+            return Ok(());
+        }
+        ticket.state = State::Cancelled;
+        log(&format!("{} was closed; cancelled", ticket.reference()));
+        self.svc.store.save(&ticket)
     }
 
     fn has_guidance(&self, ticket: &Ticket) -> Result<bool> {

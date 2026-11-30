@@ -98,7 +98,8 @@ async fn acknowledge(
     }
 }
 
-async fn finish(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+/// Mark a ticket whose pull request merged as done, and let it go.
+pub async fn finish(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.state = State::Done;
     svc.store.save(ticket)?;
     svc.store
