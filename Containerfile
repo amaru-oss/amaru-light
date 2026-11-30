@@ -28,11 +28,12 @@ RUN git clone --quiet --depth 1 --branch "${RIPWIRE_VERSION}" \
 
 FROM registry.fedoraproject.org/fedora-minimal:45
 # ripwire needs `libstdc++`; its skills installer needs `bash` and `diffutils`.
+# Agents and shell commands apply diffs with `patch`.
 # Jira projects are read with `curl`; the minimal image may already have it.
 # Node.js and npm install the agent CLIs from the web page's Agents page:
 # Amaru does not ship the CLIs themselves.
 RUN microdnf install -y --setopt=install_weak_deps=0 ca-certificates gh git-core openssh-clients shadow-utils \
-        bash diffutils libstdc++ nodejs npm \
+        bash diffutils libstdc++ nodejs npm patch \
     && { command -v curl >/dev/null || microdnf install -y --setopt=install_weak_deps=0 curl; } \
     && microdnf clean all \
     && useradd --create-home --uid 1000 mini-amaru
