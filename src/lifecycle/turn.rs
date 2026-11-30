@@ -156,12 +156,45 @@ impl Job<'_> {
         anyhow::bail!("agent {agent} is not signed in: {detail}")
     }
 
-    async fn attempt(&mut self, agent: &str, prompt: &str, mode: Session) -> Result<TurnResult> {
+    /// The agent whose session the ticket has: a session from before
+    /// tickets could change agents is the project's configured agent's.
+    fn session_owner(&self) -> String {
+        self.ticket
+            .session_agent
+            .clone()
+            .unwrap_or_else(|| self.project.agent.clone())
+    }
+
+    /// Run the first try of a turn, in the ticket's session when `agent`
+    /// can resume it; returns the session it resumed. Another agent cannot
+    /// resume it: the operator switched the ticket to `agent`, which starts
+    /// a new session with the work so far.
+    async fn first_try(
+        &self,
+        agent: &str,
+        prompt: &str,
+        mode: Session,
+    ) -> Result<(TurnResult, Option<String>)> {
         let session = match mode {
             Session::Ticket => self.ticket.session_id.clone(),
             Session::Separate => None,
         };
-        let mut result = self.run_agent(agent, prompt, session.as_deref()).await?;
+        let owner = self.session_owner();
+        if session.is_none() || owner == agent {
+            let result = self.run_agent(agent, prompt, session.as_deref()).await?;
+            return Ok((result, session));
+        }
+        self.event(
+            "AGENT_SWITCHED",
+            &json!({ "from": owner, "to": agent, "session": session }),
+        )?;
+        self.log(&format!("switching from {owner} to {agent}"));
+        let fresh = self.context_pack(prompt).await?;
+        Ok((self.run_agent(agent, &fresh, None).await?, None))
+    }
+
+    async fn attempt(&mut self, agent: &str, prompt: &str, mode: Session) -> Result<TurnResult> {
+        let (mut result, session) = self.first_try(agent, prompt, mode).await?;
         self.signed_in(agent, &result).await?;
         let lost_session =
             session.is_some() && !result.succeeded() && result.exit == Some(Exit::Code(1));
@@ -175,6 +208,7 @@ impl Job<'_> {
         // a retry or a human unblock, resumes the session the agent was in.
         if mode == Session::Ticket && result.session_id.is_some() {
             self.ticket.session_id.clone_from(&result.session_id);
+            self.ticket.session_agent = Some(agent.to_owned());
             self.save()?;
         }
         self.judge(&result)?;

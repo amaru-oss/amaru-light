@@ -99,7 +99,7 @@ impl Job<'_> {
         self.deliver(&guidance)?;
         // The operator looked at it: the fix budget starts over.
         self.ticket.fix_rounds = 0;
-        let agent = self.project.agent.clone();
+        let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         let next = self.accept(report, State::Checking).await?;
         self.commit_leftovers("Follow the operator's guidance")

@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf};
 
 /// Where a ticket is in its lifecycle.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum State {
+    #[default]
     Queued,
     Preparing,
     /// Analyzing the issue and commenting on it, instead of implementing.
@@ -98,9 +99,10 @@ pub enum Goal {
 }
 
 /// How a ticket entered the queue.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
+    #[default]
     Manual,
     Milestone,
     Autonomous,
@@ -108,7 +110,7 @@ pub enum Origin {
 
 /// One issue being worked on: a GitHub issue of `repo`, or a Jira issue of
 /// the project that `repo` belongs to.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Ticket {
     pub id: i64,
     pub repo: String,
@@ -135,6 +137,10 @@ pub struct Ticket {
     pub worktree: Option<PathBuf>,
     /// The agent CLI session, resumed for every later step.
     pub session_id: Option<String>,
+    /// The agent whose session `session_id` is. Empty for a session started
+    /// before tickets could change agents: it is the project's configured one.
+    #[serde(default)]
+    pub session_agent: Option<String>,
     pub pr_number: Option<u64>,
     pub fix_rounds: u32,
     pub review_rounds: u32,
@@ -170,36 +176,14 @@ pub struct Ticket {
 }
 
 impl Ticket {
-    pub const fn new(id: i64, repo: String, number: u64, title: String, origin: Origin) -> Self {
+    pub fn new(id: i64, repo: String, number: u64, title: String, origin: Origin) -> Self {
         Self {
             id,
             repo,
             number,
-            key: None,
             title,
-            body: String::new(),
             origin,
-            goal: Goal::Implement,
-            state: State::Queued,
-            reason: None,
-            branch: None,
-            base: None,
-            stacked_on: None,
-            worktree: None,
-            session_id: None,
-            pr_number: None,
-            fix_rounds: 0,
-            review_rounds: 0,
-            handled_feedback: Vec::new(),
-            reacted_feedback: Vec::new(),
-            blocked_at: None,
-            blocked_from: None,
-            summary: None,
-            complete: false,
-            self_reviewed: false,
-            labels: Vec::new(),
-            guard_rejected: None,
-            guard_allowed: Vec::new(),
+            ..Self::default()
         }
     }
 

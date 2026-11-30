@@ -7,7 +7,8 @@ offers the same actions as the command line:
 - **Tickets**: every ticket with its state, pull request and last change.
   The counters filter the list: in progress, awaiting review, needing you,
   finished. Paste an issue (`owner/name#42`, its URL, or a Jira key such as `CAMEL-12345`) to claim it, as
-  `amaru claim` does.
+  `amaru claim` does; the list next to it picks the agent for that ticket
+  instead of the project's default.
 - **A ticket**: its links (issue, pull request, branch), the reason it is
   blocked, and a timeline of everything the daemon and the agent did: state
   changes, the agent's messages and commands, failed checks, errors. The
@@ -15,8 +16,11 @@ offers the same actions as the command line:
   what `amaru unblock` and `amaru cancel` do. **Guide the agent** sends it
   free-form directions, as `amaru guide` does (Ctrl+Enter or Cmd+Enter
   sends); the timeline shows them and when the agent received them.
-- **Projects**: the settings of each project file, read only. Edit the files
-  and restart the daemon to change them.
+  **Agent** switches the ticket to another agent, as `amaru agent` does; see
+  [Switching agents](../README.md#switching-agents).
+- **Projects**: the settings of each project file. **Agent** picks the agent
+  that new tickets of the project get, as `amaru default-agent` does; the
+  rest is read only: edit the files and restart the daemon to change it.
 - **Agents**: whether each agent CLI is signed in, and signing it in. See
   [Signing agents in](#signing-agents-in).
 - **Disk**: every ticket worktree with its size, its ticket and whether it is
@@ -171,12 +175,14 @@ something are `POST` requests and must carry an `X-Amaru-Action` header
 | `GET /api/health` | `{"ok": true}`, without a token. |
 | `GET /api/info` | The version, the daemon settings and the projects. |
 | `GET /api/tickets?limit=200` | Tickets, newest first. |
-| `POST /api/tickets` `{"issue": "owner/name#42"}` | Claim an issue. |
+| `POST /api/tickets` `{"issue": "owner/name#42", "agent": "claude"}` | Claim an issue; `agent` is optional. |
 | `GET /api/tickets/{id}` | One ticket. |
 | `GET /api/tickets/{id}/events?after={event id}` | Its events, oldest first. |
 | `POST /api/tickets/{id}/unblock` | Let a blocked ticket continue. |
 | `POST /api/tickets/{id}/guide` `{"text": "..."}` | Give the ticket's agent directions; see `amaru guide`. |
 | `POST /api/tickets/{id}/cancel` | Cancel a ticket. |
+| `POST /api/tickets/{id}/agent` `{"agent": "claude"}` | Switch the ticket to another agent; see `amaru agent`. |
+| `POST /api/projects/agent` `{"repo": "owner/name", "agent": "claude"}` | Choose the agent new tickets of the project get; without `agent`, the project file's again. |
 | `GET /api/agents` | The agents and their latest sign-in. |
 | `GET /api/agents/{name}/status` | Run the agent's status command. |
 | `POST /api/agents/{name}/login` | Start a sign-in. With `{"key": "..."}`, the API-key sign-in. |

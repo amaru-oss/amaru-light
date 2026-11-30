@@ -78,6 +78,39 @@ async fn keeps_guidance_for_the_agent() {
 }
 
 #[tokio::test]
+async fn chooses_agents_for_tickets_and_projects() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, info) = call(&app, get("/api/info")).await;
+    assert_eq!(info["agent_names"], json!(["claude", "other"]));
+    assert_eq!(info["projects"][0]["agent"], "claude");
+    let claim = r#"{"issue":"me/app#4","agent":"other"}"#;
+    let (status, body) = call(&app, post("/api/tickets", claim)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["ticket"]["agent"], "other");
+    let id = body["ticket"]["id"].as_i64().unwrap();
+    let path = format!("/api/tickets/{id}/agent");
+    let (status, body) = call(&app, post(&path, r#"{"agent":"claude"}"#)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["agent"], "claude");
+    let (status, body) = call(&app, post(&path, r#"{"agent":"nope"}"#)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].as_str().unwrap().contains("claude, other"));
+    let (status, _) = call(&app, post("/api/tickets/99/agent", r#"{"agent":"claude"}"#)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let default = r#"{"repo":"me/app","agent":"other"}"#;
+    let (status, body) = call(&app, post("/api/projects/agent", default)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["agent"], "other");
+    assert_eq!(body["project"]["agent"], "other");
+    assert_eq!(body["project"]["configured_agent"], "claude");
+    let (_, agents) = call(&app, get("/api/agents")).await;
+    assert_eq!(agents[1]["used_by"], json!(["me/app"]));
+    let (_, body) = call(&app, post("/api/projects/agent", r#"{"repo":"me/app"}"#)).await;
+    assert_eq!(body["agent"], "claude");
+}
+
+#[tokio::test]
 async fn reports_settings_and_serves_the_page() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);

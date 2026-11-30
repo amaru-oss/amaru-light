@@ -107,6 +107,19 @@ function firstLine(text, limit = 160) {
   return line.length > limit ? `${line.slice(0, limit)}…` : line;
 }
 
+/** A select of the daemon's agents; `first` is an extra first option, as [value, text]. */
+function agentSelect(names, current, first, label) {
+  const options = (first ? [first] : []).concat((names || []).map((n) => [n, n]));
+  return h("select", { "aria-label": label },
+    options.map(([value, text]) => h("option", { value, selected: value === current }, text)));
+}
+
+/** Load the daemon's settings once, for the agent lists. */
+async function about() {
+  if (!info) info = await api("/api/info");
+  return info;
+}
+
 /** Replace an element's children, skipping the empty ones. */
 function fill(el, ...nodes) {
   el.replaceChildren(...nodes.flat().filter((n) => n !== null && n !== undefined && n !== false));
@@ -150,7 +163,8 @@ async function showTickets() {
     "aria-label": "Issue to claim", autocomplete: "off", spellcheck: "false",
   });
   const button = h("button", { type: "submit" }, "Claim");
-  const form = h("form", { class: "claim", onsubmit: (e) => claim(e, input, button, message) }, input, button);
+  const pick = h("span");
+  const form = h("form", { class: "claim", onsubmit: (e) => claim(e, input, pick, button, message) }, input, pick, button);
   render(
     h("div", { class: "head" },
       h("div", {}, h("h1", {}, "Tickets"),
@@ -159,8 +173,12 @@ async function showTickets() {
     paused, message, counts, list);
 
   const refresh = async () => {
-    const [tickets, about] = await Promise.all([api("/api/tickets?limit=300"), api("/api/info")]);
-    drawPaused(paused, about);
+    const [tickets, settings] = await Promise.all([api("/api/tickets?limit=300"), api("/api/info")]);
+    info = settings;
+    if (!pick.firstChild) {
+      pick.append(agentSelect(settings.agent_names, "", ["", "Default agent"], "Agent for the claimed issue"));
+    }
+    drawPaused(paused, settings);
     drawCounts(counts, tickets, () => drawList(list, tickets));
     drawList(list, tickets);
   };
@@ -219,20 +237,20 @@ function row(t) {
     h("span", { class: "id" }, t.id),
     h("span", { class: "title" },
       h("b", {}, t.title || "(untitled)"),
-      h("small", {}, `${t.reference}`),
+      h("small", {}, t.agent ? `${t.reference} · ${t.agent}` : t.reference),
       t.state === "BLOCKED" && t.reason ? h("span", { class: "why" }, firstLine(t.reason)) : null),
     badge(t.state),
     h("span", { class: "pr" }, t.pr_number ? `#${t.pr_number}` : "—"),
     h("span", { class: "when", title: stamp(t.updated_at) }, relative(t.updated_at)));
 }
 
-async function claim(event, input, button, message) {
+async function claim(event, input, pick, button, message) {
   event.preventDefault();
   const issue = input.value.trim();
   if (!issue) return;
   button.disabled = true;
   try {
-    const result = await api("/api/tickets", { method: "POST", body: JSON.stringify({ issue }) });
+    const result = await api("/api/tickets", { method: "POST", body: JSON.stringify({ issue, agent: pick.firstChild ? pick.firstChild.value : "" }) });
     const t = result.ticket;
     const text = result.outcome === "queued"
       ? `Queued ${t.reference} as ticket ${t.id}.`
@@ -263,11 +281,14 @@ async function showTicket(id) {
 
   let after = 0;
   let lastState = null;
+  let lastAgent = null;
+  const names = (await about().catch(() => ({}))).agent_names || [];
   const refresh = async () => {
     const t = await api(`/api/tickets/${id}`);
-    if (t.state !== lastState || !top.dataset.drawn) {
-      drawTop(top, t, refresh);
+    if (t.state !== lastState || t.agent !== lastAgent || !top.dataset.drawn) {
+      drawTop(top, t, refresh, names);
       lastState = t.state;
+      lastAgent = t.agent;
       drawGuide(guidance, t, refresh);
     }
     drawSide(side, t);
@@ -287,13 +308,15 @@ async function showTicket(id) {
   schedule(refresh, TICKET_EVERY);
 }
 
-function drawTop(container, t, refresh) {
+function drawTop(container, t, refresh, names) {
   container.dataset.drawn = "1";
   const actions = h("div", { class: "actions" });
+  const open = t.state !== "DONE" && t.state !== "CANCELLED";
+  if (open && t.agent && names.length > 1) actions.append(agentSwitch(t, names, refresh));
   if (t.state === "BLOCKED") {
     actions.append(h("button", { type: "button", onclick: (e) => act(e, t, "unblock", refresh) }, "Unblock"));
   }
-  if (t.state !== "DONE" && t.state !== "CANCELLED") {
+  if (open) {
     actions.append(h("button", { type: "button", class: "danger", onclick: (e) => act(e, t, "cancel", refresh) }, "Cancel"));
   }
   fill(container,
@@ -313,6 +336,33 @@ function drawTop(container, t, refresh) {
         h("p", {}, "Blocked: the daemon needs you"),
         h("pre", {}, t.reason))
       : null);
+}
+
+/** Switch the ticket to another agent. It takes over at the next agent
+ *  turn, in a new session that starts from the commits made so far. */
+function agentSwitch(t, names, refresh) {
+  const select = agentSelect(names, t.agent, null, "Agent for this ticket");
+  select.title = "Another agent takes over at the next agent turn, in a new session that starts from the commits so far.";
+  select.addEventListener("change", async () => {
+    const chosen = select.value;
+    select.disabled = true;
+    try {
+      await api(`/api/tickets/${t.id}/agent`, { method: "POST", body: JSON.stringify({ agent: chosen }) });
+      await refresh();
+      const next = t.state === "BLOCKED" ? " The ticket still waits for Unblock or guidance." : "";
+      view.querySelector(".act-message").replaceChildren(h("p", { class: "notice" },
+        t.session_id
+          ? `${chosen} takes over at the next agent turn, in a new session that starts from the commits so far.${next}`
+          : `${chosen} works on this ticket.${next}`));
+    } catch (error) {
+      if (error instanceof Unauthorized) return showLogin();
+      select.value = t.agent;
+      view.querySelector(".act-message").replaceChildren(h("p", { class: "notice bad" }, error.message));
+    } finally {
+      select.disabled = false;
+    }
+  });
+  return h("label", { class: "agent-pick" }, "Agent", select);
 }
 
 /** The guidance form: free-form directions for the ticket's agent. Drawn
@@ -381,6 +431,7 @@ function drawSide(container, t) {
       fact("Branch", t.branch ? h("code", {}, t.branch) : null),
       fact("Base", t.base ? h("code", {}, t.base) : null),
       fact("Stacked on", t.stacked_on ? `#${t.stacked_on}` : null),
+      fact("Agent", t.agent),
       fact("Origin", t.origin),
       fact("Fix rounds", String(t.fix_rounds)),
       fact("Review rounds", String(t.review_rounds)),
@@ -422,6 +473,13 @@ function eventItem(e) {
     case "GUIDANCE":
       cls = "guidance";
       body = [`Guidance for the agent${p.by ? ` (from the ${p.by})` : ""}`, h("pre", {}, p.text || "")];
+      break;
+    case "AGENT_CHOSEN":
+      cls = "state-change";
+      body = p.from ? `Agent switched from ${p.from} to ${p.agent}${p.by ? ` (from the ${p.by})` : ""}` : `Agent: ${p.agent}`;
+      break;
+    case "AGENT_SWITCHED":
+      body = `${p.to} took over from ${p.from} in a new session, starting from the commits so far`;
       break;
     case "GUIDANCE_DELIVERED":
       body = "Guidance given to the agent";
@@ -487,27 +545,60 @@ async function showProjects() {
   const grid = h("div", { class: "projects" });
   render(
     h("div", { class: "head" }, h("div", {}, h("h1", {}, "Projects"),
-      h("p", { class: "sub" }, "From the daemon's settings files. Edit them and restart to change."))),
+      h("p", { class: "sub" }, "From the daemon's settings files. Pick the agent for new tickets here; edit the files and restart to change the rest."))),
     grid);
   try {
     info = await api("/api/info");
   } catch (error) {
     return handle(grid)(error);
   }
-  grid.replaceChildren(...info.projects.map((p) => h("section", { class: "card project" },
+  grid.replaceChildren(...info.projects.map((p) => projectCard(p, info.agent_names)));
+}
+
+function projectCard(p, names) {
+  const note = h("p", { class: "sub" });
+  const card = h("section", { class: "card project" },
     h("h2", {}, p.repo),
     h("p", { class: "sub" }, p.fork ? `Pushes to the fork ${p.fork}` : "Pushes to the repository"),
     h("div", { class: "facts" }, h("dl", {},
       fact("Base branch", h("code", {}, p.base_branch)),
       fact("Tickets from", p.jira ? `Jira ${p.jira}` : "GitHub issues"),
-      fact("Agent", p.waiting_for_sign_in.length
-        ? [p.agent, " ", h("span", { class: "state blocked" }, `${p.waiting_for_sign_in.join(", ")} not signed in`)]
-        : p.agent),
+      fact("Agent", [defaultAgent(p, names, note),
+        p.waiting_for_sign_in.length
+          ? [" ", h("span", { class: "state blocked" }, `${p.waiting_for_sign_in.join(", ")} not signed in`)]
+          : null, note]),
       fact("Picks up labels", p.labels.length ? p.labels.map((l) => h("span", { class: "tag" }, l)) : "—"),
       fact("Picks up assignee", p.assignee || "—"),
       fact("Checks", p.checks.length ? p.checks.map((c) => h("span", { class: "tag" }, c)) : "—"),
       fact("Self-review", label(p.self_review.replace(/([a-z])([A-Z])/g, "$1_$2"))),
-      fact("Reviewers", p.reviewers.length ? p.reviewers.join(", ") : "—"))))));
+      fact("Reviewers", p.reviewers.length ? p.reviewers.join(", ") : "—"))));
+  return card;
+}
+
+/** The agent new tickets of a project get; tickets that started keep theirs. */
+function defaultAgent(p, names, note) {
+  const configured = p.configured_agent || p.agent;
+  const describe = (agent) => fill(note, agent === configured
+    ? "From the project file. New tickets get it; each ticket can switch on its page."
+    : `Chosen here; the project file says ${configured}. New tickets get it; tickets that started keep theirs.`);
+  describe(p.agent);
+  if (names.length < 2) return h("span", {}, p.agent);
+  const select = agentSelect(names, p.agent, null, `Agent for new tickets of ${p.repo}`);
+  select.addEventListener("change", async () => {
+    select.disabled = true;
+    try {
+      const result = await api("/api/projects/agent", { method: "POST", body: JSON.stringify({ repo: p.repo, agent: select.value }) });
+      select.value = result.agent;
+      describe(result.agent);
+    } catch (error) {
+      if (error instanceof Unauthorized) return showLogin();
+      select.value = p.agent;
+      fill(note, h("span", { class: "bad" }, error.message));
+    } finally {
+      select.disabled = false;
+    }
+  });
+  return h("span", { class: "agent-pick" }, select);
 }
 
 // ---------- agents ----------

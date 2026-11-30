@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS guidance (
     delivered_at TEXT
 );
 CREATE INDEX IF NOT EXISTS guidance_ticket ON guidance (ticket_id, delivered_at);
+CREATE TABLE IF NOT EXISTS agent_choices (
+    scope TEXT PRIMARY KEY,
+    agent TEXT NOT NULL,
+    at TEXT NOT NULL
+);
 ";
 
 /// Directions an operator wrote for a ticket's agent, kept apart from the
@@ -53,6 +58,24 @@ pub struct Guidance {
     pub text: String,
     /// Why the ticket was blocked when the guidance came, if it was.
     pub stopped: Option<String>,
+}
+
+/// What an operator chose an agent for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentScope {
+    /// One ticket, by id.
+    Ticket(i64),
+    /// New tickets of a project, by repository.
+    Project(String),
+}
+
+impl AgentScope {
+    fn key(&self) -> String {
+        match self {
+            Self::Ticket(id) => format!("ticket:{id}"),
+            Self::Project(repo) => format!("project:{}", repo.to_lowercase()),
+        }
+    }
 }
 
 /// One entry of a ticket's event log.
@@ -327,6 +350,34 @@ impl Store {
         })
     }
 
+    /// The agent the operator chose for a ticket or a project, kept apart
+    /// from the ticket row for the same reason as guidance.
+    pub fn chosen_agent(&self, scope: &AgentScope) -> Result<Option<String>> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT agent FROM agent_choices WHERE scope = ?1",
+                [scope.key()],
+                |r| r.get(0),
+            )
+            .optional()?)
+        })
+    }
+
+    /// Choose the agent for a ticket or a project; `None` forgets the choice.
+    pub fn choose_agent(&self, scope: &AgentScope, agent: Option<&str>) -> Result<()> {
+        self.with(|c| {
+            match agent {
+                Some(agent) => c.execute(
+                    "INSERT INTO agent_choices (scope, agent, at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (scope) DO UPDATE SET agent = ?2, at = ?3",
+                    params![scope.key(), agent, now()],
+                )?,
+                None => c.execute("DELETE FROM agent_choices WHERE scope = ?1", [scope.key()])?,
+            };
+            Ok(())
+        })
+    }
+
     /// Events of a ticket with an id greater than `after`, oldest first.
     pub fn events(&self, ticket: i64, after: i64) -> Result<Vec<Event>> {
         let rows: Vec<(i64, String, String, String)> = self.with(|c| {
@@ -465,6 +516,26 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].text, "skip docs");
         assert!(store.pending_guidance(99).unwrap().is_empty());
+    }
+
+    #[test]
+    fn keeps_agent_choices_per_ticket_and_project() {
+        let (_dir, store) = store();
+        let ticket = AgentScope::Ticket(4);
+        let project = AgentScope::Project("Me/Demo".into());
+        assert_eq!(store.chosen_agent(&ticket).unwrap(), None);
+        store.choose_agent(&ticket, Some("claude")).unwrap();
+        store.choose_agent(&ticket, Some("codex")).unwrap();
+        store.choose_agent(&project, Some("bob")).unwrap();
+        assert_eq!(
+            store.chosen_agent(&ticket).unwrap().as_deref(),
+            Some("codex")
+        );
+        let same = AgentScope::Project("me/demo".into());
+        assert_eq!(store.chosen_agent(&same).unwrap().as_deref(), Some("bob"));
+        store.choose_agent(&same, None).unwrap();
+        assert_eq!(store.chosen_agent(&project).unwrap(), None);
+        assert_eq!(store.chosen_agent(&AgentScope::Ticket(5)).unwrap(), None);
     }
 
     #[test]

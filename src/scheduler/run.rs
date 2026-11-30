@@ -14,7 +14,7 @@ impl Scheduler {
                 continue;
             }
             let project = self.svc.settings.project(&ticket.repo);
-            if project.is_some_and(|p| !self.can_work(p)) {
+            if project.is_some_and(|p| !self.can_run(p, &ticket)) {
                 continue;
             }
             let (stop, cancel) = watch::channel(false);
@@ -76,14 +76,13 @@ impl Scheduler {
         cancel: watch::Receiver<bool>,
     ) -> Result<crate::ticket::State> {
         let id = ticket.id;
-        let repo = ticket.repo.clone();
         let mut job = Job::new(&self.svc, ticket, Some(cancel))?;
         let Err(error) = job.drive().await else {
             return Ok(job.into_ticket().state);
         };
         // An agent signed out mid-run is not the ticket's fault: do not count
         // the error, and start the ticket again once the agent is signed in.
-        if !self.still_signed_in(&repo).await {
+        if !self.still_signed_in(job.ticket()).await {
             self.svc.store.event(
                 id,
                 "WAITING_FOR_SIGN_IN",

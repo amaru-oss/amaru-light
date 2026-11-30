@@ -230,7 +230,7 @@ workspace:
 | `base_branch` | `main` | The branch that ticket branches start from and target. |
 | `fork` | none | `owner/name` of the bot's fork. When set, the daemon creates the fork if it is missing, branches are pushed there and pull requests come from `owner:branch`. When not set, branches are pushed to `repo` itself. See [GitHub access](github-access.md). |
 | `branch_prefix` | `amaru/` | Ticket branches are `<prefix><issue>-<slug>`, for example `amaru/42-fix-the-export-button` or, for a Jira issue, `amaru/CAMEL-12345-fix-the-export-button`. Include the separator, `/` or `-`, in the prefix. |
-| `agent` | required | A name from `agents:` in the daemon file. |
+| `agent` | required | A name from `agents:` in the daemon file. The web page and `amaru default-agent` can choose another one for new tickets, and each ticket can switch; see [Switching agents](../README.md#switching-agents). |
 | `step_timeout` | `45m` | The longest one agent turn may run. |
 | `idle_timeout` | `30m` | Stop an agent turn that makes no progress for this long: it prints nothing, or only retry notices such as Codex's `Reconnecting...`, for example when it cannot reach the model. The daemon then resumes the same session on its next poll, and blocks the ticket after three stalls in a row. Raise it when the agent runs builds or tests that take longer without output; `0` turns it off. |
 | `checks` | `[]` | Commands the daemon runs itself after each agent turn, in order, through `sh -c` in the ticket's worktree. |

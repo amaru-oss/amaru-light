@@ -22,7 +22,7 @@ impl Job<'_> {
             .prompts
             .render("analyze", &as_refs(&self.issue_vars()));
         let prompt = self.with_guidance(prompt)?;
-        let agent = self.project.agent.clone();
+        let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         self.accept(report, State::Done).await?;
         let analysis = std::fs::read_to_string(&file).unwrap_or_default();
