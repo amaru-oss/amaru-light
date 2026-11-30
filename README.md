@@ -207,7 +207,9 @@ make image          # localhost/amaru-light:latest
 make image-check    # build it and run scripts/test-image.sh
 ```
 
-The base image (Fedora Minimal) contains `amaru`, Git, the GitHub CLI, `patch` and
+The base image (Fedora Minimal) contains `amaru`, Git, the GitHub CLI,
+common shell tools for the agents (`patch`, `rg`, `find`, `jq`, `which`, `ps`,
+`less`, `tar`, `gzip`, `unzip`) and
 [ripwire](https://github.com/redhat-et/ripwire), a code map tool that helps
 agents find the code for a task in few tokens. The entrypoint activates the
 ripwire skills for Claude Code and Codex at each start
