@@ -67,17 +67,17 @@ impl Scheduler {
         if !issue.open || store.open_ticket(&project.repo, issue.number)?.is_some() {
             return Ok(false);
         }
-        // A Jira issue often stays open after its pull request is merged,
-        // until someone resolves it; it must not be worked on again.
-        if project.jira.is_some() && store.was_done(&project.repo, issue.number)? {
-            return Ok(false);
-        }
-        // An analyzed issue keeps its label, since the bot often may not
-        // remove it: one analysis is enough.
-        let analyze = project.intake.analyze_label.as_deref();
-        if analyze.is_some_and(|l| has_label(issue, l))
-            && store.was_done(&project.repo, issue.number)?
-        {
+        // Done work must not start again on an issue that stays open: a Jira
+        // issue until someone resolves it, an issue whose tests live in
+        // another repository, and an analyzed issue, which keeps its label
+        // since the bot often may not remove it.
+        let analyzed = project
+            .intake
+            .analyze_label
+            .as_deref()
+            .is_some_and(|l| has_label(issue, l));
+        let stays_open = project.jira.is_some() || project.tickets_from.is_some() || analyzed;
+        if stays_open && store.was_done(&project.repo, issue.number)? {
             return Ok(false);
         }
         let skipped = project

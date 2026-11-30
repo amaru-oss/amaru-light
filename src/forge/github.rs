@@ -19,6 +19,8 @@ pub struct GitHub {
     /// background, and how often to look.
     fork_wait: Duration,
     fork_poll: Duration,
+    /// Take pull requests as tickets too, not only issues.
+    pull_requests: bool,
 }
 
 fn text(value: &Value) -> String {
@@ -31,8 +33,8 @@ fn names(list: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn to_issue(raw: &Value) -> Option<Issue> {
-    if raw.get("pull_request").is_some() {
+fn to_issue(raw: &Value, pull_requests: bool) -> Option<Issue> {
+    if !pull_requests && raw.get("pull_request").is_some() {
         return None;
     }
     Some(Issue {
@@ -120,6 +122,7 @@ impl GitHub {
             timeout: Duration::from_secs(120),
             fork_wait: Duration::from_secs(300),
             fork_poll: Duration::from_secs(5),
+            pull_requests: false,
         }
     }
 
@@ -127,6 +130,14 @@ impl GitHub {
     pub const fn with_fork_wait(mut self, wait: Duration, poll: Duration) -> Self {
         self.fork_wait = wait;
         self.fork_poll = poll;
+        self
+    }
+
+    /// Take pull requests as tickets as well as issues: GitHub lists both as
+    /// issues.
+    #[must_use]
+    pub const fn with_pull_requests(mut self) -> Self {
+        self.pull_requests = true;
         self
     }
 
@@ -238,7 +249,7 @@ impl GitHub {
 
     async fn complete(&self, repo: &str, raw: Vec<Value>) -> Result<Vec<Issue>> {
         let mut issues = Vec::new();
-        for mut issue in raw.iter().filter_map(to_issue) {
+        for mut issue in raw.iter().filter_map(|r| to_issue(r, self.pull_requests)) {
             if !issues.iter().any(|i: &Issue| i.number == issue.number) {
                 issue.blocked_by = self.blockers(repo, &issue).await?;
                 issues.push(issue);
@@ -292,8 +303,8 @@ impl TicketSource for GitHub {
 
     async fn issue(&self, repo: &str, number: u64) -> Result<Issue> {
         let raw = self.raw_issue(repo, number).await?;
-        let mut issue =
-            to_issue(&raw).with_context(|| format!("{repo}#{number} is not an issue"))?;
+        let mut issue = to_issue(&raw, self.pull_requests)
+            .with_context(|| format!("{repo}#{number} is not an issue"))?;
         issue.blocked_by = self.blockers(repo, &issue).await?;
         Ok(issue)
     }

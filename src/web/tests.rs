@@ -119,6 +119,7 @@ async fn reports_settings_and_serves_the_page() {
     assert_eq!(info["projects"][0]["repo"], "me/app");
     assert_eq!(info["projects"][0]["waiting_for_sign_in"], json!([]));
     assert_eq!(info["projects"][0]["analyze_label"], json!(null));
+    assert_eq!(info["projects"][0]["tickets_from"], json!(null));
     fake.svc.sign_ins.record(
         "claude",
         crate::login::Readiness {

@@ -562,7 +562,8 @@ function projectCard(p, names) {
     h("p", { class: "sub" }, p.fork ? `Pushes to the fork ${p.fork}` : "Pushes to the repository"),
     h("div", { class: "facts" }, h("dl", {},
       fact("Base branch", h("code", {}, p.base_branch)),
-      fact("Tickets from", p.jira ? `Jira ${p.jira}` : "GitHub issues"),
+      fact("Tickets from", p.jira ? `Jira ${p.jira}`
+        : p.tickets_from ? `Issues and pull requests of ${p.tickets_from}; writes their tests here` : "GitHub issues"),
       fact("Agent", [defaultAgent(p, names, note),
         p.waiting_for_sign_in.length
           ? [" ", h("span", { class: "state blocked" }, `${p.waiting_for_sign_in.join(", ")} not signed in`)]

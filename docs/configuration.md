@@ -236,6 +236,7 @@ workspace:
 | `checks` | `[]` | Commands the daemon runs itself after each agent turn, in order, through `sh -c` in the ticket's worktree. |
 | `max_fix_rounds` | `3` | How many times failing checks go back to the agent before the ticket blocks. |
 | `jira` | none | Take the tickets from a Jira project instead of the repository's GitHub issues. See [Jira](#jira) below. |
+| `tickets_from` | none | `owner/name` of another GitHub repository: its labelled issues and pull requests become tickets, and the agent writes tests for them in `repo`. See [Tests for another repository](#tests-for-another-repository) below. |
 
 ### Intake
 
@@ -291,6 +292,34 @@ explains what changes for these tickets.
 | `jql` | none | A JQL condition: matching open issues are picked up by `amaru serve`, as are those matching `intake.labels` or `intake.assignee`. |
 | `comment` | `true` | Comment on the issue when work starts, stops or has a pull request. Only with a token. |
 
+### Tests for another repository
+
+With `tickets_from: owner/name`, the project writes tests for another
+repository. Intake reads the issues and pull requests of `owner/name` that
+carry `intake.labels` (for example `needs-test`), and each one becomes a
+ticket worked on in `repo`, which holds the tests:
+
+```yaml
+repo: org/app-tests      # where the tests are written and pull requests opened
+tickets_from: org/app    # issues and pull requests labelled here become tickets
+intake:
+  labels: [needs-test]
+```
+
+- The agent gets the `test` prompt: design and write the tests for
+  `org/app#N` as `org/app` is on its default branch, never a pull request's
+  branch. Checks, self-review and the review loop run in `repo` as usual.
+- The pull request is titled `Tests for org/app#N: <title>`, its body says
+  `Tests for org/app#N` and closes nothing. The bot comments on `org/app#N`
+  with its link. Labelling there needs the triage role on `org/app`; without
+  it the work goes on unlabelled, as in any project.
+- Merging a pull request in `org/app` closes its item there, but the test
+  ticket goes on: only its own pull request ends it. An item whose tests are
+  merged is not picked up again, even when it stays open with its label.
+- `amaru claim org/app#N` queues an item by hand, unless `org/app` is a
+  project of its own: then the claim goes to that project.
+- `tickets_from` cannot be combined with `jira`.
+
 ### Workspace
 
 | Key | Default | Meaning |
@@ -308,4 +337,6 @@ Templates fill `{{issue}}` (`#42`, or the Jira key), `{{repo}}`, `{{number}}`,
 `{{title}}`, `{{body}}`, `{{branch}}` and `{{base}}`. `implement` also gets
 `{{conventions}}`, the commit message rule of a Jira project, and `continue`
 gets `{{latest}}`: how to read the issue's newest comments, or for a Jira
-issue the comments themselves. `analyze` gets `{{latest}}` too.
+issue the comments themselves. `analyze` gets `{{latest}}` too. `test`, used instead of `implement` in a
+project with `tickets_from`, gets `{{latest}}` and `{{source}}`, the
+repository the ticket comes from; there `{{issue}}` is `owner/name#42`.

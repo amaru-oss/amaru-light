@@ -29,6 +29,10 @@ pub fn services(config: &Path) -> Result<Arc<Services>> {
             let source = Arc::new(Jira::new(jira.clone(), http.clone()));
             trackers = trackers.with(&project.repo, source);
         }
+        if let Some(from) = &project.tickets_from {
+            let source = Arc::new((*github).clone().with_pull_requests());
+            trackers = trackers.redirect(&project.repo, from, source);
+        }
     }
     Ok(Arc::new(Services {
         store: Arc::new(Store::open(&state.join("amaru.db"))?),

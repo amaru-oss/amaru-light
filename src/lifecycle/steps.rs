@@ -111,7 +111,11 @@ impl Job<'_> {
         }
         Box::pin(self.screen_issue()).await?;
         let mut vars = self.issue_vars();
-        let name = if resumed { "continue" } else { "implement" };
+        let name = match (resumed, self.project.tickets_from.is_some()) {
+            (true, _) => "continue",
+            (false, true) => "test",
+            (false, false) => "implement",
+        };
         vars.push((
             "reason".into(),
             self.ticket.summary.clone().unwrap_or_default(),
@@ -299,27 +303,34 @@ impl Job<'_> {
     }
 
     /// The issue title; a Jira ticket's starts with its key, as projects such
-    /// as Apache Camel require.
+    /// as Apache Camel require, and tests name the item they test.
     fn pr_title(&self) -> String {
         let t = &self.ticket;
+        if let Some(from) = &self.project.tickets_from {
+            return format!("Tests for {from}#{}: {}", t.number, t.title);
+        }
         match &t.key {
             Some(key) if !t.title.starts_with(key.as_str()) => format!("{key}: {}", t.title),
             _ => t.title.clone(),
         }
     }
 
-    /// How the pull request names its issue: `#42`, or a link to Jira.
+    /// How the pull request names its issue: `#42`, `owner/name#42` in the
+    /// repository the tickets come from, or a link to Jira.
     fn issue_link(&self, number: u64) -> String {
-        match &self.project.jira {
-            Some(jira) => format!("[{}]({})", jira.key(number), jira.browse_url(number)),
-            None => format!("#{number}"),
+        match (&self.project.jira, &self.project.tickets_from) {
+            (Some(jira), _) => format!("[{}]({})", jira.key(number), jira.browse_url(number)),
+            (None, Some(from)) => format!("{from}#{number}"),
+            (None, None) => format!("#{number}"),
         }
     }
 
     fn pr_body(&self, log: &str) -> String {
         let t = &self.ticket;
         let jira = self.project.jira.is_some();
+        // Tests in another repository close nothing there.
         let link = match (t.complete, jira) {
+            _ if self.project.tickets_from.is_some() => "Tests for",
             (true, false) => "Closes",
             (true, true) => "Fixes",
             (false, _) => "Part of",

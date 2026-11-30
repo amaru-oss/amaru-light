@@ -176,13 +176,23 @@ pub trait Forge: Send + Sync {
 #[derive(Clone)]
 pub struct Trackers {
     default: Arc<dyn TicketSource>,
-    /// Lowercase `owner/name` and the tracker for it.
-    by_repo: Vec<(String, Arc<dyn TicketSource>)>,
+    by_repo: Vec<Route>,
+}
+
+/// The tracker of one repository.
+#[derive(Clone)]
+struct Route {
+    /// Lowercase `owner/name`.
+    repo: String,
+    source: Arc<dyn TicketSource>,
+    /// The repository the tracker reads instead, when the tickets come from
+    /// another one.
+    from: Option<String>,
 }
 
 impl std::fmt::Debug for Trackers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let repos: Vec<&str> = self.by_repo.iter().map(|(r, _)| r.as_str()).collect();
+        let repos: Vec<&str> = self.by_repo.iter().map(|r| r.repo.as_str()).collect();
         f.debug_struct("Trackers")
             .field("by_repo", &repos)
             .finish_non_exhaustive()
@@ -196,42 +206,66 @@ impl Trackers {
             by_repo: Vec::new(),
         }
     }
-
     /// Use `source` for the tickets of `repo`.
     #[must_use]
     pub fn with(mut self, repo: &str, source: Arc<dyn TicketSource>) -> Self {
-        self.by_repo.push((repo.to_lowercase(), source));
+        self.by_repo.push(Route {
+            repo: repo.to_lowercase(),
+            source,
+            from: None,
+        });
         self
     }
 
-    fn of(&self, repo: &str) -> &dyn TicketSource {
-        let repo = repo.to_lowercase();
+    /// Take the tickets of `repo` from the repository `from`, through
+    /// `source`: every call for `repo` goes to `from` instead.
+    #[must_use]
+    pub fn redirect(mut self, repo: &str, from: &str, source: Arc<dyn TicketSource>) -> Self {
+        self.by_repo.push(Route {
+            repo: repo.to_lowercase(),
+            source,
+            from: Some(from.to_owned()),
+        });
+        self
+    }
+
+    /// The tracker for `repo`, and the repository it reads.
+    fn of<'a>(&'a self, repo: &'a str) -> (&'a dyn TicketSource, &'a str) {
+        let lower = repo.to_lowercase();
         self.by_repo
             .iter()
-            .find(|(r, _)| *r == repo)
-            .map_or(self.default.as_ref(), |(_, s)| s.as_ref())
+            .find(|r| r.repo == lower)
+            .map_or((self.default.as_ref(), repo), |r| {
+                (r.source.as_ref(), r.from.as_deref().unwrap_or(repo))
+            })
     }
 }
 
 #[async_trait]
 impl TicketSource for Trackers {
     async fn eligible(&self, repo: &str, selector: &Selector) -> Result<Vec<Issue>> {
-        self.of(repo).eligible(repo, selector).await
+        let (source, repo) = self.of(repo);
+        source.eligible(repo, selector).await
     }
     async fn milestone(&self, repo: &str, milestone: &str) -> Result<Vec<Issue>> {
-        self.of(repo).milestone(repo, milestone).await
+        let (source, repo) = self.of(repo);
+        source.milestone(repo, milestone).await
     }
     async fn issue(&self, repo: &str, number: u64) -> Result<Issue> {
-        self.of(repo).issue(repo, number).await
+        let (source, repo) = self.of(repo);
+        source.issue(repo, number).await
     }
     async fn comment(&self, repo: &str, number: u64, body: &str) -> Result<()> {
-        self.of(repo).comment(repo, number, body).await
+        let (source, repo) = self.of(repo);
+        source.comment(repo, number, body).await
     }
     async fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
-        self.of(repo).add_label(repo, number, label).await
+        let (source, repo) = self.of(repo);
+        source.add_label(repo, number, label).await
     }
     async fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
-        self.of(repo).remove_label(repo, number, label).await
+        let (source, repo) = self.of(repo);
+        source.remove_label(repo, number, label).await
     }
 }
 
@@ -289,5 +323,51 @@ mod tests {
         let body = "Depends on #12.\nAlso blocked by #7 and depends on #12";
         assert_eq!(body_dependencies(body), [12, 7]);
         assert!(body_dependencies("see #3").is_empty());
+    }
+
+    /// Records the repository of every call.
+    #[derive(Default)]
+    struct Seen(std::sync::Mutex<Vec<String>>);
+
+    impl Seen {
+        fn saw(&self, repo: &str) -> Result<()> {
+            self.0.lock().unwrap().push(repo.to_owned());
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl TicketSource for Seen {
+        async fn eligible(&self, repo: &str, _: &Selector) -> Result<Vec<Issue>> {
+            self.saw(repo).map(|()| Vec::new())
+        }
+        async fn milestone(&self, repo: &str, _: &str) -> Result<Vec<Issue>> {
+            self.saw(repo).map(|()| Vec::new())
+        }
+        async fn issue(&self, repo: &str, _: u64) -> Result<Issue> {
+            self.saw(repo)?;
+            anyhow::bail!("not needed")
+        }
+        async fn comment(&self, repo: &str, _: u64, _: &str) -> Result<()> {
+            self.saw(repo)
+        }
+        async fn add_label(&self, repo: &str, _: u64, _: &str) -> Result<()> {
+            self.saw(repo)
+        }
+        async fn remove_label(&self, repo: &str, _: u64, _: &str) -> Result<()> {
+            self.saw(repo)
+        }
+    }
+
+    #[tokio::test]
+    async fn redirected_trackers_read_the_other_repository() {
+        let (default, tests) = (Arc::new(Seen::default()), Arc::new(Seen::default()));
+        let trackers =
+            Trackers::new(default.clone()).redirect("org/Tests", "org/lib", tests.clone());
+        trackers.comment("org/tests", 1, "hi").await.unwrap();
+        trackers.add_label("org/tests", 1, "x").await.unwrap();
+        trackers.comment("org/app", 2, "hi").await.unwrap();
+        assert_eq!(*tests.0.lock().unwrap(), ["org/lib", "org/lib"]);
+        assert_eq!(*default.0.lock().unwrap(), ["org/app"]);
     }
 }

@@ -16,7 +16,7 @@ impl Scheduler {
             return self.forward_stop(&ticket);
         }
         let issue = self.svc.source.issue(&ticket.repo, ticket.number).await?;
-        if !issue.open {
+        if !issue.open && !self.tests_elsewhere(&ticket) {
             return self.closed(ticket).await;
         }
         match ticket.state {
@@ -52,6 +52,16 @@ impl Scheduler {
         ticket.state = State::Cancelled;
         log(&format!("{} was closed; cancelled", ticket.reference()));
         self.svc.store.save(&ticket)
+    }
+
+    /// Tests written for another repository's issue or pull request
+    /// outlive it: merging the pull request there closes it, and that is when
+    /// the tests matter. Their own pull request ends them.
+    fn tests_elsewhere(&self, ticket: &Ticket) -> bool {
+        self.svc
+            .settings
+            .project(&ticket.repo)
+            .is_some_and(|p| p.tickets_from.is_some())
     }
 
     fn has_guidance(&self, ticket: &Ticket) -> Result<bool> {
