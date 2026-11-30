@@ -61,6 +61,7 @@ fn to_pr(raw: &Value) -> Result<PullRequest> {
         open: raw["state"] == "open",
         merged: raw["merged_at"].is_string() || raw["merged"] == true,
         head_sha: text(&raw["head"]["sha"]),
+        mergeable: raw["mergeable"].as_bool(),
     })
 }
 
