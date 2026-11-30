@@ -59,6 +59,11 @@ case "$prompt" in
     echo '{"status":"done","summary":"Added the feature","complete":true}' > .amaru/result.json ;;
   *"project check"*) touch fixed.txt; c add fixed.txt; c commit -qm fix
     echo '{"status":"done","summary":"Fixed"}' > .amaru/result.json ;;
+  *"Rebase"*) if [ -f "$dir/merge-instead" ]; then c merge -q --no-edit upstream/main
+    elif ! c rebase -q upstream/main >/dev/null 2>&1 && [ ! -f "$dir/half-rebase" ]; then
+      echo both > feature.txt; c add feature.txt; GIT_EDITOR=true c rebase --continue >/dev/null
+    fi
+    echo '{"status":"done","summary":"Rebased"}' > .amaru/result.json ;;
   *"received this feedback"*) echo renamed > feature.txt; c commit -qam rename
     echo '{"status":"done","summary":"Renamed","replies":[{"thread_id":"line-7","body":"renamed"}]}' > .amaru/result.json ;;
 esac
@@ -109,6 +114,9 @@ pub struct ForgeState {
     pub fork_checks: usize,
     /// The `head` of each opened pull request.
     pub heads: Vec<String>,
+    /// Whether the pull request can merge into its base: `Some(false)`
+    /// when it conflicts.
+    pub mergeable: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -157,6 +165,7 @@ impl FakeForge {
             open: !merged,
             merged,
             head_sha: "abc".into(),
+            mergeable: self.state().mergeable,
         }
     }
 }
@@ -326,17 +335,20 @@ fn write_settings(root: &Path, check: &str, extra: &str, guard: &str) -> PathBuf
     } else {
         format!("checks:\n  - {{name: check, run: \"{check}\"}}\n")
     };
-    // A project may bring its own intake.
+    // A project may bring its own intake and review.
     let intake = if extra.contains("intake:") {
         ""
     } else {
         "intake: {labels: [amaru]}\n"
     };
+    let review = if extra.contains("review:") {
+        ""
+    } else {
+        "review: {reviewers: [me]}\n"
+    };
     std::fs::write(
         root.join("project.yaml"),
-        format!(
-            "repo: me/app\nagent: claude\n{intake}review: {{reviewers: [me]}}\n{checks}{extra}"
-        ),
+        format!("repo: me/app\nagent: claude\n{intake}{review}{checks}{extra}"),
     )
     .unwrap();
     let daemon = format!(
@@ -440,6 +452,34 @@ impl Fake {
     pub fn resumed_every_turn_after_the_first(&self) -> bool {
         let args = self.agent_files("args");
         !args[0].contains("--resume") && args[1..].iter().all(|a| a.contains("--resume sess-1"))
+    }
+
+    /// Commit `content` to `file` on `main` of the upstream repository, as
+    /// another pull request that merged would.
+    pub async fn upstream_commit(&self, file: &str, content: &str) {
+        let root = self.dir.path();
+        let work = root.join("upstream-work");
+        if !work.exists() {
+            let bare = root.join("remotes/me/app.git");
+            let (bare, dest) = (bare.to_string_lossy(), work.to_string_lossy());
+            git(root, &["clone", "-q", &bare, &dest]).await;
+        }
+        git(&work, &["pull", "-q"]).await;
+        std::fs::write(work.join(file), content).unwrap();
+        git(&work, &["add", file]).await;
+        let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        git(
+            &work,
+            &[&id[..], &["commit", "-qm", "upstream change"]].concat(),
+        )
+        .await;
+        git(&work, &["push", "-q", "origin", "main"]).await;
+    }
+
+    /// Run git in the upstream bare repository.
+    pub async fn upstream_git(&self, args: &[&str]) -> Result<String> {
+        let bare = self.dir.path().join("remotes/me/app.git");
+        process::capture("git", args, &bare, Duration::from_secs(60)).await
     }
 
     pub async fn upstream_has(&self, branch: &str) -> bool {

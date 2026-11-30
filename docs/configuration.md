@@ -272,7 +272,7 @@ once #12 has a pull request, on a branch stacked on #12's branch.
 | --- | --- | --- |
 | `self` | `off` | Self-review before the pull request opens: `off`, `same_agent` (the ticket's own session reviews the diff) or `other_agent` (a fresh session of `reviewer_agent`). |
 | `reviewer_agent` | none | Needed when `self` is `other_agent`. |
-| `respond` | `true` | Act on review comments and change requests on the pull request. |
+| `respond` | `true` | Act on review comments and change requests on the pull request, and rebase a pull request that conflicts with its base branch. |
 | `reviewers` | `[]` | Only feedback from these logins reaches the agent. With an empty list, no human feedback does. |
 | `max_rounds` | `5` | Review rounds before the ticket blocks. |
 | `fix_ci` | `true` | Treat failing CI check runs on the pull request as feedback. |

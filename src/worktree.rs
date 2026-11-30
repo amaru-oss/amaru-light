@@ -152,6 +152,17 @@ impl Workspace {
         Ok(path)
     }
 
+    /// The commit `branch` points at on `origin`, or `None` when `origin` has
+    /// no such branch.
+    pub async fn pushed(&self, worktree: &Path, branch: &str) -> Result<Option<String>> {
+        let name = format!("refs/heads/{branch}");
+        let out = git(worktree, &["ls-remote", PUSH_REMOTE, &name]).await?;
+        Ok(out
+            .lines()
+            .find_map(|l| l.split_whitespace().next())
+            .map(str::to_owned))
+    }
+
     /// Commits on the worktree's HEAD that `base_ref` does not have.
     pub async fn ahead(&self, worktree: &Path, base_ref: &str) -> Result<u64> {
         let range = format!("{base_ref}..HEAD");
@@ -180,6 +191,60 @@ impl Workspace {
         let refspec = format!("HEAD:refs/heads/{branch}");
         git(worktree, &["push", "--quiet", PUSH_REMOTE, &refspec]).await?;
         Ok(())
+    }
+
+    /// Push the worktree's HEAD over a rewritten `branch` on `origin`, for
+    /// example after a rebase onto the base. The push only goes through when
+    /// `origin` still has the branch at `expected`, the commit the daemon
+    /// pushed last: work someone else pushed meanwhile is never lost.
+    pub async fn force_push(
+        &self,
+        worktree: &Path,
+        target: &Target,
+        branch: &str,
+        expected: &str,
+    ) -> Result<()> {
+        self.ensure_remotes(target, Some(worktree)).await?;
+        let refspec = format!("HEAD:refs/heads/{branch}");
+        let lease = format!("--force-with-lease=refs/heads/{branch}:{expected}");
+        git(
+            worktree,
+            &["push", "--quiet", &lease, PUSH_REMOTE, &refspec],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Whether `commit` is in the history of the worktree's HEAD: false
+    /// when the branch was rewritten, as by a rebase.
+    pub async fn contains(&self, worktree: &Path, commit: &str) -> Result<bool> {
+        let args = ["merge-base", "--is-ancestor", commit, "HEAD"];
+        Ok(git(worktree, &args).await.is_ok())
+    }
+
+    /// Merge commits on the worktree's HEAD that `base_ref` does not have.
+    pub async fn merges(&self, worktree: &Path, base_ref: &str) -> Result<u64> {
+        let range = format!("{base_ref}..HEAD");
+        let out = git(worktree, &["rev-list", "--merges", "--count", &range]).await?;
+        out.trim().parse().context("unexpected rev-list output")
+    }
+
+    /// The git operation the worktree is in the middle of, such as a rebase
+    /// with conflicts left, if any.
+    pub async fn unfinished(&self, worktree: &Path) -> Result<Option<&'static str>> {
+        for (marker, what) in [
+            ("rebase-merge", "a rebase"),
+            ("rebase-apply", "a rebase"),
+            ("MERGE_HEAD", "a merge"),
+            ("CHERRY_PICK_HEAD", "a cherry-pick"),
+            ("REVERT_HEAD", "a revert"),
+        ] {
+            let path = git(worktree, &["rev-parse", "--git-path", marker]).await?;
+            if worktree.join(path.trim()).exists() {
+                return Ok(Some(what));
+            }
+        }
+        Ok(None)
     }
 
     /// Commit subjects and a diff summary against `base_ref`.

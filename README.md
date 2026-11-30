@@ -105,6 +105,13 @@ session, up to `review.max_rounds`. Only feedback from the logins in
 The bot puts a 👍 on each review and comment it picks up (`review.reaction`),
 so the reviewer can see it is being addressed.
 
+A pull request that conflicts with its base branch starts a round too, as
+does a review that asks for a rebase. The agent rebases the branch onto the
+freshly fetched base and solves the conflicts; it never merges the base into
+the branch. The daemon then pushes the rewritten branch with
+`--force-with-lease`, so it only replaces what it pushed itself.
+A rebase left unfinished, or a merge commit on the branch, blocks the ticket.
+
 Self-review is optional per project: `off` (only act on reviews received),
 `same_agent` (the working session reviews its own diff) or `other_agent` (a
 fresh session of `review.reviewer_agent` reviews it).

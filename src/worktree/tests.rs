@@ -258,3 +258,87 @@ async fn without_a_fork_both_remotes_are_the_repository() {
     assert_remotes(dir.path(), &mirror, "me/app").await;
     run(&mirror, &["rev-parse", "--verify", "upstream/main"]).await;
 }
+
+/// A worktree for `amaru/1-fix` with one commit, pushed to the fork, and
+/// the commit that push left there.
+async fn pushed_branch() -> (Fixture, PathBuf, String) {
+    let fx = fixture().await;
+    let branch = "amaru/1-fix";
+    let wt = fx
+        .ws
+        .create(&fx.target, branch, "upstream/main")
+        .await
+        .unwrap();
+    assert_eq!(fx.ws.pushed(&wt, branch).await.unwrap(), None);
+    std::fs::write(wt.join("fix.txt"), "one\n").unwrap();
+    fx.ws.commit_leftovers(&wt, "one").await.unwrap();
+    fx.ws.push(&wt, &fx.target, branch).await.unwrap();
+    let first = fx.ws.pushed(&wt, branch).await.unwrap().unwrap();
+    (fx, wt, first)
+}
+
+async fn commit_all(wt: &Path, message: &str, amend: bool) {
+    let mut args = vec!["commit", "--quiet", "--all", "-m", message];
+    if amend {
+        args.push("--amend");
+    }
+    run(wt, &[&ID[..], &args[..]].concat()).await;
+}
+
+#[tokio::test]
+async fn force_push_replaces_only_the_branch_it_expects() {
+    let (
+        Fixture {
+            dir: _dir,
+            ws,
+            target,
+        },
+        wt,
+        first,
+    ) = pushed_branch().await;
+    let branch = "amaru/1-fix";
+    assert!(ws.contains(&wt, &first).await.unwrap());
+    // Rewrite the commit, as a rebase does.
+    std::fs::write(wt.join("fix.txt"), "two\n").unwrap();
+    commit_all(&wt, "two", true).await;
+    assert!(!ws.contains(&wt, &first).await.unwrap());
+    assert!(ws.push(&wt, &target, branch).await.is_err());
+    // Someone else's push in between is never overwritten.
+    let stale = "0000000000000000000000000000000000000001";
+    assert!(ws.force_push(&wt, &target, branch, stale).await.is_err());
+    assert_eq!(ws.pushed(&wt, branch).await.unwrap().unwrap(), first);
+    ws.force_push(&wt, &target, branch, &first).await.unwrap();
+    let head = run(&wt, &["rev-parse", "HEAD"]).await;
+    assert_eq!(ws.pushed(&wt, branch).await.unwrap().unwrap(), head.trim());
+}
+
+#[tokio::test]
+async fn sees_an_unfinished_rebase() {
+    let (Fixture { dir: _dir, ws, .. }, wt, _) = pushed_branch().await;
+    assert_eq!(ws.unfinished(&wt).await.unwrap(), None);
+    run(&wt, &["checkout", "--quiet", "-b", "side", "HEAD~1"]).await;
+    std::fs::write(wt.join("fix.txt"), "theirs\n").unwrap();
+    run(&wt, &["add", "fix.txt"]).await;
+    commit_all(&wt, "theirs", false).await;
+    assert!(
+        git(&wt, &["rebase", "--quiet", "amaru/1-fix"])
+            .await
+            .is_err()
+    );
+    assert_eq!(ws.unfinished(&wt).await.unwrap(), Some("a rebase"));
+    run(&wt, &["rebase", "--abort"]).await;
+    assert_eq!(ws.unfinished(&wt).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn counts_merge_commits_on_the_branch() {
+    let (Fixture { dir: _dir, ws, .. }, wt, _) = pushed_branch().await;
+    run(&wt, &["checkout", "--quiet", "-b", "side", "HEAD~1"]).await;
+    std::fs::write(wt.join("other.txt"), "x\n").unwrap();
+    ws.commit_leftovers(&wt, "other").await.unwrap();
+    run(&wt, &["checkout", "--quiet", "amaru/1-fix"]).await;
+    assert_eq!(ws.merges(&wt, "upstream/main").await.unwrap(), 0);
+    let merge = ["merge", "--quiet", "--no-edit", "side"];
+    run(&wt, &[&ID[..], &merge[..]].concat()).await;
+    assert_eq!(ws.merges(&wt, "upstream/main").await.unwrap(), 1);
+}

@@ -3,7 +3,7 @@
 
 use super::{Job, blocked};
 use crate::{
-    forge::Feedback,
+    forge::{Feedback, FeedbackKind},
     guard::{Guard, Verdict, fingerprint},
     settings::{GuardInput, GuardOnError},
 };
@@ -132,6 +132,11 @@ impl Job<'_> {
     ) -> Result<Vec<Feedback>> {
         let mut kept = Vec::with_capacity(feedback.len());
         for item in feedback {
+            // Amaru wrote the text of a conflict itself.
+            if item.kind == FeedbackKind::Conflict {
+                kept.push(item);
+                continue;
+            }
             let what = format!("{:?} `{}` by {}", item.kind, item.id, item.author);
             let Some(rejection) =
                 Box::pin(self.screen(GuardInput::Review, &what, &item.body)).await?

@@ -67,6 +67,10 @@ pub struct PullRequest {
     pub open: bool,
     pub merged: bool,
     pub head_sha: String,
+    /// False when the pull request conflicts with its base branch; `None`
+    /// while the forge has not worked it out yet.
+    #[serde(default)]
+    pub mergeable: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -80,6 +84,8 @@ pub enum FeedbackKind {
     Comment,
     /// A failing check run.
     FailedCheck,
+    /// The pull request conflicts with its base branch.
+    Conflict,
 }
 
 /// One piece of feedback on a pull request.

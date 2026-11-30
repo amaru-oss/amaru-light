@@ -603,3 +603,100 @@ async fn writes_tests_for_an_item_of_another_repository() {
     let last = &forge.comments.last().unwrap().1;
     assert!(last.starts_with("Amaru opened"), "{last}");
 }
+
+/// A review that asks for a rebase, as a maintainer writes it.
+fn rebase_review() -> Feedback {
+    Feedback {
+        id: "review-5".into(),
+        kind: FeedbackKind::Review,
+        author: "me".into(),
+        body: "Rebase from main to solve conflict".into(),
+        path: None,
+        line: None,
+        node_id: Some("node-review-5".into()),
+    }
+}
+
+/// The ticket's branch on the upstream repository has the latest `main`.
+async fn pushed_onto_main(fake: &Fake, branch: &str) -> bool {
+    let args = ["merge-base", "--is-ancestor", "main", branch];
+    fake.upstream_git(&args).await.is_ok()
+}
+
+#[tokio::test]
+async fn rebases_and_force_pushes_when_a_review_asks() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    fake.upstream_commit("feature.txt", "theirs\n").await;
+    assert!(!pushed_onto_main(&fake, &branch).await);
+    fake.forge.add_feedback(rebase_review());
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.handled_feedback, ["review-5"]);
+    assert!(pushed_onto_main(&fake, &branch).await);
+    let show = format!("{branch}:feature.txt");
+    assert_eq!(fake.upstream_git(&["show", &show]).await.unwrap(), "both\n");
+    let prompt = fake.prompts().last().unwrap().clone();
+    assert!(prompt.contains("git rebase upstream/main"));
+    assert!(prompt.contains("Never merge"));
+}
+
+#[tokio::test]
+async fn rebases_a_conflicting_pull_request_on_its_own() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    fake.upstream_commit("feature.txt", "theirs\n").await;
+    fake.forge.state().mergeable = Some(false);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.handled_feedback, ["conflict-abc"]);
+    assert!(fake.forge.state().reactions.is_empty());
+    assert!(pushed_onto_main(&fake, &branch).await);
+    // The same conflict is not handled twice.
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+}
+
+#[tokio::test]
+async fn leaves_conflicts_alone_without_respond() {
+    let fake = Fake::with_project("", "review: {reviewers: [me], respond: false}\n").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.state().mergeable = Some(false);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+}
+
+#[tokio::test]
+async fn blocks_a_rebase_the_agent_left_unfinished() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    fake.upstream_commit("feature.txt", "theirs\n").await;
+    std::fs::write(fake.dir.path().join("agent/half-rebase"), "").unwrap();
+    fake.forge.add_feedback(rebase_review());
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert!(ticket.reason.unwrap().contains("a rebase unfinished"));
+    assert!(!pushed_onto_main(&fake, &branch).await);
+}
+
+#[tokio::test]
+async fn blocks_a_branch_with_main_merged_in() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    fake.upstream_commit("other.txt", "theirs\n").await;
+    std::fs::write(fake.dir.path().join("agent/merge-instead"), "").unwrap();
+    fake.forge.add_feedback(rebase_review());
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert!(ticket.reason.unwrap().contains("merge commit"));
+    assert!(!pushed_onto_main(&fake, &branch).await);
+}
