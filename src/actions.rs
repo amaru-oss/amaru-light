@@ -2,6 +2,8 @@
 
 use crate::{
     app::parse_issue,
+    db::AgentScope,
+    forge::Issue,
     lifecycle::{BLOCKED_LABEL, Services, unblock},
     settings::ProjectSettings,
     ticket::{Goal, Origin, State, Ticket},
@@ -42,8 +44,14 @@ fn resolve<'a>(svc: &'a Services, reference: &str) -> Result<(&'a ProjectSetting
 /// Queue an issue as a manual ticket: `owner/name#42`, its URL, or a Jira
 /// key such as `CAMEL-12345`. With `analyze`, the ticket analyzes the issue
 /// and comments on it instead of implementing it.
-pub async fn claim(svc: &Services, reference: &str, analyze: bool) -> Result<Claimed> {
+pub async fn claim(
+    svc: &Services,
+    reference: &str,
+    analyze: bool,
+    agent: Option<&str>,
+) -> Result<Claimed> {
     let (project, number) = resolve(svc, reference)?;
+    let agent = agent.map(|a| known_agent(svc, a)).transpose()?;
     let repo = project.repo.clone();
     let name = project.issue_name(number);
     if let Some(existing) = svc.store.open_ticket(&repo, number)? {
@@ -53,19 +61,39 @@ pub async fn claim(svc: &Services, reference: &str, analyze: bool) -> Result<Cla
     if !issue.open {
         bail!("{name} is closed");
     }
-    match svc.store.claim_issue(&repo, &issue, Origin::Manual)? {
-        Some(mut ticket) => {
-            if analyze {
-                ticket.goal = Goal::Analyze;
-                svc.store.save(&ticket)?;
-            }
-            Ok(Claimed::Queued(ticket))
-        }
+    enqueue(svc, &repo, &issue, analyze, agent)
+}
+
+/// Queue the fetched issue, unless a ticket for it appeared meanwhile.
+fn enqueue(
+    svc: &Services,
+    repo: &str,
+    issue: &Issue,
+    analyze: bool,
+    agent: Option<&str>,
+) -> Result<Claimed> {
+    match svc.store.claim_issue(repo, issue, Origin::Manual)? {
+        Some(ticket) => Ok(Claimed::Queued(setup(svc, ticket, analyze, agent)?)),
         None => {
-            let existing = svc.store.open_ticket(&repo, number)?;
+            let existing = svc.store.open_ticket(repo, issue.number)?;
             Ok(Claimed::Exists(existing.context("ticket vanished")?))
         }
     }
+}
+
+/// Give a newly claimed ticket its goal and the agent chosen for it.
+fn setup(svc: &Services, mut ticket: Ticket, analyze: bool, agent: Option<&str>) -> Result<Ticket> {
+    if analyze {
+        ticket.goal = Goal::Analyze;
+        svc.store.save(&ticket)?;
+    }
+    if let Some(agent) = agent {
+        svc.store
+            .choose_agent(&AgentScope::Ticket(ticket.id), Some(agent))?;
+        let details = serde_json::json!({ "agent": agent });
+        svc.store.event(ticket.id, "AGENT_CHOSEN", &details)?;
+    }
+    Ok(ticket)
 }
 
 /// Let a blocked ticket continue from the step where it stopped.
@@ -125,6 +153,63 @@ pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Tick
     Ok(ticket)
 }
 
+/// `name` when the daemon file defines an agent by that name.
+fn known_agent<'a>(svc: &Services, name: &'a str) -> Result<&'a str> {
+    let name = name.trim();
+    if svc.settings.daemon.agents.contains_key(name) {
+        return Ok(name);
+    }
+    let known: Vec<&str> = svc
+        .settings
+        .daemon
+        .agents
+        .keys()
+        .map(String::as_str)
+        .collect();
+    bail!(
+        "no agent {name}: the daemon file defines {}",
+        known.join(", ")
+    )
+}
+
+/// Switch a ticket to another agent. The new agent takes over at the
+/// ticket's next agent turn: it cannot resume the old agent's session, so it
+/// starts a new one with the issue and the commits made so far. A turn that
+/// is running finishes with the agent that started it.
+pub fn choose_agent(svc: &Services, id: i64, agent: &str, by: &str) -> Result<Ticket> {
+    let agent = known_agent(svc, agent)?;
+    let ticket = svc.store.get(id)?.context("no such ticket")?;
+    if ticket.state.is_terminal() {
+        bail!("ticket {id} is already {}", ticket.state);
+    }
+    let project = svc
+        .settings
+        .project(&ticket.repo)
+        .with_context(|| format!("{} is not a configured project", ticket.repo))?;
+    let from = svc.ticket_agent(project, &ticket)?;
+    svc.store
+        .choose_agent(&AgentScope::Ticket(id), Some(agent))?;
+    if from != agent {
+        let details = serde_json::json!({ "agent": agent, "from": from, "by": by });
+        svc.store.event(id, "AGENT_CHOSEN", &details)?;
+    }
+    Ok(ticket)
+}
+
+/// Choose the agent that new tickets of a project get; `None` goes back to
+/// the one in the project file. Tickets that started keep their agent.
+pub fn choose_default_agent(svc: &Services, repo: &str, agent: Option<&str>) -> Result<String> {
+    let agent = agent.map(|a| known_agent(svc, a)).transpose()?;
+    let project = svc
+        .settings
+        .project(repo.trim())
+        .with_context(|| format!("{repo} is not a configured project"))?;
+    let scope = AgentScope::Project(project.repo.clone());
+    svc.store
+        .choose_agent(&scope, agent.filter(|a| *a != project.agent))?;
+    svc.default_agent(project)
+}
+
 /// Stop working on a ticket; a running daemon stops its agent at once.
 pub fn cancel(svc: &Services, id: i64) -> Result<Ticket> {
     let mut ticket = svc.store.get(id)?.context("no such ticket")?;
@@ -144,9 +229,30 @@ mod tests {
     use crate::testing::Fake;
 
     #[tokio::test]
+    async fn claims_an_issue_for_another_agent() {
+        let fake = Fake::new("").await;
+        assert!(
+            claim(&fake.svc, "me/app#7", false, Some("nope"))
+                .await
+                .is_err()
+        );
+        let Claimed::Queued(ticket) = claim(&fake.svc, "me/app#7", false, Some("other"))
+            .await
+            .unwrap()
+        else {
+            unreachable!("a new issue is queued")
+        };
+        let project = fake.svc.settings.project("me/app").unwrap();
+        assert_eq!(fake.svc.ticket_agent(project, &ticket).unwrap(), "other");
+        let unpinned = fake.claim(8).await;
+        assert_eq!(fake.svc.ticket_agent(project, &unpinned).unwrap(), "claude");
+    }
+
+    #[tokio::test]
     async fn claims_an_issue_for_analysis() {
         let fake = Fake::new("").await;
-        let Claimed::Queued(ticket) = claim(&fake.svc, "me/app#6", true).await.unwrap() else {
+        let Claimed::Queued(ticket) = claim(&fake.svc, "me/app#6", true, None).await.unwrap()
+        else {
             unreachable!("a new issue is queued")
         };
         assert_eq!(ticket.goal, Goal::Analyze);
@@ -157,16 +263,17 @@ mod tests {
     #[tokio::test]
     async fn claims_resumes_and_cancels() {
         let fake = Fake::new("").await;
-        let Claimed::Queued(ticket) = claim(&fake.svc, " me/app#5 ", false).await.unwrap() else {
+        let Claimed::Queued(ticket) = claim(&fake.svc, " me/app#5 ", false, None).await.unwrap()
+        else {
             unreachable!("a new issue is queued")
         };
         assert_eq!(ticket.number, 5);
         assert!(matches!(
-            claim(&fake.svc, "me/app#5", false).await.unwrap(),
+            claim(&fake.svc, "me/app#5", false, None).await.unwrap(),
             Claimed::Exists(_)
         ));
-        assert!(claim(&fake.svc, "other/app#5", false).await.is_err());
-        assert!(claim(&fake.svc, "me/app", false).await.is_err());
+        assert!(claim(&fake.svc, "other/app#5", false, None).await.is_err());
+        assert!(claim(&fake.svc, "me/app", false, None).await.is_err());
         assert!(resume(&fake.svc, ticket.id).await.is_err());
         let mut blocked = ticket.clone();
         blocked.state = State::Blocked;
@@ -188,20 +295,25 @@ mod tests {
         let fake = Fake::jira().await;
         fake.forge
             .update_issue(12, |i| i.key = Some("APP-12".into()));
-        let Claimed::Queued(ticket) =
-            claim(&fake.svc, "https://jira.example.com/browse/APP-12", false)
-                .await
-                .unwrap()
-        else {
+        let Claimed::Queued(ticket) = claim(
+            &fake.svc,
+            "https://jira.example.com/browse/APP-12",
+            false,
+            None,
+        )
+        .await
+        .unwrap() else {
             unreachable!("a new issue is queued")
         };
         assert_eq!((ticket.repo.as_str(), ticket.number), ("me/app", 12));
         assert_eq!(ticket.reference(), "APP-12");
         assert!(matches!(
-            claim(&fake.svc, "app-12", false).await.unwrap(),
+            claim(&fake.svc, "app-12", false, None).await.unwrap(),
             Claimed::Exists(_)
         ));
-        let err = claim(&fake.svc, "me/app#12", false).await.unwrap_err();
+        let err = claim(&fake.svc, "me/app#12", false, None)
+            .await
+            .unwrap_err();
         assert!(format!("{err:#}").contains("claim APP-12 instead"));
     }
 
@@ -209,6 +321,6 @@ mod tests {
     async fn refuses_a_closed_issue() {
         let fake = Fake::new("").await;
         fake.forge.update_issue(9, |i| i.open = false);
-        assert!(claim(&fake.svc, "me/app#9", false).await.is_err());
+        assert!(claim(&fake.svc, "me/app#9", false, None).await.is_err());
     }
 }

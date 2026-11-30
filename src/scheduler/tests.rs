@@ -273,3 +273,26 @@ async fn signing_out_during_a_turn_does_not_count_as_an_error() {
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }
+
+#[tokio::test]
+async fn a_ticket_waits_only_for_its_own_agent() {
+    let fake = Fake::new("").await;
+    let mine = fake.claim(1).await;
+    let other = fake.claim(2).await;
+    crate::actions::choose_agent(&fake.svc, other.id, "other", "web").unwrap();
+    std::fs::write(fake.dir.path().join("agent/signed-out-other"), "").unwrap();
+    let scheduler = scheduler(&fake, Intake::Manual);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(
+        states(&fake),
+        [(1, State::AwaitingReview), (2, State::Queued)]
+    );
+    assert!(!kinds(&fake, mine.id).contains(&"ERROR".to_owned()));
+    std::fs::remove_file(fake.dir.path().join("agent/signed-out-other")).unwrap();
+    settle(&scheduler).await;
+    assert_eq!(
+        states(&fake),
+        [(1, State::AwaitingReview), (2, State::AwaitingReview)]
+    );
+}

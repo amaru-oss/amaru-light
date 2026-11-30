@@ -52,7 +52,7 @@ async fn agents(State(web): State<Web>) -> Json<Vec<Value>> {
             let used_by: Vec<&str> = settings
                 .projects
                 .iter()
-                .filter(|p| &p.agent == name)
+                .filter(|p| web.svc.default_agent(p).is_ok_and(|a| &a == name))
                 .map(|p| p.repo.as_str())
                 .collect();
             card(&web, name, a, &used_by)

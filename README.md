@@ -49,7 +49,7 @@ any step → BLOCKED (with the reason on the issue) → resumes when unblocked
 | --- | --- | --- |
 | Autonomous | `amaru serve` | Issues with one of the project's `intake.labels` and/or assigned to `intake.assignee` |
 | Milestone | `amaru drain owner/name --milestone "v1.2"` | Every open issue of the milestone, then the command exits |
-| Manual | `amaru claim owner/name#42 [--now] [--analyze]`, or `amaru claim CAMEL-12345` for a [Jira project](docs/jira.md) | One issue you pick |
+| Manual | `amaru claim owner/name#42 [--now] [--analyze] [--agent <name>]`, or `amaru claim CAMEL-12345` for a [Jira project](docs/jira.md) | One issue you pick |
 
 Issues with a skip label (`amaru:hold`, `needs-human` by default) are left
 alone. Priority labels, then the milestone due date, then age decide the
@@ -72,6 +72,29 @@ into the agent's own session, so it keeps everything it knew. A blocked
 ticket continues with them; a running agent is stopped and resumed with
 them; a ticket waiting for review runs a turn for them, the checks, and
 pushes again. The daemon acts on them at its next poll.
+
+## Switching agents
+
+The daemon file can define several agents, for example Codex, Claude Code
+and IBM Bob, and a project file names the one its tickets use. Some work
+suits another one better, so the agent can change without a restart:
+
+- For one issue: pick the agent when you claim it, on the web page or with
+  `amaru claim owner/name#42 --agent claude`.
+- For a ticket under way: the **Agent** list on its web page, or
+  `amaru agent <ticket> claude`. The new agent takes over at the next agent
+  turn. It cannot resume the other agent's session, so it starts a new one
+  with the issue and the commits on the branch so far, as when a session is
+  lost. A turn that is running finishes first; a blocked ticket still waits
+  for **Unblock** or guidance.
+- For a project: the **Agent** list on the Projects page, or
+  `amaru default-agent owner/name claude` (without an agent, back to the
+  project file's). New tickets get it, and so do queued tickets that have
+  not started; tickets that started keep their agent.
+
+The choices live in the daemon's database, so they survive a restart. An
+agent that is not signed in holds back only the tickets and projects that
+use it.
 
 ## Reviews
 

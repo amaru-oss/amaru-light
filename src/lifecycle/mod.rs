@@ -9,12 +9,12 @@ mod steps;
 mod turn;
 
 use crate::{
-    db::{Store, now},
+    db::{AgentScope, Store, now},
     forge::{Forge, ForkError, Target, TicketSource},
     login::SignIns,
     process::Cancel,
     prompts::Prompts,
-    settings::{ProjectSettings, Settings},
+    settings::{ProjectSettings, SelfReview, Settings},
     ticket::{State, Ticket},
     worktree::Workspace,
 };
@@ -45,6 +45,62 @@ impl fmt::Debug for Services {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Services").finish_non_exhaustive()
     }
+}
+
+impl Services {
+    /// The agent new tickets of `project` get: the one chosen on the web
+    /// page or the command line, else the one in the project file.
+    pub fn default_agent(&self, project: &ProjectSettings) -> Result<String> {
+        let chosen = self
+            .store
+            .chosen_agent(&AgentScope::Project(project.repo.clone()))?;
+        Ok(self
+            .defined(chosen)
+            .unwrap_or_else(|| project.agent.clone()))
+    }
+
+    /// The agent that works on `ticket`: the one chosen for it, else the
+    /// one whose session it has, else the project's default.
+    pub fn ticket_agent(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<String> {
+        let chosen = self.store.chosen_agent(&AgentScope::Ticket(ticket.id))?;
+        if let Some(agent) = self.defined(chosen) {
+            return Ok(agent);
+        }
+        if ticket.session_id.is_some() {
+            // A session from before agents could change is the configured one's.
+            let owner = ticket.session_agent.clone();
+            return Ok(self.defined(owner).unwrap_or_else(|| project.agent.clone()));
+        }
+        self.default_agent(project)
+    }
+
+    /// The agents new work for `project` needs: its default and its
+    /// independent reviewer.
+    pub fn project_agents(&self, project: &ProjectSettings) -> Result<Vec<String>> {
+        Ok(with_reviewer(project, self.default_agent(project)?))
+    }
+
+    /// The agents `ticket` needs: its own and its project's independent reviewer.
+    pub fn ticket_agents(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<Vec<String>> {
+        Ok(with_reviewer(project, self.ticket_agent(project, ticket)?))
+    }
+
+    /// `name` when the daemon file still defines it: a choice stored before
+    /// the agent was removed from the settings is ignored.
+    fn defined(&self, name: Option<String>) -> Option<String> {
+        name.filter(|n| self.settings.daemon.agents.contains_key(n))
+    }
+}
+
+fn with_reviewer(project: &ProjectSettings, agent: String) -> Vec<String> {
+    let mut names = vec![agent];
+    if project.review.self_review == SelfReview::OtherAgent
+        && let Some(reviewer) = &project.review.reviewer_agent
+        && !names.contains(reviewer)
+    {
+        names.push(reviewer.clone());
+    }
+    names
 }
 
 /// A step stopped the ticket for a reason a human has to look at.
@@ -100,6 +156,16 @@ impl<'a> Job<'a> {
 
     pub fn into_ticket(self) -> Ticket {
         self.ticket
+    }
+
+    /// The ticket as the job has it, saved or not.
+    pub const fn ticket(&self) -> &Ticket {
+        &self.ticket
+    }
+
+    /// The agent that works on this ticket now.
+    fn agent(&self) -> Result<String> {
+        self.svc.ticket_agent(self.project, &self.ticket)
     }
 
     fn target(&self) -> Target {

@@ -33,6 +33,8 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/tickets/{id}/unblock", post(unblock))
         .route("/api/tickets/{id}/guide", post(guide))
         .route("/api/tickets/{id}/cancel", post(cancel))
+        .route("/api/tickets/{id}/agent", post(choose_agent))
+        .route("/api/projects/agent", post(default_agent))
 }
 
 /// An error with the HTTP status it maps to.
@@ -77,6 +79,8 @@ struct TicketView {
     issue_url: String,
     pr_url: Option<String>,
     branch_url: Option<String>,
+    /// The agent that works on the ticket now.
+    agent: Option<String>,
 }
 
 fn view(svc: &Services, listed: Listed) -> TicketView {
@@ -97,8 +101,13 @@ fn view(svc: &Services, listed: Listed) -> TicketView {
         .branch
         .as_ref()
         .map(|b| format!("https://github.com/{push_repo}/tree/{b}"));
+    let agent = svc
+        .settings
+        .project(&t.repo)
+        .and_then(|p| svc.ticket_agent(p, t).ok());
     TicketView {
         reference: listed.ticket.reference(),
+        agent,
         listed,
         issue_url,
         pr_url,
@@ -113,17 +122,16 @@ async fn health() -> Json<Value> {
 /// A project, with the agents it waits for: no work is claimed or started
 /// for it while one of them is not signed in.
 fn project(svc: &Services, p: &ProjectSettings) -> Value {
-    let waiting: Vec<&str> = p
-        .agents()
-        .into_iter()
-        .filter(|a| !svc.sign_ins.ready(a))
-        .collect();
+    let agent = svc.default_agent(p).unwrap_or_else(|_| p.agent.clone());
+    let agents = svc.project_agents(p).unwrap_or_default();
+    let waiting: Vec<&String> = agents.iter().filter(|a| !svc.sign_ins.ready(a)).collect();
     json!({
         "repo": p.repo,
         "fork": p.fork,
         "jira": p.jira.as_ref().map(|j| format!("{} ({})", j.project, j.url)),
         "base_branch": p.base_branch,
-        "agent": p.agent,
+        "agent": agent,
+        "configured_agent": p.agent,
         "labels": p.intake.labels,
         "assignee": p.intake.assignee,
         "checks": p.checks.iter().map(|c| &c.name).collect::<Vec<_>>(),
@@ -151,6 +159,7 @@ async fn info(State(web): State<Web>) -> Json<Value> {
         "bot_login": settings.daemon.bot_login,
         "projects": projects,
         "agents": web.svc.sign_ins.all(),
+        "agent_names": settings.daemon.agents.keys().collect::<Vec<_>>(),
         "states": states,
     }))
 }
@@ -200,10 +209,19 @@ struct ClaimBody {
     /// Analyze the issue and comment on it instead of implementing it.
     #[serde(default)]
     analyze: bool,
+    /// The agent to work on it instead of the project's default.
+    #[serde(default)]
+    agent: Option<String>,
 }
 
 async fn claim(State(web): State<Web>, Json(body): Json<ClaimBody>) -> Response {
-    let (status, outcome, ticket) = match actions::claim(&web.svc, &body.issue, body.analyze).await
+    let (status, outcome, ticket) = match actions::claim(
+        &web.svc,
+        &body.issue,
+        body.analyze,
+        body.agent.as_deref().filter(|a| !a.is_empty()),
+    )
+    .await
     {
         Ok(Claimed::Queued(t)) => (StatusCode::CREATED, "queued", t),
         Ok(Claimed::Exists(t)) => (StatusCode::OK, "exists", t),
@@ -244,4 +262,42 @@ async fn guide(
         .await
         .map_err(|e| ApiError::rejected(&e))?;
     Ok(Json(load(&web, id)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct AgentBody {
+    agent: String,
+}
+
+async fn choose_agent(
+    State(web): State<Web>,
+    Path(id): Path<i64>,
+    Json(body): Json<AgentBody>,
+) -> ApiResult<TicketView> {
+    load(&web, id)?;
+    actions::choose_agent(&web.svc, id, &body.agent, "web").map_err(|e| ApiError::rejected(&e))?;
+    Ok(Json(load(&web, id)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct DefaultAgentBody {
+    repo: String,
+    /// Empty or missing: back to the agent in the project file.
+    #[serde(default)]
+    agent: Option<String>,
+}
+
+async fn default_agent(
+    State(web): State<Web>,
+    Json(body): Json<DefaultAgentBody>,
+) -> ApiResult<Value> {
+    let agent = body.agent.as_deref().filter(|a| !a.is_empty());
+    let now = actions::choose_default_agent(&web.svc, &body.repo, agent)
+        .map_err(|e| ApiError::rejected(&e))?;
+    let project = web
+        .svc
+        .settings
+        .project(&body.repo)
+        .map(|p| project(&web.svc, p));
+    Ok(Json(json!({ "agent": now, "project": project })))
 }

@@ -118,9 +118,7 @@ impl Job<'_> {
         ));
         let prompt = self.svc.prompts.render(name, &as_refs(&vars));
         let prompt = self.with_guidance(prompt)?;
-        let report = self
-            .turn(&self.project.agent.clone(), &prompt, Session::Ticket)
-            .await?;
+        let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
         let next = self.accept(report, State::Checking).await?;
         self.commit_leftovers("Complete the agent's changes")
             .await?;
@@ -205,7 +203,7 @@ impl Job<'_> {
             ("output", failure.output.as_str()),
         ];
         let prompt = self.svc.prompts.render("fix_checks", &vars);
-        let agent = self.project.agent.clone();
+        let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         let next = self.accept(report, State::Checking).await?;
         self.commit_leftovers("Fix the project checks").await?;
@@ -218,7 +216,10 @@ impl Job<'_> {
             SelfReview::OtherAgent => self.project.review.reviewer_agent.clone(),
             _ => None,
         };
-        let reviewer = reviewer.unwrap_or_else(|| self.project.agent.clone());
+        let reviewer = match reviewer {
+            Some(reviewer) => reviewer,
+            None => self.agent()?,
+        };
         let prompt = self
             .svc
             .prompts
@@ -233,9 +234,7 @@ impl Job<'_> {
             .svc
             .prompts
             .render("address_self_review", &[("findings", &review.summary)]);
-        let report = self
-            .turn(&self.project.agent.clone(), &prompt, Session::Ticket)
-            .await?;
+        let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
         let next = self.accept(report, State::Checking).await?;
         self.commit_leftovers("Address the review findings").await?;
         Ok(next)

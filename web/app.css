@@ -194,7 +194,7 @@ button.ghost {
 }
 button.danger { background: transparent; color: var(--warn); border-color: currentColor; }
 
-input[type="text"], input[type="password"] {
+input[type="text"], input[type="password"], select {
   font: inherit;
   padding: 7px 12px;
   border-radius: 8px;
@@ -206,6 +206,9 @@ input[type="text"], input[type="password"] {
 
 .claim { display: flex; gap: 8px; }
 .claim input { width: 260px; font-family: var(--mono); font-size: 14px; }
+.claim select { font-size: 14px; }
+.agent-pick { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); }
+.agent-pick select { padding: 5px 8px; color: var(--text); }
 
 .notice {
   padding: 10px 14px;

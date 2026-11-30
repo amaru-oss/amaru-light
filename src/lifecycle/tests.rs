@@ -522,3 +522,66 @@ async fn the_guard_stops_an_injected_issue_before_its_analysis() {
     );
     assert!(fake.prompts().is_empty());
 }
+
+#[tokio::test]
+async fn a_switched_ticket_starts_a_new_session_with_the_work_so_far() {
+    let fake = Fake::new("test -f guided.txt").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.session_agent.as_deref(), Some("claude"));
+    let first = fake.turns().len();
+    crate::actions::choose_agent(&fake.svc, ticket.id, "other", "web").unwrap();
+    let guided = crate::actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let ticket = drive(&fake, guided).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.session_agent.as_deref(), Some("other"));
+    let turns = fake.turns();
+    // The new agent starts over, told what the branch has so far…
+    assert!(turns[first].starts_with("other ") && !turns[first].contains("--resume"));
+    let prompt = &fake.prompts()[first];
+    assert!(prompt.contains("can no longer be resumed"));
+    assert!(prompt.contains("Add guided.txt"));
+    // …and keeps its own session from then on.
+    assert!(
+        turns[first + 1..]
+            .iter()
+            .all(|t| t.starts_with("other ") && t.contains("--resume sess-1"))
+    );
+    assert!(has_event(&fake, &ticket, "AGENT_CHOSEN"));
+    assert!(has_event(&fake, &ticket, "AGENT_SWITCHED"));
+}
+
+#[tokio::test]
+async fn new_tickets_get_the_default_and_started_ones_keep_their_agent() {
+    let fake = Fake::new("").await;
+    let started = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(started.state, State::AwaitingReview);
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let now = crate::actions::choose_default_agent(&fake.svc, "me/app", Some("other")).unwrap();
+    assert_eq!(now, "other");
+    assert_eq!(fake.svc.ticket_agent(project, &started).unwrap(), "claude");
+    let queued = fake.claim(2).await;
+    assert_eq!(fake.svc.ticket_agent(project, &queued).unwrap(), "other");
+    let done = drive(&fake, queued).await;
+    assert_eq!(done.session_agent.as_deref(), Some("other"));
+    assert!(fake.turns().last().unwrap().starts_with("other "));
+    // Back to the project file's agent; a choice for one ticket still wins.
+    crate::actions::choose_default_agent(&fake.svc, "me/app", None).unwrap();
+    let third = fake.claim(3).await;
+    assert_eq!(fake.svc.ticket_agent(project, &third).unwrap(), "claude");
+    crate::actions::choose_agent(&fake.svc, third.id, "other", "web").unwrap();
+    assert_eq!(fake.svc.ticket_agent(project, &third).unwrap(), "other");
+}
+
+#[tokio::test]
+async fn refuses_an_unknown_agent_and_finished_tickets() {
+    let fake = Fake::new("").await;
+    let ticket = fake.claim(1).await;
+    assert!(crate::actions::choose_agent(&fake.svc, ticket.id, "nope", "web").is_err());
+    assert!(crate::actions::choose_default_agent(&fake.svc, "me/app", Some("nope")).is_err());
+    assert!(crate::actions::choose_default_agent(&fake.svc, "me/other", None).is_err());
+    crate::actions::cancel(&fake.svc, ticket.id).unwrap();
+    assert!(crate::actions::choose_agent(&fake.svc, ticket.id, "other", "web").is_err());
+}

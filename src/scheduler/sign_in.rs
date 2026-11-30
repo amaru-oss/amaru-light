@@ -2,24 +2,30 @@
 //!
 //! A signed-out agent CLI fails every turn, so a ticket claimed for it only
 //! collects errors until it is blocked. Each poll asks every agent the
-//! projects use whether it is signed in; while one is not, no issue is
-//! claimed and no ticket is started for the projects that use it.
+//! projects and tickets use whether it is signed in; while one is not, no
+//! issue is claimed for the projects whose default it is, and no ticket that
+//! uses it is started.
 
 use super::{Scheduler, log};
-use crate::{login, settings::ProjectSettings};
+use crate::{settings::ProjectSettings, ticket::Ticket};
 use std::collections::BTreeSet;
 
 impl Scheduler {
-    /// Check the sign-in of every agent a project uses.
+    /// Check the sign-in of every agent a project or an unfinished ticket uses.
     pub(super) async fn check_agents(&self) {
         let settings = &self.svc.settings;
-        let names: BTreeSet<&str> = settings
+        let mut names: BTreeSet<String> = settings
             .projects
             .iter()
-            .flat_map(ProjectSettings::agents)
+            .flat_map(|p| self.agents_of(p, None))
             .collect();
+        for ticket in self.svc.store.unfinished().unwrap_or_default() {
+            if let Some(project) = settings.project(&ticket.repo) {
+                names.extend(self.agents_of(project, Some(&ticket)));
+            }
+        }
         for name in names {
-            self.check_agent(name).await;
+            self.check_agent(&name).await;
         }
     }
 
@@ -29,7 +35,7 @@ impl Scheduler {
         let Ok(agent) = self.svc.settings.agent(name) else {
             return true;
         };
-        let found = login::readiness(agent).await;
+        let found = crate::login::readiness(agent).await;
         let ready = found.ready;
         let detail = found.detail.lines().next().unwrap_or_default().to_owned();
         if self.svc.sign_ins.record(name, found) {
@@ -47,22 +53,42 @@ impl Scheduler {
         ready
     }
 
-    /// Whether every agent of `project` could take work at the last check.
+    /// The agents new work for `project`, or `ticket`, needs. When the
+    /// database cannot say, the ones in the project file.
+    fn agents_of(&self, project: &ProjectSettings, ticket: Option<&Ticket>) -> Vec<String> {
+        let found = match ticket {
+            Some(ticket) => self.svc.ticket_agents(project, ticket),
+            None => self.svc.project_agents(project),
+        };
+        found.unwrap_or_else(|e| {
+            log(&format!("{}: {e:#}", project.repo));
+            project.agents().into_iter().map(str::to_owned).collect()
+        })
+    }
+
+    /// Whether every agent new work for `project` needs could take work at
+    /// the last check.
     pub(super) fn can_work(&self, project: &ProjectSettings) -> bool {
-        project
-            .agents()
-            .into_iter()
+        self.agents_of(project, None)
+            .iter()
             .all(|name| self.svc.sign_ins.ready(name))
     }
 
-    /// Check the agents of the ticket's project again, after a failed run.
-    pub(super) async fn still_signed_in(&self, repo: &str) -> bool {
-        let Some(project) = self.svc.settings.project(repo) else {
+    /// Whether every agent `ticket` needs could take work at the last check.
+    pub(super) fn can_run(&self, project: &ProjectSettings, ticket: &Ticket) -> bool {
+        self.agents_of(project, Some(ticket))
+            .iter()
+            .all(|name| self.svc.sign_ins.ready(name))
+    }
+
+    /// Check the agents of a ticket again, after a failed run.
+    pub(super) async fn still_signed_in(&self, ticket: &Ticket) -> bool {
+        let Some(project) = self.svc.settings.project(&ticket.repo) else {
             return true;
         };
         let mut ready = true;
-        for name in project.agents() {
-            ready &= self.check_agent(name).await;
+        for name in self.agents_of(project, Some(ticket)) {
+            ready &= self.check_agent(&name).await;
         }
         ready
     }

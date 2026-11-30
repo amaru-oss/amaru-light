@@ -26,13 +26,13 @@ use std::{
 const AGENT: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 if [ "$1 $2" = "auth status" ]; then
-  if [ -f "$dir/signed-out" ]; then echo "Not logged in"; exit 1; fi
+  if [ -f "$dir/signed-out" ] || [ -f "$dir/signed-out-${FAKE_AGENT:-claude}" ]; then echo "Not logged in"; exit 1; fi
   echo "Logged in"; exit 0
 fi
 prompt=$(cat)
 n=$(ls "$dir"/prompt-* 2>/dev/null | wc -l)
 printf '%s' "$prompt" > "$dir/prompt-$n"
-echo "$*" > "$dir/args-$n"
+echo "${FAKE_AGENT:-claude} $*" > "$dir/args-$n"
 if [ -f "$dir/sign-out-now" ]; then
   rm "$dir/sign-out-now"; touch "$dir/signed-out"
   echo "Not logged in" >&2; exit 1
@@ -338,7 +338,7 @@ fn write_settings(root: &Path, check: &str, extra: &str, guard: &str) -> PathBuf
     )
     .unwrap();
     let daemon = format!(
-        "state_dir: state\npoll_interval: 1s\nagents:\n  claude: {{driver: claude, command: \"{}\"}}\nprojects: [project.yaml]\n{guard}",
+        "state_dir: state\npoll_interval: 1s\nagents:\n  claude: {{driver: claude, command: \"{0}\"}}\n  other: {{driver: claude, command: \"{0}\", env: {{FAKE_AGENT: other}}}}\nprojects: [project.yaml]\n{guard}",
         agent.display()
     );
     std::fs::write(root.join("daemon.yaml"), daemon).unwrap();
@@ -428,6 +428,11 @@ impl Fake {
 
     pub fn prompts(&self) -> Vec<String> {
         self.agent_files("prompt")
+    }
+
+    /// Each turn's agent name and arguments.
+    pub fn turns(&self) -> Vec<String> {
+        self.agent_files("args")
     }
 
     pub fn resumed_every_turn_after_the_first(&self) -> bool {

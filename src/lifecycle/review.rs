@@ -176,9 +176,7 @@ impl Job<'_> {
             "address_review",
             &[("pr_url", &pr.url), ("feedback", &describe(&feedback))],
         );
-        let report = self
-            .turn(&self.project.agent.clone(), &prompt, Session::Ticket)
-            .await?;
+        let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
         let (replies, summary) = (report.replies.clone(), report.summary.clone());
         self.accept(report, State::AwaitingReview).await?;
         self.ticket.fix_rounds = 0;

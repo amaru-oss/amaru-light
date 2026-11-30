@@ -46,6 +46,10 @@ enum Command {
         /// Analyze the issue and comment on it instead of implementing it.
         #[arg(long)]
         analyze: bool,
+        /// The agent to work on it, by its name in the daemon file, instead
+        /// of the project's default.
+        #[arg(long)]
+        agent: Option<String>,
     },
     /// Work through the open issues of a milestone, then stop.
     Drain {
@@ -72,6 +76,13 @@ enum Command {
         #[arg(long)]
         file: Option<PathBuf>,
     },
+    /// Switch a ticket to another agent, by its name in the daemon file. It
+    /// takes over at the next agent turn, in a new session that starts from
+    /// the commits made so far.
+    Agent { ticket: i64, agent: String },
+    /// Choose the agent new tickets of a project get, instead of the one in
+    /// the project file; without an agent, go back to that one.
+    DefaultAgent { repo: String, agent: Option<String> },
     /// Stop working on a ticket.
     Cancel { ticket: i64 },
     /// Delete the worktrees, build output and all, that no unfinished ticket
@@ -113,7 +124,8 @@ async fn dispatch(cli: Cli) -> Result<()> {
             issue,
             now,
             analyze,
-        } => Box::pin(claim(svc, &issue, now, analyze)).await,
+            agent,
+        } => Box::pin(claim(svc, &issue, now, analyze, agent.as_deref())).await,
         Command::Drain { repo, milestone } => {
             run(svc, Intake::Milestone { repo, milestone }, false).await
         }
@@ -124,6 +136,8 @@ async fn dispatch(cli: Cli) -> Result<()> {
             message,
             file,
         } => guide(&svc, ticket, &message, file.as_deref()).await,
+        Command::Agent { ticket, agent } => switch_agent(&svc, ticket, &agent),
+        Command::DefaultAgent { repo, agent } => default_agent(&svc, &repo, agent.as_deref()),
         Command::Cancel { ticket } => cancel(&svc, ticket),
         Command::Clean { blocked, dry_run } => clean(&svc, blocked, dry_run).await,
         Command::Doctor => Ok(()),
@@ -177,8 +191,14 @@ async fn run(svc: Arc<Services>, intake: Intake, web: bool) -> Result<()> {
     result
 }
 
-async fn claim(svc: Arc<Services>, reference: &str, now: bool, analyze: bool) -> Result<()> {
-    match actions::claim(&svc, reference, analyze).await? {
+async fn claim(
+    svc: Arc<Services>,
+    reference: &str,
+    now: bool,
+    analyze: bool,
+    agent: Option<&str>,
+) -> Result<()> {
+    match actions::claim(&svc, reference, analyze, agent).await? {
         Claimed::Queued(t) => println!("queued {} as ticket {}", t.reference(), t.id),
         Claimed::Exists(t) => println!(
             "{} already has an unfinished ticket: {} ({})",
@@ -190,6 +210,18 @@ async fn claim(svc: Arc<Services>, reference: &str, now: bool, analyze: bool) ->
     if now {
         return run(svc, Intake::Manual, false).await;
     }
+    Ok(())
+}
+
+fn switch_agent(svc: &Services, ticket: i64, agent: &str) -> Result<()> {
+    actions::choose_agent(svc, ticket, agent, "command line")?;
+    println!("ticket {ticket} works with {agent} from its next agent turn");
+    Ok(())
+}
+
+fn default_agent(svc: &Services, repo: &str, agent: Option<&str>) -> Result<()> {
+    let now = actions::choose_default_agent(svc, repo, agent)?;
+    println!("new tickets of {repo} get {now}");
     Ok(())
 }
 
