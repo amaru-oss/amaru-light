@@ -88,6 +88,35 @@ async fn removing_the_blocked_label_resumes_and_closing_cancels() {
 }
 
 #[tokio::test]
+async fn merging_the_pull_request_closes_the_issue_and_finishes_the_ticket() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let worktree = fake.svc.store.recent(1).unwrap()[0].worktree.clone();
+    let worktree = worktree.unwrap();
+    // "Closes #1" in the pull request closes the issue when it merges.
+    fake.forge.merge();
+    fake.forge.update_issue(1, |i| i.open = false);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Done)]);
+    assert!(!worktree.exists());
+}
+
+#[tokio::test]
+async fn closing_the_issue_of_an_unmerged_pull_request_cancels() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    fake.forge.update_issue(1, |i| i.open = false);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Cancelled)]);
+}
+
+#[tokio::test]
 async fn a_milestone_drain_stops_when_nothing_is_left() {
     let fake = Fake::new("").await;
     fake.forge

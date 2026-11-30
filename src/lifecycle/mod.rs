@@ -22,7 +22,7 @@ use anyhow::{Context, Result};
 use serde_json::json;
 use std::{fmt, path::PathBuf, sync::Arc};
 
-pub use review::poll_review;
+pub use review::{finish, poll_review};
 
 /// Marks an issue the daemon is working on.
 pub const WORKING_LABEL: &str = "amaru:working";
