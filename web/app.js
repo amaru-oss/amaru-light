@@ -568,6 +568,7 @@ function projectCard(p, names) {
           ? [" ", h("span", { class: "state blocked" }, `${p.waiting_for_sign_in.join(", ")} not signed in`)]
           : null, note]),
       fact("Picks up labels", p.labels.length ? p.labels.map((l) => h("span", { class: "tag" }, l)) : "—"),
+      fact("Analyzes label", p.analyze_label ? h("span", { class: "tag" }, p.analyze_label) : "—"),
       fact("Picks up assignee", p.assignee || "—"),
       fact("Checks", p.checks.length ? p.checks.map((c) => h("span", { class: "tag" }, c)) : "—"),
       fact("Self-review", label(p.self_review.replace(/([a-z])([A-Z])/g, "$1_$2"))),
