@@ -278,25 +278,40 @@ impl Job<'_> {
         }
     }
 
-    /// `#42`, or the Jira key, for prompts.
+    /// `#42`, the Jira key, or `owner/name#42` when the tickets come from
+    /// another repository, for prompts.
     pub(super) fn issue_name(&self) -> String {
         let t = &self.ticket;
-        t.key.clone().unwrap_or_else(|| format!("#{}", t.number))
+        match (&t.key, &self.project.tickets_from) {
+            (Some(key), _) => key.clone(),
+            (None, Some(from)) => format!("{from}#{}", t.number),
+            (None, None) => format!("#{}", t.number),
+        }
+    }
+
+    /// Where the agent reads the issue as it is now.
+    fn latest(&self) -> String {
+        let t = &self.ticket;
+        match (&t.key, &self.project.tickets_from) {
+            (Some(_), _) => format!(
+                "The issue as it reads now, with its comments:\n\n{}",
+                t.body
+            ),
+            (None, Some(from)) => format!(
+                "Read its latest comments with\n`gh issue view {n} --repo {from} --comments`, or `gh pr view {n} --repo {from} --comments` for a pull request.",
+                n = t.number
+            ),
+            (None, None) => format!(
+                "Read the issue's latest comments with\n`gh issue view {} --repo {} --comments`.",
+                t.number, t.repo
+            ),
+        }
     }
 
     /// Placeholders that describe the ticket's issue and branch.
     pub(super) fn issue_vars(&self) -> Vec<(String, String)> {
         let t = &self.ticket;
-        let latest = match &t.key {
-            Some(_) => format!(
-                "The issue as it reads now, with its comments:\n\n{}",
-                t.body
-            ),
-            None => format!(
-                "Read the issue's latest comments with\n`gh issue view {} --repo {} --comments`.",
-                t.number, t.repo
-            ),
-        };
+        let latest = self.latest();
         let conventions = t.key.as_ref().map_or_else(String::new, |key| {
             format!(
                 "\n- The issue is {key} in Jira. Start the subject of every commit message with `{key}: `, as the project requires."
@@ -304,6 +319,7 @@ impl Job<'_> {
         });
         vec![
             ("repo".into(), t.repo.clone()),
+            ("source".into(), self.project.tickets_repo().to_owned()),
             ("number".into(), t.number.to_string()),
             ("issue".into(), self.issue_name()),
             ("latest".into(), latest),

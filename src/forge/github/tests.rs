@@ -49,6 +49,19 @@ async fn merges_label_and_assignee_selectors_without_prs() {
 }
 
 #[tokio::test]
+async fn takes_pull_requests_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path()).with_pull_requests();
+    let selector = Selector {
+        labels: vec!["amaru".into()],
+        assignee: None,
+    };
+    let issues = gh.eligible("me/app", &selector).await.unwrap();
+    let numbers: Vec<u64> = issues.iter().map(|i| i.number).collect();
+    assert_eq!(numbers, [1, 9]);
+}
+
+#[tokio::test]
 async fn collects_feedback_and_failed_checks() {
     let dir = tempfile::tempdir().unwrap();
     let gh = fake(dir.path());

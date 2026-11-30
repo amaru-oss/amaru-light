@@ -129,6 +129,7 @@ fn project(svc: &Services, p: &ProjectSettings) -> Value {
         "repo": p.repo,
         "fork": p.fork,
         "jira": p.jira.as_ref().map(|j| format!("{} ({})", j.project, j.url)),
+        "tickets_from": p.tickets_from,
         "base_branch": p.base_branch,
         "agent": agent,
         "configured_agent": p.agent,

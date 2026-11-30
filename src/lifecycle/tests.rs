@@ -585,3 +585,21 @@ async fn refuses_an_unknown_agent_and_finished_tickets() {
     crate::actions::cancel(&fake.svc, ticket.id).unwrap();
     assert!(crate::actions::choose_agent(&fake.svc, ticket.id, "other", "web").is_err());
 }
+
+#[tokio::test]
+async fn writes_tests_for_an_item_of_another_repository() {
+    let fake = Fake::with_project("", "tickets_from: org/lib\n").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let worktree = ticket.worktree.clone().unwrap();
+    assert_eq!(file(&worktree, "tests.txt"), "tested\n");
+    let prompt = &fake.prompts()[0];
+    assert!(prompt.contains("This repository holds the tests for org/lib, and org/lib#1"));
+    assert!(prompt.contains("gh pr diff 1 --repo org/lib"));
+    assert!(prompt.contains("gh issue view 1 --repo org/lib --comments"));
+    let forge = fake.forge.state();
+    assert_eq!(forge.prs[0].title, "Tests for org/lib#1: Add a feature");
+    assert!(forge.prs[0].body.starts_with("Tests for org/lib#1\n"));
+    let last = &forge.comments.last().unwrap().1;
+    assert!(last.starts_with("Amaru opened"), "{last}");
+}

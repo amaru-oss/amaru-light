@@ -20,7 +20,8 @@ pub enum Claimed {
 }
 
 /// Find the project and number of `owner/name#42`, a GitHub issue URL, or a
-/// Jira key such as `CAMEL-12345` or its URL.
+/// Jira key such as `CAMEL-12345` or its URL. An issue of a repository that
+/// another project takes its tickets from goes to that project.
 fn resolve<'a>(svc: &'a Services, reference: &str) -> Result<(&'a ProjectSettings, u64)> {
     let reference = reference.trim();
     if let Some(found) = svc.settings.jira_issue(reference) {
@@ -28,10 +29,15 @@ fn resolve<'a>(svc: &'a Services, reference: &str) -> Result<(&'a ProjectSetting
     }
     let (repo, number) = parse_issue(reference)
         .context("expected an issue as owner/name#number, or a Jira key such as CAMEL-12345")?;
+    // A repository that is a project of its own claims its issues there.
     let project = svc
         .settings
         .project(&repo)
+        .or_else(|| svc.settings.tests_for(&repo))
         .with_context(|| format!("{repo} is not a configured project"))?;
+    if let Some(from) = &project.tickets_from {
+        bail!("{repo} takes its tickets from {from}: claim {from}#{number} instead");
+    }
     if let Some(jira) = &project.jira {
         bail!(
             "{repo} takes its tickets from Jira: claim {} instead",

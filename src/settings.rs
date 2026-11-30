@@ -555,6 +555,11 @@ pub struct ProjectSettings {
     /// Take this project's tickets from Jira instead of GitHub issues.
     #[serde(default)]
     pub jira: Option<JiraSettings>,
+    /// Take this project's tickets from the issues and pull requests of
+    /// another GitHub repository, `owner/name`, and write tests for them
+    /// here.
+    #[serde(default)]
+    pub tickets_from: Option<String>,
     #[serde(default)]
     pub intake: IntakeSettings,
     /// Name of the agent in the daemon file.
@@ -588,11 +593,17 @@ impl ProjectSettings {
         names
     }
 
+    /// The GitHub repository the tickets come from: `tickets_from`, or the
+    /// project itself.
+    pub fn tickets_repo(&self) -> &str {
+        self.tickets_from.as_deref().unwrap_or(&self.repo)
+    }
+
     /// How people name an issue: `CAMEL-12345` or `owner/name#42`.
     pub fn issue_name(&self, number: u64) -> String {
         match &self.jira {
             Some(jira) => jira.key(number),
-            None => format!("{}#{number}", self.repo),
+            None => format!("{}#{number}", self.tickets_repo()),
         }
     }
 
@@ -600,7 +611,7 @@ impl ProjectSettings {
     pub fn issue_url(&self, number: u64) -> String {
         match &self.jira {
             Some(jira) => jira.browse_url(number),
-            None => format!("https://github.com/{}/issues/{number}", self.repo),
+            None => format!("https://github.com/{}/issues/{number}", self.tickets_repo()),
         }
     }
 }
@@ -651,6 +662,26 @@ fn is_repo_name(name: &str) -> bool {
     })
 }
 
+/// The project's repository, its fork and the repository its tickets come
+/// from.
+fn validate_repos(project: &ProjectSettings) -> Result<()> {
+    let repo = &project.repo;
+    if !is_repo_name(repo) {
+        bail!("repo '{repo}' must be owner/name");
+    }
+    if let Some(fork) = &project.fork
+        && (!is_repo_name(fork) || fork.eq_ignore_ascii_case(repo))
+    {
+        bail!("{repo}: fork must be owner/name and differ from repo");
+    }
+    if let Some(from) = &project.tickets_from
+        && (!is_repo_name(from) || from.eq_ignore_ascii_case(repo) || project.jira.is_some())
+    {
+        bail!("{repo}: tickets_from must be owner/name, differ from repo, and not come with jira");
+    }
+    Ok(())
+}
+
 impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
         let daemon: DaemonSettings = read_yaml(path)?;
@@ -677,6 +708,15 @@ impl Settings {
         self.projects
             .iter()
             .find(|p| p.repo.eq_ignore_ascii_case(repo))
+    }
+
+    /// The project that takes its tickets from `repo` and writes their tests.
+    pub fn tests_for(&self, repo: &str) -> Option<&ProjectSettings> {
+        self.projects.iter().find(|p| {
+            p.tickets_from
+                .as_deref()
+                .is_some_and(|f| f.eq_ignore_ascii_case(repo))
+        })
     }
 
     /// The project and issue number of a Jira key or browse URL.
@@ -737,14 +777,7 @@ impl Settings {
 
     fn validate_project(&self, project: &ProjectSettings) -> Result<()> {
         let repo = &project.repo;
-        if !is_repo_name(repo) {
-            bail!("repo '{repo}' must be owner/name");
-        }
-        if let Some(fork) = &project.fork
-            && (!is_repo_name(fork) || fork.eq_ignore_ascii_case(repo))
-        {
-            bail!("{repo}: fork must be owner/name and differ from repo");
-        }
+        validate_repos(project)?;
         self.agent(&project.agent)?;
         if project.review.self_review == SelfReview::OtherAgent {
             let reviewer = project.review.reviewer_agent.as_deref();
@@ -854,6 +887,20 @@ mod tests {
             .is_err()
         );
         assert!(load(DAEMON, "repo: me/demo\nagent: claude\n").is_err());
+    }
+
+    #[test]
+    fn reads_projects_that_take_tickets_from_another_repository() {
+        let tests = "repo: org/lib-tests\nagent: claude\ntickets_from: org/lib\nintake: {labels: [needs-test]}\n";
+        let settings = load(DAEMON, tests).unwrap();
+        let project = &settings.projects[0];
+        assert_eq!(project.tickets_repo(), "org/lib");
+        assert_eq!(project.issue_name(4), "org/lib#4");
+        assert_eq!(project.issue_url(4), "https://github.com/org/lib/issues/4");
+        assert_eq!(settings.tests_for("Org/Lib").unwrap().repo, "org/lib-tests");
+        assert!(settings.tests_for("org/lib-tests").is_none());
+        assert!(load(DAEMON, &tests.replace("org/lib\n", "lib\n")).is_err());
+        assert!(load(DAEMON, &tests.replace("org/lib\n", "org/lib-tests\n")).is_err());
     }
 
     #[test]
