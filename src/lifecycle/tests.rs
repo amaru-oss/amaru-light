@@ -700,3 +700,113 @@ async fn blocks_a_branch_with_main_merged_in() {
     assert!(ticket.reason.unwrap().contains("merge commit"));
     assert!(!pushed_onto_main(&fake, &branch).await);
 }
+
+/// Run the review turn of a ticket that has feedback, and stop there, as
+/// when the operator interrupts the job before the checks are done.
+async fn review_turn_only(fake: &Fake, ticket: Ticket) -> Ticket {
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    let next = Box::pin(job.address_review()).await.unwrap();
+    job.transition(next).unwrap();
+    job.into_ticket()
+}
+
+#[tokio::test]
+async fn skipped_checks_after_a_rebase_still_push_and_answer() {
+    // The checks fail on the rebased branch: they must not run.
+    let fake = Fake::new("test ! -f other.txt").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    fake.upstream_commit("other.txt", "theirs\n").await;
+    fake.forge.add_feedback(rebase_review());
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = review_turn_only(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Checking);
+    assert!(ticket.review.is_some() && ticket.lease.is_some());
+    assert!(!pushed_onto_main(&fake, &branch).await);
+    let skipped = crate::actions::skip_checks(&fake.svc, ticket.id, "web")
+        .await
+        .unwrap();
+    let ticket = drive(&fake, skipped).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.handled_feedback, ["review-5"]);
+    assert!(pushed_onto_main(&fake, &branch).await);
+    assert!(has_event(&fake, &ticket, "CHECKS_SKIPPED"));
+    assert!(!has_event(&fake, &ticket, "CHECK_FAILED"));
+    assert!(
+        ticket.review.is_none() && ticket.lease.is_none() && ticket.checks_skipped_by.is_none()
+    );
+    let last = fake.forge.state().comments.last().unwrap().1.clone();
+    assert!(
+        last.starts_with("Amaru addressed the latest feedback"),
+        "{last}"
+    );
+    assert!(last.contains("skipped the project checks"), "{last}");
+    // The next checks run again.
+    assert!(!fake.svc.store.wants_check_skip(ticket.id).unwrap());
+}
+
+#[tokio::test]
+async fn guidance_during_a_review_round_pushes_the_rebase_and_answers() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    fake.upstream_commit("feature.txt", "theirs\n").await;
+    fake.forge.add_feedback(rebase_review());
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = review_turn_only(&fake, ticket).await;
+    crate::actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.handled_feedback, ["review-5"]);
+    assert!(pushed_onto_main(&fake, &branch).await);
+    let show = format!("{branch}:guided.txt");
+    assert!(fake.upstream_git(&["show", &show]).await.is_ok());
+    let guided = fake.prompts().last().unwrap().clone();
+    assert!(guided.contains("stepped in on your work"));
+    assert!(guided.contains("rebase onto `upstream/main`"));
+    // The round is over: the same review is not addressed again.
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+}
+
+#[tokio::test]
+async fn unblocking_a_failed_rebase_push_forces_it() {
+    // A ticket from before leases were kept: the push of its rebase failed.
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    fake.upstream_commit("feature.txt", "theirs\n").await;
+    fake.forge.add_feedback(rebase_review());
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let mut ticket = review_turn_only(&fake, ticket).await;
+    ticket.lease = None;
+    ticket.state = State::Publishing;
+    fake.svc.store.save(&ticket).unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(pushed_onto_main(&fake, &branch).await);
+}
+
+#[tokio::test]
+async fn skipping_checks_continues_a_ticket_blocked_on_them() {
+    let fake = Fake::new("false").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.blocked_from, Some(State::Checking));
+    let skipped = crate::actions::skip_checks(&fake.svc, ticket.id, "command line")
+        .await
+        .unwrap();
+    assert_eq!(skipped.state, State::Checking);
+    let ticket = drive(&fake, skipped).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let body = fake.forge.state().prs[0].body.clone();
+    assert!(body.contains("skipped the project checks"), "{body}");
+    assert!(!body.contains("passed"), "{body}");
+    // Nothing is left to skip while the pull request waits for review.
+    assert!(
+        crate::actions::skip_checks(&fake.svc, ticket.id, "web")
+            .await
+            .is_err()
+    );
+}

@@ -32,6 +32,7 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/tickets/{id}/events", get(events))
         .route("/api/tickets/{id}/unblock", post(unblock))
         .route("/api/tickets/{id}/guide", post(guide))
+        .route("/api/tickets/{id}/skip-checks", post(skip_checks))
         .route("/api/tickets/{id}/cancel", post(cancel))
         .route("/api/tickets/{id}/agent", post(choose_agent))
         .route("/api/projects/agent", post(default_agent))
@@ -238,6 +239,14 @@ async fn claim(State(web): State<Web>, Json(body): Json<ClaimBody>) -> Response 
 async fn unblock(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<TicketView> {
     load(&web, id)?;
     actions::resume(&web.svc, id)
+        .await
+        .map_err(|e| ApiError::rejected(&e))?;
+    Ok(Json(load(&web, id)?))
+}
+
+async fn skip_checks(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<TicketView> {
+    load(&web, id)?;
+    actions::skip_checks(&web.svc, id, "web")
         .await
         .map_err(|e| ApiError::rejected(&e))?;
     Ok(Json(load(&web, id)?))

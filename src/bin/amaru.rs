@@ -76,6 +76,10 @@ enum Command {
         #[arg(long)]
         file: Option<PathBuf>,
     },
+    /// Skip a ticket's checks once: the next time they would run, the
+    /// ticket goes on as if they passed. Running checks stop, and a ticket
+    /// blocked on failing checks continues.
+    SkipChecks { ticket: i64 },
     /// Switch a ticket to another agent, by its name in the daemon file. It
     /// takes over at the next agent turn, in a new session that starts from
     /// the commits made so far.
@@ -129,18 +133,27 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Command::Drain { repo, milestone } => {
             run(svc, Intake::Milestone { repo, milestone }, false).await
         }
-        Command::Status { ticket } => status(&svc, ticket),
-        Command::Unblock { ticket } => resume(&svc, ticket).await,
+        Command::Clean { blocked, dry_run } => clean(&svc, blocked, dry_run).await,
+        Command::Doctor => Ok(()),
+        other => operate(&svc, other).await,
+    }
+}
+
+/// The commands that act on one ticket or project for the operator.
+async fn operate(svc: &Services, command: Command) -> Result<()> {
+    match command {
+        Command::Status { ticket } => status(svc, ticket),
+        Command::Unblock { ticket } => resume(svc, ticket).await,
         Command::Guide {
             ticket,
             message,
             file,
-        } => guide(&svc, ticket, &message, file.as_deref()).await,
-        Command::Agent { ticket, agent } => switch_agent(&svc, ticket, &agent),
-        Command::DefaultAgent { repo, agent } => default_agent(&svc, &repo, agent.as_deref()),
-        Command::Cancel { ticket } => cancel(&svc, ticket),
-        Command::Clean { blocked, dry_run } => clean(&svc, blocked, dry_run).await,
-        Command::Doctor => Ok(()),
+        } => guide(svc, ticket, &message, file.as_deref()).await,
+        Command::SkipChecks { ticket } => skip_checks(svc, ticket).await,
+        Command::Agent { ticket, agent } => switch_agent(svc, ticket, &agent),
+        Command::DefaultAgent { repo, agent } => default_agent(svc, &repo, agent.as_deref()),
+        Command::Cancel { ticket } => cancel(svc, ticket),
+        _ => unreachable!("dispatch runs the other commands"),
     }
 }
 
@@ -249,6 +262,15 @@ fn status(svc: &Services, ticket: Option<i64>) -> Result<()> {
 async fn resume(svc: &Services, id: i64) -> Result<()> {
     let ticket = actions::resume(svc, id).await?;
     println!("ticket {id} continues from {}", ticket.state);
+    Ok(())
+}
+
+async fn skip_checks(svc: &Services, id: i64) -> Result<()> {
+    let ticket = actions::skip_checks(svc, id, "command line").await?;
+    println!(
+        "ticket {id} ({}) skips its next checks, at the daemon's next poll",
+        ticket.state
+    );
     Ok(())
 }
 

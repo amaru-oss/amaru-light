@@ -2,9 +2,9 @@
 
 use super::{BLOCKED_LABEL, Job, Services, WORKING_LABEL, blocked, try_label, turn::Session};
 use crate::{
-    forge::{Feedback, FeedbackKind, PullRequest},
+    forge::{Feedback, FeedbackKind, PullRequest, Target},
     settings::ProjectSettings,
-    ticket::{State, Ticket},
+    ticket::{ReviewRound, State, Ticket},
 };
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -188,7 +188,11 @@ fn start_addressing(svc: &Services, ticket: &mut Ticket) -> Result<()> {
 }
 
 impl Job<'_> {
-    /// Resume the session with the new feedback, verify, push and reply.
+    /// Resume the session with the new feedback. The change then goes
+    /// through the checks and is published like any other: the round is
+    /// kept on the ticket until the branch is pushed and the feedback
+    /// answered, so an interruption on the way (guidance, skipped checks, a
+    /// restart) does not lose it.
     pub(super) async fn address_review(&mut self) -> Result<State> {
         let number = self
             .ticket
@@ -197,24 +201,35 @@ impl Job<'_> {
         let pr = self.svc.forge.pr(&self.ticket.repo, number).await?;
         let feedback = Box::pin(self.screened_feedback(&pr)).await?;
         if feedback.is_empty() {
+            self.ticket.review = None;
             return Ok(State::AwaitingReview);
         }
+        let prompt = self.start_round(&pr, feedback).await?;
+        let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
+        let replies = report.replies.clone();
+        let next = self.accept(report, State::Checking).await?;
+        if let Some(round) = self.ticket.review.as_mut() {
+            round.replies = replies;
+        }
+        self.require_finished_history().await?;
+        self.commit_leftovers("Address review feedback").await?;
+        self.ticket.fix_rounds = 0;
+        Ok(next)
+    }
+
+    /// Count the round, fetch the base and keep the round on the ticket;
+    /// the prompt for the agent's turn.
+    async fn start_round(&mut self, pr: &PullRequest, feedback: Vec<Feedback>) -> Result<String> {
         self.acknowledge(&feedback).await?;
         self.next_review_round()?;
-        let pushed = self.refresh().await?;
-        let prompt = self.review_prompt(&pr, &feedback)?;
-        let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
-        let (replies, summary) = (report.replies.clone(), report.summary.clone());
-        self.accept(report, State::AwaitingReview).await?;
-        self.require_finished_history().await?;
-        self.ticket.fix_rounds = 0;
-        while self.check_until_green().await? {}
-        self.commit_and_push(pushed.as_deref()).await?;
-        self.reply(number, &feedback, &replies, &summary).await?;
-        self.ticket
-            .handled_feedback
-            .extend(feedback.into_iter().map(|f| f.id));
-        Ok(State::AwaitingReview)
+        self.refresh().await?;
+        let prompt = self.review_prompt(pr, &feedback)?;
+        self.ticket.review = Some(ReviewRound {
+            feedback,
+            replies: Vec::new(),
+        });
+        self.save()?;
+        Ok(prompt)
     }
 
     fn review_prompt(&self, pr: &PullRequest, feedback: &[Feedback]) -> Result<String> {
@@ -232,18 +247,27 @@ impl Job<'_> {
     }
 
     /// Fetch the latest base, so that the agent can rebase onto it, and
-    /// return the commit the branch is at on `origin` before the agent turn.
-    async fn refresh(&self) -> Result<Option<String>> {
+    /// remember the commit the branch is at on `origin` before the agent
+    /// turn: the lease a rewritten branch is pushed with.
+    pub(super) async fn refresh(&mut self) -> Result<()> {
         self.ensure_remotes().await?;
         self.svc.workspace.sync(&self.target()).await?;
-        let branch = self.ticket.branch.clone().context("ticket has no branch")?;
-        self.svc.workspace.pushed(&self.worktree()?, &branch).await
+        if self.ticket.lease.is_none() {
+            let branch = self.ticket.branch.clone().context("ticket has no branch")?;
+            self.ticket.lease = self
+                .svc
+                .workspace
+                .pushed(&self.worktree()?, &branch)
+                .await?;
+            self.save()?;
+        }
+        Ok(())
     }
 
     /// Stop the ticket when the agent left a rebase or merge half done, or
     /// put merge commits on the branch: branches are rebased onto their
     /// base, never merged with it.
-    async fn require_finished_history(&self) -> Result<()> {
+    pub(super) async fn require_finished_history(&self) -> Result<()> {
         let worktree = self.worktree()?;
         if let Some(what) = self.svc.workspace.unfinished(&worktree).await? {
             return Err(blocked(format!(
@@ -287,52 +311,52 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// One check-and-fix round; true while another round is needed.
-    async fn check_until_green(&mut self) -> Result<bool> {
-        match self.check().await? {
-            State::Checking => Ok(true),
-            _ => Ok(false),
-        }
-    }
-
-    /// Commit what is left and push. A branch the agent rewrote, as by a
-    /// rebase onto the base, replaces the one on `origin` only while that is
-    /// still at `pushed`, where it was before the turn.
-    async fn commit_and_push(&self, pushed: Option<&str>) -> Result<()> {
+    /// Push the branch. A branch the agent rewrote, as by a rebase onto the
+    /// base, replaces the one on `origin` only while that is still at the
+    /// lease, where it was before the agent changed it: work someone else
+    /// pushed meanwhile is never lost.
+    pub(super) async fn push_branch(&mut self, target: &Target, branch: &str) -> Result<()> {
         let worktree = self.worktree()?;
-        self.require_finished_history().await?;
-        self.svc
-            .workspace
-            .commit_leftovers(&worktree, "Address review feedback")
-            .await?;
-        let branch = self.ticket.branch.clone().context("ticket has no branch")?;
-        self.ensure_remotes().await?;
         let workspace = &self.svc.workspace;
-        match pushed {
-            Some(old) if !workspace.contains(&worktree, old).await? => {
+        match workspace.pushed(&worktree, branch).await? {
+            Some(tip) if !workspace.contains(&worktree, &tip).await? => {
+                // A ticket from before leases were kept: what origin has now.
+                let expected = self.ticket.lease.clone().unwrap_or(tip);
                 self.log("pushing the rebased branch");
                 workspace
-                    .force_push(&worktree, &self.target(), &branch, old)
-                    .await
+                    .force_push(&worktree, target, branch, &expected)
+                    .await?;
             }
-            _ => workspace.push(&worktree, &self.target(), &branch).await,
+            _ => workspace.push(&worktree, target, branch).await?,
         }
+        self.ticket.lease = None;
+        self.save()
     }
 
-    async fn reply(
-        &self,
-        pr: u64,
-        feedback: &[Feedback],
-        replies: &[crate::contract::Reply],
-        summary: &str,
-    ) -> Result<()> {
+    /// Answer the review round that was just pushed, and mark its feedback
+    /// handled. The round is cleared first: a failure to answer must not
+    /// make the agent address the same feedback again.
+    pub(super) async fn answer_review(&mut self, pr: u64) -> Result<()> {
+        let Some(round) = self.ticket.review.take() else {
+            return Ok(());
+        };
+        self.ticket
+            .handled_feedback
+            .extend(round.feedback.iter().map(|f| f.id.clone()));
+        self.save()?;
         let repo = &self.ticket.repo;
-        for item in feedback {
-            if let Some(reply) = replies.iter().find(|r| r.thread_id == item.id) {
+        for item in &round.feedback {
+            if let Some(reply) = round.replies.iter().find(|r| r.thread_id == item.id) {
                 self.svc.forge.reply(repo, pr, item, &reply.body).await?;
             }
         }
-        let note = format!("Amaru addressed the latest feedback:\n\n{summary}");
+        let summary = self.ticket.summary.clone().unwrap_or_default();
+        let skipped = if self.ticket.checks_skipped_by.is_some() {
+            "\n\nThe person who runs Amaru skipped the project checks for this change."
+        } else {
+            ""
+        };
+        let note = format!("Amaru addressed the latest feedback:\n\n{summary}{skipped}");
         self.svc.source.comment(repo, pr, &note).await
     }
 }

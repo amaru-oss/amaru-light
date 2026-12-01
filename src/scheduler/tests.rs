@@ -204,6 +204,36 @@ async fn guidance_stops_a_running_agent_and_restarts_it_with_the_guidance() {
     assert!(prompts[1].contains("Try the other way"));
 }
 
+#[tokio::test]
+async fn skipping_checks_stops_them_and_the_ticket_goes_on() {
+    let fake = Fake::new("sleep 30").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    scheduler.tick().await.unwrap();
+    let mut ticket = None;
+    for _ in 0..200 {
+        ticket = fake.svc.store.open_ticket("me/app", 1).unwrap();
+        if ticket.as_ref().is_some_and(|t| t.state == State::Checking) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ticket = ticket.unwrap();
+    assert_eq!(ticket.state, State::Checking);
+    crate::actions::skip_checks(&fake.svc, ticket.id, "web")
+        .await
+        .unwrap();
+    // This poll stops the checks; the next one goes on without them.
+    settle(&scheduler).await;
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    assert!(events.iter().any(|e| e.kind == "INTERRUPTED"));
+    assert_eq!(states(&fake), [(1, State::Checking)]);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    assert!(events.iter().any(|e| e.kind == "CHECKS_SKIPPED"));
+}
+
 fn sign_out(fake: &Fake, out: bool) {
     let flag = fake.dir.path().join("agent/signed-out");
     if out {

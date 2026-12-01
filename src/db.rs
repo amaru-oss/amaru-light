@@ -39,6 +39,14 @@ CREATE TABLE IF NOT EXISTS guidance (
     delivered_at TEXT
 );
 CREATE INDEX IF NOT EXISTS guidance_ticket ON guidance (ticket_id, delivered_at);
+CREATE TABLE IF NOT EXISTS check_skips (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER NOT NULL REFERENCES tickets (id),
+    at TEXT NOT NULL,
+    by TEXT NOT NULL,
+    used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS check_skips_ticket ON check_skips (ticket_id, used_at);
 CREATE TABLE IF NOT EXISTS agent_choices (
     scope TEXT PRIMARY KEY,
     agent TEXT NOT NULL,
@@ -347,6 +355,53 @@ impl Store {
                 )?;
             }
             Ok(())
+        })
+    }
+
+    /// Ask for the ticket's next checks to be skipped, kept apart from the
+    /// ticket row for the same reason as guidance.
+    pub fn add_check_skip(&self, ticket: i64, by: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO check_skips (ticket_id, at, by) VALUES (?1, ?2, ?3)",
+                params![ticket, now(), by],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Whether the operator asked to skip the ticket's checks, and the
+    /// request is not used yet.
+    pub fn wants_check_skip(&self, ticket: i64) -> Result<bool> {
+        self.with(|c| {
+            let count: i64 = c.query_row(
+                "SELECT COUNT(*) FROM check_skips WHERE ticket_id = ?1 AND used_at IS NULL",
+                [ticket],
+                |r| r.get(0),
+            )?;
+            Ok(count > 0)
+        })
+    }
+
+    /// Use up the requests to skip the ticket's checks; who asked, when
+    /// anyone did.
+    pub fn take_check_skip(&self, ticket: i64) -> Result<Option<String>> {
+        self.with(|c| {
+            let by: Option<String> = c
+                .query_row(
+                    "SELECT by FROM check_skips WHERE ticket_id = ?1 AND used_at IS NULL
+                     ORDER BY id DESC LIMIT 1",
+                    [ticket],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if by.is_some() {
+                c.execute(
+                    "UPDATE check_skips SET used_at = ?1 WHERE ticket_id = ?2 AND used_at IS NULL",
+                    params![now(), ticket],
+                )?;
+            }
+            Ok(by)
         })
     }
 
