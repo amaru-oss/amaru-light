@@ -281,6 +281,12 @@ impl<'a> Job<'a> {
             self.log("stopped the agent to give it the operator's guidance");
             return self.event("INTERRUPTED", &json!({ "for": "guidance" }));
         }
+        let skipped = self.ticket.state == State::Checking
+            && self.svc.store.wants_check_skip(self.ticket.id)?;
+        if !cancelled && skipped {
+            self.log("stopped the checks, which the operator skipped");
+            return self.event("INTERRUPTED", &json!({ "for": "skipped checks" }));
+        }
         self.transition(State::Cancelled)
     }
 

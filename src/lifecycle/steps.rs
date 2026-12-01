@@ -1,4 +1,4 @@
-//! The steps from a claimed issue to an open pull request.
+//! The steps from a laimed issue to an open pull request.
 
 use super::{Job, WORKING_LABEL, blocked, try_label, turn::Session, turn::as_refs};
 use crate::{
@@ -185,13 +185,29 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// Run the checks; on failure, resume the session to fix them.
+    /// Use up the operator's request to skip the checks; true when there was one.
+    fn skip_checks(&mut self) -> Result<bool> {
+        let Some(by) = self.svc.store.take_check_skip(self.ticket.id)? else {
+            return Ok(false);
+        };
+        self.log("skipping the checks, as the operator asked");
+        self.event("CHECKS_SKIPPED", &serde_json::json!({ "by": by }))?;
+        self.ticket.checks_skipped_by = Some(by);
+        Ok(true)
+    }
+
+    /// Run the checks, unless the operator skipped them; on failure, resume
+    /// the session to fix them.
     pub(super) async fn check(&mut self) -> Result<State> {
+        if self.skip_checks()? {
+            return Ok(self.after_checks());
+        }
         let worktree = self.worktree()?;
         let cancel = self.cancel.clone();
         self.log("running the checks");
         let Some(failure) = checks::run(&self.project.checks, &worktree, cancel).await? else {
             self.log("checks passed");
+            self.ticket.checks_skipped_by = None;
             return Ok(self.after_checks());
         };
         self.log(&format!(
@@ -199,7 +215,12 @@ impl Job<'_> {
             failure.name, failure.exit
         ));
         self.event("CHECK_FAILED", &serde_json::to_value(&failure)?)?;
-        self.next_fix_round(&failure)?;
+        self.fix_checks(&failure).await
+    }
+
+    /// Resume the session to fix a failing check.
+    async fn fix_checks(&mut self, failure: &checks::Failure) -> Result<State> {
+        self.next_fix_round(failure)?;
         let what = format!("the output of `{}`", failure.name);
         Box::pin(self.screen_or_block(GuardInput::Checks, &what, &failure.output)).await?;
         let vars = [
@@ -244,25 +265,31 @@ impl Job<'_> {
         Ok(next)
     }
 
-    /// Push the branch and open (or find) the pull request.
+    /// Push the branch and open (or find) the pull request. On a branch
+    /// that has a pull request already, this ends a review round or a
+    /// guidance turn: a rebased branch replaces the one on `origin`, and the
+    /// feedback the round addressed is answered.
     pub(super) async fn publish(&mut self) -> Result<State> {
+        if self.ticket.pr_number.is_some() {
+            self.require_finished_history().await?;
+        }
         self.commit_leftovers("Complete the agent's changes")
             .await?;
         let target = self.target();
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
         self.ensure_remotes().await?;
-        self.svc
-            .workspace
-            .push(&self.worktree()?, &target, &branch)
-            .await?;
+        self.push_branch(&target, &branch).await?;
         let pr = self.ensure_pr(&target, &branch).await?;
         let known = self.ticket.pr_number == Some(pr.number);
         self.ticket.pr_number = Some(pr.number);
         self.save()?;
         if known {
-            // Published again, after guidance: the issue already links it.
+            // Published again: the issue already links the pull request.
+            self.answer_review(pr.number).await?;
+            self.ticket.checks_skipped_by = None;
             return Ok(State::AwaitingReview);
         }
+        self.ticket.checks_skipped_by = None;
         let note = format!("Amaru opened {} for this issue.", pr.url);
         let (repo, number) = (&self.ticket.repo, self.ticket.number);
         self.svc.source.comment(repo, number, &note).await?;
@@ -344,17 +371,25 @@ impl Job<'_> {
                 )
             })
             .unwrap_or_default();
+        let summary = t.summary.clone().unwrap_or_default();
+        format!(
+            "{link} {}{stacked}\n\n## Summary\n{summary}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
+            self.issue_link(t.number),
+            self.verification(),
+        )
+    }
+
+    /// What the pull request says about the checks.
+    fn verification(&self) -> String {
+        if self.ticket.checks_skipped_by.is_some() {
+            return "The person who runs Amaru skipped the project checks.".into();
+        }
         let checks: Vec<String> = self
             .project
             .checks
             .iter()
             .map(|c| format!("- `{}` passed", c.run))
             .collect();
-        let summary = t.summary.clone().unwrap_or_default();
-        format!(
-            "{link} {}{stacked}\n\n## Summary\n{summary}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
-            self.issue_link(t.number),
-            checks.join("\n"),
-        )
+        checks.join("\n")
     }
 }

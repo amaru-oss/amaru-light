@@ -73,6 +73,14 @@ ticket continues with them; a running agent is stopped and resumed with
 them; a ticket waiting for review runs a turn for them, the checks, and
 pushes again. The daemon acts on them at its next poll.
 
+The agent cannot skip the project checks: the daemon runs them after every
+turn. To skip them, as for a flaky or slow check you already trust, use
+`amaru skip-checks <ticket>` or **Skip checks** on the ticket's web page.
+The next time the checks would run the ticket goes on as if they passed;
+checks that are running stop, a ticket blocked on failing checks continues,
+and the pull request (or the daemon's comment after a review round) says
+the checks were skipped. It applies once: later changes are checked again.
+
 ## Switching agents
 
 The daemon file can define several agents, for example Codex, Claude Code
@@ -110,6 +118,9 @@ does a review that asks for a rebase. The agent rebases the branch onto the
 freshly fetched base and solves the conflicts; it never merges the base into
 the branch. The daemon then pushes the rewritten branch with
 `--force-with-lease`, so it only replaces what it pushed itself.
+The round goes through the checks and is pushed and answered like any other
+change, and it is kept on the ticket until then: guidance, skipped checks or
+a restart on the way do not lose the rebase or the feedback it answers.
 A rebase left unfinished, or a merge commit on the branch, blocks the ticket.
 
 Self-review is optional per project: `off` (only act on reviews received),

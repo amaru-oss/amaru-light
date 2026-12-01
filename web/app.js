@@ -316,6 +316,13 @@ function drawTop(container, t, refresh, names) {
   if (t.state === "BLOCKED") {
     actions.append(h("button", { type: "button", onclick: (e) => act(e, t, "unblock", refresh) }, "Unblock"));
   }
+  if (canSkipChecks(t)) {
+    actions.append(h("button", {
+      type: "button",
+      title: "The ticket goes on as if the checks passed, this time only. Running checks stop; the pull request says they were skipped.",
+      onclick: (e) => act(e, t, "skip-checks", refresh),
+    }, "Skip checks"));
+  }
   if (open) {
     actions.append(h("button", { type: "button", class: "danger", onclick: (e) => act(e, t, "cancel", refresh) }, "Cancel"));
   }
@@ -336,6 +343,12 @@ function drawTop(container, t, refresh, names) {
         h("p", {}, "Blocked: the daemon needs you"),
         h("pre", {}, t.reason))
       : null);
+}
+
+/** Whether the ticket has checks ahead, or is blocked on failing ones. */
+function canSkipChecks(t) {
+  if (t.state === "BLOCKED") return t.blocked_from === "CHECKING";
+  return ["IMPLEMENTING", "CHECKING", "SELF_REVIEW", "ADDRESSING_REVIEW"].includes(t.state);
 }
 
 /** Switch the ticket to another agent. It takes over at the next agent
@@ -377,7 +390,8 @@ function drawGuide(container, t, refresh) {
   }[t.state] || "A running agent is stopped and resumed with them.";
   const field = h("textarea", { rows: 3, placeholder: "Tell the agent what to do next…", "aria-label": "Guidance for the agent" });
   const button = h("button", { type: "submit" }, "Send to agent");
-  const message = h("p", { class: "guide-note" }, `${hint} The daemon picks them up at its next poll.`);
+  const skip = canSkipChecks(t) ? " The agent cannot skip the checks: use Skip checks for that." : "";
+  const message = h("p", { class: "guide-note" }, `${hint} The daemon picks them up at its next poll.${skip}`);
   const send = async (event) => {
     event.preventDefault();
     if (!field.value.trim()) return field.focus();
@@ -485,7 +499,16 @@ function eventItem(e) {
       body = "Guidance given to the agent";
       break;
     case "INTERRUPTED":
-      body = "Stopped the agent to give it the guidance; it resumes at the next poll";
+      body = p.for === "skipped checks"
+        ? "Stopped the checks the operator skipped; the ticket goes on at the next poll"
+        : "Stopped the agent to give it the guidance; it resumes at the next poll";
+      break;
+    case "SKIP_CHECKS":
+      cls = "guidance";
+      body = `Asked to skip the checks${p.by ? ` (from the ${p.by})` : ""}`;
+      break;
+    case "CHECKS_SKIPPED":
+      body = "Skipped the checks, as the operator asked";
       break;
     case "AGENT_TEXT":
       cls = "agent-text";

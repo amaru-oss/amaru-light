@@ -165,6 +165,8 @@ with them on the poll after, a blocked ticket continues with them and a
 fresh fix budget, and a ticket waiting for review runs a turn for them, the
 checks, and pushes. Guidance sent before the agent's first turn goes into
 that turn's prompt. After the guidance turn the checks always run again.
+To get past a check, not the agent, use `amaru skip-checks <id>` or **Skip
+checks** on the web page: the agent cannot skip the checks itself.
 
 **An unblocked ticket shows as in progress but no agent runs.** Look for
 `waiting for a worker slot` in the log: every slot of `max_parallel` is taken

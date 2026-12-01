@@ -1,5 +1,6 @@
 //! Tickets and their lifecycle states.
 
+use crate::{contract::Reply, forge::Feedback};
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf};
 
@@ -173,6 +174,29 @@ pub struct Ticket {
     /// Fingerprints of texts a human let through after the guard stopped them.
     #[serde(default)]
     pub guard_allowed: Vec<String>,
+    /// The review round under way: the feedback being addressed and the
+    /// agent's replies, kept until the change is pushed and answered.
+    #[serde(default)]
+    pub review: Option<ReviewRound>,
+    /// The commit the branch had on `origin` when the agent last got it to
+    /// change, while the daemon has not pushed since. A branch the agent
+    /// rewrote, as by a rebase, replaces the one on `origin` only while
+    /// `origin` is still there.
+    #[serde(default)]
+    pub lease: Option<String>,
+    /// Who skipped the checks of the change being published, if anyone:
+    /// the operator, from the `web` or the `command line`.
+    #[serde(default)]
+    pub checks_skipped_by: Option<String>,
+}
+
+/// Review feedback the agent is addressing, until it is pushed and answered.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ReviewRound {
+    pub feedback: Vec<Feedback>,
+    /// The agent's answers to review threads, by feedback id.
+    #[serde(default)]
+    pub replies: Vec<Reply>,
 }
 
 impl Ticket {

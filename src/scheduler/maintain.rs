@@ -78,15 +78,19 @@ impl Scheduler {
         self.svc.store.event(ticket.id, "STATE", &payload)
     }
 
-    /// Stop a running ticket that was cancelled, or whose agent has new
-    /// guidance waiting: the scheduler then starts it again, guidance first.
+    /// Stop a running ticket that was cancelled, whose agent has new
+    /// guidance waiting, or whose checks the operator skipped: the scheduler
+    /// then starts it again, guidance first.
     fn forward_stop(&self, ticket: &Ticket) -> Result<()> {
         let stored = self.svc.store.get(ticket.id)?.context("ticket vanished")?;
         // Before the first agent turn there is nothing to interrupt: the
         // guidance goes into that turn's prompt.
         let early = matches!(stored.state, State::Queued | State::Preparing);
         let guided = !early && self.has_guidance(ticket)?;
-        if (stored.state == State::Cancelled || guided)
+        // Checks the operator skipped stop at once; an agent turn does not.
+        let skipped =
+            stored.state == State::Checking && self.svc.store.wants_check_skip(ticket.id)?;
+        if (stored.state == State::Cancelled || guided || skipped)
             && let Some(stop) = lock(&self.running)?.get(&ticket.id)
         {
             // The job may have finished in the meantime; nothing to stop then.

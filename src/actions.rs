@@ -159,6 +159,33 @@ pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Tick
     Ok(ticket)
 }
 
+/// Skip the ticket's checks once: the next time they would run, the ticket
+/// goes on as if they passed. Checks that are running stop at the daemon's
+/// next poll, and a ticket blocked on failing checks continues. The pull
+/// request says the checks were skipped.
+pub async fn skip_checks(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
+    let ticket = svc.store.get(id)?.context("no such ticket")?;
+    let blocked_on_checks =
+        ticket.state == State::Blocked && ticket.blocked_from == Some(State::Checking);
+    let ahead = matches!(
+        ticket.state,
+        State::Implementing | State::Checking | State::SelfReview | State::AddressingReview
+    );
+    if !(ahead || blocked_on_checks) {
+        bail!("ticket {id} is {}: it has no checks to skip", ticket.state);
+    }
+    svc.store.add_check_skip(id, by)?;
+    svc.store.event(
+        id,
+        "SKIP_CHECKS",
+        &serde_json::json!({ "by": by, "state": ticket.state }),
+    )?;
+    if blocked_on_checks {
+        return reopen(svc, ticket).await;
+    }
+    Ok(ticket)
+}
+
 /// `name` when the daemon file defines an agent by that name.
 fn known_agent<'a>(svc: &Services, name: &'a str) -> Result<&'a str> {
     let name = name.trim();

@@ -16,6 +16,9 @@ offers the same actions as the command line:
   what `amaru unblock` and `amaru cancel` do. **Guide the agent** sends it
   free-form directions, as `amaru guide` does (Ctrl+Enter or Cmd+Enter
   sends); the timeline shows them and when the agent received them.
+  **Skip checks** lets the ticket go on as if its checks passed, once, as
+  `amaru skip-checks` does: it shows while checks are ahead, and on a ticket
+  blocked on failing checks.
   **Agent** switches the ticket to another agent, as `amaru agent` does; see
   [Switching agents](../README.md#switching-agents).
 - **Projects**: the settings of each project file. **Agent** picks the agent
@@ -180,6 +183,7 @@ something are `POST` requests and must carry an `X-Amaru-Action` header
 | `GET /api/tickets/{id}/events?after={event id}` | Its events, oldest first. |
 | `POST /api/tickets/{id}/unblock` | Let a blocked ticket continue. |
 | `POST /api/tickets/{id}/guide` `{"text": "..."}` | Give the ticket's agent directions; see `amaru guide`. |
+| `POST /api/tickets/{id}/skip-checks` | Skip the ticket's next checks; see `amaru skip-checks`. |
 | `POST /api/tickets/{id}/cancel` | Cancel a ticket. |
 | `POST /api/tickets/{id}/agent` `{"agent": "claude"}` | Switch the ticket to another agent; see `amaru agent`. |
 | `POST /api/projects/agent` `{"repo": "owner/name", "agent": "claude"}` | Choose the agent new tickets of the project get; without `agent`, the project file's again. |

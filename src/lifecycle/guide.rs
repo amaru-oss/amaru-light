@@ -84,7 +84,13 @@ impl Job<'_> {
                 )
             })
             .unwrap_or_default();
-        format!("{doing}{stopped}")
+        let rebase = match (self.ticket.pr_number, self.base_ref()) {
+            (Some(_), Ok(base)) => format!(
+                "\n\nThe pull request is open. If you rebase, rebase onto `{base}`, which was just fetched, and finish the rebase; never merge `{base}` into the branch. Amaru pushes the rebased branch for you."
+            ),
+            _ => String::new(),
+        };
+        format!("{doing}{stopped}{rebase}")
     }
 
     /// Resume the agent's session with the operator's guidance, then verify
@@ -95,12 +101,22 @@ impl Job<'_> {
         vars.push(("guidance".into(), directions(&guidance)));
         vars.push(("situation".into(), self.situation(&guidance)));
         let prompt = self.svc.prompts.render("guide", &as_refs(&vars));
+        if self.ticket.pr_number.is_some() {
+            // The directions may ask for a rebase: onto the latest base, and
+            // pushed with a lease on what the pull request has now.
+            self.refresh().await?;
+        }
         self.log("giving the agent the operator's guidance");
         self.deliver(&guidance)?;
         // The operator looked at it: the fix budget starts over.
         self.ticket.fix_rounds = 0;
         let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
+        if let Some(round) = self.ticket.review.as_mut()
+            && !report.replies.is_empty()
+        {
+            round.replies.clone_from(&report.replies);
+        }
         let next = self.accept(report, State::Checking).await?;
         self.commit_leftovers("Follow the operator's guidance")
             .await?;

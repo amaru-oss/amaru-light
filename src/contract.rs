@@ -4,7 +4,7 @@
 //! writing `.amaru/result.json` in the worktree, which is validated here.
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Path of the result file, relative to the worktree.
@@ -38,7 +38,7 @@ pub enum Status {
 }
 
 /// A reply to one review thread.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     pub thread_id: String,
