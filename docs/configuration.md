@@ -307,8 +307,13 @@ intake:
 ```
 
 - The agent gets the `test` prompt: design and write the tests for
-  `org/app#N` as `org/app` is on its default branch, never a pull request's
-  branch. Checks, self-review and the review loop run in `repo` as usual.
+  `org/app#N`. For a pull request, the code under test is that pull
+  request's head, so the tests can cover a change that is not merged yet;
+  for an issue, it is `org/app` on its default branch. Checks, self-review
+  and the review loop run in `repo` as usual. A check that builds `org/app`
+  should build the same code: it can find the item's number at the start of
+  the ticket branch after `branch_prefix` (`amaru/42-title`) and ask GitHub
+  for the pull request's head (`gh api repos/org/app/pulls/42`).
 - The pull request is titled `Tests for org/app#N: <title>`, its body says
   `Tests for org/app#N` and closes nothing. The bot comments on `org/app#N`
   with its link. Labelling there needs the triage role on `org/app`; without
