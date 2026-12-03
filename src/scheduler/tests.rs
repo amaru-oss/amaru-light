@@ -459,3 +459,26 @@ async fn a_ticket_rests_after_an_error_and_recovers() {
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }
+
+#[tokio::test]
+async fn a_ticket_waits_for_its_dependency_and_then_stacks_on_it() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(2, |i| i.blocked_by = vec![1]);
+    let scheduler = scheduler(&fake, Intake::Manual);
+    fake.claim(2).await;
+    settle(&scheduler).await;
+    let waiting = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    assert_eq!(waiting.state, State::Waiting);
+    let reason = waiting.reason.unwrap();
+    assert!(reason.contains("waiting for me/app#1"), "{reason}");
+    // Still waiting: nothing commented, nothing labelled.
+    assert!(fake.forge.state().comments.is_empty());
+    fake.claim(1).await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let second = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert_eq!(second.stacked_on, Some(1));
+    assert_eq!(second.reason, None);
+}
