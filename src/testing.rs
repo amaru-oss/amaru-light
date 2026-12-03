@@ -51,6 +51,10 @@ mkdir -p .amaru
 case "$prompt" in
   *"did not accept your report"*) if [ -f "$dir/insist" ]; then cp "$dir/block" .amaru/result.json
     else echo '{"status":"done","summary":"Continued"}' > .amaru/result.json; fi ;;
+  *"cannot push the branch"*) if [ ! -f "$dir/stubborn" ]; then c rebase --abort 2>/dev/null; c merge --abort 2>/dev/null
+      if ! c rebase -q upstream/main >/dev/null 2>&1; then echo both > feature.txt; c add feature.txt; GIT_EDITOR=true c rebase --continue >/dev/null; fi
+    fi
+    echo '{"status":"done","summary":"Put the branch in order"}' > .amaru/result.json ;;
   *"stepped in on your work"*) touch guided.txt; c add guided.txt; c commit -qm guided
     echo '{"status":"done","summary":"Followed the guidance"}' > .amaru/result.json ;;
   *"You are analyzing issue"*) if [ ! -f "$dir/no-analysis" ]; then printf 'Root cause: the parser.\n' > .amaru/analysis.md; fi

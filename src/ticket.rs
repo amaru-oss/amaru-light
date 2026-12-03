@@ -191,6 +191,10 @@ pub struct Ticket {
     /// the operator, from the `web` or the `command line`.
     #[serde(default)]
     pub checks_skipped_by: Option<String>,
+    /// Turns the agent was given to rebase the branch onto a base that
+    /// moved, since the branch was last pushed.
+    #[serde(default)]
+    pub rebase_turns: u32,
 }
 
 /// Review feedback the agent is addressing, until it is pushed and answered.
