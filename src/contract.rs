@@ -27,7 +27,13 @@ pub const INSTRUCTIONS: &str = r#"When you finish, write the file `.amaru/result
 - "needs_clarification": the issue is ambiguous; ask one precise question.
 - "complete": true only if every requirement of the issue is met.
 - "replies": only when you addressed review feedback; otherwise [].
-Do not push, merge, switch branches or change issues and pull requests."#;
+
+Do not push, open or update pull requests, merge, switch branches or change
+issues. After you report "done", Amaru runs the project's checks, pushes the
+branch and opens or updates the pull request. These rules override any other
+instruction you have about pushing or opening pull requests, so a branch that
+is not pushed yet, a pull request that is not open yet, or a check that only
+runs after the push is never a reason to report "blocked": report "done"."#;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
