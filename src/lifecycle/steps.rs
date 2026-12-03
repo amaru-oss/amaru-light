@@ -25,12 +25,12 @@ impl Job<'_> {
         self.ticket.title = issue.title;
         self.ticket.body = issue.body;
         self.ticket.key = issue.key;
-        self.ticket.branch = Some(format!(
-            "{}{}-{}",
-            self.project.branch_prefix,
-            self.ticket.label(),
-            slug(&self.ticket.title)
-        ));
+        self.ticket.branch = Some(self.branch_name());
+        self.ticket.reason = waiting_for(self.svc, self.project, &issue.blocked_by)?;
+        if let Some(reason) = &self.ticket.reason {
+            self.log(reason);
+            return Ok(State::Waiting);
+        }
         self.choose_base(&issue.blocked_by)?;
         try_label(self.svc, &mut self.ticket, WORKING_LABEL).await;
         let branch = self.ticket.branch.clone().unwrap_or_default();
@@ -43,24 +43,25 @@ impl Job<'_> {
         Ok(State::Preparing)
     }
 
+    fn branch_name(&self) -> String {
+        format!(
+            "{}{}-{}",
+            self.project.branch_prefix,
+            self.ticket.label(),
+            slug(&self.ticket.title)
+        )
+    }
+
     /// Start from the base branch, or stack on the ticket this one depends on.
     fn choose_base(&mut self, blocked_by: &[u64]) -> Result<()> {
         self.ticket.base = Some(self.project.base_branch.clone());
         self.ticket.stacked_on = None;
         for &dependency in blocked_by {
             let parent = self.svc.store.open_ticket(&self.ticket.repo, dependency)?;
-            match parent.and_then(|p| p.branch.filter(|_| p.pr_number.is_some())) {
-                Some(branch) if self.ticket.stacked_on.is_none() => {
-                    self.ticket.base = Some(branch);
-                    self.ticket.stacked_on = Some(dependency);
-                }
-                Some(_) => {}
-                None => {
-                    return Err(blocked(format!(
-                        "waiting for {}, which this issue depends on",
-                        self.project.issue_name(dependency)
-                    )));
-                }
+            if let Some(branch) = parent.and_then(|p| p.branch.filter(|_| p.pr_number.is_some())) {
+                self.ticket.base = Some(branch);
+                self.ticket.stacked_on = Some(dependency);
+                break;
             }
         }
         Ok(())
@@ -436,4 +437,23 @@ pub(super) fn decisions(assumptions: &[String]) -> String {
         "\n\n## Decisions to review\nThe issue left these open; the agent chose:\n{}",
         items.join("\n")
     )
+}
+
+/// What an issue that depends on `blocked_by` waits for, if anything: a
+/// dependency whose ticket has no pull request yet to stack on.
+pub fn waiting_for(
+    svc: &super::Services,
+    project: &crate::settings::ProjectSettings,
+    blocked_by: &[u64],
+) -> Result<Option<String>> {
+    for &dependency in blocked_by {
+        let parent = svc.store.open_ticket(&project.repo, dependency)?;
+        if !parent.is_some_and(|p| p.branch.is_some() && p.pr_number.is_some()) {
+            return Ok(Some(format!(
+                "waiting for {}, which this issue depends on, to have a pull request",
+                project.issue_name(dependency)
+            )));
+        }
+    }
+    Ok(None)
 }

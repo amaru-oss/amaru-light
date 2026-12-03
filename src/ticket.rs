@@ -10,6 +10,9 @@ use std::{fmt, path::PathBuf};
 pub enum State {
     #[default]
     Queued,
+    /// Waiting for something that resolves itself, such as an issue this
+    /// one depends on getting a pull request; the daemon checks every poll.
+    Waiting,
     Preparing,
     /// Analyzing the issue and commenting on it, instead of implementing.
     Analyzing,
@@ -25,8 +28,9 @@ pub enum State {
 }
 
 impl State {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Queued,
+        Self::Waiting,
         Self::Preparing,
         Self::Analyzing,
         Self::Implementing,
@@ -63,6 +67,7 @@ impl State {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "QUEUED",
+            Self::Waiting => "WAITING",
             Self::Preparing => "PREPARING",
             Self::Analyzing => "ANALYZING",
             Self::Implementing => "IMPLEMENTING",
@@ -306,6 +311,8 @@ mod tests {
     fn awaiting_review_frees_the_slot() {
         assert!(!State::AwaitingReview.needs_slot());
         assert!(!State::Blocked.needs_slot());
+        assert!(!State::Waiting.needs_slot());
+        assert!(!State::Waiting.is_terminal());
         assert!(State::Implementing.needs_slot());
         assert!(State::Done.is_terminal());
         assert!(!State::Blocked.is_terminal());

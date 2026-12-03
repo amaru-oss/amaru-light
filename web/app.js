@@ -91,7 +91,7 @@ function stamp(iso) {
 const GROUPS = {
   QUEUED: "active", PREPARING: "active", ANALYZING: "active", IMPLEMENTING: "active", CHECKING: "active",
   SELF_REVIEW: "active", PUBLISHING: "active", ADDRESSING_REVIEW: "active",
-  AWAITING_REVIEW: "review", BLOCKED: "blocked", DONE: "done", CANCELLED: "cancelled",
+  AWAITING_REVIEW: "review", WAITING: "review", BLOCKED: "blocked", DONE: "done", CANCELLED: "cancelled",
 };
 
 function label(state) {
@@ -145,7 +145,7 @@ function schedule(fn, every) {
 // ---------- tickets ----------
 
 const FILTERS = [
-  ["active", "In progress", (t) => GROUPS[t.state] === "active"],
+  ["active", "In progress", (t) => GROUPS[t.state] === "active" || t.state === "WAITING"],
   ["review", "Awaiting review", (t) => t.state === "AWAITING_REVIEW"],
   ["blocked", "Needs you", (t) => t.state === "BLOCKED"],
   ["done", "Finished", (t) => t.state === "DONE" || t.state === "CANCELLED"],
@@ -238,7 +238,7 @@ function row(t) {
     h("span", { class: "title" },
       h("b", {}, t.title || "(untitled)"),
       h("small", {}, t.agent ? `${t.reference} · ${t.agent}` : t.reference),
-      t.state === "BLOCKED" && t.reason ? h("span", { class: "why" }, firstLine(t.reason)) : null),
+      (t.state === "BLOCKED" || t.state === "WAITING") && t.reason ? h("span", { class: "why" }, firstLine(t.reason)) : null),
     badge(t.state),
     h("span", { class: "pr" }, t.pr_number ? `#${t.pr_number}` : "—"),
     h("span", { class: "when", title: stamp(t.updated_at) }, relative(t.updated_at)));
@@ -349,6 +349,11 @@ function drawTop(container, t, refresh, names) {
       ? h("div", { class: "card reason" },
         h("p", {}, "Blocked: the daemon needs you"),
         h("pre", {}, t.reason))
+      : null,
+    t.state === "WAITING" && t.reason
+      ? h("div", { class: "card reason" },
+        h("p", {}, "Waiting: the daemon goes on by itself"),
+        h("pre", {}, t.reason))
       : null);
 }
 
@@ -399,6 +404,7 @@ function drawGuide(container, t, refresh) {
     BLOCKED: "The ticket continues with your directions.",
     AWAITING_REVIEW: "The agent follows them, the checks run, and the branch is pushed again.",
     QUEUED: "The agent gets them with the issue when it starts.",
+    WAITING: "The agent gets them with the issue when it starts.",
     PREPARING: "The agent gets them with the issue when it starts.",
   }[t.state] || "A running agent is stopped and resumed with them.";
   const field = h("textarea", { rows: 3, placeholder: "Tell the agent what to do next…", "aria-label": "Guidance for the agent" });

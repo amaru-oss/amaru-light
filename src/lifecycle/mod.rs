@@ -26,6 +26,7 @@ use serde_json::json;
 use std::{fmt, path::PathBuf, sync::Arc};
 
 pub use review::{finish, poll_review};
+pub use steps::waiting_for;
 
 /// Marks an issue the daemon is working on.
 pub const WORKING_LABEL: &str = "amaru:working";
