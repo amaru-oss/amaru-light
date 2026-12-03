@@ -42,6 +42,9 @@ if [ -f "$dir/stall" ]; then
   echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
   sleep 30
 fi
+if [ -f "$dir/fail" ]; then
+  echo '{"type":"result","is_error":true,"result":"API overloaded","session_id":"sess-1"}'; exit 2
+fi
 c() { git -c user.name=agent -c user.email=agent@example.com "$@"; }
 if [ -f "$dir/tamper" ]; then
   git remote set-url origin "file://$dir/nowhere.git"
@@ -55,6 +58,8 @@ case "$prompt" in
       if ! c rebase -q upstream/main >/dev/null 2>&1; then echo both > feature.txt; c add feature.txt; GIT_EDITOR=true c rebase --continue >/dev/null; fi
     fi
     echo '{"status":"done","summary":"Put the branch in order"}' > .amaru/result.json ;;
+  *"reached its time limit"*) echo done >> feature.txt; c add feature.txt; c commit -qm resumed
+    echo '{"status":"done","summary":"Finished after the timeout"}' > .amaru/result.json ;;
   *"stepped in on your work"*) touch guided.txt; c add guided.txt; c commit -qm guided
     echo '{"status":"done","summary":"Followed the guidance"}' > .amaru/result.json ;;
   *"You are analyzing issue"*) if [ ! -f "$dir/no-analysis" ]; then printf 'Root cause: the parser.\n' > .amaru/analysis.md; fi

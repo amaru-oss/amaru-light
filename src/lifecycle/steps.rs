@@ -196,7 +196,36 @@ impl Job<'_> {
             failure.name, failure.exit
         ));
         self.event("CHECK_FAILED", &serde_json::to_value(&failure)?)?;
-        self.fix_checks(&failure).await
+        match self.rerun(failure).await? {
+            Some(failure) => self.fix_checks(&failure).await,
+            None => Ok(self.after_checks()),
+        }
+    }
+
+    /// Run a failed local check again, with the checks after it, before
+    /// spending a fix round on it: one that passes the second time is flaky,
+    /// not broken, and the pull request says so. Checks that run remotely
+    /// are not run twice. The failure that stands, if any.
+    async fn rerun(&mut self, failure: checks::Failure) -> Result<Option<checks::Failure>> {
+        let checks = &self.project.checks;
+        let Some(at) = checks.iter().position(|c| c.name == failure.name) else {
+            return Ok(Some(failure));
+        };
+        if checks[at].remote {
+            return Ok(Some(failure));
+        }
+        self.log(&format!("running `{}` again", failure.name));
+        let worktree = self.worktree()?;
+        let again = checks::run(&checks[at..], &worktree, self.cancel.clone()).await?;
+        if again.is_none() {
+            self.log(&format!("`{}` passed the second time: flaky", failure.name));
+            self.event("CHECK_FLAKY", &serde_json::json!({ "check": failure.name }))?;
+            if !self.ticket.flaky_checks.contains(&failure.name) {
+                self.ticket.flaky_checks.push(failure.name);
+            }
+            self.ticket.checks_skipped_by = None;
+        }
+        Ok(again)
     }
 
     /// Resume the session to fix a failing check.
@@ -251,13 +280,7 @@ impl Job<'_> {
     /// guidance turn: a rebased branch replaces the one on `origin`, and the
     /// feedback the round addressed is answered.
     pub(super) async fn publish(&mut self) -> Result<State> {
-        Box::pin(self.repair_history()).await?;
-        self.commit_leftovers("Complete the agent's changes")
-            .await?;
-        if self.ticket.pr_number.is_none() {
-            self.require_commits().await?;
-        }
-        if let Some(next) = Box::pin(self.freshen()).await? {
+        if let Some(next) = Box::pin(self.ready_to_push()).await? {
             return Ok(next);
         }
         let target = self.target();
@@ -270,16 +293,30 @@ impl Job<'_> {
         self.ticket.pr_number = Some(pr.number);
         self.save()?;
         if known {
-            // Published again: the issue already links the pull request.
             self.answer_review(pr.number).await?;
-            self.ticket.checks_skipped_by = None;
-            return Ok(State::AwaitingReview);
         }
         self.ticket.checks_skipped_by = None;
-        let note = format!("Amaru opened {} for this issue.", pr.url);
-        let (repo, number) = (&self.ticket.repo, self.ticket.number);
-        self.svc.source.comment(repo, number, &note).await?;
+        self.ticket.flaky_checks.clear();
+        if !known {
+            // A new pull request: link it from the issue.
+            let note = format!("Amaru opened {} for this issue.", pr.url);
+            let (repo, number) = (&self.ticket.repo, self.ticket.number);
+            self.svc.source.comment(repo, number, &note).await?;
+        }
         Ok(State::AwaitingReview)
+    }
+
+    /// Put the branch in order for the push: history repaired, leftovers
+    /// committed, work on it, and on the latest base. The state to go to
+    /// instead of pushing, if the agent changed the branch on the way.
+    async fn ready_to_push(&mut self) -> Result<Option<State>> {
+        Box::pin(self.repair_history()).await?;
+        self.commit_leftovers("Complete the agent's changes")
+            .await?;
+        if self.ticket.pr_number.is_none() {
+            self.require_commits().await?;
+        }
+        Box::pin(self.freshen()).await
     }
 
     async fn ensure_pr(&self, target: &Target, branch: &str) -> Result<PullRequest> {
@@ -375,7 +412,16 @@ impl Job<'_> {
             .project
             .checks
             .iter()
-            .map(|c| format!("- `{}` passed", c.run))
+            .map(|c| {
+                if self.ticket.flaky_checks.contains(&c.name) {
+                    format!(
+                        "- `{}` passed on a second run, after failing once: it looks flaky",
+                        c.run
+                    )
+                } else {
+                    format!("- `{}` passed", c.run)
+                }
+            })
             .collect();
         checks.join("\n")
     }

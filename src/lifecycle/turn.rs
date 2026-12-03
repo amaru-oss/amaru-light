@@ -12,6 +12,13 @@ use crate::{
 use anyhow::Result;
 use serde_json::json;
 
+/// How many times a turn that ran out of time is resumed before the ticket
+/// stops.
+const MAX_TIMEOUT_RESUMES: u32 = 2;
+
+/// How many times an agent that wrote no valid result file is asked for it.
+const MAX_RESULT_REMINDERS: u32 = 2;
+
 /// Whose session a turn runs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
@@ -205,6 +212,9 @@ impl Job<'_> {
             result = self.run_agent(agent, &fresh, None).await?;
             self.signed_in(agent, &result).await?;
         }
+        if mode == Session::Ticket {
+            result = Box::pin(self.outlast(agent, result)).await?;
+        }
         // Keep the session even when the turn failed: whatever runs next,
         // a retry or a human unblock, resumes the session the agent was in.
         if mode == Session::Ticket && result.session_id.is_some() {
@@ -216,12 +226,35 @@ impl Job<'_> {
         Ok(result)
     }
 
+    /// A turn of the ticket's session that ran out of time is resumed, up to
+    /// `MAX_TIMEOUT_RESUMES` times: the agent commits what is ready and goes
+    /// on, as an engineer would after an interruption.
+    async fn outlast(&mut self, agent: &str, mut result: TurnResult) -> Result<TurnResult> {
+        let mut resumes = 0;
+        while result.exit == Some(Exit::TimedOut) && resumes < MAX_TIMEOUT_RESUMES {
+            let Some(session) = result.session_id.clone() else {
+                break;
+            };
+            resumes += 1;
+            let limit = self.project.step_timeout.to_string();
+            self.log(&format!("the agent ran out of time ({limit}): resuming it"));
+            self.event(
+                "TIMEOUT_RESUMED",
+                &json!({ "timeout": limit, "round": resumes }),
+            )?;
+            let prompt = self.svc.prompts.render("timeout", &[("timeout", &limit)]);
+            result = self.run_agent(agent, &prompt, Some(&session)).await?;
+            self.signed_in(agent, &result).await?;
+        }
+        Ok(result)
+    }
+
     /// Turn a failed run into the right stop.
     fn judge(&self, result: &TurnResult) -> Result<()> {
         match result.exit {
             Some(Exit::Cancelled) => Err(Cancelled.into()),
             Some(Exit::TimedOut) => Err(blocked(format!(
-                "the agent did not finish within {}{}",
+                "the agent did not finish within {}, even after being resumed {MAX_TIMEOUT_RESUMES} times{}",
                 self.project.step_timeout,
                 last_notice(result)
             ))),
@@ -239,10 +272,11 @@ impl Job<'_> {
                 } else {
                     &result.text
                 };
-                Err(blocked(format!(
-                    "the agent failed: {}",
-                    tail(detail, 1_000)
-                )))
+                // Not blocked either: a crash or an error the CLI reports is
+                // most often passing (a network or API error), so the
+                // scheduler retries it after a pause and blocks the ticket
+                // only when it keeps failing.
+                Err(anyhow::anyhow!("the agent failed: {}", tail(detail, 1_000)))
             }
             _ => Ok(()),
         }
@@ -260,24 +294,26 @@ impl Job<'_> {
         contract::clear(&worktree)?;
         let prompt = self.with_role(prompt, mode);
         let first = self.attempt(agent, &prompt, mode).await?;
-        match contract::read(&worktree) {
-            Ok(report) => Ok(report),
-            Err(error) => {
-                let ask = self
-                    .svc
-                    .prompts
-                    .render("missing_result", &[("error", &format!("{error:#}"))]);
-                let session = first.session_id.clone();
-                let retry = self.run_agent(agent, &ask, session.as_deref()).await?;
-                self.signed_in(agent, &retry).await?;
-                if !retry.succeeded() {
-                    return Err(blocked(format!(
-                        "the agent did not report its result: {error:#}"
-                    )));
-                }
-                contract::read(&worktree).map_err(|e| blocked(format!("{e:#}")))
+        let mut error = match contract::read(&worktree) {
+            Ok(report) => return Ok(report),
+            Err(error) => error,
+        };
+        let session = first.session_id.clone();
+        for _ in 0..MAX_RESULT_REMINDERS {
+            let ask = self
+                .svc
+                .prompts
+                .render("missing_result", &[("error", &format!("{error:#}"))]);
+            let retry = self.run_agent(agent, &ask, session.as_deref()).await?;
+            self.signed_in(agent, &retry).await?;
+            match contract::read(&worktree) {
+                Ok(report) => return Ok(report),
+                Err(e) => error = e,
             }
         }
+        Err(blocked(format!(
+            "the agent did not report its result: {error:#}"
+        )))
     }
 
     /// The ticket's own turns while implementing start with the agent's role:

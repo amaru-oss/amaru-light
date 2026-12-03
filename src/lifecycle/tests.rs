@@ -984,3 +984,29 @@ async fn refuses_to_publish_a_ticket_without_work() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn resumes_an_agent_that_ran_out_of_time() {
+    let fake = Fake::with_project("", "step_timeout: 2s\n").await;
+    std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    assert!(prompts[1].contains("reached its time limit of 2s"));
+}
+
+#[tokio::test]
+async fn reruns_a_check_before_fixing_it_and_calls_it_flaky() {
+    let fake = Fake::new("test -f ../flaky || { touch ../flaky; false; }").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.fix_rounds, 0);
+    assert!(ticket.flaky_checks.is_empty());
+    assert!(!fake.prompts().iter().any(|p| p.contains("project check")));
+    let forge = fake.forge.state();
+    assert!(
+        forge.prs[0].body.contains("after failing once"),
+        "{}",
+        forge.prs[0].body
+    );
+}
