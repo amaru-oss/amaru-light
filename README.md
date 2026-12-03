@@ -81,6 +81,11 @@ checks that are running stop, a ticket blocked on failing checks continues,
 and the pull request (or the daemon's comment after a review round) says
 the checks were skipped. It applies once: later changes are checked again.
 
+When a ticket stops as blocked with its work committed, `amaru publish
+<ticket>` or **Publish** on the ticket's web page runs the checks, then
+pushes the branch and opens or updates the pull request, without another
+agent turn.
+
 ## Switching agents
 
 The daemon file can define several agents, for example Codex, Claude Code

@@ -1,3 +1,4 @@
+| `POST /api/tickets/{id}/publish` | Run the checks, push the branch and open or update the pull request of a blocked ticket; see `amaru publish`. |
 # Web interface
 
 `amaru serve` also serves a small web interface, at
@@ -19,6 +20,11 @@ offers the same actions as the command line:
   **Skip checks** lets the ticket go on as if its checks passed, once, as
   `amaru skip-checks` does: it shows while checks are ahead, and on a ticket
   blocked on failing checks.
+  **Publish** appears on a ticket that stopped after the agent committed its
+  work but before the pull request (for example, the agent reported
+  "blocked" because it could not push): as `amaru publish` does, it runs the
+  checks, then pushes the branch and opens or updates the pull request,
+  without another agent turn or a self-review.
   **Agent** switches the ticket to another agent, as `amaru agent` does; see
   [Switching agents](../README.md#switching-agents).
 - **Projects**: the settings of each project file. **Agent** picks the agent
