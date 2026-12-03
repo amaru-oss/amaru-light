@@ -111,6 +111,32 @@ async fn chooses_agents_for_tickets_and_projects() {
 }
 
 #[tokio::test]
+async fn shows_the_settings_files_without_secrets() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, info) = call(&app, get("/api/info")).await;
+    let project = &info["projects"][0];
+    assert_eq!(project["self_review"], "off");
+    assert_eq!(project["jira_token_set"], false);
+    assert_eq!(project["settings"]["branch_prefix"], "amaru/");
+    assert_eq!(project["settings"]["step_timeout"], "45m");
+    assert_eq!(project["settings"]["workspace"]["keep_blocked"], "7d");
+    assert_eq!(project["settings"]["review"]["self"], "off");
+    let daemon = &info["daemon"];
+    assert_eq!(daemon["poll_interval"], "1s");
+    assert_eq!(
+        daemon["agents"]["other"]["env_names"],
+        json!(["FAKE_AGENT"])
+    );
+    assert_eq!(daemon["guard"]["on_error"], "block");
+    // The value of an agent's environment variable never leaves the daemon.
+    let text = info.to_string();
+    assert!(text.contains("FAKE_AGENT"));
+    assert!(!text.contains("\"FAKE_AGENT\":"));
+    assert!(!text.contains(":\"other\"}"));
+}
+
+#[tokio::test]
 async fn reports_settings_and_serves_the_page() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);

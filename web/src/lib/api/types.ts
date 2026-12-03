@@ -108,6 +108,90 @@ export interface Pending {
   check_skips: CheckSkip[]
 }
 
+export type SelfReview = 'off' | 'same_agent' | 'other_agent'
+export type Reaction = 'off' | 'thumbs_up' | 'eyes' | 'heart' | 'rocket' | 'hooray' | 'laugh'
+
+/** A check of a project file. Durations as the file writes them: `45m`. */
+export interface CheckSettings {
+  name: string
+  run: string
+  timeout: string
+  remote: boolean
+}
+
+export interface JiraSettings {
+  url: string
+  project: string
+  token_env: string
+  user: string | null
+  jql: string | null
+  comment: boolean
+}
+
+/** A project file, with every default filled in (`ProjectSettings`). */
+export interface ProjectSettings {
+  repo: string
+  base_branch: string
+  fork: string | null
+  branch_prefix: string
+  jira: JiraSettings | null
+  tickets_from: string | null
+  intake: {
+    labels: string[]
+    assignee: string | null
+    skip_labels: string[]
+    priority_labels: string[]
+    analyze_label: string | null
+  }
+  agent: string
+  step_timeout: string
+  idle_timeout: string
+  checks: CheckSettings[]
+  max_fix_rounds: number
+  review: {
+    self: SelfReview
+    reviewer_agent: string | null
+    respond: boolean
+    reviewers: string[]
+    max_rounds: number
+    fix_ci: boolean
+    reaction: Reaction
+  }
+  workspace: { keep_blocked: string }
+}
+
+/** An agent of the daemon file; only the names of its environment variables. */
+export interface AgentConfig {
+  driver: string
+  command: string
+  args: string[]
+  model: string | null
+  env_names: string[]
+  setup: string[][]
+  instructions: string | null
+  install: string[] | null
+}
+
+export interface GuardSettings {
+  enabled: boolean
+  command: string
+  config: string | null
+  inputs: string[]
+  on_error: 'block' | 'allow'
+  timeout: string
+}
+
+export interface DaemonSettings {
+  state_dir: string
+  poll_interval: string
+  max_parallel: number
+  gh: string
+  bot_login: string | null
+  web: { enabled: boolean; listen: string }
+  guard: GuardSettings
+  agents: Record<string, AgentConfig>
+}
+
 export interface Project {
   repo: string
   fork: string | null
@@ -120,10 +204,12 @@ export interface Project {
   analyze_label: string | null
   assignee: string | null
   checks: string[]
-  /** Rust Debug form: `Off`, `SameAgent` or `OtherAgent`. */
-  self_review: string
+  self_review: SelfReview
   reviewers: string[]
   waiting_for_sign_in: string[]
+  /** Whether the Jira token's environment variable is set; never the token. */
+  jira_token_set: boolean
+  settings: ProjectSettings
 }
 
 export interface Readiness {
@@ -147,6 +233,7 @@ export interface Info {
   agents: Record<string, Readiness>
   agent_names: string[]
   states: StateInfo[]
+  daemon: DaemonSettings
 }
 
 export interface Claimed {

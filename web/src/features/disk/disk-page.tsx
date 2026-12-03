@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { FolderOpen, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
+import { Clock, FolderOpen, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { EmptyState, ErrorState, errorText, PageHeader } from '@/components/app/page'
+import { Callout, EmptyState, ErrorState, errorText, PageHeader } from '@/components/app/page'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,7 +27,8 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { toast } from '@/components/ui/toast'
-import { useClean, worktreesQuery } from '@/lib/api/queries'
+import { infoQuery, useClean, worktreesQuery } from '@/lib/api/queries'
+import { spanLabel } from '@/lib/settings'
 import type { Worktree, WorktreeUsage } from '@/lib/api/types'
 import { plural, size } from '@/lib/format'
 import { stateLabel } from '@/lib/tickets'
@@ -192,6 +193,31 @@ function WorktreeTable({ worktrees }: { worktrees: Worktree[] }) {
   )
 }
 
+/** How long each project keeps the worktrees of blocked tickets. */
+function Retention() {
+  const { data: info } = useQuery(infoQuery)
+  if (!info?.projects.length) return null
+  return (
+    <Callout tone="info" icon={Clock} title="Blocked tickets keep their worktree">
+      <ul className="flex flex-col gap-0.5">
+        {info.projects.map((p) => {
+          const keep = p.settings.workspace.keep_blocked
+          return (
+            <li key={p.repo}>
+              <code className="font-mono text-code">{p.repo}</code>:{' '}
+              {keep === 'forever' ? 'until the ticket ends' : `for ${spanLabel(keep)}`}
+            </li>
+          )
+        })}
+      </ul>
+      <p className="mt-1 text-label text-muted-foreground">
+        Set by <code className="font-mono">workspace.keep_blocked</code> in each project file; then
+        the daemon deletes them, as Delete does now.
+      </p>
+    </Callout>
+  )
+}
+
 export function DiskPage() {
   const query = useQuery(worktreesQuery)
   const data = query.data
@@ -243,6 +269,7 @@ export function DiskPage() {
             </div>
           ) : null}
           <CleanCard leftover={leftover} blocked={blocked} />
+          <Retention />
           {all.length ? (
             <WorktreeTable worktrees={all} />
           ) : (

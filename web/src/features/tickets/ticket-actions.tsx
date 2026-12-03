@@ -8,7 +8,7 @@ import { toast } from '@/components/ui/toast'
 import { Tooltip } from '@/components/ui/tooltip'
 import { infoQuery, useChooseAgent, useTicketAction, type TicketAction } from '@/lib/api/queries'
 import type { Ticket } from '@/lib/api/types'
-import { canPublish, canSkipChecks, canUnblock, isOpen } from '@/lib/tickets'
+import { canPublish, canSkipChecks, canUnblock, isOpen, projectOf } from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
 
 const DONE: Record<TicketAction, string> = {
@@ -58,6 +58,8 @@ function AgentSwitch({ ticket }: { ticket: Ticket }) {
 /** What the operator can do with the ticket now. */
 export function TicketActions({ ticket }: { ticket: Ticket }) {
   const action = useTicketAction(ticket.id)
+  const { data: info } = useQuery(infoQuery)
+  const project = projectOf(info?.projects, ticket.repo)
   const run = (what: TicketAction) =>
     action.mutate(what, {
       onSuccess: () => toast.success(DONE[what]),
@@ -86,7 +88,7 @@ export function TicketActions({ ticket }: { ticket: Ticket }) {
           </Button>
         </Tooltip>
       ) : null}
-      {canSkipChecks(ticket) ? (
+      {canSkipChecks(ticket, project) ? (
         <Tooltip content="The ticket goes on as if the checks passed, this time only. Running checks stop; the pull request says they were skipped.">
           <Button disabled={action.isPending} onClick={() => run('skip-checks')}>
             {icon('skip-checks', <FastForward />)}

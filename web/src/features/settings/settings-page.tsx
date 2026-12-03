@@ -1,22 +1,19 @@
 import { useForm } from '@tanstack/react-form'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CircleCheck, CircleX, KeyRound, LogOut } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { KeyRound, LogOut } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { PageHeader } from '@/components/app/page'
 import { THEMES } from '@/components/app/theme-toggle'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Kbd } from '@/components/ui/kbd'
 import { Label } from '@/components/ui/label'
-import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/components/ui/toast'
 import { setToken, token } from '@/lib/api/client'
-import { infoQuery } from '@/lib/api/queries'
-import { relative } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
+import { DaemonSettingsCard } from './daemon-settings'
 
 function Row({ name, children }: { name: string; children: ReactNode }) {
   return (
@@ -146,59 +143,6 @@ function Access() {
   )
 }
 
-function Daemon() {
-  const { data: info } = useQuery(infoQuery)
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Daemon</CardTitle>
-        <CardDescription>From its settings file; restart it to change them.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {!info ? (
-          <Skeleton className="h-32" />
-        ) : (
-          <dl className="divide-y divide-border">
-            <Row name="Version">{info.version}</Row>
-            <Row name="Polls GitHub every">{info.poll_interval_seconds}s</Row>
-            <Row name="Tickets at once">{info.max_parallel}</Row>
-            <Row name="Bot login">{info.bot_login ?? '—'}</Row>
-            <Row name="Agents">
-              <ul className="flex flex-col gap-1.5">
-                {info.agent_names.map((name) => {
-                  const r = info.agents[name]
-                  return (
-                    <li key={name} className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-code">{name}</span>
-                      {r ? (
-                        <Badge tone={r.ready ? 'success' : 'warning'} title={r.detail}>
-                          {r.ready ? (
-                            <CircleCheck aria-hidden="true" />
-                          ) : (
-                            <CircleX aria-hidden="true" />
-                          )}
-                          {r.ready ? 'ready' : 'not ready'}
-                        </Badge>
-                      ) : (
-                        <Badge tone="muted">not checked yet</Badge>
-                      )}
-                      {r?.checked_at ? (
-                        <span className="text-label text-muted-foreground">
-                          checked {relative(r.checked_at)}
-                        </span>
-                      ) : null}
-                    </li>
-                  )
-                })}
-              </ul>
-            </Row>
-          </dl>
-        )}
-      </CardContent>
-    </Card>
-  )
-}
-
 function Shortcuts() {
   return (
     <Card>
@@ -225,14 +169,17 @@ function Shortcuts() {
 export function SettingsPage() {
   return (
     <>
-      <PageHeader title="Settings" description="How this page looks and reaches the daemon." />
+      <PageHeader
+        title="Settings"
+        description="How this page looks and reaches the daemon, and the daemon's own settings."
+      />
       <div className="grid items-start gap-4 xl:grid-cols-2">
         <div className="flex flex-col gap-4">
           <Appearance />
           <Access />
           <Shortcuts />
         </div>
-        <Daemon />
+        <DaemonSettingsCard />
       </div>
     </>
   )

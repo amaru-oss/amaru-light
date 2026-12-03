@@ -130,6 +130,6 @@ group('filterTickets', () => {
 group('labels', () => {
   it('reads states and settings as words', () => {
     expect(stateLabel('SELF_REVIEW')).toBe('self review')
-    expect(selfReviewLabel('SameAgent')).toBe('same agent')
+    expect(selfReviewLabel('same_agent')).toBe('same agent')
   })
 })

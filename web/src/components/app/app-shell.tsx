@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { ClaimDialog } from '@/features/tickets/claim-dialog'
+import { spanLabel } from '@/lib/settings'
 import { infoQuery, ticketsQuery } from '@/lib/api/queries'
 import { countGroups } from '@/lib/tickets'
 import { cn } from '@/lib/utils'
@@ -74,7 +75,7 @@ function DaemonFooter() {
     <div className="flex flex-col gap-0.5 px-3 text-caption text-muted-foreground">
       <span>Amaru Light {info.version}</span>
       <span>
-        Polls every {info.poll_interval_seconds}s · up to {info.max_parallel}{' '}
+        Polls every {spanLabel(info.daemon.poll_interval)} · up to {info.max_parallel}{' '}
         {info.max_parallel === 1 ? 'ticket' : 'tickets'} at once
       </span>
     </div>

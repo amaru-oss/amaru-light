@@ -35,19 +35,26 @@ offers the same actions as the command line:
   not received yet, and **Review round in progress** the review comments,
   line comments and failed checks the agent is addressing, with the threads
   it has replied to.
-- **Projects**: the settings of each project file. **Agent** picks the agent
-  that new tickets of the project get, as `amaru default-agent` does; the
-  rest is read only: edit the files and restart the daemon to change it.
+- **Projects**: every setting of each project file, defaults included, in
+  the file's sections (agent, repository, Jira, intake, checks, review,
+  workspace), each with its key in the file, such as `intake.skip_labels`.
+  For a Jira project it also says whether the token's environment variable
+  is set. **Agent** picks the agent that new tickets of the project get, as
+  `amaru default-agent` does; the rest is read only: edit the files and
+  restart the daemon to change it.
 - **Agents**: whether each agent CLI is signed in, and signing it in. See
   [Signing agents in](#signing-agents-in).
-- **Disk**: every ticket worktree with its size, its ticket and whether it is
+- **Disk**: how long each project keeps the worktrees of blocked tickets
+  (`workspace.keep_blocked`), and every ticket worktree with its size, its ticket and whether it is
   still in use, and the free disk space. **Delete** removes the left-over
   worktrees, build output included, as `amaru clean` does; tick the box to
   also delete the worktrees of blocked tickets. Branches stay. The daemon
   deletes left-over worktrees on every poll anyway; this is for when the
   disk is full now. The dialog lists the worktrees it will delete first.
 - **Settings**: the theme (light, dark, or the system's), the token the page
-  sends, and the daemon's settings and agents' readiness.
+  sends, and every setting of the daemon file with its key: the daemon, the
+  prompt guard, and each agent with whether it is signed in. An agent's
+  `env` shows the names of its variables only, never their values.
 
 **Ctrl+K** (Cmd+K on a Mac) opens a palette that jumps to any ticket or
 page, claims an issue or changes the theme.
@@ -216,7 +223,7 @@ something are `POST` requests and must carry an `X-Amaru-Action` header
 | Request | Does |
 | --- | --- |
 | `GET /api/health` | `{"ok": true}`, without a token. |
-| `GET /api/info` | The version, the daemon settings and the projects. |
+| `GET /api/info` | The version, the ticket states, the projects (`settings` holds each project file with its defaults, durations as the files write them) and the daemon file (`daemon`; agents' `env` by name only). |
 | `GET /api/tickets?limit=200` | Tickets, newest first. |
 | `POST /api/tickets` `{"issue": "owner/name#42", "agent": "claude", "analyze": false}` | Claim an issue; `agent` and `analyze` are optional. |
 | `GET /api/tickets/{id}` | One ticket. |

@@ -5,7 +5,7 @@ use crate::{
     actions::{self, Claimed},
     db::{CheckSkip, Event, Guidance, Listed},
     lifecycle::Services,
-    settings::ProjectSettings,
+    settings::{AgentSettings, DaemonSettings, ProjectSettings, span_text},
     ticket::State as TicketState,
 };
 use axum::{
@@ -140,9 +140,45 @@ fn project(svc: &Services, p: &ProjectSettings) -> Value {
         "analyze_label": p.intake.analyze_label,
         "assignee": p.intake.assignee,
         "checks": p.checks.iter().map(|c| &c.name).collect::<Vec<_>>(),
-        "self_review": format!("{:?}", p.review.self_review),
+        "self_review": p.review.self_review,
         "reviewers": p.review.reviewers,
         "waiting_for_sign_in": waiting,
+        "jira_token_set": p.jira.as_ref().is_some_and(|j| j.token().is_some()),
+        "settings": p,
+    })
+}
+
+/// An agent's settings, with the names of its environment variables but
+/// never their values: they may hold keys.
+fn agent_settings(a: &AgentSettings) -> Value {
+    json!({
+        "driver": a.driver,
+        "command": a.command,
+        "args": a.args,
+        "model": a.model,
+        "env_names": a.env.keys().collect::<Vec<_>>(),
+        "setup": a.setup,
+        "instructions": a.instructions,
+        "install": a.install,
+    })
+}
+
+/// The daemon file, as far as the page shows it.
+fn daemon(d: &DaemonSettings) -> Value {
+    let agents: serde_json::Map<String, Value> = d
+        .agents
+        .iter()
+        .map(|(name, a)| (name.clone(), agent_settings(a)))
+        .collect();
+    json!({
+        "state_dir": d.state_dir,
+        "poll_interval": span_text(d.poll_interval.0),
+        "max_parallel": d.max_parallel,
+        "gh": d.gh,
+        "bot_login": d.bot_login,
+        "web": d.web,
+        "guard": d.guard,
+        "agents": agents,
     })
 }
 
@@ -166,6 +202,7 @@ async fn info(State(web): State<Web>) -> Json<Value> {
         "agents": web.svc.sign_ins.all(),
         "agent_names": settings.daemon.agents.keys().collect::<Vec<_>>(),
         "states": states,
+        "daemon": daemon(&settings.daemon),
     }))
 }
 

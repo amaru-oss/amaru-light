@@ -1,7 +1,14 @@
 // What the page may offer for a ticket. Pure functions; the daemon refuses
 // anything it does not allow (src/actions.rs), these only hide what it would.
 
-import type { StateInfo, Ticket, TicketState } from './api/types'
+import type {
+  Project,
+  ProjectSettings,
+  SelfReview,
+  StateInfo,
+  Ticket,
+  TicketState,
+} from './api/types'
 
 export type Group = 'active' | 'review' | 'blocked' | 'done' | 'cancelled'
 
@@ -65,7 +72,12 @@ const CHECKS_AHEAD: readonly TicketState[] = [
 ]
 
 /** Whether the ticket has checks ahead, or is blocked on failing ones. */
-export function canSkipChecks(t: Pick<Ticket, 'state' | 'blocked_from'>): boolean {
+export function canSkipChecks(
+  t: Pick<Ticket, 'state' | 'blocked_from'>,
+  project?: Pick<ProjectSettings, 'checks'>,
+): boolean {
+  // A project without checks has nothing to skip.
+  if (project && !project.checks.length) return false
   if (t.state === 'BLOCKED') return t.blocked_from === 'CHECKING'
   return CHECKS_AHEAD.includes(t.state)
 }
@@ -90,8 +102,21 @@ export function guideHint(state: TicketState): string {
 }
 
 /** `SameAgent` from the daemon reads as "same agent". */
-export function selfReviewLabel(debug: string): string {
-  return debug.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
+export function selfReviewLabel(value: SelfReview): string {
+  return { off: 'off', same_agent: 'same agent', other_agent: 'another agent' }[value]
+}
+
+/** `2 of 3`, or the count alone when the limit is unknown. */
+export function roundsText(done: number, max: number | undefined): string {
+  return max === undefined ? String(done) : `${done} of ${max}`
+}
+
+/** The project file of a ticket, when the daemon still lists it. */
+export function projectOf(
+  projects: readonly Project[] | undefined,
+  repo: string,
+): ProjectSettings | undefined {
+  return projects?.find((p) => p.repo.toLowerCase() === repo.toLowerCase())?.settings
 }
 
 /** The ticket's filters, as kept in the page's address. */
