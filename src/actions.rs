@@ -186,6 +186,42 @@ pub async fn skip_checks(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
     Ok(ticket)
 }
 
+/// Publish the work of a ticket that stopped before its pull request: the
+/// agent committed its work but reported that it could not go on, or a
+/// later step stopped. The ticket runs the checks (unless the operator skips
+/// them), then pushes the branch and opens or updates the pull request,
+/// without another agent turn or a self-review.
+pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
+    let mut ticket = svc.store.get(id)?.context("no such ticket")?;
+    if ticket.state != State::Blocked {
+        bail!("ticket {id} is {}, not blocked", ticket.state);
+    }
+    if ticket.goal != Goal::Implement {
+        bail!("ticket {id} analyzes its issue: it has no branch to publish");
+    }
+    let from = ticket.blocked_from;
+    let publishable = matches!(
+        from,
+        Some(State::Implementing | State::Checking | State::SelfReview | State::Publishing)
+    );
+    if !publishable || ticket.branch.is_none() {
+        bail!("ticket {id} stopped before its work was committed: it has nothing to publish");
+    }
+    svc.source
+        .remove_label(&ticket.repo, ticket.number, BLOCKED_LABEL)
+        .await?;
+    unblock(&mut ticket);
+    ticket.state = State::Checking;
+    ticket.self_reviewed = true;
+    svc.store.save(&ticket)?;
+    svc.store.event(
+        id,
+        "PUBLISH",
+        &serde_json::json!({ "by": by, "from": from }),
+    )?;
+    Ok(ticket)
+}
+
 /// `name` when the daemon file defines an agent by that name.
 fn known_agent<'a>(svc: &Services, name: &'a str) -> Result<&'a str> {
     let name = name.trim();

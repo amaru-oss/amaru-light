@@ -56,7 +56,8 @@ case "$prompt" in
   *"You are writing tests"*) echo tested >> tests.txt; c add tests.txt; c commit -qm tests
     echo '{"status":"done","summary":"Added the tests","complete":true}' > .amaru/result.json ;;
   *"You are working on issue"*) echo done >> feature.txt; c add feature.txt; c commit -qm feature
-    echo '{"status":"done","summary":"Added the feature","complete":true}' > .amaru/result.json ;;
+    if [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Amaru must publish the branch"}' > .amaru/result.json
+    else echo '{"status":"done","summary":"Added the feature","complete":true}' > .amaru/result.json; fi ;;
   *"project check"*) touch fixed.txt; c add fixed.txt; c commit -qm fix
     echo '{"status":"done","summary":"Fixed"}' > .amaru/result.json ;;
   *"Rebase"*) if [ -f "$dir/merge-instead" ]; then c merge -q --no-edit upstream/main

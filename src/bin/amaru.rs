@@ -80,6 +80,10 @@ enum Command {
     /// ticket goes on as if they passed. Running checks stop, and a ticket
     /// blocked on failing checks continues.
     SkipChecks { ticket: i64 },
+    /// Publish a blocked ticket whose work is committed: run the checks
+    /// (unless skipped), then push the branch and open or update the pull
+    /// request, without another agent turn.
+    Publish { ticket: i64 },
     /// Switch a ticket to another agent, by its name in the daemon file. It
     /// takes over at the next agent turn, in a new session that starts from
     /// the commits made so far.
@@ -163,6 +167,7 @@ async fn operate(svc: &Services, command: Command) -> Result<()> {
             file,
         } => guide(svc, ticket, &message, file.as_deref()).await,
         Command::SkipChecks { ticket } => skip_checks(svc, ticket).await,
+        Command::Publish { ticket } => publish(svc, ticket).await,
         Command::Agent { ticket, agent } => switch_agent(svc, ticket, &agent),
         Command::DefaultAgent { repo, agent } => default_agent(svc, &repo, agent.as_deref()),
         Command::Cancel { ticket } => cancel(svc, ticket),
@@ -283,6 +288,14 @@ async fn skip_checks(svc: &Services, id: i64) -> Result<()> {
     println!(
         "ticket {id} ({}) skips its next checks, at the daemon's next poll",
         ticket.state
+    );
+    Ok(())
+}
+
+async fn publish(svc: &Services, id: i64) -> Result<()> {
+    actions::publish(svc, id, "command line").await?;
+    println!(
+        "ticket {id} runs its checks, then pushes its branch and opens its pull request, at the daemon's next poll"
     );
     Ok(())
 }

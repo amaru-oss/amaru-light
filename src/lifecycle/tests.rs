@@ -810,3 +810,49 @@ async fn skipping_checks_continues_a_ticket_blocked_on_them() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn publishes_the_committed_work_of_a_blocked_ticket() {
+    let fake = Fake::new("").await;
+    std::fs::write(fake.dir.path().join("agent/report-blocked"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.blocked_from, Some(State::Implementing));
+    let branch = ticket.branch.clone().unwrap();
+    assert!(!fake.upstream_has(&branch).await);
+    let ticket = crate::actions::publish(&fake.svc, ticket.id, "web")
+        .await
+        .unwrap();
+    assert_eq!(ticket.state, State::Checking);
+    assert!(has_event(&fake, &ticket, "PUBLISH"));
+    let turns = fake.prompts().len();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(fake.prompts().len(), turns, "no agent turn");
+    assert_eq!(ticket.pr_number, Some(100));
+    assert!(fake.upstream_has(&branch).await);
+    assert!(
+        crate::actions::publish(&fake.svc, ticket.id, "web")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn refuses_to_publish_a_ticket_without_work() {
+    let fake = Fake::new("").await;
+    let mut ticket = fake.claim(1).await;
+    assert!(
+        crate::actions::publish(&fake.svc, ticket.id, "web")
+            .await
+            .is_err()
+    );
+    ticket.state = State::Blocked;
+    ticket.blocked_from = Some(State::Preparing);
+    fake.svc.store.save(&ticket).unwrap();
+    assert!(
+        crate::actions::publish(&fake.svc, ticket.id, "web")
+            .await
+            .is_err()
+    );
+}

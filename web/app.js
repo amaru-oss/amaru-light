@@ -316,6 +316,13 @@ function drawTop(container, t, refresh, names) {
   if (t.state === "BLOCKED") {
     actions.append(h("button", { type: "button", onclick: (e) => act(e, t, "unblock", refresh) }, "Unblock"));
   }
+  if (canPublish(t)) {
+    actions.append(h("button", {
+      type: "button",
+      title: "Run the checks (unless skipped), then push the branch and open or update the pull request, without another agent turn.",
+      onclick: (e) => act(e, t, "publish", refresh),
+    }, "Publish"));
+  }
   if (canSkipChecks(t)) {
     actions.append(h("button", {
       type: "button",
@@ -343,6 +350,12 @@ function drawTop(container, t, refresh, names) {
         h("p", {}, "Blocked: the daemon needs you"),
         h("pre", {}, t.reason))
       : null);
+}
+
+/** Whether the ticket stopped with committed work it has not published. */
+function canPublish(t) {
+  return t.state === "BLOCKED" && t.goal !== "analyze"
+    && ["IMPLEMENTING", "CHECKING", "SELF_REVIEW", "PUBLISHING"].includes(t.blocked_from);
 }
 
 /** Whether the ticket has checks ahead, or is blocked on failing ones. */
@@ -502,6 +515,10 @@ function eventItem(e) {
       body = p.for === "skipped checks"
         ? "Stopped the checks the operator skipped; the ticket goes on at the next poll"
         : "Stopped the agent to give it the guidance; it resumes at the next poll";
+      break;
+    case "PUBLISH":
+      cls = "guidance";
+      body = `Asked to publish the work${p.by ? ` (from the ${p.by})` : ""}: checks, then the branch and the pull request`;
       break;
     case "SKIP_CHECKS":
       cls = "guidance";

@@ -275,6 +275,9 @@ impl Job<'_> {
         }
         self.commit_leftovers("Complete the agent's changes")
             .await?;
+        if self.ticket.pr_number.is_none() {
+            self.require_commits().await?;
+        }
         let target = self.target();
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
         self.ensure_remotes().await?;

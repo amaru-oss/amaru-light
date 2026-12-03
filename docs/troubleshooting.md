@@ -168,6 +168,14 @@ that turn's prompt. After the guidance turn the checks always run again.
 To get past a check, not the agent, use `amaru skip-checks <id>` or **Skip
 checks** on the web page: the agent cannot skip the checks itself.
 
+**The agent committed its work but stopped as blocked, and no pull request
+opened.** A blocked report stops the ticket before the checks and the
+publish step, so the branch is never pushed. When the work is good, use
+`amaru publish <id>` or **Publish** on the web page: the ticket runs the
+checks (or skips them, with **Skip checks**), then pushes the branch to the
+fork and opens the pull request, with no agent turn. To have the agent
+finish the work first, guide it instead.
+
 **An unblocked ticket shows as in progress but no agent runs.** Look for
 `waiting for a worker slot` in the log or on the ticket page, which names the
 tickets that hold the slots: every slot of `max_parallel` is taken by another
