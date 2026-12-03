@@ -11,6 +11,7 @@ pub mod contract;
 pub mod db;
 pub mod forge;
 pub mod guard;
+pub mod init;
 pub mod install;
 pub mod lifecycle;
 pub mod login;
