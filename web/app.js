@@ -507,6 +507,9 @@ function eventItem(e) {
       cls = "guidance";
       body = `Asked to skip the checks${p.by ? ` (from the ${p.by})` : ""}`;
       break;
+    case "WAITING_FOR_SLOT":
+      body = `Waiting for a worker slot${p.busy && p.busy.length ? `, held by ${p.busy.join(", ")}` : ""}`;
+      break;
     case "CHECKS_SKIPPED":
       body = "Skipped the checks, as the operator asked";
       break;

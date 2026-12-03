@@ -4,7 +4,7 @@
 //! project file per repository. Both reject unknown keys, so a typo is an
 //! error instead of a silent default.
 
-use crate::forge::Reaction;
+use crate::{forge::Reaction, ticket::State};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -394,6 +394,10 @@ pub struct CheckSettings {
     pub run: String,
     #[serde(default = "default_check_timeout")]
     pub timeout: Span,
+    /// The command waits on work done elsewhere, such as a GitHub Actions
+    /// run, and uses little of this machine: it runs without a worker slot.
+    #[serde(default)]
+    pub remote: bool,
 }
 
 const fn default_check_timeout() -> Span {
@@ -580,6 +584,17 @@ pub struct ProjectSettings {
 }
 
 impl ProjectSettings {
+    /// Whether a ticket of this project in `state` takes a worker slot. The
+    /// checks do not when every one of them waits on work done elsewhere:
+    /// a GitHub Actions run of an hour must not keep the agents of the
+    /// other tickets waiting.
+    pub fn uses_worker(&self, state: State) -> bool {
+        state.needs_slot()
+            && !(state == State::Checking
+                && !self.checks.is_empty()
+                && self.checks.iter().all(|c| c.remote))
+    }
+
     /// The agents this project runs: its own, and the reviewer of an
     /// `other_agent` self-review.
     pub fn agents(&self) -> Vec<&str> {
@@ -875,6 +890,22 @@ mod tests {
     #[test]
     fn rejects_more_than_two_slots() {
         assert!(load(&format!("{DAEMON}max_parallel: 3\n"), PROJECT).is_err());
+    }
+
+    #[test]
+    fn checks_that_all_run_elsewhere_take_no_slot() {
+        let checks = |list: &str| {
+            let settings = load(DAEMON, &format!("{PROJECT}checks:\n{list}")).unwrap();
+            settings.projects[0].uses_worker(State::Checking)
+        };
+        assert!(!checks("  - {name: ci, run: ci.sh, remote: true}\n"));
+        assert!(checks("  - {name: ci, run: ci.sh}\n"));
+        let mixed = "  - {name: ci, run: ci.sh, remote: true}\n  - {name: unit, run: make}\n";
+        assert!(checks(mixed));
+        let settings = load(DAEMON, PROJECT).unwrap();
+        assert!(settings.projects[0].uses_worker(State::Checking));
+        assert!(settings.projects[0].uses_worker(State::Implementing));
+        assert!(!settings.projects[0].uses_worker(State::AwaitingReview));
     }
 
     #[test]
