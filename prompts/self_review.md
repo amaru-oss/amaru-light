@@ -7,4 +7,5 @@ requirements of the issue and violations of the repository's conventions. Do not
 and do not commit.
 
 In the result file, use status "done" when the change is ready for a pull request, or "blocked"
-when it needs changes; list each concrete problem in "summary".
+when it needs changes; list each concrete problem in "summary". Leave "blocker" out: here "blocked"
+only means that the author has more to fix.

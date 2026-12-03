@@ -7,6 +7,7 @@ use crate::{
     login,
     process::Exit,
     process::tail,
+    ticket::Goal,
 };
 use anyhow::Result;
 use serde_json::json;
@@ -257,7 +258,8 @@ impl Job<'_> {
         let worktree = self.worktree()?;
         self.ensure_remotes().await?;
         contract::clear(&worktree)?;
-        let first = self.attempt(agent, prompt, mode).await?;
+        let prompt = self.with_role(prompt, mode);
+        let first = self.attempt(agent, &prompt, mode).await?;
         match contract::read(&worktree) {
             Ok(report) => Ok(report),
             Err(error) => {
@@ -276,6 +278,17 @@ impl Job<'_> {
                 contract::read(&worktree).map_err(|e| blocked(format!("{e:#}")))
             }
         }
+    }
+
+    /// The ticket's own turns while implementing start with the agent's role:
+    /// what it owns and decides, and what Amaru does for it. Analysis and
+    /// independent reviews are not the ticket's engineer, and get none.
+    fn with_role(&self, prompt: &str, mode: Session) -> String {
+        if mode != Session::Ticket || self.ticket.goal != Goal::Implement {
+            return prompt.to_owned();
+        }
+        let role = self.svc.prompts.text("role", &as_refs(&self.issue_vars()));
+        format!("{}\n\n---\n\n{prompt}", role.trim_end())
     }
 
     /// `#42`, the Jira key, or `owner/name#42` when the tickets come from

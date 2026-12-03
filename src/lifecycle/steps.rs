@@ -3,7 +3,7 @@
 use super::{Job, WORKING_LABEL, blocked, try_label, turn::Session, turn::as_refs};
 use crate::{
     checks,
-    contract::{Report, Status},
+    contract::Status,
     forge::{NewPullRequest, PullRequest, Target},
     settings::{GuardInput, SelfReview},
     ticket::{Goal, State, slug},
@@ -83,25 +83,6 @@ impl Job<'_> {
         } else {
             State::Implementing
         })
-    }
-
-    /// Record the agent's report and turn its status into the next state.
-    pub(super) async fn accept(&mut self, report: Report, next: State) -> Result<State> {
-        self.ticket.summary = Some(report.summary.clone());
-        self.ticket.complete = report.complete;
-        self.save()?;
-        match report.status {
-            Status::Done => Ok(next),
-            Status::Blocked => Err(blocked(report.summary)),
-            Status::NeedsClarification => {
-                let question = report.question.unwrap_or(report.summary);
-                let body =
-                    format!("Amaru needs clarification before it can continue:\n\n{question}");
-                let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
-                self.svc.source.comment(&repo, number, &body).await?;
-                Err(blocked(format!("waiting for an answer: {question}")))
-            }
-        }
     }
 
     pub(super) async fn implement(&mut self) -> Result<State> {
@@ -375,8 +356,9 @@ impl Job<'_> {
             })
             .unwrap_or_default();
         let summary = t.summary.clone().unwrap_or_default();
+        let decisions = decisions(&t.assumptions);
         format!(
-            "{link} {}{stacked}\n\n## Summary\n{summary}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
+            "{link} {}{stacked}\n\n## Summary\n{summary}{decisions}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
             self.issue_link(t.number),
             self.verification(),
         )
@@ -395,4 +377,20 @@ impl Job<'_> {
             .collect();
         checks.join("\n")
     }
+}
+
+/// The choices the agent made where the issue was silent, as a section for
+/// the reviewer; empty when it made none.
+pub(super) fn decisions(assumptions: &[String]) -> String {
+    if assumptions.is_empty() {
+        return String::new();
+    }
+    let items: Vec<String> = assumptions
+        .iter()
+        .map(|a| format!("- {}", a.trim()))
+        .collect();
+    format!(
+        "\n\n## Decisions to review\nThe issue left these open; the agent chose:\n{}",
+        items.join("\n")
+    )
 }

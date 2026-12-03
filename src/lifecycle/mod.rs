@@ -5,6 +5,7 @@ mod analyze;
 mod guide;
 mod review;
 mod screen;
+mod settle;
 mod steps;
 mod turn;
 

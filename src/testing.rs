@@ -49,6 +49,8 @@ if [ -f "$dir/tamper" ]; then
 fi
 mkdir -p .amaru
 case "$prompt" in
+  *"did not accept your report"*) if [ -f "$dir/insist" ]; then cp "$dir/block" .amaru/result.json
+    else echo '{"status":"done","summary":"Continued"}' > .amaru/result.json; fi ;;
   *"stepped in on your work"*) touch guided.txt; c add guided.txt; c commit -qm guided
     echo '{"status":"done","summary":"Followed the guidance"}' > .amaru/result.json ;;
   *"You are analyzing issue"*) if [ ! -f "$dir/no-analysis" ]; then printf 'Root cause: the parser.\n' > .amaru/analysis.md; fi
@@ -56,8 +58,9 @@ case "$prompt" in
   *"You are writing tests"*) echo tested >> tests.txt; c add tests.txt; c commit -qm tests
     echo '{"status":"done","summary":"Added the tests","complete":true}' > .amaru/result.json ;;
   *"You are working on issue"*) echo done >> feature.txt; c add feature.txt; c commit -qm feature
-    if [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Amaru must publish the branch"}' > .amaru/result.json
-    else echo '{"status":"done","summary":"Added the feature","complete":true}' > .amaru/result.json; fi ;;
+    if [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Needs a product decision","blocker":{"kind":"decision","detail":"Choose the API"}}' > .amaru/result.json
+    elif [ -f "$dir/block" ]; then cp "$dir/block" .amaru/result.json
+    else echo '{"status":"done","summary":"Added the feature","complete":true,"assumptions":["Kept the old name"]}' > .amaru/result.json; fi ;;
   *"project check"*) touch fixed.txt; c add fixed.txt; c commit -qm fix
     echo '{"status":"done","summary":"Fixed"}' > .amaru/result.json ;;
   *"Rebase"*) if [ -f "$dir/merge-instead" ]; then c merge -q --no-edit upstream/main

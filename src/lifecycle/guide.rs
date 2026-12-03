@@ -112,12 +112,14 @@ impl Job<'_> {
         self.ticket.fix_rounds = 0;
         let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
-        if let Some(round) = self.ticket.review.as_mut()
-            && !report.replies.is_empty()
-        {
-            round.replies.clone_from(&report.replies);
+        let (report, challenges) = self.settle(report).await?;
+        if let Some(round) = self.ticket.review.as_mut() {
+            if !report.replies.is_empty() {
+                round.replies.clone_from(&report.replies);
+            }
+            round.assumptions.extend(report.assumptions.iter().cloned());
         }
-        let next = self.accept(report, State::Checking).await?;
+        let next = self.conclude(report, State::Checking, challenges).await?;
         self.commit_leftovers("Follow the operator's guidance")
             .await?;
         self.require_commits().await?;
