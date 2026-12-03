@@ -4,6 +4,7 @@
 mod analyze;
 mod guide;
 mod history;
+mod opinion;
 mod review;
 mod screen;
 mod settle;
@@ -410,6 +411,7 @@ pub fn unblock(ticket: &mut Ticket) {
     ticket.blocked_at = None;
     ticket.labels.retain(|l| l != BLOCKED_LABEL);
     ticket.fix_rounds = 0;
+    ticket.second_opinion = None;
     // A human looked at the ticket: the text the guard stopped may pass.
     if let Some(fingerprint) = ticket.guard_rejected.take()
         && !ticket.guard_allowed.contains(&fingerprint)

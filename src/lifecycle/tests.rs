@@ -1010,3 +1010,18 @@ async fn reruns_a_check_before_fixing_it_and_calls_it_flaky() {
         forge.prs[0].body
     );
 }
+
+#[tokio::test]
+async fn asks_another_agent_before_giving_up_on_a_check() {
+    let fake = Fake::new("test -f second.txt").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let worktree = ticket.worktree.unwrap();
+    assert_eq!(file(&worktree, "second.txt"), "other\n");
+    let prompts = fake.prompts();
+    assert!(
+        prompts
+            .iter()
+            .any(|p| p.contains("You are a second engineer"))
+    );
+}
