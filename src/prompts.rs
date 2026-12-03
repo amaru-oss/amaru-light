@@ -87,6 +87,7 @@ mod tests {
         );
         assert!(text.starts_with("You are working on issue #7 of me/app"));
         assert!(text.contains(".amaru/result.json"));
+        assert!(text.contains("opens or updates the pull request"));
         for (name, _) in BUILT_IN {
             assert!(!prompts.text(name, &[]).is_empty(), "{name}");
         }
