@@ -60,6 +60,8 @@ case "$prompt" in
     echo '{"status":"done","summary":"Put the branch in order"}' > .amaru/result.json ;;
   *"reached its time limit"*) echo done >> feature.txt; c add feature.txt; c commit -qm resumed
     echo '{"status":"done","summary":"Finished after the timeout"}' > .amaru/result.json ;;
+  *"You are a second engineer"*) echo "${FAKE_AGENT:-claude}" > second.txt; c add second.txt; c commit -qm second
+    echo '{"status":"done","summary":"Looked again"}' > .amaru/result.json ;;
   *"stepped in on your work"*) touch guided.txt; c add guided.txt; c commit -qm guided
     echo '{"status":"done","summary":"Followed the guidance"}' > .amaru/result.json ;;
   *"You are analyzing issue"*) if [ ! -f "$dir/no-analysis" ]; then printf 'Root cause: the parser.\n' > .amaru/analysis.md; fi
@@ -463,7 +465,12 @@ impl Fake {
     }
 
     pub fn resumed_every_turn_after_the_first(&self) -> bool {
-        let args = self.agent_files("args");
+        // The other agent's turns, such as a second opinion, have their own.
+        let args: Vec<String> = self
+            .agent_files("args")
+            .into_iter()
+            .filter(|a| !a.starts_with("other "))
+            .collect();
         !args[0].contains("--resume") && args[1..].iter().all(|a| a.contains("--resume sess-1"))
     }
 

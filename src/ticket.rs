@@ -199,6 +199,10 @@ pub struct Ticket {
     /// was last published.
     #[serde(default)]
     pub flaky_checks: Vec<String>,
+    /// The agent that gave a second opinion on checks the ticket's agent
+    /// could not fix, since the fix budget was last reset.
+    #[serde(default)]
+    pub second_opinion: Option<String>,
 }
 
 /// Review feedback the agent is addressing, until it is pushed and answered.

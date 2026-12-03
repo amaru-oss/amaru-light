@@ -153,17 +153,10 @@ impl Job<'_> {
         }
     }
 
-    /// Count a fix round, blocking once the budget is spent.
-    fn next_fix_round(&mut self, failure: &checks::Failure) -> Result<()> {
+    /// Count a fix round; false once the budget is spent.
+    const fn next_fix_round(&mut self) -> bool {
         self.ticket.fix_rounds += 1;
-        let max = self.project.max_fix_rounds;
-        if self.ticket.fix_rounds > max {
-            return Err(blocked(format!(
-                "`{}` still fails after {max} fix rounds:\n\n{}",
-                failure.command, failure.output
-            )));
-        }
-        Ok(())
+        self.ticket.fix_rounds <= self.project.max_fix_rounds
     }
 
     /// Use up the operator's request to skip the checks; true when there was one.
@@ -230,7 +223,9 @@ impl Job<'_> {
 
     /// Resume the session to fix a failing check.
     async fn fix_checks(&mut self, failure: &checks::Failure) -> Result<State> {
-        self.next_fix_round(failure)?;
+        if !self.next_fix_round() {
+            return Box::pin(self.second_opinion(failure)).await;
+        }
         let what = format!("the output of `{}`", failure.name);
         Box::pin(self.screen_or_block(GuardInput::Checks, &what, &failure.output)).await?;
         let vars = [
