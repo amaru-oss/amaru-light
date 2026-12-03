@@ -3,8 +3,9 @@
 use super::{MAX_ERRORS, Scheduler, lock, log};
 use crate::{lifecycle::Job, ticket::Ticket};
 use anyhow::Result;
+use serde_json::json;
 use std::sync::Arc;
-use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, watch};
 
 impl Scheduler {
     /// Start every ticket that needs a slot and is not already running.
@@ -27,38 +28,99 @@ impl Scheduler {
 
     async fn work(self: Arc<Self>, ticket: Ticket, cancel: watch::Receiver<bool>) {
         let id = ticket.id;
-        let reference = ticket.reference();
-        let slot = match Arc::clone(&self.slots).try_acquire_owned() {
-            Ok(slot) => Ok(slot),
-            Err(_) => {
-                log(&format!(
-                    "{reference}: waiting for a worker slot (all {} are busy)",
-                    self.svc.settings.daemon.max_parallel
-                ));
-                Arc::clone(&self.slots).acquire_owned().await
-            }
+        let worker = self.uses_worker(&ticket);
+        // The semaphore is never closed, so taking a slot does not fail.
+        let slot = if worker {
+            self.take_slot(&ticket).await.ok()
+        } else {
+            None
         };
-        if let Ok(_slot) = slot {
-            // The ticket may have waited for the slot for a long time; work
-            // on it as it is now, not as it was when it was dispatched.
-            match self.svc.store.get(id) {
-                Ok(Some(current)) if current.state.needs_slot() => {
-                    Box::pin(self.run_ticket(current, cancel)).await;
-                }
-                Ok(_) => {}
-                Err(e) => log(&format!("{reference}: {e:#}")),
+        // The ticket may have waited for the slot for a long time; work on
+        // it as it is now, not as it was when it was dispatched.
+        match self.svc.store.get(id) {
+            Ok(Some(current))
+                if current.state.needs_slot() && self.uses_worker(&current) == worker =>
+            {
+                Box::pin(self.run_ticket(current, cancel, worker)).await;
             }
+            Ok(_) => {}
+            Err(e) => log(&format!("{}: {e:#}", ticket.reference())),
         }
+        drop(slot);
+        self.done_with(id);
+        self.hand_over(&ticket, worker);
+    }
+
+    /// A job stops where the ticket starts or stops needing a slot (into or
+    /// out of checks that run elsewhere): go on now, not at the next poll.
+    fn hand_over(self: &Arc<Self>, ticket: &Ticket, worker: bool) {
+        let moved = self
+            .svc
+            .store
+            .get(ticket.id)
+            .ok()
+            .flatten()
+            .is_some_and(|t| t.state.needs_slot() && self.uses_worker(&t) != worker);
+        if moved && let Err(e) = self.dispatch() {
+            log(&format!("{}: {e:#}", ticket.reference()));
+        }
+    }
+
+    fn done_with(&self, id: i64) {
         if let Ok(mut running) = lock(&self.running) {
             running.remove(&id);
         }
     }
 
-    async fn run_ticket(&self, ticket: Ticket, cancel: watch::Receiver<bool>) {
+    /// Whether the ticket, in the state it is in, takes a worker slot.
+    fn uses_worker(&self, ticket: &Ticket) -> bool {
+        self.svc
+            .settings
+            .project(&ticket.repo)
+            .is_none_or(|p| p.uses_worker(ticket.state))
+    }
+
+    /// Wait for a worker slot, and tell the ticket's page why it waits.
+    async fn take_slot(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<OwnedSemaphorePermit, tokio::sync::AcquireError> {
+        if let Ok(slot) = Arc::clone(&self.slots).try_acquire_owned() {
+            return Ok(slot);
+        }
+        let reference = ticket.reference();
+        let holders = self.slot_holders(ticket.id);
+        log(&format!(
+            "{reference}: waiting for a worker slot (all {} are busy: {})",
+            self.svc.settings.daemon.max_parallel,
+            holders.join(", ")
+        ));
+        // The event log is best effort.
+        let _ = self.svc.store.event(
+            ticket.id,
+            "WAITING_FOR_SLOT",
+            &json!({ "state": ticket.state, "busy": holders }),
+        );
+        Arc::clone(&self.slots).acquire_owned().await
+    }
+
+    /// The other running tickets that hold a slot, as `owner/name#N (state)`.
+    fn slot_holders(&self, id: i64) -> Vec<String> {
+        let ids: Vec<i64> = lock(&self.running)
+            .map(|r| r.keys().copied().filter(|i| *i != id).collect())
+            .unwrap_or_default();
+        ids.into_iter()
+            .filter_map(|i| self.svc.store.get(i).ok().flatten())
+            .filter(|t| self.uses_worker(t))
+            .map(|t| format!("{} ({})", t.reference(), t.state))
+            .collect()
+    }
+
+    async fn run_ticket(&self, ticket: Ticket, cancel: watch::Receiver<bool>, worker: bool) {
         let id = ticket.id;
         let reference = ticket.reference();
         log(&format!("{reference}: working ({})", ticket.state));
-        match Box::pin(self.drive(ticket, cancel)).await {
+        match Box::pin(self.drive(ticket, cancel, worker)).await {
             Ok(state) => {
                 log(&format!("{reference}: {state}"));
                 if let Ok(mut errors) = lock(&self.errors) {
@@ -74,9 +136,10 @@ impl Scheduler {
         &self,
         ticket: Ticket,
         cancel: watch::Receiver<bool>,
+        worker: bool,
     ) -> Result<crate::ticket::State> {
         let id = ticket.id;
-        let mut job = Job::new(&self.svc, ticket, Some(cancel))?;
+        let mut job = Job::new(&self.svc, ticket, Some(cancel))?.on_worker(worker);
         let Err(error) = job.drive().await else {
             return Ok(job.into_ticket().state);
         };

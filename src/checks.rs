@@ -57,6 +57,7 @@ mod tests {
             name: name.into(),
             run: run.into(),
             timeout: Span::secs(10),
+            remote: false,
         }
     }
 

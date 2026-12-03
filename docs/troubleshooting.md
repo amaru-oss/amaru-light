@@ -169,17 +169,22 @@ To get past a check, not the agent, use `amaru skip-checks <id>` or **Skip
 checks** on the web page: the agent cannot skip the checks itself.
 
 **An unblocked ticket shows as in progress but no agent runs.** Look for
-`waiting for a worker slot` in the log: every slot of `max_parallel` is taken
-by another ticket, and this one starts when a slot frees. When the ticket
+`waiting for a worker slot` in the log or on the ticket page, which names the
+tickets that hold the slots: every slot of `max_parallel` is taken by another
+ticket, and this one starts when a slot frees. Checks that wait on a GitHub
+Actions run should be marked `remote: true`, so that they hold no slot. When the ticket
 that holds the slot seems stuck, `amaru cancel <id>` stops it on the next poll.
 
 ## Containers
 
-**`ps` shows zombie `gh` or `git` processes.** Inside a container the daemon
-is process 1, and processes the agent started and left behind are handed to
-it when the agent exits; process 1 has to reap them, and the daemon does not.
-Start the container with `--init` (Podman and Docker both have it): a small
-init runs as process 1 and reaps them.
+**`ps` shows zombie `gh` or `git` processes.** Processes an agent started and
+left behind are handed to process 1 when their parent exits, and process 1
+has to reap them. When the daemon is process 1 (a container started without
+`--init`), it starts itself again as a child and stays behind as a small
+init that reaps them and passes `SIGTERM` and the other stop signals on, so
+`ps` shows two `amaru` processes. Versions before this one did not, and
+zombies piled up under it: start such a container with `--init` (Podman and
+Docker both have it), or update the image.
 
 **`/home/mini-amaru/...` is empty: where is the code?** Under `state_dir`:
 `<state_dir>/repos/<owner>/<name>/mirror` is the clone and

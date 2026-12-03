@@ -47,7 +47,7 @@ projects:
 | --- | --- | --- |
 | `state_dir` | `data` | The database (`amaru.db`), the repository clones and the ticket worktrees. In a container, put it on a volume. |
 | `poll_interval` | `60s` | How often the daemon looks for new issues, ticket changes and pull request activity. |
-| `max_parallel` | `2` | Tickets that hold a worker slot at once: `1` or `2`. A ticket waiting for review does not hold a slot. |
+| `max_parallel` | `2` | Tickets that hold a worker slot at once: `1` or `2`. A ticket waiting for review does not hold a slot. Nor does one running checks that are all `remote`; see [Checks](#checks). |
 | `gh` | `gh` | The GitHub CLI executable. It reads the bot's token from `GH_TOKEN`. |
 | `bot_login` | none | The bot's GitHub login. Its own comments and reviews are never treated as feedback. |
 | `web.enabled` | `true` | Serve the [web interface](web-ui.md) next to `amaru serve`. |
@@ -265,6 +265,7 @@ once #12 has a pull request, on a branch stacked on #12's branch.
 | `name` | required | A short name for logs and events. |
 | `run` | required | The shell command. Shell operators such as `&&` work. |
 | `timeout` | `30m` | The check fails when it runs longer. |
+| `remote` | `false` | The check waits on work done elsewhere, such as a GitHub Actions run it starts and watches, and uses little of this machine. When every check of the project is `remote`, a ticket running its checks gives its worker slot to the other tickets meanwhile, so an hour-long CI run does not keep their agents waiting. |
 
 ### Review
 

@@ -138,6 +138,9 @@ pub struct Job<'a> {
     project: &'a ProjectSettings,
     ticket: Ticket,
     cancel: Option<Cancel>,
+    /// Whether the job holds a worker slot, when the scheduler runs it. It
+    /// stops where the ticket starts or stops needing one.
+    worker: Option<bool>,
 }
 
 impl<'a> Job<'a> {
@@ -151,7 +154,15 @@ impl<'a> Job<'a> {
             project,
             ticket,
             cancel,
+            worker: None,
         })
+    }
+
+    /// Run as the scheduler does: with a worker slot or without one.
+    #[must_use]
+    pub const fn on_worker(mut self, held: bool) -> Self {
+        self.worker = Some(held);
+        self
     }
 
     pub fn into_ticket(self) -> Ticket {
@@ -251,6 +262,12 @@ impl<'a> Job<'a> {
     /// Run steps until the ticket waits for a review, a human, or is done.
     pub async fn drive(&mut self) -> Result<()> {
         while self.ticket.state.needs_slot() {
+            if self
+                .worker
+                .is_some_and(|held| held != self.project.uses_worker(self.ticket.state))
+            {
+                return Ok(());
+            }
             if self.is_cancelled() {
                 return self.halt();
             }

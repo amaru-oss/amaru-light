@@ -369,3 +369,55 @@ async fn tests_for_an_item_that_stays_open_are_written_once() {
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Done)]);
 }
+
+/// Wait until ticket 1 is checking, and return the free worker slots then.
+async fn free_slots_while_checking(fake: &Fake, scheduler: &Arc<Scheduler>) -> usize {
+    scheduler.tick().await.unwrap();
+    let mut checking = false;
+    for _ in 0..200 {
+        let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap();
+        if ticket.is_some_and(|t| t.state == State::Checking) {
+            checking = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(checking, "the ticket never reached its checks");
+    // The job that brought the ticket here hands it over, if it must.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    scheduler.slots.available_permits()
+}
+
+#[tokio::test]
+async fn checks_that_run_elsewhere_free_the_worker_slot() {
+    let project = "checks:\n  - {name: ci, run: \"sleep 30\", remote: true}\n";
+    let fake = Fake::with_project("", project).await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let max = fake.svc.settings.daemon.max_parallel;
+    assert_eq!(free_slots_while_checking(&fake, &scheduler).await, max);
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert!(lock(&scheduler.running).unwrap().contains_key(&ticket.id));
+    crate::actions::skip_checks(&fake.svc, ticket.id, "web")
+        .await
+        .unwrap();
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
+#[tokio::test]
+async fn local_checks_keep_the_worker_slot() {
+    let fake = Fake::new("sleep 30").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let max = fake.svc.settings.daemon.max_parallel;
+    assert_eq!(free_slots_while_checking(&fake, &scheduler).await, max - 1);
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    crate::actions::skip_checks(&fake.svc, ticket.id, "web")
+        .await
+        .unwrap();
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
