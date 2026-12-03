@@ -161,6 +161,9 @@ pub struct Ticket {
     /// Whether the agent claims every requirement of the issue is met.
     #[serde(default)]
     pub complete: bool,
+    /// Choices the agent made where the issue was silent, for the reviewer.
+    #[serde(default)]
+    pub assumptions: Vec<String>,
     #[serde(default)]
     pub self_reviewed: bool,
     /// Labels the daemon managed to add to the issue. Removing the blocked
@@ -197,6 +200,9 @@ pub struct ReviewRound {
     /// The agent's answers to review threads, by feedback id.
     #[serde(default)]
     pub replies: Vec<Reply>,
+    /// Choices the agent made in this round, for the reviewer.
+    #[serde(default)]
+    pub assumptions: Vec<String>,
 }
 
 impl Ticket {

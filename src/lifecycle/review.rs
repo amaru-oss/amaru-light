@@ -206,11 +206,12 @@ impl Job<'_> {
         }
         let prompt = self.start_round(&pr, feedback).await?;
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
-        let replies = report.replies.clone();
-        let next = self.accept(report, State::Checking).await?;
+        let (report, challenges) = self.settle(report).await?;
         if let Some(round) = self.ticket.review.as_mut() {
-            round.replies = replies;
+            round.replies.clone_from(&report.replies);
+            round.assumptions.clone_from(&report.assumptions);
         }
+        let next = self.conclude(report, State::Checking, challenges).await?;
         self.require_finished_history().await?;
         self.commit_leftovers("Address review feedback").await?;
         self.ticket.fix_rounds = 0;
@@ -227,6 +228,7 @@ impl Job<'_> {
         self.ticket.review = Some(ReviewRound {
             feedback,
             replies: Vec::new(),
+            assumptions: Vec::new(),
         });
         self.save()?;
         Ok(prompt)
@@ -356,7 +358,8 @@ impl Job<'_> {
         } else {
             ""
         };
-        let note = format!("Amaru addressed the latest feedback:\n\n{summary}{skipped}");
+        let decisions = super::steps::decisions(&round.assumptions);
+        let note = format!("Amaru addressed the latest feedback:\n\n{summary}{decisions}{skipped}");
         self.svc.source.comment(repo, pr, &note).await
     }
 }
