@@ -74,6 +74,7 @@ PUBLISHING -> AWAITING_REVIEW -> DONE (a human merged the PR)
                   |      ^
                   v      | push and reply
               ADDRESSING_REVIEW
+QUEUED -> WAITING (a dependency has no pull request yet) -> QUEUED
 Any state -> BLOCKED (reason posted on the issue) | CANCELLED
 ```
 
@@ -105,7 +106,8 @@ The daemon acts as a separate bot GitHub account. Its token comes from the
 - Claude Code: `claude -p --output-format stream-json --verbose`, then
   `--resume <session-id>`.
 - Codex: `codex exec --json`, then `codex exec resume <session-id>`.
-- Each step has a wall-clock budget. Exhausting it blocks the ticket.
+- Each step has a wall-clock budget. A turn of the ticket's session that
+  exhausts it is resumed twice; then the ticket blocks.
 - When a session cannot be resumed, a fresh one starts with a context pack:
   issue, current diff, review threads.
 
@@ -117,12 +119,21 @@ through `.git/info/exclude`):
   "status": "done | blocked | needs_clarification",
   "summary": "what changed and why",
   "complete": true,
+  "assumptions": ["choices made where the issue was silent"],
+  "blocker": {"kind": "decision | access | external | unsafe", "detail": "what a person must do", "tried": ["..."]},
   "question": "only for needs_clarification",
   "replies": [{"thread_id": "...", "body": "how it was addressed"}]
 }
 ```
 
-A missing or invalid file triggers one resume asking for it.
+A missing or invalid file triggers up to two resumes asking for it.
+
+A `blocked` report needs a `blocker` of one of the four kinds. A report
+without one, or whose reason is about something the daemon or the agent
+handles (pushing, pull requests, rebases, conflicts, checks that only run
+after the push), gets a challenge turn in the same session, at most twice,
+before the ticket blocks with the agent's reason. The assumptions go into
+the pull request body under "Decisions to review".
 
 ## Review
 
