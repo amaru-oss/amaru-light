@@ -195,6 +195,10 @@ pub struct Ticket {
     /// moved, since the branch was last pushed.
     #[serde(default)]
     pub rebase_turns: u32,
+    /// Checks that failed once and passed when run again, since the branch
+    /// was last published.
+    #[serde(default)]
+    pub flaky_checks: Vec<String>,
 }
 
 /// Review feedback the agent is addressing, until it is pushed and answered.

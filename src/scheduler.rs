@@ -5,11 +5,26 @@ use anyhow::Result;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tokio::sync::{Semaphore, watch};
 
-/// Errors in a row after which a ticket is blocked instead of retried.
-const MAX_ERRORS: u32 = 3;
+/// How long a ticket rests after each error in a row before it is tried
+/// again: an API outage, a rate limit or a dropped connection usually passes
+/// within the hour. One more error after the last pause blocks the ticket.
+const RETRY_PAUSES: [Duration; 4] = [
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(15 * 60),
+    Duration::from_secs(60 * 60),
+];
+
+/// The errors in a row of one ticket, and when it may run again.
+#[derive(Clone, Copy, Debug, Default)]
+struct Errors {
+    count: u32,
+    retry_at: Option<Instant>,
+}
 
 /// Where new work comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +46,9 @@ pub struct Scheduler {
     svc: Arc<Services>,
     slots: Arc<Semaphore>,
     running: Arc<Mutex<HashMap<i64, watch::Sender<bool>>>>,
-    errors: Arc<Mutex<HashMap<i64, u32>>>,
+    errors: Arc<Mutex<HashMap<i64, Errors>>>,
+    /// The pauses between retries; tests shorten them.
+    retry_pauses: Vec<Duration>,
     intake: Intake,
 }
 
@@ -71,6 +88,7 @@ impl Scheduler {
             slots: Arc::new(Semaphore::new(slots)),
             running: Arc::default(),
             errors: Arc::default(),
+            retry_pauses: RETRY_PAUSES.to_vec(),
             intake,
         }
     }

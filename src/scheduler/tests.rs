@@ -3,7 +3,9 @@ use crate::{lifecycle::BLOCKED_LABEL, testing::Fake, ticket::State};
 use std::time::Duration;
 
 fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
-    Arc::new(Scheduler::new(Arc::clone(&fake.svc), intake))
+    let mut scheduler = Scheduler::new(Arc::clone(&fake.svc), intake);
+    scheduler.retry_pauses = vec![Duration::ZERO; 4];
+    Arc::new(scheduler)
 }
 
 /// Run one poll and wait for the tickets it started.
@@ -418,6 +420,42 @@ async fn local_checks_keep_the_worker_slot() {
         .await
         .unwrap();
     settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
+#[tokio::test]
+async fn retries_a_failing_agent_before_blocking() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    std::fs::write(fake.dir.path().join("agent/fail"), "").unwrap();
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    for _ in 0..4 {
+        settle(&scheduler).await;
+        assert_eq!(states(&fake), [(1, State::Implementing)]);
+    }
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert!(ticket.reason.unwrap().contains("API overloaded"));
+}
+
+#[tokio::test]
+async fn a_ticket_rests_after_an_error_and_recovers() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    std::fs::write(fake.dir.path().join("agent/fail"), "").unwrap();
+    let mut scheduler = Scheduler::new(Arc::clone(&fake.svc), Intake::Autonomous);
+    scheduler.retry_pauses = vec![Duration::from_secs(3600)];
+    let scheduler = Arc::new(scheduler);
+    settle(&scheduler).await;
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert!(scheduler.resting(ticket.id));
+    std::fs::remove_file(fake.dir.path().join("agent/fail")).unwrap();
+    settle(&scheduler).await;
+    // Still resting: the agent was not run again.
+    assert_eq!(states(&fake), [(1, State::Implementing)]);
+    lock(&scheduler.errors).unwrap().clear();
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }
