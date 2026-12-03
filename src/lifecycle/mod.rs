@@ -3,6 +3,7 @@
 
 mod analyze;
 mod guide;
+mod history;
 mod review;
 mod screen;
 mod settle;
@@ -327,8 +328,8 @@ impl<'a> Job<'a> {
             State::Implementing => self.implement().await,
             State::Checking => self.check().await,
             State::SelfReview => self.self_review().await,
-            State::Publishing => self.publish().await,
-            State::AddressingReview => self.address_review().await,
+            State::Publishing => Box::pin(self.publish()).await,
+            State::AddressingReview => Box::pin(self.address_review()).await,
             other => Ok(other),
         }
     }

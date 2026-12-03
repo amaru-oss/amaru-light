@@ -251,18 +251,20 @@ impl Job<'_> {
     /// guidance turn: a rebased branch replaces the one on `origin`, and the
     /// feedback the round addressed is answered.
     pub(super) async fn publish(&mut self) -> Result<State> {
-        if self.ticket.pr_number.is_some() {
-            self.require_finished_history().await?;
-        }
+        Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Complete the agent's changes")
             .await?;
         if self.ticket.pr_number.is_none() {
             self.require_commits().await?;
         }
+        if let Some(next) = Box::pin(self.freshen()).await? {
+            return Ok(next);
+        }
         let target = self.target();
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
         self.ensure_remotes().await?;
         self.push_branch(&target, &branch).await?;
+        self.ticket.rebase_turns = 0;
         let pr = self.ensure_pr(&target, &branch).await?;
         let known = self.ticket.pr_number == Some(pr.number);
         self.ticket.pr_number = Some(pr.number);

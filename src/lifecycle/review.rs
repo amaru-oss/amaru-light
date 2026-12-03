@@ -212,7 +212,7 @@ impl Job<'_> {
             round.assumptions.clone_from(&report.assumptions);
         }
         let next = self.conclude(report, State::Checking, challenges).await?;
-        self.require_finished_history().await?;
+        Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Address review feedback").await?;
         self.ticket.fix_rounds = 0;
         Ok(next)
@@ -262,30 +262,6 @@ impl Job<'_> {
                 .pushed(&self.worktree()?, &branch)
                 .await?;
             self.save()?;
-        }
-        Ok(())
-    }
-
-    /// Stop the ticket when the agent left a rebase or merge half done, or
-    /// put merge commits on the branch: branches are rebased onto their
-    /// base, never merged with it.
-    pub(super) async fn require_finished_history(&self) -> Result<()> {
-        let worktree = self.worktree()?;
-        if let Some(what) = self.svc.workspace.unfinished(&worktree).await? {
-            return Err(blocked(format!(
-                "the agent left {what} unfinished in the worktree"
-            )));
-        }
-        let merges = self
-            .svc
-            .workspace
-            .merges(&worktree, &self.base_ref()?)
-            .await?;
-        if merges > 0 {
-            return Err(blocked(format!(
-                "the branch has {merges} merge commit(s): rebase it onto {} instead of merging",
-                self.base_ref()?
-            )));
         }
         Ok(())
     }
