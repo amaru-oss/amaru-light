@@ -182,12 +182,14 @@ daemon then works without the labels, and you unblock a ticket with
 - `amaru-guard`, the [prompt guard](docs/prompt-guard.md), on `PATH`; the
   container image and the packages include it. Its first start downloads a
   model of about 300 MB from Hugging Face.
-- Rust (see `rust-toolchain.toml`) to build from source.
+- Rust (see `rust-toolchain.toml`) and Node.js 22 or later (for the web
+  page, see [Building the page](docs/web-ui.md#building-the-page)) to build
+  from source.
 
 ## Quick start
 
 ```sh
-make install                     # target/release/amaru
+make install                     # web/dist, then target/release/amaru
 mkdir -p ~/amaru && cp examples/*.yaml ~/amaru/
 mv ~/amaru/daemon.yaml ~/amaru/amaru.yaml
 # Edit ~/amaru/amaru.yaml: the agent (Claude Code, Codex or IBM Bob).
@@ -303,6 +305,9 @@ repositories; they need no credentials.
 
 `rust-toolchain.toml` pins the Rust release. Keep it on the same release as
 the Rust stage of the `Containerfile`.
+
+The web page is a separate project in `web/`; `make web-check` runs its
+quality gates, as CI does.
 
 | Module | Role |
 | --- | --- |

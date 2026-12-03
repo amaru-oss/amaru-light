@@ -1,4 +1,3 @@
-| `POST /api/tickets/{id}/publish` | Run the checks, push the branch and open or update the pull request of a blocked ticket; see `amaru publish`. |
 # Web interface
 
 `amaru serve` also serves a small web interface, at
@@ -7,9 +6,14 @@ offers the same actions as the command line:
 
 - **Tickets**: every ticket with its state, pull request and last change.
   The counters filter the list: in progress, awaiting review, needing you,
-  finished. Paste an issue (`owner/name#42`, its URL, or a Jira key such as `CAMEL-12345`) to claim it, as
-  `amaru claim` does; the list next to it picks the agent for that ticket
-  instead of the project's default.
+  finished. Search by id, issue, title, branch or blocked reason, filter by
+  state, project, agent, origin and goal, and sort by any column; the
+  filters are kept in the page's address, so a filtered list can be
+  bookmarked or shared. **Claim issue** (in the top bar, on every page)
+  takes an issue (`owner/name#42`, its URL, or a Jira key such as
+  `CAMEL-12345`) and claims it, as `amaru claim` does; it can pick the agent
+  for that ticket instead of the project's default, and **Analyze only**
+  claims it as `amaru claim --analyze` does.
 - **A ticket**: its links (issue, pull request, branch), the reason it is
   blocked, and a timeline of everything the daemon and the agent did: state
   changes, the agent's messages and commands, failed checks, errors. The
@@ -27,6 +31,10 @@ offers the same actions as the command line:
   without another agent turn or a self-review.
   **Agent** switches the ticket to another agent, as `amaru agent` does; see
   [Switching agents](../README.md#switching-agents).
+  **Waiting for the agent** lists the guidance and check skips the agent has
+  not received yet, and **Review round in progress** the review comments,
+  line comments and failed checks the agent is addressing, with the threads
+  it has replied to.
 - **Projects**: the settings of each project file. **Agent** picks the agent
   that new tickets of the project get, as `amaru default-agent` does; the
   rest is read only: edit the files and restart the daemon to change it.
@@ -37,10 +45,36 @@ offers the same actions as the command line:
   worktrees, build output included, as `amaru clean` does; tick the box to
   also delete the worktrees of blocked tickets. Branches stay. The daemon
   deletes left-over worktrees on every poll anyway; this is for when the
-  disk is full now.
+  disk is full now. The dialog lists the worktrees it will delete first.
+- **Settings**: the theme (light, dark, or the system's), the token the page
+  sends, and the daemon's settings and agents' readiness.
+
+**Ctrl+K** (Cmd+K on a Mac) opens a palette that jumps to any ticket or
+page, claims an issue or changes the theme.
 
 The page is built into the `amaru` binary; there is nothing else to install
 or run. `amaru drain` and `amaru claim --now` do not start it.
+
+## Building the page
+
+The page lives in `web/`: React, TypeScript, TanStack Router, Query, Table
+and Form, Tailwind CSS and Radix UI, with the design tokens of the Amaru
+website (`web/src/styles/foundations.css`). `make web` (Node.js 22 or later)
+builds it into `web/dist`, and the next `cargo build` embeds that folder.
+`make install`, `make package` and the container image build it first. A
+binary built without `web/dist` serves a short note in its place; the API
+works either way.
+
+To work on the page, start a daemon (`make serve CONFIG=...`) and run
+`make web-dev`: the page reloads on every change and sends its API requests
+to the daemon on `127.0.0.1:8765` (set `AMARU_URL` for another address). A
+debug build of the daemon reads `web/dist` from disk, so `npm run build` is
+enough to see a change there too. `make web-check` runs the type check,
+lint, format check, tests and build that CI runs.
+
+The daemon sends a strict content security policy: scripts and styles only
+from the page itself, plus a `<style>` element that carries a nonce, new on
+every load, which the dialogs need.
 
 ## Settings
 
@@ -184,12 +218,14 @@ something are `POST` requests and must carry an `X-Amaru-Action` header
 | `GET /api/health` | `{"ok": true}`, without a token. |
 | `GET /api/info` | The version, the daemon settings and the projects. |
 | `GET /api/tickets?limit=200` | Tickets, newest first. |
-| `POST /api/tickets` `{"issue": "owner/name#42", "agent": "claude"}` | Claim an issue; `agent` is optional. |
+| `POST /api/tickets` `{"issue": "owner/name#42", "agent": "claude", "analyze": false}` | Claim an issue; `agent` and `analyze` are optional. |
 | `GET /api/tickets/{id}` | One ticket. |
-| `GET /api/tickets/{id}/events?after={event id}` | Its events, oldest first. |
+| `GET /api/tickets/{id}/events?after={event id}` | Its events, oldest first; at most 1000, ask again with the last id. |
+| `GET /api/tickets/{id}/pending` | The guidance and check skips its agent has not received yet. |
 | `POST /api/tickets/{id}/unblock` | Let a blocked ticket continue. |
 | `POST /api/tickets/{id}/guide` `{"text": "..."}` | Give the ticket's agent directions; see `amaru guide`. |
 | `POST /api/tickets/{id}/skip-checks` | Skip the ticket's next checks; see `amaru skip-checks`. |
+| `POST /api/tickets/{id}/publish` | Run the checks, push the branch and open or update the pull request of a blocked ticket; see `amaru publish`. |
 | `POST /api/tickets/{id}/cancel` | Cancel a ticket. |
 | `POST /api/tickets/{id}/agent` `{"agent": "claude"}` | Switch the ticket to another agent; see `amaru agent`. |
 | `POST /api/projects/agent` `{"repo": "owner/name", "agent": "claude"}` | Choose the agent new tickets of the project get; without `agent`, the project file's again. |
@@ -199,6 +235,9 @@ something are `POST` requests and must carry an `X-Amaru-Action` header
 | `GET /api/agents/{name}/login` | The sign-in's output and outcome. |
 | `POST /api/agents/{name}/login/input` `{"text": "..."}` | Send a line to the sign-in. |
 | `POST /api/agents/{name}/login/cancel` | Stop the sign-in. |
+| `POST /api/agents/{name}/install` | Install or update the agent CLI. |
+| `GET /api/agents/{name}/install` | The install's output and outcome. |
+| `POST /api/agents/{name}/install/cancel` | Stop the install. |
 | `GET /api/worktrees` | Every worktree with its size, ticket and use (`active`, `blocked`, `leftover`), their total, and the disk's size and free space. |
 | `POST /api/worktrees/clean` `{"blocked": false}` | Delete the left-over worktrees, and with `blocked` those of blocked tickets too; see `amaru clean`. |
 

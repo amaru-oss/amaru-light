@@ -1,0 +1,66 @@
+import '@/styles/index.css'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createHashHistory, createRouter, RouterProvider } from '@tanstack/react-router'
+import { setNonce } from 'get-nonce'
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { Toaster } from '@/components/ui/toast'
+import { ApiError } from '@/lib/api/client'
+import { ThemeProvider } from '@/lib/theme'
+import { routeTree } from './routeTree.gen'
+
+// The daemon's content security policy allows <style> elements only with
+// the nonce it put in the page; the dialogs' scroll lock adds one.
+const nonce = document.querySelector<HTMLMetaElement>('meta[name="csp-nonce"]')?.content
+if (nonce && !nonce.startsWith('__')) setNonce(nonce)
+
+// After the daemon is upgraded, an open page asks for code files the new
+// build no longer has: load the page again to get the new ones.
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault()
+  window.location.reload()
+})
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      // A refused token or a missing ticket does not get better by asking again.
+      retry: (count, error) =>
+        !(error instanceof ApiError && (error.status === 401 || error.status === 404)) && count < 2,
+      refetchOnWindowFocus: true,
+      staleTime: 1_000,
+    },
+  },
+})
+
+// Hash URLs (#/tickets/7) as the old page had, so saved links still work.
+const router = createRouter({
+  routeTree,
+  history: createHashHistory(),
+  defaultPreload: 'intent',
+  scrollRestoration: true,
+  context: {},
+})
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: typeof router
+  }
+}
+
+const root = document.getElementById('root')
+if (root) {
+  createRoot(root).render(
+    <StrictMode>
+      <ThemeProvider>
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider delayDuration={300}>
+            <RouterProvider router={router} />
+            <Toaster />
+          </TooltipProvider>
+        </QueryClientProvider>
+      </ThemeProvider>
+    </StrictMode>,
+  )
+}

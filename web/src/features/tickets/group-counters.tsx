@@ -1,0 +1,65 @@
+import { GROUP_STYLE } from '@/components/app/state-badge'
+import { Skeleton } from '@/components/ui/skeleton'
+import type { Group } from '@/lib/tickets'
+import { cn } from '@/lib/utils'
+
+type Counted = Exclude<Group, 'cancelled'>
+
+const ORDER: Counted[] = ['active', 'review', 'blocked', 'done']
+
+const RING: Record<Counted, string> = {
+  active: 'data-[on=true]:border-info data-[on=true]:ring-info/30',
+  review: 'data-[on=true]:border-primary data-[on=true]:ring-primary/30',
+  blocked: 'data-[on=true]:border-warning data-[on=true]:ring-warning/30',
+  done: 'data-[on=true]:border-success data-[on=true]:ring-success/30',
+}
+
+const TEXT: Record<Counted, string> = {
+  active: 'text-info',
+  review: 'text-primary',
+  blocked: 'text-warning',
+  done: 'text-success',
+}
+
+/** Four counters that also filter the list; pressing one again shows all. */
+export function GroupCounters({
+  counts,
+  selected,
+  onSelect,
+}: {
+  counts: Record<Counted, number> | null
+  selected: string | undefined
+  onSelect: (group: Counted | undefined) => void
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {ORDER.map((g) => {
+        const { icon: Icon, name } = GROUP_STYLE[g]
+        const on = selected === g
+        return (
+          <button
+            key={g}
+            type="button"
+            aria-pressed={on}
+            data-on={on}
+            onClick={() => onSelect(on ? undefined : g)}
+            className={cn(
+              'flex flex-col items-start gap-2 rounded-lg border border-border bg-card p-4 text-left shadow-sm transition-[border-color,box-shadow] duration-(--duration-fast) ease-standard hover:border-input data-[on=true]:ring-2',
+              RING[g],
+            )}
+          >
+            <span className="flex items-center gap-2 text-label text-muted-foreground">
+              <Icon className={cn('size-4', TEXT[g])} aria-hidden="true" />
+              {name}
+            </span>
+            {counts ? (
+              <span className="text-title tabular-nums">{counts[g]}</span>
+            ) : (
+              <Skeleton className="h-10 w-12" />
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
+}

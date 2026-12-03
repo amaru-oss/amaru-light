@@ -268,3 +268,63 @@ async fn lists_and_cleans_worktrees() {
         .unwrap();
     assert_eq!(call(&app, bare).await.0, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn lists_what_the_agent_has_not_had_yet() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let id = fake.claim(4).await.id;
+    let path = format!("/api/tickets/{id}/pending");
+    let (status, body) = call(&app, get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "guidance": [], "check_skips": [] }));
+    call(
+        &app,
+        post(
+            &format!("/api/tickets/{id}/guide"),
+            r#"{"text":"use ring"}"#,
+        ),
+    )
+    .await;
+    fake.svc.store.add_check_skip(id, "web").unwrap();
+    let (_, body) = call(&app, get(&path)).await;
+    assert_eq!(body["guidance"][0]["text"], "use ring");
+    assert_eq!(body["guidance"][0]["by"], "web");
+    assert_eq!(body["check_skips"][0]["by"], "web");
+    fake.svc.store.take_check_skip(id).unwrap();
+    let (_, body) = call(&app, get(&path)).await;
+    assert_eq!(body["check_skips"], json!([]));
+    let (status, _) = call(&app, get("/api/tickets/99/pending")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn serves_the_page_with_a_fresh_style_nonce() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let policy = |response: &Response| {
+        response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let first = app.clone().oneshot(get("/")).await.unwrap();
+    let second = app.clone().oneshot(get("/")).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    assert!(policy(&first).contains("script-src 'self';"));
+    assert!(policy(&first).contains("'nonce-"));
+    assert_ne!(policy(&first), policy(&second));
+    let body = to_bytes(first.into_body(), 1 << 20).await.unwrap();
+    assert!(!String::from_utf8_lossy(&body).contains("__CSP_NONCE__"));
+    let response = app
+        .clone()
+        .oneshot(get("/assets/missing.js"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let (status, body) = call(&app, get("/api/missing")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body["error"].as_str().unwrap().contains("/api/missing"));
+}

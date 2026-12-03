@@ -3,7 +3,7 @@
 use super::Web;
 use crate::{
     actions::{self, Claimed},
-    db::{Event, Listed},
+    db::{CheckSkip, Event, Guidance, Listed},
     lifecycle::Services,
     settings::ProjectSettings,
     ticket::State as TicketState,
@@ -30,6 +30,7 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/tickets", get(tickets).post(claim))
         .route("/api/tickets/{id}", get(ticket))
         .route("/api/tickets/{id}/events", get(events))
+        .route("/api/tickets/{id}/pending", get(pending))
         .route("/api/tickets/{id}/unblock", post(unblock))
         .route("/api/tickets/{id}/guide", post(guide))
         .route("/api/tickets/{id}/skip-checks", post(skip_checks))
@@ -205,6 +206,21 @@ async fn events(
     let mut all = web.svc.store.events(id, q.after.unwrap_or(0))?;
     all.truncate(MAX_EVENTS);
     Ok(Json(all))
+}
+
+/// What the operator asked for that the ticket's agent has not had yet.
+#[derive(Debug, Serialize)]
+struct Pending {
+    guidance: Vec<Guidance>,
+    check_skips: Vec<CheckSkip>,
+}
+
+async fn pending(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<Pending> {
+    load(&web, id)?;
+    Ok(Json(Pending {
+        guidance: web.svc.store.pending_guidance(id)?,
+        check_skips: web.svc.store.pending_check_skips(id)?,
+    }))
 }
 
 #[derive(Debug, Deserialize)]

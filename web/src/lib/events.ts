@@ -1,0 +1,172 @@
+// How each kind of ticket event reads on the timeline. Pure data; the
+// Timeline component draws it.
+
+import type { TicketEvent } from './api/types'
+import { firstLine } from './format'
+import { stateLabel } from './tickets'
+
+export type EventTone =
+  | 'state' // the ticket moved on
+  | 'operator' // something the operator asked for
+  | 'agent' // what the agent said
+  | 'tool' // a tool the agent ran
+  | 'bad' // a failure
+  | 'guard' // the prompt-injection guard
+  | 'quiet' // bookkeeping
+
+export interface EventView {
+  tone: EventTone
+  /** Short name of the kind, shown for quiet events. */
+  kind: string
+  text: string
+  /** Longer text shown under it: output, guidance, an error. */
+  detail?: string
+  /** Show `text` as code. */
+  code?: boolean
+  /** Fold `detail` away until opened. */
+  fold?: boolean
+}
+
+function str(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (value === null || value === undefined) return ''
+  return String(value)
+}
+
+function by(p: Record<string, unknown>): string {
+  return p.by ? ` (from the ${str(p.by)})` : ''
+}
+
+/** "Some(Done)" from the daemon reads as "done". */
+export function outcome(exit: unknown): string {
+  const text = str(exit).replace(/^Some\((.*)\)$/, '$1')
+  return !text || text === 'None' ? 'no result reported' : text.toLowerCase()
+}
+
+const GUARD_WHAT: Record<string, string> = {
+  GUARD_ALLOWED: 'Let through by a human',
+  GUARD_PASSED: 'Passed the guard',
+  GUARD_REJECTED: 'Stopped by the guard',
+  GUARD_ERROR: 'The guard could not run',
+}
+
+// One switch over every event kind: long, but flat and easy to scan.
+export function describe(e: TicketEvent): EventView {
+  const p = e.payload ?? {}
+  const kind = e.kind.toLowerCase().replace(/_/g, ' ')
+  const v = (tone: EventTone, text: string, extra: Partial<EventView> = {}): EventView => ({
+    tone,
+    kind,
+    text,
+    ...extra,
+  })
+  switch (e.kind) {
+    case 'STATE':
+      return v('state', `${p.from ? `${stateLabel(str(p.from))} → ` : ''}${stateLabel(str(p.to))}`)
+    case 'CLAIMED':
+      return v('state', `Claimed (${str(p.origin) || '?'})`)
+    case 'UNBLOCKED':
+      return v('state', `Unblocked, continues from ${stateLabel(str(p.to))}`)
+    case 'CANCELLED':
+      return v('bad', 'Cancelled by the operator')
+    case 'GUIDANCE':
+      return v('operator', `Guidance for the agent${by(p)}`, { detail: str(p.text) })
+    case 'AGENT_CHOSEN':
+      return v(
+        'state',
+        p.from
+          ? `Agent switched from ${str(p.from)} to ${str(p.agent)}${by(p)}`
+          : `Agent: ${str(p.agent)}`,
+      )
+    case 'AGENT_SWITCHED':
+      return v(
+        'quiet',
+        `${str(p.to)} took over from ${str(p.from)} in a new session, starting from the commits so far`,
+      )
+    case 'GUIDANCE_DELIVERED':
+      return v('quiet', 'Guidance given to the agent')
+    case 'INTERRUPTED':
+      return v(
+        'quiet',
+        p.for === 'skipped checks'
+          ? 'Stopped the checks the operator skipped; the ticket goes on at the next poll'
+          : 'Stopped the agent to give it the guidance; it resumes at the next poll',
+      )
+    case 'PUBLISH':
+      return v(
+        'operator',
+        `Asked to publish the work${by(p)}: checks, then the branch and the pull request`,
+      )
+    case 'SKIP_CHECKS':
+      return v('operator', `Asked to skip the checks${by(p)}`)
+    case 'WAITING_FOR_SLOT': {
+      const busy = Array.isArray(p.busy) ? p.busy.map(str) : []
+      return v(
+        'quiet',
+        `Waiting for a worker slot${busy.length ? `, held by ${busy.join(', ')}` : ''}`,
+      )
+    }
+    case 'WAITING_FOR_SIGN_IN':
+      return v('bad', 'Waiting for the agent to be signed in', { detail: str(p.error) })
+    case 'AGENT_SIGNED_OUT':
+      return v('bad', `Agent ${str(p.agent)} is not signed in`, { detail: str(p.detail) })
+    case 'CHECKS_SKIPPED':
+      return v('quiet', 'Skipped the checks, as the operator asked')
+    case 'AGENT_TEXT':
+      return v('agent', str(p.text))
+    case 'AGENT_RETRY':
+      return v('quiet', `The agent CLI retries: ${str(p.notice)}`)
+    case 'AGENT_TOOL': {
+      const full = str(p.tool)
+      const long = full.includes('\n') || full.length > 160
+      return v('tool', long ? firstLine(full) : full, {
+        code: true,
+        detail: long ? full : undefined,
+        fold: long,
+      })
+    }
+    case 'AGENT_TURN': {
+      const turns = p.turns ? `, ${str(p.turns)} turns` : ''
+      const cost = p.cost_usd ? `, $${Number(p.cost_usd).toFixed(2)}` : ''
+      return v(p.error ? 'bad' : 'quiet', `Agent turn ended: ${outcome(p.exit)}${turns}${cost}`, {
+        detail: p.error ? str(p.error) : undefined,
+      })
+    }
+    case 'AGENT_SESSION':
+      return v('quiet', `Agent session ${str(p.session)}`)
+    case 'CHECK_FAILED':
+      return v('bad', `Check ${str(p.name)} failed (${str(p.exit)})`, {
+        detail: str(p.output) || undefined,
+        fold: str(p.output).split('\n').length > 12,
+      })
+    case 'ERROR':
+      return v('bad', `Error${p.count ? ` (${str(p.count)} in a row)` : ''}`, {
+        detail: str(p.error),
+      })
+    case 'SELF_REVIEW':
+      return v(
+        'agent',
+        `Self-review: ${outcome(p.status)}${p.summary ? `. ${str(p.summary)}` : ''}`,
+      )
+    case 'SESSION_LOST':
+      return v('quiet', 'The agent session could not be resumed; started a new one')
+    case 'LABEL_SKIPPED':
+      return v('quiet', `Could not add the ${str(p.label)} label; going on without it`)
+    case 'REACTION_SKIPPED':
+      return v('quiet', `Could not react to ${str(p.feedback)}; going on without it`)
+    case 'GUARD_ALLOWED':
+    case 'GUARD_PASSED':
+    case 'GUARD_REJECTED':
+    case 'GUARD_ERROR': {
+      const what = str(p.what) || str(p.input) || 'text'
+      const reason = str(p.why) || str(p.error)
+      return v(
+        e.kind === 'GUARD_REJECTED' || e.kind === 'GUARD_ERROR' ? 'bad' : 'guard',
+        `${GUARD_WHAT[e.kind] ?? e.kind}: ${what}`,
+        { detail: reason || undefined },
+      )
+    }
+    default:
+      return v('quiet', '', { detail: JSON.stringify(p), code: true })
+  }
+}
