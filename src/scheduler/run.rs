@@ -32,7 +32,7 @@ impl Scheduler {
 
     async fn work(self: Arc<Self>, ticket: Ticket, cancel: watch::Receiver<bool>) {
         let id = ticket.id;
-        let worker = self.uses_worker(&ticket);
+        let worker = ticket.needs_worker();
         // The semaphore is never closed, so taking a slot does not fail.
         let slot = if worker {
             self.take_slot(&ticket).await.ok()
@@ -42,9 +42,7 @@ impl Scheduler {
         // The ticket may have waited for the slot for a long time; work on
         // it as it is now, not as it was when it was dispatched.
         match self.svc.store.get(id) {
-            Ok(Some(current))
-                if current.state.needs_slot() && self.uses_worker(&current) == worker =>
-            {
+            Ok(Some(current)) if current.state.needs_slot() && current.needs_worker() == worker => {
                 Box::pin(self.run_ticket(current, cancel, worker)).await;
             }
             Ok(_) => {}
@@ -64,7 +62,7 @@ impl Scheduler {
             .get(ticket.id)
             .ok()
             .flatten()
-            .is_some_and(|t| t.state.needs_slot() && self.uses_worker(&t) != worker);
+            .is_some_and(|t| t.state.needs_slot() && t.needs_worker() != worker);
         if moved && let Err(e) = self.dispatch() {
             log(&format!("{}: {e:#}", ticket.reference()));
         }
@@ -74,14 +72,6 @@ impl Scheduler {
         if let Ok(mut running) = lock(&self.running) {
             running.remove(&id);
         }
-    }
-
-    /// Whether the ticket, in the state it is in, takes a worker slot.
-    fn uses_worker(&self, ticket: &Ticket) -> bool {
-        self.svc
-            .settings
-            .project(&ticket.repo)
-            .is_none_or(|p| p.ticket_uses_worker(ticket))
     }
 
     /// Wait for a worker slot, and tell the ticket's page why it waits.
@@ -115,7 +105,7 @@ impl Scheduler {
             .unwrap_or_default();
         ids.into_iter()
             .filter_map(|i| self.svc.store.get(i).ok().flatten())
-            .filter(|t| self.uses_worker(t))
+            .filter(Ticket::needs_worker)
             .map(|t| format!("{} ({})", t.reference(), t.state))
             .collect()
     }

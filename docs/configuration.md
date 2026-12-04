@@ -47,7 +47,7 @@ projects:
 | --- | --- | --- |
 | `state_dir` | `data` | The database (`amaru.db`), the repository clones and the ticket worktrees. In a container, put it on a volume. |
 | `poll_interval` | `60s` | How often the daemon looks for new issues, ticket changes and pull request activity. |
-| `max_parallel` | `2` | Tickets that hold a worker slot at once: `1` or `2`. A ticket waiting for review does not hold a slot. Nor does one running checks that are all `remote`; see [Checks](#checks). |
+| `max_parallel` | `2` | Tickets that hold a worker slot at once: `1` or `2`. A slot is for an agent turn: a ticket waiting for review, or running its checks, does not hold one. See [Checks](#checks). |
 | `gh` | `gh` | The GitHub CLI executable. It reads the bot's token from `GH_TOKEN`. |
 | `bot_login` | none | The bot's GitHub login. Its own comments and reviews are never treated as feedback. |
 | `web.enabled` | `true` | Serve the [web interface](web-ui.md) next to `amaru serve`. |
@@ -265,7 +265,14 @@ once #12 has a pull request, on a branch stacked on #12's branch.
 | `name` | required | A short name for logs and events. |
 | `run` | required | The shell command. Shell operators such as `&&` work. |
 | `timeout` | `30m` | The check fails when it runs longer. |
-| `remote` | `false` | The check waits on work done elsewhere, such as a GitHub Actions run it starts and watches, and uses little of this machine. When every check of the project is `remote`, a ticket running its checks gives its worker slot to the other tickets meanwhile, so an hour-long CI run does not keep their agents waiting. |
+| `remote` | `false` | The check waits on work done elsewhere, such as a GitHub Actions run it starts and watches. A failed `remote` check is not run again to tell whether it is flaky, since that would cost another whole CI run. |
+
+The checks run without a worker slot, local or `remote`: the slot is for an
+agent turn, so an hour-long test run or CI run does not keep the agents of
+the other tickets waiting. When a check fails, the ticket takes a slot again
+for the agent to fix it, and gives it back when the checks run again. With
+`max_parallel: 1`, this means one agent turn and the checks of other tickets
+can run at the same time on the machine.
 
 The daemon saves the result of each check on the ticket as it comes, for the
 commit the checks run on. A daemon restarted while a ticket is checking does
