@@ -30,7 +30,10 @@ async fn runs_the_steps_in_order_with_the_agent_env() {
     let s = settings(dir.path(), &agent("one", "codex", &home, steps));
     assert_eq!(prepare(&s).await, 0);
     let log = std::fs::read_to_string(home.join("log")).unwrap();
-    assert_eq!(log, format!("first\n{}\n", home.display()));
+    assert_eq!(
+        log,
+        format!("first\n{}\n", home.canonicalize().unwrap().display())
+    );
 }
 
 #[tokio::test]
