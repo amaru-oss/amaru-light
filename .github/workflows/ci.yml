@@ -1,9 +1,13 @@
 name: CI
 
-# The checks for every pull request. The nightly and release workflows call
-# the same checks before they publish anything. This workflow never
-# publishes.
+# The checks for every pull request and every push to a release branch
+# (X.Y.x). The nightly workflow calls the same checks before it publishes
+# anything. This workflow never publishes: nightly.yml publishes main, and
+# early-access.yml and release.yml publish the other builds.
 on:
+  push:
+    branches:
+      - '[0-9]+.[0-9]+.x'
   pull_request:
   workflow_call:
 
@@ -49,10 +53,12 @@ jobs:
       - name: Test
         run: make test
 
-  # Pull requests build and smoke-test the image without publishing it. The
-  # nightly and release workflows build it themselves, with publishing.
+  # Pull requests and release branches build and smoke-test the image
+  # without publishing it. The nightly workflow builds it itself, with
+  # publishing: a called workflow sees the caller's `github.workflow`, so
+  # this job runs only when CI runs on its own.
   image:
-    if: github.event_name == 'pull_request'
+    if: github.workflow == 'CI'
     permissions:
       contents: read
     uses: ./.github/workflows/image.yml

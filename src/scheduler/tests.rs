@@ -3,7 +3,9 @@ use crate::{lifecycle::BLOCKED_LABEL, testing::Fake, ticket::State};
 use std::time::Duration;
 
 fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
-    Arc::new(Scheduler::new(Arc::clone(&fake.svc), intake))
+    let mut scheduler = Scheduler::new(Arc::clone(&fake.svc), intake);
+    scheduler.retry_pauses = vec![Duration::ZERO; 4];
+    Arc::new(scheduler)
 }
 
 /// Run one poll and wait for the tickets it started.
@@ -420,4 +422,78 @@ async fn local_checks_keep_the_worker_slot() {
     settle(&scheduler).await;
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
+#[tokio::test]
+async fn retries_a_failing_agent_before_blocking() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    std::fs::write(fake.dir.path().join("agent/fail"), "").unwrap();
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    for _ in 0..4 {
+        settle(&scheduler).await;
+        assert_eq!(states(&fake), [(1, State::Implementing)]);
+    }
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert!(ticket.reason.unwrap().contains("API overloaded"));
+}
+
+#[tokio::test]
+async fn a_ticket_rests_after_an_error_and_recovers() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    std::fs::write(fake.dir.path().join("agent/fail"), "").unwrap();
+    let mut scheduler = Scheduler::new(Arc::clone(&fake.svc), Intake::Autonomous);
+    scheduler.retry_pauses = vec![Duration::from_secs(3600)];
+    let scheduler = Arc::new(scheduler);
+    settle(&scheduler).await;
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert!(scheduler.resting(ticket.id));
+    std::fs::remove_file(fake.dir.path().join("agent/fail")).unwrap();
+    settle(&scheduler).await;
+    // Still resting: the agent was not run again.
+    assert_eq!(states(&fake), [(1, State::Implementing)]);
+    lock(&scheduler.errors).unwrap().clear();
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
+#[tokio::test]
+async fn a_ticket_waits_for_its_dependency_and_then_stacks_on_it() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(2, |i| i.blocked_by = vec![1]);
+    let scheduler = scheduler(&fake, Intake::Manual);
+    fake.claim(2).await;
+    settle(&scheduler).await;
+    let waiting = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    assert_eq!(waiting.state, State::Waiting);
+    let reason = waiting.reason.unwrap();
+    assert!(reason.contains("waiting for me/app#1"), "{reason}");
+    // Still waiting: nothing commented, nothing labelled.
+    assert!(fake.forge.state().comments.is_empty());
+    fake.claim(1).await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let second = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert_eq!(second.stacked_on, Some(1));
+    assert_eq!(second.reason, None);
+}
+
+#[tokio::test]
+async fn a_failed_check_that_ran_elsewhere_is_fixed_on_a_worker_slot() {
+    let project = "checks:\n  - {name: ci, run: \"test -f fixed.txt\", remote: true}\n";
+    let fake = Fake::with_project("", project).await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert_eq!(ticket.fix_rounds, 1);
+    assert!(ticket.checks.is_none());
+    assert_eq!(fake.prompts().len(), 2);
 }

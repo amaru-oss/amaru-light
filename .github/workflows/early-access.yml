@@ -1,0 +1,40 @@
+name: early-access
+
+# The rolling early-access build of the current development version, as in
+# wanaku-ai/wanaku. Run it by hand from the Actions tab with the version that
+# Cargo.toml has on the chosen branch (for example 0.2.0-dev). It publishes:
+#   - the image <registry>/<group>/amaru-light:<version>-early-access and
+#     :early-access, for linux/amd64 and linux/arm64;
+#   - the GitHub prerelease `early-access`, replaced on each run, with the
+#     Linux and macOS packages and their checksums.
+on:
+  workflow_dispatch:
+    inputs:
+      currentDevelopmentVersion:
+        description: Current development version (for example, 0.2.0-dev)
+        required: true
+        type: string
+      dryRun:
+        description: Build and test everything, but publish nothing
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: early-access-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: write
+      issues: write
+      packages: write
+    with:
+      version: ${{ inputs.currentDevelopmentVersion }}
+      channel: early-access
+      dry-run: ${{ inputs.dryRun }}

@@ -1,17 +1,21 @@
 //! Running tickets on the worker slots.
 
-use super::{MAX_ERRORS, Scheduler, lock, log};
+use super::{Scheduler, lock, log};
 use crate::{lifecycle::Job, ticket::Ticket};
 use anyhow::Result;
 use serde_json::json;
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::{OwnedSemaphorePermit, watch};
 
 impl Scheduler {
     /// Start every ticket that needs a slot and is not already running.
     pub(super) fn dispatch(self: &Arc<Self>) -> Result<()> {
         for ticket in self.svc.store.unfinished()? {
-            if !ticket.state.needs_slot() || self.is_running(ticket.id)? {
+            if !ticket.state.needs_slot() || self.is_running(ticket.id)? || self.resting(ticket.id)
+            {
                 continue;
             }
             let project = self.svc.settings.project(&ticket.repo);
@@ -77,7 +81,7 @@ impl Scheduler {
         self.svc
             .settings
             .project(&ticket.repo)
-            .is_none_or(|p| p.uses_worker(ticket.state))
+            .is_none_or(|p| p.ticket_uses_worker(ticket))
     }
 
     /// Wait for a worker slot, and tell the ticket's page why it waits.
@@ -153,8 +157,8 @@ impl Scheduler {
             )?;
             return Err(error.context("the agent is not signed in; the ticket waits for it"));
         }
-        let count = self.count_error(id, &error)?;
-        if count >= MAX_ERRORS {
+        let pause = self.count_error(id, &error)?;
+        if pause.is_none() {
             // Start from the stored ticket: the job may have saved progress.
             let stored = self.svc.store.get(id)?.unwrap_or_else(|| job.into_ticket());
             Job::new(&self.svc, stored, None)?.fail(&error).await?;
@@ -163,19 +167,40 @@ impl Scheduler {
         Err(error)
     }
 
-    /// Count one more error in a row for the ticket, and record it.
-    fn count_error(&self, id: i64, error: &anyhow::Error) -> Result<u32> {
-        let count = {
+    /// Count one more error in a row for the ticket, record it, and set when
+    /// the ticket runs again. Returns that pause, or none when the pauses
+    /// are used up and the ticket should be blocked.
+    fn count_error(&self, id: i64, error: &anyhow::Error) -> Result<Option<Duration>> {
+        let (count, pause) = {
             let mut errors = lock(&self.errors)?;
-            let count = errors.entry(id).or_default();
-            *count += 1;
-            *count
+            let entry = errors.entry(id).or_default();
+            entry.count += 1;
+            let index = usize::try_from(entry.count - 1).unwrap_or(usize::MAX);
+            let pause = self.retry_pauses.get(index).copied();
+            entry.retry_at = pause.map(|p| Instant::now() + p);
+            (entry.count, pause)
         };
+        let retry_in = pause.map(|p| p.as_secs());
         self.svc.store.event(
             id,
             "ERROR",
-            &serde_json::json!({ "error": format!("{error:#}"), "count": count }),
+            &serde_json::json!({ "error": format!("{error:#}"), "count": count, "retry_in_secs": retry_in }),
         )?;
-        Ok(count)
+        if let (Some(pause), Some(ticket)) = (pause, self.svc.store.get(id)?) {
+            log(&format!(
+                "{}: error {count} in a row; trying again in {}s",
+                ticket.reference(),
+                pause.as_secs()
+            ));
+        }
+        Ok(pause)
+    }
+
+    /// Whether the ticket rests after an error, and must not start yet.
+    pub(super) fn resting(&self, id: i64) -> bool {
+        lock(&self.errors)
+            .ok()
+            .and_then(|e| e.get(&id).and_then(|e| e.retry_at))
+            .is_some_and(|at| Instant::now() < at)
     }
 }

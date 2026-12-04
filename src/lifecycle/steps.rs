@@ -2,8 +2,8 @@
 
 use super::{Job, WORKING_LABEL, blocked, try_label, turn::Session, turn::as_refs};
 use crate::{
-    checks,
-    contract::{Report, Status},
+    checks::{self, Progress},
+    contract::Status,
     forge::{NewPullRequest, PullRequest, Target},
     settings::{GuardInput, SelfReview},
     ticket::{Goal, State, slug},
@@ -25,12 +25,12 @@ impl Job<'_> {
         self.ticket.title = issue.title;
         self.ticket.body = issue.body;
         self.ticket.key = issue.key;
-        self.ticket.branch = Some(format!(
-            "{}{}-{}",
-            self.project.branch_prefix,
-            self.ticket.label(),
-            slug(&self.ticket.title)
-        ));
+        self.ticket.branch = Some(self.branch_name());
+        self.ticket.reason = waiting_for(self.svc, self.project, &issue.blocked_by)?;
+        if let Some(reason) = &self.ticket.reason {
+            self.log(reason);
+            return Ok(State::Waiting);
+        }
         self.choose_base(&issue.blocked_by)?;
         try_label(self.svc, &mut self.ticket, WORKING_LABEL).await;
         let branch = self.ticket.branch.clone().unwrap_or_default();
@@ -43,24 +43,25 @@ impl Job<'_> {
         Ok(State::Preparing)
     }
 
+    fn branch_name(&self) -> String {
+        format!(
+            "{}{}-{}",
+            self.project.branch_prefix,
+            self.ticket.label(),
+            slug(&self.ticket.title)
+        )
+    }
+
     /// Start from the base branch, or stack on the ticket this one depends on.
     fn choose_base(&mut self, blocked_by: &[u64]) -> Result<()> {
         self.ticket.base = Some(self.project.base_branch.clone());
         self.ticket.stacked_on = None;
         for &dependency in blocked_by {
             let parent = self.svc.store.open_ticket(&self.ticket.repo, dependency)?;
-            match parent.and_then(|p| p.branch.filter(|_| p.pr_number.is_some())) {
-                Some(branch) if self.ticket.stacked_on.is_none() => {
-                    self.ticket.base = Some(branch);
-                    self.ticket.stacked_on = Some(dependency);
-                }
-                Some(_) => {}
-                None => {
-                    return Err(blocked(format!(
-                        "waiting for {}, which this issue depends on",
-                        self.project.issue_name(dependency)
-                    )));
-                }
+            if let Some(branch) = parent.and_then(|p| p.branch.filter(|_| p.pr_number.is_some())) {
+                self.ticket.base = Some(branch);
+                self.ticket.stacked_on = Some(dependency);
+                break;
             }
         }
         Ok(())
@@ -83,25 +84,6 @@ impl Job<'_> {
         } else {
             State::Implementing
         })
-    }
-
-    /// Record the agent's report and turn its status into the next state.
-    pub(super) async fn accept(&mut self, report: Report, next: State) -> Result<State> {
-        self.ticket.summary = Some(report.summary.clone());
-        self.ticket.complete = report.complete;
-        self.save()?;
-        match report.status {
-            Status::Done => Ok(next),
-            Status::Blocked => Err(blocked(report.summary)),
-            Status::NeedsClarification => {
-                let question = report.question.unwrap_or(report.summary);
-                let body =
-                    format!("Amaru needs clarification before it can continue:\n\n{question}");
-                let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
-                self.svc.source.comment(&repo, number, &body).await?;
-                Err(blocked(format!("waiting for an answer: {question}")))
-            }
-        }
     }
 
     pub(super) async fn implement(&mut self) -> Result<State> {
@@ -172,17 +154,17 @@ impl Job<'_> {
         }
     }
 
-    /// Count a fix round, blocking once the budget is spent.
-    fn next_fix_round(&mut self, failure: &checks::Failure) -> Result<()> {
-        self.ticket.fix_rounds += 1;
-        let max = self.project.max_fix_rounds;
-        if self.ticket.fix_rounds > max {
-            return Err(blocked(format!(
-                "`{}` still fails after {max} fix rounds:\n\n{}",
-                failure.command, failure.output
-            )));
+    /// Whether the fix rounds counted so far are more than the budget.
+    const fn out_of_fix_rounds(&self) -> bool {
+        self.ticket.fix_rounds > self.project.max_fix_rounds
+    }
+
+    /// The agent finished a turn after a check failed: the next checks run
+    /// that check again.
+    pub(super) fn forget_check_failure(&mut self) {
+        if let Some(progress) = self.ticket.checks.as_mut() {
+            progress.failure = None;
         }
-        Ok(())
     }
 
     /// Use up the operator's request to skip the checks; true when there was one.
@@ -197,30 +179,135 @@ impl Job<'_> {
     }
 
     /// Run the checks, unless the operator skipped them; on failure, resume
-    /// the session to fix them.
+    /// the session to fix them. Each result is saved as it comes: a daemon
+    /// restarted in the middle does not run again the checks that passed on
+    /// the same commit, and sends a failure the agent was fixing back to it.
     pub(super) async fn check(&mut self) -> Result<State> {
         if self.skip_checks()? {
+            self.ticket.checks = None;
             return Ok(self.after_checks());
         }
         let worktree = self.worktree()?;
-        let cancel = self.cancel.clone();
+        let mut progress = self.progress(&worktree).await?;
+        if let Some(failure) = progress.unfixed(&self.project.checks).cloned() {
+            self.ticket.checks = Some(progress);
+            self.log(&format!(
+                "check `{}` failed on this commit; the agent fixes it",
+                failure.name
+            ));
+            return self.fix_checks(&failure).await;
+        }
+        progress.failure = None;
+        if let Some(failure) = self.run_checks(&worktree, &mut progress).await? {
+            return self.checks_failed(progress, failure).await;
+        }
+        self.log("checks passed");
+        self.ticket.checks_skipped_by = None;
+        self.ticket.checks = None;
+        Ok(self.after_checks())
+    }
+
+    /// How far the checks of the worktree's commit got; nowhere when the
+    /// ticket's progress is for another commit.
+    async fn progress(&mut self, worktree: &std::path::Path) -> Result<Box<Progress>> {
+        let commit = self.svc.workspace.head(worktree).await?;
+        Ok(self
+            .ticket
+            .checks
+            .take()
+            .filter(|p| p.commit == commit)
+            .unwrap_or_else(|| Box::new(Progress::new(&commit))))
+    }
+
+    /// Run the checks that did not pass on the commit yet, saving each pass;
+    /// the first failure.
+    async fn run_checks(
+        &mut self,
+        worktree: &std::path::Path,
+        progress: &mut Progress,
+    ) -> Result<Option<checks::Failure>> {
         self.log("running the checks");
-        let Some(failure) = checks::run(&self.project.checks, &worktree, cancel).await? else {
-            self.log("checks passed");
-            self.ticket.checks_skipped_by = None;
-            return Ok(self.after_checks());
-        };
+        let project = self.project;
+        for check in &project.checks {
+            if progress.has_passed(check) {
+                self.log(&format!(
+                    "check `{}` passed on this commit already",
+                    check.name
+                ));
+                continue;
+            }
+            let cancel = self.cancel.clone();
+            if let Some(failure) = checks::run_one(check, worktree, cancel).await? {
+                return Ok(Some(failure));
+            }
+            progress.pass(check);
+            self.ticket.checks = Some(Box::new(progress.clone()));
+            self.save()?;
+        }
+        Ok(None)
+    }
+
+    /// A check failed: run it again in case it is flaky; when it fails again,
+    /// record the failure and count the fix round, then give it to the agent.
+    async fn checks_failed(
+        &mut self,
+        mut progress: Box<Progress>,
+        failure: checks::Failure,
+    ) -> Result<State> {
         self.log(&format!(
             "check `{}` failed ({})",
             failure.name, failure.exit
         ));
         self.event("CHECK_FAILED", &serde_json::to_value(&failure)?)?;
+        let Some(failure) = self.rerun(failure).await? else {
+            self.ticket.checks = None;
+            return Ok(self.after_checks());
+        };
+        self.ticket.fix_rounds += 1;
+        progress.failure = Some(failure.clone());
+        self.ticket.checks = Some(progress);
+        self.save()?;
+        if self.worker == Some(false) {
+            // Checks that run elsewhere hold no slot, and the agent needs one:
+            // the scheduler goes on with the ticket on a slot.
+            self.log("the agent fixes it once it has a worker slot");
+            return Ok(State::Checking);
+        }
         self.fix_checks(&failure).await
     }
 
-    /// Resume the session to fix a failing check.
+    /// Run a failed local check again, with the checks after it, before
+    /// spending a fix round on it: one that passes the second time is flaky,
+    /// not broken, and the pull request says so. Checks that run remotely
+    /// are not run twice. The failure that stands, if any.
+    async fn rerun(&mut self, failure: checks::Failure) -> Result<Option<checks::Failure>> {
+        let checks = &self.project.checks;
+        let Some(at) = checks.iter().position(|c| c.name == failure.name) else {
+            return Ok(Some(failure));
+        };
+        if checks[at].remote {
+            return Ok(Some(failure));
+        }
+        self.log(&format!("running `{}` again", failure.name));
+        let worktree = self.worktree()?;
+        let again = checks::run(&checks[at..], &worktree, self.cancel.clone()).await?;
+        if again.is_none() {
+            self.log(&format!("`{}` passed the second time: flaky", failure.name));
+            self.event("CHECK_FLAKY", &serde_json::json!({ "check": failure.name }))?;
+            if !self.ticket.flaky_checks.contains(&failure.name) {
+                self.ticket.flaky_checks.push(failure.name);
+            }
+            self.ticket.checks_skipped_by = None;
+        }
+        Ok(again)
+    }
+
+    /// Resume the session to fix a failing check, whose fix round is
+    /// counted already.
     async fn fix_checks(&mut self, failure: &checks::Failure) -> Result<State> {
-        self.next_fix_round(failure)?;
+        if self.out_of_fix_rounds() {
+            return Box::pin(self.second_opinion(failure)).await;
+        }
         let what = format!("the output of `{}`", failure.name);
         Box::pin(self.screen_or_block(GuardInput::Checks, &what, &failure.output)).await?;
         let vars = [
@@ -230,6 +317,7 @@ impl Job<'_> {
         let prompt = self.svc.prompts.render("fix_checks", &vars);
         let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
+        self.forget_check_failure();
         let next = self.accept(report, State::Checking).await?;
         self.commit_leftovers("Fix the project checks").await?;
         Ok(next)
@@ -270,33 +358,43 @@ impl Job<'_> {
     /// guidance turn: a rebased branch replaces the one on `origin`, and the
     /// feedback the round addressed is answered.
     pub(super) async fn publish(&mut self) -> Result<State> {
-        if self.ticket.pr_number.is_some() {
-            self.require_finished_history().await?;
-        }
-        self.commit_leftovers("Complete the agent's changes")
-            .await?;
-        if self.ticket.pr_number.is_none() {
-            self.require_commits().await?;
+        if let Some(next) = Box::pin(self.ready_to_push()).await? {
+            return Ok(next);
         }
         let target = self.target();
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
         self.ensure_remotes().await?;
         self.push_branch(&target, &branch).await?;
+        self.ticket.rebase_turns = 0;
         let pr = self.ensure_pr(&target, &branch).await?;
         let known = self.ticket.pr_number == Some(pr.number);
         self.ticket.pr_number = Some(pr.number);
         self.save()?;
         if known {
-            // Published again: the issue already links the pull request.
             self.answer_review(pr.number).await?;
-            self.ticket.checks_skipped_by = None;
-            return Ok(State::AwaitingReview);
         }
         self.ticket.checks_skipped_by = None;
-        let note = format!("Amaru opened {} for this issue.", pr.url);
-        let (repo, number) = (&self.ticket.repo, self.ticket.number);
-        self.svc.source.comment(repo, number, &note).await?;
+        self.ticket.flaky_checks.clear();
+        if !known {
+            // A new pull request: link it from the issue.
+            let note = format!("Amaru opened {} for this issue.", pr.url);
+            let (repo, number) = (&self.ticket.repo, self.ticket.number);
+            self.svc.source.comment(repo, number, &note).await?;
+        }
         Ok(State::AwaitingReview)
+    }
+
+    /// Put the branch in order for the push: history repaired, leftovers
+    /// committed, work on it, and on the latest base. The state to go to
+    /// instead of pushing, if the agent changed the branch on the way.
+    async fn ready_to_push(&mut self) -> Result<Option<State>> {
+        Box::pin(self.repair_history()).await?;
+        self.commit_leftovers("Complete the agent's changes")
+            .await?;
+        if self.ticket.pr_number.is_none() {
+            self.require_commits().await?;
+        }
+        Box::pin(self.freshen()).await
     }
 
     async fn ensure_pr(&self, target: &Target, branch: &str) -> Result<PullRequest> {
@@ -375,8 +473,9 @@ impl Job<'_> {
             })
             .unwrap_or_default();
         let summary = t.summary.clone().unwrap_or_default();
+        let decisions = decisions(&t.assumptions);
         format!(
-            "{link} {}{stacked}\n\n## Summary\n{summary}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
+            "{link} {}{stacked}\n\n## Summary\n{summary}{decisions}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
             self.issue_link(t.number),
             self.verification(),
         )
@@ -391,8 +490,52 @@ impl Job<'_> {
             .project
             .checks
             .iter()
-            .map(|c| format!("- `{}` passed", c.run))
+            .map(|c| {
+                if self.ticket.flaky_checks.contains(&c.name) {
+                    format!(
+                        "- `{}` passed on a second run, after failing once: it looks flaky",
+                        c.run
+                    )
+                } else {
+                    format!("- `{}` passed", c.run)
+                }
+            })
             .collect();
         checks.join("\n")
     }
+}
+
+/// The choices the agent made where the issue was silent, as a section for
+/// the reviewer; empty when it made none.
+pub(super) fn decisions(assumptions: &[String]) -> String {
+    if assumptions.is_empty() {
+        return String::new();
+    }
+    let items: Vec<String> = assumptions
+        .iter()
+        .map(|a| format!("- {}", a.trim()))
+        .collect();
+    format!(
+        "\n\n## Decisions to review\nThe issue left these open; the agent chose:\n{}",
+        items.join("\n")
+    )
+}
+
+/// What an issue that depends on `blocked_by` waits for, if anything: a
+/// dependency whose ticket has no pull request yet to stack on.
+pub fn waiting_for(
+    svc: &super::Services,
+    project: &crate::settings::ProjectSettings,
+    blocked_by: &[u64],
+) -> Result<Option<String>> {
+    for &dependency in blocked_by {
+        let parent = svc.store.open_ticket(&project.repo, dependency)?;
+        if !parent.is_some_and(|p| p.branch.is_some() && p.pr_number.is_some()) {
+            return Ok(Some(format!(
+                "waiting for {}, which this issue depends on, to have a pull request",
+                project.issue_name(dependency)
+            )));
+        }
+    }
+    Ok(None)
 }

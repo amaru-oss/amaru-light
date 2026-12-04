@@ -12,6 +12,7 @@ a team.
 ```text
 claim → QUEUED → PREPARING → IMPLEMENTING → CHECKING → SELF_REVIEW → PUBLISHING
       → AWAITING_REVIEW ⇄ ADDRESSING_REVIEW → DONE (after you merge)
+QUEUED → WAITING (for an issue it depends on) → QUEUED, by itself
 any step → BLOCKED (with the reason on the issue) → resumes when unblocked
 ```
 
@@ -44,8 +45,8 @@ target/release/amaru -c ~/amaru/amaru.yaml serve
 ```
 
 Container images are published to `ghcr.io/amaru-oss/amaru-light`:
-`latest` for the newest release, `nightly` for `main`. See
-[releasing](docs/releasing.md).
+`latest` for the newest release, `nightly` for `main` and `early-access`
+for the rolling early-access build. See [releasing](docs/releasing.md).
 
 ## Safety
 

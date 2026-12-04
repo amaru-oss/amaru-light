@@ -4,3 +4,5 @@
 # Daemon state next to a local settings file.
 data/
 .DS_Store
+# JReleaser output.
+/out/

@@ -10,6 +10,9 @@ use std::{fmt, path::PathBuf};
 pub enum State {
     #[default]
     Queued,
+    /// Waiting for something that resolves itself, such as an issue this
+    /// one depends on getting a pull request; the daemon checks every poll.
+    Waiting,
     Preparing,
     /// Analyzing the issue and commenting on it, instead of implementing.
     Analyzing,
@@ -25,8 +28,9 @@ pub enum State {
 }
 
 impl State {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Queued,
+        Self::Waiting,
         Self::Preparing,
         Self::Analyzing,
         Self::Implementing,
@@ -63,6 +67,7 @@ impl State {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "QUEUED",
+            Self::Waiting => "WAITING",
             Self::Preparing => "PREPARING",
             Self::Analyzing => "ANALYZING",
             Self::Implementing => "IMPLEMENTING",
@@ -161,6 +166,9 @@ pub struct Ticket {
     /// Whether the agent claims every requirement of the issue is met.
     #[serde(default)]
     pub complete: bool,
+    /// Choices the agent made where the issue was silent, for the reviewer.
+    #[serde(default)]
+    pub assumptions: Vec<String>,
     #[serde(default)]
     pub self_reviewed: bool,
     /// Labels the daemon managed to add to the issue. Removing the blocked
@@ -188,6 +196,22 @@ pub struct Ticket {
     /// the operator, from the `web` or the `command line`.
     #[serde(default)]
     pub checks_skipped_by: Option<String>,
+    /// Turns the agent was given to rebase the branch onto a base that
+    /// moved, since the branch was last pushed.
+    #[serde(default)]
+    pub rebase_turns: u32,
+    /// Checks that failed once and passed when run again, since the branch
+    /// was last published.
+    #[serde(default)]
+    pub flaky_checks: Vec<String>,
+    /// The agent that gave a second opinion on checks the ticket's agent
+    /// could not fix, since the fix budget was last reset.
+    #[serde(default)]
+    pub second_opinion: Option<String>,
+    /// How far the checks of the branch's commit got, while they run: a
+    /// restarted daemon resumes them rather than running them all again.
+    #[serde(default)]
+    pub checks: Option<Box<crate::checks::Progress>>,
 }
 
 /// Review feedback the agent is addressing, until it is pushed and answered.
@@ -197,9 +221,18 @@ pub struct ReviewRound {
     /// The agent's answers to review threads, by feedback id.
     #[serde(default)]
     pub replies: Vec<Reply>,
+    /// Choices the agent made in this round, for the reviewer.
+    #[serde(default)]
+    pub assumptions: Vec<String>,
 }
 
 impl Ticket {
+    /// Whether a check failed on the branch's commit and the agent has not
+    /// finished a turn to fix it yet.
+    pub fn fixing_checks(&self) -> bool {
+        self.checks.as_ref().is_some_and(|c| c.failure.is_some())
+    }
+
     pub fn new(id: i64, repo: String, number: u64, title: String, origin: Origin) -> Self {
         Self {
             id,
@@ -288,6 +321,8 @@ mod tests {
     fn awaiting_review_frees_the_slot() {
         assert!(!State::AwaitingReview.needs_slot());
         assert!(!State::Blocked.needs_slot());
+        assert!(!State::Waiting.needs_slot());
+        assert!(!State::Waiting.is_terminal());
         assert!(State::Implementing.needs_slot());
         assert!(State::Done.is_terminal());
         assert!(!State::Blocked.is_terminal());

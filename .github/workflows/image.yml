@@ -2,7 +2,7 @@ name: Image
 
 # Builds the base image on amd64 and arm64 and smoke-tests it with
 # scripts/test-image.sh. With `tags`, it then publishes a multi-arch image
-# under each of them. Called by the CI, nightly and release workflows.
+# under each of them. Called by the CI and nightly workflows.
 on:
   workflow_call:
     inputs:

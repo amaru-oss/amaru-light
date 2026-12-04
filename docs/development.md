@@ -90,10 +90,13 @@ Change the file and rebuild.
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | Pull requests; called by the other two | `make fmt-check`, `make clippy`, `make test`, and on pull requests an image build smoke-tested with `scripts/test-image.sh` on `amd64` and `arm64`. Publishes nothing. |
+| `.github/workflows/ci.yml` | Pull requests, pushes to release branches (`X.Y.x`); called by `nightly.yml` | `make fmt-check`, `make clippy`, `make test`, and, when not called, an image build smoke-tested with `scripts/test-image.sh` on `amd64` and `arm64`. Publishes nothing. |
 | `.github/workflows/nightly.yml` | Pushes to `main`, daily at 03:00 UTC, by hand | The checks, then the image build, smoke test and nightly tags. |
-| `.github/workflows/release.yml` | Version tags | The checks, the release image, binary archives and the GitHub release. |
+| `.github/workflows/early-access.yml` | By hand | The rolling early-access prerelease and image, through `publish.yml`. |
+| `.github/workflows/release.yml` | `X.Y.Z` tags, or by hand | The release image, packages for Linux and macOS and the GitHub release, through `publish.yml`. |
 
-The image build and publishing live in the reusable
-`.github/workflows/image.yml`. What each workflow publishes is in
+The nightly image build and publishing live in the reusable
+`.github/workflows/image.yml`; early access and releases share
+`.github/workflows/publish.yml` and [JReleaser](https://jreleaser.org)
+(`jreleaser.yml`). What each workflow publishes is in
 [releasing.md](releasing.md).

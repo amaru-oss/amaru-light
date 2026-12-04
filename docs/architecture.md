@@ -35,9 +35,19 @@ general workflow engine.
 3. **Structured results.** At the end of every step the agent writes
    `.amaru/result.json` (`src/contract.rs`), git-ignored through
    `.git/info/exclude`. Nothing is scraped from prose. A missing or invalid
-   file triggers one resume asking for it (`prompts/missing_result.md`).
+   file triggers up to two resumes asking for it (`prompts/missing_result.md`).
+   A `blocked` result needs a `blocker` of kind `decision`, `access`,
+   `external` or `unsafe`. One without it, or about something the daemon or
+   the agent handles (pushing, pull requests, rebases, conflicts, checks that
+   only run after the push), gets a challenge turn in the same session
+   (`prompts/challenge.md`), at most twice, before the ticket blocks with the
+   agent's reason. The `assumptions` go into the pull request body under
+   "Decisions to review".
 4. **Verification gates the work.** Checks are real commands run by the
-   daemon; failures go back into the session, up to `max_fix_rounds`.
+   daemon; failures go back into the session, up to `max_fix_rounds`. A
+   failed local check runs once more before a round is spent on it. When the
+   rounds run out, another signed-in agent gets one turn
+   (`prompts/second_opinion.md`) before the ticket blocks.
 5. **Every stop is explained on the ticket.**
 6. **Typed configuration.** Every settings struct uses
    `deny_unknown_fields`, so an unknown key fails at startup.
@@ -68,8 +78,11 @@ The daemon acts as a separate bot GitHub account; its token comes from
 | `codex` | `codex exec --json` | `codex exec --json resume <session>` |
 | `bob` | `bob run --format stream-json --trust` | `--resume <session>` |
 
-Each step has a wall-clock budget (`step_timeout`) and an idle timeout.
-Exhausting either blocks the ticket.
+Each step has a wall-clock budget (`step_timeout`) and an idle timeout. A
+turn of the ticket's own session that exhausts `step_timeout` is resumed
+twice (`prompts/timeout.md`), then the ticket blocks. An idle or failed turn
+is resumed after a pause (1, 5, 15, then 60 minutes); the fifth error in a
+row blocks the ticket.
 
 ## Ticket lifecycle
 
@@ -84,6 +97,7 @@ PUBLISHING -> AWAITING_REVIEW -> DONE (a human merged the pull request)
                   |      ^
                   v      | push and reply
               ADDRESSING_REVIEW
+QUEUED -> WAITING (a dependency has no pull request yet) -> QUEUED
 any state -> BLOCKED (reason posted on the issue) | CANCELLED (issue closed)
 ```
 
@@ -100,7 +114,8 @@ rebases and CI fixes are in `src/lifecycle/review.rs`; directions from
 
 - One process; polling (60 seconds by default), no webhooks.
 - Each state transition is stored before its side effect, and side effects
-  are idempotent, so a restart resumes where it stopped.
+  are idempotent, so a restart resumes where it stopped. Check results are
+  saved per commit, so a restart does not run again the checks that passed.
 - Transient errors retry with backoff and do not consume fix budgets.
 - No merges. Pushes only to branches the daemon created; a rebased branch
   is pushed with `--force-with-lease`.

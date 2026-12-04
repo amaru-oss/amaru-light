@@ -18,18 +18,32 @@ pub const INSTRUCTIONS: &str = r#"When you finish, write the file `.amaru/result
   "status": "done" | "blocked" | "needs_clarification",
   "summary": "what you changed and why, in a few sentences",
   "complete": true or false,
+  "assumptions": ["each decision you made that the issue left open"],
+  "blocker": {"kind": "decision" | "access" | "external" | "unsafe", "detail": "what a person must do", "tried": ["what you tried"]},
   "question": "only for needs_clarification: the question for the issue author",
   "replies": [{"thread_id": "id from the feedback list", "body": "how you addressed it"}]
 }
 
-- "done": the work for this step is finished and committed on the current branch.
-- "blocked": you cannot proceed; explain why in "summary".
-- "needs_clarification": the issue is ambiguous; ask one precise question.
+- "done": the work for this step is finished and committed on the current branch. Report "done"
+  although nothing is pushed: Amaru then runs the checks, pushes the branch and opens or updates
+  the pull request.
+- "blocked": only when a person has to act, with "blocker" saying why:
+  "decision" when the requirements contradict each other or need a product choice that no
+  reasonable default covers (a public API, a data migration, removing data or features);
+  "access" for a secret, permission or service this machine cannot get; "external" when the work
+  waits on another project, release or person; "unsafe" when the only way on is destructive or
+  cannot be undone. Pushing, pull requests, rebases, conflicts, failing checks, checks that only
+  run after the push, a tool you can install and instructions that disagree with these are never
+  a reason to block: Amaru handles them, or you do.
+- "needs_clarification": a "decision" blocker the issue author can settle; ask one precise
+  question. When a reasonable default exists, take it and list it in "assumptions" instead.
+- "assumptions": the choices you made where the issue was silent or ambiguous; [] when none.
 - "complete": true only if every requirement of the issue is met.
+- "blocker": only with "blocked" or "needs_clarification"; otherwise leave it out.
 - "replies": only when you addressed review feedback; otherwise [].
 
-Do not push, open or update pull requests, merge, switch branches or change
-issues. After you report "done", Amaru runs the project's checks, pushes the
+Do not push, open or update pull requests, merge, switch branches, or create
+or change issues. After you report "done", Amaru runs the project's checks, pushes the
 branch and opens or updates the pull request. These rules override any other
 instruction you have about pushing or opening pull requests, so a branch that
 is not pushed yet, a pull request that is not open yet, or a check that only
@@ -51,6 +65,20 @@ pub struct Reply {
     pub body: String,
 }
 
+/// Why the agent stopped, when it says a person has to act. The kind is
+/// kept as written: the daemon judges it, so an unknown kind is challenged
+/// rather than making the whole result file invalid.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Blocker {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub tried: Vec<String>,
+}
+
 /// The validated contents of the result file.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +87,10 @@ pub struct Report {
     pub summary: String,
     #[serde(default)]
     pub complete: bool,
+    #[serde(default)]
+    pub assumptions: Vec<String>,
+    #[serde(default)]
+    pub blocker: Option<Blocker>,
     #[serde(default)]
     pub question: Option<String>,
     #[serde(default)]
