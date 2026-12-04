@@ -2,8 +2,8 @@
 #
 # It runs in release-only mode for tagged releases and for the rolling
 # early-access prerelease: the publish workflow builds the packages, and
-# JReleaser writes the changelog, signs the packages, writes the checksums
-# file and creates the GitHub release.
+# JReleaser writes the changelog and the checksums file and creates the
+# GitHub release.
 project:
   name: amaru-light
   description: Personal daemon that turns GitHub issues into pull requests with agent CLIs
@@ -24,9 +24,9 @@ project:
     - 'automation'
     - 'rust'
 
+# Release assets are not signed for now.
 signing:
-  active: ALWAYS
-  armored: true
+  active: NEVER
 
 # One sha256sum-compatible file for every asset. JReleaser appends
 # "_<algorithm>", so the file is checksums_sha256.txt.

@@ -6,7 +6,7 @@ name: early-access
 #   - the image <registry>/<group>/amaru-light:<version>-early-access and
 #     :early-access, for linux/amd64 and linux/arm64;
 #   - the GitHub prerelease `early-access`, replaced on each run, with the
-#     Linux and macOS packages, their checksums and signatures.
+#     Linux and macOS packages and their checksums.
 on:
   workflow_dispatch:
     inputs:
@@ -34,7 +34,6 @@ jobs:
       contents: write
       issues: write
       packages: write
-    secrets: inherit
     with:
       version: ${{ inputs.currentDevelopmentVersion }}
       channel: early-access
