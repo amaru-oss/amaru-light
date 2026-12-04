@@ -3,12 +3,15 @@ import type { StateInfo, Ticket } from './api/types'
 import {
   canPublish,
   canSkipChecks,
-  countGroups,
-  filterTickets,
+  countsToGroups,
   groupOf,
+  groupStates,
   selfReviewLabel,
   stateLabel,
+  ticketParams,
 } from './tickets'
+import { rangeText } from './pagination'
+import { ticketSearch } from './ticket-search'
 
 function ticket(over: Partial<Ticket> = {}): Ticket {
   return {
@@ -97,33 +100,57 @@ group('canSkipChecks', () => {
   })
 })
 
-group('filterTickets', () => {
-  const all = [
-    ticket({ id: 1, state: 'QUEUED' }),
-    ticket({ id: 2, state: 'BLOCKED', title: 'Slow build', agent: 'other' }),
-    ticket({ id: 3, state: 'DONE', origin: 'autonomous' }),
-    ticket({ id: 4, state: 'CANCELLED', goal: 'analyze' }),
-  ]
-  const ids = (f: Parameters<typeof filterTickets>[1]) =>
-    filterTickets(all, f, states).map((t) => t.id)
-
-  it('filters by group, finished counting cancelled', () => {
-    expect(ids({ group: 'blocked' })).toEqual([2])
-    expect(ids({ group: 'done' })).toEqual([3, 4])
-    expect(ids({ group: 'open' })).toEqual([1, 2])
+group('ticket pages', () => {
+  it('turns a group into the daemon states, finished counting cancelled', () => {
+    expect(groupStates('blocked', states)).toEqual(['BLOCKED'])
+    expect(groupStates('done', states)).toEqual(['DONE', 'CANCELLED'])
+    expect(groupStates('open', states)).not.toContain('DONE')
+    expect(groupStates(undefined, states)).toEqual([])
   })
-  it('searches id, title and reference', () => {
-    expect(ids({ q: '#2' })).toEqual([2])
-    expect(ids({ q: 'slow' })).toEqual([2])
-    expect(ids({ q: 'me/app#4' })).toEqual([1, 2, 3, 4])
+  it('asks the daemon for one page with the filters', () => {
+    const params = new URLSearchParams(
+      ticketParams(
+        { group: 'blocked', q: ' slow ', agent: 'other', page: 3, sort: 'title', dir: 'asc' },
+        states,
+      ),
+    )
+    expect(Object.fromEntries(params)).toEqual({
+      page: '3',
+      per_page: '25',
+      state: 'BLOCKED',
+      q: 'slow',
+      agent: 'other',
+      sort: 'title',
+      dir: 'asc',
+    })
   })
-  it('filters by facets', () => {
-    expect(ids({ agent: 'other' })).toEqual([2])
-    expect(ids({ origin: 'autonomous' })).toEqual([3])
-    expect(ids({ goal: 'analyze' })).toEqual([4])
+  it('counts the groups from the daemon counts', () => {
+    expect(countsToGroups({ QUEUED: 2, BLOCKED: 1, DONE: 3, CANCELLED: 1 }, states)).toEqual({
+      active: 2,
+      review: 0,
+      blocked: 1,
+      done: 4,
+    })
   })
-  it('counts the groups', () => {
-    expect(countGroups(all, states)).toEqual({ active: 1, review: 0, blocked: 1, done: 2 })
+  it('reads the address, dropping what it does not know', () => {
+    expect(ticketSearch({ page: '2', per_page: 50, sort: 'nope', dir: 'asc', group: 'x' })).toEqual(
+      expect.objectContaining({
+        page: 2,
+        per_page: 50,
+        sort: undefined,
+        dir: 'asc',
+        group: undefined,
+      }),
+    )
+    expect(ticketSearch({ page: 1, per_page: 7 })).toEqual(
+      expect.objectContaining({ page: undefined, per_page: undefined }),
+    )
+  })
+  it('says which rows a page shows', () => {
+    expect(rangeText(2, 25, 112)).toBe('Showing 26–50 of 112')
+    expect(rangeText(5, 25, 112)).toBe('Showing 101–112 of 112')
+    expect(rangeText(1, 25, 3)).toBe('3 tickets')
+    expect(rangeText(1, 25, 1)).toBe('1 ticket')
   })
 })
 

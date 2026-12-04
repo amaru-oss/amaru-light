@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { Plus } from 'lucide-react'
+import { FolderGit2, Plus } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import {
   Command,
@@ -11,7 +12,7 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import { overlayClass } from '@/components/ui/dialog'
-import { ticketsQuery } from '@/lib/api/queries'
+import { infoQuery, ticketPageQuery } from '@/lib/api/queries'
 import { useTheme } from '@/lib/theme'
 import { NAV } from './nav'
 import { useShell } from './shell-context'
@@ -29,7 +30,18 @@ export function CommandPalette({
   const navigate = useNavigate()
   const { openClaim } = useShell()
   const { setChoice } = useTheme()
-  const { data: tickets } = useQuery({ ...ticketsQuery, enabled: open })
+  const [search, setSearch] = useState('')
+  const [asked, setAsked] = useState('')
+  // The daemon searches every ticket; ask it once typing pauses.
+  useEffect(() => {
+    const timer = setTimeout(() => setAsked(search.trim()), 200)
+    return () => clearTimeout(timer)
+  }, [search])
+  const params = new URLSearchParams({ page: '1', per_page: '8' })
+  if (asked) params.set('q', asked)
+  const { data: found } = useQuery({ ...ticketPageQuery(params.toString()), enabled: open })
+  const tickets = found?.tickets
+  const { data: info } = useQuery({ ...infoQuery, enabled: open })
 
   const run = (action: () => void) => {
     onOpenChange(false)
@@ -46,7 +58,11 @@ export function CommandPalette({
         >
           <DialogPrimitive.Title className="sr-only">Command palette</DialogPrimitive.Title>
           <Command loop>
-            <CommandInput placeholder="Type a ticket, page or action…" />
+            <CommandInput
+              placeholder="Type a ticket, page or action…"
+              value={search}
+              onValueChange={setSearch}
+            />
             <CommandList>
               <CommandEmpty>Nothing matches.</CommandEmpty>
               <CommandGroup heading="Actions">
@@ -71,13 +87,38 @@ export function CommandPalette({
                   </CommandItem>
                 ))}
               </CommandGroup>
+              {info?.projects.length ? (
+                <CommandGroup heading="Projects">
+                  {info.projects.map((p) => {
+                    const [owner = '', name = ''] = p.repo.split('/')
+                    return (
+                      <CommandItem
+                        key={p.repo}
+                        value={`project ${p.repo}`}
+                        onSelect={() =>
+                          run(
+                            () =>
+                              void navigate({
+                                to: '/projects/$owner/$name',
+                                params: { owner, name },
+                              }),
+                          )
+                        }
+                      >
+                        <FolderGit2 />
+                        <span className="font-mono">{p.repo}</span>
+                      </CommandItem>
+                    )
+                  })}
+                </CommandGroup>
+              ) : null}
               {tickets?.length ? (
-                <CommandGroup heading="Tickets">
-                  {tickets.slice(0, 200).map((t) => (
+                <CommandGroup heading={asked ? 'Tickets found' : 'Recent tickets'}>
+                  {tickets.map((t) => (
                     <CommandItem
                       key={t.id}
                       value={`ticket ${t.id} ${t.reference} ${t.title}`}
-                      keywords={[t.branch ?? '', t.agent ?? '', t.state]}
+                      keywords={[asked, t.branch ?? '', t.reason ?? '', t.agent ?? '', t.state]}
                       onSelect={() =>
                         run(() => void navigate({ to: '/tickets/$id', params: { id: t.id } }))
                       }

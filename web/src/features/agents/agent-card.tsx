@@ -1,6 +1,7 @@
 import { useForm } from '@tanstack/react-form'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  ChevronDown,
   CircleCheck,
   CircleHelp,
   CircleX,
@@ -20,6 +21,7 @@ import { Linkified } from '@/components/app/linkified'
 import { StreamOutput } from '@/components/app/stream-output'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
@@ -87,15 +89,27 @@ function StatusDetail({ agent }: { agent: Agent }) {
         ? `$ ${agent.status_command ?? '(none)'}\n${status.data.detail || '(no output)'}`
         : 'Checking…'
   return (
-    <details className="group">
-      <summary className="flex cursor-pointer items-center gap-1.5 text-label text-muted-foreground hover:text-foreground">
-        <Terminal className="size-3.5" aria-hidden="true" />
-        Status output
-      </summary>
-      <pre className="mt-2 max-h-60 overflow-auto rounded-md border border-border bg-canvas p-3 text-code break-words whitespace-pre-wrap">
-        {text}
-      </pre>
-    </details>
+    <Collapsible>
+      <CollapsibleTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="group -ml-2 h-7 gap-1.5 px-2 text-label text-muted-foreground hover:text-foreground"
+        >
+          <Terminal className="size-3.5" aria-hidden="true" />
+          Status output
+          <ChevronDown
+            className="size-3.5 transition-transform group-data-[state=open]:rotate-180"
+            aria-hidden="true"
+          />
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <pre className="mt-2 max-h-60 overflow-auto rounded-md border border-border bg-canvas p-3 text-code break-words whitespace-pre-wrap">
+          {text}
+        </pre>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 

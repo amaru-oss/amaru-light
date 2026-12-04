@@ -2,7 +2,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { History } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { EmptyState, ErrorState } from '@/components/app/page'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
@@ -12,7 +14,7 @@ import { describe, type EventTone } from '@/lib/events'
 import { clock, stamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-const DOT: Record<EventTone, string> = {
+export const DOT: Record<EventTone, string> = {
   state: 'bg-primary ring-primary/20',
   operator: 'bg-accent-foreground ring-accent',
   agent: 'bg-info ring-info/20',
@@ -22,7 +24,7 @@ const DOT: Record<EventTone, string> = {
   quiet: 'bg-border ring-transparent',
 }
 
-const TEXT: Record<EventTone, string> = {
+export const TEXT: Record<EventTone, string> = {
   state: 'text-control text-foreground',
   operator: 'text-control text-accent-foreground',
   agent: 'text-body-sm whitespace-pre-wrap text-foreground',
@@ -32,7 +34,7 @@ const TEXT: Record<EventTone, string> = {
   quiet: 'text-body-sm text-muted-foreground',
 }
 
-function Detail({ text, fold }: { text: string; fold?: boolean }) {
+export function Detail({ text, fold }: { text: string; fold?: boolean }) {
   const pre = (
     <pre className="mt-1.5 max-h-72 overflow-auto rounded-md border border-border bg-canvas p-2.5 text-code break-words whitespace-pre-wrap text-foreground">
       {text}
@@ -40,12 +42,19 @@ function Detail({ text, fold }: { text: string; fold?: boolean }) {
   )
   if (!fold) return pre
   return (
-    <details className="group mt-1">
-      <summary className="cursor-pointer text-label text-muted-foreground hover:text-foreground">
-        Show full text
-      </summary>
-      {pre}
-    </details>
+    <Collapsible className="mt-1">
+      <CollapsibleTrigger asChild>
+        <Button
+          variant="link"
+          size="sm"
+          className="group h-auto gap-1 text-label text-muted-foreground no-underline hover:text-foreground"
+        >
+          <span className="group-data-[state=open]:hidden">Show full text</span>
+          <span className="hidden group-data-[state=open]:inline">Hide full text</span>
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent>{pre}</CollapsibleContent>
+    </Collapsible>
   )
 }
 

@@ -1,6 +1,13 @@
 // Every API call the page makes, as TanStack Query options and mutations.
 
-import { queryOptions, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import {
+  infiniteQueryOptions,
+  keepPreviousData,
+  queryOptions,
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query'
 import { api } from './client'
 import type {
   AgentCard,
@@ -11,7 +18,10 @@ import type {
   LoginStatus,
   LoginView,
   Pending,
+  ProjectEvents,
   Ticket,
+  TicketCounts,
+  TicketPage,
   TicketEvent,
   Worktrees,
 } from './types'
@@ -23,12 +33,12 @@ export const POLL = {
   stream: 1_500,
 } as const
 
-/** Tickets fetched for the list: the daemon returns at most 500. */
-export const LIST_LIMIT = 500
-
 export const keys = {
   info: ['info'] as const,
   tickets: ['tickets'] as const,
+  ticketPage: (params: string) => ['tickets', 'page', params] as const,
+  ticketCounts: (repo: string | undefined) => ['tickets', 'counts', repo ?? ''] as const,
+  projectEvents: (repo: string) => ['projects', repo, 'events'] as const,
   ticket: (id: number) => ['tickets', id] as const,
   events: (id: number) => ['tickets', id, 'events'] as const,
   pending: (id: number) => ['tickets', id, 'pending'] as const,
@@ -47,11 +57,41 @@ export const infoQuery = queryOptions({
   refetchInterval: POLL.list,
 })
 
-export const ticketsQuery = queryOptions({
-  queryKey: keys.tickets,
-  queryFn: () => api.get<Ticket[]>(`/api/tickets?limit=${LIST_LIMIT}`),
-  refetchInterval: POLL.list,
-})
+/** One page of tickets; `params` from `ticketParams`. The old page stays up while the next loads. */
+export const ticketPageQuery = (params: string) =>
+  queryOptions({
+    queryKey: keys.ticketPage(params),
+    queryFn: () => api.get<TicketPage>(`/api/tickets?${params}`),
+    refetchInterval: POLL.list,
+    placeholderData: keepPreviousData,
+  })
+
+/** Every ticket by state, and the unfinished ones by agent; of one project or of all. */
+export const ticketCountsQuery = (repo?: string) =>
+  queryOptions({
+    queryKey: keys.ticketCounts(repo),
+    queryFn: () =>
+      api.get<TicketCounts>(
+        repo ? `/api/tickets/counts?repo=${encodeURIComponent(repo)}` : '/api/tickets/counts',
+      ),
+    refetchInterval: POLL.list,
+  })
+
+const EVENTS_PER_PAGE = 30
+
+/** A project's activity, newest first; each next page is older. */
+export const projectEventsQuery = (repo: string) =>
+  infiniteQueryOptions({
+    queryKey: keys.projectEvents(repo),
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({ repo, limit: String(EVENTS_PER_PAGE) })
+      if (pageParam !== null) params.set('before', String(pageParam))
+      return api.get<ProjectEvents>(`/api/projects/events?${params}`)
+    },
+    initialPageParam: null as number | null,
+    getNextPageParam: (last) => last.next_before,
+    refetchInterval: POLL.list,
+  })
 
 export const ticketQuery = (id: number) =>
   queryOptions({
@@ -139,7 +179,9 @@ export type TicketAction = 'unblock' | 'publish' | 'skip-checks' | 'cancel'
 function refreshTicket(client: QueryClient, ticket: Ticket) {
   client.setQueryData(keys.ticket(ticket.id), ticket)
   void client.invalidateQueries({ queryKey: keys.ticket(ticket.id) })
-  void client.invalidateQueries({ queryKey: keys.tickets, exact: true })
+  void client.invalidateQueries({ queryKey: ['tickets', 'page'] })
+  void client.invalidateQueries({ queryKey: ['tickets', 'counts'] })
+  void client.invalidateQueries({ queryKey: ['projects'] })
 }
 
 export function useTicketAction(id: number) {

@@ -7,6 +7,7 @@ import {
   Hand,
   ShieldAlert,
 } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import type { ReactNode } from 'react'
 import { ApiError } from '@/lib/api/client'
 import { ticketQuery } from '@/lib/api/queries'
@@ -24,15 +25,17 @@ import { Timeline } from './timeline'
 
 function ExternalLinkButton({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-label transition-colors duration-(--duration-fast) hover:bg-secondary [&_svg]:size-3.5"
+    <Button
+      variant="outline"
+      size="sm"
+      asChild
+      className="h-7 gap-1.5 px-2.5 text-label [&_svg]:size-3.5"
     >
-      {children}
-      <ExternalLink className="text-muted-foreground" aria-hidden="true" />
-    </a>
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {children}
+        <ExternalLink className="text-muted-foreground" aria-hidden="true" />
+      </a>
+    </Button>
   )
 }
 

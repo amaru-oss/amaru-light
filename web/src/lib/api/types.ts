@@ -304,3 +304,31 @@ export interface Cleaned {
   failed: Removed[]
   freed_bytes: number
 }
+
+/** One page of `GET /api/tickets?page=…`. */
+export interface TicketPage {
+  tickets: Ticket[]
+  total: number
+  page: number
+  per_page: number
+}
+
+/** `GET /api/tickets/counts`: every ticket by state, unfinished ones by agent. */
+export interface TicketCounts {
+  by_state: Partial<Record<TicketState, number>>
+  total: number
+  by_agent: Record<string, number>
+}
+
+/** An event of one of a project's tickets. */
+export interface ProjectEvent extends TicketEvent {
+  ticket_id: number
+  reference: string
+  title: string
+}
+
+export interface ProjectEvents {
+  events: ProjectEvent[]
+  /** Ask with `before` set to this for older events; null at the oldest. */
+  next_before: number | null
+}

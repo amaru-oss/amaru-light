@@ -3,6 +3,7 @@ import { LoaderCircle, MessageSquarePlus, Send } from 'lucide-react'
 import { useState } from 'react'
 import { errorText } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
 import { Card } from '@/components/ui/card'
 import { Kbd } from '@/components/ui/kbd'
 import { Textarea } from '@/components/ui/input'
@@ -41,10 +42,10 @@ export function GuideForm({ ticket }: { ticket: Ticket }) {
           void form.handleSubmit()
         }}
       >
-        <label htmlFor="guide-text" className="flex items-center gap-2 text-control">
+        <Label htmlFor="guide-text" className="flex items-center gap-2 text-control">
           <MessageSquarePlus className="size-4 text-primary" aria-hidden="true" />
           Guide the agent
-        </label>
+        </Label>
         <form.Field
           name="text"
           validators={{

@@ -15,6 +15,9 @@ import { cn } from '@/lib/utils'
 
 const ALL = '__all'
 
+/** The filters, apart from the page and the order. */
+export const FILTER_KEYS = ['q', 'group', 'repo', 'agent', 'origin', 'goal'] as const
+
 function FacetSelect({
   label,
   value,
@@ -53,14 +56,17 @@ export function TicketFilterBar({
   filters,
   info,
   onChange,
+  fixedRepo = false,
 }: {
   filters: TicketFilters
   info: Info | undefined
   onChange: (next: TicketFilters) => void
+  /** The list belongs to one project: no project filter. */
+  fixedRepo?: boolean
 }) {
   const set = <K extends keyof TicketFilters>(key: K, value: TicketFilters[K]) =>
     onChange({ ...filters, [key]: value || undefined })
-  const active = Object.values(filters).some(Boolean)
+  const active = FILTER_KEYS.some((k) => filters[k] && !(fixedRepo && k === 'repo'))
   const repos = info?.projects.map((p) => p.repo) ?? []
   const agents = info?.agent_names ?? []
 
@@ -93,7 +99,7 @@ export function TicketFilterBar({
             })),
           ]}
         />
-        {repos.length > 1 ? (
+        {repos.length > 1 && !fixedRepo ? (
           <FacetSelect
             label="Project"
             value={filters.repo}
@@ -129,7 +135,17 @@ export function TicketFilterBar({
           ]}
         />
         {active ? (
-          <Button variant="ghost" onClick={() => onChange({})}>
+          <Button
+            variant="ghost"
+            onClick={() =>
+              onChange({
+                repo: fixedRepo ? filters.repo : undefined,
+                per_page: filters.per_page,
+                sort: filters.sort,
+                dir: filters.dir,
+              })
+            }
+          >
             <X />
             Clear
           </Button>

@@ -1,19 +1,16 @@
 import {
   createColumnHelper,
-  createSortedRowModel,
   flexRender,
+  functionalUpdate,
   rowSortingFeature,
-  sortFn_alphanumeric,
-  sortFn_datetime,
-  sortFn_text,
   tableFeatures,
   useTable,
   type SortingState,
 } from '@tanstack/react-table'
 import { Link } from '@tanstack/react-router'
 import { ArrowDown, ArrowUp, ArrowUpDown, GitPullRequest } from 'lucide-react'
-import { useState } from 'react'
 import { StateBadge } from '@/components/app/state-badge'
+import { Button } from '@/components/ui/button'
 import {
   Table,
   TableBody,
@@ -24,25 +21,30 @@ import {
 } from '@/components/ui/table'
 import type { Ticket } from '@/lib/api/types'
 import { firstLine, relative, stamp } from '@/lib/format'
+import type { SortKey } from '@/lib/tickets'
 import { cn } from '@/lib/utils'
 
-const features = tableFeatures({
-  rowSortingFeature,
-  sortedRowModel: createSortedRowModel(),
-  sortFns: { alphanumeric: sortFn_alphanumeric, text: sortFn_text, datetime: sortFn_datetime },
-})
+// The daemon sorts and pages the tickets; the table only shows the order.
+const features = tableFeatures({ rowSortingFeature })
+
+/** The daemon's sort key of each sortable column. */
+const SORT_OF: Record<string, SortKey> = {
+  id: 'id',
+  title: 'title',
+  state: 'state',
+  updated_at: 'updated',
+}
+const COLUMN_OF = Object.fromEntries(Object.entries(SORT_OF).map(([c, k]) => [k, c]))
 
 const column = createColumnHelper<typeof features, Ticket>()
 
 const columns = column.columns([
   column.accessor('id', {
     header: '#',
-    sortFn: 'alphanumeric',
     cell: (c) => <span className="font-mono text-label text-muted-foreground">{c.getValue()}</span>,
   }),
   column.accessor('title', {
     header: 'Issue',
-    sortFn: 'text',
     cell: ({ row: { original: t } }) => (
       <div className="flex min-w-0 flex-col gap-0.5">
         <Link
@@ -68,13 +70,11 @@ const columns = column.columns([
   }),
   column.accessor('state', {
     header: 'State',
-    sortFn: 'text',
     cell: (c) => <StateBadge state={c.getValue()} />,
   }),
   column.accessor('pr_number', {
     header: 'PR',
-    sortFn: 'alphanumeric',
-    sortUndefined: 'last',
+    enableSorting: false,
     cell: ({ row: { original: t } }) =>
       t.pr_number && t.pr_url ? (
         <a
@@ -91,7 +91,6 @@ const columns = column.columns([
   }),
   column.accessor('updated_at', {
     header: 'Updated',
-    sortFn: 'datetime',
     cell: (c) => (
       <time
         dateTime={c.getValue()}
@@ -112,15 +111,35 @@ const WIDTH: Record<string, string> = {
   updated_at: 'w-28 text-right hidden md:table-cell',
 }
 
-export function TicketsTable({ tickets }: { tickets: Ticket[] }) {
-  const [sorting, setSorting] = useState<SortingState>([])
+export interface TicketSort {
+  sort?: SortKey
+  dir?: 'asc' | 'desc'
+}
+
+export function TicketsTable({
+  tickets,
+  sort,
+  onSort,
+}: {
+  tickets: Ticket[]
+  sort: TicketSort
+  onSort: (next: TicketSort) => void
+}) {
+  const sortedColumn = sort.sort ? COLUMN_OF[sort.sort] : undefined
+  const sorting: SortingState = sortedColumn ? [{ id: sortedColumn, desc: sort.dir !== 'asc' }] : []
   const table = useTable({
     features,
     columns,
     data: tickets,
     getRowId: (t) => String(t.id),
+    manualSorting: true,
+    sortDescFirst: true,
     state: { sorting },
-    onSortingChange: setSorting,
+    onSortingChange: (updater) => {
+      const [first] = functionalUpdate(updater, sorting)
+      const key = first ? SORT_OF[first.id] : undefined
+      onSort(key && first ? { sort: key, dir: first.desc ? 'desc' : 'asc' } : {})
+    },
   })
 
   return (
@@ -139,17 +158,22 @@ export function TicketsTable({ tickets }: { tickets: Ticket[] }) {
                     sorted === 'asc' ? 'ascending' : sorted === 'desc' ? 'descending' : undefined
                   }
                 >
-                  <button
-                    type="button"
-                    onClick={header.column.getToggleSortingHandler()}
-                    className={cn(
-                      'inline-flex items-center gap-1 rounded-sm hover:text-foreground',
-                      sorted && 'text-foreground',
-                    )}
-                  >
-                    {flexRender(header.column.columnDef.header, header.getContext())}
-                    <Icon className={cn('size-3', !sorted && 'opacity-40')} aria-hidden="true" />
-                  </button>
+                  {header.column.getCanSort() ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={header.column.getToggleSortingHandler()}
+                      className={cn(
+                        '-ml-2 h-7 gap-1 px-2 text-label text-muted-foreground hover:text-foreground',
+                        sorted && 'text-foreground',
+                      )}
+                    >
+                      {flexRender(header.column.columnDef.header, header.getContext())}
+                      <Icon className={cn('size-3', !sorted && 'opacity-40')} aria-hidden="true" />
+                    </Button>
+                  ) : (
+                    flexRender(header.column.columnDef.header, header.getContext())
+                  )}
                 </TableHead>
               )
             })}

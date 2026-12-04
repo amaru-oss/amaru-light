@@ -119,7 +119,13 @@ export function projectOf(
   return projects?.find((p) => p.repo.toLowerCase() === repo.toLowerCase())?.settings
 }
 
-/** The ticket's filters, as kept in the page's address. */
+/** The columns the daemon sorts a page of tickets by. */
+export type SortKey = 'id' | 'updated' | 'state' | 'title'
+export const SORT_KEYS: readonly SortKey[] = ['id', 'updated', 'state', 'title']
+export const PAGE_SIZES = [25, 50, 100] as const
+export const DEFAULT_PAGE_SIZE = 25
+
+/** The ticket list's filters, page and order, as kept in the page's address. */
 export interface TicketFilters {
   q?: string
   group?: Group | 'open'
@@ -127,40 +133,51 @@ export interface TicketFilters {
   agent?: string
   origin?: Ticket['origin']
   goal?: Ticket['goal']
+  page?: number
+  per_page?: number
+  sort?: SortKey
+  dir?: 'asc' | 'desc'
 }
 
-/** Whether a ticket matches the search text: id, reference, title, branch or reason. */
-export function matchesText(t: Ticket, q: string): boolean {
-  const needle = q.trim().toLowerCase()
-  if (!needle) return true
-  const id = needle.replace(/^#/, '')
-  if (String(t.id) === id) return true
-  return [t.reference, t.title, t.branch, t.reason, t.agent, t.pr_number ? `#${t.pr_number}` : null]
-    .filter((v): v is string => typeof v === 'string')
-    .some((v) => v.toLowerCase().includes(needle))
-}
+const ALL_STATES: readonly TicketState[] = Object.keys(FALLBACK) as TicketState[]
 
-export function filterTickets(tickets: Ticket[], f: TicketFilters, states?: StateInfo[]): Ticket[] {
-  return tickets.filter((t) => {
-    const group = groupOf(t.state, states)
-    if (f.group === 'open' && (group === 'done' || group === 'cancelled')) return false
-    if (f.group === 'done' && group !== 'done' && group !== 'cancelled') return false
-    if (f.group && f.group !== 'open' && f.group !== 'done' && group !== f.group) return false
-    if (f.repo && t.repo.toLowerCase() !== f.repo.toLowerCase()) return false
-    if (f.agent && t.agent !== f.agent) return false
-    if (f.origin && t.origin !== f.origin) return false
-    if (f.goal && t.goal !== f.goal) return false
-    return f.q ? matchesText(t, f.q) : true
+/** The states a group filter stands for; done includes cancelled. */
+export function groupStates(group: TicketFilters['group'], states?: StateInfo[]): TicketState[] {
+  if (!group) return []
+  const names = states?.map((s) => s.name) ?? ALL_STATES
+  return names.filter((name) => {
+    const g = groupOf(name, states)
+    if (group === 'open') return g !== 'done' && g !== 'cancelled'
+    if (group === 'done') return g === 'done' || g === 'cancelled'
+    return g === group
   })
 }
 
-/** How many tickets each group has; done counts cancelled ones too. */
-export function countGroups(tickets: Ticket[], states?: StateInfo[]) {
+/** The query string of `GET /api/tickets` for one page of `f`. */
+export function ticketParams(f: TicketFilters, states?: StateInfo[]): string {
+  const params = new URLSearchParams({
+    page: String(f.page ?? 1),
+    per_page: String(f.per_page ?? DEFAULT_PAGE_SIZE),
+  })
+  const groups = groupStates(f.group, states)
+  if (groups.length) params.set('state', groups.join(','))
+  for (const key of ['q', 'repo', 'agent', 'origin', 'goal', 'sort', 'dir'] as const) {
+    const value = f[key]?.trim()
+    if (value) params.set(key, value)
+  }
+  return params.toString()
+}
+
+/** The counters' groups from the daemon's counts; done counts cancelled ones too. */
+export function countsToGroups(
+  byState: Partial<Record<TicketState, number>>,
+  states?: StateInfo[],
+): Record<'active' | 'review' | 'blocked' | 'done', number> {
   const counts = { active: 0, review: 0, blocked: 0, done: 0 }
-  for (const t of tickets) {
-    const g = groupOf(t.state, states)
-    if (g === 'cancelled') counts.done += 1
-    else counts[g] += 1
+  for (const [state, n] of Object.entries(byState) as [TicketState, number][]) {
+    const g = groupOf(state, states)
+    if (g === 'cancelled') counts.done += n
+    else counts[g] += n
   }
   return counts
 }

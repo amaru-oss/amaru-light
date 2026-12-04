@@ -1,6 +1,9 @@
 //! The JSON API under `/api`.
 
-use super::Web;
+use super::{
+    Web,
+    browse::{self, ListQuery},
+};
 use crate::{
     actions::{self, Claimed},
     db::{CheckSkip, Event, Guidance, Listed},
@@ -74,7 +77,7 @@ pub(super) type ApiResult<T> = Result<Json<T>, ApiError>;
 
 /// A ticket with links for the page.
 #[derive(Debug, Serialize)]
-struct TicketView {
+pub(super) struct TicketView {
     #[serde(flatten)]
     listed: Listed,
     /// `owner/name#42` or the Jira key.
@@ -86,7 +89,7 @@ struct TicketView {
     agent: Option<String>,
 }
 
-fn view(svc: &Services, listed: Listed) -> TicketView {
+pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
     let t = &listed.ticket;
     let issue_url = svc.settings.project(&t.repo).map_or_else(
         || format!("https://github.com/{}/issues/{}", t.repo, t.number),
@@ -206,15 +209,15 @@ async fn info(State(web): State<Web>) -> Json<Value> {
     }))
 }
 
-#[derive(Debug, Deserialize)]
-struct ListQuery {
-    limit: Option<i64>,
-}
-
-async fn tickets(State(web): State<Web>, Query(q): Query<ListQuery>) -> ApiResult<Vec<TicketView>> {
+/// The newest tickets; with `page`, one page of the tickets the query finds.
+async fn tickets(State(web): State<Web>, Query(q): Query<ListQuery>) -> Result<Response, ApiError> {
+    if let Some(page) = q.page {
+        return Ok(Json(browse::page(&web, &q, page)?).into_response());
+    }
     let limit = q.limit.unwrap_or(200).clamp(1, MAX_TICKETS);
     let all = web.svc.store.listed(limit)?;
-    Ok(Json(all.into_iter().map(|l| view(&web.svc, l)).collect()))
+    let views: Vec<TicketView> = all.into_iter().map(|l| view(&web.svc, l)).collect();
+    Ok(Json(views).into_response())
 }
 
 fn load(web: &Web, id: i64) -> Result<TicketView, ApiError> {

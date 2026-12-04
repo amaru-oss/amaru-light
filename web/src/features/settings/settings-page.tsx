@@ -9,10 +9,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Kbd } from '@/components/ui/kbd'
 import { Label } from '@/components/ui/label'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { toast } from '@/components/ui/toast'
 import { setToken, token } from '@/lib/api/client'
 import { useTheme } from '@/lib/theme'
-import { cn } from '@/lib/utils'
 import { DaemonSettingsCard } from './daemon-settings'
 
 function Row({ name, children }: { name: string; children: ReactNode }) {
@@ -33,29 +33,29 @@ function Appearance() {
         <CardDescription>Kept in this browser.</CardDescription>
       </CardHeader>
       <CardContent>
-        <fieldset className="grid grid-cols-3 gap-3">
-          <legend className="sr-only">Theme</legend>
+        <ToggleGroup
+          type="single"
+          aria-label="Theme"
+          value={choice}
+          onValueChange={(value) => {
+            const theme = THEMES.find((t) => t.value === value)
+            if (theme) setChoice(theme.value)
+          }}
+          className="grid grid-cols-3 gap-3"
+        >
           {THEMES.map(({ value, label, icon: Icon }) => (
-            <label
+            <ToggleGroupItem
               key={value}
-              className={cn(
-                'flex cursor-pointer flex-col items-center gap-2 rounded-md border border-border p-4 text-control transition-colors duration-(--duration-fast) hover:bg-secondary has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring',
-                choice === value && 'border-primary bg-primary/5 text-primary',
-              )}
+              value={value}
+              variant="outline"
+              size="tile"
+              className="flex-col gap-2"
             >
-              <input
-                type="radio"
-                name="theme"
-                value={value}
-                checked={choice === value}
-                onChange={() => setChoice(value)}
-                className="sr-only"
-              />
               <Icon className="size-5" aria-hidden="true" />
               {label}
-            </label>
+            </ToggleGroupItem>
           ))}
-        </fieldset>
+        </ToggleGroup>
       </CardContent>
     </Card>
   )

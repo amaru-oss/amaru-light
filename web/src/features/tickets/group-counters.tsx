@@ -1,5 +1,6 @@
 import { GROUP_STYLE } from '@/components/app/state-badge'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Toggle } from '@/components/ui/toggle'
 import type { Group } from '@/lib/tickets'
 import { cn } from '@/lib/utils'
 
@@ -37,14 +38,15 @@ export function GroupCounters({
         const { icon: Icon, name } = GROUP_STYLE[g]
         const on = selected === g
         return (
-          <button
+          <Toggle
             key={g}
-            type="button"
-            aria-pressed={on}
+            variant="outline"
+            size="tile"
+            pressed={on}
             data-on={on}
-            onClick={() => onSelect(on ? undefined : g)}
+            onPressedChange={(pressed) => onSelect(pressed ? g : undefined)}
             className={cn(
-              'flex flex-col items-start gap-2 rounded-lg border border-border bg-card p-4 text-left shadow-sm transition-[border-color,box-shadow] duration-(--duration-fast) ease-standard hover:border-input data-[on=true]:ring-2',
+              'flex-col items-start gap-2 rounded-lg bg-card text-left text-foreground shadow-sm hover:border-input hover:bg-card data-[on=true]:ring-2 data-[state=on]:bg-card data-[state=on]:text-foreground',
               RING[g],
             )}
           >
@@ -57,7 +59,7 @@ export function GroupCounters({
             ) : (
               <Skeleton className="h-10 w-12" />
             )}
-          </button>
+          </Toggle>
         )
       })}
     </div>

@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { Clock, FolderOpen, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Callout, EmptyState, ErrorState, errorText, PageHeader } from '@/components/app/page'
+import { Pagination } from '@/components/app/pagination'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,12 +29,13 @@ import {
 } from '@/components/ui/table'
 import { toast } from '@/components/ui/toast'
 import { infoQuery, useClean, worktreesQuery } from '@/lib/api/queries'
+import { pageCount } from '@/lib/pagination'
 import { spanLabel } from '@/lib/settings'
 import type { Worktree, WorktreeUsage } from '@/lib/api/types'
 import { plural, size } from '@/lib/format'
 import { stateLabel } from '@/lib/tickets'
 
-const USAGE: Record<WorktreeUsage, { label: string; tone: 'info' | 'warning' | 'muted' }> = {
+export const USAGE: Record<WorktreeUsage, { label: string; tone: 'info' | 'warning' | 'muted' }> = {
   active: { label: 'In use', tone: 'info' },
   blocked: { label: 'Blocked', tone: 'warning' },
   leftover: { label: 'Left over', tone: 'muted' },
@@ -136,7 +138,14 @@ function CleanCard({ leftover, blocked }: { leftover: Worktree[]; blocked: Workt
   )
 }
 
+const WORKTREE_PAGE_SIZES = [25, 50, 100] as const
+
 function WorktreeTable({ worktrees }: { worktrees: Worktree[] }) {
+  const [perPage, setPerPage] = useState<number>(WORKTREE_PAGE_SIZES[0])
+  const [wanted, setPage] = useState(1)
+  // The list can shrink under the page shown, as worktrees are deleted.
+  const page = Math.min(wanted, pageCount(worktrees.length, perPage))
+  const shown = worktrees.slice((page - 1) * perPage, page * perPage)
   return (
     <Card className="overflow-hidden">
       <Table>
@@ -149,7 +158,7 @@ function WorktreeTable({ worktrees }: { worktrees: Worktree[] }) {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {worktrees.map((w) => {
+          {shown.map((w) => {
             const folder = w.path.split('/').pop() ?? w.path
             const usage = USAGE[w.usage]
             return (
@@ -189,6 +198,18 @@ function WorktreeTable({ worktrees }: { worktrees: Worktree[] }) {
           })}
         </TableBody>
       </Table>
+      <Pagination
+        page={page}
+        perPage={perPage}
+        total={worktrees.length}
+        sizes={WORKTREE_PAGE_SIZES}
+        noun="worktrees"
+        onPage={setPage}
+        onPerPage={(n) => {
+          setPerPage(n)
+          setPage(1)
+        }}
+      />
     </Card>
   )
 }

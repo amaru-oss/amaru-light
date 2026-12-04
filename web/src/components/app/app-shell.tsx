@@ -7,8 +7,8 @@ import { Kbd } from '@/components/ui/kbd'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { ClaimDialog } from '@/features/tickets/claim-dialog'
 import { spanLabel } from '@/lib/settings'
-import { infoQuery, ticketsQuery } from '@/lib/api/queries'
-import { countGroups } from '@/lib/tickets'
+import { infoQuery, ticketCountsQuery } from '@/lib/api/queries'
+import { countsToGroups } from '@/lib/tickets'
 import { cn } from '@/lib/utils'
 import { CommandPalette } from './command-palette'
 import { ConnectionIndicator } from './connection'
@@ -29,9 +29,9 @@ function Brand() {
 }
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
-  const { data: tickets } = useQuery(ticketsQuery)
+  const { data: counts } = useQuery(ticketCountsQuery())
   const { data: info } = useQuery(infoQuery)
-  const blocked = tickets ? countGroups(tickets, info?.states).blocked : 0
+  const blocked = counts ? countsToGroups(counts.by_state, info?.states).blocked : 0
   const waiting = info?.projects.some((p) => p.waiting_for_sign_in.length) ?? false
   const marks: Partial<Record<string, ReactNode>> = {
     '/': blocked ? (
@@ -158,10 +158,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Link to="/" className="flex items-center gap-2 lg:hidden" aria-label="Amaru Light">
               <img src="/amaru-light-logo.png" alt="" className="size-7" width={28} height={28} />
             </Link>
-            <button
-              type="button"
+            <Button
+              variant="outline"
               onClick={openPalette}
-              className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-card px-3 text-body-sm text-muted-foreground transition-colors duration-(--duration-fast) hover:border-input sm:max-w-sm"
+              className="min-w-0 flex-1 justify-start px-3 text-body-sm font-normal text-muted-foreground sm:max-w-sm"
             >
               <Search className="size-4 shrink-0" aria-hidden="true" />
               <span className="truncate">Search tickets and pages…</span>
@@ -169,7 +169,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Kbd>Ctrl</Kbd>
                 <Kbd>K</Kbd>
               </span>
-            </button>
+            </Button>
             <div className="ml-auto flex items-center gap-1">
               <ConnectionIndicator className="mr-2" />
               <Button

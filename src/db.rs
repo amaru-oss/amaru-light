@@ -10,6 +10,10 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{path::Path, sync::Mutex, time::Duration};
 
+mod page;
+
+pub use page::{ProjectEvent, SortBy, TicketQuery};
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tickets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

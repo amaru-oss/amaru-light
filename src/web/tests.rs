@@ -354,3 +354,163 @@ async fn serves_the_page_with_a_fresh_style_nonce() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body["error"].as_str().unwrap().contains("/api/missing"));
 }
+
+/// Tickets 1..=n of `me/app`, titled `Ticket <n>`; every third is done.
+fn seed(fake: &Fake, n: u64) {
+    for number in 1..=n {
+        let title = format!("Ticket {number}");
+        let origin = crate::ticket::Origin::Manual;
+        let mut ticket = fake
+            .svc
+            .store
+            .claim("me/app", number, &title, origin)
+            .unwrap()
+            .unwrap();
+        if number % 3 == 0 {
+            ticket.state = crate::ticket::State::Done;
+            ticket.branch = Some(format!("amaru/{number}-done"));
+            fake.svc.store.save(&ticket).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn pages_searches_and_sorts_tickets() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    seed(&fake, 30);
+    let (_, page) = call(&app, get("/api/tickets?page=2&per_page=12")).await;
+    assert_eq!(
+        (page["total"].as_i64(), page["page"].as_i64()),
+        (Some(30), Some(2))
+    );
+    assert_eq!(page["tickets"].as_array().unwrap().len(), 12);
+    assert_eq!(page["tickets"][0]["number"], 18);
+    let (_, page) = call(&app, get("/api/tickets?page=3&per_page=12")).await;
+    assert_eq!(page["tickets"].as_array().unwrap().len(), 6);
+    let (_, page) = call(&app, get("/api/tickets?page=1&per_page=1000")).await;
+    assert_eq!(page["per_page"], 100);
+}
+
+#[tokio::test]
+async fn filters_and_searches_ticket_pages() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    seed(&fake, 30);
+    let (_, page) = call(&app, get("/api/tickets?page=1&state=DONE")).await;
+    assert_eq!(page["total"], 10);
+    let (_, page) = call(
+        &app,
+        get("/api/tickets?page=1&state=QUEUED,DONE&sort=id&dir=asc"),
+    )
+    .await;
+    assert_eq!(
+        (
+            page["total"].as_i64(),
+            page["tickets"][0]["number"].as_i64()
+        ),
+        (Some(30), Some(1))
+    );
+    let (_, page) = call(&app, get("/api/tickets?page=1&q=ticket%2027")).await;
+    assert_eq!(page["total"], 1);
+    let (_, page) = call(&app, get("/api/tickets?page=1&q=27-done")).await;
+    assert_eq!(page["tickets"][0]["number"], 27);
+    let (_, page) = call(&app, get("/api/tickets?page=1&q=%2312")).await;
+    assert_eq!(page["tickets"][0]["number"], 12);
+    let (_, page) = call(&app, get("/api/tickets?page=1&q=%25")).await;
+    assert_eq!(page["total"], 0);
+}
+
+#[tokio::test]
+async fn sorts_ticket_pages_and_keeps_the_plain_list() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    seed(&fake, 30);
+    let (_, page) = call(
+        &app,
+        get("/api/tickets?page=1&sort=title&dir=asc&per_page=2"),
+    )
+    .await;
+    assert_eq!(page["tickets"][0]["title"], "Ticket 1");
+    let (_, page) = call(
+        &app,
+        get("/api/tickets?page=1&goal=implement&origin=manual&repo=ME/app"),
+    )
+    .await;
+    assert_eq!(page["total"], 30);
+    let (_, list) = call(&app, get("/api/tickets?limit=5")).await;
+    assert_eq!(list.as_array().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn refuses_unknown_list_values() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    seed(&fake, 2);
+    for query in [
+        "sort=id%3BDROP%20TABLE%20tickets",
+        "dir=sideways",
+        "state=NOPE",
+        "origin=x",
+        "goal=x",
+    ] {
+        let (status, body) = call(&app, get(&format!("/api/tickets?page=1&{query}"))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{query}");
+        assert!(body["error"].is_string());
+    }
+    let (_, page) = call(&app, get("/api/tickets?page=1&q=%27%20OR%201%3D1%20--")).await;
+    assert_eq!(page["total"], 0);
+    let (_, page) = call(&app, get("/api/tickets?page=1")).await;
+    assert_eq!(page["total"], 2);
+}
+
+#[tokio::test]
+async fn counts_tickets_and_pages_by_agent() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    seed(&fake, 6);
+    let (status, _) = call(&app, post("/api/tickets/1/agent", r#"{"agent":"other"}"#)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, counts) = call(&app, get("/api/tickets/counts")).await;
+    assert_eq!(counts["total"], 6);
+    assert_eq!(counts["by_state"]["DONE"], 2);
+    assert_eq!(counts["by_state"]["QUEUED"], 4);
+    assert_eq!(counts["by_agent"], json!({ "claude": 3, "other": 1 }));
+    let (_, counts) = call(&app, get("/api/tickets/counts?repo=someone/else")).await;
+    assert_eq!(counts["total"], 0);
+    let (_, page) = call(&app, get("/api/tickets?page=1&agent=other")).await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["tickets"][0]["agent"], "other");
+    let (_, page) = call(&app, get("/api/tickets?page=2&per_page=2&agent=claude")).await;
+    assert_eq!(page["total"], 5);
+    assert_eq!(page["tickets"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn lists_a_projects_activity_newest_first() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    seed(&fake, 3);
+    let (_, first) = call(&app, get("/api/projects/events?repo=me/app&limit=2")).await;
+    let events = first["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events[0]["id"].as_i64() > events[1]["id"].as_i64());
+    assert_eq!(events[0]["reference"], "me/app#3");
+    assert_eq!(events[0]["title"], "Ticket 3");
+    let before = first["next_before"].as_i64().unwrap();
+    let (_, rest) = call(
+        &app,
+        get(&format!("/api/projects/events?repo=me/app&before={before}")),
+    )
+    .await;
+    assert!(
+        rest["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["id"].as_i64() < Some(before))
+    );
+    assert_eq!(rest["next_before"], json!(null));
+    let (status, _) = call(&app, get("/api/projects/events?repo=nobody/here")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

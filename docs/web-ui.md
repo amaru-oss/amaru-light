@@ -6,10 +6,12 @@ offers the same actions as the command line:
 
 - **Tickets**: every ticket with its state, pull request and last change.
   The counters filter the list: in progress, awaiting review, needing you,
-  finished. Search by id, issue, title, branch or blocked reason, filter by
-  state, project, agent, origin and goal, and sort by any column; the
-  filters are kept in the page's address, so a filtered list can be
-  bookmarked or shared. **Claim issue** (in the top bar, on every page)
+  finished, counted over every ticket. Search by id, issue, title, branch
+  or blocked reason, filter by state, project, agent, origin and goal, and
+  sort by id, title, state or last change. The daemon searches, sorts and
+  pages the tickets, 25, 50 or 100 at a time, so every ticket is reachable,
+  however many there are. The filters, the page and the order are kept in
+  the page's address, so a list can be bookmarked or shared. **Claim issue** (in the top bar, on every page)
   takes an issue (`owner/name#42`, its URL, or a Jira key such as
   `CAMEL-12345`) and claims it, as `amaru claim` does; it can pick the agent
   for that ticket instead of the project's default, and **Analyze only**
@@ -35,6 +37,13 @@ offers the same actions as the command line:
   not received yet, and **Review round in progress** the review comments,
   line comments and failed checks the agent is addressing, with the threads
   it has replied to.
+- **A project** (open it from **Projects** or with Ctrl+K): the project's
+  counters and its tickets, paged and filtered as on the Tickets page; the
+  agents in use, that is the one new tickets get, the reviewer and the
+  agents tickets were switched to, each with whether it is signed in and
+  its unfinished tickets; the latest events of all its tickets, with
+  **Load older events**; its worktrees on disk; and every setting of its
+  file.
 - **Projects**: every setting of each project file, defaults included, in
   the file's sections (agent, repository, Jira, intake, checks, review,
   workspace), each with its key in the file, such as `intake.skip_labels`.
@@ -225,6 +234,9 @@ something are `POST` requests and must carry an `X-Amaru-Action` header
 | `GET /api/health` | `{"ok": true}`, without a token. |
 | `GET /api/info` | The version, the ticket states, the projects (`settings` holds each project file with its defaults, durations as the files write them) and the daemon file (`daemon`; agents' `env` by name only). |
 | `GET /api/tickets?limit=200` | Tickets, newest first. |
+| `GET /api/tickets?page=1&per_page=25` | One page of tickets: `{tickets, total, page, per_page}`. Filters: `repo`, `state` (names separated by commas), `origin`, `goal`, `agent`, `q` (text in the reference, title, branch or reason; a number matches the id or the issue number); order: `sort` (`id`, `updated`, `state`, `title`) and `dir` (`asc`, `desc`). `per_page` is at most 100. With `agent`, the daemon reads every ticket the other filters find. |
+| `GET /api/tickets/counts?repo=owner/name` | Tickets by state (`by_state`, `total`) and unfinished tickets by agent (`by_agent`), of one project or, without `repo`, of all. |
+| `GET /api/projects/events?repo=owner/name&before={event id}&limit=50` | The newest events of a project's tickets, with each ticket's id, reference and title; `next_before` asks for older ones. |
 | `POST /api/tickets` `{"issue": "owner/name#42", "agent": "claude", "analyze": false}` | Claim an issue; `agent` and `analyze` are optional. |
 | `GET /api/tickets/{id}` | One ticket. |
 | `GET /api/tickets/{id}/events?after={event id}` | Its events, oldest first; at most 1000, ask again with the last id. |

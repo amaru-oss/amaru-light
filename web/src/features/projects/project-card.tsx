@@ -1,15 +1,45 @@
+import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { FolderGit2, GitFork, Hand } from 'lucide-react'
 import { errorText } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { toast } from '@/components/ui/toast'
-import { useDefaultAgent } from '@/lib/api/queries'
+import { infoQuery, ticketCountsQuery, useDefaultAgent } from '@/lib/api/queries'
 import type { CheckSettings, Project } from '@/lib/api/types'
 import { reactionLabel, spanLabel } from '@/lib/settings'
-import { selfReviewLabel } from '@/lib/tickets'
+import { countsToGroups, selfReviewLabel } from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
 import { Mono, none, Section, Setting, Tags, YesNo } from '@/components/app/settings-list'
+
+/** A link to a project's page. */
+export function ProjectLink({ repo, className }: { repo: string; className?: string }) {
+  const [owner = '', name = ''] = repo.split('/')
+  return (
+    <Link to="/projects/$owner/$name" params={{ owner, name }} className={className}>
+      {repo}
+    </Link>
+  )
+}
+
+/** "3 in progress · 1 blocked · 12 finished", from the daemon's counts. */
+function CountLine({ repo }: { repo: string }) {
+  const { data: counts } = useQuery(ticketCountsQuery(repo))
+  const { data: info } = useQuery(infoQuery)
+  if (!counts) return null
+  const g = countsToGroups(counts.by_state, info?.states)
+  const parts = [
+    g.active ? `${g.active} in progress` : null,
+    g.review ? `${g.review} awaiting review` : null,
+    g.blocked ? `${g.blocked} need you` : null,
+    g.done ? `${g.done} finished` : null,
+  ].filter(Boolean)
+  return (
+    <p className="text-label text-muted-foreground">
+      {parts.length ? parts.join(' · ') : 'No tickets yet'}
+    </p>
+  )
+}
 
 /** The agent new tickets of a project get; tickets that started keep theirs. */
 function DefaultAgent({ project: p, names }: { project: Project; names: string[] }) {
@@ -240,25 +270,39 @@ export function ProjectCard({ project: p, names }: { project: Project; names: st
       <CardHeader>
         <CardTitle className="flex items-center gap-2 font-mono text-body-lg">
           <FolderGit2 className="size-5 text-primary" aria-hidden="true" />
-          <Link to="/" search={{ repo: p.repo }} className="hover:underline">
-            {p.repo}
-          </Link>
+          <ProjectLink repo={p.repo} className="hover:underline" />
           {p.settings.jira ? <Badge tone="info">Jira {p.settings.jira.project}</Badge> : null}
         </CardTitle>
         <CardDescription className="flex items-center gap-1.5">
           {p.fork ? <GitFork className="size-3.5" aria-hidden="true" /> : null}
           {p.fork ? `Pushes to the fork ${p.fork}` : 'Pushes to the repository'}
         </CardDescription>
+        <CountLine repo={p.repo} />
       </CardHeader>
       <CardContent className="flex flex-col pt-3">
-        <Agent project={p} names={names} />
-        <General project={p} />
-        <Jira project={p} />
-        <Intake project={p} />
-        <Checks project={p} />
-        <Review project={p} />
-        <Workspace project={p} />
+        <ProjectSettingsSections project={p} names={names} />
       </CardContent>
     </Card>
+  )
+}
+
+/** Every setting of the project file, in the file's sections. */
+export function ProjectSettingsSections({
+  project: p,
+  names,
+}: {
+  project: Project
+  names: string[]
+}) {
+  return (
+    <>
+      <Agent project={p} names={names} />
+      <General project={p} />
+      <Jira project={p} />
+      <Intake project={p} />
+      <Checks project={p} />
+      <Review project={p} />
+      <Workspace project={p} />
+    </>
   )
 }

@@ -2,30 +2,12 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useEffect, useRef } from 'react'
 import { TicketsPage } from '@/features/tickets/tickets-page'
 import { load, save } from '@/lib/storage'
-import type { TicketFilters } from '@/lib/tickets'
+import { GROUPS, pick, searchOf, ticketSearch } from '@/lib/ticket-search'
 
-const GROUPS = ['open', 'active', 'review', 'blocked', 'done', 'cancelled'] as const
-const ORIGINS = ['manual', 'milestone', 'autonomous'] as const
-const GOALS = ['implement', 'analyze'] as const
 const FILTER_KEY = 'amaru-filter'
 
-function pick<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
-  return allowed.find((a) => a === value)
-}
-
-function text(value: unknown): string | undefined {
-  return typeof value === 'string' && value ? value : undefined
-}
-
 export const Route = createFileRoute('/')({
-  validateSearch: (search: Record<string, unknown>): TicketFilters => ({
-    q: text(search.q),
-    group: pick(search.group, GROUPS),
-    repo: text(search.repo),
-    agent: text(search.agent),
-    origin: pick(search.origin, ORIGINS),
-    goal: pick(search.goal, GOALS),
-  }),
+  validateSearch: ticketSearch,
   component: TicketsRoute,
 })
 
@@ -49,10 +31,8 @@ function TicketsRoute() {
       filters={filters}
       onFilters={(next) => {
         save(FILTER_KEY, next.group ?? null)
-        void navigate({
-          search: Object.fromEntries(Object.entries(next).filter(([, v]) => v)) as TicketFilters,
-          replace: true,
-        })
+        // A new page is a step back can undo; a changed filter replaces the entry.
+        void navigate({ search: searchOf(next), replace: next.page === filters.page })
       }}
     />
   )
