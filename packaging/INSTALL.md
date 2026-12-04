@@ -6,8 +6,8 @@ operating system and CPU (see `TARGET`). Linux GNU builds also need a glibc
 at least as new as the build machine's; for older systems build a musl
 target.
 
-Install Git, the GitHub CLI (`gh`) and your agent CLI (`claude`, `codex` or
-IBM Bob's `bob`, with `BOB_API_KEY`) on the target machine and sign in to the
+Install Git, the GitHub CLI (`gh`) and your agent CLI (`claude`, `codex`,
+`opencode` or IBM Bob's `bob`, with `BOB_API_KEY`) on the target machine and sign in to the
 agent as the user who will run the daemon. SQLite is compiled into the
 executable. The prompt guard is on by default; its first start downloads a
 model of about 300 MB from Hugging Face.
