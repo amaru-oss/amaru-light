@@ -16,6 +16,9 @@ import { Route as ProjectsRouteImport } from './routes/projects'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as TicketsIdRouteImport } from './routes/tickets/$id'
 import { Route as ProjectsOwnerNameRouteImport } from './routes/projects_.$owner.$name'
+import { Route as ProjectsOwnerNameIndexRouteImport } from './routes/projects_.$owner.$name.index'
+import { Route as ProjectsOwnerNameSettingsRouteImport } from './routes/projects_.$owner.$name.settings'
+import { Route as ProjectsOwnerNameTasksRouteImport } from './routes/projects_.$owner.$name.tasks'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -52,6 +55,22 @@ const ProjectsOwnerNameRoute = ProjectsOwnerNameRouteImport.update({
   path: '/projects/$owner/$name',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ProjectsOwnerNameIndexRoute = ProjectsOwnerNameIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => ProjectsOwnerNameRoute,
+} as any)
+const ProjectsOwnerNameSettingsRoute =
+  ProjectsOwnerNameSettingsRouteImport.update({
+    id: '/settings',
+    path: '/settings',
+    getParentRoute: () => ProjectsOwnerNameRoute,
+  } as any)
+const ProjectsOwnerNameTasksRoute = ProjectsOwnerNameTasksRouteImport.update({
+  id: '/tasks',
+  path: '/tasks',
+  getParentRoute: () => ProjectsOwnerNameRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -60,7 +79,10 @@ export interface FileRoutesByFullPath {
   '/projects': typeof ProjectsRoute
   '/settings': typeof SettingsRoute
   '/tickets/$id': typeof TicketsIdRoute
-  '/projects/$owner/$name': typeof ProjectsOwnerNameRoute
+  '/projects/$owner/$name': typeof ProjectsOwnerNameRouteWithChildren
+  '/projects/$owner/$name/settings': typeof ProjectsOwnerNameSettingsRoute
+  '/projects/$owner/$name/tasks': typeof ProjectsOwnerNameTasksRoute
+  '/projects/$owner/$name/': typeof ProjectsOwnerNameIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -69,7 +91,9 @@ export interface FileRoutesByTo {
   '/projects': typeof ProjectsRoute
   '/settings': typeof SettingsRoute
   '/tickets/$id': typeof TicketsIdRoute
-  '/projects/$owner/$name': typeof ProjectsOwnerNameRoute
+  '/projects/$owner/$name/settings': typeof ProjectsOwnerNameSettingsRoute
+  '/projects/$owner/$name/tasks': typeof ProjectsOwnerNameTasksRoute
+  '/projects/$owner/$name': typeof ProjectsOwnerNameIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -79,7 +103,10 @@ export interface FileRoutesById {
   '/projects': typeof ProjectsRoute
   '/settings': typeof SettingsRoute
   '/tickets/$id': typeof TicketsIdRoute
-  '/projects_/$owner/$name': typeof ProjectsOwnerNameRoute
+  '/projects_/$owner/$name': typeof ProjectsOwnerNameRouteWithChildren
+  '/projects_/$owner/$name/settings': typeof ProjectsOwnerNameSettingsRoute
+  '/projects_/$owner/$name/tasks': typeof ProjectsOwnerNameTasksRoute
+  '/projects_/$owner/$name/': typeof ProjectsOwnerNameIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -91,6 +118,9 @@ export interface FileRouteTypes {
     | '/settings'
     | '/tickets/$id'
     | '/projects/$owner/$name'
+    | '/projects/$owner/$name/settings'
+    | '/projects/$owner/$name/tasks'
+    | '/projects/$owner/$name/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -99,6 +129,8 @@ export interface FileRouteTypes {
     | '/projects'
     | '/settings'
     | '/tickets/$id'
+    | '/projects/$owner/$name/settings'
+    | '/projects/$owner/$name/tasks'
     | '/projects/$owner/$name'
   id:
     | '__root__'
@@ -109,6 +141,9 @@ export interface FileRouteTypes {
     | '/settings'
     | '/tickets/$id'
     | '/projects_/$owner/$name'
+    | '/projects_/$owner/$name/settings'
+    | '/projects_/$owner/$name/tasks'
+    | '/projects_/$owner/$name/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -118,7 +153,7 @@ export interface RootRouteChildren {
   ProjectsRoute: typeof ProjectsRoute
   SettingsRoute: typeof SettingsRoute
   TicketsIdRoute: typeof TicketsIdRoute
-  ProjectsOwnerNameRoute: typeof ProjectsOwnerNameRoute
+  ProjectsOwnerNameRoute: typeof ProjectsOwnerNameRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
@@ -172,8 +207,44 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProjectsOwnerNameRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/projects_/$owner/$name/': {
+      id: '/projects_/$owner/$name/'
+      path: '/'
+      fullPath: '/projects/$owner/$name/'
+      preLoaderRoute: typeof ProjectsOwnerNameIndexRouteImport
+      parentRoute: typeof ProjectsOwnerNameRoute
+    }
+    '/projects_/$owner/$name/settings': {
+      id: '/projects_/$owner/$name/settings'
+      path: '/settings'
+      fullPath: '/projects/$owner/$name/settings'
+      preLoaderRoute: typeof ProjectsOwnerNameSettingsRouteImport
+      parentRoute: typeof ProjectsOwnerNameRoute
+    }
+    '/projects_/$owner/$name/tasks': {
+      id: '/projects_/$owner/$name/tasks'
+      path: '/tasks'
+      fullPath: '/projects/$owner/$name/tasks'
+      preLoaderRoute: typeof ProjectsOwnerNameTasksRouteImport
+      parentRoute: typeof ProjectsOwnerNameRoute
+    }
   }
 }
+
+interface ProjectsOwnerNameRouteChildren {
+  ProjectsOwnerNameSettingsRoute: typeof ProjectsOwnerNameSettingsRoute
+  ProjectsOwnerNameTasksRoute: typeof ProjectsOwnerNameTasksRoute
+  ProjectsOwnerNameIndexRoute: typeof ProjectsOwnerNameIndexRoute
+}
+
+const ProjectsOwnerNameRouteChildren: ProjectsOwnerNameRouteChildren = {
+  ProjectsOwnerNameSettingsRoute: ProjectsOwnerNameSettingsRoute,
+  ProjectsOwnerNameTasksRoute: ProjectsOwnerNameTasksRoute,
+  ProjectsOwnerNameIndexRoute: ProjectsOwnerNameIndexRoute,
+}
+
+const ProjectsOwnerNameRouteWithChildren =
+  ProjectsOwnerNameRoute._addFileChildren(ProjectsOwnerNameRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
@@ -182,7 +253,7 @@ const rootRouteChildren: RootRouteChildren = {
   ProjectsRoute: ProjectsRoute,
   SettingsRoute: SettingsRoute,
   TicketsIdRoute: TicketsIdRoute,
-  ProjectsOwnerNameRoute: ProjectsOwnerNameRoute,
+  ProjectsOwnerNameRoute: ProjectsOwnerNameRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

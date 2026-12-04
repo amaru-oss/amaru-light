@@ -37,13 +37,16 @@ offers the same actions as the command line:
   not received yet, and **Review round in progress** the review comments,
   line comments and failed checks the agent is addressing, with the threads
   it has replied to.
-- **A project** (open it from **Projects** or with Ctrl+K): the project's
-  counters and its tickets, paged and filtered as on the Tickets page; the
-  agents in use, that is the one new tickets get, the reviewer and the
-  agents tickets were switched to, each with whether it is signed in and
-  its unfinished tickets; the latest events of all its tickets, with
-  **Load older events**; its worktrees on disk; and every setting of its
-  file.
+- **A project** (open it from **Projects** or with Ctrl+K) has three tabs:
+  - **Overview**: the counters (each opens Tasks filtered to it); the
+    agents in use, that is the one new tickets get, the reviewer and the
+    agents tickets were switched to, each with whether it is signed in and
+    its unfinished tickets; the project's main settings at a glance; its
+    worktrees on disk; and the latest events of all its tickets, with
+    **Load older events**.
+  - **Tasks**: the project's tickets, paged and filtered as on the
+    Tickets page.
+  - **Settings**: every setting of the project file.
 - **Projects**: every setting of each project file, defaults included, in
   the file's sections (agent, repository, Jira, intake, checks, review,
   workspace), each with its key in the file, such as `intake.skip_labels`.
