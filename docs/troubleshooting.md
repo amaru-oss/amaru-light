@@ -131,15 +131,17 @@ Tickets page shows a notice while a project waits. An agent with
 
 **A ticket blocks with `the agent did not report its result`.** The agent
 ended its turn without writing the result file, `.amaru/result.json`, even
-after a reminder. Read its last messages with `amaru status --ticket <id>`,
+after two reminders. Read its last messages with `amaru status --ticket <id>`,
 then `amaru unblock <id>`.
 
-**A ticket blocks with `the agent did not finish within 2700s`.** The turn hit
-`step_timeout`. Raise it in the project file for large issues, then
+**A ticket blocks with `the agent did not finish within 2700s, even after being resumed 2 times`.** The turn hit
+`step_timeout` three times in a row. Raise it in the project file for large issues, then
 `amaru unblock <id>`: the next turn resumes the same session.
 
 **A ticket blocks with `the agent failed: ...`.** The CLI exited with an
-error, for example a usage limit. The reason holds the end of its output.
+error five times in a row, over about an hour and a half (the daemon pauses
+1, 5, 15 and 60 minutes between tries), for example on a usage limit. The
+reason holds the end of its output.
 An expired login does not block the ticket: the daemon asks the CLI whether
 it is still signed in, and when it is not the ticket waits for a sign-in.
 
@@ -153,8 +155,8 @@ container's network with
 (`https://api.openai.com/v1` with an API key; any HTTP code, even 401 or
 404, means the network works) and the login with
 `podman exec <container> codex login status`. The daemon
-resumes the same session on its next poll and blocks the ticket after three
-stalls in a row. If the agent was only running a long build, raise
+resumes the same session after a pause (1, 5, 15, then 60 minutes) and blocks
+the ticket on the fifth error in a row. If the agent was only running a long build, raise
 `idle_timeout` in the project file.
 
 **The agent is stuck, loops on a failing check, or goes the wrong way.**
@@ -219,3 +221,13 @@ default; lower it, or set `0`). To free space at once, in the container:
 `--dry-run`; add `--blocked` to also delete the worktrees of blocked
 tickets. Their branches stay, and unblocking recreates the worktree. The
 **Disk** page of the web interface does the same with a button.
+
+**A ticket blocks with "Amaru sent this back to the agent 2 time(s)".** The
+agent reported `blocked` for a reason the daemon did not accept (no blocker,
+or one about pushing, pull requests, rebases, conflicts or checks), and
+insisted twice. Read its reason and what it tried; if it is right, act on it
+and unblock, otherwise guide it with what to do.
+
+**A ticket is `WAITING`.** Its issue depends on another one that has no pull
+request yet. It starts by itself, stacked on that pull request, once there is
+one; nothing is posted on the issue meanwhile.

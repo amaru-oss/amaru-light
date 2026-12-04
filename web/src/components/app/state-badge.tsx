@@ -27,7 +27,7 @@ export function StateBadge({ state, className }: { state: TicketState; className
       <Icon
         aria-hidden="true"
         className={
-          group === 'active' && state !== 'QUEUED'
+          group === 'active' && state !== 'QUEUED' && state !== 'WAITING'
             ? 'animate-spin [animation-duration:2.4s]'
             : undefined
         }

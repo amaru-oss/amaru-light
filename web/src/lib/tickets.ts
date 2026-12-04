@@ -15,6 +15,7 @@ export type Group = 'active' | 'review' | 'blocked' | 'done' | 'cancelled'
 /** Used until /api/info has answered; the same as the daemon's states. */
 const FALLBACK: Record<TicketState, Group> = {
   QUEUED: 'active',
+  WAITING: 'active',
   PREPARING: 'active',
   ANALYZING: 'active',
   IMPLEMENTING: 'active',
@@ -30,6 +31,9 @@ const FALLBACK: Record<TicketState, Group> = {
 
 /** The group of a state, from the daemon's own list when there is one. */
 export function groupOf(state: TicketState, states?: StateInfo[]): Group {
+  // Waiting for a dependency takes no worker slot, but the ticket goes on by
+  // itself: it counts as in progress, not as awaiting review.
+  if (state === 'WAITING') return 'active'
   const known = states?.find((s) => s.name === state)
   if (!known) return FALLBACK[state] ?? 'cancelled'
   if (known.terminal) return state === 'DONE' ? 'done' : 'cancelled'
@@ -94,6 +98,7 @@ export function guideHint(state: TicketState): string {
     case 'AWAITING_REVIEW':
       return 'The agent follows them, the checks run, and the branch is pushed again.'
     case 'QUEUED':
+    case 'WAITING':
     case 'PREPARING':
       return 'The agent gets them with the issue when it starts.'
     default:

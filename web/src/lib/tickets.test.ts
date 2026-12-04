@@ -74,6 +74,13 @@ group('groupOf', () => {
   it('falls back before the daemon answered', () => {
     expect(groupOf('IMPLEMENTING')).toBe('active')
   })
+  it('counts a ticket waiting for a dependency as in progress', () => {
+    const waiting: StateInfo[] = [...states, { name: 'WAITING', active: false, terminal: false }]
+    expect(groupOf('WAITING', waiting)).toBe('active')
+    expect(groupOf('WAITING')).toBe('active')
+    expect(groupStates('active', waiting)).toContain('WAITING')
+    expect(groupStates('review', waiting)).not.toContain('WAITING')
+  })
 })
 
 group('canPublish', () => {

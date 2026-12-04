@@ -36,6 +36,66 @@ async fn takes_an_issue_to_a_pull_request_in_one_session() {
 }
 
 #[tokio::test]
+async fn gives_the_agent_its_role_and_shows_its_decisions() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.assumptions, ["Kept the old name"]);
+    let prompts = fake.prompts();
+    assert!(prompts[0].starts_with("You are the engineer who owns the work for #1"));
+    assert!(prompts[0].contains("take precedence over your user-wide instructions"));
+    let forge = fake.forge.state();
+    assert!(forge.prs[0].body.contains("## Decisions to review"));
+    assert!(forge.prs[0].body.contains("- Kept the old name"));
+}
+
+#[tokio::test]
+async fn sends_a_mechanical_block_back_to_the_agent() {
+    let fake = Fake::new("").await;
+    let block = r#"{"status":"blocked","summary":"Amaru must publish the branch because pushing was prohibited."}"#;
+    std::fs::write(fake.dir.path().join("agent/block"), block).unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let prompts = fake.prompts();
+    assert!(prompts[1].contains("did not accept your report"));
+    assert!(prompts[1].contains("without a \"blocker\""));
+    assert!(fake.upstream_has("amaru/1-add-a-feature").await);
+}
+
+#[tokio::test]
+async fn blocks_after_the_agent_insists_twice() {
+    let fake = Fake::new("").await;
+    let block = r#"{"status":"blocked","summary":"Cannot push","blocker":{"kind":"access","detail":"No push access","tried":["git push"]}}"#;
+    std::fs::write(fake.dir.path().join("agent/block"), block).unwrap();
+    std::fs::write(fake.dir.path().join("agent/insist"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(fake.prompts().len(), 3);
+    let reason = ticket.reason.unwrap();
+    assert!(
+        reason.starts_with("Cannot push (access): No push access"),
+        "{reason}"
+    );
+    assert!(reason.contains("- git push"));
+    assert!(reason.contains("2 time(s)"));
+}
+
+#[tokio::test]
+async fn accepts_a_real_blocker_at_once() {
+    let fake = Fake::new("").await;
+    let block = r#"{"status":"blocked","summary":"Two specs disagree","blocker":{"kind":"decision","detail":"Choose v1 or v2"}}"#;
+    std::fs::write(fake.dir.path().join("agent/block"), block).unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(fake.prompts().len(), 1);
+    assert!(
+        ticket
+            .reason
+            .unwrap()
+            .contains("(decision): Choose v1 or v2")
+    );
+}
+
+#[tokio::test]
 async fn analyzes_a_labelled_issue_and_comments() {
     let fake = Fake::with_project(
         "false",
@@ -221,9 +281,11 @@ async fn unblock_returns_to_the_blocked_state() {
     ticket.state = State::Blocked;
     ticket.blocked_from = Some(State::Checking);
     ticket.fix_rounds = 4;
+    ticket.checks = Some(Box::new(crate::checks::Progress::new("abc")));
     unblock(&mut ticket);
     assert_eq!(ticket.state, State::Checking);
     assert_eq!(ticket.fix_rounds, 0);
+    assert!(ticket.checks.is_none());
 }
 
 #[tokio::test]
@@ -672,7 +734,7 @@ async fn leaves_conflicts_alone_without_respond() {
 }
 
 #[tokio::test]
-async fn blocks_a_rebase_the_agent_left_unfinished() {
+async fn has_the_agent_finish_a_rebase_it_left_unfinished() {
     let fake = Fake::new("").await;
     let ticket = drive(&fake, fake.claim(1).await).await;
     let branch = ticket.branch.clone().unwrap();
@@ -681,13 +743,40 @@ async fn blocks_a_rebase_the_agent_left_unfinished() {
     fake.forge.add_feedback(rebase_review());
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     let ticket = drive(&fake, ticket).await;
-    assert_eq!(ticket.state, State::Blocked);
-    assert!(ticket.reason.unwrap().contains("a rebase unfinished"));
-    assert!(!pushed_onto_main(&fake, &branch).await);
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(
+        fake.prompts()
+            .iter()
+            .any(|p| p.contains("you left a rebase unfinished"))
+    );
+    assert!(pushed_onto_main(&fake, &branch).await);
 }
 
 #[tokio::test]
-async fn blocks_a_branch_with_main_merged_in() {
+async fn aborts_a_rebase_the_agent_will_not_finish() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    fake.upstream_commit("feature.txt", "theirs\n").await;
+    std::fs::write(fake.dir.path().join("agent/half-rebase"), "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/stubborn"), "").unwrap();
+    fake.forge.add_feedback(rebase_review());
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    // The branch is pushed as it was, and the conflict stays on the pull
+    // request, where it comes back as feedback.
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.rebase_turns, 0);
+    assert!(!pushed_onto_main(&fake, &branch).await);
+    let worktree = ticket.worktree.unwrap();
+    assert_eq!(
+        fake.svc.workspace.unfinished(&worktree).await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn rebases_merge_commits_away() {
     let fake = Fake::new("").await;
     let ticket = drive(&fake, fake.claim(1).await).await;
     let branch = ticket.branch.clone().unwrap();
@@ -696,9 +785,50 @@ async fn blocks_a_branch_with_main_merged_in() {
     fake.forge.add_feedback(rebase_review());
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     let ticket = drive(&fake, ticket).await;
-    assert_eq!(ticket.state, State::Blocked);
-    assert!(ticket.reason.unwrap().contains("merge commit"));
-    assert!(!pushed_onto_main(&fake, &branch).await);
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(pushed_onto_main(&fake, &branch).await);
+    let merges = [
+        "rev-list",
+        "--merges",
+        "--count",
+        &format!("main..{branch}"),
+    ];
+    assert_eq!(fake.upstream_git(&merges).await.unwrap().trim(), "0");
+}
+
+#[tokio::test]
+async fn rebases_onto_a_base_that_moved_before_the_first_push() {
+    let fake = Fake::new("").await;
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    // Implement, then let main move before the publish step.
+    while job.ticket().state != State::Publishing {
+        let next = Box::pin(job.step()).await.unwrap();
+        job.transition(next).unwrap();
+    }
+    fake.upstream_commit("other.txt", "theirs\n").await;
+    job.drive().await.unwrap();
+    let ticket = job.into_ticket();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(pushed_onto_main(&fake, ticket.branch.as_deref().unwrap()).await);
+    assert!(!fake.prompts().iter().any(|p| p.contains("moved on")));
+}
+
+#[tokio::test]
+async fn has_the_agent_resolve_conflicts_before_the_first_push() {
+    let fake = Fake::new("").await;
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    while job.ticket().state != State::Publishing {
+        let next = Box::pin(job.step()).await.unwrap();
+        job.transition(next).unwrap();
+    }
+    fake.upstream_commit("feature.txt", "theirs\n").await;
+    job.drive().await.unwrap();
+    let ticket = job.into_ticket();
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(fake.prompts().iter().any(|p| p.contains("moved on")));
+    let branch = ticket.branch.as_deref().unwrap();
+    assert!(pushed_onto_main(&fake, branch).await);
+    assert_eq!(fake.forge.state().prs.len(), 1);
 }
 
 /// Run the review turn of a ticket that has feedback, and stop there, as
@@ -855,4 +985,114 @@ async fn refuses_to_publish_a_ticket_without_work() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn resumes_an_agent_that_ran_out_of_time() {
+    let fake = Fake::with_project("", "step_timeout: 2s\n").await;
+    std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    assert!(prompts[1].contains("reached its time limit of 2s"));
+}
+
+#[tokio::test]
+async fn reruns_a_check_before_fixing_it_and_calls_it_flaky() {
+    let fake = Fake::new("test -f ../flaky || { touch ../flaky; false; }").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.fix_rounds, 0);
+    assert!(ticket.flaky_checks.is_empty());
+    assert!(!fake.prompts().iter().any(|p| p.contains("project check")));
+    let forge = fake.forge.state();
+    assert!(
+        forge.prs[0].body.contains("after failing once"),
+        "{}",
+        forge.prs[0].body
+    );
+}
+
+#[tokio::test]
+async fn asks_another_agent_before_giving_up_on_a_check() {
+    let fake = Fake::new("test -f second.txt").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let worktree = ticket.worktree.unwrap();
+    assert_eq!(file(&worktree, "second.txt"), "other\n");
+    let prompts = fake.prompts();
+    assert!(
+        prompts
+            .iter()
+            .any(|p| p.contains("You are a second engineer"))
+    );
+}
+
+/// A project with a `build` and a `tests` check that log each run to `log`.
+async fn logged_checks(log: &Path, tests: &str) -> Fake {
+    let checks = format!(
+        "checks:\n  - {{name: build, run: \"echo build >> {0}\"}}\n  - {{name: tests, run: \"echo tests >> {0}{tests}\"}}\n",
+        log.display()
+    );
+    Fake::with_project("", &checks).await
+}
+
+/// The ticket as a daemon stopped while it was checking its commit.
+async fn stopped_while_checking(fake: &Fake, mut ticket: Ticket, failure: bool) -> Ticket {
+    let worktree = ticket.worktree.clone().unwrap();
+    let commit = fake.svc.workspace.head(&worktree).await.unwrap();
+    let checks = &fake.svc.settings.projects[0].checks;
+    let mut progress = crate::checks::Progress::new(&commit);
+    progress.pass(&checks[0]);
+    if failure {
+        progress.failure = Some(crate::checks::Failure {
+            name: checks[1].name.clone(),
+            command: checks[1].run.clone(),
+            exit: "Code(1)".into(),
+            output: "1 failed\n".into(),
+        });
+    }
+    ticket.checks = Some(Box::new(progress));
+    ticket.state = State::Checking;
+    fake.svc.store.save(&ticket).unwrap();
+    ticket
+}
+
+#[tokio::test]
+async fn a_restart_does_not_run_again_the_checks_that_passed() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let fake = logged_checks(&log, "").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(ticket.checks.is_none());
+    let ticket = stopped_while_checking(&fake, ticket, false).await;
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(ticket.checks.is_none());
+    let runs = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(runs, "build\ntests\ntests\n");
+}
+
+#[tokio::test]
+async fn a_restart_during_a_fix_goes_back_to_the_agent() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let fake = logged_checks(&log, "; test -f fixed.txt").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.fix_rounds, 1);
+    let runs = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(runs, "build\ntests\ntests\nbuild\ntests\n");
+    let ticket = stopped_while_checking(&fake, ticket, true).await;
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    // The fix round the restart interrupted is not counted twice.
+    assert_eq!(ticket.fix_rounds, 1);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[2].contains("1 failed"), "{}", prompts[2]);
+    // The failed check runs again only after the agent's turn.
+    let runs = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(runs, "build\ntests\ntests\nbuild\ntests\ntests\n");
 }

@@ -65,6 +65,11 @@ const columns = column.columns([
             {firstLine(t.reason)}
           </span>
         ) : null}
+        {t.state === 'WAITING' && t.reason ? (
+          <span className="line-clamp-1 text-label font-normal text-muted-foreground">
+            {firstLine(t.reason)}
+          </span>
+        ) : null}
       </div>
     ),
   }),

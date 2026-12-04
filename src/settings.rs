@@ -4,7 +4,10 @@
 //! project file per repository. Both reject unknown keys, so a typo is an
 //! error instead of a silent default.
 
-use crate::{forge::Reaction, ticket::State};
+use crate::{
+    forge::Reaction,
+    ticket::{State, Ticket},
+};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -622,6 +625,14 @@ impl ProjectSettings {
                 && self.checks.iter().all(|c| c.remote))
     }
 
+    /// Whether `ticket` takes a worker slot now: as its state says, and also
+    /// while it checks without one but a failed check waits for the agent
+    /// to fix it.
+    pub fn ticket_uses_worker(&self, ticket: &Ticket) -> bool {
+        self.uses_worker(ticket.state)
+            || (ticket.state == State::Checking && ticket.fixing_checks())
+    }
+
     /// The agents this project runs: its own, and the reviewer of an
     /// `other_agent` self-review.
     pub fn agents(&self) -> Vec<&str> {
@@ -933,6 +944,21 @@ mod tests {
         assert!(settings.projects[0].uses_worker(State::Checking));
         assert!(settings.projects[0].uses_worker(State::Implementing));
         assert!(!settings.projects[0].uses_worker(State::AwaitingReview));
+        // A failed check waits for the agent, which needs a slot.
+        let settings = load(
+            DAEMON,
+            &format!("{PROJECT}checks:\n  - {{name: ci, run: ci.sh, remote: true}}\n"),
+        )
+        .unwrap();
+        let mut ticket = Ticket {
+            state: State::Checking,
+            ..Ticket::default()
+        };
+        assert!(!settings.projects[0].ticket_uses_worker(&ticket));
+        let mut progress = crate::checks::Progress::new("abc");
+        progress.failure = Some(crate::checks::Failure::default());
+        ticket.checks = Some(Box::new(progress));
+        assert!(settings.projects[0].ticket_uses_worker(&ticket));
     }
 
     #[test]

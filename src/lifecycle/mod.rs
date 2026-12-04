@@ -3,8 +3,11 @@
 
 mod analyze;
 mod guide;
+mod history;
+mod opinion;
 mod review;
 mod screen;
+mod settle;
 mod steps;
 mod turn;
 
@@ -23,6 +26,7 @@ use serde_json::json;
 use std::{fmt, path::PathBuf, sync::Arc};
 
 pub use review::{finish, poll_review};
+pub use steps::waiting_for;
 
 /// Marks an issue the daemon is working on.
 pub const WORKING_LABEL: &str = "amaru:working";
@@ -264,7 +268,7 @@ impl<'a> Job<'a> {
         while self.ticket.state.needs_slot() {
             if self
                 .worker
-                .is_some_and(|held| held != self.project.uses_worker(self.ticket.state))
+                .is_some_and(|held| held != self.project.ticket_uses_worker(&self.ticket))
             {
                 return Ok(());
             }
@@ -324,10 +328,10 @@ impl<'a> Job<'a> {
             State::Preparing => self.create_worktree().await,
             State::Analyzing => self.analyze().await,
             State::Implementing => self.implement().await,
-            State::Checking => self.check().await,
+            State::Checking => Box::pin(self.check()).await,
             State::SelfReview => self.self_review().await,
-            State::Publishing => self.publish().await,
-            State::AddressingReview => self.address_review().await,
+            State::Publishing => Box::pin(self.publish()).await,
+            State::AddressingReview => Box::pin(self.address_review()).await,
             other => Ok(other),
         }
     }
@@ -408,6 +412,9 @@ pub fn unblock(ticket: &mut Ticket) {
     ticket.blocked_at = None;
     ticket.labels.retain(|l| l != BLOCKED_LABEL);
     ticket.fix_rounds = 0;
+    ticket.second_opinion = None;
+    // Checks run afresh: the person may have fixed what made them fail.
+    ticket.checks = None;
     // A human looked at the ticket: the text the guard stopped may pass.
     if let Some(fingerprint) = ticket.guard_rejected.take()
         && !ticket.guard_allowed.contains(&fingerprint)

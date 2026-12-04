@@ -163,6 +163,14 @@ impl Workspace {
             .map(str::to_owned))
     }
 
+    /// The commit the worktree's HEAD points at.
+    pub async fn head(&self, worktree: &Path) -> Result<String> {
+        Ok(git(worktree, &["rev-parse", "HEAD"])
+            .await?
+            .trim()
+            .to_owned())
+    }
+
     /// Commits on the worktree's HEAD that `base_ref` does not have.
     pub async fn ahead(&self, worktree: &Path, base_ref: &str) -> Result<u64> {
         let range = format!("{base_ref}..HEAD");
@@ -245,6 +253,34 @@ impl Workspace {
             }
         }
         Ok(None)
+    }
+
+    /// Rebase the worktree's branch onto `base_ref`, which also drops merge
+    /// commits; true when it applied cleanly. A rebase that stops, on
+    /// conflicts or anything else, is aborted: the branch is as it was.
+    pub async fn rebase(&self, worktree: &Path, base_ref: &str) -> Result<bool> {
+        if git(worktree, &["rebase", "--quiet", base_ref])
+            .await
+            .is_ok()
+        {
+            return Ok(true);
+        }
+        self.abort(worktree).await?;
+        Ok(false)
+    }
+
+    /// Abort the git operation the worktree is in the middle of, if any:
+    /// the branch goes back to where it was before it started.
+    pub async fn abort(&self, worktree: &Path) -> Result<()> {
+        let command = match self.unfinished(worktree).await? {
+            Some("a rebase") => "rebase",
+            Some("a merge") => "merge",
+            Some("a cherry-pick") => "cherry-pick",
+            Some("a revert") => "revert",
+            _ => return Ok(()),
+        };
+        git(worktree, &[command, "--abort"]).await?;
+        Ok(())
     }
 
     /// Commit subjects and a diff summary against `base_ref`.

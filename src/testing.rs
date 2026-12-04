@@ -30,7 +30,7 @@ if [ "$1 $2" = "auth status" ]; then
   echo "Logged in"; exit 0
 fi
 prompt=$(cat)
-n=$(ls "$dir"/prompt-* 2>/dev/null | wc -l)
+n=$(( $(ls "$dir"/prompt-* 2>/dev/null | wc -l) ))
 printf '%s' "$prompt" > "$dir/prompt-$n"
 echo "${FAKE_AGENT:-claude} $*" > "$dir/args-$n"
 if [ -f "$dir/sign-out-now" ]; then
@@ -42,6 +42,9 @@ if [ -f "$dir/stall" ]; then
   echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
   sleep 30
 fi
+if [ -f "$dir/fail" ]; then
+  echo '{"type":"result","is_error":true,"result":"API overloaded","session_id":"sess-1"}'; exit 2
+fi
 c() { git -c user.name=agent -c user.email=agent@example.com "$@"; }
 if [ -f "$dir/tamper" ]; then
   git remote set-url origin "file://$dir/nowhere.git"
@@ -49,6 +52,16 @@ if [ -f "$dir/tamper" ]; then
 fi
 mkdir -p .amaru
 case "$prompt" in
+  *"did not accept your report"*) if [ -f "$dir/insist" ]; then cp "$dir/block" .amaru/result.json
+    else echo '{"status":"done","summary":"Continued"}' > .amaru/result.json; fi ;;
+  *"cannot push the branch"*) if [ ! -f "$dir/stubborn" ]; then c rebase --abort 2>/dev/null; c merge --abort 2>/dev/null
+      if ! c rebase -q upstream/main >/dev/null 2>&1; then echo both > feature.txt; c add feature.txt; GIT_EDITOR=true c rebase --continue >/dev/null; fi
+    fi
+    echo '{"status":"done","summary":"Put the branch in order"}' > .amaru/result.json ;;
+  *"reached its time limit"*) echo done >> feature.txt; c add feature.txt; c commit -qm resumed
+    echo '{"status":"done","summary":"Finished after the timeout"}' > .amaru/result.json ;;
+  *"You are a second engineer"*) echo "${FAKE_AGENT:-claude}" > second.txt; c add second.txt; c commit -qm second
+    echo '{"status":"done","summary":"Looked again"}' > .amaru/result.json ;;
   *"stepped in on your work"*) touch guided.txt; c add guided.txt; c commit -qm guided
     echo '{"status":"done","summary":"Followed the guidance"}' > .amaru/result.json ;;
   *"You are analyzing issue"*) if [ ! -f "$dir/no-analysis" ]; then printf 'Root cause: the parser.\n' > .amaru/analysis.md; fi
@@ -56,8 +69,9 @@ case "$prompt" in
   *"You are writing tests"*) echo tested >> tests.txt; c add tests.txt; c commit -qm tests
     echo '{"status":"done","summary":"Added the tests","complete":true}' > .amaru/result.json ;;
   *"You are working on issue"*) echo done >> feature.txt; c add feature.txt; c commit -qm feature
-    if [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Amaru must publish the branch"}' > .amaru/result.json
-    else echo '{"status":"done","summary":"Added the feature","complete":true}' > .amaru/result.json; fi ;;
+    if [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Needs a product decision","blocker":{"kind":"decision","detail":"Choose the API"}}' > .amaru/result.json
+    elif [ -f "$dir/block" ]; then cp "$dir/block" .amaru/result.json
+    else echo '{"status":"done","summary":"Added the feature","complete":true,"assumptions":["Kept the old name"]}' > .amaru/result.json; fi ;;
   *"project check"*) touch fixed.txt; c add fixed.txt; c commit -qm fix
     echo '{"status":"done","summary":"Fixed"}' > .amaru/result.json ;;
   *"Rebase"*) if [ -f "$dir/merge-instead" ]; then c merge -q --no-edit upstream/main
@@ -451,7 +465,12 @@ impl Fake {
     }
 
     pub fn resumed_every_turn_after_the_first(&self) -> bool {
-        let args = self.agent_files("args");
+        // The other agent's turns, such as a second opinion, have their own.
+        let args: Vec<String> = self
+            .agent_files("args")
+            .into_iter()
+            .filter(|a| !a.starts_with("other "))
+            .collect();
         !args[0].contains("--resume") && args[1..].iter().all(|a| a.contains("--resume sess-1"))
     }
 

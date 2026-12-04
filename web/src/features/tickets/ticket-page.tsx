@@ -5,6 +5,7 @@ import {
   GitBranch,
   GitPullRequest,
   Hand,
+  Hourglass,
   ShieldAlert,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -117,6 +118,13 @@ export function TicketPage({ id }: { id: number }) {
 
       {t.state === 'BLOCKED' && t.reason ? (
         <Callout tone="warning" icon={Hand} title="Blocked: the daemon needs you">
+          <pre className="mt-1 max-h-72 overflow-auto font-mono text-code break-words whitespace-pre-wrap">
+            {t.reason}
+          </pre>
+        </Callout>
+      ) : null}
+      {t.state === 'WAITING' && t.reason ? (
+        <Callout tone="info" icon={Hourglass} title="Waiting: the daemon goes on by itself">
           <pre className="mt-1 max-h-72 overflow-auto font-mono text-code break-words whitespace-pre-wrap">
             {t.reason}
           </pre>

@@ -1,14 +1,15 @@
 name: CI
 
-# Checks every pull request and every push to main and to a release tag.
-# After all checks pass, pushes to main and release tags publish the base
-# image to the GitHub Container Registry. Pull requests never publish.
+# Checks every pull request and every push to main and to a release branch
+# (X.Y.x). After all checks pass, pushes to main publish the base image to the
+# GitHub Container Registry as `latest`. Pull requests never publish. Release
+# tags and early-access builds are published by release.yml and
+# early-access.yml.
 on:
   push:
     branches:
       - main
-    tags:
-      - '[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.x'
   pull_request:
 
 permissions:
@@ -25,8 +26,8 @@ env:
   IMAGE_NAME: amaru-light
   # Unique per run so a manifest cannot combine images from different builds.
   IMAGE_BUILD_TAG: ${{ github.sha }}-${{ github.run_id }}
-  # Only pushes to main and release tags publish the image.
-  PUBLISH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
+  # Only pushes to main publish the image.
+  PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   format:
@@ -82,25 +83,6 @@ jobs:
       - name: Build
         run: npm run build
 
-  version:
-    # A release tag must be equal to the package version in Cargo.toml.
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - name: The tag matches the package version
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.name == "amaru-light") | .version')
-          if [ "$version" != "$TAG" ]; then
-            echo "Tag $TAG does not match the package version $version" >&2
-            exit 1
-          fi
-
   image:
     strategy:
       fail-fast: false
@@ -145,18 +127,8 @@ jobs:
           docker push "$image"
 
   image-manifest:
-    needs: [format, clippy, test, web, version, image]
-    # `version` runs only for tags, so accept it as skipped on main.
-    if: >-
-      !cancelled() &&
-      github.event_name == 'push' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) &&
-      needs.format.result == 'success' &&
-      needs.clippy.result == 'success' &&
-      needs.test.result == 'success' &&
-      needs.web.result == 'success' &&
-      needs.image.result == 'success' &&
-      (needs.version.result == 'success' || needs.version.result == 'skipped')
+    needs: [format, clippy, test, web, image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -170,9 +142,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Create and push the multi-arch manifests
         env:
-          # main: the commit SHA and `latest`. Release tag: the commit SHA
-          # and the version.
-          IMAGE_TAGS: ${{ github.sha }} ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          IMAGE_TAGS: ${{ github.sha }} latest
         run: |
           image="$CONTAINER_REGISTRY/$CONTAINER_GROUP/$IMAGE_NAME"
           for tag in $IMAGE_TAGS; do

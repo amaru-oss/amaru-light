@@ -25,6 +25,7 @@ team. The design and the reasons behind it are in [docs/design.md](docs/design.m
 ```
 claim → QUEUED → PREPARING → IMPLEMENTING → CHECKING → SELF_REVIEW → PUBLISHING
       → AWAITING_REVIEW ⇄ ADDRESSING_REVIEW → DONE (after you merge)
+QUEUED → WAITING (for an issue it depends on) → QUEUED, by itself
 any step → BLOCKED (with the reason on the issue) → resumes when unblocked
 ```
 
@@ -33,10 +34,22 @@ any step → BLOCKED (with the reason on the issue) → resumes when unblocked
   context and the prompt cache. If a session is lost, the daemon starts a new
   one with a compact context pack.
 - **A result file, not prose.** At the end of every step the agent writes
-  `.amaru/result.json` (done, blocked or needs clarification, with a summary).
-  The daemon reads it instead of parsing the agent's output.
+  `.amaru/result.json` (done, blocked or needs clarification, with a summary,
+  the assumptions it made and, to stop, a blocker). The daemon reads it
+  instead of parsing the agent's output.
+- **A senior engineer, not an intern.** Every turn starts with the agent's
+  role ([prompts/role.md](prompts/role.md)): it owns the issue until it
+  merges, decides what the issue leaves open and lists it under
+  "Decisions to review" in the pull request, rebases and solves conflicts
+  itself, and knows that Amaru pushes, opens the pull request and runs the
+  checks. The role wins over user-wide and repository instructions about
+  pushing, pull requests, approvals and questions. See
+  [When it stops for you](#when-it-stops-for-you).
 - **Deterministic checks.** The daemon runs the project's checks itself and
-  sends the failures back to the same session, up to `max_fix_rounds`.
+  sends the failures back to the same session, up to `max_fix_rounds`. A
+  local check that passes when run again is reported as flaky instead, and
+  when the rounds run out another agent gets one look before the ticket
+  stops.
 - **At most two tickets in progress.** A ticket waiting for review frees its
   slot. An issue that depends on another one (`Depends on #12` in its body)
   starts once #12 has a pull request, on a branch stacked on it.
@@ -86,6 +99,23 @@ When a ticket stops as blocked with its work committed, `amaru publish
 pushes the branch and opens or updates the pull request, without another
 agent turn.
 
+## When it stops for you
+
+A ticket stops for a person only when it needs a decision, an access or a
+fact that only a person has. Everything else is handled by the agent or the
+daemon, and every recovery shows in the ticket's timeline.
+
+| Situation | What happens |
+| --- | --- |
+| The agent reports `blocked` | It must give a `blocker`: `decision`, `access`, `external` or `unsafe`, with what a person must do and what it tried. A report without one, or about pushing, pull requests, rebases, conflicts or checks that run after the push, is sent back to the agent, twice at most, before the ticket blocks. |
+| The issue leaves something open | The agent picks the reasonable choice and lists it under "Decisions to review" in the pull request; it asks a question only when no default fits. |
+| The base branch moved | Rebased before the push; conflicts go to the agent. |
+| Half-done rebase or merge, merge commits | The agent finishes it, or the daemon aborts it; merge commits are rebased away. |
+| A check fails | Local checks run once more first (flaky ones are named in the pull request), then fix rounds, then one turn of another agent. |
+| A turn runs past `step_timeout` | The session is resumed twice, asked to commit what is ready and go on. |
+| The agent CLI fails, GitHub errors, network trouble | The ticket rests 1, 5, 15 and 60 minutes, and blocks on the fifth error in a row. |
+| The issue depends on one without a pull request | `WAITING`, not blocked; it starts by itself once the pull request exists. |
+
 ## Switching agents
 
 The daemon file can define several agents, for example Codex, Claude Code
@@ -126,7 +156,11 @@ the branch. The daemon then pushes the rewritten branch with
 The round goes through the checks and is pushed and answered like any other
 change, and it is kept on the ticket until then: guidance, skipped checks or
 a restart on the way do not lose the rebase or the feedback it answers.
-A rebase left unfinished, or a merge commit on the branch, blocks the ticket.
+Before every push, the first one too, the daemon also rebases the branch onto
+its base when the base moved: by itself when that applies cleanly, through a
+rebase turn of the agent when it conflicts. A rebase or merge the agent left
+unfinished goes back to the agent and is aborted if it stays unfinished;
+merge commits are rebased away.
 
 Self-review is optional per project: `off` (only act on reviews received),
 `same_agent` (the working session reviews its own diff) or `other_agent` (a
@@ -274,8 +308,9 @@ Derive one image per project with its agent CLI and build tools:
 [docs/building-project-containers.md](docs/building-project-containers.md).
 
 CI publishes the image to `ghcr.io/amaru-oss/amaru-light` for `amd64` and
-`arm64`: `latest` and the commit SHA after a push to `main`, the version and
-the commit SHA after a release tag.
+`arm64`: `latest` and the commit SHA after a push to `main`, `X.Y.Z` for a
+release, and `early-access` for the rolling early-access build
+([docs/releasing.md](docs/releasing.md)).
 
 ## Safety
 
@@ -324,20 +359,20 @@ quality gates, as CI does.
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` runs on each pull request, each push to `main`
-and each release tag: `make fmt-check`, `make clippy`, `make test`, and an
+`.github/workflows/ci.yml` runs on each pull request and each push to `main`
+or to a release branch (`X.Y.x`): `make fmt-check`, `make clippy`, `make test`, and an
 image build with `scripts/test-image.sh` on `amd64` and `arm64`. After all
-checks pass, pushes to `main` and release tags publish the image. The
+checks pass, pushes to `main` publish the image. The
 optional repository variables `CONTAINER_REGISTRY` (default `ghcr.io`) and
 `CONTAINER_GROUP` (default the repository owner) change its location.
 
 ### Releases
 
-1. Set `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` agrees,
-   and merge the change.
-2. Push a bare version tag on that commit: `git tag 0.1.0 && git push origin 0.1.0`.
-
-CI stops when the tag differs from the version in `Cargo.toml`.
+`main` carries the next version with a `-dev` suffix. The `early-access`
+workflow, run by hand, publishes the rolling `early-access` prerelease and
+image; pushing a bare `X.Y.Z` tag runs the `release` workflow, which
+publishes the image and the GitHub release with packages for Linux and
+macOS. See [docs/releasing.md](docs/releasing.md) for the procedure.
 
 ## License
 

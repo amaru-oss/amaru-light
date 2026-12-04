@@ -2,7 +2,7 @@
 
 use super::{Scheduler, has_label, lock, log};
 use crate::{
-    lifecycle::{BLOCKED_LABEL, finish, poll_review, unblock},
+    lifecycle::{BLOCKED_LABEL, finish, poll_review, unblock, waiting_for},
     settings::Retention,
     ticket::{State, Ticket},
 };
@@ -29,10 +29,34 @@ impl Scheduler {
                 self.svc.store.save(&ticket)
             }
             State::Blocked => self.clean_up(ticket).await,
+            State::Waiting => self.wake(ticket, &issue.blocked_by),
             State::AwaitingReview if self.has_guidance(&ticket)? => self.take_guidance(ticket),
             State::AwaitingReview => poll_review(&self.svc, ticket).await.map(|_| ()),
             _ => Ok(()),
         }
+    }
+
+    /// Queue a waiting ticket again once what it waits for is there.
+    fn wake(&self, mut ticket: Ticket, blocked_by: &[u64]) -> Result<()> {
+        let project = self
+            .svc
+            .settings
+            .project(&ticket.repo)
+            .context("unknown project")?;
+        let reason = waiting_for(&self.svc, project, blocked_by)?;
+        if reason.is_some() {
+            if reason != ticket.reason {
+                ticket.reason = reason;
+                self.svc.store.save(&ticket)?;
+            }
+            return Ok(());
+        }
+        ticket.state = State::Queued;
+        ticket.reason = None;
+        log(&format!("{}: no longer waiting", ticket.reference()));
+        self.svc.store.save(&ticket)?;
+        let payload = serde_json::json!({ "from": State::Waiting, "to": State::Queued });
+        self.svc.store.event(ticket.id, "STATE", &payload)
     }
 
     /// A closed issue ends its ticket. Merging a pull request that says
