@@ -117,6 +117,7 @@ coding-bot/amaru.yaml (the daemon file)
                  args: [--dangerously-bypass-approvals-and-sandbox]
     IBM Bob:     driver: bob, command: bob, args: [--accept-license],
                  key from BOB_API_KEY at run time (-e BOB_API_KEY)
+    OpenCode:    driver: opencode, command: opencode, args: [--auto]
   Do not add the arguments the daemon passes itself (-p, --output-format,
   exec, --json, run, --format, --trust, --resume).
 - Only if I ask for plugins or standing instructions for the agent: its

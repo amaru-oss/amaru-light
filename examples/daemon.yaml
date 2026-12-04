@@ -23,6 +23,13 @@ agents:
   #   driver: codex
   #   command: codex
   #   args: [--dangerously-bypass-approvals-and-sandbox]
+  # OpenCode, with the same conventions. `--auto` approves tool calls that the
+  # OpenCode configuration does not explicitly deny; the daemon itself passes
+  # `run --format json` and `--session`/`--model`.
+  # opencode:
+  #   driver: opencode
+  #   command: opencode
+  #   args: [--auto]
 
 projects:
   - project.yaml
