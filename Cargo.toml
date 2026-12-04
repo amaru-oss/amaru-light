@@ -1,6 +1,6 @@
 [package]
 name = "amaru-light"
-version = "0.1.0-dev"
+version = "0.1.0"
 edition = "2024"
 description = "Personal daemon that turns GitHub issues into pull requests with agent CLIs"
 license = "Apache-2.0"
