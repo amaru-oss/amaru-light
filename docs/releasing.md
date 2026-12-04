@@ -19,8 +19,9 @@ Both run `.github/workflows/publish.yml`, which:
    `scripts/test-image.sh`, pushes it and joins the two architectures in one
    manifest;
 4. runs [JReleaser](https://jreleaser.org) (`jreleaser.yml`), which writes
-   the changelog from the commits since the previous tag, signs every
-   package, writes `checksums_sha256.txt` and creates the GitHub release.
+   the changelog from the commits since the previous tag, writes
+   `checksums_sha256.txt` and creates the GitHub release. The packages are
+   not signed for now (`signing.active: NEVER` in `jreleaser.yml`).
 
 | | Early access | Release |
 | --- | --- | --- |
@@ -34,25 +35,13 @@ Pushes to `main` keep publishing the image as `latest` and as the commit SHA
 
 Both workflows have a **dryRun** input: it builds, tests and packages
 everything and runs JReleaser with `--dry-run`, but pushes no image and
-creates no release. Without the signing secrets a dry run signs with a
-throwaway key.
+creates no release.
 
 ## Repository setup
 
-Once, in the repository settings of `amaru-oss/amaru-light`:
+No secrets are needed: the workflows use the job token. Check, in the
+repository settings of `amaru-oss/amaru-light`:
 
-- **Secrets** (Settings → Secrets and variables → Actions), the same names
-  as in Wanaku except the passphrase:
-  - `GPG_PUBLIC_KEY`: the armored public key;
-  - `GPG_PRIVATE_KEY`: the armored private key;
-  - `GPG_PASSPHRASE`: its passphrase.
-
-  ```sh
-  gpg --armor --export <key id>              # GPG_PUBLIC_KEY
-  gpg --armor --export-secret-keys <key id>  # GPG_PRIVATE_KEY
-  ```
-
-  A release without them stops before it publishes anything.
 - **Workflow permissions** (Settings → Actions → General): the workflows
   ask for `contents: write` (tags and releases), `issues: write` (JReleaser
   comments on the issues a release closes) and `packages: write` (the

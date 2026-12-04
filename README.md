@@ -332,9 +332,8 @@ optional repository variables `CONTAINER_REGISTRY` (default `ghcr.io`) and
 `main` carries the next version with a `-dev` suffix. The `early-access`
 workflow, run by hand, publishes the rolling `early-access` prerelease and
 image; pushing a bare `X.Y.Z` tag runs the `release` workflow, which
-publishes the image and the GitHub release with signed packages for Linux and
-macOS. See [docs/releasing.md](docs/releasing.md) for the procedure and the
-secrets it needs.
+publishes the image and the GitHub release with packages for Linux and
+macOS. See [docs/releasing.md](docs/releasing.md) for the procedure.
 
 ## License
 

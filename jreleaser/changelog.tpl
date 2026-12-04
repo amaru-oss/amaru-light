@@ -9,8 +9,7 @@
 
 Each archive has an installer: unpack it and run `./install.sh`
 ([INSTALL.md](https://github.com/amaru-oss/amaru-light/blob/{{tagName}}/packaging/INSTALL.md)).
-`checksums_sha256.txt` lists the SHA-256 of every file, and each file has a
-`.asc` signature.
+`checksums_sha256.txt` lists the SHA-256 of every file.
 
 ### Container image
 

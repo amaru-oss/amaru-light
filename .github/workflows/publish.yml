@@ -51,14 +51,6 @@ jobs:
       - name: The version matches Cargo.toml
         run: scripts/check-version.sh "$CHANNEL" "$VERSION"
 
-      # Fail before anything is published when the release could not be signed.
-      - name: The signing secrets are set
-        env:
-          GPG_PUBLIC_KEY: ${{ secrets.GPG_PUBLIC_KEY }}
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: scripts/release-signing-key.sh > /dev/null
-
   build:
     name: Package (${{ matrix.platform }})
     needs: version
@@ -223,15 +215,6 @@ jobs:
             echo "JRELEASER_PROJECT_SNAPSHOT_PATTERN=.*"
             echo "JRELEASER_PROJECT_SNAPSHOT_LABEL=early-access"
           } >> "$GITHUB_ENV"
-
-      # JReleaser signs every asset. A dry run without the signing secrets
-      # signs with a throwaway key; a release without them stops here.
-      - name: Load the signing key
-        env:
-          GPG_PUBLIC_KEY: ${{ secrets.GPG_PUBLIC_KEY }}
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: scripts/release-signing-key.sh >> "$GITHUB_ENV"
 
       - name: Run JReleaser
         uses: jreleaser/release-action@90ac653bb9c79d11179e65d81499f3f34527dcd5 # 2.5.0
