@@ -168,6 +168,12 @@ mod tests {
             a.install_command().last().map(String::as_str),
             Some("@anthropic-ai/claude-code")
         );
+        a.driver = DriverKind::OpenCode;
+        assert_eq!(
+            a.install_command().last().map(String::as_str),
+            Some("@opencode/cli")
+        );
+        assert_eq!(notice(&a), None);
     }
 
     #[tokio::test]
