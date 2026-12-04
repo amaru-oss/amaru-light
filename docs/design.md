@@ -84,7 +84,8 @@ shorter path: `PREPARING -> ANALYZING -> DONE`. The agent writes
 `.amaru/analysis.md`, the daemon posts it on the issue, and nothing is pushed.
 
 `IMPLEMENTING`, check fixes and `ADDRESSING_REVIEW` share one resumable
-session. A ticket in `AWAITING_REVIEW` does not use a worker slot.
+session. A worker slot is held only for agent work: a ticket in `AWAITING_REVIEW`,
+or in `CHECKING` with no failed check for the agent to fix, does not use one.
 
 ## Components
 

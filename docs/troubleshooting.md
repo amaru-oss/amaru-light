@@ -181,8 +181,8 @@ finish the work first, guide it instead.
 **An unblocked ticket shows as in progress but no agent runs.** Look for
 `waiting for a worker slot` in the log or on the ticket page, which names the
 tickets that hold the slots: every slot of `max_parallel` is taken by another
-ticket, and this one starts when a slot frees. Checks that wait on a GitHub
-Actions run should be marked `remote: true`, so that they hold no slot. When the ticket
+ticket, and this one starts when a slot frees. A ticket running its checks holds
+no slot; one whose check failed holds one while its agent fixes it. When the ticket
 that holds the slot seems stuck, `amaru cancel <id>` stops it on the next poll.
 
 ## Containers
