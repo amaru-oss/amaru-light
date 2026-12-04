@@ -163,6 +163,14 @@ impl Workspace {
             .map(str::to_owned))
     }
 
+    /// The commit the worktree's HEAD points at.
+    pub async fn head(&self, worktree: &Path) -> Result<String> {
+        Ok(git(worktree, &["rev-parse", "HEAD"])
+            .await?
+            .trim()
+            .to_owned())
+    }
+
     /// Commits on the worktree's HEAD that `base_ref` does not have.
     pub async fn ahead(&self, worktree: &Path, base_ref: &str) -> Result<u64> {
         let range = format!("{base_ref}..HEAD");

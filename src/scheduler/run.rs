@@ -81,7 +81,7 @@ impl Scheduler {
         self.svc
             .settings
             .project(&ticket.repo)
-            .is_none_or(|p| p.uses_worker(ticket.state))
+            .is_none_or(|p| p.ticket_uses_worker(ticket))
     }
 
     /// Wait for a worker slot, and tell the ticket's page why it waits.

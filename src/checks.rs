@@ -5,17 +5,98 @@ use crate::{
     settings::CheckSettings,
 };
 use anyhow::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// The first check that failed.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Failure {
     pub name: String,
     pub command: String,
     pub exit: String,
     /// The end of the combined output.
     pub output: String,
+}
+
+/// How far the checks of one commit got. The ticket keeps it while the
+/// checks run, so a daemon restarted in the middle of them goes on where
+/// they were: the checks that passed on the commit do not run again, and a
+/// failure the agent was fixing goes back to the agent.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Progress {
+    /// The commit the checks ran on.
+    pub commit: String,
+    /// The checks that passed on it.
+    #[serde(default)]
+    pub passed: Vec<Passed>,
+    /// The check that failed on it, while the agent has not finished a turn
+    /// to fix it.
+    #[serde(default)]
+    pub failure: Option<Failure>,
+}
+
+/// A check that passed, named as the project file had it then: a check
+/// whose command changed since runs again.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Passed {
+    pub name: String,
+    pub command: String,
+}
+
+impl Progress {
+    pub fn new(commit: &str) -> Self {
+        Self {
+            commit: commit.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether `check` passed on the commit.
+    pub fn has_passed(&self, check: &CheckSettings) -> bool {
+        self.passed
+            .iter()
+            .any(|p| p.name == check.name && p.command == check.run)
+    }
+
+    pub fn pass(&mut self, check: &CheckSettings) {
+        if !self.has_passed(check) {
+            self.passed.push(Passed {
+                name: check.name.clone(),
+                command: check.run.clone(),
+            });
+        }
+    }
+
+    /// The failure the agent was fixing, when it is still one of `checks`.
+    pub fn unfixed(&self, checks: &[CheckSettings]) -> Option<&Failure> {
+        self.failure.as_ref().filter(|f| {
+            checks
+                .iter()
+                .any(|c| c.name == f.name && c.run == f.command)
+        })
+    }
+}
+
+/// Run one check; its failure, if it fails.
+pub async fn run_one(
+    check: &CheckSettings,
+    worktree: &Path,
+    cancel: Option<Cancel>,
+) -> Result<Option<Failure>> {
+    let (exit, output) =
+        process::shell(&check.run, worktree.to_path_buf(), check.timeout.0, cancel).await?;
+    if exit == Exit::Cancelled {
+        anyhow::bail!("cancelled");
+    }
+    if exit == Exit::Code(0) {
+        return Ok(None);
+    }
+    Ok(Some(Failure {
+        name: check.name.clone(),
+        command: check.run.clone(),
+        exit: format!("{exit:?}"),
+        output,
+    }))
 }
 
 /// Run every check in order and stop at the first failure.
@@ -25,23 +106,8 @@ pub async fn run(
     cancel: Option<Cancel>,
 ) -> Result<Option<Failure>> {
     for check in checks {
-        let (exit, output) = process::shell(
-            &check.run,
-            worktree.to_path_buf(),
-            check.timeout.0,
-            cancel.clone(),
-        )
-        .await?;
-        if exit == Exit::Cancelled {
-            anyhow::bail!("cancelled");
-        }
-        if exit != Exit::Code(0) {
-            return Ok(Some(Failure {
-                name: check.name.clone(),
-                command: check.run.clone(),
-                exit: format!("{exit:?}"),
-                output,
-            }));
+        if let Some(failure) = run_one(check, worktree, cancel.clone()).await? {
+            return Ok(Some(failure));
         }
     }
     Ok(None)
@@ -62,17 +128,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stops_at_the_first_failure() {
+    async fn reports_a_failure_with_its_output() {
         let dir = tempfile::tempdir().unwrap();
-        let checks = [
-            check("ok", "true"),
-            check("tests", "echo 2 failed; exit 1"),
-            check("never", "touch ran"),
-        ];
-        let failure = run(&checks, dir.path(), None).await.unwrap().unwrap();
+        let ok = check("ok", "true");
+        assert!(run_one(&ok, dir.path(), None).await.unwrap().is_none());
+        let tests = check("tests", "echo 2 failed; exit 1");
+        let failure = run_one(&tests, dir.path(), None).await.unwrap().unwrap();
         assert_eq!(failure.name, "tests");
         assert_eq!(failure.output, "2 failed\n");
-        assert!(!dir.path().join("ran").exists());
-        assert!(run(&checks[..1], dir.path(), None).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn remembers_checks_by_name_and_command() {
+        let mut progress = Progress::new("abc");
+        let build = check("build", "make");
+        progress.pass(&build);
+        progress.pass(&build);
+        assert_eq!(progress.passed.len(), 1);
+        assert!(progress.has_passed(&build));
+        assert!(!progress.has_passed(&check("build", "make all")));
+        progress.failure = Some(Failure {
+            name: "tests".into(),
+            command: "make test".into(),
+            ..Failure::default()
+        });
+        assert!(progress.unfixed(&[check("tests", "make test")]).is_some());
+        assert!(progress.unfixed(&[check("tests", "make check")]).is_none());
     }
 }

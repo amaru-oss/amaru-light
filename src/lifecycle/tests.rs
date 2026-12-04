@@ -281,9 +281,11 @@ async fn unblock_returns_to_the_blocked_state() {
     ticket.state = State::Blocked;
     ticket.blocked_from = Some(State::Checking);
     ticket.fix_rounds = 4;
+    ticket.checks = Some(Box::new(crate::checks::Progress::new("abc")));
     unblock(&mut ticket);
     assert_eq!(ticket.state, State::Checking);
     assert_eq!(ticket.fix_rounds, 0);
+    assert!(ticket.checks.is_none());
 }
 
 #[tokio::test]
@@ -1024,4 +1026,73 @@ async fn asks_another_agent_before_giving_up_on_a_check() {
             .iter()
             .any(|p| p.contains("You are a second engineer"))
     );
+}
+
+/// A project with a `build` and a `tests` check that log each run to `log`.
+async fn logged_checks(log: &Path, tests: &str) -> Fake {
+    let checks = format!(
+        "checks:\n  - {{name: build, run: \"echo build >> {0}\"}}\n  - {{name: tests, run: \"echo tests >> {0}{tests}\"}}\n",
+        log.display()
+    );
+    Fake::with_project("", &checks).await
+}
+
+/// The ticket as a daemon stopped while it was checking its commit.
+async fn stopped_while_checking(fake: &Fake, mut ticket: Ticket, failure: bool) -> Ticket {
+    let worktree = ticket.worktree.clone().unwrap();
+    let commit = fake.svc.workspace.head(&worktree).await.unwrap();
+    let checks = &fake.svc.settings.projects[0].checks;
+    let mut progress = crate::checks::Progress::new(&commit);
+    progress.pass(&checks[0]);
+    if failure {
+        progress.failure = Some(crate::checks::Failure {
+            name: checks[1].name.clone(),
+            command: checks[1].run.clone(),
+            exit: "Code(1)".into(),
+            output: "1 failed\n".into(),
+        });
+    }
+    ticket.checks = Some(Box::new(progress));
+    ticket.state = State::Checking;
+    fake.svc.store.save(&ticket).unwrap();
+    ticket
+}
+
+#[tokio::test]
+async fn a_restart_does_not_run_again_the_checks_that_passed() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let fake = logged_checks(&log, "").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(ticket.checks.is_none());
+    let ticket = stopped_while_checking(&fake, ticket, false).await;
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(ticket.checks.is_none());
+    let runs = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(runs, "build\ntests\ntests\n");
+}
+
+#[tokio::test]
+async fn a_restart_during_a_fix_goes_back_to_the_agent() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let fake = logged_checks(&log, "; test -f fixed.txt").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.fix_rounds, 1);
+    let runs = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(runs, "build\ntests\ntests\nbuild\ntests\n");
+    let ticket = stopped_while_checking(&fake, ticket, true).await;
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    // The fix round the restart interrupted is not counted twice.
+    assert_eq!(ticket.fix_rounds, 1);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[2].contains("1 failed"), "{}", prompts[2]);
+    // The failed check runs again only after the agent's turn.
+    let runs = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(runs, "build\ntests\ntests\nbuild\ntests\ntests\n");
 }

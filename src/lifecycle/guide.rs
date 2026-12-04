@@ -112,6 +112,7 @@ impl Job<'_> {
         self.ticket.fix_rounds = 0;
         let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
+        self.forget_check_failure();
         let (report, challenges) = self.settle(report).await?;
         if let Some(round) = self.ticket.review.as_mut() {
             if !report.replies.is_empty() {
