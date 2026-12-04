@@ -71,7 +71,11 @@ order.
 While the daemon works on an issue it adds the `amaru:working` label. When it
 needs you, it comments on the issue with the reason and adds `amaru:blocked`.
 Remove the label, or run `amaru unblock <ticket>`, to let it continue where it
-stopped. Closing the issue cancels the ticket.
+stopped. On GitHub you can also just answer on the issue: a comment from one
+of the logins in `review.reviewers`, made after the ticket stopped, resumes it
+with the comment as directions for the agent. Comments from anyone else are
+ignored. Closing the issue cancels the ticket, and closing the pull request
+without merging it ends the ticket too.
 
 Labelling needs write access to the repository. A bot that contributes
 through a fork often has none: then the daemon works without the labels,

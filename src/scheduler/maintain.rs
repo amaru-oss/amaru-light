@@ -2,6 +2,7 @@
 
 use super::{Scheduler, has_label, lock, log};
 use crate::{
+    forge::IssueComment,
     lifecycle::{BLOCKED_LABEL, finish, poll_review, unblock, waiting_for},
     settings::Retention,
     ticket::{State, Ticket},
@@ -20,6 +21,7 @@ impl Scheduler {
             return self.closed(ticket).await;
         }
         match ticket.state {
+            State::Blocked if self.answered(&ticket).await? => Ok(()),
             State::Blocked
                 if ticket.labels.iter().any(|l| l == BLOCKED_LABEL)
                     && !has_label(&issue, BLOCKED_LABEL) =>
@@ -57,6 +59,41 @@ impl Scheduler {
         self.svc.store.save(&ticket)?;
         let payload = serde_json::json!({ "from": State::Waiting, "to": State::Queued });
         self.svc.store.event(ticket.id, "STATE", &payload)
+    }
+
+    /// Resume a blocked ticket that one of the project's reviewers answered
+    /// on its issue: their comments since it stopped become guidance for the
+    /// agent. Comments by anyone else, by the bot, and the daemon's own
+    /// comments (which start with "Amaru"), are ignored. True when it resumed.
+    async fn answered(&self, ticket: &Ticket) -> Result<bool> {
+        let Some(since) = ticket.blocked_at.as_deref() else {
+            return Ok(false);
+        };
+        let project = self
+            .svc
+            .settings
+            .project(&ticket.repo)
+            .context("unknown project")?;
+        let reviewers = &project.review.reviewers;
+        if reviewers.is_empty() {
+            return Ok(false);
+        }
+        let bot = self.svc.settings.daemon.bot_login.as_deref();
+        let comments = self
+            .svc
+            .source
+            .comments_since(&ticket.repo, ticket.number, since)
+            .await?;
+        let replies = answers(comments, reviewers, bot, since.parse()?);
+        let Some(first) = replies.first() else {
+            return Ok(false);
+        };
+        let by = format!("{} on the issue", first.author);
+        let text: Vec<&str> = replies.iter().map(|c| c.body.trim()).collect();
+        let text = cut(&text.join("\n\n"), crate::actions::MAX_GUIDANCE);
+        crate::actions::guide(&self.svc, ticket.id, &text, &by).await?;
+        log(&format!("{}: resumed by {by}", ticket.reference()));
+        Ok(true)
     }
 
     /// A closed issue ends its ticket. Merging a pull request that says
@@ -152,4 +189,34 @@ impl Scheduler {
         }
         Ok(())
     }
+}
+
+/// The first `limit` bytes of `text`, cut on a character boundary.
+fn cut(text: &str, limit: usize) -> String {
+    let end = (0..=limit.min(text.len()))
+        .rev()
+        .find(|i| text.is_char_boundary(*i))
+        .unwrap_or(0);
+    text[..end].to_owned()
+}
+
+/// The comments made after `stopped` by one of `reviewers`, leaving out the
+/// bot's and the daemon's own (which start with "Amaru").
+fn answers(
+    comments: Vec<IssueComment>,
+    reviewers: &[String],
+    bot: Option<&str>,
+    stopped: DateTime<Utc>,
+) -> Vec<IssueComment> {
+    comments
+        .into_iter()
+        .filter(|c| reviewers.iter().any(|r| r.eq_ignore_ascii_case(&c.author)))
+        .filter(|c| bot.is_none_or(|b| !b.eq_ignore_ascii_case(&c.author)))
+        .filter(|c| !c.body.trim_start().starts_with("Amaru "))
+        .filter(|c| {
+            c.created_at
+                .parse::<DateTime<Utc>>()
+                .is_ok_and(|t| t > stopped)
+        })
+        .collect()
 }

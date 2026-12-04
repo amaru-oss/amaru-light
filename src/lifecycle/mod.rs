@@ -364,7 +364,12 @@ impl<'a> Job<'a> {
         } else {
             format!("Run `amaru unblock {}` to let it continue.", self.ticket.id)
         };
-        let body = format!("Amaru stopped working on this issue:\n\n> {reason}\n\n{next}");
+        let answer = if self.project.jira.is_none() && !self.project.review.reviewers.is_empty() {
+            " Or answer here: a comment from one of the project's reviewers resumes it, with the comment as directions for the agent."
+        } else {
+            ""
+        };
+        let body = format!("Amaru stopped working on this issue:\n\n> {reason}\n\n{next}{answer}");
         self.svc.source.comment(repo, number, &body).await?;
         self.svc
             .source
