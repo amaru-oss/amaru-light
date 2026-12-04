@@ -10,6 +10,10 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{path::Path, sync::Mutex, time::Duration};
 
+mod page;
+
+pub use page::{ProjectEvent, SortBy, TicketQuery};
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tickets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,6 +70,15 @@ pub struct Guidance {
     pub text: String,
     /// Why the ticket was blocked when the guidance came, if it was.
     pub stopped: Option<String>,
+}
+
+/// A request to skip a ticket's next checks, not used yet.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct CheckSkip {
+    pub id: i64,
+    pub at: String,
+    /// Where it came from: `command line` or `web`.
+    pub by: String,
 }
 
 /// What an operator chose an agent for.
@@ -367,6 +380,24 @@ impl Store {
                 params![ticket, now(), by],
             )?;
             Ok(())
+        })
+    }
+
+    /// Requests to skip the ticket's checks not used yet, oldest first.
+    pub fn pending_check_skips(&self, ticket: i64) -> Result<Vec<CheckSkip>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id, at, by FROM check_skips
+                 WHERE ticket_id = ?1 AND used_at IS NULL ORDER BY id",
+            )?;
+            let rows = stmt.query_map([ticket], |r| {
+                Ok(CheckSkip {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                    by: r.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 

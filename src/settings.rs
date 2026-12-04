@@ -49,6 +49,24 @@ fn parse_span(text: &str) -> Result<Duration> {
     Ok(Duration::from_secs(value.saturating_mul(factor)))
 }
 
+/// A duration as the settings files write it: `7d`, `2h`, `45m` or `30s`.
+pub fn span_text(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    let unit = [(86_400, "d"), (3_600, "h"), (60, "m")]
+        .into_iter()
+        .find(|(factor, _)| secs != 0 && secs.is_multiple_of(*factor));
+    match unit {
+        Some((factor, name)) => format!("{}{name}", secs / factor),
+        None => format!("{secs}s"),
+    }
+}
+
+impl Serialize for Span {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        ser.serialize_str(&span_text(self.0))
+    }
+}
+
 impl<'de> Deserialize<'de> for Span {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         let text = String::deserialize(de)?;
@@ -69,6 +87,15 @@ impl fmt::Display for Span {
 pub enum Retention {
     For(Duration),
     Forever,
+}
+
+impl Serialize for Retention {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::For(keep) => ser.serialize_str(&span_text(*keep)),
+            Self::Forever => ser.serialize_str("forever"),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for Retention {
@@ -248,7 +275,7 @@ impl GuardInput {
 }
 
 /// What happens when the guard gives no answer.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum GuardOnError {
     /// Stop the ticket: no unchecked text reaches the agent.
@@ -260,7 +287,7 @@ pub enum GuardOnError {
 
 /// The prompt injection guard: a command that classifies untrusted text
 /// before the daemon gives it to an agent.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GuardSettings {
     /// On by default: turning it off lets any text reach the agent.
@@ -314,7 +341,7 @@ const fn default_guard_timeout() -> Span {
 }
 
 /// The web interface and its HTTP API.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebSettings {
     #[serde(default = "yes")]
@@ -352,7 +379,7 @@ fn default_gh() -> String {
 }
 
 /// Which issues the autonomous mode picks up.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntakeSettings {
     /// An issue with any of these labels is eligible.
@@ -390,7 +417,7 @@ fn default_skip_labels() -> Vec<String> {
 }
 
 /// A verification command run in the worktree.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckSettings {
     pub name: String,
@@ -408,7 +435,7 @@ const fn default_check_timeout() -> Span {
 }
 
 /// Whether the daemon reviews its own work before publishing.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SelfReview {
     #[default]
@@ -417,7 +444,7 @@ pub enum SelfReview {
     OtherAgent,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewSettings {
     #[serde(default, rename = "self")]
@@ -462,7 +489,7 @@ const fn default_review_rounds() -> u32 {
     5
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceSettings {
     #[serde(default = "default_keep_blocked")]
@@ -483,7 +510,7 @@ const fn default_keep_blocked() -> Retention {
 
 /// Tickets of a project that live in Jira instead of GitHub issues; pull
 /// requests still go to the GitHub repository.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct JiraSettings {
     /// The Jira server, for example `https://issues.apache.org/jira`.
@@ -547,7 +574,7 @@ fn default_jira_token_env() -> String {
 }
 
 /// Settings for one repository.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSettings {
     /// `owner/name` on GitHub.
@@ -994,6 +1021,21 @@ mod tests {
         assert!(parse_span("5 weeks").is_err());
         let forever: Retention = serde_yaml::from_str("forever").unwrap();
         assert_eq!(forever, Retention::Forever);
+    }
+
+    #[test]
+    fn writes_durations_as_the_files_do() {
+        assert_eq!(span_text(Duration::from_secs(45 * 60)), "45m");
+        assert_eq!(span_text(Duration::from_secs(7 * 86_400)), "7d");
+        assert_eq!(span_text(Duration::from_secs(7_200)), "2h");
+        assert_eq!(span_text(Duration::from_secs(90)), "90s");
+        assert_eq!(span_text(Duration::ZERO), "0s");
+        let settings = load(DAEMON, PROJECT).unwrap();
+        let project = serde_json::to_value(&settings.projects[0]).unwrap();
+        assert_eq!(project["step_timeout"], "45m");
+        assert_eq!(project["workspace"]["keep_blocked"], "7d");
+        assert_eq!(project["review"]["self"], "off");
+        assert_eq!(project["review"]["reaction"], "thumbs_up");
     }
 }
 

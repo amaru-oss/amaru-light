@@ -1,0 +1,234 @@
+//! Paging, searching and counting tickets, for the web page.
+
+use super::{Event, Listed, Store, decode};
+use crate::ticket::State;
+use anyhow::Result;
+use rusqlite::{params_from_iter, types::Value as Sql};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+/// The column a page of tickets is sorted by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortBy {
+    #[default]
+    Id,
+    Updated,
+    State,
+    Title,
+}
+
+/// Which tickets a page shows. Every value is bound as a parameter.
+#[derive(Clone, Debug, Default)]
+pub struct TicketQuery {
+    pub repo: Option<String>,
+    pub states: Vec<State>,
+    /// `manual`, `milestone` or `autonomous`.
+    pub origin: Option<String>,
+    /// `implement` or `analyze`.
+    pub goal: Option<String>,
+    /// Text found in the reference, title, branch or reason; a number
+    /// matches the ticket id or the issue number.
+    pub q: Option<String>,
+    pub sort: SortBy,
+    pub ascending: bool,
+}
+
+/// An event of one of a project's tickets.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ProjectEvent {
+    #[serde(flatten)]
+    pub event: Event,
+    pub ticket_id: i64,
+    pub reference: String,
+    pub title: String,
+}
+
+/// Binds `value` and returns its placeholder.
+fn bind(args: &mut Vec<Sql>, value: Sql) -> String {
+    args.push(value);
+    format!("?{}", args.len())
+}
+
+/// Text anywhere in what people see of a ticket, or its id or number.
+fn search(text: &str, args: &mut Vec<Sql>) -> String {
+    let escaped = text
+        .to_lowercase()
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let like = bind(args, Sql::Text(format!("%{escaped}%")));
+    let mut alternatives: Vec<String> = [
+        "repo || '#' || number",
+        "json_extract(data, '$.key')",
+        "json_extract(data, '$.title')",
+        "json_extract(data, '$.branch')",
+        "json_extract(data, '$.reason')",
+    ]
+    .iter()
+    .map(|column| format!("lower(coalesce({column}, '')) LIKE {like} ESCAPE '\\'"))
+    .collect();
+    if let Ok(number) = text.trim_start_matches('#').parse::<i64>() {
+        let n = bind(args, Sql::Integer(number));
+        alternatives.push(format!("id = {n} OR number = {n}"));
+    }
+    format!("({})", alternatives.join(" OR "))
+}
+
+/// The WHERE clause of `query` and the values it binds.
+fn filter(query: &TicketQuery) -> (String, Vec<Sql>) {
+    let mut args = Vec::new();
+    let mut clauses = vec!["1 = 1".to_string()];
+    if let Some(repo) = &query.repo {
+        let p = bind(&mut args, Sql::Text(repo.clone()));
+        clauses.push(format!("repo = {p} COLLATE NOCASE"));
+    }
+    if !query.states.is_empty() {
+        let marks: Vec<String> = query
+            .states
+            .iter()
+            .map(|s| bind(&mut args, Sql::Text(s.as_str().into())))
+            .collect();
+        clauses.push(format!("state IN ({})", marks.join(", ")));
+    }
+    if let Some(origin) = &query.origin {
+        let p = bind(&mut args, Sql::Text(origin.clone()));
+        clauses.push(format!("json_extract(data, '$.origin') = {p}"));
+    }
+    if let Some(goal) = &query.goal {
+        // Tickets from before goals existed implement their issue.
+        let p = bind(&mut args, Sql::Text(goal.clone()));
+        clauses.push(format!(
+            "coalesce(json_extract(data, '$.goal'), 'implement') = {p}"
+        ));
+    }
+    if let Some(text) = query.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        clauses.push(search(text, &mut args));
+    }
+    (clauses.join(" AND "), args)
+}
+
+fn order(query: &TicketQuery) -> String {
+    let column = match query.sort {
+        SortBy::Id => "id",
+        SortBy::Updated => "updated_at",
+        SortBy::State => "state",
+        SortBy::Title => "lower(json_extract(data, '$.title'))",
+    };
+    let dir = if query.ascending { "ASC" } else { "DESC" };
+    format!("{column} {dir}, id {dir}")
+}
+
+impl Store {
+    /// How many tickets `query` finds.
+    pub fn count_tickets(&self, query: &TicketQuery) -> Result<i64> {
+        let (clause, args) = filter(query);
+        let sql = format!("SELECT COUNT(*) FROM tickets WHERE {clause}");
+        self.with(|c| Ok(c.query_row(&sql, params_from_iter(args), |r| r.get(0))?))
+    }
+
+    /// One page of the tickets `query` finds, with their times.
+    pub fn tickets_page(
+        &self,
+        query: &TicketQuery,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Listed>> {
+        let (clause, mut args) = filter(query);
+        let limit = bind(&mut args, Sql::Integer(limit));
+        let offset = bind(&mut args, Sql::Integer(offset));
+        let sql = format!(
+            "SELECT data, created_at, updated_at FROM tickets WHERE {clause}
+             ORDER BY {} LIMIT {limit} OFFSET {offset}",
+            order(query)
+        );
+        let rows: Vec<(String, String, String)> = self.with(|c| {
+            let mut stmt = c.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(args), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        rows.into_iter()
+            .map(|(data, created_at, updated_at)| {
+                Ok(Listed {
+                    ticket: decode(&data)?,
+                    created_at,
+                    updated_at,
+                })
+            })
+            .collect()
+    }
+
+    /// Tickets by state, of one project or of all.
+    pub fn state_counts(&self, repo: Option<&str>) -> Result<BTreeMap<String, i64>> {
+        let sql = "SELECT state, COUNT(*) FROM tickets
+                   WHERE ?1 IS NULL OR repo = ?1 COLLATE NOCASE GROUP BY state";
+        self.with(|c| {
+            let mut stmt = c.prepare(sql)?;
+            let rows = stmt.query_map([repo], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+}
+
+type EventRow = (
+    i64,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    i64,
+    Option<String>,
+    String,
+);
+
+impl Store {
+    /// The newest events of a project's tickets, before the event `before`.
+    pub fn project_events(
+        &self,
+        repo: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<ProjectEvent>> {
+        let sql = "SELECT e.id, e.at, e.kind, e.payload, t.id, t.repo, t.number,
+                          json_extract(t.data, '$.key'),
+                          coalesce(json_extract(t.data, '$.title'), '')
+                   FROM events e JOIN tickets t ON t.id = e.ticket_id
+                   WHERE t.repo = ?1 COLLATE NOCASE AND (?2 IS NULL OR e.id < ?2)
+                   ORDER BY e.id DESC LIMIT ?3";
+        let rows: Vec<EventRow> = self.with(|c| {
+            let mut stmt = c.prepare(sql)?;
+            let rows = stmt.query_map(rusqlite::params![repo, before, limit], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        rows.into_iter().map(project_event).collect()
+    }
+}
+
+fn project_event(row: EventRow) -> Result<ProjectEvent> {
+    let (id, at, kind, payload, ticket_id, repo, number, key, title) = row;
+    Ok(ProjectEvent {
+        event: Event {
+            id,
+            at,
+            kind,
+            payload: serde_json::from_str(&payload)?,
+        },
+        ticket_id,
+        reference: key.unwrap_or_else(|| format!("{repo}#{number}")),
+        title,
+    })
+}

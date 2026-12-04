@@ -1,0 +1,222 @@
+//! Pages of tickets, ticket counts and a project's activity, for the web
+//! page. The plain ticket list of `GET /api/tickets` stays in `api.rs`.
+
+use super::{
+    Web,
+    api::{ApiError, ApiResult, TicketView, view},
+};
+use crate::{
+    db::{Listed, SortBy, TicketQuery},
+    lifecycle::Services,
+    ticket::{State as TicketState, Ticket},
+};
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::StatusCode,
+    routing::get,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// Tickets on one page at most.
+const MAX_PER_PAGE: i64 = 100;
+const DEFAULT_PER_PAGE: i64 = 25;
+/// Project events returned at most by one request.
+const MAX_PROJECT_EVENTS: i64 = 200;
+
+pub(super) fn routes() -> Router<Web> {
+    Router::new()
+        .route("/api/tickets/counts", get(counts))
+        .route("/api/projects/events", get(project_events))
+}
+
+/// The query of `GET /api/tickets`: `limit` alone lists the newest tickets;
+/// `page` asks for one page of the tickets the other fields find.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct ListQuery {
+    pub(super) limit: Option<i64>,
+    pub(super) page: Option<i64>,
+    per_page: Option<i64>,
+    repo: Option<String>,
+    /// State names, separated by commas.
+    state: Option<String>,
+    origin: Option<String>,
+    goal: Option<String>,
+    agent: Option<String>,
+    q: Option<String>,
+    /// `id`, `updated`, `state` or `title`.
+    sort: Option<String>,
+    /// `asc` or `desc`.
+    dir: Option<String>,
+}
+
+const fn bad(message: String) -> ApiError {
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+
+fn given(value: Option<&String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// `value` when it is one of `allowed`.
+fn one_of(
+    name: &str,
+    value: Option<&String>,
+    allowed: &[&str],
+) -> Result<Option<String>, ApiError> {
+    match given(value) {
+        Some(v) if !allowed.contains(&v.as_str()) => {
+            Err(bad(format!("{name} must be one of {}", allowed.join(", "))))
+        }
+        other => Ok(other),
+    }
+}
+
+fn states(text: Option<&String>) -> Result<Vec<TicketState>, ApiError> {
+    given(text)
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| TicketState::parse(s).ok_or_else(|| bad(format!("no ticket state {s}"))))
+        .collect()
+}
+
+fn sort_by(q: &ListQuery) -> Result<(SortBy, bool), ApiError> {
+    let sort = match one_of(
+        "sort",
+        q.sort.as_ref(),
+        &["id", "updated", "state", "title"],
+    )? {
+        Some(s) if s == "updated" => SortBy::Updated,
+        Some(s) if s == "state" => SortBy::State,
+        Some(s) if s == "title" => SortBy::Title,
+        _ => SortBy::Id,
+    };
+    let ascending = one_of("dir", q.dir.as_ref(), &["asc", "desc"])?.is_some_and(|d| d == "asc");
+    Ok((sort, ascending))
+}
+
+fn ticket_query(q: &ListQuery) -> Result<TicketQuery, ApiError> {
+    let (sort, ascending) = sort_by(q)?;
+    Ok(TicketQuery {
+        repo: given(q.repo.as_ref()),
+        states: states(q.state.as_ref())?,
+        origin: one_of(
+            "origin",
+            q.origin.as_ref(),
+            &["manual", "milestone", "autonomous"],
+        )?,
+        goal: one_of("goal", q.goal.as_ref(), &["implement", "analyze"])?,
+        q: given(q.q.as_ref()),
+        sort,
+        ascending,
+    })
+}
+
+/// The agent that works on `ticket` now.
+fn agent_of(svc: &Services, ticket: &Ticket) -> Option<String> {
+    let project = svc.settings.project(&ticket.repo)?;
+    svc.ticket_agent(project, ticket).ok()
+}
+
+/// A page of the tickets of one agent. The agent of a ticket is not a
+/// column, so this reads every ticket the other filters find.
+fn by_agent(
+    svc: &Services,
+    query: &TicketQuery,
+    agent: &str,
+    (limit, offset): (i64, i64),
+) -> Result<(Vec<Listed>, i64), ApiError> {
+    let matching: Vec<Listed> = svc
+        .store
+        .tickets_page(query, i64::MAX, 0)?
+        .into_iter()
+        .filter(|l| agent_of(svc, &l.ticket).as_deref() == Some(agent))
+        .collect();
+    let total = i64::try_from(matching.len()).unwrap_or(i64::MAX);
+    let skip = usize::try_from(offset).unwrap_or(0);
+    let take = usize::try_from(limit).unwrap_or(0);
+    Ok((matching.into_iter().skip(skip).take(take).collect(), total))
+}
+
+/// One page of the tickets `q` finds, with the number found in all.
+pub(super) fn page(web: &Web, q: &ListQuery, page: i64) -> Result<Value, ApiError> {
+    let query = ticket_query(q)?;
+    let per_page = q
+        .per_page
+        .unwrap_or(DEFAULT_PER_PAGE)
+        .clamp(1, MAX_PER_PAGE);
+    let page = page.max(1);
+    let offset = (page - 1).saturating_mul(per_page);
+    let store = &web.svc.store;
+    let (tickets, total) = match given(q.agent.as_ref()) {
+        Some(agent) => by_agent(&web.svc, &query, &agent, (per_page, offset))?,
+        None => (
+            store.tickets_page(&query, per_page, offset)?,
+            store.count_tickets(&query)?,
+        ),
+    };
+    let tickets: Vec<TicketView> = tickets.into_iter().map(|l| view(&web.svc, l)).collect();
+    Ok(json!({ "tickets": tickets, "total": total, "page": page, "per_page": per_page }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CountQuery {
+    repo: Option<String>,
+}
+
+/// Tickets by state, all of them, and the unfinished ones by agent.
+async fn counts(State(web): State<Web>, Query(q): Query<CountQuery>) -> ApiResult<Value> {
+    let repo = given(q.repo.as_ref());
+    let by_state = web.svc.store.state_counts(repo.as_deref())?;
+    let total: i64 = by_state.values().sum();
+    let mut by_agent: BTreeMap<String, i64> = BTreeMap::new();
+    for ticket in web.svc.store.unfinished()? {
+        let other = repo
+            .as_ref()
+            .is_some_and(|r| !ticket.repo.eq_ignore_ascii_case(r));
+        if let (false, Some(agent)) = (other, agent_of(&web.svc, &ticket)) {
+            *by_agent.entry(agent).or_default() += 1;
+        }
+    }
+    Ok(Json(
+        json!({ "by_state": by_state, "total": total, "by_agent": by_agent }),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectEventsQuery {
+    repo: String,
+    before: Option<i64>,
+    limit: Option<i64>,
+}
+
+/// The newest events of a project's tickets; `next_before` asks for older.
+async fn project_events(
+    State(web): State<Web>,
+    Query(q): Query<ProjectEventsQuery>,
+) -> ApiResult<Value> {
+    let project = web.svc.settings.project(q.repo.trim()).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            format!("{} is not a configured project", q.repo),
+        )
+    })?;
+    let limit = q.limit.unwrap_or(50).clamp(1, MAX_PROJECT_EVENTS);
+    let events = web
+        .svc
+        .store
+        .project_events(&project.repo, q.before, limit)?;
+    let full = i64::try_from(events.len()).is_ok_and(|n| n == limit);
+    let next_before = events.last().filter(|_| full).map(|e| e.event.id);
+    Ok(Json(
+        json!({ "events": events, "next_before": next_before }),
+    ))
+}

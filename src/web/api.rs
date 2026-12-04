@@ -1,11 +1,14 @@
 //! The JSON API under `/api`.
 
-use super::Web;
+use super::{
+    Web,
+    browse::{self, ListQuery},
+};
 use crate::{
     actions::{self, Claimed},
-    db::{Event, Listed},
+    db::{CheckSkip, Event, Guidance, Listed},
     lifecycle::Services,
-    settings::ProjectSettings,
+    settings::{AgentSettings, DaemonSettings, ProjectSettings, span_text},
     ticket::State as TicketState,
 };
 use axum::{
@@ -30,6 +33,7 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/tickets", get(tickets).post(claim))
         .route("/api/tickets/{id}", get(ticket))
         .route("/api/tickets/{id}/events", get(events))
+        .route("/api/tickets/{id}/pending", get(pending))
         .route("/api/tickets/{id}/unblock", post(unblock))
         .route("/api/tickets/{id}/guide", post(guide))
         .route("/api/tickets/{id}/skip-checks", post(skip_checks))
@@ -73,7 +77,7 @@ pub(super) type ApiResult<T> = Result<Json<T>, ApiError>;
 
 /// A ticket with links for the page.
 #[derive(Debug, Serialize)]
-struct TicketView {
+pub(super) struct TicketView {
     #[serde(flatten)]
     listed: Listed,
     /// `owner/name#42` or the Jira key.
@@ -85,7 +89,7 @@ struct TicketView {
     agent: Option<String>,
 }
 
-fn view(svc: &Services, listed: Listed) -> TicketView {
+pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
     let t = &listed.ticket;
     let issue_url = svc.settings.project(&t.repo).map_or_else(
         || format!("https://github.com/{}/issues/{}", t.repo, t.number),
@@ -139,9 +143,45 @@ fn project(svc: &Services, p: &ProjectSettings) -> Value {
         "analyze_label": p.intake.analyze_label,
         "assignee": p.intake.assignee,
         "checks": p.checks.iter().map(|c| &c.name).collect::<Vec<_>>(),
-        "self_review": format!("{:?}", p.review.self_review),
+        "self_review": p.review.self_review,
         "reviewers": p.review.reviewers,
         "waiting_for_sign_in": waiting,
+        "jira_token_set": p.jira.as_ref().is_some_and(|j| j.token().is_some()),
+        "settings": p,
+    })
+}
+
+/// An agent's settings, with the names of its environment variables but
+/// never their values: they may hold keys.
+fn agent_settings(a: &AgentSettings) -> Value {
+    json!({
+        "driver": a.driver,
+        "command": a.command,
+        "args": a.args,
+        "model": a.model,
+        "env_names": a.env.keys().collect::<Vec<_>>(),
+        "setup": a.setup,
+        "instructions": a.instructions,
+        "install": a.install,
+    })
+}
+
+/// The daemon file, as far as the page shows it.
+fn daemon(d: &DaemonSettings) -> Value {
+    let agents: serde_json::Map<String, Value> = d
+        .agents
+        .iter()
+        .map(|(name, a)| (name.clone(), agent_settings(a)))
+        .collect();
+    json!({
+        "state_dir": d.state_dir,
+        "poll_interval": span_text(d.poll_interval.0),
+        "max_parallel": d.max_parallel,
+        "gh": d.gh,
+        "bot_login": d.bot_login,
+        "web": d.web,
+        "guard": d.guard,
+        "agents": agents,
     })
 }
 
@@ -165,18 +205,19 @@ async fn info(State(web): State<Web>) -> Json<Value> {
         "agents": web.svc.sign_ins.all(),
         "agent_names": settings.daemon.agents.keys().collect::<Vec<_>>(),
         "states": states,
+        "daemon": daemon(&settings.daemon),
     }))
 }
 
-#[derive(Debug, Deserialize)]
-struct ListQuery {
-    limit: Option<i64>,
-}
-
-async fn tickets(State(web): State<Web>, Query(q): Query<ListQuery>) -> ApiResult<Vec<TicketView>> {
+/// The newest tickets; with `page`, one page of the tickets the query finds.
+async fn tickets(State(web): State<Web>, Query(q): Query<ListQuery>) -> Result<Response, ApiError> {
+    if let Some(page) = q.page {
+        return Ok(Json(browse::page(&web, &q, page)?).into_response());
+    }
     let limit = q.limit.unwrap_or(200).clamp(1, MAX_TICKETS);
     let all = web.svc.store.listed(limit)?;
-    Ok(Json(all.into_iter().map(|l| view(&web.svc, l)).collect()))
+    let views: Vec<TicketView> = all.into_iter().map(|l| view(&web.svc, l)).collect();
+    Ok(Json(views).into_response())
 }
 
 fn load(web: &Web, id: i64) -> Result<TicketView, ApiError> {
@@ -205,6 +246,21 @@ async fn events(
     let mut all = web.svc.store.events(id, q.after.unwrap_or(0))?;
     all.truncate(MAX_EVENTS);
     Ok(Json(all))
+}
+
+/// What the operator asked for that the ticket's agent has not had yet.
+#[derive(Debug, Serialize)]
+struct Pending {
+    guidance: Vec<Guidance>,
+    check_skips: Vec<CheckSkip>,
+}
+
+async fn pending(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<Pending> {
+    load(&web, id)?;
+    Ok(Json(Pending {
+        guidance: web.svc.store.pending_guidance(id)?,
+        check_skips: web.svc.store.pending_check_skips(id)?,
+    }))
 }
 
 #[derive(Debug, Deserialize)]

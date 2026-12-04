@@ -1,13 +1,21 @@
 # The ripwire release to build; a tag of github.com/redhat-et/ripwire.
 ARG RIPWIRE_VERSION=v0.7.0
 
+# The web page, embedded into the daemon by the backend stage.
+FROM docker.io/library/node:22-bookworm-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
 FROM docker.io/library/rust:1.98-bookworm AS backend
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
 COPY guard/ guard/
 COPY prompts/ prompts/
-COPY web/ web/
+COPY --from=web /web/dist web/dist
 # amaru-guard links a prebuilt ONNX Runtime that the build downloads.
 RUN cargo build --release --locked -p amaru-light -p amaru-guard
 

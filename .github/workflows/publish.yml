@@ -79,6 +79,14 @@ jobs:
       - name: Test
         run: make test
 
+      # `make package` builds the web page into web/dist, which the binary
+      # embeds.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
       - name: Package
         run: make package
 

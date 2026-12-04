@@ -59,6 +59,30 @@ jobs:
       - name: Test
         run: make test
 
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: Type check
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Format check
+        run: npm run format:check
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+
   image:
     strategy:
       fail-fast: false
@@ -103,7 +127,7 @@ jobs:
           docker push "$image"
 
   image-manifest:
-    needs: [format, clippy, test, image]
+    needs: [format, clippy, test, web, image]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

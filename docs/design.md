@@ -184,8 +184,9 @@ push and a reply per addressed thread. The daemon never resolves threads.
 - Configuration lives in `src/settings.rs`; `examples/` holds a daemon file and
   a project file that the tests load.
 - The v1 runtime (job engine, delivery loop, HTTP API and web dashboard) is
-  removed. The daemon has no HTTP interface; `amaru status` and the labels
-  and comments on each issue show what it is doing.
+  removed. `amaru serve` has its own small JSON API and the web page built
+  on it (`src/web/`, `web/`; see [Web interface](web-ui.md)); `amaru status`
+  and the labels and comments on each issue show what it is doing too.
 - The crate is `amaru-light` and the image is published as
   `ghcr.io/amaru-oss/amaru-light`; the runtime user and home stay `mini-amaru`,
   so existing volumes keep working. The binary is `amaru`.

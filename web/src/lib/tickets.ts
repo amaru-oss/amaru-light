@@ -1,0 +1,188 @@
+// What the page may offer for a ticket. Pure functions; the daemon refuses
+// anything it does not allow (src/actions.rs), these only hide what it would.
+
+import type {
+  Project,
+  ProjectSettings,
+  SelfReview,
+  StateInfo,
+  Ticket,
+  TicketState,
+} from './api/types'
+
+export type Group = 'active' | 'review' | 'blocked' | 'done' | 'cancelled'
+
+/** Used until /api/info has answered; the same as the daemon's states. */
+const FALLBACK: Record<TicketState, Group> = {
+  QUEUED: 'active',
+  WAITING: 'active',
+  PREPARING: 'active',
+  ANALYZING: 'active',
+  IMPLEMENTING: 'active',
+  CHECKING: 'active',
+  SELF_REVIEW: 'active',
+  PUBLISHING: 'active',
+  ADDRESSING_REVIEW: 'active',
+  AWAITING_REVIEW: 'review',
+  BLOCKED: 'blocked',
+  DONE: 'done',
+  CANCELLED: 'cancelled',
+}
+
+/** The group of a state, from the daemon's own list when there is one. */
+export function groupOf(state: TicketState, states?: StateInfo[]): Group {
+  // Waiting for a dependency takes no worker slot, but the ticket goes on by
+  // itself: it counts as in progress, not as awaiting review.
+  if (state === 'WAITING') return 'active'
+  const known = states?.find((s) => s.name === state)
+  if (!known) return FALLBACK[state] ?? 'cancelled'
+  if (known.terminal) return state === 'DONE' ? 'done' : 'cancelled'
+  if (known.active) return 'active'
+  return state === 'BLOCKED' ? 'blocked' : 'review'
+}
+
+/** `SELF_REVIEW` reads as "self review". */
+export function stateLabel(state: string): string {
+  return state.toLowerCase().replace(/_/g, ' ')
+}
+
+export function isOpen(t: Pick<Ticket, 'state'>): boolean {
+  return t.state !== 'DONE' && t.state !== 'CANCELLED'
+}
+
+const PUBLISHABLE_FROM: readonly TicketState[] = [
+  'IMPLEMENTING',
+  'CHECKING',
+  'SELF_REVIEW',
+  'PUBLISHING',
+]
+
+/** Whether the ticket stopped with committed work it has not published. */
+export function canPublish(t: Pick<Ticket, 'state' | 'goal' | 'blocked_from' | 'branch'>): boolean {
+  return (
+    t.state === 'BLOCKED' &&
+    t.goal !== 'analyze' &&
+    t.branch !== null &&
+    t.blocked_from !== null &&
+    PUBLISHABLE_FROM.includes(t.blocked_from)
+  )
+}
+
+const CHECKS_AHEAD: readonly TicketState[] = [
+  'IMPLEMENTING',
+  'CHECKING',
+  'SELF_REVIEW',
+  'ADDRESSING_REVIEW',
+]
+
+/** Whether the ticket has checks ahead, or is blocked on failing ones. */
+export function canSkipChecks(
+  t: Pick<Ticket, 'state' | 'blocked_from'>,
+  project?: Pick<ProjectSettings, 'checks'>,
+): boolean {
+  // A project without checks has nothing to skip.
+  if (project && !project.checks.length) return false
+  if (t.state === 'BLOCKED') return t.blocked_from === 'CHECKING'
+  return CHECKS_AHEAD.includes(t.state)
+}
+
+export function canUnblock(t: Pick<Ticket, 'state'>): boolean {
+  return t.state === 'BLOCKED'
+}
+
+/** What happens to guidance sent now, by the ticket's state. */
+export function guideHint(state: TicketState): string {
+  switch (state) {
+    case 'BLOCKED':
+      return 'The ticket continues with your directions.'
+    case 'AWAITING_REVIEW':
+      return 'The agent follows them, the checks run, and the branch is pushed again.'
+    case 'QUEUED':
+    case 'WAITING':
+    case 'PREPARING':
+      return 'The agent gets them with the issue when it starts.'
+    default:
+      return 'A running agent is stopped and resumed with them.'
+  }
+}
+
+/** `SameAgent` from the daemon reads as "same agent". */
+export function selfReviewLabel(value: SelfReview): string {
+  return { off: 'off', same_agent: 'same agent', other_agent: 'another agent' }[value]
+}
+
+/** `2 of 3`, or the count alone when the limit is unknown. */
+export function roundsText(done: number, max: number | undefined): string {
+  return max === undefined ? String(done) : `${done} of ${max}`
+}
+
+/** The project file of a ticket, when the daemon still lists it. */
+export function projectOf(
+  projects: readonly Project[] | undefined,
+  repo: string,
+): ProjectSettings | undefined {
+  return projects?.find((p) => p.repo.toLowerCase() === repo.toLowerCase())?.settings
+}
+
+/** The columns the daemon sorts a page of tickets by. */
+export type SortKey = 'id' | 'updated' | 'state' | 'title'
+export const SORT_KEYS: readonly SortKey[] = ['id', 'updated', 'state', 'title']
+export const PAGE_SIZES = [25, 50, 100] as const
+export const DEFAULT_PAGE_SIZE = 25
+
+/** The ticket list's filters, page and order, as kept in the page's address. */
+export interface TicketFilters {
+  q?: string
+  group?: Group | 'open'
+  repo?: string
+  agent?: string
+  origin?: Ticket['origin']
+  goal?: Ticket['goal']
+  page?: number
+  per_page?: number
+  sort?: SortKey
+  dir?: 'asc' | 'desc'
+}
+
+const ALL_STATES: readonly TicketState[] = Object.keys(FALLBACK) as TicketState[]
+
+/** The states a group filter stands for; done includes cancelled. */
+export function groupStates(group: TicketFilters['group'], states?: StateInfo[]): TicketState[] {
+  if (!group) return []
+  const names = states?.map((s) => s.name) ?? ALL_STATES
+  return names.filter((name) => {
+    const g = groupOf(name, states)
+    if (group === 'open') return g !== 'done' && g !== 'cancelled'
+    if (group === 'done') return g === 'done' || g === 'cancelled'
+    return g === group
+  })
+}
+
+/** The query string of `GET /api/tickets` for one page of `f`. */
+export function ticketParams(f: TicketFilters, states?: StateInfo[]): string {
+  const params = new URLSearchParams({
+    page: String(f.page ?? 1),
+    per_page: String(f.per_page ?? DEFAULT_PAGE_SIZE),
+  })
+  const groups = groupStates(f.group, states)
+  if (groups.length) params.set('state', groups.join(','))
+  for (const key of ['q', 'repo', 'agent', 'origin', 'goal', 'sort', 'dir'] as const) {
+    const value = f[key]?.trim()
+    if (value) params.set(key, value)
+  }
+  return params.toString()
+}
+
+/** The counters' groups from the daemon's counts; done counts cancelled ones too. */
+export function countsToGroups(
+  byState: Partial<Record<TicketState, number>>,
+  states?: StateInfo[],
+): Record<'active' | 'review' | 'blocked' | 'done', number> {
+  const counts = { active: 0, review: 0, blocked: 0, done: 0 }
+  for (const [state, n] of Object.entries(byState) as [TicketState, number][]) {
+    const g = groupOf(state, states)
+    if (g === 'cancelled') counts.done += n
+    else counts[g] += n
+  }
+  return counts
+}
