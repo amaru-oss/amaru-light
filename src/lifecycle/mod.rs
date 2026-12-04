@@ -6,6 +6,7 @@ mod guide;
 mod history;
 mod opinion;
 mod review;
+mod scope;
 mod screen;
 mod settle;
 mod steps;

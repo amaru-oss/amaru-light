@@ -186,6 +186,7 @@ mod tests {
             summary: summary.into(),
             complete: false,
             assumptions: Vec::new(),
+            files: Vec::new(),
             blocker: blocker.map(|(kind, detail)| Blocker {
                 kind: kind.into(),
                 detail: detail.into(),
