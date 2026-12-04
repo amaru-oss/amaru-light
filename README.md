@@ -272,8 +272,9 @@ Derive one image per project with its agent CLI and build tools:
 [docs/building-project-containers.md](docs/building-project-containers.md).
 
 CI publishes the image to `ghcr.io/amaru-oss/amaru-light` for `amd64` and
-`arm64`: `latest` and the commit SHA after a push to `main`, the version and
-the commit SHA after a release tag.
+`arm64`: `latest` and the commit SHA after a push to `main`, `X.Y.Z` for a
+release, and `early-access` for the rolling early-access build
+([docs/releasing.md](docs/releasing.md)).
 
 ## Safety
 
@@ -319,20 +320,21 @@ the Rust stage of the `Containerfile`.
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` runs on each pull request, each push to `main`
-and each release tag: `make fmt-check`, `make clippy`, `make test`, and an
+`.github/workflows/ci.yml` runs on each pull request and each push to `main`
+or to a release branch (`X.Y.x`): `make fmt-check`, `make clippy`, `make test`, and an
 image build with `scripts/test-image.sh` on `amd64` and `arm64`. After all
-checks pass, pushes to `main` and release tags publish the image. The
+checks pass, pushes to `main` publish the image. The
 optional repository variables `CONTAINER_REGISTRY` (default `ghcr.io`) and
 `CONTAINER_GROUP` (default the repository owner) change its location.
 
 ### Releases
 
-1. Set `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` agrees,
-   and merge the change.
-2. Push a bare version tag on that commit: `git tag 0.1.0 && git push origin 0.1.0`.
-
-CI stops when the tag differs from the version in `Cargo.toml`.
+`main` carries the next version with a `-dev` suffix. The `early-access`
+workflow, run by hand, publishes the rolling `early-access` prerelease and
+image; pushing a bare `X.Y.Z` tag runs the `release` workflow, which
+publishes the image and the GitHub release with signed packages for Linux and
+macOS. See [docs/releasing.md](docs/releasing.md) for the procedure and the
+secrets it needs.
 
 ## License
 

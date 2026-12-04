@@ -1,0 +1,44 @@
+name: release
+
+# Stable, tagged releases, as in wanaku-ai/wanaku. Pushing a bare X.Y.Z tag
+# (or running this workflow by hand with that version) publishes:
+#   - the image <registry>/<group>/amaru-light:<version>, for linux/amd64 and
+#     linux/arm64;
+#   - the GitHub release <version>, with the Linux and macOS packages, their
+#     checksums and signatures, and the changelog since the previous tag.
+# docs/releasing.md has the whole procedure.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release (for example, 0.2.0)
+        required: true
+        type: string
+      dryRun:
+        description: Build and test everything, but publish nothing
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: write
+      issues: write
+      packages: write
+    secrets: inherit
+    with:
+      version: ${{ inputs.version || github.ref_name }}
+      channel: release
+      dry-run: ${{ inputs.dryRun || false }}
