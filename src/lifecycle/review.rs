@@ -1,6 +1,6 @@
 //! Watching the pull request and acting on the feedback it receives.
 
-use super::{BLOCKED_LABEL, Job, Services, WORKING_LABEL, blocked, try_label, turn::Session};
+use super::{Job, Services, WORKING_LABEL, blocked, turn::Session};
 use crate::{
     forge::{Feedback, FeedbackKind, PullRequest, Target},
     settings::ProjectSettings,
@@ -161,11 +161,17 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     if pr.merged {
         finish(svc, &mut ticket).await?;
     } else if !pr.open {
-        ticket.blocked_from = Some(State::AwaitingReview);
+        // Closing the pull request is a person's decision about the work:
+        // the ticket ends, and claiming the issue again starts it over.
         ticket.reason = Some("the pull request was closed without merging".into());
-        ticket.state = State::Blocked;
-        try_label(svc, &mut ticket, BLOCKED_LABEL).await;
+        ticket.state = State::Cancelled;
         svc.store.save(&ticket)?;
+        svc.store.event(
+            ticket.id,
+            "STATE",
+            &json!({ "from": State::AwaitingReview, "to": State::Cancelled, "why": "pull request closed" }),
+        )?;
+        release(svc, &mut ticket).await?;
     } else {
         let feedback = pending(svc, project, &ticket, &pr).await?;
         if feedback.is_empty() {

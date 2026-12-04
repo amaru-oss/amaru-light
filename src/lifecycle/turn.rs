@@ -295,7 +295,7 @@ impl Job<'_> {
         let prompt = self.with_role(prompt, mode);
         let first = self.attempt(agent, &prompt, mode).await?;
         let mut error = match contract::read(&worktree) {
-            Ok(report) => return Ok(report),
+            Ok(report) => return Ok(self.with_files(report)),
             Err(error) => error,
         };
         let session = first.session_id.clone();
@@ -307,7 +307,7 @@ impl Job<'_> {
             let retry = self.run_agent(agent, &ask, session.as_deref()).await?;
             self.signed_in(agent, &retry).await?;
             match contract::read(&worktree) {
-                Ok(report) => return Ok(report),
+                Ok(report) => return Ok(self.with_files(report)),
                 Err(e) => error = e,
             }
         }

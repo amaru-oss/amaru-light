@@ -6,6 +6,10 @@ cd "$root"
 CARGO=${CARGO:-cargo}
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 target_dir=${CARGO_TARGET_DIR:-target}
+# The daemon embeds the web page; a bundle without it would serve only a note.
+if [ ! -f web/dist/index.html ]; then
+    (cd web && npm ci && npm run build)
+fi
 if [ -n "${TARGET:-}" ]; then
     target=$TARGET
     "$CARGO" build --release --locked -p amaru-light -p amaru-guard --target "$target"

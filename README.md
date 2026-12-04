@@ -36,13 +36,16 @@ The user documentation is on the
 ## Quick start
 
 ```sh
-make install                     # target/release/amaru and amaru-guard
+make install                     # web/dist, then target/release/amaru and amaru-guard
 mkdir -p ~/amaru && cp examples/daemon.yaml ~/amaru/amaru.yaml && cp examples/project.yaml ~/amaru/
 # Edit ~/amaru/amaru.yaml (the agent) and ~/amaru/project.yaml (the repository).
 export GH_TOKEN=...              # the bot account's token
 target/release/amaru -c ~/amaru/amaru.yaml doctor
 target/release/amaru -c ~/amaru/amaru.yaml serve
 ```
+
+Building from source needs Rust (see `rust-toolchain.toml`) and Node.js 22
+or later, for the web page.
 
 Container images are published to `ghcr.io/amaru-oss/amaru-light`:
 `latest` for the newest release, `nightly` for `main` and `early-access`
@@ -62,6 +65,7 @@ reads them.
 
 ```sh
 make check          # cargo fmt --check, clippy -D warnings, cargo test
+make web-check      # the web page: type check, lint, format check, tests, build
 make image-check    # build the base image and smoke-test it (podman or docker)
 ```
 

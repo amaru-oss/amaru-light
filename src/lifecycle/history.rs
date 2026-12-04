@@ -63,7 +63,7 @@ impl Job<'_> {
 
     /// Keep the commit the branch has on `origin` before it is rewritten:
     /// the lease it is pushed over with.
-    async fn remember_lease(&mut self) -> Result<()> {
+    pub(super) async fn remember_lease(&mut self) -> Result<()> {
         if self.ticket.lease.is_some() {
             return Ok(());
         }

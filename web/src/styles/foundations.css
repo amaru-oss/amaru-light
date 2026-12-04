@@ -1,0 +1,265 @@
+/*
+ * Amaru design foundations v1: the single source of design tokens.
+ *
+ * Layers, from identity to use:
+ *   1. Brand:      --amaru-*         identity colors; never used by components directly
+ *   2. Semantic:   --background …    how color is used; light and dark values, same names
+ *   3. Tailwind:   @theme            utilities (bg-primary, text-title, rounded-lg, shadow-md …)
+ *   Copied from the Amaru website (website/app/styles/foundations.css); keep the two in step.
+ *
+ * Theme switching (src/lib/theme.tsx and public/theme-boot.js) puts `light` or `dark` on <html>.
+ * The same classes on any element scope a theme locally, as the foundations page does.
+ * Reference: the website page /design-system/foundations.
+ */
+
+/* 1. Brand colors ---------------------------------------------------------- */
+:root {
+  --amaru-obsidian: #080f12;
+  --amaru-forest: #103b3a;
+  --amaru-teal: #176c68;
+  --amaru-emerald: #29958a;
+  --amaru-bronze: #a87332;
+  --amaru-gold: #d5a653;
+  --amaru-pale-gold: #ebd3a2;
+  --amaru-ivory: #f4ebdd;
+}
+
+/* 2. Semantic colors: light ------------------------------------------------- */
+:root,
+.light {
+  color-scheme: light;
+
+  --background: #f8f7f3;
+  --foreground: #172522;
+  --canvas: #ffffff;
+  --card: #ffffff;
+  --card-foreground: #172522;
+  --popover: #ffffff;
+  --popover-foreground: #172522;
+  --primary: var(--amaru-teal);
+  --primary-foreground: #ffffff;
+  --secondary: #e9efeb;
+  --secondary-foreground: #294b44;
+  --muted: #eeefea;
+  /* Adjusted from #68766F (4.12–4.44:1) to reach 4.5:1 on background, muted and sidebar. */
+  --muted-foreground: #626f69;
+  --accent: #f1e5cc;
+  --accent-foreground: #75501f;
+  --destructive: #c33d42;
+  --success: #26734b;
+  /* Adjusted from #A87332 (bronze, 3.79:1) to reach 4.5:1 as text. */
+  --warning: #92642b;
+  /* Adjusted from #247D91 (4.43:1) to reach 4.5:1 as text. */
+  --info: #22778a;
+  /* Decorative separators: deliberately below 3:1 (they convey no information). */
+  --border: #e3e3d9;
+  /* Adjusted from #DADFD8 (1.26:1) to reach 3:1, so form control boundaries are visible. */
+  --input: #8c8f8b;
+  --ring: var(--amaru-emerald);
+
+  --sidebar: #f0f1ea;
+  --sidebar-foreground: #172522;
+  --sidebar-primary: var(--amaru-teal);
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e9efeb;
+  --sidebar-accent-foreground: #294b44;
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+
+  --shadow-color-sm: rgb(0 0 0 / 0.07);
+  --shadow-color-md: rgb(0 0 0 / 0.1);
+  --shadow-color-lg: rgb(0 0 0 / 0.13);
+}
+
+/* 2. Semantic colors: dark -------------------------------------------------- */
+.dark {
+  color-scheme: dark;
+
+  --background: #0b1215;
+  --foreground: #e9e6dc;
+  --canvas: #080e10;
+  --card: #121d20;
+  --card-foreground: #e9e6dc;
+  --popover: #182629;
+  --popover-foreground: #e9e6dc;
+  --primary: var(--amaru-emerald);
+  --primary-foreground: #071513;
+  --secondary: #1c302f;
+  --secondary-foreground: #c2dad2;
+  --muted: #1b2527;
+  --muted-foreground: #9aa9a1;
+  --accent: #3b3020;
+  --accent-foreground: var(--amaru-pale-gold);
+  --destructive: #e05b60;
+  --success: #48a879;
+  --warning: var(--amaru-gold);
+  --info: #53a7b8;
+  --border: #293735;
+  /* Adjusted from #30413D (1.75:1) to reach 3:1 for form control boundaries. */
+  --input: #5c6a67;
+  --ring: var(--amaru-gold);
+
+  --sidebar: #10191c;
+  --sidebar-foreground: #e9e6dc;
+  --sidebar-primary: var(--amaru-emerald);
+  --sidebar-primary-foreground: #071513;
+  --sidebar-accent: #1c302f;
+  --sidebar-accent-foreground: #c2dad2;
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+
+  /* Shadows are barely visible on dark surfaces; surface steps (card, popover) carry most of
+     the hierarchy, and shadows are stronger to stay perceptible. */
+  --shadow-color-sm: rgb(0 0 0 / 0.35);
+  --shadow-color-md: rgb(0 0 0 / 0.45);
+  --shadow-color-lg: rgb(0 0 0 / 0.55);
+}
+
+/* Layout and motion (plain variables; no Tailwind namespace) ------------------- */
+:root {
+  /* Page gutter: 16px, 24px from 640px, 32px from 1024px. */
+  --layout-gutter: calc(var(--spacing) * 4);
+  /* Vertical padding of a main page section: 64px, 96px from 1024px. */
+  --layout-section: calc(var(--spacing) * 16);
+
+  --duration-fast: 120ms;
+  --duration-standard: 200ms;
+  --duration-slow: 320ms;
+}
+
+@media (width >= 40rem) {
+  :root {
+    --layout-gutter: calc(var(--spacing) * 6);
+  }
+}
+
+@media (width >= 64rem) {
+  :root {
+    --layout-gutter: calc(var(--spacing) * 8);
+    --layout-section: calc(var(--spacing) * 24);
+  }
+}
+
+/* 3. Tailwind theme --------------------------------------------------------- */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-canvas: var(--canvas);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  /* Font families: self-hosted by @fontsource-variable (see index.css). */
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Elevation. */
+  --shadow-sm: 0 1px 3px var(--shadow-color-sm);
+  --shadow-md: 0 4px 12px var(--shadow-color-md);
+  --shadow-lg: 0 12px 28px var(--shadow-color-lg);
+}
+
+@theme static {
+  /* Typography roles: text-<role> sets size, line height and weight. */
+  --text-display: 3rem;
+  --text-display--line-height: 3.5rem;
+  --text-display--font-weight: 600;
+  --text-title: 2rem;
+  --text-title--line-height: 2.5rem;
+  --text-title--font-weight: 600;
+  --text-heading: 1.5rem;
+  --text-heading--line-height: 2rem;
+  --text-heading--font-weight: 600;
+  --text-subheading: 1.25rem;
+  --text-subheading--line-height: 1.75rem;
+  --text-subheading--font-weight: 600;
+  --text-body-lg: 1.125rem;
+  --text-body-lg--line-height: 1.75rem;
+  --text-body-lg--font-weight: 400;
+  --text-body: 1rem;
+  --text-body--line-height: 1.5rem;
+  --text-body--font-weight: 400;
+  --text-body-sm: 0.875rem;
+  --text-body-sm--line-height: 1.25rem;
+  --text-body-sm--font-weight: 400;
+  --text-control: 0.8125rem;
+  --text-control--line-height: 1.125rem;
+  --text-control--font-weight: 500;
+  --text-label: 0.75rem;
+  --text-label--line-height: 1rem;
+  --text-label--font-weight: 500;
+  --text-caption: 0.6875rem;
+  --text-caption--line-height: 0.875rem;
+  --text-caption--font-weight: 400;
+  --text-code: 0.8125rem;
+  --text-code--line-height: 1.25rem;
+  --text-code--font-weight: 400;
+
+  /* Shape. 2xl continues the scale so it stays larger than xl. */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-2xl: 24px;
+
+  /* Content widths: max-w-content (marketing pages), max-w-prose-content (long text).
+     Documentation widths are Fumadocs' own (article 900px, --fd-layout-width 97rem). */
+  --container-content: 72rem;
+  --container-prose-content: 45rem;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Interaction ------------------------------------------------------------------ */
+@layer base {
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  :disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

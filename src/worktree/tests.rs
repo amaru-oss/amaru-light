@@ -66,8 +66,8 @@ async fn commits_leftovers_and_pushes_to_the_fork() {
     std::fs::write(wt.join("fix.txt"), "fixed\n").unwrap();
     std::fs::create_dir_all(wt.join(".amaru")).unwrap();
     std::fs::write(wt.join(".amaru/result.json"), "{}").unwrap();
-    assert!(ws.commit_leftovers(&wt, "fix").await.unwrap());
-    assert!(!ws.commit_leftovers(&wt, "again").await.unwrap());
+    assert!(commit_everything(&ws, &wt, "fix").await);
+    assert!(!commit_everything(&ws, &wt, "again").await);
     assert_eq!(ws.ahead(&wt, "upstream/main").await.unwrap(), 1);
     let (log, stat) = ws.summary(&wt, "upstream/main").await.unwrap();
     assert_eq!(log.trim(), "- fix");
@@ -99,7 +99,7 @@ async fn stacks_reuses_and_removes_worktrees() {
         .await
         .unwrap();
     std::fs::write(wt.join("fix.txt"), "fixed\n").unwrap();
-    ws.commit_leftovers(&wt, "fix").await.unwrap();
+    ws.commit_leftovers(&wt, "fix", |_| true).await.unwrap();
     let stacked = ws
         .create(&target, "amaru/2-next", "amaru/1-fix")
         .await
@@ -207,7 +207,7 @@ async fn puts_back_remotes_the_agent_changed() {
     assert_remotes(dir.path(), &wt, "bot/app").await;
     // The push checks the remotes too, so a change right before it is undone.
     std::fs::write(wt.join("fix.txt"), "fixed\n").unwrap();
-    ws.commit_leftovers(&wt, "fix").await.unwrap();
+    ws.commit_leftovers(&wt, "fix", |_| true).await.unwrap();
     run(&wt, &["remote", "set-url", "--push", "origin", elsewhere]).await;
     ws.push(&wt, &target, "amaru/1-fix").await.unwrap();
     let remotes = dir.path().join("remotes");
@@ -271,7 +271,7 @@ async fn pushed_branch() -> (Fixture, PathBuf, String) {
         .unwrap();
     assert_eq!(fx.ws.pushed(&wt, branch).await.unwrap(), None);
     std::fs::write(wt.join("fix.txt"), "one\n").unwrap();
-    fx.ws.commit_leftovers(&wt, "one").await.unwrap();
+    fx.ws.commit_leftovers(&wt, "one", |_| true).await.unwrap();
     fx.ws.push(&wt, &fx.target, branch).await.unwrap();
     let first = fx.ws.pushed(&wt, branch).await.unwrap().unwrap();
     (fx, wt, first)
@@ -335,10 +335,69 @@ async fn counts_merge_commits_on_the_branch() {
     let (Fixture { dir: _dir, ws, .. }, wt, _) = pushed_branch().await;
     run(&wt, &["checkout", "--quiet", "-b", "side", "HEAD~1"]).await;
     std::fs::write(wt.join("other.txt"), "x\n").unwrap();
-    ws.commit_leftovers(&wt, "other").await.unwrap();
+    ws.commit_leftovers(&wt, "other", |_| true).await.unwrap();
     run(&wt, &["checkout", "--quiet", "amaru/1-fix"]).await;
     assert_eq!(ws.merges(&wt, "upstream/main").await.unwrap(), 0);
     let merge = ["merge", "--quiet", "--no-edit", "side"];
     run(&wt, &[&ID[..], &merge[..]].concat()).await;
     assert_eq!(ws.merges(&wt, "upstream/main").await.unwrap(), 1);
+}
+
+async fn commit_everything(ws: &Workspace, wt: &Path, message: &str) -> bool {
+    let leftovers = ws.commit_leftovers(wt, message, |_| true).await.unwrap();
+    leftovers.committed
+}
+
+async fn new_branch(ws: &Workspace, target: &Target) -> PathBuf {
+    let branch = "amaru/1-fix";
+    ws.create(target, branch, "upstream/main").await.unwrap()
+}
+
+#[tokio::test]
+async fn commits_only_the_new_files_of_the_change() {
+    let Fixture {
+        dir: _d,
+        ws,
+        target,
+    } = fixture().await;
+    let wt = new_branch(&ws, &target).await;
+    std::fs::write(wt.join("fix.txt"), "fixed\n").unwrap();
+    std::fs::write(wt.join("build.log"), "noise\n").unwrap();
+    std::fs::write(wt.join("README"), "changed by a tool\n").unwrap();
+    let only_fix = |f: &str| f == "fix.txt";
+    let leftovers = ws.commit_leftovers(&wt, "fix", only_fix).await.unwrap();
+    assert!(leftovers.committed);
+    assert_eq!(leftovers.left, ["build.log"]);
+    assert_eq!(ws.untracked(&wt).await.unwrap(), ["build.log"]);
+    let changed = ws.changed(&wt, "upstream/main").await.unwrap();
+    assert_eq!(changed, ["README", "fix.txt"]);
+}
+
+#[tokio::test]
+async fn leaves_files_out_of_the_branch() {
+    let Fixture {
+        dir: _d,
+        ws,
+        target,
+    } = fixture().await;
+    let wt = new_branch(&ws, &target).await;
+    std::fs::write(wt.join("fix.txt"), "fixed\n").unwrap();
+    std::fs::write(wt.join("README"), "changed by a tool\n").unwrap();
+    commit_everything(&ws, &wt, "fix").await;
+    let leave = async |file: &str| {
+        let files = [file.to_owned()];
+        ws.leave_out(&wt, "upstream/main", &files, "out")
+            .await
+            .unwrap()
+    };
+    assert!(leave("README").await);
+    assert_eq!(ws.changed(&wt, "upstream/main").await.unwrap(), ["fix.txt"]);
+    assert_eq!(std::fs::read_to_string(wt.join("README")).unwrap(), "hi\n");
+    assert!(leave("fix.txt").await);
+    assert!(ws.changed(&wt, "upstream/main").await.unwrap().is_empty());
+    assert!(
+        wt.join("fix.txt").exists(),
+        "a new file stays in the worktree"
+    );
+    assert!(!leave("fix.txt").await);
 }

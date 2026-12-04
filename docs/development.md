@@ -10,11 +10,13 @@ in [releasing.md](releasing.md).
   release as the Rust stage of the `Containerfile` and `RUST_TOOLCHAIN` in
   `coding-bot/Containerfile`.
 - A C compiler, for the bundled SQLite.
+- Node.js 22 or later, for the web page (`make web`).
 - Podman or Docker, for the image checks.
 
 ## Build
 
 ```sh
+make web            # the web page, built into web/dist
 make install        # target/release/amaru and target/release/amaru-guard
 make package        # dist/amaru-<version>-<target>.tar.gz for the host
 make image          # localhost/amaru-light:latest
@@ -37,10 +39,11 @@ at a `libonnxruntime.so` 1.20 at run time.
 
 ```sh
 make check          # cargo fmt --check, clippy -D warnings, cargo test
+make web-check      # the web page: type check, lint, format check, tests, build
 make image-check    # build the base image and run scripts/test-image.sh in it
 ```
 
-`make check` is what CI runs. Run `make image-check` when you change the
+`make check` and `make web-check` are what CI runs. Run `make image-check` when you change the
 `Containerfile`, `packaging/container-entrypoint.sh` or anything the image
 copies.
 
@@ -78,8 +81,27 @@ make doctor CONFIG=~/amaru/amaru.yaml
 make serve CONFIG=~/amaru/amaru.yaml
 ```
 
-The web page is served from `web/` (`index.html`, `app.js`, `app.css`),
-embedded in the binary by `src/web/assets.rs`.
+## The web page
+
+The page lives in `web/`: React, TypeScript, TanStack Router, Query, Table
+and Form, Tailwind CSS and Radix UI, with the design tokens of the Amaru
+website (`web/src/styles/foundations.css`). `make web` builds it into
+`web/dist`, and the next `cargo build` embeds that folder
+(`src/web/assets.rs`). `make install`, `make package` and the container
+image build it first. A binary built without `web/dist` serves a short note
+in its place; the API works either way.
+
+To work on the page, start a daemon (`make serve CONFIG=...`) and run
+`make web-dev`: the page reloads on every change and sends its API requests
+to the daemon on `127.0.0.1:8765` (set `AMARU_URL` for another address). A
+debug build of the daemon reads `web/dist` from disk, so `npm run build` is
+enough to see a change there too.
+
+The daemon sends a strict content security policy: scripts and styles only
+from the page itself, plus a `<style>` element that carries a nonce, new on
+every load, which the dialogs need. The API's shapes are in
+`web/src/lib/api/types.ts`; keep them in step with the Rust structs in
+`src/web/`.
 
 ## Prompts
 

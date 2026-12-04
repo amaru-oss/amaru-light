@@ -1096,3 +1096,86 @@ async fn a_restart_during_a_fix_goes_back_to_the_agent() {
     let runs = std::fs::read_to_string(&log).unwrap();
     assert_eq!(runs, "build\ntests\ntests\nbuild\ntests\ntests\n");
 }
+
+/// The files of the branch `branch` on the upstream repository.
+async fn pushed_files(fake: &Fake, branch: &str) -> String {
+    fake.upstream_git(&["ls-tree", "-r", "--name-only", branch])
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_agent_takes_unrelated_files_out_before_the_push() {
+    let fake = Fake::new("").await;
+    std::fs::write(fake.dir.path().join("agent/stray"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let prompts = fake.prompts();
+    let scope = prompts
+        .iter()
+        .find(|p| p.contains("must hold only your change"))
+        .expect("the agent was asked about the files");
+    assert!(scope.contains("- `notes.md`"), "{scope}");
+    assert!(scope.contains("- `build.log`"), "{scope}");
+    let files = pushed_files(&fake, "amaru/1-add-a-feature").await;
+    assert!(files.contains("feature.txt"), "{files}");
+    assert!(
+        !files.contains("notes.md") && !files.contains("build.log"),
+        "{files}"
+    );
+    assert!(ticket.scope.unrelated.contains(&"build.log".to_owned()));
+    assert_eq!(ticket.scope.turns, 0);
+    let worktree = ticket.worktree.unwrap();
+    assert_eq!(file(&worktree, "build.log"), "noise\n");
+}
+
+#[tokio::test]
+async fn amaru_takes_out_what_the_agent_leaves_on_the_branch() {
+    let fake = Fake::new("").await;
+    std::fs::write(fake.dir.path().join("agent/stray"), "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/stubborn-stray"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let asked = fake
+        .prompts()
+        .iter()
+        .filter(|p| p.contains("must hold only your change"))
+        .count();
+    assert_eq!(asked, 2);
+    let files = pushed_files(&fake, "amaru/1-add-a-feature").await;
+    assert!(files.contains("feature.txt"), "{files}");
+    assert!(!files.contains("notes.md"), "{files}");
+    let log = fake
+        .upstream_git(&["log", "--format=%s", "amaru/1-add-a-feature"])
+        .await
+        .unwrap();
+    assert!(
+        log.contains("Leave out files unrelated to the change"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn keeps_a_file_the_agent_says_belongs() {
+    let fake = Fake::new("").await;
+    std::fs::write(fake.dir.path().join("agent/stray"), "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/keep-stray"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(ticket.scope.files.contains(&"notes.md".to_owned()));
+    let files = pushed_files(&fake, "amaru/1-add-a-feature").await;
+    assert!(
+        files.contains("notes.md") && !files.contains("build.log"),
+        "{files}"
+    );
+}
+
+#[tokio::test]
+async fn never_takes_out_the_whole_change_of_an_agent_that_lists_no_files() {
+    let fake = Fake::new("").await;
+    std::fs::write(fake.dir.path().join("agent/no-files"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let files = pushed_files(&fake, "amaru/1-add-a-feature").await;
+    assert!(files.contains("feature.txt"), "{files}");
+}

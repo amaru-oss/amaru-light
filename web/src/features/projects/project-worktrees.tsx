@@ -1,0 +1,88 @@
+import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { HardDrive } from 'lucide-react'
+import { ErrorState } from '@/components/app/page'
+import { Badge } from '@/components/ui/badge'
+import { Skeleton } from '@/components/ui/skeleton'
+import { USAGE } from '@/features/disk/disk-page'
+import { worktreesQuery } from '@/lib/api/queries'
+import type { Worktree } from '@/lib/api/types'
+import { size } from '@/lib/format'
+import { spanLabel } from '@/lib/settings'
+import { useProject } from './project-context'
+import { Section } from './section'
+
+/** The project's worktrees on disk, largest first. */
+export function projectWorktrees(all: Worktree[] | undefined, repo: string): Worktree[] {
+  return (all ?? [])
+    .filter((w) => w.repo.toLowerCase() === repo.toLowerCase())
+    .toSorted((a, b) => b.bytes - a.bytes)
+}
+
+export function ProjectWorktrees() {
+  const { project: p } = useProject()
+  const query = useQuery(worktreesQuery)
+  const mine = projectWorktrees(query.data?.worktrees, p.repo)
+  const total = mine.reduce((n, w) => n + w.bytes, 0)
+  const keep = p.settings.workspace.keep_blocked
+  return (
+    <Section
+      icon={HardDrive}
+      title="Worktrees"
+      description={
+        <>
+          {keep === 'forever'
+            ? 'Blocked tickets keep their worktree until they end.'
+            : `Blocked tickets keep their worktree for ${spanLabel(keep)}.`}{' '}
+          <Link to="/disk" className="text-primary hover:underline">
+            Free space on the Disk page
+          </Link>
+          .
+        </>
+      }
+    >
+      {query.isPending ? (
+        <Skeleton className="h-24" />
+      ) : query.isError ? (
+        <ErrorState error={query.error} retry={() => void query.refetch()} />
+      ) : !mine.length ? (
+        <p className="text-body-sm text-muted-foreground">No worktrees on disk.</p>
+      ) : (
+        <>
+          <p className="mb-2 text-label text-muted-foreground">
+            {mine.length} {mine.length === 1 ? 'worktree' : 'worktrees'}, {size(total)}
+          </p>
+          <ul className="flex flex-col divide-y divide-border">
+            {mine.map((w) => (
+              <li key={w.path} className="flex items-center gap-3 py-2">
+                <div className="flex min-w-0 flex-1 flex-col">
+                  {w.ticket ? (
+                    <Link
+                      to="/tickets/$id"
+                      params={{ id: w.ticket }}
+                      className="truncate font-mono text-control text-primary hover:underline"
+                    >
+                      {w.reference}
+                    </Link>
+                  ) : (
+                    <span className="text-control">No ticket</span>
+                  )}
+                  <span
+                    className="truncate font-mono text-caption text-muted-foreground"
+                    title={w.path}
+                  >
+                    {w.path}
+                  </span>
+                </div>
+                <Badge tone={USAGE[w.usage].tone}>{USAGE[w.usage].label}</Badge>
+                <span className="w-20 text-right tabular-nums">{size(w.bytes)}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </Section>
+  )
+}
+
+/** One project: its tickets, agents, activity, worktrees and settings. */

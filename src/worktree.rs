@@ -32,6 +32,24 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
     process::capture("git", args, cwd, GIT_TIMEOUT).await
 }
 
+/// The non-empty lines of git output.
+fn lines(out: &str) -> Vec<String> {
+    out.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What `Workspace::commit_leftovers` did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Leftovers {
+    /// Whether it made a commit.
+    pub committed: bool,
+    /// New files it left uncommitted, as not part of the change.
+    pub left: Vec<String>,
+}
+
 impl Workspace {
     pub fn new(state_dir: &Path) -> Self {
         Self {
@@ -178,18 +196,96 @@ impl Workspace {
         out.trim().parse().context("unexpected rev-list output")
     }
 
-    /// Commit anything the agent left uncommitted; true when a commit was made.
-    pub async fn commit_leftovers(&self, worktree: &Path, message: &str) -> Result<bool> {
-        if git(worktree, &["status", "--porcelain"])
-            .await?
-            .trim()
-            .is_empty()
-        {
-            return Ok(false);
+    /// Commit what the agent left uncommitted that belongs to the change:
+    /// every change to a file git tracks, and the new files `belongs`
+    /// accepts. Other new files, such as build output, logs or scratch
+    /// notes, stay in the worktree uncommitted.
+    pub async fn commit_leftovers(
+        &self,
+        worktree: &Path,
+        message: &str,
+        belongs: impl Fn(&str) -> bool,
+    ) -> Result<Leftovers> {
+        git(worktree, &["add", "--update"]).await?;
+        let mut left = Vec::new();
+        for file in self.untracked(worktree).await? {
+            if belongs(&file) {
+                git(worktree, &["add", "--", &file]).await?;
+            } else {
+                left.push(file);
+            }
         }
-        git(worktree, &["add", "--all"]).await?;
-        git(worktree, &["commit", "--quiet", "-m", message]).await?;
-        Ok(true)
+        let staged = git(worktree, &["diff", "--cached", "--quiet"])
+            .await
+            .is_err();
+        if staged {
+            git(worktree, &["commit", "--quiet", "-m", message]).await?;
+        }
+        Ok(Leftovers {
+            committed: staged,
+            left,
+        })
+    }
+
+    /// New files in the worktree that git does not track or ignore.
+    pub async fn untracked(&self, worktree: &Path) -> Result<Vec<String>> {
+        let args = [
+            "-c",
+            "core.quotePath=off",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+        ];
+        Ok(lines(&git(worktree, &args).await?))
+    }
+
+    /// Files the branch adds, changes or deletes since it left `base_ref`:
+    /// the files of its pull request. A rename counts as both names.
+    pub async fn changed(&self, worktree: &Path, base_ref: &str) -> Result<Vec<String>> {
+        let range = format!("{base_ref}...HEAD");
+        let args = [
+            "-c",
+            "core.quotePath=off",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            &range,
+        ];
+        Ok(lines(&git(worktree, &args).await?))
+    }
+
+    /// Take `files` out of the branch with one commit, so that its pull
+    /// request no longer changes them: each goes back to how it is where
+    /// the branch left `base_ref`, and one that is new there stops being
+    /// tracked but stays in the worktree. True when a commit was made.
+    pub async fn leave_out(
+        &self,
+        worktree: &Path,
+        base_ref: &str,
+        files: &[String],
+        message: &str,
+    ) -> Result<bool> {
+        let fork = git(worktree, &["merge-base", base_ref, "HEAD"]).await?;
+        let fork = fork.trim();
+        for file in files {
+            let spec = format!("{fork}:{file}");
+            if git(worktree, &["cat-file", "-e", &spec]).await.is_ok() {
+                git(worktree, &["checkout", fork, "--", file]).await?;
+            } else {
+                git(
+                    worktree,
+                    &["rm", "--cached", "--quiet", "--ignore-unmatch", "--", file],
+                )
+                .await?;
+            }
+        }
+        let staged = git(worktree, &["diff", "--cached", "--quiet"])
+            .await
+            .is_err();
+        if staged {
+            git(worktree, &["commit", "--quiet", "-m", message]).await?;
+        }
+        Ok(staged)
     }
 
     /// Push the worktree's HEAD to `branch` on `origin`, after making sure

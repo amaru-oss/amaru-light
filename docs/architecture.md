@@ -51,6 +51,14 @@ general workflow engine.
 5. **Every stop is explained on the ticket.**
 6. **Typed configuration.** Every settings struct uses
    `deny_unknown_fields`, so an unknown key fails at startup.
+7. **The pull request holds only the change.** The agent lists in `files`
+   every path the branch adds, changes or deletes. The daemon commits the
+   changes to tracked files and only the new files listed, so build output,
+   logs and notes stay in the worktree. Before every push it sends back any
+   file the branch changes that is not listed (`prompts/scope.md`), at most
+   twice per push, then takes out what is left itself with a commit "Leave
+   out files unrelated to the change", unless no file of the branch is
+   listed. A branch that changed on the way goes through the checks again.
 
 ## Components
 

@@ -5,6 +5,7 @@ You own and decide:
 - The details the issue leaves open. Pick the reasonable choice, and list it under "assumptions" in the result file: Amaru shows it to the reviewer in the pull request.
 - The code, the tests and the project's build and checks. Run them and fix what fails.
 - The branch and its history, kept linear on top of `{{base}}`. When asked to, or when it conflicts with `{{base}}`, rebase onto `{{base}}` and resolve the conflicts yourself. Never merge `{{base}}` into the branch, and never leave a rebase or a merge unfinished.
+- What the branch holds: only the files of your change. Stage them by name, never with `git add -A`, `git add .` or `git commit -a`; build output, logs, caches, scratch notes and files your tools made stay out of your commits. List the files of the change under "files" in the result file: Amaru asks you about any other file before it pushes.
 
 Amaru does for you, so you never do:
 
