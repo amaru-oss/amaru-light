@@ -68,7 +68,7 @@ general workflow engine.
 | Lifecycle | One ticket's steps, its session and review rounds | `src/lifecycle/` |
 | Ticket source | List, claim, comment on and label issues; dependencies | GitHub through `gh`, Jira through its REST API and `curl` (`src/forge/`) |
 | Forge | Push branches, open pull requests, read reviews and checks, reply | GitHub through `gh` (`src/forge/github.rs`) |
-| Agent drivers | Start and resume sessions, stream events, cancel | Claude Code, Codex and IBM Bob (`src/agent/`) |
+| Agent drivers | Start and resume sessions, stream events, cancel | Claude Code, Codex, IBM Bob and OpenCode (`src/agent/`) |
 | Workspace | Mirror clone, one worktree per ticket, retention | Git worktrees (`src/worktree.rs`, `src/cleanup.rs`) |
 | Checks | The project's commands, with timeouts | `sh -c` (`src/checks.rs`) |
 | Store | Tickets, states, session IDs and the event log | SQLite (`src/db.rs`) |
@@ -139,7 +139,7 @@ rebases and CI fixes are in `src/lifecycle/review.rs`; directions from
 | `actions.rs` | What a person can do to tickets, shared by the CLI and the web interface |
 | `scheduler.rs`, `scheduler/` | Intake, the run loop, keeping tickets in step with GitHub, taking work only for signed-in agents |
 | `lifecycle/` | Steps, turns, review rounds, analysis, guidance, screening |
-| `agent/` | Claude Code, Codex and IBM Bob drivers |
+| `agent/` | Claude Code, Codex, IBM Bob and OpenCode drivers |
 | `forge/` | GitHub issues and pull requests through `gh`, Jira issues through `curl` |
 | `contract.rs`, `prompts.rs` | The result file and the prompts |
 | `worktree.rs`, `cleanup.rs` | Mirror clone, worktrees, disk retention and `amaru clean` |

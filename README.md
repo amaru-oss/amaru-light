@@ -2,7 +2,7 @@
 
 A personal daemon that turns GitHub issues, or Jira issues, into pull
 requests. It claims issues, works each one in a single agent CLI session
-(Claude Code, Codex or IBM Bob), runs the project's checks, opens a pull
+(Claude Code, Codex, IBM Bob or OpenCode), runs the project's checks, opens a pull
 request and keeps fixing it from review feedback and CI until you merge it.
 It never merges.
 
