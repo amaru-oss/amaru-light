@@ -120,6 +120,7 @@ through `.git/info/exclude`):
   "summary": "what changed and why",
   "complete": true,
   "assumptions": ["choices made where the issue was silent"],
+  "files": ["every path the branch adds, changes or deletes for the change"],
   "blocker": {"kind": "decision | access | external | unsafe", "detail": "what a person must do", "tried": ["..."]},
   "question": "only for needs_clarification",
   "replies": [{"thread_id": "...", "body": "how it was addressed"}]
@@ -134,6 +135,19 @@ handles (pushing, pull requests, rebases, conflicts, checks that only run
 after the push), gets a challenge turn in the same session, at most twice,
 before the ticket blocks with the agent's reason. The assumptions go into
 the pull request body under "Decisions to review".
+
+The `files` keep the pull request to the change. Amaru commits, of what the
+agent left uncommitted, the changes to tracked files and only the new files it
+listed: build output, logs and scratch notes stay in the worktree. Before
+every push it compares the branch with its base, and sends back to the agent
+any file the branch changes, or that is new in the worktree, that the agent
+did not list (`prompts/scope.md`), at most twice per push. The agent keeps
+what belongs and lists it, and rewrites its own commits to take out the rest.
+What it still leaves on the branch, Amaru takes out itself with a commit
+"Leave out files unrelated to the change" (a new file stops being tracked
+but stays in the worktree), unless the agent listed none of the branch's
+files, which would drop the whole change. A branch that changed on the way
+goes through the checks again before it is pushed.
 
 ## Review
 

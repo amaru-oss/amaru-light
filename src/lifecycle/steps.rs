@@ -135,15 +135,6 @@ impl Job<'_> {
         Ok(())
     }
 
-    pub(super) async fn commit_leftovers(&self, message: &str) -> Result<()> {
-        let worktree = self.worktree()?;
-        self.svc
-            .workspace
-            .commit_leftovers(&worktree, message)
-            .await?;
-        Ok(())
-    }
-
     /// The state after the checks pass.
     fn after_checks(&self) -> State {
         let review = self.project.review.self_review != SelfReview::Off;
@@ -366,6 +357,7 @@ impl Job<'_> {
         self.ensure_remotes().await?;
         self.push_branch(&target, &branch).await?;
         self.ticket.rebase_turns = 0;
+        self.ticket.scope.turns = 0;
         let pr = self.ensure_pr(&target, &branch).await?;
         let known = self.ticket.pr_number == Some(pr.number);
         self.ticket.pr_number = Some(pr.number);
@@ -393,6 +385,9 @@ impl Job<'_> {
             .await?;
         if self.ticket.pr_number.is_none() {
             self.require_commits().await?;
+        }
+        if let Some(next) = Box::pin(self.keep_to_the_change()).await? {
+            return Ok(Some(next));
         }
         Box::pin(self.freshen()).await
     }

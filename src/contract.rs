@@ -19,6 +19,7 @@ pub const INSTRUCTIONS: &str = r#"When you finish, write the file `.amaru/result
   "summary": "what you changed and why, in a few sentences",
   "complete": true or false,
   "assumptions": ["each decision you made that the issue left open"],
+  "files": ["every file of the change: each path the branch adds, changes or deletes"],
   "blocker": {"kind": "decision" | "access" | "external" | "unsafe", "detail": "what a person must do", "tried": ["what you tried"]},
   "question": "only for needs_clarification: the question for the issue author",
   "replies": [{"thread_id": "id from the feedback list", "body": "how you addressed it"}]
@@ -38,6 +39,11 @@ pub const INSTRUCTIONS: &str = r#"When you finish, write the file `.amaru/result
 - "needs_clarification": a "decision" blocker the issue author can settle; ask one precise
   question. When a reasonable default exists, take it and list it in "assumptions" instead.
 - "assumptions": the choices you made where the issue was silent or ambiguous; [] when none.
+- "files": the paths, relative to the repository root, of every file that belongs to the change:
+  the files its pull request adds, changes or deletes (a directory ending in "/" covers what is
+  in it). Leave out build output, logs, caches, scratch notes and other files your tools made.
+  Before it pushes, Amaru commits only these files, and sends back to you any other file the
+  branch changes.
 - "complete": true only if every requirement of the issue is met.
 - "blocker": only with "blocked" or "needs_clarification"; otherwise leave it out.
 - "replies": only when you addressed review feedback; otherwise [].
@@ -89,6 +95,8 @@ pub struct Report {
     pub complete: bool,
     #[serde(default)]
     pub assumptions: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
     #[serde(default)]
     pub blocker: Option<Blocker>,
     #[serde(default)]

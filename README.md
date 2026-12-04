@@ -37,6 +37,11 @@ any step → BLOCKED (with the reason on the issue) → resumes when unblocked
   `.amaru/result.json` (done, blocked or needs clarification, with a summary,
   the assumptions it made and, to stop, a blocker). The daemon reads it
   instead of parsing the agent's output.
+- **Only the change in the pull request.** The agent lists the files of its
+  change in the result file and stages them by name. Amaru commits only
+  those of the files it left behind, and before every push it sends back to
+  the agent any other file the branch changes, such as build output, logs or
+  scratch notes; what the agent still leaves there, Amaru takes out itself.
 - **A senior engineer, not an intern.** Every turn starts with the agent's
   role ([prompts/role.md](prompts/role.md)): it owns the issue until it
   merges, decides what the issue leaves open and lists it under

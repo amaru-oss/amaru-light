@@ -212,6 +212,27 @@ pub struct Ticket {
     /// restarted daemon resumes them rather than running them all again.
     #[serde(default)]
     pub checks: Option<Box<crate::checks::Progress>>,
+    /// What belongs to the change and what does not; boxed, as every step
+    /// moves the ticket around.
+    #[serde(default)]
+    pub scope: Box<Scope>,
+}
+
+/// The files of a ticket's change, as the agent reported them.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Scope {
+    /// Files the agent said belong to the change: the files its pull
+    /// request may add, change or delete.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Files the agent or Amaru left out of the change as unrelated, such
+    /// as build output or scratch notes, so they are not asked about again.
+    #[serde(default)]
+    pub unrelated: Vec<String>,
+    /// Turns the agent was given to keep unrelated files out of the branch,
+    /// since the branch was last pushed.
+    #[serde(default)]
+    pub turns: u32,
 }
 
 /// Review feedback the agent is addressing, until it is pushed and answered.

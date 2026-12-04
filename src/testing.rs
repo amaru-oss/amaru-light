@@ -81,7 +81,20 @@ case "$prompt" in
     echo '{"status":"done","summary":"Rebased"}' > .amaru/result.json ;;
   *"received this feedback"*) echo renamed > feature.txt; c commit -qam rename
     echo '{"status":"done","summary":"Renamed","replies":[{"thread_id":"line-7","body":"renamed"}]}' > .amaru/result.json ;;
+  *"must hold only your change"*) if [ -f "$dir/keep-stray" ]; then
+      echo '{"status":"done","summary":"It belongs","files":["notes.md"]}' > .amaru/result.json
+    else
+      if [ ! -f "$dir/stubborn-stray" ]; then c rm -q --cached notes.md; c commit -q --amend --no-edit; fi
+      echo '{"status":"done","summary":"Took out the notes"}' > .amaru/result.json
+    fi ;;
 esac
+if [ -f "$dir/stray" ] && [ ! -f notes.md ]; then
+  echo scratch > notes.md; c add notes.md; c commit -q --amend --no-edit
+  echo noise > build.log
+fi
+if [ ! -f "$dir/no-files" ] && [ -f .amaru/result.json ] && ! grep -q '"files"' .amaru/result.json; then
+  sed -i 's/^{/{"files":["feature.txt","fixed.txt","tests.txt","second.txt","guided.txt"],/' .amaru/result.json
+fi
 echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
 echo '{"type":"result","is_error":false,"result":"ok","session_id":"sess-1"}'
 "#;
