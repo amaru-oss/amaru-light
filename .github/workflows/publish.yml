@@ -239,6 +239,10 @@ jobs:
           version: 1.26.0
           arguments: full-release ${{ inputs.dry-run && '--dry-run' || '' }}
 
+      - name: Show the release notes
+        if: always()
+        run: cat out/jreleaser/release/CHANGELOG.md || true
+
       - name: Upload the JReleaser output
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
