@@ -20,7 +20,6 @@ on:
         type: boolean
         default: false
   push:
-    branches: ['claude/project-thread-yf3cef']
     tags:
       - '[0-9]+.[0-9]+.[0-9]+'
 
@@ -40,6 +39,6 @@ jobs:
       packages: write
     secrets: inherit
     with:
-      version: ${{ inputs.version || '0.1.0' }}
+      version: ${{ inputs.version || github.ref_name }}
       channel: release
-      dry-run: true
+      dry-run: ${{ inputs.dryRun || false }}
