@@ -1,4 +1,4 @@
-//! Typed configuration for the v2 daemon.
+//! Typed configuration for the daemon.
 //!
 //! Two kinds of YAML files exist: one daemon file per machine and one
 //! project file per repository. Both reject unknown keys, so a typo is an

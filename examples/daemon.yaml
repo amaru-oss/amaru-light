@@ -30,7 +30,7 @@ projects:
 # The prompt guard checks issue text and review comments with a local
 # classifier before an agent reads them. It is on unless `enabled: false`;
 # the first start downloads its model (about 300 MB) into
-# ~/.cache/amaru-guard. See docs/prompt-guard.md.
+# ~/.cache/amaru-guard. See the prompt guard page of the documentation.
 # guard:
 #   enabled: true
 #   config: guard.yaml        # the guard's own settings, relative to this file
