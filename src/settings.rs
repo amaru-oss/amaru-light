@@ -228,6 +228,7 @@ pub enum DriverKind {
     Claude,
     Codex,
     Bob,
+    #[serde(rename = "opencode")]
     OpenCode,
 }
 
