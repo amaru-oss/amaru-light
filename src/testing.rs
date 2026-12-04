@@ -4,8 +4,8 @@
 use crate::{
     db::Store,
     forge::{
-        Feedback, Forge, ForkError, Issue, NewPullRequest, PullRequest, Reaction, Selector, Target,
-        TicketSource,
+        Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, PullRequest, Reaction,
+        Selector, Target, TicketSource,
     },
     lifecycle::Services,
     process,
@@ -118,6 +118,16 @@ pub struct Denied {
     pub reactions: bool,
 }
 
+/// How a pull request ended, if it did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ending {
+    #[default]
+    Open,
+    Merged,
+    /// Closed without merging.
+    Closed,
+}
+
 #[derive(Debug, Default)]
 pub struct ForgeState {
     pub comments: Vec<(u64, String)>,
@@ -127,7 +137,7 @@ pub struct ForgeState {
     pub replies: Vec<(String, String)>,
     /// Feedback ids reacted to, in order.
     pub reactions: Vec<String>,
-    pub merged: bool,
+    pub ending: Ending,
     /// Refuse the fork, as when it is not a fork of the upstream repository.
     pub fork_unusable: bool,
     /// Calls the forge refuses, as for a bot without write access.
@@ -145,6 +155,8 @@ pub struct ForgeState {
     /// Whether the pull request can merge into its base: `Some(false)`
     /// when it conflicts.
     pub mergeable: Option<bool>,
+    /// Comments people made on issues, by issue number.
+    pub issue_comments: Vec<(u64, IssueComment)>,
 }
 
 #[derive(Debug, Default)]
@@ -158,7 +170,7 @@ impl FakeForge {
         self.state().feedback.push(f);
     }
     pub fn merge(&self) {
-        self.state().merged = true;
+        self.state().ending = Ending::Merged;
     }
     pub fn set_blocked_by(&self, number: u64, by: Vec<u64>) {
         self.update_issue(number, |i| i.blocked_by = by);
@@ -186,14 +198,17 @@ impl FakeForge {
         })
     }
     fn pr_for(&self, index: usize) -> PullRequest {
-        let merged = self.state().merged;
+        let state = self.state();
+        let (ending, mergeable) = (state.ending, state.mergeable);
+        let merged = ending == Ending::Merged;
+        drop(state);
         PullRequest {
             number: 100 + index as u64,
             url: format!("https://example.com/pr/{}", 100 + index),
-            open: !merged,
+            open: ending == Ending::Open,
             merged,
             head_sha: "abc".into(),
-            mergeable: self.state().mergeable,
+            mergeable,
         }
     }
 }
@@ -245,6 +260,11 @@ impl TicketSource for FakeForge {
             .labels
             .retain(|l| *l != (number, label.to_owned()));
         Ok(())
+    }
+    async fn comments_since(&self, _: &str, number: u64, _: &str) -> Result<Vec<IssueComment>> {
+        let state = self.state();
+        let on = state.issue_comments.iter().filter(|(n, _)| *n == number);
+        Ok(on.map(|(_, c)| c.clone()).collect())
     }
 }
 

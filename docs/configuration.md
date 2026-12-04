@@ -284,7 +284,7 @@ started itself, for example by keeping its run id under
 | `self` | `off` | Self-review before the pull request opens: `off`, `same_agent` (the ticket's own session reviews the diff) or `other_agent` (a fresh session of `reviewer_agent`). |
 | `reviewer_agent` | none | Needed when `self` is `other_agent`. |
 | `respond` | `true` | Act on review comments and change requests on the pull request, and rebase a pull request that conflicts with its base branch. |
-| `reviewers` | `[]` | Only feedback from these logins reaches the agent. With an empty list, no human feedback does. |
+| `reviewers` | `[]` | Only feedback from these logins reaches the agent. With an empty list, no human feedback does. A comment from one of them on the issue of a blocked ticket, made after it stopped, resumes the ticket with the comment as guidance (GitHub issues only). |
 | `max_rounds` | `5` | Review rounds before the ticket blocks. |
 | `fix_ci` | `true` | Treat failing CI check runs on the pull request as feedback. |
 | `reaction` | `thumbs_up` | The emoji the bot puts on each review and comment it picks up, so the reviewer sees it is being addressed: `thumbs_up`, `eyes`, `heart`, `rocket`, `hooray`, `laugh`, or `off` for none. Each one gets a single reaction, and a refused reaction does not stop the ticket. |

@@ -143,6 +143,26 @@ pub trait TicketSource: Send + Sync {
     async fn comment(&self, repo: &str, number: u64, body: &str) -> Result<()>;
     async fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<()>;
     async fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<()>;
+    /// Comments on the issue made after `since`, an RFC 3339 time, oldest
+    /// first. A tracker that cannot tell who wrote a comment returns none.
+    async fn comments_since(
+        &self,
+        _repo: &str,
+        _number: u64,
+        _since: &str,
+    ) -> Result<Vec<IssueComment>> {
+        Ok(Vec::new())
+    }
+}
+
+/// A comment on an issue.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IssueComment {
+    pub id: String,
+    pub author: String,
+    pub body: String,
+    /// When it was made, as an RFC 3339 time.
+    pub created_at: String,
 }
 
 /// The fork of a target cannot be used, and retrying will not change that:
@@ -272,6 +292,15 @@ impl TicketSource for Trackers {
     async fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
         let (source, repo) = self.of(repo);
         source.remove_label(repo, number, label).await
+    }
+    async fn comments_since(
+        &self,
+        repo: &str,
+        number: u64,
+        since: &str,
+    ) -> Result<Vec<IssueComment>> {
+        let (source, repo) = self.of(repo);
+        source.comments_since(repo, number, since).await
     }
 }
 
