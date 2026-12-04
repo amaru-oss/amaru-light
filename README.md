@@ -20,17 +20,17 @@ change between versions.
 
 ## Documentation
 
-The user documentation lives in the
-[Amaru website repository](https://github.com/amaru-oss/website/tree/main/content/docs/amaru-light):
+The user documentation is on the
+[Amaru website](https://amaru-oss.github.io/docs/amaru-light):
 
 | Page | For |
 | --- | --- |
-| [Install](https://github.com/amaru-oss/website/blob/main/content/docs/amaru-light/get-started/install.mdx) | Requirements, building from source, packages and the container image. |
-| [Quickstart](https://github.com/amaru-oss/website/blob/main/content/docs/amaru-light/get-started/quickstart.mdx) | From an empty directory to a first pull request. |
-| [How it works](https://github.com/amaru-oss/website/blob/main/content/docs/amaru-light/get-started/how-it-works.mdx) | Tickets, sessions, checks and reviews. |
-| [Use](https://github.com/amaru-oss/website/tree/main/content/docs/amaru-light/use) | Claiming issues, Jira tickets, steering tickets, handling reviews. |
-| [Operate](https://github.com/amaru-oss/website/tree/main/content/docs/amaru-light/operate) | Containers, GitHub access, the web interface, the prompt guard, troubleshooting. |
-| [Reference](https://github.com/amaru-oss/website/tree/main/content/docs/amaru-light/reference) | The CLI, the daemon and project files, environment variables, the result file. |
+| [Install](https://amaru-oss.github.io/docs/amaru-light/get-started/install) | Requirements, building from source, packages and the container image. |
+| [Quickstart](https://amaru-oss.github.io/docs/amaru-light/get-started/quickstart) | From an empty directory to a first pull request. |
+| [How it works](https://amaru-oss.github.io/docs/amaru-light/get-started/how-it-works) | Tickets, sessions, checks and reviews. |
+| [Use](https://amaru-oss.github.io/docs/amaru-light/use) | Claiming issues, Jira tickets, steering tickets, handling reviews. |
+| [Operate](https://amaru-oss.github.io/docs/amaru-light/operate) | Containers, GitHub access, the web interface, the prompt guard, troubleshooting. |
+| [Reference](https://amaru-oss.github.io/docs/amaru-light/reference) | The CLI, the daemon and project files, environment variables, the result file. |
 
 ## Quick start
 

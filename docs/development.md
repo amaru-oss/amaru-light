@@ -90,8 +90,8 @@ Change the file and rebuild.
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | Pull requests and pushes to `main` | `make fmt-check`, `make clippy`, `make test`, and an image build smoke-tested with `scripts/test-image.sh` on `amd64` and `arm64`. Publishes nothing. |
-| `.github/workflows/nightly.yml` | Pushes to `main`, daily at 03:00 UTC, by hand | The checks, then the nightly image. |
+| `.github/workflows/ci.yml` | Pull requests; called by the other two | `make fmt-check`, `make clippy`, `make test`, and on pull requests an image build smoke-tested with `scripts/test-image.sh` on `amd64` and `arm64`. Publishes nothing. |
+| `.github/workflows/nightly.yml` | Pushes to `main`, daily at 03:00 UTC, by hand | The checks, then the image build, smoke test and nightly tags. |
 | `.github/workflows/release.yml` | Version tags | The checks, the release image, binary archives and the GitHub release. |
 
 The image build and publishing live in the reusable

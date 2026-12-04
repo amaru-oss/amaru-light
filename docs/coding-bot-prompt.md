@@ -22,13 +22,13 @@ and each project has its own derived image with its own toolchain.
 
 Read these before you write anything. They are the source of truth: when
 this prompt and the docs disagree, follow the docs and tell me.
-- https://github.com/amaru-oss/website/blob/main/content/docs/amaru-light/operate/run-in-container.mdx (derived images, login, verification)
-- https://github.com/amaru-oss/website/blob/main/content/docs/amaru-light/reference/daemon-file.mdx and https://github.com/amaru-oss/website/blob/main/content/docs/amaru-light/reference/project-file.mdx (every key;
+- https://amaru-oss.github.io/docs/amaru-light/operate/run-in-container (derived images, login, verification)
+- https://amaru-oss.github.io/docs/amaru-light/reference/daemon-file and https://amaru-oss.github.io/docs/amaru-light/reference/project-file (every key;
   both files are checked strictly, and an unknown key fails at startup)
-- https://github.com/amaru-oss/website/blob/main/content/docs/amaru-light/operate/github-access.mdx (fork or direct push, token, labels, Git
+- https://amaru-oss.github.io/docs/amaru-light/operate/github-access (fork or direct push, token, labels, Git
   credentials)
-- https://github.com/amaru-oss/website/blob/main/content/docs/amaru-light/operate/troubleshooting.mdx
-- https://github.com/amaru-oss/website/blob/main/content/docs/amaru-light/operate/web-interface.mdx (the web interface and its Agents page)
+- https://amaru-oss.github.io/docs/amaru-light/operate/troubleshooting
+- https://amaru-oss.github.io/docs/amaru-light/operate/web-interface (the web interface and its Agents page)
 - examples/daemon.yaml and examples/project.yaml on the main branch of
   amaru-oss/amaru-light
 

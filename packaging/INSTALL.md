@@ -13,7 +13,7 @@ executable. The prompt guard is on by default; its first start downloads a
 model of about 300 MB from Hugging Face.
 
 The full documentation is at
-<https://github.com/amaru-oss/website/tree/main/content/docs/amaru-light>.
+<https://amaru-oss.github.io/docs/amaru-light>.
 
 ```sh
 ./install.sh

@@ -16,7 +16,7 @@ request here. It reviews its own diff first, then acts on reviews from
   `amaru:blocked` labels and cannot be assigned issues; blocked tickets then
   resume with `amaru unblock <id>`. Triage is enough for the labels. Once it
   has a role, you can add `assignee: orp-bot` to `intake` in
-  `coding-bot/project.yaml`. See [GitHub access](https://github.com/amaru-oss/website/blob/main/content/docs/amaru-light/operate/github-access.mdx).
+  `coding-bot/project.yaml`. See [GitHub access](https://amaru-oss.github.io/docs/amaru-light/operate/github-access).
 - A token for the bot. For a fork onto a repository someone else owns, use a
   classic token with `public_repo`. A fine-grained token cannot open the
   pull request upstream.
@@ -61,7 +61,7 @@ the volume is owned by uid 1000.
 
 The web interface is at <http://127.0.0.1:8767>. It uses port 8767 so that
 it can run next to other bots on 8765 and 8766. It is bound to 127.0.0.1; to
-open it further, set `AMARU_WEB_TOKEN` as [Web interface](https://github.com/amaru-oss/website/blob/main/content/docs/amaru-light/operate/web-interface.mdx) says.
+open it further, set `AMARU_WEB_TOKEN` as [Web interface](https://amaru-oss.github.io/docs/amaru-light/operate/web-interface) says.
 
 The volume holds the daemon state (`/home/amaru/amaru`: database, clone
 and worktrees), the Codex login and the cargo registry cache. Keep it when
