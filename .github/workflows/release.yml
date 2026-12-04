@@ -1,0 +1,125 @@
+name: Release
+
+# Publishes a release from a version tag (`0.1.0`, or a pre-release such
+# as `0.1.0-alpha.1`) after the checks pass: the multi-arch image, binary
+# archives with checksums, and a GitHub release. See docs/releasing.md.
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  version:
+    # The tag must equal the version of both crates.
+    runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.kind.outputs.prerelease }}
+      image-tags: ${{ steps.kind.outputs.image-tags }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: The tag matches the package versions
+        run: |
+          for package in amaru-light amaru-guard; do
+            version=$(cargo metadata --locked --no-deps --format-version 1 \
+              | jq -r --arg name "$package" '.packages[] | select(.name == $name) | .version')
+            if [ "$version" != "$TAG" ]; then
+              echo "Tag $TAG does not match the version $version of $package" >&2
+              exit 1
+            fi
+          done
+      - id: kind
+        name: Release or pre-release
+        run: |
+          case "$TAG" in
+            *-*)
+              echo "prerelease=true" >> "$GITHUB_OUTPUT"
+              echo "image-tags=$TAG" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              minor=${TAG%.*}
+              echo "prerelease=false" >> "$GITHUB_OUTPUT"
+              echo "image-tags=$TAG $minor latest" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+  checks:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    needs: [version, checks]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/image.yml
+    with:
+      tags: ${{ needs.version.outputs.image-tags }}
+      version: ${{ github.ref_name }}
+
+  binaries:
+    needs: [version, checks]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04, so the archives run on glibc 2.35 and newer.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Build the archive
+        env:
+          TARGET: ${{ matrix.target }}
+        run: scripts/package.sh
+      - name: Test the archive
+        run: scripts/test-package.sh "dist/amaru-$TAG-${{ matrix.target }}.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: amaru-${{ matrix.target }}
+          path: dist/amaru-*.tar.gz*
+          if-no-files-found: error
+
+  release:
+    needs: [version, image, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: sha256sum amaru-*.tar.gz > SHA256SUMS
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -- --repo "$GITHUB_REPOSITORY" --verify-tag --title "Amaru Light $TAG" --generate-notes
+          if [ "$PRERELEASE" = true ]; then
+            set -- "$@" --prerelease --latest=false
+          fi
+          gh release create "$TAG" "$@" dist/*
