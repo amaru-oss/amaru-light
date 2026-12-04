@@ -198,7 +198,7 @@ function ChecksList({ checks }: { checks: CheckSettings[] }) {
               stops after {spanLabel(c.timeout)}
             </span>
             {c.remote ? (
-              <Badge tone="info" title="Waits on work done elsewhere; frees its worker slot">
+              <Badge tone="info" title="Waits on work done elsewhere; a failure is not run again">
                 remote
               </Badge>
             ) : null}
