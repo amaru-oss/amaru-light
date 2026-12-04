@@ -267,6 +267,16 @@ once #12 has a pull request, on a branch stacked on #12's branch.
 | `timeout` | `30m` | The check fails when it runs longer. |
 | `remote` | `false` | The check waits on work done elsewhere, such as a GitHub Actions run it starts and watches, and uses little of this machine. When every check of the project is `remote`, a ticket running its checks gives its worker slot to the other tickets meanwhile, so an hour-long CI run does not keep their agents waiting. |
 
+The daemon saves the result of each check on the ticket as it comes, for the
+commit the checks run on. A daemon restarted while a ticket is checking does
+not run again the checks that passed on that commit, and a failure the agent
+was fixing goes back to the agent without running the check first. A new
+commit, `amaru unblock` and the end of the checks start them afresh. A check
+that was running when the daemon stopped runs again: a check that starts
+something elsewhere, such as a GitHub workflow, has to find the run it
+started itself, for example by keeping its run id under
+`git rev-parse --git-path`.
+
 ### Review
 
 | Key | Default | Meaning |

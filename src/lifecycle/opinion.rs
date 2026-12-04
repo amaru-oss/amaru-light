@@ -67,6 +67,7 @@ impl Job<'_> {
         self.save()?;
         let prompt = self.second_opinion_prompt(failure);
         let report = self.turn(&other, &prompt, Session::Separate).await?;
+        self.forget_check_failure();
         self.commit_leftovers("Fix the project checks (second opinion)")
             .await?;
         if report.status != Status::Done {

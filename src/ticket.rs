@@ -208,6 +208,10 @@ pub struct Ticket {
     /// could not fix, since the fix budget was last reset.
     #[serde(default)]
     pub second_opinion: Option<String>,
+    /// How far the checks of the branch's commit got, while they run: a
+    /// restarted daemon resumes them rather than running them all again.
+    #[serde(default)]
+    pub checks: Option<Box<crate::checks::Progress>>,
 }
 
 /// Review feedback the agent is addressing, until it is pushed and answered.
@@ -223,6 +227,12 @@ pub struct ReviewRound {
 }
 
 impl Ticket {
+    /// Whether a check failed on the branch's commit and the agent has not
+    /// finished a turn to fix it yet.
+    pub fn fixing_checks(&self) -> bool {
+        self.checks.as_ref().is_some_and(|c| c.failure.is_some())
+    }
+
     pub fn new(id: i64, repo: String, number: u64, title: String, origin: Origin) -> Self {
         Self {
             id,

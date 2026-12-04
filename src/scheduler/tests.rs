@@ -482,3 +482,18 @@ async fn a_ticket_waits_for_its_dependency_and_then_stacks_on_it() {
     assert_eq!(second.stacked_on, Some(1));
     assert_eq!(second.reason, None);
 }
+
+#[tokio::test]
+async fn a_failed_check_that_ran_elsewhere_is_fixed_on_a_worker_slot() {
+    let project = "checks:\n  - {name: ci, run: \"test -f fixed.txt\", remote: true}\n";
+    let fake = Fake::with_project("", project).await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert_eq!(ticket.fix_rounds, 1);
+    assert!(ticket.checks.is_none());
+    assert_eq!(fake.prompts().len(), 2);
+}

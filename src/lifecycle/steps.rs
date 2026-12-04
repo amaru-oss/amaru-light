@@ -2,7 +2,7 @@
 
 use super::{Job, WORKING_LABEL, blocked, try_label, turn::Session, turn::as_refs};
 use crate::{
-    checks,
+    checks::{self, Progress},
     contract::Status,
     forge::{NewPullRequest, PullRequest, Target},
     settings::{GuardInput, SelfReview},
@@ -154,10 +154,17 @@ impl Job<'_> {
         }
     }
 
-    /// Count a fix round; false once the budget is spent.
-    const fn next_fix_round(&mut self) -> bool {
-        self.ticket.fix_rounds += 1;
-        self.ticket.fix_rounds <= self.project.max_fix_rounds
+    /// Whether the fix rounds counted so far are more than the budget.
+    const fn out_of_fix_rounds(&self) -> bool {
+        self.ticket.fix_rounds > self.project.max_fix_rounds
+    }
+
+    /// The agent finished a turn after a check failed: the next checks run
+    /// that check again.
+    pub(super) fn forget_check_failure(&mut self) {
+        if let Some(progress) = self.ticket.checks.as_mut() {
+            progress.failure = None;
+        }
     }
 
     /// Use up the operator's request to skip the checks; true when there was one.
@@ -172,28 +179,101 @@ impl Job<'_> {
     }
 
     /// Run the checks, unless the operator skipped them; on failure, resume
-    /// the session to fix them.
+    /// the session to fix them. Each result is saved as it comes: a daemon
+    /// restarted in the middle does not run again the checks that passed on
+    /// the same commit, and sends a failure the agent was fixing back to it.
     pub(super) async fn check(&mut self) -> Result<State> {
         if self.skip_checks()? {
+            self.ticket.checks = None;
             return Ok(self.after_checks());
         }
         let worktree = self.worktree()?;
-        let cancel = self.cancel.clone();
+        let mut progress = self.progress(&worktree).await?;
+        if let Some(failure) = progress.unfixed(&self.project.checks).cloned() {
+            self.ticket.checks = Some(progress);
+            self.log(&format!(
+                "check `{}` failed on this commit; the agent fixes it",
+                failure.name
+            ));
+            return self.fix_checks(&failure).await;
+        }
+        progress.failure = None;
+        if let Some(failure) = self.run_checks(&worktree, &mut progress).await? {
+            return self.checks_failed(progress, failure).await;
+        }
+        self.log("checks passed");
+        self.ticket.checks_skipped_by = None;
+        self.ticket.checks = None;
+        Ok(self.after_checks())
+    }
+
+    /// How far the checks of the worktree's commit got; nowhere when the
+    /// ticket's progress is for another commit.
+    async fn progress(&mut self, worktree: &std::path::Path) -> Result<Box<Progress>> {
+        let commit = self.svc.workspace.head(worktree).await?;
+        Ok(self
+            .ticket
+            .checks
+            .take()
+            .filter(|p| p.commit == commit)
+            .unwrap_or_else(|| Box::new(Progress::new(&commit))))
+    }
+
+    /// Run the checks that did not pass on the commit yet, saving each pass;
+    /// the first failure.
+    async fn run_checks(
+        &mut self,
+        worktree: &std::path::Path,
+        progress: &mut Progress,
+    ) -> Result<Option<checks::Failure>> {
         self.log("running the checks");
-        let Some(failure) = checks::run(&self.project.checks, &worktree, cancel).await? else {
-            self.log("checks passed");
-            self.ticket.checks_skipped_by = None;
-            return Ok(self.after_checks());
-        };
+        let project = self.project;
+        for check in &project.checks {
+            if progress.has_passed(check) {
+                self.log(&format!(
+                    "check `{}` passed on this commit already",
+                    check.name
+                ));
+                continue;
+            }
+            let cancel = self.cancel.clone();
+            if let Some(failure) = checks::run_one(check, worktree, cancel).await? {
+                return Ok(Some(failure));
+            }
+            progress.pass(check);
+            self.ticket.checks = Some(Box::new(progress.clone()));
+            self.save()?;
+        }
+        Ok(None)
+    }
+
+    /// A check failed: run it again in case it is flaky; when it fails again,
+    /// record the failure and count the fix round, then give it to the agent.
+    async fn checks_failed(
+        &mut self,
+        mut progress: Box<Progress>,
+        failure: checks::Failure,
+    ) -> Result<State> {
         self.log(&format!(
             "check `{}` failed ({})",
             failure.name, failure.exit
         ));
         self.event("CHECK_FAILED", &serde_json::to_value(&failure)?)?;
-        match self.rerun(failure).await? {
-            Some(failure) => self.fix_checks(&failure).await,
-            None => Ok(self.after_checks()),
+        let Some(failure) = self.rerun(failure).await? else {
+            self.ticket.checks = None;
+            return Ok(self.after_checks());
+        };
+        self.ticket.fix_rounds += 1;
+        progress.failure = Some(failure.clone());
+        self.ticket.checks = Some(progress);
+        self.save()?;
+        if self.worker == Some(false) {
+            // Checks that run elsewhere hold no slot, and the agent needs one:
+            // the scheduler goes on with the ticket on a slot.
+            self.log("the agent fixes it once it has a worker slot");
+            return Ok(State::Checking);
         }
+        self.fix_checks(&failure).await
     }
 
     /// Run a failed local check again, with the checks after it, before
@@ -222,9 +302,10 @@ impl Job<'_> {
         Ok(again)
     }
 
-    /// Resume the session to fix a failing check.
+    /// Resume the session to fix a failing check, whose fix round is
+    /// counted already.
     async fn fix_checks(&mut self, failure: &checks::Failure) -> Result<State> {
-        if !self.next_fix_round() {
+        if self.out_of_fix_rounds() {
             return Box::pin(self.second_opinion(failure)).await;
         }
         let what = format!("the output of `{}`", failure.name);
@@ -236,6 +317,7 @@ impl Job<'_> {
         let prompt = self.svc.prompts.render("fix_checks", &vars);
         let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
+        self.forget_check_failure();
         let next = self.accept(report, State::Checking).await?;
         self.commit_leftovers("Fix the project checks").await?;
         Ok(next)
