@@ -102,7 +102,7 @@ pub const fn notice(agent: &AgentSettings) -> Option<&'static str> {
             "Claude Code is Anthropic's software; its use is subject to Anthropic's terms \
              (https://code.claude.com/docs/en/legal-and-compliance).",
         ),
-        DriverKind::Codex => None,
+        DriverKind::Codex | DriverKind::OpenCode => None,
     }
 }
 
