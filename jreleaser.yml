@@ -1,0 +1,73 @@
+# JReleaser configuration for Amaru Light, adapted from wanaku-ai/wanaku.
+#
+# It runs in release-only mode for tagged releases and for the rolling
+# early-access prerelease: the publish workflow builds the packages, and
+# JReleaser writes the changelog, signs the packages, writes the checksums
+# file and creates the GitHub release.
+project:
+  name: amaru-light
+  description: Personal daemon that turns GitHub issues into pull requests with agent CLIs
+  longDescription: |
+    Amaru Light is a personal AI-based software factory: a daemon that picks up GitHub and Jira issues, has an
+    agent CLI (Claude Code, Codex or IBM Bob) implement them in a Git worktree, runs the project's checks, opens
+    the pull request and answers its reviews.
+  authors:
+    - The Amaru Light developers
+  license: Apache-2.0
+  links:
+    homepage: https://github.com/amaru-oss/amaru-light
+    bugTracker: https://github.com/amaru-oss/amaru-light/issues
+  inceptionYear: 2025
+  tags:
+    - 'ai'
+    - 'agents'
+    - 'automation'
+    - 'rust'
+
+signing:
+  active: ALWAYS
+  armored: true
+
+# One sha256sum-compatible file for every asset. JReleaser appends
+# "_<algorithm>", so the file is checksums_sha256.txt.
+checksum:
+  name: checksums.txt
+  individual: false
+  algorithms:
+    - SHA-256
+
+release:
+  github:
+    owner: amaru-oss
+    name: amaru-light
+    # Release tags are bare versions (0.2.0), not v0.2.0.
+    tagName: '{{projectVersion}}'
+    releaseName: 'Amaru Light {{projectVersion}}'
+    overwrite: false
+    issues:
+      enabled: true
+    update:
+      enabled: true
+    skipTag: false
+    changelog:
+      formatted: ALWAYS
+      preset: conventional-commits
+      contentTemplate: jreleaser/changelog.tpl
+
+distributions:
+  # The archives of scripts/package.sh: bin/amaru, bin/amaru-guard, the
+  # example settings and the installer. The file names keep the Rust target
+  # triple; "platform:" gives JReleaser its own platform name.
+  amaru:
+    type: BINARY
+    executable:
+      name: amaru
+    artifacts:
+      - path: dist/amaru-{{projectVersion}}-x86_64-unknown-linux-gnu.tar.gz
+        platform: linux-x86_64
+      - path: dist/amaru-{{projectVersion}}-aarch64-unknown-linux-gnu.tar.gz
+        platform: linux-aarch_64
+      - path: dist/amaru-{{projectVersion}}-x86_64-apple-darwin.tar.gz
+        platform: osx-x86_64
+      - path: dist/amaru-{{projectVersion}}-aarch64-apple-darwin.tar.gz
+        platform: osx-aarch_64

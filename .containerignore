@@ -11,3 +11,4 @@ dist
 web/dist
 web/node_modules
 web/.tanstack
+out
