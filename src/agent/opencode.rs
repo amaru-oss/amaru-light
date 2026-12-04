@@ -1,4 +1,10 @@
-//! OpenCode: `opencode run --format json`, resumed with `--session <id>`.
+//! OpenCode: `opencode run --standalone --format json`, resumed with
+//! `--session <id>`.
+//!
+//! `--standalone` runs a private server for the turn. Without it the CLI
+//! attaches to the user's shared background service, which ignores the
+//! turn's environment: the agent's `env` and `OPENCODE_CONFIG_DIR`, where
+//! Amaru installs the instructions.
 //!
 //! Every event carries the session id, so the driver reports it on the first
 //! event of a new session. A turn can contain several steps (one per model
@@ -57,7 +63,9 @@ fn fail(message: &Value, result: &mut TurnResult) {
 
 impl Driver for OpenCode {
     fn args(&self, turn: &Turn<'_>, settings: &AgentSettings) -> Vec<String> {
-        let mut args: Vec<String> = ["run", "--format", "json"].map(String::from).into();
+        let mut args: Vec<String> = ["run", "--standalone", "--format", "json"]
+            .map(String::from)
+            .into();
         if let Some(model) = &settings.model {
             args.extend(["--model".into(), model.clone()]);
         }
@@ -97,22 +105,13 @@ impl Driver for OpenCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::DriverKind;
 
     fn settings() -> AgentSettings {
-        AgentSettings {
-            driver: DriverKind::OpenCode,
-            command: "opencode".into(),
-            args: vec!["--auto".into()],
-            model: Some("opencode/big-pickle".into()),
-            env: std::collections::BTreeMap::new(),
-            login: None,
-            login_with_key: None,
-            login_status: None,
-            setup: Vec::new(),
-            instructions: None,
-            install: None,
-        }
+        // Lowercase `opencode`, as the CLI is named, not `open_code`.
+        serde_yaml::from_str(
+            "driver: opencode\ncommand: opencode\nargs: [--auto]\nmodel: opencode/big-pickle\n",
+        )
+        .unwrap()
     }
 
     #[test]
@@ -124,7 +123,7 @@ mod tests {
             },
             &settings(),
         );
-        assert_eq!(new[..3], ["run", "--format", "json"]);
+        assert_eq!(new[..4], ["run", "--standalone", "--format", "json"]);
         assert!(
             new.windows(2)
                 .any(|w| w == ["--model", "opencode/big-pickle"])
