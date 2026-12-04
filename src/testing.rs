@@ -30,7 +30,7 @@ if [ "$1 $2" = "auth status" ]; then
   echo "Logged in"; exit 0
 fi
 prompt=$(cat)
-n=$(ls "$dir"/prompt-* 2>/dev/null | wc -l)
+n=$(( $(ls "$dir"/prompt-* 2>/dev/null | wc -l) ))
 printf '%s' "$prompt" > "$dir/prompt-$n"
 echo "${FAKE_AGENT:-claude} $*" > "$dir/args-$n"
 if [ -f "$dir/sign-out-now" ]; then
