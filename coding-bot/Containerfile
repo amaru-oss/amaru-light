@@ -22,7 +22,7 @@
 # `make image-check` and `make image` cannot run in this image: it has no
 # container runtime. See docs/coding-bot.md.
 
-ARG BASE_IMAGE=ghcr.io/amaru-oss/amaru-light:latest
+ARG BASE_IMAGE=ghcr.io/amaru-oss/amaru-light:nightly
 
 FROM docker.io/library/node:22-trixie-slim AS node
 

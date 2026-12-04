@@ -8,7 +8,7 @@ CONFIG ?= amaru.yaml
 
 help:
 	@echo "Amaru Light"
-	@echo "  make install                 build the release binary"
+	@echo "  make install                 build the release binaries (amaru, amaru-guard)"
 	@echo "  make package                 build an installable archive in dist/"
 	@echo "  make image                   build the base image (podman or docker)"
 	@echo "  make image-check             build the base image and smoke-test it"
@@ -18,7 +18,7 @@ help:
 	@echo "  make status CONFIG=...       list recent tickets"
 
 install:
-	$(CARGO) build --release --locked
+	$(CARGO) build --release --locked -p amaru-light -p amaru-guard
 
 package:
 	CARGO="$(CARGO)" TARGET="$(TARGET)" ./scripts/package.sh
