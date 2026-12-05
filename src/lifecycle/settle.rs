@@ -40,8 +40,28 @@ const MECHANICAL: [&str; 16] = [
     "after the push",
 ];
 
+/// Words that mark a reason as waiting for the code under test to merge.
+/// In a project that writes tests for another repository, that code is
+/// normally an open pull request whose head Amaru's checks build, so its
+/// merge is never something to wait for.
+const UNMERGED: [&str; 12] = [
+    "not merged",
+    "unmerged",
+    "isn't merged",
+    "be merged",
+    "gets merged",
+    "until it merges",
+    "is open",
+    "still open",
+    "default branch",
+    "into main",
+    "main does not",
+    "main doesn't",
+];
+
 /// Why a report that stops the ticket is not accepted, if it is not.
-pub fn objection(report: &Report) -> Option<String> {
+/// `tests_for` is the repository a tests project writes tests for.
+pub fn objection(report: &Report, tests_for: Option<&str>) -> Option<String> {
     if report.status == Status::Done {
         return None;
     }
@@ -58,6 +78,13 @@ pub fn objection(report: &Report) -> Option<String> {
     ]
     .join("\n")
     .to_lowercase();
+    if let Some(from) = tests_for
+        && let Some(word) = UNMERGED.iter().find(|w| text.contains(*w))
+    {
+        return Some(format!(
+            "its reason is about \"{word}\": the code under test in {from} is normally a pull request that is not merged yet, and Amaru's checks build it from its head. Write the tests against that head and report \"done\": Amaru opens the pull request"
+        ));
+    }
     MECHANICAL.iter().find(|w| text.contains(*w)).map(|word| {
         format!(
             "its reason is about \"{word}\": that is handled by Amaru or by you, never a reason for a person to step in"
@@ -129,7 +156,7 @@ impl Job<'_> {
         }
         let mut challenges = 0;
         while challenges < MAX_CHALLENGES {
-            let Some(why) = objection(&report) else {
+            let Some(why) = objection(&report, self.project.tickets_from.as_deref()) else {
                 break;
             };
             challenges += 1;
@@ -200,21 +227,29 @@ mod tests {
     #[test]
     fn done_is_never_challenged() {
         let done = report(Status::Done, "Pushed nothing, Amaru will push", None);
-        assert_eq!(objection(&done), None);
+        assert_eq!(objection(&done, None), None);
     }
 
     #[test]
     fn a_block_needs_a_known_kind_of_blocker() {
         let bare = report(Status::Blocked, "Cannot go on", None);
-        assert!(objection(&bare).unwrap().contains("without a \"blocker\""));
+        assert!(
+            objection(&bare, None)
+                .unwrap()
+                .contains("without a \"blocker\"")
+        );
         let odd = report(Status::Blocked, "Cannot go on", Some(("tired", "x")));
-        assert!(objection(&odd).unwrap().contains("not a kind of blocker"));
+        assert!(
+            objection(&odd, None)
+                .unwrap()
+                .contains("not a kind of blocker")
+        );
         let real = report(
             Status::Blocked,
             "The issue asks for two incompatible APIs",
             Some(("decision", "Pick v1 or v2 of the endpoint")),
         );
-        assert_eq!(objection(&real), None);
+        assert_eq!(objection(&real, None), None);
     }
 
     #[test]
@@ -224,16 +259,34 @@ mod tests {
             "Amaru must publish the branch because pushing was explicitly prohibited.",
             Some(("access", "I may not push")),
         );
-        assert!(objection(&push).unwrap().contains("push"));
+        assert!(objection(&push, None).unwrap().contains("push"));
         let conflict = report(
             Status::Blocked,
             "Stopped",
             Some(("external", "The branch has a merge conflict with main")),
         );
-        assert!(objection(&conflict).is_some());
+        assert!(objection(&conflict, None).is_some());
         let mut question = report(Status::NeedsClarification, "Unsure", None);
         question.question = Some("Should I open a PR for this?".into());
-        assert!(objection(&question).is_some());
+        assert!(objection(&question, None).is_some());
+    }
+
+    #[test]
+    fn a_tests_project_never_waits_for_the_code_under_test_to_merge() {
+        // As a tests bot reported it for an open pull request.
+        let unmerged = report(
+            Status::Blocked,
+            "Wanaku's default branch does not contain the authentication-boundary setting from PR #2352.",
+            Some((
+                "external",
+                "Merge wanaku-ai/wanaku#2352 into Wanaku main so the behavior can be tested.",
+            )),
+        );
+        let why = objection(&unmerged, Some("wanaku-ai/wanaku")).unwrap();
+        assert!(why.contains("default branch"), "{why}");
+        assert!(why.contains("wanaku-ai/wanaku"), "{why}");
+        // Elsewhere, waiting on another change can be a real blocker.
+        assert_eq!(objection(&unmerged, None), None);
     }
 
     #[test]
