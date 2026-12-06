@@ -114,7 +114,9 @@ An issue claimed for analysis (`intake.analyze_label` or `--analyze`) takes
 the daemon posts it on the issue, and nothing is pushed
 (`src/lifecycle/analyze.rs`).
 
-A ticket in `AWAITING_REVIEW` does not use a worker slot. Review rounds,
+A worker slot is held only for agent work: a ticket in `AWAITING_REVIEW`,
+or in `CHECKING` with no failed check for the agent to fix, does not use
+one. Review rounds,
 rebases and CI fixes are in `src/lifecycle/review.rs`; directions from
 `amaru guide` in `src/lifecycle/guide.rs`.
 

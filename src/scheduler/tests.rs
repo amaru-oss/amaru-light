@@ -409,12 +409,12 @@ async fn checks_that_run_elsewhere_free_the_worker_slot() {
 }
 
 #[tokio::test]
-async fn local_checks_keep_the_worker_slot() {
+async fn local_checks_free_the_worker_slot() {
     let fake = Fake::new("sleep 30").await;
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(&fake, Intake::Autonomous);
     let max = fake.svc.settings.daemon.max_parallel;
-    assert_eq!(free_slots_while_checking(&fake, &scheduler).await, max - 1);
+    assert_eq!(free_slots_while_checking(&fake, &scheduler).await, max);
     let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
     crate::actions::skip_checks(&fake.svc, ticket.id, "web")
         .await
@@ -495,6 +495,19 @@ async fn a_failed_check_that_ran_elsewhere_is_fixed_on_a_worker_slot() {
     let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
     assert_eq!(ticket.fix_rounds, 1);
     assert!(ticket.checks.is_none());
+    assert_eq!(fake.prompts().len(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_local_check_is_fixed_on_a_worker_slot() {
+    let fake = Fake::new("test -f fixed.txt").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert_eq!(ticket.fix_rounds, 1);
     assert_eq!(fake.prompts().len(), 2);
 }
 

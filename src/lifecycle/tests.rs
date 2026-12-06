@@ -658,6 +658,7 @@ async fn writes_tests_for_an_item_of_another_repository() {
     let prompt = &fake.prompts()[0];
     assert!(prompt.contains("This repository holds the tests for org/lib, and org/lib#1"));
     assert!(prompt.contains("gh pr diff 1 --repo org/lib"));
+    assert!(prompt.contains("org/lib#1 is a pull request, its head is the code under test"));
     assert!(prompt.contains("gh issue view 1 --repo org/lib --comments"));
     let forge = fake.forge.state();
     assert_eq!(forge.prs[0].title, "Tests for org/lib#1: Add a feature");

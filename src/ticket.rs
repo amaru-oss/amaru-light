@@ -49,7 +49,8 @@ impl State {
         matches!(self, Self::Done | Self::Cancelled)
     }
 
-    /// The ticket needs a worker slot to make progress.
+    /// The daemon has work to do on the ticket: a job runs it, on a worker
+    /// slot or not (see [`State::needs_worker`]).
     pub const fn needs_slot(self) -> bool {
         matches!(
             self,
@@ -62,6 +63,14 @@ impl State {
                 | Self::Publishing
                 | Self::AddressingReview
         )
+    }
+
+    /// The ticket takes a worker slot in this state. A slot is for an agent
+    /// turn, so the checks run without one, local or remote: a long test run
+    /// must not keep the agents of the other tickets waiting. A failed check
+    /// takes one again for the agent's fix; see [`Ticket::needs_worker`].
+    pub const fn needs_worker(self) -> bool {
+        self.needs_slot() && !matches!(self, Self::Checking)
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -248,6 +257,12 @@ pub struct ReviewRound {
 }
 
 impl Ticket {
+    /// Whether the ticket takes a worker slot now: as its state says, and
+    /// also while it checks but a failed check waits for the agent to fix it.
+    pub fn needs_worker(&self) -> bool {
+        self.state.needs_worker() || (self.state == State::Checking && self.fixing_checks())
+    }
+
     /// Whether a check failed on the branch's commit and the agent has not
     /// finished a turn to fix it yet.
     pub fn fixing_checks(&self) -> bool {
@@ -347,5 +362,22 @@ mod tests {
         assert!(State::Implementing.needs_slot());
         assert!(State::Done.is_terminal());
         assert!(!State::Blocked.is_terminal());
+    }
+
+    #[test]
+    fn checks_free_the_slot_until_the_agent_fixes_one() {
+        assert!(State::Checking.needs_slot());
+        assert!(!State::Checking.needs_worker());
+        assert!(State::Implementing.needs_worker());
+        assert!(!State::AwaitingReview.needs_worker());
+        let mut ticket = Ticket {
+            state: State::Checking,
+            ..Ticket::default()
+        };
+        assert!(!ticket.needs_worker());
+        let mut progress = crate::checks::Progress::new("abc");
+        progress.failure = Some(crate::checks::Failure::default());
+        ticket.checks = Some(Box::new(progress));
+        assert!(ticket.needs_worker());
     }
 }

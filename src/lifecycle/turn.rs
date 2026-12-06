@@ -366,9 +366,17 @@ impl Job<'_> {
                 "\n- The issue is {key} in Jira. Start the subject of every commit message with `{key}: `, as the project requires."
             )
         });
+        let tested = self.project.tickets_from.as_ref().map_or_else(String::new, |from| {
+            format!(
+                "\n\n{repo} holds the tests for {from}, and you write the tests that {issue} asks for. When {issue} is a pull request, its head is the code under test: it is normally open and not merged into {from}'s default branch, because the tests verify it before it merges. Amaru's checks build {from} from that head, and Amaru opens the pull request in {repo} that links {issue}. That the change is not merged, or that {from}'s default branch does not have it yet, is never a reason to stop, report \"blocked\" or wait for the merge.",
+                repo = t.repo,
+                issue = self.issue_name(),
+            )
+        });
         vec![
             ("repo".into(), t.repo.clone()),
             ("source".into(), self.project.tickets_repo().to_owned()),
+            ("tested".into(), tested),
             ("number".into(), t.number.to_string()),
             ("issue".into(), self.issue_name()),
             ("latest".into(), latest),

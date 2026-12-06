@@ -4,10 +4,7 @@
 //! project file per repository. Both reject unknown keys, so a typo is an
 //! error instead of a silent default.
 
-use crate::{
-    forge::Reaction,
-    ticket::{State, Ticket},
-};
+use crate::forge::Reaction;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -434,7 +431,8 @@ pub struct CheckSettings {
     #[serde(default = "default_check_timeout")]
     pub timeout: Span,
     /// The command waits on work done elsewhere, such as a GitHub Actions
-    /// run, and uses little of this machine: it runs without a worker slot.
+    /// run: a failure is not run again to tell a flaky check, since the run
+    /// costs a whole CI run.
     #[serde(default)]
     pub remote: bool,
 }
@@ -623,25 +621,6 @@ pub struct ProjectSettings {
 }
 
 impl ProjectSettings {
-    /// Whether a ticket of this project in `state` takes a worker slot. The
-    /// checks do not when every one of them waits on work done elsewhere:
-    /// a GitHub Actions run of an hour must not keep the agents of the
-    /// other tickets waiting.
-    pub fn uses_worker(&self, state: State) -> bool {
-        state.needs_slot()
-            && !(state == State::Checking
-                && !self.checks.is_empty()
-                && self.checks.iter().all(|c| c.remote))
-    }
-
-    /// Whether `ticket` takes a worker slot now: as its state says, and also
-    /// while it checks without one but a failed check waits for the agent
-    /// to fix it.
-    pub fn ticket_uses_worker(&self, ticket: &Ticket) -> bool {
-        self.uses_worker(ticket.state)
-            || (ticket.state == State::Checking && ticket.fixing_checks())
-    }
-
     /// The agents this project runs: its own, and the reviewer of an
     /// `other_agent` self-review.
     pub fn agents(&self) -> Vec<&str> {
@@ -937,37 +916,6 @@ mod tests {
     #[test]
     fn rejects_more_than_two_slots() {
         assert!(load(&format!("{DAEMON}max_parallel: 3\n"), PROJECT).is_err());
-    }
-
-    #[test]
-    fn checks_that_all_run_elsewhere_take_no_slot() {
-        let checks = |list: &str| {
-            let settings = load(DAEMON, &format!("{PROJECT}checks:\n{list}")).unwrap();
-            settings.projects[0].uses_worker(State::Checking)
-        };
-        assert!(!checks("  - {name: ci, run: ci.sh, remote: true}\n"));
-        assert!(checks("  - {name: ci, run: ci.sh}\n"));
-        let mixed = "  - {name: ci, run: ci.sh, remote: true}\n  - {name: unit, run: make}\n";
-        assert!(checks(mixed));
-        let settings = load(DAEMON, PROJECT).unwrap();
-        assert!(settings.projects[0].uses_worker(State::Checking));
-        assert!(settings.projects[0].uses_worker(State::Implementing));
-        assert!(!settings.projects[0].uses_worker(State::AwaitingReview));
-        // A failed check waits for the agent, which needs a slot.
-        let settings = load(
-            DAEMON,
-            &format!("{PROJECT}checks:\n  - {{name: ci, run: ci.sh, remote: true}}\n"),
-        )
-        .unwrap();
-        let mut ticket = Ticket {
-            state: State::Checking,
-            ..Ticket::default()
-        };
-        assert!(!settings.projects[0].ticket_uses_worker(&ticket));
-        let mut progress = crate::checks::Progress::new("abc");
-        progress.failure = Some(crate::checks::Failure::default());
-        ticket.checks = Some(Box::new(progress));
-        assert!(settings.projects[0].ticket_uses_worker(&ticket));
     }
 
     #[test]
