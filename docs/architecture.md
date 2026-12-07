@@ -148,7 +148,8 @@ rebases and CI fixes are in `src/lifecycle/review.rs`; directions from
 | `checks.rs`, `process.rs` | Project checks and child processes |
 | `db.rs`, `ticket.rs`, `settings.rs` | State, ticket states and configuration |
 | `guard.rs` | Running the prompt guard on untrusted text |
-| `web/` | The web page and its JSON API, agent sign-in under `/api/agents`, the disk page |
+| `agents.rs`, `db/agents.rs`, `lifecycle/profile.rs` | Roles, versioned resources, agent profiles and accounts; what a profile adds to a turn |
+| `web/` | The web page and its JSON API: runtimes, accounts, roles, resources and profiles under `/api/...`, the disk page |
 | `login.rs`, `setup.rs`, `install.rs` | Signing agent CLIs in, running their setup steps, installing them |
 | `init.rs` | Process 1 in a container: reaping orphaned processes |
 | `testing.rs` | Test doubles: an in-memory forge, a scripted agent CLI and local Git remotes |
