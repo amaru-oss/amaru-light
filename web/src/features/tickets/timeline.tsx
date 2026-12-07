@@ -51,7 +51,7 @@ export function Detail({ text, fold }: { text: string; fold?: boolean }) {
   )
 }
 
-function EventRow({ event, view }: { event: TicketEvent; view: EventView }) {
+export function EventRow({ event, view }: { event: TicketEvent; view: EventView }) {
   const v = view
   return (
     <li className="relative grid grid-cols-[4.5rem_1fr] gap-3 py-2 pr-4 sm:grid-cols-[5rem_1fr]">
