@@ -144,9 +144,12 @@ async fn fetches_stacked_base_from_origin() {
     .await;
     // The mirror has not fetched origin, so the branch is not local.
     assert!(
-        git(&mirror, &["rev-parse", "--verify", "--quiet", "amaru/1-parent"])
-            .await
-            .is_err()
+        git(
+            &mirror,
+            &["rev-parse", "--verify", "--quiet", "amaru/1-parent"]
+        )
+        .await
+        .is_err()
     );
     // Creating a worktree stacked on it fetches the branch from origin.
     let stacked = ws
