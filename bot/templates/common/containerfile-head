@@ -1,0 +1,15 @@
+# The {{name}} coding bot: Amaru Light working on {{repo}}.
+#
+# Build it from this folder:
+#   podman build -t localhost/amaru-light-{{name}}:dev .     (or docker build)
+# and start it with amaru-bot, which passes the bot's token and keeps its
+# volume and host port:
+#   amaru-bot run {{name}} --image localhost/amaru-light-{{name}}:dev
+#
+# Then, on the web interface's Agents > Runtimes page, install the agent CLI
+# (Codex, Claude Code or IBM Bob) and sign it in. The image does not ship
+# the CLIs; they go to ~/.local on the home volume.
+#
+# The base image is a release or early-access build of Amaru Light; build
+# with --build-arg BASE_IMAGE=... to use another one.
+ARG BASE_IMAGE={{base_image}}

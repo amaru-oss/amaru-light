@@ -1,0 +1,27 @@
+{{containerfile_head}}
+
+# JDK 21 and Maven 3.9 from the official Maven image, for both amd64 and
+# arm64. Change the tag to the versions the project's CI uses.
+FROM docker.io/library/maven:3.9.11-eclipse-temurin-21 AS java
+
+FROM ${BASE_IMAGE}
+
+{{containerfile_setup}}
+
+RUN microdnf install -y --setopt=install_weak_deps=0 \
+        curl diffutils findutils gzip make procps-ng tar \
+    && microdnf clean all
+
+# The toolchain under /opt, owned by amaru. Maven's local repository is
+# ~/.m2 on the home volume, so downloads are kept across restarts.
+COPY --from=java --chown=amaru:amaru /opt/java/openjdk /opt/java/openjdk
+COPY --from=java --chown=amaru:amaru /usr/share/maven /opt/maven
+ENV JAVA_HOME=/opt/java/openjdk \
+    MAVEN_HOME=/opt/maven \
+    PATH=/opt/java/openjdk/bin:/opt/maven/bin:$PATH
+{{containerfile_tail}}
+RUN /app/bin/amaru --version && git --version && gh --version | head -n 1 \
+    && java -version && javac -version && mvn --version
+
+# The web interface listens on this port (web.listen in amaru.yaml).
+EXPOSE 8765

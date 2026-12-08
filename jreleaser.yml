@@ -55,7 +55,7 @@ release:
       contentTemplate: jreleaser/changelog.tpl
 
 distributions:
-  # The archives of scripts/package.sh: bin/amaru, bin/amaru-guard, the
+  # The archives of scripts/package.sh: bin/amaru, bin/amaru-guard, bin/amaru-bot, the
   # example settings and the installer. The file names keep the Rust target
   # triple; "platform:" gives JReleaser its own platform name.
   amaru:

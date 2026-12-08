@@ -1,0 +1,15 @@
+# The repository the bot works on. It pushes to the bot account's fork and
+# opens pull requests upstream; the daemon creates the fork if it is missing.
+repo: {{repo}}
+base_branch: main
+fork: {{fork}}
+branch_prefix: feat/                # branches are feat/<issue>-<slug>
+
+intake:
+  # Issues with this label are the bot's work. Add `assignee: {{bot_login}}`
+  # once the bot account has access to the repository.
+  labels: [needs-implementation]
+
+agent: codex                        # or claude, or bob (see amaru.yaml)
+step_timeout: 45m
+

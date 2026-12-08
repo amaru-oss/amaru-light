@@ -1,0 +1,13 @@
+# The usual Rust CI gates. Adjust them to the project's own CI (a Makefile
+# target, features, a workspace).
+checks:
+  - name: fmt
+    run: cargo fmt --all -- --check
+    timeout: 5m
+  - name: clippy
+    run: cargo clippy --locked --all-targets -- -D warnings
+    timeout: 30m
+  - name: test
+    run: cargo test --locked
+    timeout: 45m
+max_fix_rounds: 3

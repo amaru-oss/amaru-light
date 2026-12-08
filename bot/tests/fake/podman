@@ -1,0 +1,47 @@
+#!/bin/sh
+# A fake container runtime for the amaru-bot tests: one file per container
+# in $FAKE_DIR/containers, holding "state port image".
+printf '%s\n' "$*" >> "$FAKE_DIR/argv"
+c=$FAKE_DIR/containers
+case "$1" in
+    container)
+        # container inspect --format <format> <name>
+        f=$4 n=$5
+        [ -f "$c/$n" ] || exit 1
+        read -r state port image < "$c/$n"
+        case "$f" in
+            *State.Status*) echo "$state" ;;
+            *amaru-bot.port*) echo "$port" ;;
+            *amaru-bot.bot*) echo "${n#amaru-light-}" ;;
+            *Config.Image*) echo "$image" ;;
+        esac ;;
+    image)
+        # image inspect --format <format> <image>: the HOME in $FAKE_DIR/homes
+        # ("<image> <home>" lines); an image not listed is not there.
+        [ -f "$FAKE_DIR/homes" ] || exit 1
+        home=$(awk -v i="$5" '$1 == i { print $2 }' "$FAKE_DIR/homes")
+        [ -n "$home" ] || exit 1
+        printf 'PATH=/usr/bin\nHOME=%s\n' "$home" ;;
+    ps)
+        for f in "$c"/*; do [ -f "$f" ] && basename "$f"; done; true ;;
+    run)
+        shift
+        name='' port='' image=''
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --name) name=$2; shift 2 ;;
+                --label) case "$2" in amaru-bot.port=*) port=${2#*=} ;; esac; shift 2 ;;
+                -p|-e|-v) shift 2 ;;
+                -*) shift ;;
+                *) image=$1; shift ;;
+            esac
+        done
+        printf 'GH_TOKEN=%s\nAMARU_WEB_TOKEN=%s\n' "${GH_TOKEN:-}" "${AMARU_WEB_TOKEN-unset}" > "$FAKE_DIR/env.$name"
+        echo "running $port $image" > "$c/$name"
+        echo 0123abcd ;;
+    stop) rm -f "$c/$2" ;;
+    rm) rm -f "$c/$2" ;;
+    logs) echo "logs of $*" ;;
+    exec) case "$*" in *web-token*) [ -f "$FAKE_DIR/no-token" ] && exit 1; echo made-web-token ;; *) echo "exec $*" ;; esac ;;
+    pull) ;;
+esac

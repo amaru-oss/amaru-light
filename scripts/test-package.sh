@@ -15,6 +15,7 @@ fi
 if [ -e "$destination/config/data/amaru.db" ]; then
     printf 'Package included a database\n' >&2; exit 1
 fi
+"$destination/bin/amaru-bot" --version
 (cd / && "$destination/amaru" status)
 test -f "$destination/config/data/amaru.db"
 printf 'Packaged binary, installation, relocation and first start passed.\n'

@@ -78,6 +78,7 @@ lifecycle, one ticket at a time.
 | Settings | The optional daemon file composed with stored runtimes, projects, policy and secrets; rebuilt live | `src/settings.rs`, `src/settings/stored.rs`, `src/live.rs`, `src/configure.rs` |
 | Web interface | The pages and JSON API served by `amaru serve` | `src/web/`, assets in `web/` |
 | Prompt guard | Screens untrusted text before the agent reads it | `src/guard.rs`, `src/lifecycle/screen.rs`, crate `guard/` |
+| Bot runner | Runs coding bot images on a host and scaffolds new ones; not part of the daemon | crate `bot/` (`amaru-bot`) |
 
 The daemon acts as a separate bot GitHub account; its token comes from
 `GH_TOKEN`, either in the daemon's environment or stored as a secret.
@@ -212,6 +213,7 @@ project's Workflows tab, and a live monitor for each run.
 | `init.rs` | Process 1 in a container: reaping orphaned processes |
 | `testing.rs` | Test doubles: an in-memory forge, a scripted agent CLI and local Git remotes |
 | `guard/` (crate `amaru-guard`) | The prompt guard: model download and ONNX inference |
+| `bot/` (crate `amaru-bot`) | A host command that runs coding bots in Podman or Docker containers (one container, volume and host port each) and writes new bot folders from `bot/templates/` |
 
 The prompts in `prompts/` are compiled into the binary. An installation can
 override one by putting a file with the same name in a `prompts/` directory

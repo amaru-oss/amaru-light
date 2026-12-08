@@ -12,11 +12,11 @@ if [ ! -f web/dist/index.html ]; then
 fi
 if [ -n "${TARGET:-}" ]; then
     target=$TARGET
-    "$CARGO" build --release --locked -p amaru-light -p amaru-guard --target "$target"
+    "$CARGO" build --release --locked -p amaru-light -p amaru-guard -p amaru-bot --target "$target"
     binary="$target_dir/$target/release/amaru"
 else
     target=$(rustc -vV | sed -n 's/^host: //p')
-    "$CARGO" build --release --locked -p amaru-light -p amaru-guard
+    "$CARGO" build --release --locked -p amaru-light -p amaru-guard -p amaru-bot
     binary="$target_dir/release/amaru"
 fi
 case "$target" in
@@ -31,6 +31,7 @@ bundle="$stage/$name"
 mkdir -p "$bundle/bin" "$bundle/config/examples"
 cp "$binary" "$bundle/bin/amaru"
 cp "$(dirname "$binary")/amaru-guard" "$bundle/bin/amaru-guard"
+cp "$(dirname "$binary")/amaru-bot" "$bundle/bin/amaru-bot"
 cp examples/amaru.yaml "$bundle/config/amaru.yaml"
 cp examples/daemon.yaml examples/project.yaml "$bundle/config/examples/"
 cp packaging/launch.sh "$bundle/amaru"
@@ -39,7 +40,7 @@ cp packaging/INSTALL.md "$bundle/INSTALL.md"
 cp README.md "$bundle/README.md"
 printf '%s\n' "$target" > "$bundle/TARGET"
 printf '%s\n' "$version" > "$bundle/VERSION"
-chmod 755 "$bundle/bin/amaru" "$bundle/bin/amaru-guard" "$bundle/amaru" "$bundle/install.sh"
+chmod 755 "$bundle/bin/amaru" "$bundle/bin/amaru-guard" "$bundle/bin/amaru-bot" "$bundle/amaru" "$bundle/install.sh"
 COPYFILE_DISABLE=1 tar -czf "dist/$name.tar.gz" -C "$stage" "$name"
 if command -v sha256sum >/dev/null 2>&1; then
     (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")

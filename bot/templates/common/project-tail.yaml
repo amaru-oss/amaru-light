@@ -1,0 +1,11 @@
+
+review:
+  self: same_agent                  # the ticket's own session reviews its diff first
+  respond: true
+  # Only these people's reviews and comments reach the agent.
+  reviewers: {{reviewers}}
+  max_rounds: 5
+  fix_ci: true
+
+workspace:
+  keep_blocked: 7d
