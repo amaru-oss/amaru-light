@@ -8,10 +8,12 @@ use crate::process;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Talks to GitHub with `gh api`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct GitHub {
     program: String,
     timeout: Duration,
@@ -21,6 +23,25 @@ pub struct GitHub {
     fork_poll: Duration,
     /// Take pull requests as tickets too, not only issues.
     pull_requests: bool,
+    etags: Mutex<HashMap<String, String>>,
+}
+
+impl Clone for GitHub {
+    fn clone(&self) -> Self {
+        Self {
+            program: self.program.clone(),
+            timeout: self.timeout,
+            fork_wait: self.fork_wait,
+            fork_poll: self.fork_poll,
+            pull_requests: self.pull_requests,
+            etags: Mutex::new(
+                self.etags
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            ),
+        }
+    }
 }
 
 fn text(value: &Value) -> String {
@@ -119,14 +140,45 @@ fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
+fn parse_response(raw: &str) -> (u16, &str, &str) {
+    let (headers, body) = raw.split_once("\n\n").unwrap_or((raw, ""));
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(200);
+    (status, headers, body)
+}
+
+fn extract_etag(headers: &str) -> Option<String> {
+    headers.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim()
+            .eq_ignore_ascii_case("etag")
+            .then(|| value.trim().to_owned())
+    })
+}
+
+fn conditional_args(args: &[&str], etag: &Option<String>) -> Vec<String> {
+    let mut full: Vec<String> = vec!["api".into(), "-i".into()];
+    full.extend(args.iter().map(|a| (*a).to_owned()));
+    if let Some(tag) = etag {
+        full.push("--header".into());
+        full.push(format!("If-None-Match: {tag}"));
+    }
+    full
+}
+
 impl GitHub {
-    pub const fn new(program: String) -> Self {
+    pub fn new(program: String) -> Self {
         Self {
             program,
             timeout: Duration::from_secs(120),
             fork_wait: Duration::from_secs(300),
             fork_poll: Duration::from_secs(5),
             pull_requests: false,
+            etags: Mutex::new(HashMap::new()),
         }
     }
 
@@ -209,6 +261,69 @@ impl GitHub {
             return Ok(Value::Null);
         }
         serde_json::from_str(&out).context("gh api returned invalid JSON")
+    }
+
+    fn cached_etag(&self, key: &str) -> Option<String> {
+        self.etags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .cloned()
+    }
+
+    fn store_etag(&self, key: String, etag: String) {
+        self.etags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, etag);
+    }
+
+    async fn run_gh(&self, args: &[String]) -> Result<(String, process::Output)> {
+        let spec = process::Spec {
+            program: self.program.clone(),
+            args: args.to_vec(),
+            cwd: std::env::temp_dir(),
+            timeout: self.timeout,
+            ..process::Spec::default()
+        };
+        let mut text = String::new();
+        let output = process::run(&spec, None, &mut |line| {
+            text.push_str(line);
+            text.push('\n');
+        })
+        .await?;
+        Ok((text, output))
+    }
+
+    /// Like [`api`], but sends a cached ETag as `If-None-Match` and returns
+    /// `None` on HTTP 304 (not modified). A `Some(value)` means the server
+    /// returned fresh data.
+    pub async fn api_conditional(&self, args: &[&str]) -> Result<Option<Value>> {
+        let cache_key: String = args.join("\0");
+        let etag = self.cached_etag(&cache_key);
+        let full = conditional_args(args, &etag);
+        let (text, output) = self.run_gh(&full).await?;
+        let (status, headers, body) = parse_response(&text);
+        if status == 304 {
+            return Ok(None);
+        }
+        if !output.success() {
+            bail!(
+                "{} api {} failed ({:?}): {}",
+                self.program,
+                args.join(" "),
+                output.exit,
+                output.stderr.trim()
+            );
+        }
+        let value = match body.trim() {
+            "" => Value::Null,
+            s => serde_json::from_str(s).context("gh api returned invalid JSON")?,
+        };
+        if let Some(new_etag) = extract_etag(headers) {
+            self.store_etag(cache_key, new_etag);
+        }
+        Ok(Some(value))
     }
 
     async fn list_issues(&self, repo: &str, filter: &[&str]) -> Result<Vec<Value>> {
