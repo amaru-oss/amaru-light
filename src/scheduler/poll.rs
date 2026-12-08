@@ -4,6 +4,7 @@ use super::{Scheduler, log};
 use crate::{
     forge::{CheckRun, OpenPr, PrReview},
     scheduler::cache::{IssueState, PrState},
+    signal,
 };
 use anyhow::Result;
 
@@ -40,12 +41,17 @@ impl Scheduler {
         let Some(open) = open else {
             return Ok(());
         };
+        let old = self.cache.prs(repo);
         let mut states = Vec::with_capacity(open.len());
         for pr in &open {
             let details = self.pr_details(repo, pr).await;
             states.push(details);
         }
+        let mut events = signal::detect_pr_signals(repo, &old, &states);
+        self.detect_disappeared(repo, &old, &states, &mut events)
+            .await;
         self.cache.set_prs(repo, states);
+        self.emit(events);
         Ok(())
     }
 
@@ -57,6 +63,37 @@ impl Scheduler {
         };
         self.cache_issues(repo, &issues);
         Ok(())
+    }
+
+    async fn detect_disappeared(
+        &self,
+        repo: &str,
+        old: &[PrState],
+        new: &[PrState],
+        events: &mut Vec<signal::SignalEvent>,
+    ) {
+        let svc = self.svc();
+        for number in signal::disappeared_pr_numbers(old, new) {
+            let Some(old_pr) = old.iter().find(|p| p.number == number) else {
+                continue;
+            };
+            match svc.forge.pr(repo, number).await {
+                Ok(pr) => {
+                    events.push(signal::closed_or_merged(repo, old_pr, pr.merged));
+                }
+                Err(e) => {
+                    log(&format!(
+                        "{repo}#{number}: cannot determine merge state: {e:#}"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn emit(&self, events: Vec<signal::SignalEvent>) {
+        for event in events {
+            let _ = self.signal_tx.send(event);
+        }
     }
 
     async fn pr_details(&self, repo: &str, pr: &OpenPr) -> PrState {
@@ -141,6 +178,7 @@ impl Scheduler {
 
     /// Build issue state from already-fetched issues and store in the cache.
     pub(super) fn cache_issues(&self, repo: &str, issues: &[crate::forge::Issue]) {
+        let old = self.cache.issues(repo);
         let states: Vec<IssueState> = issues
             .iter()
             .filter(|i| i.open)
@@ -154,7 +192,9 @@ impl Scheduler {
                 created_at: i.created_at.clone(),
             })
             .collect();
+        let events = signal::detect_issue_signals(repo, &old, &states);
         self.cache.set_issues(repo, states);
+        self.emit(events);
     }
 }
 
