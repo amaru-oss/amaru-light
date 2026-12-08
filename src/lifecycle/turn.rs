@@ -28,10 +28,28 @@ pub enum Session {
     Separate,
 }
 
+fn head(text: &str, limit: usize) -> &str {
+    let end = limit.min(text.len());
+    let end = (0..=end)
+        .rev()
+        .find(|i| text.is_char_boundary(*i))
+        .unwrap_or(0);
+    &text[..end]
+}
+
 fn event_payload(event: &AgentEvent) -> Option<(&'static str, serde_json::Value)> {
     match event {
         AgentEvent::Session(id) => Some(("AGENT_SESSION", json!({ "session": id }))),
-        AgentEvent::Tool(name) => Some(("AGENT_TOOL", json!({ "tool": name }))),
+        AgentEvent::Tool { name, input } => {
+            let mut payload = json!({ "tool": name });
+            if !input.is_empty() {
+                payload["input"] = json!(head(input, 2000));
+            }
+            Some(("AGENT_TOOL", payload))
+        }
+        AgentEvent::ToolResult(output) => {
+            Some(("AGENT_TOOL_RESULT", json!({ "output": head(output, 2000) })))
+        }
         AgentEvent::Retry(notice) => Some(("AGENT_RETRY", json!({ "notice": tail(notice, 500) }))),
         AgentEvent::Text(text) => Some(("AGENT_TEXT", json!({ "text": tail(text, 500) }))),
         AgentEvent::Finished => None,
@@ -93,7 +111,9 @@ impl Job<'_> {
     /// retry notice, so that one repeated every few seconds is noted once.
     fn note(&self, agent: &str, notice: &mut String, event: &AgentEvent) {
         match event {
-            AgentEvent::Tool(tool) => self.log(&format!("{agent} runs {}", one_line(tool, 120))),
+            AgentEvent::Tool { name, .. } => {
+                self.log(&format!("{agent} runs {}", one_line(name, 120)));
+            }
             AgentEvent::Retry(text) if text == notice => return,
             AgentEvent::Retry(text) => {
                 self.log(&format!("{agent}: {}", one_line(text, 200)));

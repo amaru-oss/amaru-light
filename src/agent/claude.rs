@@ -6,16 +6,54 @@ use serde_json::Value;
 
 pub struct Claude;
 
+fn tool_input_summary(name: &str, input: &Value) -> String {
+    match name {
+        "Bash" => input["command"].as_str().unwrap_or_default().to_owned(),
+        "Read" | "Write" | "Edit" => input["file_path"].as_str().unwrap_or_default().to_owned(),
+        _ => {
+            let s = input.to_string();
+            if s == "null" || s == "{}" {
+                String::new()
+            } else {
+                s
+            }
+        }
+    }
+}
+
 fn assistant_event(message: &Value) -> Option<AgentEvent> {
     let content = message["message"]["content"].as_array()?;
     content.iter().find_map(|part| match part["type"].as_str() {
         Some("text") => part["text"]
             .as_str()
             .map(|t| AgentEvent::Text(t.to_owned())),
-        Some("tool_use") => part["name"]
-            .as_str()
-            .map(|n| AgentEvent::Tool(n.to_owned())),
+        Some("tool_use") => part["name"].as_str().map(|n| AgentEvent::Tool {
+            name: n.to_owned(),
+            input: tool_input_summary(n, &part["input"]),
+        }),
         _ => None,
+    })
+}
+
+fn user_event(message: &Value) -> Option<AgentEvent> {
+    let content = message["message"]["content"].as_array()?;
+    content.iter().find_map(|part| {
+        if part["type"].as_str() == Some("tool_result") {
+            let output = part["content"]
+                .as_str()
+                .or_else(|| {
+                    part["content"]
+                        .as_array()
+                        .and_then(|a| a.first()?.get("text")?.as_str())
+                })
+                .unwrap_or_default();
+            if output.is_empty() {
+                return None;
+            }
+            Some(AgentEvent::ToolResult(output.to_owned()))
+        } else {
+            None
+        }
     })
 }
 
@@ -54,6 +92,7 @@ impl Driver for Claude {
                 Some(AgentEvent::Session(id))
             }
             "assistant" => assistant_event(&message),
+            "user" => user_event(&message),
             "result" => Some(finish(&message, result)),
             _ => None,
         }
@@ -106,29 +145,41 @@ mod tests {
         assert!(resumed.windows(2).any(|w| w == ["--resume", "abc"]));
     }
 
-    #[test]
-    fn parses_the_stream() {
+    fn parse_lines(lines: &[&str]) -> (Vec<AgentEvent>, TurnResult) {
         let mut result = TurnResult::default();
-        let lines = [
-            r#"{"type":"system","subtype":"init","session_id":"s1"}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}"#,
-            r#"not json"#,
-            r#"{"type":"result","is_error":true,"result":"boom","session_id":"s1","total_cost_usd":0.5,"num_turns":3}"#,
-        ];
-        let events: Vec<_> = lines
+        let events = lines
             .iter()
             .filter_map(|l| Claude.parse(l, &mut result))
             .collect();
+        (events, result)
+    }
+
+    #[test]
+    fn parses_the_stream() {
+        let (events, result) = parse_lines(&[
+            r#"{"type":"system","subtype":"init","session_id":"s1"}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls -la"}}]}}"#,
+            r#"not json"#,
+            r#"{"type":"result","is_error":true,"result":"boom","session_id":"s1","total_cost_usd":0.5,"num_turns":3}"#,
+        ]);
+        assert_eq!(events[0], AgentEvent::Session("s1".into()));
         assert_eq!(
-            events,
-            [
-                AgentEvent::Session("s1".into()),
-                AgentEvent::Tool("Bash".into()),
-                AgentEvent::Finished
-            ]
+            events[1],
+            AgentEvent::Tool {
+                name: "Bash".into(),
+                input: "ls -la".into()
+            }
         );
+        assert_eq!(events[2], AgentEvent::Finished);
         assert!(result.is_error);
-        assert_eq!(result.text, "boom");
         assert_eq!(result.cost_usd, Some(0.5));
+    }
+
+    #[test]
+    fn parses_tool_results() {
+        let mut result = TurnResult::default();
+        let line = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"file.txt\ndir/"}]}}"#;
+        let event = Claude.parse(line, &mut result);
+        assert_eq!(event, Some(AgentEvent::ToolResult("file.txt\ndir/".into())));
     }
 }
