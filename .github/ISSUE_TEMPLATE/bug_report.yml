@@ -1,0 +1,75 @@
+name: Bug report
+description: Something in Amaru Light does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For a security problem, do not use this form:
+        see [SECURITY.md](https://github.com/amaru-oss/amaru-light/blob/main/SECURITY.md).
+        Remove tokens and secrets from anything you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Claim issue ... with label ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `amaru --version`.
+      placeholder: amaru 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run it
+      options:
+        - Container image
+        - Release package
+        - Built from source
+    validations:
+      required: true
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Agent CLI
+      multiple: true
+      options:
+        - Claude Code
+        - Codex
+        - IBM Bob
+        - OpenCode
+        - Not related to an agent
+  - type: dropdown
+    id: tracker
+    attributes:
+      label: Issue tracker
+      options:
+        - GitHub
+        - Jira
+        - Not related to a tracker
+  - type: textarea
+    id: doctor
+    attributes:
+      label: amaru doctor
+      description: The output of `amaru doctor`.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and events
+      description: Daemon log lines, or the ticket's events from the web page, around the problem.
+      render: text
