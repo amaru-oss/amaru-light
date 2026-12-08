@@ -58,7 +58,7 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "nix",
  "rusqlite",
  "rust-embed",
