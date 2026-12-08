@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest'
-import { describe, outcome } from './events'
+import { describe, mergeToolEvents, outcome } from './events'
 
+let nextId = 1
 const event = (kind: string, payload: Record<string, unknown>) => ({
-  id: 1,
+  id: nextId++,
   at: '2026-12-01T10:00:00Z',
   kind,
   payload,
@@ -14,9 +15,21 @@ it('reads state changes', () => {
   expect(v.text).toBe('queued → preparing')
 })
 
-it('folds long tool calls', () => {
-  const v = describe(event('AGENT_TOOL', { tool: 'cargo test\n--workspace' }))
-  expect(v).toMatchObject({ tone: 'tool', text: 'cargo test', fold: true, code: true })
+it('shows tool name and folds input', () => {
+  const v = describe(event('AGENT_TOOL', { tool: 'Bash', input: 'cargo test\n--workspace' }))
+  expect(v).toMatchObject({ tone: 'tool', text: 'Bash', fold: true, code: true })
+  expect(v.detail).toBe('cargo test\n--workspace')
+})
+
+it('shows tool name without input', () => {
+  const v = describe(event('AGENT_TOOL', { tool: 'Bash' }))
+  expect(v).toMatchObject({ tone: 'tool', text: 'Bash', code: true })
+  expect(v.detail).toBeUndefined()
+})
+
+it('hides tool result events', () => {
+  const v = describe(event('AGENT_TOOL_RESULT', { output: 'some output' }))
+  expect(v.hidden).toBe(true)
 })
 
 it('describes the guard and sign-in events', () => {
@@ -30,6 +43,29 @@ it('describes the guard and sign-in events', () => {
 it('shows unknown events as data', () => {
   const v = describe(event('SOMETHING_NEW', { a: 1 }))
   expect(v.detail).toBe('{"a":1}')
+})
+
+it('merges tool result into preceding tool event', () => {
+  const events = [
+    event('AGENT_TOOL', { tool: 'Bash', input: 'ls -la' }),
+    event('AGENT_TOOL_RESULT', { output: 'file.txt\ndir/' }),
+  ]
+  const merged = mergeToolEvents(events)
+  expect(merged).toHaveLength(1)
+  expect(merged[0]!.view.text).toBe('Bash')
+  expect(merged[0]!.view.detail).toContain('ls -la')
+  expect(merged[0]!.view.detail).toContain('file.txt')
+  expect(merged[0]!.view.fold).toBe(true)
+})
+
+it('keeps tool result as separate when no preceding tool', () => {
+  const events = [
+    event('STATE', { from: 'QUEUED', to: 'PREPARING' }),
+    event('AGENT_TOOL_RESULT', { output: 'orphaned' }),
+  ]
+  const merged = mergeToolEvents(events)
+  expect(merged).toHaveLength(1)
+  expect(merged[0]!.view.tone).toBe('state')
 })
 
 it('reads Rust outcomes', () => {
