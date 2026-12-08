@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://amaru-oss.github.io/docs/amaru-light
+    about: Install, quickstart, operating and the reference. Many questions are answered here.
+  - name: Report a security vulnerability
+    url: https://github.com/amaru-oss/amaru-light/security/advisories/new
+    about: Report security problems privately, never in a public issue.
