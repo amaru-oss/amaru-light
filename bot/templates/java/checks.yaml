@@ -1,0 +1,7 @@
+# The same validation as a Maven CI: compile, test and verify. Adjust it to
+# the project's own CI (profiles, modules, -DskipITs, ...).
+checks:
+  - name: verify
+    run: mvn -B -ntp verify
+    timeout: 60m
+max_fix_rounds: 3

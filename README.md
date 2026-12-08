@@ -58,7 +58,7 @@ The user documentation is on the
 ## Quick start
 
 ```sh
-make install                     # web/dist, then target/release/amaru and amaru-guard
+make install                     # web/dist, then target/release/amaru, amaru-guard and amaru-bot
 target/release/amaru serve       # state in ~/.local/share/amaru, page on 127.0.0.1:8765
 ```
 
@@ -79,6 +79,30 @@ or later, for the web page.
 Container images are published to `ghcr.io/amaru-oss/amaru-light`:
 `latest` for the newest release, `nightly` for `main` and `early-access`
 for the rolling early-access build. See [releasing](docs/releasing.md).
+
+## Coding bots in containers
+
+`amaru-bot`, built and packaged next to `amaru`, runs coding bots on a host
+with Podman or Docker: each bot is a project image built on the base image,
+started as the container `amaru-light-<bot>` with its own volume and a host
+port it keeps. Its settings are in `~/.config/amaru-bot/config` (`amaru-bot
+--help` lists them); the bot account's token goes to the container through the
+runtime's environment, never its command line.
+
+```sh
+amaru-bot new my-bot --type=rust --repo you/project --bot-login your-bot
+podman build -t localhost/amaru-light-my-bot:dev my-bot
+amaru-bot init                   # once: the config file and the bot's token
+amaru-bot run my-bot             # prints the web address and its token
+amaru-bot status | list | logs my-bot | stop my-bot
+```
+
+`amaru-bot new` writes a `Containerfile`, `amaru.yaml`, `project.yaml`,
+`agent-instructions.md` and a README for a `bare` project (no toolchain, the
+default), a `java` (Maven) or a `rust` one. The image builds on this
+version's release of the base image, or on `early-access` for a development
+build. Use your own bot account: a separate GitHub user with a token that
+can only reach the repositories it works on.
 
 ## Safety
 

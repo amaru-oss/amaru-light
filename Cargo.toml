@@ -29,7 +29,7 @@ tower = { version = "0.5", features = ["util"] }
 workspace = true
 
 [workspace]
-members = [".", "guard"]
+members = [".", "bot", "guard"]
 
 # Lint levels copied from the workspace lints of wanaku-ai/wanaku (156f7697).
 # `from_iter_instead_of_collect` is left out: Rust 1.98 removed it.

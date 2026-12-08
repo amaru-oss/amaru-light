@@ -1,0 +1,18 @@
+{{containerfile_head}}
+
+FROM ${BASE_IMAGE}
+
+{{containerfile_setup}}
+
+# The project's tools: the base image is Fedora Minimal, so add packages
+# with microdnf, or copy a toolchain from its official image with
+# COPY --from=. Install whatever the checks in project.yaml run.
+RUN microdnf install -y --setopt=install_weak_deps=0 \
+        curl diffutils findutils gzip make procps-ng tar \
+    && microdnf clean all
+{{containerfile_tail}}
+RUN /app/bin/amaru --version && git --version && gh --version | head -n 1 \
+    && make --version | head -n 1
+
+# The web interface listens on this port (web.listen in amaru.yaml).
+EXPOSE 8765

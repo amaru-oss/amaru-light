@@ -1,0 +1,36 @@
+# Daemon settings for the {{name}} coding bot. GH_TOKEN holds the token of
+# the bot account, {{bot_login}}; amaru-bot passes it when it starts the bot.
+state_dir: /home/amaru/amaru   # inside the home volume, next to the agent CLIs and their logins
+poll_interval: 60s
+max_parallel: 1
+gh: gh
+bot_login: {{bot_login}}
+web:
+  listen: 0.0.0.0:8765          # amaru-bot maps it to a port on your host
+
+# The runtimes: the agent CLIs the daemon can drive. Install each one and
+# sign it in on the web interface's Agents > Runtimes page; the image does
+# not ship them. A runtime names no model: a profile on the web page does.
+agents:
+  codex:
+    driver: codex
+    command: codex
+    instructions: agent-instructions.md
+    # The container is the sandbox, so Codex runs without approvals and
+    # without its own sandbox, which would block the network builds need.
+    args: [--dangerously-bypass-approvals-and-sandbox]
+  claude:
+    driver: claude
+    command: claude
+    instructions: agent-instructions.md
+    args: [--permission-mode, bypassPermissions]
+  # IBM Bob: install it on the Agents > Runtimes page (that accepts IBM's
+  # license) and give the container your own key as BOB_API_KEY.
+  bob:
+    driver: bob
+    command: bob
+    instructions: agent-instructions.md
+    args: [--accept-license]
+
+projects:
+  - project.yaml

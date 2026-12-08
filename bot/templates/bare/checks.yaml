@@ -1,0 +1,9 @@
+# The commands that must pass before the bot opens a pull request, the
+# same way the project's CI checks a change. With none, the bot relies on
+# its own review and on CI (fix_ci sends a failing CI back to the agent).
+# Install what they need in the Containerfile.
+checks: []
+#  - name: check
+#    run: make check
+#    timeout: 30m
+max_fix_rounds: 3

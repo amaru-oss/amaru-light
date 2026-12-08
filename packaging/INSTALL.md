@@ -1,7 +1,8 @@
 # Install Amaru Light
 
 This archive contains the `amaru` executable, the `amaru-guard` prompt
-guard, example settings and an installer. Rust is not needed to run it. Use an archive that matches your
+guard, `amaru-bot` (runs coding bots in containers), example settings and
+an installer. Rust is not needed to run it. Use an archive that matches your
 operating system and CPU (see `TARGET`). Linux GNU builds also need a glibc
 at least as new as the build machine's; for older systems build a musl
 target.

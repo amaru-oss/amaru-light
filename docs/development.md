@@ -18,7 +18,7 @@ start from the [engineering skills](../.claude/skills/README.md).
 
 ```sh
 make web            # the web page, built into web/dist
-make install        # target/release/amaru and target/release/amaru-guard
+make install        # target/release/amaru, amaru-guard and amaru-bot
 make package        # dist/amaru-<version>-<target>.tar.gz for the host
 make image          # localhost/amaru-light:latest
 ```
@@ -26,7 +26,7 @@ make image          # localhost/amaru-light:latest
 `make package TARGET=<triple>` builds another target, with its toolchain and
 linker installed; Linux and macOS targets are supported. Check an archive
 with `scripts/test-package.sh dist/amaru-<version>-<target>.tar.gz`. The
-archive holds both binaries, the example settings, the installer and
+archive holds the three binaries, the example settings, the installer and
 launcher from `packaging/`, `packaging/INSTALL.md` and `README.md`.
 
 ### The prompt guard

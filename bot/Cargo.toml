@@ -1,0 +1,21 @@
+[package]
+name = "amaru-bot"
+version = "0.2.0-dev"
+edition = "2024"
+description = "Runs Amaru Light coding bots in Podman or Docker containers and scaffolds new ones"
+license = "Apache-2.0"
+
+[[bin]]
+name = "amaru-bot"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+amaru-light = { path = ".." }
+tempfile = "3"
+
+[lints]
+workspace = true

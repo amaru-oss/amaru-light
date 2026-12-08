@@ -32,6 +32,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "amaru-bot"
+version = "0.2.0-dev"
+dependencies = [
+ "amaru-light",
+ "anyhow",
+ "clap",
+ "tempfile",
+]
+
+[[package]]
 name = "amaru-guard"
 version = "0.2.0-dev"
 dependencies = [

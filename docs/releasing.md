@@ -16,8 +16,8 @@ The other two work the same way as
 
 Early access and releases run `.github/workflows/publish.yml`, which:
 
-1. checks that the version equals the version of both packages,
-   `amaru-light` and `amaru-guard` (`scripts/check-version.sh`);
+1. checks that the version equals the version of every package,
+   `amaru-light`, `amaru-guard` and `amaru-bot` (`scripts/check-version.sh`);
 2. runs the tests, builds the package with `make package` and installs it
    with `scripts/test-package.sh` on Linux x86_64, Linux aarch64, macOS
    x86_64 and macOS aarch64;
@@ -77,15 +77,15 @@ repository settings of `amaru-oss/amaru-light`:
 - After the release, the branch moves to the next development version, such
   as `0.2.1-dev` on the release branch and `0.3.0-dev` on `main`.
 
-A version change updates `Cargo.toml`, `guard/Cargo.toml` and `Cargo.lock`
-together. `cargo set-version` from
-[cargo-edit](https://github.com/killercup/cargo-edit) does all three:
+A version change updates `Cargo.toml`, `guard/Cargo.toml`, `bot/Cargo.toml`
+and `Cargo.lock` together. `cargo set-version` from
+[cargo-edit](https://github.com/killercup/cargo-edit) does all of them:
 
 ```sh
 cargo set-version --workspace 0.3.0-dev
 ```
 
-Without cargo-edit, edit `version` in both `Cargo.toml` files and run
+Without cargo-edit, edit `version` in every `Cargo.toml` file and run
 `cargo update --workspace`. The workflows build with `--locked`, so a stale
 `Cargo.lock` fails them.
 

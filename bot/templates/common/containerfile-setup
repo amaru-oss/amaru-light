@@ -1,0 +1,6 @@
+USER root
+
+# Git over HTTPS gets its credentials from gh, which reads GH_TOKEN. This is
+# what `gh auth setup-git` writes, set here so no login step is necessary.
+RUN git config --system credential.https://github.com.helper '' \
+    && git config --system --add credential.https://github.com.helper '!/usr/bin/gh auth git-credential'

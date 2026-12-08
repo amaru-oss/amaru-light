@@ -1,6 +1,6 @@
 ---
 name: prepare-release
-description: Prepare an Amaru Light release or early-access build — check what changed since the last tag, flag migrations, settings, result-contract, prompt and API changes that affect existing installations, bump the version in both crates and Cargo.lock, run the gates and package/image checks, and draft release notes — following docs/releasing.md (X.Y.x branches, bare X.Y.Z tags, JReleaser). Use when asked to cut a release, prepare release notes, or check a branch is releasable. Never pushes tags or runs release workflows without explicit approval.
+description: Prepare an Amaru Light release or early-access build — check what changed since the last tag, flag migrations, settings, result-contract, prompt and API changes that affect existing installations, bump the version in every crate and Cargo.lock, run the gates and package/image checks, and draft release notes — following docs/releasing.md (X.Y.x branches, bare X.Y.Z tags, JReleaser). Use when asked to cut a release, prepare release notes, or check a branch is releasable. Never pushes tags or runs release workflows without explicit approval.
 ---
 
 # Prepare a release
@@ -34,7 +34,7 @@ file without surprises, and says what changed for the operator.
    - API shape changes for anyone scripting `/api/...`;
    - container and packaging changes (`Containerfile`, `packaging/`).
 3. **Version** — on the release branch, `cargo set-version --workspace
-   X.Y.Z` (both crates and `Cargo.lock`); check with
+   X.Y.Z` (every crate and `Cargo.lock`); check with
    `scripts/check-version.sh release X.Y.Z`.
 4. **Gates** — `make check`, `make web-check`, `make package` +
    `scripts/test-package.sh dist/...`, `make image-check`
