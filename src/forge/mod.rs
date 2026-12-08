@@ -195,6 +195,12 @@ pub trait Forge: Send + Sync {
     /// Put an emoji on a review or comment. Reacting twice with the same
     /// emoji leaves one reaction.
     async fn react(&self, to: &Feedback, reaction: Reaction) -> Result<()>;
+    /// Open pull requests whose body references `issue_number` with a
+    /// closing keyword (`Fixes #N`, `Closes #N`, …).
+    async fn prs_for_issue(&self, repo: &str, issue_number: u64) -> Result<Vec<PullRequest>> {
+        let _ = (repo, issue_number);
+        Ok(Vec::new())
+    }
 }
 
 /// Sends each project's ticket calls to its tracker: Jira for the

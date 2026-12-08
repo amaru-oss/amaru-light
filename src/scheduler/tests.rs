@@ -577,3 +577,59 @@ async fn closing_the_pull_request_ends_the_ticket() {
     let working = (1, crate::lifecycle::WORKING_LABEL.to_owned());
     assert!(!fake.forge.state().labels.contains(&working));
 }
+
+fn external_pr(number: u64) -> crate::forge::PullRequest {
+    crate::forge::PullRequest {
+        number,
+        url: format!("https://example.com/pr/{number}"),
+        open: true,
+        merged: false,
+        head_sha: "ext".into(),
+        mergeable: None,
+    }
+}
+
+#[tokio::test]
+async fn skips_an_issue_that_already_has_an_external_pull_request() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    fake.forge.update_issue(2, |_| {});
+    fake.forge.state().external_prs.push((1, external_pr(50)));
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(2, State::AwaitingReview)]);
+}
+
+#[tokio::test]
+async fn a_dependency_satisfied_by_an_external_pr_lets_the_issue_start() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    fake.forge.update_issue(2, |i| i.blocked_by = vec![1]);
+    fake.forge.state().external_prs.push((1, external_pr(50)));
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    let states = states(&fake);
+    assert!(
+        states
+            .iter()
+            .any(|(n, s)| *n == 2 && *s == State::AwaitingReview),
+        "{states:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_ticket_wakes_when_its_dependency_gets_an_external_pr() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(2, |i| i.blocked_by = vec![1]);
+    let scheduler = scheduler(&fake, Intake::Manual);
+    fake.claim(2).await;
+    settle(&scheduler).await;
+    let waiting = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    assert_eq!(waiting.state, State::Waiting);
+    fake.forge.state().external_prs.push((1, external_pr(50)));
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let ticket = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.reason, None);
+}

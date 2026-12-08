@@ -164,6 +164,8 @@ pub struct ForgeState {
     pub mergeable: Option<bool>,
     /// Comments people made on issues, by issue number.
     pub issue_comments: Vec<(u64, IssueComment)>,
+    /// Pull requests created outside Amaru, by issue number they reference.
+    pub external_prs: Vec<(u64, PullRequest)>,
 }
 
 #[derive(Debug, Default)]
@@ -335,6 +337,15 @@ impl Forge for FakeForge {
         );
         state.reactions.push(to.id.clone());
         Ok(())
+    }
+    async fn prs_for_issue(&self, _: &str, issue_number: u64) -> Result<Vec<PullRequest>> {
+        let state = self.state();
+        Ok(state
+            .external_prs
+            .iter()
+            .filter(|(n, _)| *n == issue_number)
+            .map(|(_, pr)| pr.clone())
+            .collect())
     }
 }
 

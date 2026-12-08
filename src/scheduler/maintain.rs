@@ -31,7 +31,7 @@ impl Scheduler {
                 self.svc().store.save(&ticket)
             }
             State::Blocked => self.clean_up(ticket).await,
-            State::Waiting => self.wake(ticket, &issue.blocked_by),
+            State::Waiting => self.wake(ticket, &issue.blocked_by).await,
             State::AwaitingReview if self.has_guidance(&ticket)? => self.take_guidance(ticket),
             State::AwaitingReview => {
                 let ticket = poll_review(&self.svc(), ticket).await?;
@@ -42,13 +42,13 @@ impl Scheduler {
     }
 
     /// Queue a waiting ticket again once what it waits for is there.
-    fn wake(&self, mut ticket: Ticket, blocked_by: &[u64]) -> Result<()> {
+    async fn wake(&self, mut ticket: Ticket, blocked_by: &[u64]) -> Result<()> {
         let svc = self.svc();
         let project = svc
             .settings
             .project(&ticket.repo)
             .context("unknown project")?;
-        let reason = waiting_for(&self.svc(), project, blocked_by)?;
+        let reason = waiting_for(&self.svc(), project, blocked_by).await?;
         if reason.is_some() {
             if reason != ticket.reason {
                 ticket.reason = reason;
