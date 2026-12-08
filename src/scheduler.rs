@@ -2,7 +2,7 @@
 
 pub mod cache;
 
-use crate::{db::now, forge::Issue, lifecycle::Services, live::Live};
+use crate::{db::now, forge::Issue, lifecycle::Services, live::Live, signal::SignalEvent};
 use anyhow::Result;
 use cache::RepoCache;
 use std::{
@@ -13,7 +13,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, broadcast, watch};
 
 /// How long a ticket rests after each error in a row before it is tried
 /// again: an API outage, a rate limit or a dropped connection usually passes
@@ -60,6 +60,8 @@ pub struct Scheduler {
     intake: Intake,
     /// In-memory cache of open PRs and issues, shared with the web API.
     cache: RepoCache,
+    /// Broadcast channel for signals detected between poll cycles.
+    signal_tx: broadcast::Sender<SignalEvent>,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -99,6 +101,7 @@ impl Scheduler {
     /// A scheduler that follows the settings as they change.
     pub fn live(live: Arc<Live>, intake: Intake) -> Self {
         let slots = live.current().settings.daemon.max_parallel;
+        let (signal_tx, _) = broadcast::channel(256);
         Self {
             live,
             slots: Arc::new(Semaphore::new(slots)),
@@ -108,12 +111,18 @@ impl Scheduler {
             retry_pauses: RETRY_PAUSES.to_vec(),
             intake,
             cache: RepoCache::new(),
+            signal_tx,
         }
     }
 
     /// The in-memory cache of open PRs and issues.
     pub const fn cache(&self) -> &RepoCache {
         &self.cache
+    }
+
+    /// Subscribe to signals emitted after each poll cycle.
+    pub fn subscribe(&self) -> broadcast::Receiver<SignalEvent> {
+        self.signal_tx.subscribe()
     }
 
     /// The services as they are now.
