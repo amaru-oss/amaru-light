@@ -62,11 +62,13 @@ impl Job<'_> {
     }
 
     /// Keep the commit the branch has on `origin` before it is rewritten:
-    /// the lease it is pushed over with.
+    /// the lease it is pushed over with. Read from the right `origin`,
+    /// whatever the agent's last turn did to the remotes.
     pub(super) async fn remember_lease(&mut self) -> Result<()> {
         if self.ticket.lease.is_some() {
             return Ok(());
         }
+        self.ensure_remotes().await?;
         let branch = self.ticket.branch.clone().unwrap_or_default();
         self.ticket.lease = self
             .svc
