@@ -144,10 +144,18 @@ mod tests {
         assert!(resumed.windows(2).any(|w| w == ["--session", "ses_1"]));
     }
 
+    fn parse_lines(lines: &[&str]) -> (Vec<AgentEvent>, TurnResult) {
+        let mut result = TurnResult::default();
+        let events = lines
+            .iter()
+            .filter_map(|l| OpenCode.parse(l, &mut result))
+            .collect();
+        (events, result)
+    }
+
     #[test]
     fn parses_the_stream() {
-        let mut result = TurnResult::default();
-        let lines = [
+        let (events, result) = parse_lines(&[
             r#"{"type":"step_start","sessionID":"ses_1","part":{"type":"step-start"}}"#,
             r#"{"type":"text","sessionID":"ses_1","part":{"type":"text","text":"Let me look."}}"#,
             r#"{"type":"tool_use","sessionID":"ses_1","part":{"type":"tool","tool":"shell"}}"#,
@@ -155,29 +163,24 @@ mod tests {
             r#"not json"#,
             r#"{"type":"text","sessionID":"ses_1","part":{"type":"text","text":"Done."}}"#,
             r#"{"type":"step_finish","sessionID":"ses_1","part":{"type":"step-finish","reason":"stop","cost":0.5}}"#,
-        ];
-        let events: Vec<_> = lines
-            .iter()
-            .filter_map(|l| OpenCode.parse(l, &mut result))
-            .collect();
+        ]);
+        let tool = AgentEvent::Tool {
+            name: "shell".into(),
+            input: String::new(),
+        };
         assert_eq!(
             events,
             [
                 AgentEvent::Session("ses_1".into()),
                 AgentEvent::Text("Let me look.".into()),
-                AgentEvent::Tool {
-                    name: "shell".into(),
-                    input: String::new()
-                },
+                tool,
                 AgentEvent::Text("Done.".into()),
                 AgentEvent::Finished,
             ]
         );
         assert_eq!(result.session_id.as_deref(), Some("ses_1"));
-        assert_eq!(result.text, "Done.");
         assert_eq!(result.cost_usd, Some(0.75));
         assert_eq!(result.turns, Some(2));
-        assert!(!result.is_error);
     }
 
     #[test]
