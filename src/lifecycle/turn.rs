@@ -109,7 +109,6 @@ impl Job<'_> {
     fn note(&self, agent: &str, notice: &mut String, event: &AgentEvent) {
         match event {
             AgentEvent::Tool { name, .. } => self.log(&format!("{agent} runs {}", one_line(name, 120))),
-            AgentEvent::ToolResult(_) => {},
             AgentEvent::Retry(text) if text == notice => return,
             AgentEvent::Retry(text) => {
                 self.log(&format!("{agent}: {}", one_line(text, 200)));

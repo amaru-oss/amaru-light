@@ -12,11 +12,7 @@ fn tool_input_summary(name: &str, input: &Value) -> String {
             .as_str()
             .unwrap_or_default()
             .to_owned(),
-        "Read" | "Write" => input["file_path"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-        "Edit" => input["file_path"]
+        "Read" | "Write" | "Edit" => input["file_path"]
             .as_str()
             .unwrap_or_default()
             .to_owned(),
