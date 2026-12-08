@@ -164,6 +164,7 @@ impl Workspace {
         let mirror = self.mirror(&target.upstream);
         let path = self.worktree_path(&target.upstream, branch);
         if !path.join(".git").exists() {
+            ensure_ref(&mirror, base_ref).await?;
             add_worktree(&mirror, &path, branch, base_ref).await?;
         }
         exclude_amaru(&mirror).await?;
@@ -488,6 +489,22 @@ pub fn disk_usage(path: &Path) -> u64 {
             .map(|e| disk_usage(&e.path()))
             .sum()
     })
+}
+
+/// When `git_ref` does not resolve locally, fetch it from `origin` so that a
+/// stacked ticket's base branch, pushed to the fork, is available.
+async fn ensure_ref(mirror: &Path, git_ref: &str) -> Result<()> {
+    if git(mirror, &["rev-parse", "--verify", "--quiet", git_ref])
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    let refspec = format!("{git_ref}:{git_ref}");
+    git(mirror, &["fetch", "--quiet", PUSH_REMOTE, &refspec])
+        .await
+        .with_context(|| format!("{git_ref} not found locally or on {PUSH_REMOTE}"))?;
+    Ok(())
 }
 
 /// Check out `branch` at `path`, creating the branch from `base_ref` if it
