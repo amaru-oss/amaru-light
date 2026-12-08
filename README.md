@@ -100,6 +100,7 @@ make image-check    # build the base image and smoke-test it (podman or docker)
 
 | Document | For |
 | --- | --- |
+| [Contributing](CONTRIBUTING.md) | How to propose a change, commits and pull requests. |
 | [Development](docs/development.md) | Building, testing, linting and CI. |
 | [Architecture](docs/architecture.md) | Principles, components, modules and the ticket lifecycle in the code. |
 | [Releasing](docs/releasing.md) | Nightly builds, versions and making a release. |
@@ -114,6 +115,12 @@ make image-check    # build the base image and smoke-test it (podman or docker)
 </a>
 
 Made with [contrib.rocks](https://contrib.rocks).
+
+## Contributing
+
+Issues and pull requests are welcome: read [CONTRIBUTING.md](CONTRIBUTING.md)
+and the [Code of Conduct](CODE_OF_CONDUCT.md) first. Report security problems
+privately, as [SECURITY.md](SECURITY.md) says.
 
 ## License
 
