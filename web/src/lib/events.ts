@@ -2,7 +2,6 @@
 // Timeline component draws it.
 
 import type { TicketEvent } from './api/types'
-import { firstLine } from './format'
 import { stateLabel } from './tickets'
 
 export type EventTone =
@@ -25,6 +24,8 @@ export interface EventView {
   code?: boolean
   /** Fold `detail` away until opened. */
   fold?: boolean
+  /** Hide this event from the timeline (merged into another). */
+  hidden?: boolean
 }
 
 function str(value: unknown): string {
@@ -117,14 +118,17 @@ export function describe(e: TicketEvent): EventView {
     case 'AGENT_RETRY':
       return v('quiet', `The agent CLI retries: ${str(p.notice)}`)
     case 'AGENT_TOOL': {
-      const full = str(p.tool)
-      const long = full.includes('\n') || full.length > 160
-      return v('tool', long ? firstLine(full) : full, {
+      const name = str(p.tool)
+      const input = str(p.input)
+      const detail = input || undefined
+      return v('tool', name, {
         code: true,
-        detail: long ? full : undefined,
-        fold: long,
+        detail,
+        fold: !!detail,
       })
     }
+    case 'AGENT_TOOL_RESULT':
+      return v('tool', '', { hidden: true })
     case 'AGENT_TURN': {
       const turns = p.turns ? `, ${str(p.turns)} turns` : ''
       const cost = p.cost_usd ? `, $${Number(p.cost_usd).toFixed(2)}` : ''
@@ -169,4 +173,28 @@ export function describe(e: TicketEvent): EventView {
     default:
       return v('quiet', '', { detail: JSON.stringify(p), code: true })
   }
+}
+
+/** Merge AGENT_TOOL_RESULT into the preceding AGENT_TOOL's detail. */
+export function mergeToolEvents(events: TicketEvent[]): { event: TicketEvent; view: EventView }[] {
+  const items: { event: TicketEvent; view: EventView }[] = []
+  for (const e of events) {
+    const view = describe(e)
+    if (e.kind === 'AGENT_TOOL_RESULT' && items.length > 0) {
+      const prev = items[items.length - 1]!
+      if (prev.event.kind === 'AGENT_TOOL') {
+        const output = str(e.payload?.output)
+        if (output) {
+          const input = prev.view.detail ?? ''
+          prev.view.detail = input ? `${input}\n${'─'.repeat(40)}\n${output}` : output
+          prev.view.fold = true
+        }
+        continue
+      }
+    }
+    if (!view.hidden) {
+      items.push({ event: e, view })
+    }
+  }
+  return items
 }
