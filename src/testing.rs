@@ -93,7 +93,9 @@ if [ -f "$dir/stray" ] && [ ! -f notes.md ]; then
   echo noise > build.log
 fi
 if [ ! -f "$dir/no-files" ] && [ -f .amaru/result.json ] && ! grep -q '"files"' .amaru/result.json; then
-  sed -i 's/^{/{"files":["feature.txt","fixed.txt","tests.txt","second.txt","guided.txt"],/' .amaru/result.json
+  # Not `sed -i`: BSD sed on macOS reads its next argument as a backup suffix.
+  sed 's/^{/{"files":["feature.txt","fixed.txt","tests.txt","second.txt","guided.txt"],/' .amaru/result.json > .amaru/result.tmp
+  mv .amaru/result.tmp .amaru/result.json
 fi
 echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
 echo '{"type":"result","is_error":false,"result":"ok","session_id":"sess-1"}'

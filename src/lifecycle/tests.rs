@@ -340,6 +340,20 @@ async fn creates_the_fork_and_pushes_only_there() {
 }
 
 #[tokio::test]
+async fn puts_the_remotes_back_before_asking_about_unlisted_files() {
+    let fake = Fake::with_project("", FORK).await;
+    // The agent points the remotes elsewhere and lists none of its files,
+    // so the branch's lease is read before the push puts them back.
+    std::fs::write(fake.dir.path().join("agent/tamper"), "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/no-files"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let branch = "amaru/1-add-a-feature";
+    assert!(fake.repo_has("bot/app", branch).await);
+    assert!(!fake.upstream_has(branch).await);
+}
+
+#[tokio::test]
 async fn a_jira_ticket_goes_through_the_fork_too() {
     let extra = format!("{FORK}jira: {{url: \"https://jira.example.com\", project: APP}}\n");
     let fake = Fake::with_project("", &extra).await;
