@@ -633,3 +633,19 @@ async fn a_waiting_ticket_wakes_when_its_dependency_gets_an_external_pr() {
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_eq!(ticket.reason, None);
 }
+
+#[tokio::test]
+async fn a_closed_external_pr_does_not_satisfy_a_dependency() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    fake.forge.update_issue(2, |i| i.blocked_by = vec![1]);
+    let mut closed = external_pr(50);
+    closed.open = false;
+    closed.merged = true;
+    fake.forge.state().external_prs.push((1, closed));
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    // Issue 1 starts (no dependency), but issue 2 cannot: its dependency
+    // has only a closed PR, not an open one.
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}

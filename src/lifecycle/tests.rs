@@ -282,6 +282,24 @@ async fn a_dependency_with_an_external_pr_does_not_block() {
     assert_eq!(ticket.base.as_deref(), Some("main"));
 }
 
+#[tokio::test]
+async fn a_fork_project_sees_an_external_pr_on_its_dependency() {
+    let fake = Fake::with_project("", "fork: bot/app\n").await;
+    fake.forge.set_blocked_by(2, vec![1]);
+    let ext = crate::forge::PullRequest {
+        number: 50,
+        url: "https://example.com/pr/50".into(),
+        open: true,
+        merged: false,
+        head_sha: "ext".into(),
+        mergeable: None,
+    };
+    fake.forge.state().external_prs.push((1, ext));
+    let ticket = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(ticket.stacked_on.is_none());
+}
+
 fn feedback(id: &str, author: &str) -> Feedback {
     Feedback {
         id: id.into(),
