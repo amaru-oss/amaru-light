@@ -459,6 +459,53 @@ impl Forge for GitHub {
             .await?;
         Ok(())
     }
+
+    async fn prs_for_issue(&self, repo: &str, issue_number: u64) -> Result<Vec<PullRequest>> {
+        let query = format!("q=repo:{repo} type:pr is:open {issue_number} in:body");
+        let result = self
+            .api(&["-X", "GET", "search/issues", "-f", &query])
+            .await?;
+        let mut prs = Vec::new();
+        for item in items(&result["items"]) {
+            let body = text(&item["body"]).to_lowercase();
+            if references_issue(&body, issue_number) {
+                let number = item["number"].as_u64().unwrap_or(0);
+                if number > 0 {
+                    match self.api(&[&format!("repos/{repo}/pulls/{number}")]).await {
+                        Ok(raw) => {
+                            if let Ok(pr) = to_pr(&raw) {
+                                prs.push(pr);
+                            }
+                        }
+                        Err(_) => continue,
+                    }
+                }
+            }
+        }
+        Ok(prs)
+    }
+}
+
+/// Whether the body of a pull request references `issue_number` with a
+/// closing keyword: `Fixes #N`, `Closes #N`, `Resolves #N`, or their
+/// variants with `fix`, `close`, `resolve`.
+fn references_issue(body: &str, issue_number: u64) -> bool {
+    let n = issue_number.to_string();
+    let target = format!("#{n}");
+    for keyword in [
+        "fixes", "fixed", "fix", "closes", "closed", "close", "resolves", "resolved", "resolve",
+    ] {
+        for (at, _) in body.match_indices(keyword) {
+            let after = body[at + keyword.len()..].trim_start();
+            if after.starts_with(&target) {
+                let rest = &after[target.len()..];
+                if rest.is_empty() || !rest.starts_with(|c: char| c.is_ascii_digit()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 impl GitHub {

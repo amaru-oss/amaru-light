@@ -180,3 +180,24 @@ async fn refuses_a_repository_that_is_not_a_fork_of_upstream() {
     };
     gh.ensure_fork(&direct).await.unwrap();
 }
+
+#[test]
+fn references_issue_matches_closing_keywords() {
+    assert!(references_issue("fixes #12", 12));
+    assert!(references_issue("closes #12", 12));
+    assert!(references_issue("resolves #12", 12));
+    assert!(references_issue("fix #12", 12));
+    assert!(references_issue("close #12", 12));
+    assert!(references_issue("resolve #12", 12));
+    assert!(references_issue("fixed #12", 12));
+    assert!(references_issue("closed #12", 12));
+    assert!(references_issue("resolved #12", 12));
+    assert!(references_issue("fixes  #12\nand more", 12));
+    assert!(!references_issue("fixes #123", 12));
+    assert!(!references_issue("fixes #1", 12));
+    assert!(!references_issue("see #12", 12));
+    assert!(!references_issue("fixes 12", 12));
+    assert!(references_issue("this fixes #12.", 12));
+    assert!(references_issue("fixes #12, closes #13", 12));
+    assert!(references_issue("fixes #12, closes #13", 13));
+}

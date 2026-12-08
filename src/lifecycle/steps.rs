@@ -23,7 +23,7 @@ impl Job<'_> {
         self.ticket.body = issue.body;
         self.ticket.key = issue.key;
         self.ticket.branch = Some(self.branch_name());
-        self.ticket.reason = waiting_for(self.svc, self.project, &issue.blocked_by)?;
+        self.ticket.reason = waiting_for(self.svc, self.project, &issue.blocked_by).await?;
         if let Some(reason) = &self.ticket.reason {
             self.log(reason);
             return Ok(State::Waiting);
@@ -540,20 +540,27 @@ pub(super) fn decisions(assumptions: &[String]) -> String {
 }
 
 /// What an issue that depends on `blocked_by` waits for, if anything: a
-/// dependency whose ticket has no pull request yet to stack on.
-pub fn waiting_for(
+/// dependency whose ticket has no pull request yet to stack on. When the
+/// store has no ticket for a dependency, the forge is queried for open
+/// pull requests that reference it with a closing keyword.
+pub async fn waiting_for(
     svc: &super::Services,
     project: &crate::settings::ProjectSettings,
     blocked_by: &[u64],
 ) -> Result<Option<String>> {
     for &dependency in blocked_by {
         let parent = svc.store.open_ticket(&project.repo, dependency)?;
-        if !parent.is_some_and(|p| p.branch.is_some() && p.pr_number.is_some()) {
-            return Ok(Some(format!(
-                "waiting for {}, which this issue depends on, to have a pull request",
-                project.issue_name(dependency)
-            )));
+        if parent.is_some_and(|p| p.branch.is_some() && p.pr_number.is_some()) {
+            continue;
         }
+        let external = svc.forge.prs_for_issue(&project.repo, dependency).await?;
+        if external.iter().any(|pr| pr.open) {
+            continue;
+        }
+        return Ok(Some(format!(
+            "waiting for {}, which this issue depends on, to have a pull request",
+            project.issue_name(dependency)
+        )));
     }
     Ok(None)
 }
