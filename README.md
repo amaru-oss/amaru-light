@@ -1,4 +1,26 @@
+<div align="center">
+
+<img src="design/images/amaru-light-logo.png" alt="Amaru Light" width="220">
+
 # Amaru Light
+
+**Turn GitHub and Jira issues into pull requests, with the agent CLI you already use.**
+
+[![Release](https://img.shields.io/github/v/release/amaru-oss/amaru-light?sort=semver&color=0f766e)](https://github.com/amaru-oss/amaru-light/releases/latest)
+[![Nightly](https://img.shields.io/github/actions/workflow/status/amaru-oss/amaru-light/nightly.yml?branch=main&label=nightly)](https://github.com/amaru-oss/amaru-light/actions/workflows/nightly.yml)
+[![License](https://img.shields.io/github/license/amaru-oss/amaru-light?color=c9a227)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.98.1-orange?logo=rust)](rust-toolchain.toml)
+[![Container](https://img.shields.io/badge/ghcr.io-amaru--light-2496ed?logo=podman&logoColor=white)](https://github.com/amaru-oss/amaru-light/pkgs/container/amaru-light)
+[![Docs](https://img.shields.io/badge/docs-amaru--oss.github.io-0f766e)](https://amaru-oss.github.io/docs/amaru-light)
+
+[Install](https://amaru-oss.github.io/docs/amaru-light/get-started/install) ·
+[Quickstart](https://amaru-oss.github.io/docs/amaru-light/get-started/quickstart) ·
+[How it works](https://amaru-oss.github.io/docs/amaru-light/get-started/how-it-works) ·
+[Reference](https://amaru-oss.github.io/docs/amaru-light/reference)
+
+</div>
+
+---
 
 A personal daemon that turns GitHub issues, or Jira issues, into pull
 requests. It claims issues, works each one in a single agent CLI session
@@ -16,8 +38,8 @@ QUEUED → WAITING (for an issue it depends on) → QUEUED, by itself
 any step → BLOCKED (with the reason on the issue) → resumes when unblocked
 ```
 
-Amaru Light is in alpha: no stable release yet, and settings can still
-change between versions.
+> [!NOTE]
+> Amaru Light is in alpha: settings can still change between versions.
 
 ## Documentation
 
@@ -85,6 +107,14 @@ make image-check    # build the base image and smoke-test it (podman or docker)
 | [Engineering skills](.claude/skills/README.md) | Procedures for coding agents that work on this repository. |
 | [The coding bot](docs/coding-bot.md) | Amaru Light's own bot, built from `coding-bot/`. |
 | [A prompt to set up a coding bot](docs/coding-bot-prompt.md) | A prompt that has a coding agent make a project's bot image and settings. |
+
+## Contributors
+
+<a href="https://github.com/amaru-oss/amaru-light/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=amaru-oss/amaru-light" alt="Contributors" />
+</a>
+
+Made with [contrib.rocks](https://contrib.rocks).
 
 ## Contributing
 
