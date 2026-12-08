@@ -514,12 +514,20 @@ async fn add_worktree(mirror: &Path, path: &Path, branch: &str, base_ref: &str) 
 
 /// The fetch or push URL of a remote, or `None` when there is no such remote.
 async fn remote_url(dir: &Path, name: &str, push: bool) -> Option<String> {
-    let args: &[&str] = if push {
-        &["remote", "get-url", "--push", name]
-    } else {
-        &["remote", "get-url", name]
-    };
-    git(dir, args).await.ok().map(|url| url.trim().to_owned())
+    // Read the stored config value, not `git remote get-url`, which applies
+    // `url.<base>.insteadOf` rewrites and can return a different scheme than
+    // what was written by `git remote set-url`.
+    if push {
+        let key = format!("remote.{name}.pushurl");
+        if let Ok(url) = git(dir, &["config", "--get", &key]).await {
+            return Some(url.trim().to_owned());
+        }
+    }
+    let key = format!("remote.{name}.url");
+    git(dir, &["config", "--get", &key])
+        .await
+        .ok()
+        .map(|url| url.trim().to_owned())
 }
 
 /// Rename the remotes of a clone made when `origin` was the upstream
