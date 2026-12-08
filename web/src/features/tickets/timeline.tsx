@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { History } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ArrowDown, ChevronRight, History } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { EmptyState, ErrorState } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { eventsQuery } from '@/lib/api/queries'
 import type { TicketEvent } from '@/lib/api/types'
-import { describe, type EventTone } from '@/lib/events'
+import { type EventTone, type EventView, mergeToolEvents } from '@/lib/events'
 import { clock, stamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -42,24 +42,17 @@ export function Detail({ text, fold }: { text: string; fold?: boolean }) {
   )
   if (!fold) return pre
   return (
-    <Collapsible className="mt-1">
-      <CollapsibleTrigger asChild>
-        <Button
-          variant="link"
-          size="sm"
-          className="group h-auto gap-1 text-label text-muted-foreground no-underline hover:text-foreground"
-        >
-          <span className="group-data-[state=open]:hidden">Show full text</span>
-          <span className="hidden group-data-[state=open]:inline">Hide full text</span>
-        </Button>
+    <Collapsible className="group/detail inline">
+      <CollapsibleTrigger className="inline-flex items-center text-muted-foreground/60 hover:text-muted-foreground align-middle">
+        <ChevronRight className="size-3.5 transition-transform group-data-[state=open]/detail:rotate-90" />
       </CollapsibleTrigger>
       <CollapsibleContent>{pre}</CollapsibleContent>
     </Collapsible>
   )
 }
 
-function EventRow({ event }: { event: TicketEvent }) {
-  const v = describe(event)
+function EventRow({ event, view }: { event: TicketEvent; view: EventView }) {
+  const v = view
   return (
     <li className="relative grid grid-cols-[4.5rem_1fr] gap-3 py-2 pr-4 sm:grid-cols-[5rem_1fr]">
       <time
@@ -94,20 +87,50 @@ function EventRow({ event }: { event: TicketEvent }) {
 export function Timeline({ id }: { id: number }) {
   const client = useQueryClient()
   const events = useQuery(eventsQuery(client, id))
-  const [follow, setFollow] = useState(true)
+  const [showTools, setShowTools] = useState(true)
+  const [hasNew, setHasNew] = useState(false)
   const end = useRef<HTMLLIElement>(null)
+  const bottomVisible = useRef(false)
+  const seen = useRef<number | null>(null)
   const count = events.data?.length ?? 0
 
-  // Only events that arrive while the page is open scroll it; opening the
-  // page or turning follow on does not jump to the end.
-  const seen = useRef<number | null>(null)
+  const observerRef = useCallback((node: HTMLLIElement | null) => {
+    if (!node) return
+    const obs = new IntersectionObserver(
+      ([entry]) => {
+        bottomVisible.current = !!entry?.isIntersecting
+        if (entry?.isIntersecting) setHasNew(false)
+      },
+      { threshold: 0.1 },
+    )
+    obs.observe(node)
+    return () => obs.disconnect()
+  }, [])
+
   useEffect(() => {
-    if (!count) return
-    if (follow && seen.current !== null && count > seen.current) {
-      end.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    if (!count || seen.current === null) {
+      seen.current = count
+      return
+    }
+    if (count > seen.current) {
+      if (!bottomVisible.current) {
+        setHasNew(true)
+      } else {
+        end.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      }
     }
     seen.current = count
-  }, [follow, count])
+  }, [count])
+
+  const scrollToBottom = () => {
+    end.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    setHasNew(false)
+  }
+
+  const merged = mergeToolEvents(events.data ?? [])
+  const visible = showTools
+    ? merged
+    : merged.filter(({ view }) => view.tone !== 'tool' && view.tone !== 'quiet')
 
   return (
     <section aria-labelledby="timeline-title" className="flex flex-col gap-3">
@@ -115,12 +138,14 @@ export function Timeline({ id }: { id: number }) {
         <h2 id="timeline-title" className="text-subheading">
           Timeline
         </h2>
-        <Label className="text-label font-normal text-muted-foreground">
-          <Switch checked={follow} onCheckedChange={setFollow} aria-label="Follow new events" />
-          Follow new events
-        </Label>
+        <div className="flex items-center gap-4">
+          <Label className="text-label font-normal text-muted-foreground">
+            <Switch checked={showTools} onCheckedChange={setShowTools} aria-label="Verbose" />
+            Verbose
+          </Label>
+        </div>
       </div>
-      <Card className="py-3">
+      <Card className="relative py-3">
         {events.isPending ? (
           <div className="flex flex-col gap-3 px-5 py-2">
             {Array.from({ length: 5 }, (_, i) => (
@@ -133,12 +158,31 @@ export function Timeline({ id }: { id: number }) {
           <EmptyState icon={History} title="No events yet" />
         ) : (
           <ol aria-live="polite" aria-relevant="additions">
-            {events.data?.map((e) => (
-              <EventRow key={e.id} event={e} />
+            {visible.map(({ event, view }) => (
+              <EventRow key={event.id} event={event} view={view} />
             ))}
-            <li ref={end} aria-hidden="true" />
+            <li
+              ref={(node) => {
+                (end as React.MutableRefObject<HTMLLIElement | null>).current = node
+                observerRef(node)
+              }}
+              aria-hidden="true"
+            />
           </ol>
         )}
+        {hasNew ? (
+          <div className="sticky bottom-2 flex justify-center">
+            <Button
+              size="sm"
+              variant="secondary"
+              className="gap-1.5 opacity-80 shadow-md hover:opacity-100"
+              onClick={scrollToBottom}
+            >
+              <ArrowDown className="size-3.5" />
+              New events
+            </Button>
+          </div>
+        ) : null}
       </Card>
     </section>
   )

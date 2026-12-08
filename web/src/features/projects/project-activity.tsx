@@ -72,9 +72,11 @@ export function ActivityList({ repo, limit }: { repo: string; limit?: number }) 
       ) : (
         <div className="flex flex-col gap-3">
           <ol className="ml-1.5 max-h-[40rem] overflow-y-auto pr-1">
-            {events.map((e) => (
-              <ActivityRow key={e.id} event={e} />
-            ))}
+            {events
+              .filter((e) => e.kind !== 'AGENT_TOOL_RESULT')
+              .map((e) => (
+                <ActivityRow key={e.id} event={e} />
+              ))}
           </ol>
           {!limit && query.hasNextPage ? (
             <Button

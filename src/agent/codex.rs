@@ -26,7 +26,7 @@ fn item_event(item: &Value, result: &mut TurnResult) -> Option<AgentEvent> {
         }
         "command_execution" => item["command"]
             .as_str()
-            .map(|c| AgentEvent::Tool(c.to_owned())),
+            .map(|c| AgentEvent::Tool { name: c.to_owned(), input: String::new() }),
         _ => None,
     }
 }
