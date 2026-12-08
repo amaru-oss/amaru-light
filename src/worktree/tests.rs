@@ -122,6 +122,42 @@ async fn stacks_reuses_and_removes_worktrees() {
 }
 
 #[tokio::test]
+async fn fetches_stacked_base_from_origin() {
+    let Fixture { dir, ws, target } = fixture().await;
+    let mirror = ws.mirror("me/app");
+    // Push a branch to the fork that simulates a parent ticket's branch,
+    // only on origin (the fork), not upstream.
+    let seed = dir.path().join("seed");
+    run(&seed, &["checkout", "--quiet", "-b", "amaru/1-parent"]).await;
+    std::fs::write(seed.join("parent.txt"), "parent\n").unwrap();
+    run(&seed, &["add", "parent.txt"]).await;
+    run(
+        &seed,
+        &[&ID[..], &["commit", "--quiet", "-m", "parent"]].concat(),
+    )
+    .await;
+    let fork = dir.path().join("remotes/bot/app.git");
+    run(
+        &seed,
+        &["push", "--quiet", &fork.to_string_lossy(), "amaru/1-parent"],
+    )
+    .await;
+    // The mirror has not fetched origin, so the branch is not local.
+    assert!(
+        git(&mirror, &["rev-parse", "--verify", "--quiet", "amaru/1-parent"])
+            .await
+            .is_err()
+    );
+    // Creating a worktree stacked on it fetches the branch from origin.
+    let stacked = ws
+        .create(&target, "amaru/2-child", "amaru/1-parent")
+        .await
+        .unwrap();
+    assert!(stacked.join(".git").exists());
+    assert_eq!(ws.ahead(&stacked, "amaru/1-parent").await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn removes_locked_and_unknown_worktrees_and_nothing_else() {
     let Fixture {
         dir: _dir,
