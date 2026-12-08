@@ -488,24 +488,45 @@ impl Forge for GitHub {
 
 /// Whether the body of a pull request references `issue_number` with a
 /// closing keyword: `Fixes #N`, `Closes #N`, `Resolves #N`, or their
-/// variants with `fix`, `close`, `resolve`.
+/// variants with `fix`, `close`, `resolve`. Also matches the cross-repo
+/// form `Fixes owner/repo#N` that fork contributors use.
 fn references_issue(body: &str, issue_number: u64) -> bool {
     let n = issue_number.to_string();
-    let target = format!("#{n}");
+    let hash_n = format!("#{n}");
     for keyword in [
         "fixes", "fixed", "fix", "closes", "closed", "close", "resolves", "resolved", "resolve",
     ] {
         for (at, _) in body.match_indices(keyword) {
             let after = body[at + keyword.len()..].trim_start();
-            if after.starts_with(&target) {
-                let rest = &after[target.len()..];
-                if rest.is_empty() || !rest.starts_with(|c: char| c.is_ascii_digit()) {
-                    return true;
-                }
+            if has_issue_ref(after, &hash_n) {
+                return true;
             }
         }
     }
     false
+}
+
+/// Whether `text` begins with a reference to the issue: `#N` for the
+/// same repository, or `owner/repo#N` for a cross-repo reference that
+/// fork contributors write.
+fn has_issue_ref(text: &str, hash_n: &str) -> bool {
+    let after = if let Some(rest) = text.strip_prefix(hash_n) {
+        rest
+    } else if let Some(pos) = text.find(hash_n) {
+        let prefix = &text[..pos];
+        let is_repo_ref = !prefix.is_empty()
+            && prefix.contains('/')
+            && prefix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b));
+        if !is_repo_ref {
+            return false;
+        }
+        &text[pos + hash_n.len()..]
+    } else {
+        return false;
+    };
+    after.is_empty() || !after.starts_with(|c: char| c.is_ascii_digit())
 }
 
 impl GitHub {

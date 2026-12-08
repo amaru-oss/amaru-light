@@ -14,6 +14,10 @@ case "$*" in
   *"pulls/30/comments"*) echo '[{"id":3,"body":"rename","path":"a.rs","line":4,"user":{"login":"me"}}]' ;;
   *"issues/30/comments"*) echo '[]' ;;
   *"check-runs"*) echo '{"check_runs":[{"id":7,"name":"ci","conclusion":"failure","output":{"title":"tests","summary":"2 failed"}},{"id":8,"name":"lint","conclusion":"success"}]}' ;;
+  *"search/issues"*"5 in:body"*) echo '{"items":[{"number":30,"body":"Fixes #5","state":"open"},{"number":31,"body":"Fixes fork/app#5","state":"open"}]}' ;;
+  *"search/issues"*"99 in:body"*) echo '{"items":[]}' ;;
+  *"pulls/30") echo '{"number":30,"html_url":"u","state":"open","head":{"sha":"abc"}}' ;;
+  *"pulls/31") echo '{"number":31,"html_url":"u31","state":"open","head":{"sha":"def"}}' ;;
   *) echo '{}' ;;
 esac
 "#;
@@ -200,4 +204,24 @@ fn references_issue_matches_closing_keywords() {
     assert!(references_issue("this fixes #12.", 12));
     assert!(references_issue("fixes #12, closes #13", 12));
     assert!(references_issue("fixes #12, closes #13", 13));
+    // Cross-repo references from fork PRs.
+    assert!(references_issue("fixes org/repo#12", 12));
+    assert!(references_issue("closes org/repo#12.", 12));
+    assert!(references_issue("fix my-org/my.repo#12\n", 12));
+    assert!(!references_issue("fixes org/repo#123", 12));
+    assert!(!references_issue("fixes not-a-repo#12", 12));
+}
+
+#[tokio::test]
+async fn finds_open_prs_for_an_issue_including_forks() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let prs = gh.prs_for_issue("me/app", 5).await.unwrap();
+    // Both #5 (same-repo) and fork/app#5 (cross-repo) match.
+    let numbers: Vec<u64> = prs.iter().map(|pr| pr.number).collect();
+    assert_eq!(numbers, [30, 31]);
+    assert!(prs.iter().all(|pr| pr.open));
+    // No results for an issue nobody references.
+    let none = gh.prs_for_issue("me/app", 99).await.unwrap();
+    assert!(none.is_empty());
 }
