@@ -87,7 +87,10 @@ impl Driver for OpenCode {
             }
             "tool_use" => message["part"]["tool"]
                 .as_str()
-                .map(|tool| AgentEvent::Tool { name: tool.to_owned(), input: String::new() }),
+                .map(|tool| AgentEvent::Tool {
+                    name: tool.to_owned(),
+                    input: String::new(),
+                }),
             // The CLI is retrying a provider call, for example after the
             // connection dropped. Not progress; Amaru logs it and keeps the
             // turn's idle timer running.
@@ -162,7 +165,10 @@ mod tests {
             [
                 AgentEvent::Session("ses_1".into()),
                 AgentEvent::Text("Let me look.".into()),
-                AgentEvent::Tool { name: "shell".into(), input: String::new() },
+                AgentEvent::Tool {
+                    name: "shell".into(),
+                    input: String::new()
+                },
                 AgentEvent::Text("Done.".into()),
                 AgentEvent::Finished,
             ]

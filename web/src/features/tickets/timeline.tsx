@@ -43,7 +43,7 @@ export function Detail({ text, fold }: { text: string; fold?: boolean }) {
   if (!fold) return pre
   return (
     <Collapsible className="group/detail inline">
-      <CollapsibleTrigger className="inline-flex items-center text-muted-foreground/60 hover:text-muted-foreground align-middle">
+      <CollapsibleTrigger className="inline-flex items-center align-middle text-muted-foreground/60 hover:text-muted-foreground">
         <ChevronRight className="size-3.5 transition-transform group-data-[state=open]/detail:rotate-90" />
       </CollapsibleTrigger>
       <CollapsibleContent>{pre}</CollapsibleContent>
@@ -163,7 +163,7 @@ export function Timeline({ id }: { id: number }) {
             ))}
             <li
               ref={(node) => {
-                (end as React.MutableRefObject<HTMLLIElement | null>).current = node
+                ;(end as React.MutableRefObject<HTMLLIElement | null>).current = node
                 observerRef(node)
               }}
               aria-hidden="true"

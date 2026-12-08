@@ -24,9 +24,10 @@ fn item_event(item: &Value, result: &mut TurnResult) -> Option<AgentEvent> {
             result.retry = Some(notice.clone());
             Some(AgentEvent::Retry(notice))
         }
-        "command_execution" => item["command"]
-            .as_str()
-            .map(|c| AgentEvent::Tool { name: c.to_owned(), input: String::new() }),
+        "command_execution" => item["command"].as_str().map(|c| AgentEvent::Tool {
+            name: c.to_owned(),
+            input: String::new(),
+        }),
         _ => None,
     }
 }

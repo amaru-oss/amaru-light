@@ -111,9 +111,10 @@ impl Driver for Bob {
             }
             "tool_use" => {
                 self.end_message();
-                message["tool_name"]
-                    .as_str()
-                    .map(|n| AgentEvent::Tool { name: n.to_owned(), input: String::new() })
+                message["tool_name"].as_str().map(|n| AgentEvent::Tool {
+                    name: n.to_owned(),
+                    input: String::new(),
+                })
             }
             "tool_result" => self.ended_message(),
             // Bob reports a failed task, such as one that hit --max-turns
@@ -217,9 +218,15 @@ mod tests {
         assert_eq!(
             events,
             [
-                AgentEvent::Tool { name: "read_file".into(), input: String::new() },
+                AgentEvent::Tool {
+                    name: "read_file".into(),
+                    input: String::new()
+                },
                 AgentEvent::Text("Let me look.".into()),
-                AgentEvent::Tool { name: "execute_command".into(), input: String::new() },
+                AgentEvent::Tool {
+                    name: "execute_command".into(),
+                    input: String::new()
+                },
                 AgentEvent::Finished,
             ]
         );

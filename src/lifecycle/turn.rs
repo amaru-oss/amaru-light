@@ -30,7 +30,10 @@ pub enum Session {
 
 fn head(text: &str, limit: usize) -> &str {
     let end = limit.min(text.len());
-    let end = (0..=end).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
+    let end = (0..=end)
+        .rev()
+        .find(|i| text.is_char_boundary(*i))
+        .unwrap_or(0);
     &text[..end]
 }
 
@@ -108,7 +111,9 @@ impl Job<'_> {
     /// retry notice, so that one repeated every few seconds is noted once.
     fn note(&self, agent: &str, notice: &mut String, event: &AgentEvent) {
         match event {
-            AgentEvent::Tool { name, .. } => self.log(&format!("{agent} runs {}", one_line(name, 120))),
+            AgentEvent::Tool { name, .. } => {
+                self.log(&format!("{agent} runs {}", one_line(name, 120)))
+            }
             AgentEvent::Retry(text) if text == notice => return,
             AgentEvent::Retry(text) => {
                 self.log(&format!("{agent}: {}", one_line(text, 200)));

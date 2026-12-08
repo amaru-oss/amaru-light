@@ -29,7 +29,10 @@ pub struct Turn<'a> {
 pub enum AgentEvent {
     Session(String),
     Text(String),
-    Tool { name: String, input: String },
+    Tool {
+        name: String,
+        input: String,
+    },
     ToolResult(String),
     /// The CLI is retrying, for example reconnecting to the model. Not progress.
     Retry(String),

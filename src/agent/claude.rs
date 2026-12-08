@@ -8,14 +8,8 @@ pub struct Claude;
 
 fn tool_input_summary(name: &str, input: &Value) -> String {
     match name {
-        "Bash" => input["command"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-        "Read" | "Write" | "Edit" => input["file_path"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
+        "Bash" => input["command"].as_str().unwrap_or_default().to_owned(),
+        "Read" | "Write" | "Edit" => input["file_path"].as_str().unwrap_or_default().to_owned(),
         _ => {
             let s = input.to_string();
             if s == "null" || s == "{}" {
@@ -47,7 +41,11 @@ fn user_event(message: &Value) -> Option<AgentEvent> {
         if part["type"].as_str() == Some("tool_result") {
             let output = part["content"]
                 .as_str()
-                .or_else(|| part["content"].as_array().and_then(|a| a.first()?.get("text")?.as_str()))
+                .or_else(|| {
+                    part["content"]
+                        .as_array()
+                        .and_then(|a| a.first()?.get("text")?.as_str())
+                })
                 .unwrap_or_default();
             if output.is_empty() {
                 return None;
