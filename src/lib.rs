@@ -8,6 +8,7 @@ pub mod agents;
 pub mod app;
 pub mod checks;
 pub mod cleanup;
+pub mod coalesce;
 pub mod configure;
 pub mod contract;
 pub mod db;

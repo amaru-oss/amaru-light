@@ -297,6 +297,9 @@ pub struct DaemonSettings {
     /// Tickets in progress at once, never more than 2.
     #[serde(default = "default_parallel")]
     pub max_parallel: usize,
+    /// Buffer signals for this long to deduplicate rapid-fire events.
+    #[serde(default = "default_coalesce_window")]
+    pub coalesce_window: Span,
     /// The GitHub CLI; it reads the bot token from `GH_TOKEN`.
     #[serde(default = "default_gh")]
     pub gh: String,
@@ -324,6 +327,7 @@ impl Default for DaemonSettings {
             state_dir: default_state_dir(),
             poll_interval: default_poll(),
             max_parallel: default_parallel(),
+            coalesce_window: default_coalesce_window(),
             gh: default_gh(),
             bot_login: None,
             agents: BTreeMap::new(),
@@ -452,6 +456,9 @@ fn default_state_dir() -> PathBuf {
 }
 const fn default_poll() -> Span {
     Span::secs(60)
+}
+const fn default_coalesce_window() -> Span {
+    Span::secs(15)
 }
 const fn default_parallel() -> usize {
     2

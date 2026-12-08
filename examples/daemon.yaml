@@ -3,6 +3,7 @@
 state_dir: data          # relative to this file
 poll_interval: 60s
 max_parallel: 2          # tickets in progress at once (1 or 2)
+coalesce_window: 15s     # buffer signals this long to deduplicate rapid-fire events
 gh: gh
 bot_login: amaru-bot     # optional; its own comments never count as review feedback
 web:

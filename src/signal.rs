@@ -9,7 +9,7 @@ use crate::scheduler::cache::{IssueState, PrState};
 use serde::{Deserialize, Serialize};
 
 /// A change detected between poll cycles.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Signal {
     // -- PR signals --
