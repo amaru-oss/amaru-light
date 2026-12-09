@@ -14,7 +14,7 @@ impl Scheduler {
     /// Process a signal event: scan queued tickets for cancellation or
     /// superseding, then match dispatch rules (including rules generated
     /// from the intake config) and create a ticket when a rule fires.
-    pub fn handle_signal(self: &Arc<Self>, event: &SignalEvent) -> Result<()> {
+    pub async fn handle_signal(self: &Arc<Self>, event: &SignalEvent) -> Result<()> {
         let svc = self.svc();
         let Some(project) = svc.settings.project(&event.repo) else {
             return Ok(());
@@ -30,10 +30,14 @@ impl Scheduler {
         if rule.workflow == "ignore" {
             return Ok(());
         }
-        self.create_dispatched(event, &rule.workflow)
+        self.create_dispatched(event, &rule.workflow).await
     }
 
-    fn create_dispatched(self: &Arc<Self>, event: &SignalEvent, workflow: &str) -> Result<()> {
+    async fn create_dispatched(
+        self: &Arc<Self>,
+        event: &SignalEvent,
+        workflow: &str,
+    ) -> Result<()> {
         let svc = self.svc();
         let store = &svc.store;
         if store.open_ticket(&event.repo, event.number)?.is_some() {
@@ -42,7 +46,7 @@ impl Scheduler {
         let is_issue = is_issue_signal(&event.signal);
         if is_issue && let Some(project) = svc.settings.project(&event.repo) {
             let issue = issue_from_context(&event.context, event.number);
-            if !self.can_start(project, &issue)? {
+            if !self.can_start(project, &issue).await? {
                 return Ok(());
             }
         }
@@ -51,14 +55,7 @@ impl Scheduler {
         } else {
             Origin::Signal
         };
-        let title = match &event.context {
-            SignalContext::Issue(i) if !i.title.is_empty() => i.title.clone(),
-            _ => format!(
-                "{} on #{}",
-                dispatch::signal_name(&event.signal),
-                event.number
-            ),
-        };
+        let title = event_title(event);
         let ticket = store.claim(&event.repo, event.number, &title, origin)?;
         if let Some(ref ticket) = ticket {
             self.record_dispatch(ticket, event, workflow)?;
@@ -139,7 +136,7 @@ impl Scheduler {
             loop {
                 match rx.recv().await {
                     Ok(event) => {
-                        if let Err(e) = me.handle_signal(&event) {
+                        if let Err(e) = me.handle_signal(&event).await {
                             log(&format!("dispatch: {e:#}"));
                         }
                     }
@@ -150,6 +147,17 @@ impl Scheduler {
                 }
             }
         })
+    }
+}
+
+fn event_title(event: &SignalEvent) -> String {
+    match &event.context {
+        SignalContext::Issue(i) if !i.title.is_empty() => i.title.clone(),
+        _ => format!(
+            "{} on #{}",
+            dispatch::signal_name(&event.signal),
+            event.number
+        ),
     }
 }
 

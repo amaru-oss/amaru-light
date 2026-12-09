@@ -722,6 +722,7 @@ async fn signal_handler_respects_can_start_preconditions() {
     let labels = vec!["amaru".into(), WORKING_LABEL.into()];
     scheduler
         .handle_signal(&issue_labeled_event(1, labels))
+        .await
         .unwrap();
     assert!(
         states(&fake).is_empty(),
@@ -738,6 +739,7 @@ async fn signal_handler_skips_issues_with_skip_labels() {
     let labels = vec!["amaru".into(), "amaru:hold".into()];
     scheduler
         .handle_signal(&issue_labeled_event(1, labels))
+        .await
         .unwrap();
     assert!(
         states(&fake).is_empty(),
@@ -752,6 +754,7 @@ async fn signal_handler_claims_matching_issue() {
     let scheduler = scheduler(&fake, Intake::Autonomous);
     scheduler
         .handle_signal(&issue_labeled_event(1, vec!["amaru".into()]))
+        .await
         .unwrap();
     let result = states(&fake);
     assert_eq!(result.len(), 1, "matching issue should be claimed");
