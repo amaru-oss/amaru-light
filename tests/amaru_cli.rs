@@ -24,6 +24,11 @@ fn amaru(dir: &Path, args: &[&str]) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_amaru"))
         .args(args)
         .current_dir(dir)
+        // The test must read only its own copy of the settings, whatever the host sets.
+        .env_remove("AMARU_CONFIG")
+        .env_remove("AMARU_STATE_DIR")
+        .env_remove("AMARU_LISTEN")
+        .env_remove("AMARU_WEB_TOKEN")
         .output()
         .unwrap();
     let text = format!(
