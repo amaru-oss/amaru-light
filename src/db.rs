@@ -250,7 +250,7 @@ impl Store {
             c.execute(
                 "INSERT INTO tickets (repo, number, state, data, created_at, updated_at)
                  VALUES (?1, ?2, ?3, '{}', ?4, ?4)",
-                params![repo, number, State::Queued.as_str(), at],
+                params![repo, number as i64, State::Queued.as_str(), at],
             )?;
             Ok(c.last_insert_rowid())
         })?;
@@ -306,7 +306,7 @@ impl Store {
             terminal_states()
         );
         let data: Option<String> = self.with(|c| {
-            Ok(c.query_row(&sql, params![repo, number], |r| r.get(0))
+            Ok(c.query_row(&sql, params![repo, number as i64], |r| r.get(0))
                 .optional()?)
         })?;
         data.as_deref().map(decode).transpose()
@@ -318,7 +318,7 @@ impl Store {
             Ok(c.query_row(
                 "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE
                  AND number = ?2 AND state = ?3)",
-                params![repo, number, State::Done.as_str()],
+                params![repo, number as i64, State::Done.as_str()],
                 |r| r.get(0),
             )?)
         })
