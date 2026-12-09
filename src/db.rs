@@ -208,6 +208,33 @@ fn decode(data: &str) -> Result<Ticket> {
     serde_json::from_str(data).context("corrupt ticket row")
 }
 
+fn find_tool_event(
+    c: &Connection,
+    ticket: i64,
+    tool_use_id: Option<&str>,
+) -> rusqlite::Result<Option<(i64, String)>> {
+    if let Some(id) = tool_use_id {
+        c.query_row(
+            "SELECT id, payload FROM events \
+             WHERE ticket_id = ?1 AND kind = 'AGENT_TOOL' \
+             AND json_extract(payload, '$.tool_use_id') = ?2 \
+             ORDER BY id DESC LIMIT 1",
+            params![ticket, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+    } else {
+        c.query_row(
+            "SELECT id, payload FROM events \
+             WHERE ticket_id = ?1 AND kind = 'AGENT_TOOL' \
+             ORDER BY id DESC LIMIT 1",
+            params![ticket],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
@@ -392,6 +419,32 @@ impl Store {
                 params![ticket, now(), kind, payload],
             )?;
             Ok(())
+        })
+    }
+
+    /// Merge `extra` into the `AGENT_TOOL` event that matches `tool_use_id`,
+    /// or the most recent one when no id is given.
+    pub fn patch_tool_event(
+        &self,
+        ticket: i64,
+        tool_use_id: Option<&str>,
+        extra: &Value,
+    ) -> Result<bool> {
+        self.with(|c| {
+            let row = find_tool_event(c, ticket, tool_use_id)?;
+            let Some((id, json)) = row else {
+                return Ok(false);
+            };
+            let mut payload: Value = serde_json::from_str(&json)?;
+            if let (Some(obj), Some(ext)) = (payload.as_object_mut(), extra.as_object()) {
+                obj.extend(ext.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            let updated = serde_json::to_string(&payload)?;
+            c.execute(
+                "UPDATE events SET payload = ?1 WHERE id = ?2",
+                params![updated, id],
+            )?;
+            Ok(true)
         })
     }
 
@@ -723,5 +776,98 @@ mod tests {
         let json = serde_json::to_value(&one).unwrap();
         assert_eq!(json["number"], 1);
         assert!(json["updated_at"].is_string());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn patches_tool_event_by_id() {
+        let (_dir, store) = store();
+        let ticket = store
+            .claim("me/demo", 1, "T", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        store
+            .event(
+                ticket.id,
+                "AGENT_TOOL",
+                &json!({"tool": "Bash", "input": "ls", "tool_use_id": "t1"}),
+            )
+            .unwrap();
+        store
+            .event(
+                ticket.id,
+                "AGENT_TOOL",
+                &json!({"tool": "Read", "input": "f.rs", "tool_use_id": "t2"}),
+            )
+            .unwrap();
+        // Patch t1, not the most recent (t2).
+        let patched = store
+            .patch_tool_event(ticket.id, Some("t1"), &json!({"output": "file.txt"}))
+            .unwrap();
+        assert!(patched);
+        let events = store.events(ticket.id, 0).unwrap();
+        let t1 = events
+            .iter()
+            .find(|e| e.payload["tool_use_id"] == "t1")
+            .unwrap();
+        let t2 = events
+            .iter()
+            .find(|e| e.payload["tool_use_id"] == "t2")
+            .unwrap();
+        assert_eq!(t1.payload["output"], "file.txt");
+        assert!(t2.payload.get("output").is_none());
+    }
+
+    #[test]
+    fn patches_last_tool_event_without_id() {
+        let (_dir, store) = store();
+        let ticket = store
+            .claim("me/demo", 2, "T", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        store
+            .event(ticket.id, "AGENT_TOOL", &json!({"tool": "Bash"}))
+            .unwrap();
+        let patched = store
+            .patch_tool_event(ticket.id, None, &json!({"output": "ok"}))
+            .unwrap();
+        assert!(patched);
+        let events = store.events(ticket.id, 0).unwrap();
+        let tool = events.iter().find(|e| e.kind == "AGENT_TOOL").unwrap();
+        assert_eq!(tool.payload["output"], "ok");
+    }
+
+    #[test]
+    fn patch_returns_false_when_no_event_matches() {
+        let (_dir, store) = store();
+        let ticket = store
+            .claim("me/demo", 3, "T", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        let patched = store
+            .patch_tool_event(ticket.id, Some("missing"), &json!({"output": "x"}))
+            .unwrap();
+        assert!(!patched);
+    }
+
+    #[test]
+    fn patch_is_a_noop_when_payload_is_not_an_object() {
+        let (_dir, store) = store();
+        let ticket = store
+            .claim("me/demo", 4, "T", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        // Insert an AGENT_TOOL event whose payload is a string (not a JSON object).
+        store
+            .event(ticket.id, "AGENT_TOOL", &json!("plain"))
+            .unwrap();
+        // Patching succeeds (found the row) but does not change the payload.
+        let patched = store
+            .patch_tool_event(ticket.id, None, &json!({"output": "x"}))
+            .unwrap();
+        assert!(patched);
+        let events = store.events(ticket.id, 0).unwrap();
+        let tool = events.iter().find(|e| e.kind == "AGENT_TOOL").unwrap();
+        assert_eq!(tool.payload, json!("plain"));
     }
 }
