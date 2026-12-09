@@ -965,6 +965,57 @@ async fn unblocking_a_failed_rebase_push_forces_it() {
     assert!(pushed_onto_main(&fake, &branch).await);
 }
 
+/// Push a new commit onto `branch` in the upstream bare repository so that
+/// any recorded lease for the old tip becomes stale.
+async fn move_upstream_branch(fake: &Fake, branch: &str) {
+    let tip = fake
+        .upstream_git(&["rev-parse", branch])
+        .await
+        .unwrap()
+        .trim()
+        .to_owned();
+    let tree = fake
+        .upstream_git(&["rev-parse", &format!("{tip}^{{tree}}")])
+        .await
+        .unwrap()
+        .trim()
+        .to_owned();
+    let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    let new = fake
+        .upstream_git(&[&id[..], &["commit-tree", &tree, "-p", &tip, "-m", "ext"]].concat())
+        .await
+        .unwrap()
+        .trim()
+        .to_owned();
+    let refname = format!("refs/heads/{branch}");
+    fake.upstream_git(&["update-ref", &refname, &new])
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn stale_lease_is_cleared_on_push_failure() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    fake.upstream_commit("feature.txt", "theirs\n").await;
+    fake.forge.add_feedback(rebase_review());
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let mut ticket = review_turn_only(&fake, ticket).await;
+    assert!(ticket.lease.is_some());
+    move_upstream_branch(&fake, &branch).await;
+    ticket.state = State::Publishing;
+    fake.svc.store.save(&ticket).unwrap();
+    // First attempt: the push fails because the lease is stale.
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    assert!(job.drive().await.is_err());
+    let ticket = job.into_ticket();
+    assert!(ticket.lease.is_none(), "lease must be cleared on failure");
+    // Second attempt: remember_lease re-reads the remote, push succeeds.
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+}
+
 #[tokio::test]
 async fn skipping_checks_continues_a_ticket_blocked_on_them() {
     let fake = Fake::new("false").await;
