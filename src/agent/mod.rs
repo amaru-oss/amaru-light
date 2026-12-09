@@ -49,6 +49,11 @@ pub struct TurnResult {
     pub is_error: bool,
     pub cost_usd: Option<f64>,
     pub turns: Option<u64>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_tokens: Option<u64>,
+    pub model: Option<String>,
+    pub duration_ms: Option<u64>,
     /// How the process ended; `None` until it has.
     pub exit: Option<Exit>,
     pub stderr: String,

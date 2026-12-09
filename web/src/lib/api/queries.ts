@@ -446,3 +446,31 @@ export function useClean() {
     onSettled: () => client.invalidateQueries({ queryKey: keys.worktrees }),
   })
 }
+
+// --- Cost tracking ---
+
+import type { CostsOverview, TicketCostView, ProjectCostView } from './types'
+
+export const costsOverviewQuery = (period?: string) =>
+  queryOptions({
+    queryKey: ['costs', period ?? 'all'] as const,
+    queryFn: () => api.get<CostsOverview>(period ? `/api/costs?period=${period}` : '/api/costs'),
+    refetchInterval: POLL.list,
+  })
+
+export const ticketCostsQuery = (id: number) =>
+  queryOptions({
+    queryKey: ['costs', 'ticket', id] as const,
+    queryFn: () => api.get<TicketCostView>(`/api/costs/tickets/${id}`),
+    refetchInterval: POLL.ticket,
+  })
+
+export const projectCostsQuery = (repo: string, period?: string) =>
+  queryOptions({
+    queryKey: ['costs', 'project', repo, period ?? 'all'] as const,
+    queryFn: () => {
+      const base = `/api/costs/projects/${encodeURIComponent(repo)}`
+      return api.get<ProjectCostView>(period ? `${base}?period=${period}` : base)
+    },
+    refetchInterval: POLL.list,
+  })

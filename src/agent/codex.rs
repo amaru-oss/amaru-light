@@ -56,7 +56,14 @@ impl Driver for Codex {
                 Some(AgentEvent::Session(id))
             }
             "item.completed" => item_event(&message["item"], result),
-            "turn.completed" => Some(AgentEvent::Finished),
+            "turn.completed" => {
+                let usage = &message["usage"];
+                result.input_tokens = usage["input_tokens"].as_u64();
+                result.output_tokens = usage["output_tokens"].as_u64();
+                result.cost_usd = usage["total_cost"].as_f64();
+                result.model = message["model"].as_str().map(str::to_owned);
+                Some(AgentEvent::Finished)
+            }
             // Codex reports its reconnects as errors; the turn goes on.
             "error" if is_retry(&message) => {
                 let notice = message["message"].as_str().unwrap_or_default().to_owned();

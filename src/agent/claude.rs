@@ -65,6 +65,14 @@ fn finish(message: &Value, result: &mut TurnResult) -> AgentEvent {
     result.is_error = message["is_error"].as_bool().unwrap_or(false);
     result.cost_usd = message["total_cost_usd"].as_f64();
     result.turns = message["num_turns"].as_u64();
+    let usage = &message["usage"];
+    result.input_tokens = usage["input_tokens"].as_u64();
+    result.output_tokens = usage["output_tokens"].as_u64();
+    result.cache_tokens = usage["cache_read_input_tokens"]
+        .as_u64()
+        .or_else(|| usage["cache_creation_input_tokens"].as_u64());
+    result.model = message["model"].as_str().map(str::to_owned);
+    result.duration_ms = message["duration_api_ms"].as_u64();
     AgentEvent::Finished
 }
 
@@ -162,7 +170,7 @@ mod tests {
             r#"{"type":"system","subtype":"init","session_id":"s1"}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls -la"}}]}}"#,
             r#"not json"#,
-            r#"{"type":"result","is_error":true,"result":"boom","session_id":"s1","total_cost_usd":0.5,"num_turns":3}"#,
+            r#"{"type":"result","is_error":true,"result":"boom","session_id":"s1","total_cost_usd":0.5,"num_turns":3,"duration_api_ms":12345,"usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":30}}"#,
         ]);
         assert_eq!(events[0], AgentEvent::Session("s1".into()));
         assert_eq!(
@@ -175,6 +183,10 @@ mod tests {
         assert_eq!(events[2], AgentEvent::Finished);
         assert!(result.is_error);
         assert_eq!(result.cost_usd, Some(0.5));
+        assert_eq!(result.input_tokens, Some(100));
+        assert_eq!(result.output_tokens, Some(50));
+        assert_eq!(result.cache_tokens, Some(30));
+        assert_eq!(result.duration_ms, Some(12345));
     }
 
     #[test]

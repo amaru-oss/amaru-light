@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { linkParts, relative, size } from './format'
+import { duration, linkParts, relative, size, tokens, usd } from './format'
 
 it('formats sizes', () => {
   expect(size(512)).toBe('512 B')
@@ -28,6 +28,27 @@ it('finds links in text', () => {
     { text: 'https://example.com/x', href: 'https://example.com/x' },
     { text: ' now' },
   ])
+})
+
+it('formats USD values', () => {
+  expect(usd(1.5)).toBe('$1.50')
+  expect(usd(0.005)).toBe('$0.0050')
+  expect(usd(null)).toBe('-')
+  expect(usd(0)).toBe('$0.00')
+})
+
+it('formats token counts', () => {
+  expect(tokens(500)).toBe('500')
+  expect(tokens(1500)).toBe('1.5K')
+  expect(tokens(2_500_000)).toBe('2.5M')
+  expect(tokens(null)).toBe('-')
+})
+
+it('formats durations in seconds', () => {
+  expect(duration(45)).toBe('45s')
+  expect(duration(90)).toBe('1m 30s')
+  expect(duration(3700)).toBe('1h 1m')
+  expect(duration(7200)).toBe('2h')
 })
 
 it('keeps type roles next to text colors', async () => {

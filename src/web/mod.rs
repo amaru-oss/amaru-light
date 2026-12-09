@@ -9,6 +9,7 @@ mod api;
 mod assets;
 mod browse;
 mod config;
+mod costs;
 mod disk;
 mod profiles;
 mod roles;
@@ -96,6 +97,7 @@ pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
         .merge(browse::routes())
         .merge(config::routes())
         .merge(setup::routes())
+        .merge(costs::routes())
         .layer(middleware::from_fn_with_state(web.clone(), guard));
     assets::routes().merge(api).with_state(web)
 }

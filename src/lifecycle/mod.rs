@@ -380,7 +380,7 @@ impl<'a> Job<'a> {
             State::Analyzing => self.analyze().await,
             State::Implementing => self.implement().await,
             State::Checking => Box::pin(self.check()).await,
-            State::SelfReview => self.self_review().await,
+            State::SelfReview => Box::pin(self.self_review()).await,
             State::Publishing => Box::pin(self.publish()).await,
             State::AddressingReview => Box::pin(self.address_review()).await,
             other => Ok(other),

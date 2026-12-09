@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { Card } from '@/components/ui/card'
-import { infoQuery } from '@/lib/api/queries'
+import { infoQuery, ticketCostsQuery } from '@/lib/api/queries'
 import type { Ticket } from '@/lib/api/types'
-import { stamp } from '@/lib/format'
+import { duration, stamp, tokens, usd } from '@/lib/format'
 import { projectOf, roundsText, stateLabel } from '@/lib/tickets'
 
 function Fact({ name, children }: { name: string; children: ReactNode }) {
@@ -71,6 +71,31 @@ export function TicketDetails({ ticket: t }: { ticket: Ticket }) {
           <Card className="p-5 text-body-sm whitespace-pre-wrap">{t.summary}</Card>
         </>
       ) : null}
+      <TicketCostSection id={t.id} />
     </section>
+  )
+}
+
+function TicketCostSection({ id }: { id: number }) {
+  const { data } = useQuery(ticketCostsQuery(id))
+  if (!data || data.summary.session_count === 0) return null
+  const s = data.summary
+  return (
+    <>
+      <h2 className="mt-3 text-subheading">Cost</h2>
+      <Card className="px-5 py-2">
+        <dl className="divide-y divide-border">
+          <Fact name="Total cost">{usd(s.total_cost_usd)}</Fact>
+          <Fact name="Sessions">{s.session_count}</Fact>
+          <Fact name="Input tokens">{tokens(s.total_input_tokens)}</Fact>
+          <Fact name="Output tokens">{tokens(s.total_output_tokens)}</Fact>
+          {s.total_cache_tokens > 0 ? (
+            <Fact name="Cache tokens">{tokens(s.total_cache_tokens)}</Fact>
+          ) : null}
+          <Fact name="Turns">{s.total_turns || null}</Fact>
+          <Fact name="Duration">{duration(s.total_duration_secs)}</Fact>
+        </dl>
+      </Card>
+    </>
   )
 }
