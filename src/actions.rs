@@ -128,6 +128,37 @@ async fn reopen(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
 /// Longest guidance the daemon accepts, in bytes.
 pub const MAX_GUIDANCE: usize = 20_000;
 
+/// Reopen a terminal ticket so the agent can act on new guidance.
+fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> {
+    if ticket.state == State::Done && ticket.pr_number.is_some() {
+        bail!("the pull request has merged; open a new issue for follow-up work");
+    }
+    if svc
+        .store
+        .open_ticket(&ticket.repo, ticket.number)?
+        .is_some()
+    {
+        bail!("another ticket is already open for this issue");
+    }
+    let next = if ticket.pr_number.is_some() {
+        State::AddressingReview
+    } else if ticket.worktree.is_some() {
+        State::Implementing
+    } else {
+        State::Queued
+    };
+    ticket.reason = None;
+    ticket.state = next;
+    ticket.fix_rounds = 0;
+    svc.store.save(ticket)?;
+    svc.store.event(
+        ticket.id,
+        "REOPENED",
+        &serde_json::json!({ "to": next, "by": by }),
+    )?;
+    Ok(())
+}
+
 /// Give the ticket's agent directions in its own session. A blocked ticket
 /// continues at once; a running agent is stopped and resumed with the
 /// guidance; a ticket waiting for review runs a turn for it and pushes.
@@ -140,9 +171,9 @@ pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Tick
     if text.len() > MAX_GUIDANCE {
         bail!("guidance is limited to {MAX_GUIDANCE} bytes");
     }
-    let ticket = svc.store.get(id)?.context("no such ticket")?;
+    let mut ticket = svc.store.get(id)?.context("no such ticket")?;
     if ticket.state.is_terminal() {
-        bail!("ticket {id} is already {}", ticket.state);
+        reopen_terminal(svc, &mut ticket, by)?;
     }
     let stopped = (ticket.state == State::Blocked)
         .then(|| ticket.reason.clone())

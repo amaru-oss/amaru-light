@@ -21,20 +21,25 @@ impl Job<'_> {
         self.svc.store.pending_guidance(self.ticket.id)
     }
 
-    /// Whether the next step should be a guidance turn: there is guidance,
-    /// and an agent session to give it to. Before the first turn the
-    /// guidance goes into the implementation prompt instead.
+    /// Whether the next step should be a guidance turn: there is guidance
+    /// and the ticket is in a state where the agent can act on it. When there
+    /// is no existing session the guidance turn starts a fresh one.
+    ///
+    /// Exception: `Implementing` without a session is the first turn, where
+    /// `implement()` folds the guidance into the implementation prompt via
+    /// `with_guidance()` — better context for a cold start.
     pub(super) fn wants_guidance_turn(&self) -> Result<bool> {
-        let resumable = self.ticket.session_id.is_some()
-            && matches!(
-                self.ticket.state,
-                State::Implementing
-                    | State::Checking
-                    | State::SelfReview
-                    | State::Publishing
-                    | State::AddressingReview
-            );
-        Ok(resumable && !self.pending_guidance()?.is_empty())
+        let guidable = matches!(
+            self.ticket.state,
+            State::Implementing
+                | State::Checking
+                | State::SelfReview
+                | State::Publishing
+                | State::AddressingReview
+        );
+        let first_turn =
+            self.ticket.state == State::Implementing && self.ticket.session_id.is_none();
+        Ok(guidable && !first_turn && !self.pending_guidance()?.is_empty())
     }
 
     /// Mark the guidance as given to the agent, before its turn starts: newer

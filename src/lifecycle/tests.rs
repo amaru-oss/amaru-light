@@ -467,17 +467,11 @@ async fn guidance_before_the_first_turn_goes_into_its_prompt() {
 }
 
 #[tokio::test]
-async fn refuses_empty_guidance_and_finished_tickets() {
+async fn refuses_empty_guidance_and_nonexistent_tickets() {
     let fake = Fake::new("").await;
     let ticket = fake.claim(1).await;
     assert!(
         crate::actions::guide(&fake.svc, ticket.id, " \n", "web")
-            .await
-            .is_err()
-    );
-    crate::actions::cancel(&fake.svc, ticket.id).unwrap();
-    assert!(
-        crate::actions::guide(&fake.svc, ticket.id, "go", "web")
             .await
             .is_err()
     );
@@ -1429,4 +1423,81 @@ async fn a_runtime_agent_gets_no_profile_block() {
     assert!(!fake.prompts()[0].contains("## Your role:"));
     let events = fake.svc.store.events(ticket.id, 0).unwrap();
     assert!(events.iter().all(|e| e.kind != "PROFILE_APPLIED"));
+}
+
+#[tokio::test]
+async fn guidance_refuses_a_done_ticket_with_a_merged_pr() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(ticket.pr_number.is_some());
+    fake.forge.merge();
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::Done);
+    let err = crate::actions::guide(&fake.svc, ticket.id, "Add a footer", "web")
+        .await
+        .unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("merged"), "{msg}");
+}
+
+#[tokio::test]
+async fn guidance_reopens_a_cancelled_ticket_without_a_pr() {
+    let fake = Fake::new("").await;
+    let ticket = fake.claim(1).await;
+    crate::actions::cancel(&fake.svc, ticket.id).unwrap();
+    let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!(stored.state, State::Cancelled);
+    // Cancelled from Queued: no worktree, so it goes back to Queued.
+    let guided = crate::actions::guide(&fake.svc, ticket.id, "Try again", "web")
+        .await
+        .unwrap();
+    assert_eq!(guided.state, State::Queued);
+    assert!(has_event(&fake, &guided, "REOPENED"));
+    let ticket = drive(&fake, guided).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+}
+
+#[tokio::test]
+async fn guidance_reopens_a_cancelled_ticket_with_a_pr() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert!(ticket.pr_number.is_some());
+    crate::actions::cancel(&fake.svc, ticket.id).unwrap();
+    let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!(stored.state, State::Cancelled);
+    let guided = crate::actions::guide(&fake.svc, ticket.id, "Fix the bug", "web")
+        .await
+        .unwrap();
+    assert_eq!(guided.state, State::AddressingReview);
+    assert!(has_event(&fake, &guided, "REOPENED"));
+}
+
+#[tokio::test]
+async fn undelivered_guidance_expires_on_merge() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    fake.svc
+        .store
+        .add_guidance(ticket.id, "web", "one more thing", None)
+        .unwrap();
+    fake.forge.merge();
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::Done);
+    assert!(has_event(&fake, &ticket, "GUIDANCE_EXPIRED"));
+}
+
+#[tokio::test]
+async fn guidance_refuses_when_another_ticket_is_open() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    crate::actions::cancel(&fake.svc, ticket.id).unwrap();
+    // Claim the same issue again, creating a second (open) ticket.
+    let _second = fake.claim(1).await;
+    let err = crate::actions::guide(&fake.svc, ticket.id, "Resume", "web")
+        .await
+        .unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("already open"), "{msg}");
 }

@@ -128,7 +128,18 @@ async fn acknowledge(
 }
 
 /// Mark a ticket whose pull request merged as done, and let it go.
+/// If undelivered guidance exists, log it: the PR has merged, so
+/// the guidance cannot be delivered to the merged branch.
 pub async fn finish(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    let pending = svc.store.pending_guidance(ticket.id)?;
+    if !pending.is_empty() {
+        let ids: Vec<i64> = pending.iter().map(|g| g.id).collect();
+        svc.store.event(
+            ticket.id,
+            "GUIDANCE_EXPIRED",
+            &json!({ "ids": ids, "reason": "pull request merged" }),
+        )?;
+    }
     ticket.state = State::Done;
     svc.store.save(ticket)?;
     svc.store

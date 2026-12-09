@@ -111,8 +111,8 @@ function isRetryableActive(state: TicketState): boolean {
 }
 
 /** What happens to guidance sent now, by the ticket's state. */
-export function guideHint(state: TicketState): string {
-  switch (state) {
+export function guideHint(t: Pick<Ticket, 'state' | 'pr_number'>): string {
+  switch (t.state) {
     case 'BLOCKED':
       return 'The ticket continues with your directions.'
     case 'AWAITING_REVIEW':
@@ -121,6 +121,11 @@ export function guideHint(state: TicketState): string {
     case 'WAITING':
     case 'PREPARING':
       return 'The agent gets them with the issue when it starts.'
+    case 'DONE':
+      if (t.pr_number != null) return 'The pull request has merged; open a new issue instead.'
+      return 'The agent will resume work with your directions.'
+    case 'CANCELLED':
+      return 'The agent will resume work with your directions.'
     default:
       return 'A running agent is stopped and resumed with them.'
   }
