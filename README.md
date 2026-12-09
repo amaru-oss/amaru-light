@@ -89,6 +89,16 @@ port it keeps. Its settings are in `~/.config/amaru-bot/config` (`amaru-bot
 --help` lists them); the bot account's token goes to the container through the
 runtime's environment, never its command line.
 
+Install it on its own, without Rust, from a release (Linux or macOS, x86_64
+or aarch64; `--prefix` picks another place than `~/.local/bin`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/amaru-oss/amaru-light/main/install-amaru-bot.sh | sh -s -- --version early-access
+```
+
+Without `--version` it installs from the newest release; releases ship
+`amaru-bot` from 0.2.0. Run it again to update.
+
 ```sh
 amaru-bot new my-bot --type=rust --repo you/project --bot-login your-bot
 podman build -t localhost/amaru-light-my-bot:dev my-bot
