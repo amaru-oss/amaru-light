@@ -520,6 +520,7 @@ pub(super) fn as_refs(vars: &[(String, String)]) -> Vec<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::one_line;
+    use crate::agent::AgentEvent;
 
     #[test]
     fn log_lines_keep_the_first_line_only() {
@@ -530,5 +531,16 @@ mod tests {
         );
         assert_eq!(one_line("abcdef", 3), "abc…");
         assert_eq!(one_line("é", 1), "…");
+    }
+
+    #[test]
+    fn agent_text_preserves_markdown_up_to_32k() {
+        let markdown =
+            "## Summary\n\nThis is a **long** message with [links](https://example.com).\n"
+                .repeat(100);
+        assert!(markdown.len() < 32_000);
+        let (kind, payload) = super::event_payload(&AgentEvent::Text(markdown.clone())).unwrap();
+        assert_eq!(kind, "AGENT_TEXT");
+        assert_eq!(payload["text"].as_str().unwrap(), markdown);
     }
 }

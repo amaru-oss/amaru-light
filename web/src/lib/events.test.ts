@@ -35,10 +35,15 @@ it('shows tool with input and output', () => {
 
 it('shows system and agent prompts as visible foldable events', () => {
   const sys = describe(event('SYSTEM_PROMPT', { prompt: 'You are a helpful engineer.' }))
-  expect(sys).toMatchObject({ tone: 'agent', text: 'System prompt', fold: true, code: true })
+  expect(sys).toMatchObject({
+    tone: 'quiet',
+    text: 'System prompt',
+    fold: true,
+    markdownDetail: true,
+  })
   expect(sys.detail).toBe('You are a helpful engineer.')
   const user = describe(event('AGENT_PROMPT', { prompt: 'Fix the bug.' }))
-  expect(user).toMatchObject({ tone: 'agent', text: 'Prompt', fold: true, code: true })
+  expect(user).toMatchObject({ tone: 'quiet', text: 'Prompt', fold: true, markdownDetail: true })
   expect(user.detail).toBe('Fix the bug.')
 })
 
@@ -55,6 +60,42 @@ it('describes the guard and sign-in events', () => {
   )
   expect(describe(event('AGENT_SIGNED_OUT', { agent: 'claude', detail: 'x' })).tone).toBe('bad')
   expect(describe(event('AGENT_RETRY', { notice: 'rate limited' })).text).toContain('rate limited')
+})
+
+it('marks agent text for markdown rendering', () => {
+  const v = describe(event('AGENT_TEXT', { text: '## Summary\n\nDone.' }))
+  expect(v.tone).toBe('agent')
+  expect(v.text).toBe('## Summary\n\nDone.')
+  expect(v.markdown).toBe(true)
+})
+
+it('marks guidance detail for markdown rendering', () => {
+  const v = describe(event('GUIDANCE', { text: 'Fix the **bug** in `main.rs`', by: 'operator' }))
+  expect(v.tone).toBe('operator')
+  expect(v.detail).toBe('Fix the **bug** in `main.rs`')
+  expect(v.markdownDetail).toBe(true)
+})
+
+it('marks self-review for markdown rendering', () => {
+  const v = describe(event('SELF_REVIEW', { status: 'Some(Done)', summary: 'All tests pass' }))
+  expect(v.tone).toBe('agent')
+  expect(v.markdown).toBe(true)
+})
+
+it('renders AGENT_PROMPT detail as markdown', () => {
+  const v = describe(event('AGENT_PROMPT', { prompt: '## Step\n\nDo the thing.' }))
+  expect(v.text).toBe('Prompt')
+  expect(v.detail).toBe('## Step\n\nDo the thing.')
+  expect(v.markdownDetail).toBe(true)
+  expect(v.fold).toBe(true)
+})
+
+it('renders SYSTEM_PROMPT detail as markdown', () => {
+  const v = describe(event('SYSTEM_PROMPT', { prompt: '# Role\n\nYou are an agent.' }))
+  expect(v.text).toBe('System prompt')
+  expect(v.detail).toBe('# Role\n\nYou are an agent.')
+  expect(v.markdownDetail).toBe(true)
+  expect(v.fold).toBe(true)
 })
 
 it('shows unknown events as data', () => {

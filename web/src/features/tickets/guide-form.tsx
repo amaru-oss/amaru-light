@@ -1,6 +1,7 @@
 import { useForm } from '@tanstack/react-form'
 import { LoaderCircle, MessageSquarePlus, Send } from 'lucide-react'
 import { useState } from 'react'
+import { Markdown } from '@/components/app/markdown'
 import { errorText } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -11,6 +12,8 @@ import { toast } from '@/components/ui/toast'
 import { useGuide } from '@/lib/api/queries'
 import type { Ticket } from '@/lib/api/types'
 import { canSkipChecks, guideHint } from '@/lib/tickets'
+
+const MD_PATTERN = /[`*_~#[!]|\]\(|^\s*[-+>]|\d+\.\s/m
 
 /** Free-form directions for the ticket's agent. The draft survives refreshes. */
 export function GuideForm({ ticket }: { ticket: Ticket }) {
@@ -53,26 +56,35 @@ export function GuideForm({ ticket }: { ticket: Ticket }) {
         >
           {(field) => {
             const errors = [...field.state.meta.errors, ...(refused ? [refused] : [])]
+            const text = field.state.value
+            const hasMarkdown = text.trim() && MD_PATTERN.test(text)
             return (
               <>
-                <Textarea
-                  id="guide-text"
-                  rows={3}
-                  placeholder="Tell the agent what to do next…"
-                  value={field.state.value}
-                  onChange={(e) => {
-                    setRefused(null)
-                    field.handleChange(e.target.value)
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                      e.preventDefault()
-                      void form.handleSubmit()
-                    }
-                  }}
-                  aria-invalid={errors.length > 0}
-                  aria-describedby="guide-hint guide-error"
-                />
+                <div className={hasMarkdown ? 'grid grid-cols-1 gap-3 md:grid-cols-2' : ''}>
+                  <Textarea
+                    id="guide-text"
+                    rows={3}
+                    placeholder="Tell the agent what to do next…"
+                    value={text}
+                    onChange={(e) => {
+                      setRefused(null)
+                      field.handleChange(e.target.value)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                        e.preventDefault()
+                        void form.handleSubmit()
+                      }
+                    }}
+                    aria-invalid={errors.length > 0}
+                    aria-describedby="guide-hint guide-error"
+                  />
+                  {hasMarkdown ? (
+                    <div className="overflow-auto rounded-md border border-border bg-canvas p-2.5 text-body-sm md:min-h-[5.25rem]">
+                      <Markdown>{text}</Markdown>
+                    </div>
+                  ) : null}
+                </div>
                 {errors.length ? (
                   <p id="guide-error" role="alert" className="text-label text-destructive">
                     {errors.join(' ')}

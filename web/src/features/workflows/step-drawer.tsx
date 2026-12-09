@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRightLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { Markdown } from '@/components/app/markdown'
 import { EmptyState, ErrorState } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -43,8 +44,8 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
   const outputs = Object.entries(outcome.outputs ?? {})
   return (
     <div className="flex flex-col gap-4">
-      {outcome.summary ? <p className="text-body-sm">{outcome.summary}</p> : null}
-      {outcome.error ? <p className="text-body-sm text-destructive">{outcome.error}</p> : null}
+      {outcome.summary ? <Markdown>{outcome.summary}</Markdown> : null}
+      {outcome.error ? <Markdown className="text-destructive">{outcome.error}</Markdown> : null}
       {outputs.length ? (
         <dl className="flex flex-col gap-1.5 rounded-md border border-border p-3">
           {outputs.map(([k, v]) => (
@@ -60,9 +61,9 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
             <ArrowRightLeft className="size-4" aria-hidden="true" />
             Handed over to <span className="font-mono">{outcome.handover.to}</span>
           </p>
-          {outcome.handover.reason ? <p>{outcome.handover.reason}</p> : null}
+          {outcome.handover.reason ? <Markdown>{outcome.handover.reason}</Markdown> : null}
           {outcome.handover.context ? (
-            <p className="whitespace-pre-wrap text-muted-foreground">{outcome.handover.context}</p>
+            <Markdown className="text-muted-foreground">{outcome.handover.context}</Markdown>
           ) : null}
         </div>
       ) : null}
@@ -111,7 +112,7 @@ function Attempts({ attempts }: { attempts: StepRun[] }) {
             {a.started_at ? `started ${relative(a.started_at)}` : 'not started'}
           </p>
           {a.outcome?.summary || a.outcome?.error ? (
-            <p className="text-body-sm">{a.outcome.error ?? a.outcome.summary}</p>
+            <Markdown>{a.outcome.error ?? a.outcome.summary ?? ''}</Markdown>
           ) : null}
         </li>
       ))}

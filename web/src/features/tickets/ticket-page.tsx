@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { ReactNode } from 'react'
+import { Markdown } from '@/components/app/markdown'
 import { ApiError } from '@/lib/api/client'
 import { ticketQuery } from '@/lib/api/queries'
 import { Callout, EmptyState, ErrorState, PageHeader } from '@/components/app/page'
@@ -118,16 +119,16 @@ export function TicketPage({ id }: { id: number }) {
 
       {t.state === 'BLOCKED' && t.reason ? (
         <Callout tone="warning" icon={Hand} title="Blocked: the daemon needs you">
-          <pre className="mt-1 max-h-72 overflow-auto font-mono text-code break-words whitespace-pre-wrap">
-            {t.reason}
-          </pre>
+          <div className="mt-1 max-h-72 overflow-auto">
+            <Markdown>{t.reason}</Markdown>
+          </div>
         </Callout>
       ) : null}
       {t.state === 'WAITING' && t.reason ? (
         <Callout tone="info" icon={Hourglass} title="Waiting: the daemon goes on by itself">
-          <pre className="mt-1 max-h-72 overflow-auto font-mono text-code break-words whitespace-pre-wrap">
-            {t.reason}
-          </pre>
+          <div className="mt-1 max-h-72 overflow-auto">
+            <Markdown>{t.reason}</Markdown>
+          </div>
         </Callout>
       ) : null}
       {t.guard_rejected && t.state === 'BLOCKED' ? (

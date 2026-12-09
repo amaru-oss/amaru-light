@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
+import { Markdown } from '@/components/app/markdown'
 import { Card } from '@/components/ui/card'
 import { infoQuery, ticketCostsQuery } from '@/lib/api/queries'
 import type { Ticket } from '@/lib/api/types'
@@ -68,7 +69,9 @@ export function TicketDetails({ ticket: t }: { ticket: Ticket }) {
       {t.summary ? (
         <>
           <h2 className="mt-3 text-subheading">Agent summary</h2>
-          <Card className="p-5 text-body-sm whitespace-pre-wrap">{t.summary}</Card>
+          <Card className="p-5">
+            <Markdown>{t.summary}</Markdown>
+          </Card>
         </>
       ) : null}
       <TicketCostSection id={t.id} />
