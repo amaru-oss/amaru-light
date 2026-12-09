@@ -3,7 +3,7 @@
 use super::{Scheduler, log};
 use crate::{
     dispatch::{self, QueueAction},
-    signal::SignalEvent,
+    signal::{Signal, SignalContext, SignalEvent},
     ticket::{Origin, State},
 };
 use anyhow::Result;
@@ -12,19 +12,19 @@ use std::sync::Arc;
 
 impl Scheduler {
     /// Process a signal event: scan queued tickets for cancellation or
-    /// superseding, then match dispatch rules and create a ticket when a
-    /// rule fires.
+    /// superseding, then match dispatch rules (including rules generated
+    /// from the intake config) and create a ticket when a rule fires.
     pub fn handle_signal(self: &Arc<Self>, event: &SignalEvent) -> Result<()> {
         let svc = self.svc();
         let Some(project) = svc.settings.project(&event.repo) else {
             return Ok(());
         };
-        let rules = &project.rules;
+        let rules = dispatch::effective_rules(project);
         if rules.is_empty() {
             return Ok(());
         }
         self.apply_queue_actions(event)?;
-        let Some(rule) = dispatch::match_rule(rules, event) else {
+        let Some(rule) = dispatch::match_rule(&rules, event) else {
             return Ok(());
         };
         if rule.workflow == "ignore" {
@@ -35,31 +35,58 @@ impl Scheduler {
 
     fn create_dispatched(self: &Arc<Self>, event: &SignalEvent, workflow: &str) -> Result<()> {
         let svc = self.svc();
-        let signal = dispatch::signal_name(&event.signal);
         let store = &svc.store;
         if store.open_ticket(&event.repo, event.number)?.is_some() {
             return Ok(());
         }
-        let title = format!("{signal} on #{}", event.number);
-        let ticket = store.claim(&event.repo, event.number, &title, Origin::Signal)?;
-        if let Some(ref ticket) = ticket {
-            let ctx = dispatch::assemble_context(self.cache(), &event.repo, event);
-            let mut t = ticket.clone();
-            t.reason = Some(format!("dispatch:{workflow}"));
-            store.save(&t)?;
-            store.event(
-                ticket.id,
-                "DISPATCHED",
-                &json!({
-                    "signal": signal, "workflow": workflow, "context": ctx,
-                }),
-            )?;
-            log(&format!(
-                "{repo}#{number}: {signal} -> workflow '{workflow}'",
-                repo = event.repo,
-                number = event.number,
-            ));
+        let is_issue = is_issue_signal(&event.signal);
+        if is_issue && let Some(project) = svc.settings.project(&event.repo) {
+            let issue = issue_from_context(&event.context, event.number);
+            if !self.can_start(project, &issue)? {
+                return Ok(());
+            }
         }
+        let origin = if is_issue {
+            Origin::Autonomous
+        } else {
+            Origin::Signal
+        };
+        let title = match &event.context {
+            SignalContext::Issue(i) if !i.title.is_empty() => i.title.clone(),
+            _ => format!(
+                "{} on #{}",
+                dispatch::signal_name(&event.signal),
+                event.number
+            ),
+        };
+        let ticket = store.claim(&event.repo, event.number, &title, origin)?;
+        if let Some(ref ticket) = ticket {
+            self.record_dispatch(ticket, event, workflow)?;
+        }
+        Ok(())
+    }
+
+    fn record_dispatch(
+        &self,
+        ticket: &crate::ticket::Ticket,
+        event: &SignalEvent,
+        workflow: &str,
+    ) -> Result<()> {
+        let signal = dispatch::signal_name(&event.signal);
+        let ctx = dispatch::assemble_context(self.cache(), &event.repo, event);
+        let mut t = ticket.clone();
+        t.reason = Some(format!("dispatch:{workflow}"));
+        self.svc().store.save(&t)?;
+        self.svc().store.event(
+            ticket.id,
+            "DISPATCHED",
+            &json!({ "signal": signal, "workflow": workflow, "context": ctx }),
+        )?;
+        log(&format!(
+            "{repo}#{n}: {signal} -> workflow '{workflow}'",
+            repo = event.repo,
+            n = event.number
+        ));
         Ok(())
     }
 
@@ -123,5 +150,34 @@ impl Scheduler {
                 }
             }
         })
+    }
+}
+
+const fn is_issue_signal(signal: &Signal) -> bool {
+    matches!(
+        signal,
+        Signal::IssueOpened | Signal::IssueClosed | Signal::IssueLabeled | Signal::IssueCommented
+    )
+}
+
+/// Build a lightweight `Issue` from the signal context for `can_start`
+/// precondition checks.
+fn issue_from_context(ctx: &SignalContext, number: u64) -> crate::forge::Issue {
+    match ctx {
+        SignalContext::Issue(issue) => crate::forge::Issue {
+            number,
+            title: issue.title.clone(),
+            labels: issue.labels.clone(),
+            assignees: issue.assignee.iter().cloned().collect(),
+            milestone: issue.milestone.clone(),
+            open: true,
+            created_at: issue.created_at.clone(),
+            ..crate::forge::Issue::default()
+        },
+        SignalContext::Pr(_) => crate::forge::Issue {
+            number,
+            open: true,
+            ..crate::forge::Issue::default()
+        },
     }
 }

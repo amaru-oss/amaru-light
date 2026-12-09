@@ -31,9 +31,12 @@ workspace:
   keep_blocked: 7d         # e.g. 0, 7d or forever
 
 # Dispatch rules: signal → workflow. Evaluated in order; first match wins.
+# The intake labels above automatically generate ISSUE_LABELED rules for the
+# implement (and analyze) workflows, with skip labels as negative conditions.
+# Explicit rules below take precedence over generated ones.
 # rules:
 #   - signal: ISSUE_LABELED
-#     when: "true"            # CEL expression (future); "true" always matches
+#     when: 'issue.labels.exists(l, l == "amaru")'
 #     workflow: implement
 #   - signal: OPENED
 #     when: "true"
