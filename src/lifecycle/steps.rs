@@ -50,6 +50,7 @@ impl Job<'_> {
         if self.ticket.base.is_none() {
             self.ticket.base = Some(self.project.base_branch.clone());
         }
+        self.start_run(crate::workflow::builtin::FIX_CI_ID)?;
         try_label(self.svc, &mut self.ticket, WORKING_LABEL).await;
         let branch = self.ticket.branch.clone().unwrap_or_default();
         let note = format!("Amaru is fixing the CI failure on branch `{branch}`.");
