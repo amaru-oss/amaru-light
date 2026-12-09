@@ -108,9 +108,10 @@ group('canSkipChecks', () => {
 })
 
 group('ticket pages', () => {
-  it('turns a group into the daemon states, finished counting cancelled', () => {
+  it('turns a group into the daemon states', () => {
     expect(groupStates('blocked', states)).toEqual(['BLOCKED'])
-    expect(groupStates('done', states)).toEqual(['DONE', 'CANCELLED'])
+    expect(groupStates('done', states)).toEqual(['DONE'])
+    expect(groupStates('cancelled', states)).toEqual(['CANCELLED'])
     expect(groupStates('open', states)).not.toContain('DONE')
     expect(groupStates(undefined, states)).toEqual([])
   })
@@ -136,7 +137,8 @@ group('ticket pages', () => {
       active: 2,
       review: 0,
       blocked: 1,
-      done: 4,
+      done: 3,
+      cancelled: 1,
     })
   })
   it('reads the address, dropping what it does not know', () => {
