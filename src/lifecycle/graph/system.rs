@@ -40,6 +40,7 @@ impl Job<'_> {
             SystemAction::AwaitReview => Ok(Exec::Wait),
             SystemAction::AddressReview => Box::pin(self.address_step()).await,
             SystemAction::PostAnalysis => Box::pin(self.post_analysis()).await,
+            SystemAction::CherryPick => self.cherry_pick_step().await,
         }
     }
 
@@ -99,6 +100,29 @@ impl Job<'_> {
             Box::pin(self.follow_guidance()).await?;
         }
         Ok(ended(&[]))
+    }
+
+    /// Cherry-pick the commits of the source PR onto the ticket's branch.
+    /// Outputs `has_conflicts`: true when the cherry-pick did not apply
+    /// cleanly and the agent step should resolve the conflicts.
+    async fn cherry_pick_step(&mut self) -> Result<Exec> {
+        let source_pr = self.ticket.source_pr.ok_or_else(|| {
+            crate::lifecycle::blocked("the ticket has no source PR to cherry-pick from")
+        })?;
+        let worktree = self.worktree()?;
+        let pr = self.svc.forge.pr(&self.ticket.repo, source_pr).await?;
+        self.log(&format!("cherry-picking PR #{source_pr} ({})", pr.head_sha));
+        let clean = self
+            .svc
+            .workspace
+            .cherry_pick(&worktree, &pr.head_sha)
+            .await?;
+        if clean {
+            self.log("cherry-pick applied cleanly");
+        } else {
+            self.log("cherry-pick has conflicts; the agent will resolve them");
+        }
+        Ok(ended(&[("has_conflicts", json!(!clean))]))
     }
 
     /// Post what the agent steps found on the issue.

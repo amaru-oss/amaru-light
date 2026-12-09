@@ -3,8 +3,9 @@
 use super::{Scheduler, log};
 use crate::{
     dispatch::{self, QueueAction},
-    signal::SignalEvent,
+    signal::{Signal, SignalContext, SignalEvent},
     ticket::{Origin, State},
+    workflow::builtin,
 };
 use anyhow::Result;
 use serde_json::json;
@@ -13,17 +14,23 @@ use std::sync::Arc;
 impl Scheduler {
     /// Process a signal event: scan queued tickets for cancellation or
     /// superseding, then match dispatch rules and create a ticket when a
-    /// rule fires.
+    /// rule fires. A `MERGED` signal also triggers backports for labels
+    /// that start with `backport/`.
     pub fn handle_signal(self: &Arc<Self>, event: &SignalEvent) -> Result<()> {
         let svc = self.svc();
         let Some(project) = svc.settings.project(&event.repo) else {
             return Ok(());
         };
+        self.apply_queue_actions(event)?;
+
+        if event.signal == Signal::Merged {
+            self.create_backport_tickets(event)?;
+        }
+
         let rules = &project.rules;
         if rules.is_empty() {
             return Ok(());
         }
-        self.apply_queue_actions(event)?;
         let Some(rule) = dispatch::match_rule(rules, event) else {
             return Ok(());
         };
@@ -60,6 +67,60 @@ impl Scheduler {
                 number = event.number,
             ));
         }
+        Ok(())
+    }
+
+    /// Extract target branches from `backport/<branch>` labels and create
+    /// one backport ticket for each.
+    fn create_backport_tickets(self: &Arc<Self>, event: &SignalEvent) -> Result<()> {
+        let labels = match &event.context {
+            SignalContext::Pr(pr) => &pr.labels,
+            _ => return Ok(()),
+        };
+        let branches: Vec<String> = labels
+            .iter()
+            .filter_map(|l| l.strip_prefix("backport/").map(str::to_owned))
+            .collect();
+        if branches.is_empty() {
+            return Ok(());
+        }
+        for branch in branches {
+            if let Err(e) = self.create_one_backport(event, &branch) {
+                log(&format!(
+                    "backport to {branch} for {}#{}: {e:#}",
+                    event.repo, event.number
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn create_one_backport(
+        self: &Arc<Self>,
+        event: &SignalEvent,
+        target_branch: &str,
+    ) -> Result<()> {
+        let svc = self.svc();
+        let store = &svc.store;
+        let title = format!("Backport #{} to {target_branch}", event.number);
+        let mut ticket = store.claim_backport(&event.repo, event.number, &title)?;
+        ticket.source_pr = Some(event.number);
+        ticket.base = Some(target_branch.to_owned());
+        ticket.reason = Some(format!("dispatch:{}", builtin::BACKPORT_ID));
+        store.save(&ticket)?;
+        store.event(
+            ticket.id,
+            "BACKPORT_CREATED",
+            &json!({
+                "source_pr": event.number,
+                "target_branch": target_branch,
+                "workflow": builtin::BACKPORT_ID,
+            }),
+        )?;
+        log(&format!(
+            "{}#{}: MERGED -> backport to {target_branch} (ticket {})",
+            event.repo, event.number, ticket.id
+        ));
         Ok(())
     }
 

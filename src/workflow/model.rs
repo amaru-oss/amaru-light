@@ -230,6 +230,9 @@ pub enum SystemAction {
     AddressReview,
     /// Post the agent's analysis on the issue.
     PostAnalysis,
+    /// Cherry-pick commits from a source PR onto the current branch.
+    /// Outputs `has_conflicts`: whether the cherry-pick had conflicts.
+    CherryPick,
 }
 
 impl SystemAction {
@@ -238,6 +241,7 @@ impl SystemAction {
         match self {
             Self::RunChecks => &["passed"],
             Self::AwaitReview => &["result"],
+            Self::CherryPick => &["has_conflicts"],
             _ => &[],
         }
     }

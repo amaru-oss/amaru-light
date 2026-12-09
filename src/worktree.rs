@@ -351,6 +351,29 @@ impl Workspace {
         Ok(None)
     }
 
+    /// Cherry-pick a commit onto the worktree's branch; true when it
+    /// applied cleanly. A conflicting cherry-pick is left in place for
+    /// the agent to resolve.
+    pub async fn cherry_pick(&self, worktree: &Path, commit: &str) -> Result<bool> {
+        if git(worktree, &["cherry-pick", "--no-commit", commit])
+            .await
+            .is_ok()
+        {
+            git(
+                worktree,
+                &[
+                    "commit",
+                    "--no-edit",
+                    "-m",
+                    &format!("cherry-pick {commit}"),
+                ],
+            )
+            .await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Rebase the worktree's branch onto `base_ref`, which also drops merge
     /// commits; true when it applied cleanly. A rebase that stops, on
     /// conflicts or anything else, is aborted: the branch is as it was.

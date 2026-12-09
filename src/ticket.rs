@@ -122,6 +122,7 @@ pub enum Origin {
     Milestone,
     Autonomous,
     Signal,
+    Backport,
 }
 
 /// Where an agent session lives: see `Ticket::session_pin`.
@@ -187,6 +188,9 @@ pub struct Ticket {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_pin: Option<Box<SessionPin>>,
     pub pr_number: Option<u64>,
+    /// The PR whose commits are cherry-picked, for backport tickets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_pr: Option<u64>,
     pub fix_rounds: u32,
     pub review_rounds: u32,
     /// Feedback handled so far: review and comment ids.
@@ -392,6 +396,26 @@ mod tests {
         assert!(State::Implementing.needs_slot());
         assert!(State::Done.is_terminal());
         assert!(!State::Blocked.is_terminal());
+    }
+
+    #[test]
+    fn backport_origin_serializes() {
+        let json = serde_json::to_string(&Origin::Backport).unwrap();
+        assert_eq!(json, "\"backport\"");
+        let back: Origin = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, Origin::Backport);
+    }
+
+    #[test]
+    fn source_pr_serializes() {
+        let ticket = Ticket {
+            source_pr: Some(42),
+            ..Ticket::default()
+        };
+        let json = serde_json::to_string(&ticket).unwrap();
+        assert!(json.contains("\"source_pr\":42"));
+        let back: Ticket = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.source_pr, Some(42));
     }
 
     #[test]

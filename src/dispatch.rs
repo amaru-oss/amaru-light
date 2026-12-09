@@ -105,6 +105,10 @@ pub fn default_policy(workflow: &str) -> SupersedePolicy {
             cancel_on: vec!["CLOSED".into(), "MERGED".into(), "PUSHED".into()],
             supersede_on: Vec::new(),
         },
+        "backport" => SupersedePolicy {
+            cancel_on: Vec::new(),
+            supersede_on: Vec::new(),
+        },
         _ => SupersedePolicy::default(),
     }
 }
@@ -498,5 +502,44 @@ mod tests {
         let yaml = serde_yaml::to_string(&rule).unwrap_or_default();
         let parsed: DispatchRule = serde_yaml::from_str(&yaml).unwrap_or_else(|_| rule.clone());
         assert_eq!(parsed, rule);
+    }
+
+    #[test]
+    fn backport_policy_never_cancels_or_supersedes() {
+        let policy = default_policy("backport");
+        assert!(policy.cancel_on.is_empty());
+        assert!(policy.supersede_on.is_empty());
+        assert_eq!(queue_action("backport", &Signal::Pushed), QueueAction::Keep);
+        assert_eq!(queue_action("backport", &Signal::Closed), QueueAction::Keep);
+    }
+
+    #[test]
+    fn backport_labels_are_extracted() {
+        let pr = PrState {
+            number: 42,
+            labels: vec!["bug".into(), "backport/3.x".into(), "backport/2.x".into()],
+            ..PrState::default()
+        };
+        let branches: Vec<String> = pr
+            .labels
+            .iter()
+            .filter_map(|l| l.strip_prefix("backport/").map(str::to_owned))
+            .collect();
+        assert_eq!(branches, ["3.x", "2.x"]);
+    }
+
+    #[test]
+    fn no_backport_labels_means_no_branches() {
+        let pr = PrState {
+            number: 42,
+            labels: vec!["bug".into(), "enhancement".into()],
+            ..PrState::default()
+        };
+        let branches: Vec<String> = pr
+            .labels
+            .iter()
+            .filter_map(|l| l.strip_prefix("backport/").map(str::to_owned))
+            .collect();
+        assert!(branches.is_empty());
     }
 }
