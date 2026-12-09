@@ -3,7 +3,7 @@
 use super::{Scheduler, log};
 use crate::{
     dispatch::{self, QueueAction},
-    signal::SignalEvent,
+    signal::{SignalContext, SignalEvent},
     ticket::{Origin, State},
 };
 use anyhow::Result;
@@ -35,34 +35,72 @@ impl Scheduler {
 
     fn create_dispatched(self: &Arc<Self>, event: &SignalEvent, workflow: &str) -> Result<()> {
         let svc = self.svc();
-        let signal = dispatch::signal_name(&event.signal);
         let store = &svc.store;
         if store.open_ticket(&event.repo, event.number)?.is_some() {
             return Ok(());
         }
+        if workflow == "fix-ci" && !self.allow_fix_ci(event)? {
+            return Ok(());
+        }
+        let signal = dispatch::signal_name(&event.signal);
         let title = format!("{signal} on #{}", event.number);
         let ticket = store.claim(&event.repo, event.number, &title, Origin::Signal)?;
         if let Some(ref ticket) = ticket {
             let ctx = dispatch::assemble_context(self.cache(), &event.repo, event);
             let mut t = ticket.clone();
             t.reason = Some(format!("dispatch:{workflow}"));
+            apply_fix_ci_context(workflow, event, &mut t);
             store.save(&t)?;
             store.event(
                 ticket.id,
                 "DISPATCHED",
-                &json!({
-                    "signal": signal, "workflow": workflow, "context": ctx,
-                }),
+                &json!({ "signal": signal, "workflow": workflow, "context": ctx }),
             )?;
             log(&format!(
-                "{repo}#{number}: {signal} -> workflow '{workflow}'",
-                repo = event.repo,
-                number = event.number,
+                "{}#{}: {signal} -> workflow '{workflow}'",
+                event.repo, event.number,
             ));
         }
         Ok(())
     }
 
+    /// Check and record fix-ci attempts; false when exhausted.
+    fn allow_fix_ci(&self, event: &SignalEvent) -> Result<bool> {
+        if let SignalContext::Pr(ref pr) = event.context {
+            let svc = self.svc();
+            let project = svc.settings.project(&event.repo);
+            let max = project.map_or(3, |p| p.max_fix_ci_attempts);
+            if self
+                .fix_attempts
+                .exhausted(&event.repo, event.number, &pr.head_sha, max)
+            {
+                let short = &pr.head_sha[..7.min(pr.head_sha.len())];
+                log(&format!(
+                    "{}#{}: fix-ci attempts exhausted ({max}) for {short}",
+                    event.repo, event.number,
+                ));
+                return Ok(false);
+            }
+            self.fix_attempts
+                .record(&event.repo, event.number, &pr.head_sha);
+        }
+        Ok(true)
+    }
+}
+
+/// Set the ticket's branch and base from the PR context for fix-ci tickets.
+fn apply_fix_ci_context(workflow: &str, event: &SignalEvent, ticket: &mut crate::ticket::Ticket) {
+    if workflow == "fix-ci"
+        && let SignalContext::Pr(ref pr) = event.context
+    {
+        if !pr.head_branch.is_empty() {
+            ticket.branch = Some(pr.head_branch.clone());
+        }
+        ticket.base = Some(pr.base_branch.clone());
+    }
+}
+
+impl Scheduler {
     fn apply_queue_actions(self: &Arc<Self>, event: &SignalEvent) -> Result<()> {
         let svc = self.svc();
         let tickets = svc.store.unfinished()?;

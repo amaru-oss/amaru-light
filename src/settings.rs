@@ -689,6 +689,8 @@ pub struct ProjectSettings {
     pub checks: Vec<CheckSettings>,
     #[serde(default = "default_fix_rounds")]
     pub max_fix_rounds: u32,
+    #[serde(default = "default_fix_ci_attempts")]
+    pub max_fix_ci_attempts: u32,
     #[serde(default)]
     pub review: ReviewSettings,
     #[serde(default)]
@@ -747,6 +749,9 @@ const fn default_idle_timeout() -> Span {
     Span::secs(30 * 60)
 }
 const fn default_fix_rounds() -> u32 {
+    3
+}
+const fn default_fix_ci_attempts() -> u32 {
     3
 }
 

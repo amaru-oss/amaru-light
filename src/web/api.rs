@@ -42,6 +42,7 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/tickets/{id}/cancel", post(cancel))
         .route("/api/tickets/{id}/agent", post(choose_agent))
         .route("/api/projects/agent", post(default_agent))
+        .route("/api/prs/{owner}/{name}/{number}/fix-ci", post(fix_ci))
 }
 
 /// An error with the HTTP status it maps to.
@@ -403,4 +404,22 @@ async fn default_agent(
         .project(&body.repo)
         .map(|p| project(&web.svc, p));
     Ok(Json(json!({ "agent": now, "project": project })))
+}
+
+async fn fix_ci(
+    State(web): State<Web>,
+    Path((owner, name, number)): Path<(String, String, u64)>,
+) -> Response {
+    let repo = format!("{owner}/{name}");
+    match crate::fixci::trigger(&web.svc, &repo, number).await {
+        Ok(ticket) => match load(&web, ticket.id) {
+            Ok(tv) => (
+                StatusCode::CREATED,
+                Json(json!({ "outcome": "queued", "ticket": tv })),
+            )
+                .into_response(),
+            Err(e) => e.into_response(),
+        },
+        Err(e) => ApiError::rejected(&e).into_response(),
+    }
 }

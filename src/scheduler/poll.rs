@@ -87,6 +87,7 @@ impl Scheduler {
             labels: pr.labels.clone(),
             draft: pr.draft,
             head_sha: pr.head_sha.clone(),
+            head_branch: pr.head_branch.clone(),
             base_branch: pr.base_branch.clone(),
             ci_status,
             failed_checks,

@@ -128,26 +128,49 @@ impl Store {
     pub(super) fn seed_workflows(&self) -> Result<()> {
         self.with(|c| {
             let at = now();
-            let added = c.execute(
-                "INSERT OR IGNORE INTO workflows (id, repo, name, description, builtin,
-                 created_at, updated_at) VALUES (?1, '', ?2, ?3, 1, ?4, ?4)",
-                params![
-                    builtin::DEFAULT_ID,
-                    builtin::DEFAULT_NAME,
-                    builtin::DEFAULT_DESCRIPTION,
-                    at
-                ],
+            Self::seed_one(
+                c,
+                builtin::DEFAULT_ID,
+                builtin::DEFAULT_NAME,
+                builtin::DEFAULT_DESCRIPTION,
+                &builtin::default_graph(),
+                &at,
             )?;
-            if added > 0 {
-                c.execute(
-                    "INSERT INTO workflow_versions (workflow_id, version, graph, issues, note,
-                     created_at, updated_at, published_at)
-                     VALUES (?1, 1, ?2, '[]', 'Built in', ?3, ?3, ?3)",
-                    params![builtin::DEFAULT_ID, json(&builtin::default_graph())?, at],
-                )?;
-            }
+            Self::seed_one(
+                c,
+                builtin::FIX_CI_ID,
+                builtin::FIX_CI_NAME,
+                builtin::FIX_CI_DESCRIPTION,
+                &builtin::fix_ci_graph(),
+                &at,
+            )?;
             Ok(())
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seed_one(
+        c: &rusqlite::Connection,
+        id: &str,
+        name: &str,
+        description: &str,
+        graph: &Graph,
+        at: &str,
+    ) -> Result<()> {
+        let added = c.execute(
+            "INSERT OR IGNORE INTO workflows (id, repo, name, description, builtin,
+             created_at, updated_at) VALUES (?1, '', ?2, ?3, 1, ?4, ?4)",
+            params![id, name, description, at],
+        )?;
+        if added > 0 {
+            c.execute(
+                "INSERT INTO workflow_versions (workflow_id, version, graph, issues, note,
+                 created_at, updated_at, published_at)
+                 VALUES (?1, 1, ?2, '[]', 'Built in', ?3, ?3, ?3)",
+                params![id, json(graph)?, at],
+            )?;
+        }
+        Ok(())
     }
 
     /// Workflows a project may use, its own and the shared ones; every

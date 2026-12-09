@@ -2,7 +2,9 @@
 
 pub mod cache;
 
-use crate::{db::now, forge::Issue, lifecycle::Services, live::Live, signal::SignalEvent};
+use crate::{
+    db::now, fixci::FixAttempts, forge::Issue, lifecycle::Services, live::Live, signal::SignalEvent,
+};
 use anyhow::Result;
 use cache::RepoCache;
 use std::{
@@ -62,6 +64,8 @@ pub struct Scheduler {
     cache: RepoCache,
     /// Broadcast channel for signals detected between poll cycles.
     signal_tx: broadcast::Sender<SignalEvent>,
+    /// Fix-CI attempt tracking per (repo, pr_number, head_sha).
+    fix_attempts: FixAttempts,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -112,12 +116,18 @@ impl Scheduler {
             intake,
             cache: RepoCache::new(),
             signal_tx,
+            fix_attempts: FixAttempts::new(),
         }
     }
 
     /// The in-memory cache of open PRs and issues.
     pub const fn cache(&self) -> &RepoCache {
         &self.cache
+    }
+
+    /// Fix-CI attempt tracker.
+    pub const fn fix_attempts(&self) -> &FixAttempts {
+        &self.fix_attempts
     }
 
     /// Subscribe to signals emitted after each poll cycle.

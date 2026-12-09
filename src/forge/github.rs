@@ -82,6 +82,7 @@ fn to_open_pr(raw: &Value) -> OpenPr {
         labels: names(&raw["labels"], "name"),
         draft: raw["draft"].as_bool().unwrap_or(false),
         head_sha: text(&raw["head"]["sha"]),
+        head_branch: text(&raw["head"]["ref"]),
         base_branch: text(&raw["base"]["ref"]),
         mergeable: raw["mergeable"].as_bool(),
         additions: raw["additions"].as_u64().unwrap_or(0),

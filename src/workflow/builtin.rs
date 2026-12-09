@@ -14,6 +14,10 @@ pub const DEFAULT_ID: &str = "default";
 pub const DEFAULT_NAME: &str = "Default";
 pub const DEFAULT_DESCRIPTION: &str = "Implement the issue, run the checks, open a pull request and follow its review: the pipeline Amaru runs without a workflow.";
 
+pub const FIX_CI_ID: &str = "fix-ci";
+pub const FIX_CI_NAME: &str = "Fix CI";
+pub const FIX_CI_DESCRIPTION: &str = "Fix CI failures on a pull request: a single agent step that reads the failure logs, fixes the code and pushes.";
+
 fn node(id: &str, name: &str, kind: NodeKind) -> Node {
     Node {
         id: id.into(),
@@ -117,6 +121,56 @@ pub fn default_graph() -> Graph {
     }
 }
 
+fn fix_ci_agent() -> NodeKind {
+    NodeKind::Agent(Box::new(AgentStep {
+        contract: Contract {
+            objective: "Fix the CI failures on this pull request.".into(),
+            scope: "The failed CI checks and the code they test.".into(),
+            context: "The pull request's CI is red. Read the failed check logs, \
+                      identify the root cause and fix the code so CI passes."
+                .into(),
+            criteria: vec![
+                "The CI failure is fixed.".into(),
+                "The fix is minimal and correct.".into(),
+            ],
+            artifacts: vec!["Commits on the PR branch.".into()],
+            ..Contract::default()
+        },
+        ..AgentStep::default()
+    }))
+}
+
+fn fix_ci_node(id: &str, name: &str, kind: NodeKind, x: f64) -> Node {
+    Node {
+        id: id.into(),
+        name: name.into(),
+        description: String::new(),
+        position: Position { x, y: 0.0 },
+        kind,
+    }
+}
+
+/// The built-in Fix CI workflow: a single agent step, then push.
+pub fn fix_ci_graph() -> Graph {
+    let end = NodeKind::Terminal(TerminalStep {
+        result: TerminalResult::Success,
+    });
+    Graph {
+        start: "fix".into(),
+        nodes: vec![
+            fix_ci_node("fix", "Fix", fix_ci_agent(), 0.0),
+            fix_ci_node(
+                "publish",
+                "Publish",
+                system(SystemAction::Publish, None),
+                300.0,
+            ),
+            fix_ci_node("done", "Done", end, 600.0),
+        ],
+        edges: vec![edge("fix", "publish", None), edge("publish", "done", None)],
+    }
+}
+
 fn edges() -> Vec<Edge> {
     let line = [
         ("implement", "run_checks"),
@@ -143,5 +197,10 @@ mod tests {
     #[test]
     fn the_default_workflow_is_valid() {
         assert_eq!(validate(&default_graph(), &|_| true), vec![]);
+    }
+
+    #[test]
+    fn the_fix_ci_workflow_is_valid() {
+        assert_eq!(validate(&fix_ci_graph(), &|_| true), vec![]);
     }
 }

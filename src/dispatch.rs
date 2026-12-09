@@ -102,7 +102,12 @@ pub fn default_policy(workflow: &str) -> SupersedePolicy {
             supersede_on: vec!["PUSHED".into(), "NEW_COMMENTS".into()],
         },
         "fix-ci" => SupersedePolicy {
-            cancel_on: vec!["CLOSED".into(), "MERGED".into(), "PUSHED".into()],
+            cancel_on: vec![
+                "CLOSED".into(),
+                "MERGED".into(),
+                "PUSHED".into(),
+                "CI_GREEN".into(),
+            ],
             supersede_on: Vec::new(),
         },
         _ => SupersedePolicy::default(),
@@ -407,6 +412,14 @@ mod tests {
     #[test]
     fn fix_ci_cancel_on_push() {
         assert_eq!(queue_action("fix-ci", &Signal::Pushed), QueueAction::Cancel);
+    }
+
+    #[test]
+    fn fix_ci_cancel_on_ci_green() {
+        assert_eq!(
+            queue_action("fix-ci", &Signal::CiGreen),
+            QueueAction::Cancel
+        );
     }
 
     #[test]

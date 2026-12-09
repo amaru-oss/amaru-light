@@ -18,6 +18,7 @@ pub struct PrState {
     pub labels: Vec<String>,
     pub draft: bool,
     pub head_sha: String,
+    pub head_branch: String,
     pub base_branch: String,
     pub ci_status: String,
     pub failed_checks: Vec<String>,

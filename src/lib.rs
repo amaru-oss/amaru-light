@@ -13,6 +13,7 @@ pub mod contract;
 pub mod db;
 pub mod diagnostics;
 pub mod dispatch;
+pub mod fixci;
 pub mod forge;
 pub mod guard;
 pub mod init;
