@@ -280,6 +280,35 @@ pub fn choose_default_agent(svc: &Services, repo: &str, agent: Option<&str>) -> 
     svc.default_agent(project)
 }
 
+/// Clear error backoff on an active ticket, or revive a cancelled one so
+/// the scheduler picks it up again.
+pub fn retry(svc: &Services, id: i64) -> Result<Ticket> {
+    let mut ticket = svc.store.get(id)?.context("no such ticket")?;
+    match ticket.state {
+        State::Cancelled => {
+            ticket.state = ticket.blocked_from.unwrap_or(State::Queued);
+            ticket.blocked_from = None;
+            ticket.reason = None;
+            svc.store.save(&ticket)?;
+            svc.store.event(
+                id,
+                "RETRIED",
+                &serde_json::json!({ "from": "CANCELLED", "to": ticket.state }),
+            )?;
+            Ok(ticket)
+        }
+        s if s.needs_slot() => {
+            if let Ok(mut retries) = svc.retries.lock() {
+                retries.insert(id);
+            }
+            svc.store
+                .event(id, "RETRIED", &serde_json::json!({ "state": s }))?;
+            Ok(ticket)
+        }
+        _ => bail!("ticket {id} is {}, cannot retry", ticket.state),
+    }
+}
+
 /// Stop working on a ticket; a running daemon stops its agent at once.
 pub fn cancel(svc: &Services, id: i64) -> Result<Ticket> {
     let mut ticket = svc.store.get(id)?.context("no such ticket")?;
@@ -393,5 +422,63 @@ mod tests {
         let fake = Fake::new("").await;
         fake.forge.update_issue(9, |i| i.open = false);
         assert!(claim(&fake.svc, "me/app#9", false, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn retries_a_cancelled_ticket() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let mut cancelled = ticket.clone();
+        cancelled.state = State::Cancelled;
+        cancelled.blocked_from = Some(State::Implementing);
+        fake.svc.store.save(&cancelled).unwrap();
+        let retried = retry(&fake.svc, ticket.id).unwrap();
+        assert_eq!(retried.state, State::Implementing);
+        assert_eq!(retried.blocked_from, None);
+        assert_eq!(retried.reason, None);
+        let events = fake.svc.store.events(ticket.id, 0).unwrap();
+        assert!(events.iter().any(|e| e.kind == "RETRIED"));
+    }
+
+    #[tokio::test]
+    async fn retries_a_cancelled_ticket_without_blocked_from() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let mut cancelled = ticket.clone();
+        cancelled.state = State::Cancelled;
+        cancelled.blocked_from = None;
+        fake.svc.store.save(&cancelled).unwrap();
+        let retried = retry(&fake.svc, ticket.id).unwrap();
+        assert_eq!(retried.state, State::Queued);
+    }
+
+    #[tokio::test]
+    async fn retries_an_active_ticket_in_error_backoff() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let retried = retry(&fake.svc, ticket.id).unwrap();
+        assert_eq!(retried.state, State::Queued);
+        let pending: Vec<i64> = fake.svc.retries.lock().unwrap().iter().copied().collect();
+        assert!(pending.contains(&ticket.id));
+    }
+
+    #[tokio::test]
+    async fn refuses_to_retry_done_and_blocked_tickets() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let mut done = ticket.clone();
+        done.state = State::Done;
+        fake.svc.store.save(&done).unwrap();
+        assert!(retry(&fake.svc, ticket.id).is_err());
+
+        let mut blocked = ticket.clone();
+        blocked.state = State::Blocked;
+        fake.svc.store.save(&blocked).unwrap();
+        assert!(retry(&fake.svc, ticket.id).is_err());
+
+        let mut waiting = ticket.clone();
+        waiting.state = State::AwaitingReview;
+        fake.svc.store.save(&waiting).unwrap();
+        assert!(retry(&fake.svc, ticket.id).is_err());
     }
 }

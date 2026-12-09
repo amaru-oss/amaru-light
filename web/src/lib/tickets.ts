@@ -90,6 +90,26 @@ export function canUnblock(t: Pick<Ticket, 'state'>): boolean {
   return t.state === 'BLOCKED'
 }
 
+/** Whether retrying makes sense: cancelled, or active but not running. */
+export function canRetry(t: Pick<Ticket, 'state'>): boolean {
+  return t.state === 'CANCELLED' || isRetryableActive(t.state)
+}
+
+const ACTIVE_RETRYABLE: readonly TicketState[] = [
+  'QUEUED',
+  'PREPARING',
+  'ANALYZING',
+  'IMPLEMENTING',
+  'CHECKING',
+  'SELF_REVIEW',
+  'PUBLISHING',
+  'ADDRESSING_REVIEW',
+]
+
+function isRetryableActive(state: TicketState): boolean {
+  return ACTIVE_RETRYABLE.includes(state)
+}
+
 /** What happens to guidance sent now, by the ticket's state. */
 export function guideHint(state: TicketState): string {
   switch (state) {

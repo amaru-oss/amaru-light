@@ -16,6 +16,7 @@ use tokio::sync::{OwnedSemaphorePermit, watch};
 impl Scheduler {
     /// Start every ticket that needs a slot and is not already running.
     pub(super) fn dispatch(self: &Arc<Self>) -> Result<()> {
+        self.drain_retries();
         for ticket in self.svc().store.unfinished()? {
             if !ticket.state.needs_slot() || self.is_running(ticket.id)? || self.resting(ticket.id)
             {

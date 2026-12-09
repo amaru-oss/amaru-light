@@ -27,7 +27,12 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use serde_json::json;
-use std::{fmt, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashSet,
+    fmt,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 pub use graph::{answer, run_graph, start as start_run, sync_run};
 pub use resolve::Resolved;
@@ -50,6 +55,8 @@ pub struct Services {
     pub prompts: Prompts,
     /// Whether each agent is signed in, as the scheduler last checked.
     pub sign_ins: Arc<SignIns>,
+    /// Ticket ids whose error backoff should be cleared by the scheduler.
+    pub retries: Arc<Mutex<HashSet<i64>>>,
 }
 
 impl fmt::Debug for Services {

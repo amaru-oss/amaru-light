@@ -254,7 +254,7 @@ export function useClaim() {
   })
 }
 
-export type TicketAction = 'unblock' | 'publish' | 'skip-checks' | 'cancel'
+export type TicketAction = 'unblock' | 'publish' | 'skip-checks' | 'retry' | 'cancel'
 
 /** Refresh everything a change to one ticket shows up in. */
 function refreshTicket(client: QueryClient, ticket: Ticket) {

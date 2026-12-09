@@ -39,6 +39,7 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/tickets/{id}/guide", post(guide))
         .route("/api/tickets/{id}/skip-checks", post(skip_checks))
         .route("/api/tickets/{id}/publish", post(publish))
+        .route("/api/tickets/{id}/retry", post(retry))
         .route("/api/tickets/{id}/cancel", post(cancel))
         .route("/api/tickets/{id}/agent", post(choose_agent))
         .route("/api/projects/agent", post(default_agent))
@@ -341,6 +342,12 @@ async fn publish(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<Ticke
     actions::publish(&web.svc, id, "web")
         .await
         .map_err(|e| ApiError::rejected(&e))?;
+    Ok(Json(load(&web, id)?))
+}
+
+async fn retry(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<TicketView> {
+    load(&web, id)?;
+    actions::retry(&web.svc, id).map_err(|e| ApiError::rejected(&e))?;
     Ok(Json(load(&web, id)?))
 }
 

@@ -206,6 +206,32 @@ impl Scheduler {
         let busy = svc.store.unfinished()?.iter().any(|t| t.state.needs_slot());
         Ok(!busy && lock(&self.running)?.is_empty())
     }
+
+    /// Clear the error backoff for a ticket so `dispatch()` picks it up
+    /// immediately on the next poll.
+    pub fn clear_errors(&self, id: i64) -> Result<()> {
+        lock(&self.errors)?.remove(&id);
+        Ok(())
+    }
+
+    /// Pick up retry requests from the actions layer and clear the
+    /// corresponding error backoff entries.
+    fn drain_retries(&self) {
+        let ids: Vec<i64> = self
+            .svc()
+            .retries
+            .lock()
+            .ok()
+            .map(|mut set| set.drain().collect())
+            .unwrap_or_default();
+        if !ids.is_empty()
+            && let Ok(mut errors) = lock(&self.errors)
+        {
+            for id in ids {
+                errors.remove(&id);
+            }
+        }
+    }
 }
 
 mod intake;
