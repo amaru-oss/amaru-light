@@ -19,7 +19,7 @@ export const TICKET_STATES = [
 
 export type TicketState = (typeof TICKET_STATES)[number]
 export type Goal = 'implement' | 'analyze'
-export type Origin = 'manual' | 'milestone' | 'autonomous'
+export type Origin = 'manual' | 'milestone' | 'autonomous' | 'signal' | 'backport'
 export type FeedbackKind = 'review' | 'line_comment' | 'comment' | 'failed_check' | 'conflict'
 
 export interface Feedback {

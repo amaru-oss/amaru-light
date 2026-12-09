@@ -70,6 +70,9 @@ pub struct PullRequest {
     pub open: bool,
     pub merged: bool,
     pub head_sha: String,
+    /// The merge commit that GitHub creates when the PR is merged.
+    #[serde(default)]
+    pub merge_commit_sha: Option<String>,
     /// False when the pull request conflicts with its base branch; `None`
     /// while the forge has not worked it out yet.
     #[serde(default)]

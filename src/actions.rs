@@ -307,6 +307,9 @@ fn backport_one(
     pr_number: u64,
     branch: &str,
 ) -> Result<(String, Ticket)> {
+    if let Some(existing) = svc.store.find_backport(repo, pr_number, branch)? {
+        return Ok((branch.to_owned(), existing));
+    }
     let title = format!("Backport #{pr_number} to {branch}");
     let mut ticket = svc.store.claim_backport(repo, pr_number, &title)?;
     ticket.source_pr = Some(pr_number);

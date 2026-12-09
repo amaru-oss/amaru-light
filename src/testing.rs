@@ -217,6 +217,7 @@ impl FakeForge {
             open: ending == Ending::Open,
             merged,
             head_sha: "abc".into(),
+            merge_commit_sha: None,
             mergeable,
         }
     }

@@ -102,27 +102,49 @@ impl Job<'_> {
         Ok(ended(&[]))
     }
 
-    /// Cherry-pick the commits of the source PR onto the ticket's branch.
-    /// Outputs `has_conflicts`: true when the cherry-pick did not apply
-    /// cleanly and the agent step should resolve the conflicts.
+    /// Cherry-pick a merged PR onto the ticket's branch. Uses the merge
+    /// commit when available, falls back to fetching `refs/pull/N/head`.
     async fn cherry_pick_step(&mut self) -> Result<Exec> {
+        use crate::worktree::CherryPickResult;
+
         let source_pr = self.ticket.source_pr.ok_or_else(|| {
             crate::lifecycle::blocked("the ticket has no source PR to cherry-pick from")
         })?;
         let worktree = self.worktree()?;
         let pr = self.svc.forge.pr(&self.ticket.repo, source_pr).await?;
-        self.log(&format!("cherry-picking PR #{source_pr} ({})", pr.head_sha));
-        let clean = self
-            .svc
-            .workspace
-            .cherry_pick(&worktree, &pr.head_sha)
-            .await?;
-        if clean {
-            self.log("cherry-pick applied cleanly");
-        } else {
-            self.log("cherry-pick has conflicts; the agent will resolve them");
+        let result = self.do_cherry_pick(&worktree, source_pr, &pr).await?;
+        match result {
+            CherryPickResult::Clean => self.log("cherry-pick applied cleanly"),
+            CherryPickResult::Conflict => {
+                self.log("cherry-pick has conflicts; the agent will resolve them");
+            }
+            CherryPickResult::Empty => {
+                self.log("already on the target branch; nothing to backport");
+            }
         }
-        Ok(ended(&[("has_conflicts", json!(!clean))]))
+        let conflicts = result == CherryPickResult::Conflict;
+        Ok(ended(&[("has_conflicts", json!(conflicts))]))
+    }
+
+    async fn do_cherry_pick(
+        &mut self,
+        worktree: &std::path::Path,
+        source_pr: u64,
+        pr: &crate::forge::PullRequest,
+    ) -> Result<crate::worktree::CherryPickResult> {
+        if let Some(ref sha) = pr.merge_commit_sha {
+            self.log(&format!(
+                "cherry-picking PR #{source_pr} merge commit {sha}"
+            ));
+            return self.svc.workspace.cherry_pick(worktree, sha).await;
+        }
+        let refspec = format!("refs/pull/{source_pr}/head");
+        self.log(&format!(
+            "fetching {refspec} and cherry-picking {}",
+            pr.head_sha
+        ));
+        self.svc.workspace.fetch_ref(worktree, &refspec).await?;
+        self.svc.workspace.cherry_pick(worktree, &pr.head_sha).await
     }
 
     /// Post what the agent steps found on the issue.

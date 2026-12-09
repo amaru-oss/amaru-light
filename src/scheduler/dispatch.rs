@@ -14,23 +14,25 @@ use std::sync::Arc;
 impl Scheduler {
     /// Process a signal event: scan queued tickets for cancellation or
     /// superseding, then match dispatch rules and create a ticket when a
-    /// rule fires. A `MERGED` signal also triggers backports for labels
-    /// that start with `backport/`.
+    /// rule fires. A `MERGED` signal triggers backports for `backport/`
+    /// labels when the project has a dispatch rule with
+    /// `workflow: backport`.
     pub fn handle_signal(self: &Arc<Self>, event: &SignalEvent) -> Result<()> {
         let svc = self.svc();
         let Some(project) = svc.settings.project(&event.repo) else {
             return Ok(());
         };
-        self.apply_queue_actions(event)?;
-
-        if event.signal == Signal::Merged {
-            self.create_backport_tickets(event)?;
-        }
-
         let rules = &project.rules;
         if rules.is_empty() {
             return Ok(());
         }
+        self.apply_queue_actions(event)?;
+
+        let backport_enabled = rules.iter().any(|r| r.workflow == "backport" && r.enabled);
+        if backport_enabled && event.signal == Signal::Merged {
+            self.create_backport_tickets(event)?;
+        }
+
         let Some(rule) = dispatch::match_rule(rules, event) else {
             return Ok(());
         };
@@ -102,6 +104,12 @@ impl Scheduler {
     ) -> Result<()> {
         let svc = self.svc();
         let store = &svc.store;
+        if store
+            .find_backport(&event.repo, event.number, target_branch)?
+            .is_some()
+        {
+            return Ok(());
+        }
         let title = format!("Backport #{} to {target_branch}", event.number);
         let mut ticket = store.claim_backport(&event.repo, event.number, &title)?;
         ticket.source_pr = Some(event.number);

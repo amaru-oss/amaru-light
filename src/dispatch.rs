@@ -512,34 +512,4 @@ mod tests {
         assert_eq!(queue_action("backport", &Signal::Pushed), QueueAction::Keep);
         assert_eq!(queue_action("backport", &Signal::Closed), QueueAction::Keep);
     }
-
-    #[test]
-    fn backport_labels_are_extracted() {
-        let pr = PrState {
-            number: 42,
-            labels: vec!["bug".into(), "backport/3.x".into(), "backport/2.x".into()],
-            ..PrState::default()
-        };
-        let branches: Vec<String> = pr
-            .labels
-            .iter()
-            .filter_map(|l| l.strip_prefix("backport/").map(str::to_owned))
-            .collect();
-        assert_eq!(branches, ["3.x", "2.x"]);
-    }
-
-    #[test]
-    fn no_backport_labels_means_no_branches() {
-        let pr = PrState {
-            number: 42,
-            labels: vec!["bug".into(), "enhancement".into()],
-            ..PrState::default()
-        };
-        let branches: Vec<String> = pr
-            .labels
-            .iter()
-            .filter_map(|l| l.strip_prefix("backport/").map(str::to_owned))
-            .collect();
-        assert!(branches.is_empty());
-    }
 }

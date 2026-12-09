@@ -41,6 +41,17 @@ fn lines(out: &str) -> Vec<String> {
         .collect()
 }
 
+/// What `Workspace::cherry_pick` came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CherryPickResult {
+    /// Applied without conflicts.
+    Clean,
+    /// Merge conflicts; left in the worktree for the agent.
+    Conflict,
+    /// Already on the target branch; nothing to cherry-pick.
+    Empty,
+}
+
 /// What `Workspace::commit_leftovers` did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Leftovers {
@@ -351,27 +362,51 @@ impl Workspace {
         Ok(None)
     }
 
-    /// Cherry-pick a commit onto the worktree's branch; true when it
-    /// applied cleanly. A conflicting cherry-pick is left in place for
-    /// the agent to resolve.
-    pub async fn cherry_pick(&self, worktree: &Path, commit: &str) -> Result<bool> {
+    /// Fetch a ref from upstream into the worktree so it is available
+    /// for cherry-picking.
+    pub async fn fetch_ref(&self, worktree: &Path, refspec: &str) -> Result<()> {
+        git(worktree, &["fetch", "--quiet", UPSTREAM_REMOTE, refspec]).await?;
+        Ok(())
+    }
+
+    /// Cherry-pick a commit: clean, conflict or empty (already present).
+    /// Conflicts are left in the worktree for the agent; non-conflict
+    /// failures are errors.
+    pub async fn cherry_pick(&self, worktree: &Path, commit: &str) -> Result<CherryPickResult> {
         if git(worktree, &["cherry-pick", "--no-commit", commit])
             .await
             .is_ok()
         {
-            git(
-                worktree,
-                &[
-                    "commit",
-                    "--no-edit",
-                    "-m",
-                    &format!("cherry-pick {commit}"),
-                ],
-            )
-            .await?;
-            return Ok(true);
+            return self.finish_cherry_pick(worktree, commit).await;
         }
-        Ok(false)
+        self.classify_cherry_pick_failure(worktree, commit).await
+    }
+
+    async fn finish_cherry_pick(&self, worktree: &Path, commit: &str) -> Result<CherryPickResult> {
+        let has_staged = git(worktree, &["diff", "--cached", "--quiet"])
+            .await
+            .is_err();
+        if !has_staged {
+            return Ok(CherryPickResult::Empty);
+        }
+        let msg = format!("cherry-pick {commit}");
+        git(worktree, &["commit", "--no-edit", "-m", &msg]).await?;
+        Ok(CherryPickResult::Clean)
+    }
+
+    async fn classify_cherry_pick_failure(
+        &self,
+        worktree: &Path,
+        commit: &str,
+    ) -> Result<CherryPickResult> {
+        let has_conflicts = git(worktree, &["diff", "--name-only", "--diff-filter=U"])
+            .await
+            .is_ok_and(|out| !out.trim().is_empty());
+        if has_conflicts {
+            return Ok(CherryPickResult::Conflict);
+        }
+        let _ = git(worktree, &["cherry-pick", "--abort"]).await;
+        bail!("cherry-pick of {commit} failed without conflicts")
     }
 
     /// Rebase the worktree's branch onto `base_ref`, which also drops merge

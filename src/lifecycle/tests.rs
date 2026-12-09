@@ -273,6 +273,7 @@ async fn a_dependency_with_an_external_pr_does_not_block() {
         open: true,
         merged: false,
         head_sha: "ext".into(),
+        merge_commit_sha: None,
         mergeable: None,
     };
     fake.forge.state().external_prs.push((1, ext));
@@ -292,6 +293,7 @@ async fn a_fork_project_sees_an_external_pr_on_its_dependency() {
         open: true,
         merged: false,
         head_sha: "ext".into(),
+        merge_commit_sha: None,
         mergeable: None,
     };
     fake.forge.state().external_prs.push((1, ext));

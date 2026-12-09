@@ -331,6 +331,30 @@ impl Store {
         data.as_deref().map(decode).transpose()
     }
 
+    /// An unfinished backport ticket for `source_pr` targeting `base`.
+    pub fn find_backport(&self, repo: &str, source_pr: u64, base: &str) -> Result<Option<Ticket>> {
+        let sql = format!(
+            "SELECT data FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND state NOT IN ({}) ORDER BY id DESC LIMIT 200",
+            terminal_states()
+        );
+        let rows: Vec<String> = self.with(|c| {
+            let mut stmt = c.prepare(&sql)?;
+            let rows = stmt.query_map([repo], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        for row in &rows {
+            let ticket: Ticket = decode(row)?;
+            if ticket.origin == Origin::Backport
+                && ticket.source_pr == Some(source_pr)
+                && ticket.base.as_deref() == Some(base)
+            {
+                return Ok(Some(ticket));
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether a ticket for the issue reached DONE: its pull request merged.
     pub fn was_done(&self, repo: &str, number: u64) -> Result<bool> {
         self.with(|c| {

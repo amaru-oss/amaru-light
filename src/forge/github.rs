@@ -91,6 +91,10 @@ fn to_open_pr(raw: &Value) -> OpenPr {
 }
 
 fn to_pr(raw: &Value) -> Result<PullRequest> {
+    let merge_commit = raw["merge_commit_sha"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     Ok(PullRequest {
         number: raw["number"]
             .as_u64()
@@ -99,6 +103,7 @@ fn to_pr(raw: &Value) -> Result<PullRequest> {
         open: raw["state"] == "open",
         merged: raw["merged_at"].is_string() || raw["merged"] == true,
         head_sha: text(&raw["head"]["sha"]),
+        merge_commit_sha: merge_commit,
         mergeable: raw["mergeable"].as_bool(),
     })
 }
