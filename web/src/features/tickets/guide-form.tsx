@@ -10,7 +10,7 @@ import { Textarea } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
 import { useGuide } from '@/lib/api/queries'
 import type { Ticket } from '@/lib/api/types'
-import { canSkipChecks, guideHint, isOpen } from '@/lib/tickets'
+import { canSkipChecks, guideHint } from '@/lib/tickets'
 
 /** Free-form directions for the ticket's agent. The draft survives refreshes. */
 export function GuideForm({ ticket }: { ticket: Ticket }) {
@@ -28,7 +28,6 @@ export function GuideForm({ ticket }: { ticket: Ticket }) {
       }
     },
   })
-  if (!isOpen(ticket)) return null
   const skip = canSkipChecks(ticket)
     ? ' The agent cannot skip the checks: use Skip checks for that.'
     : ''
@@ -85,7 +84,7 @@ export function GuideForm({ ticket }: { ticket: Ticket }) {
         </form.Field>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p id="guide-hint" className="text-label font-normal text-muted-foreground">
-            {guideHint(ticket.state)} The daemon picks them up at its next poll.{skip}
+            {guideHint(ticket)} The daemon picks them up at its next poll.{skip}
           </p>
           <form.Subscribe selector={(s) => s.isSubmitting}>
             {(submitting) => (
