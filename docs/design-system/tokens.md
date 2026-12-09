@@ -163,7 +163,7 @@ Tailwind namespace. Use them as `px-(--layout-gutter)`.
 
 | Token / convention | Value | Source |
 | --- | --- | --- |
-| `max-w-content` (`--container-content`) | 72rem | `foundations.css:231`; `main` width (`app-shell.tsx:199`) |
+| `max-w-content` (`--container-content`) | 72rem | `foundations.css:231`; not used by `main`, which is `w-full` |
 | `max-w-prose-content` (`--container-prose-content`) | 45rem | `foundations.css:232`; page descriptions (`page.tsx:68`) |
 | Control heights | `h-8` (sm), `h-9` (md, default), `h-10` (lg) | Button, Toggle, Input, Select |
 | Icon buttons | `size-9`, `size-8` (`icon-sm`) | `button.tsx:26-27` |

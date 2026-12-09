@@ -46,7 +46,7 @@ Three consequences follow, and they shape everything below:
 ## Layout
 
 - **One shell.** Every page renders inside `AppShell`: sidebar, sticky header,
-  then `main` capped at `max-w-content` (72rem) and padded by `--layout-gutter`.
+  then `main` at the full available width (`w-full`) and padded by `--layout-gutter`.
 - **One header per page.** `PageHeader` comes first: breadcrumbs when the page
   is a child, then the `h1`, a short description, and actions on the right.
 - **Vertical stack.** Page sections stack with `gap-6`. Card grids go to two
