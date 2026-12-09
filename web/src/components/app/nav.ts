@@ -1,7 +1,15 @@
-import { HardDrive, ListTodo, Settings, Bot, FolderGit2, type LucideIcon } from 'lucide-react'
+import {
+  DollarSign,
+  HardDrive,
+  ListTodo,
+  Settings,
+  Bot,
+  FolderGit2,
+  type LucideIcon,
+} from 'lucide-react'
 
 export interface NavItem {
-  to: '/' | '/projects' | '/agents' | '/disk' | '/settings'
+  to: '/' | '/projects' | '/agents' | '/costs' | '/disk' | '/settings'
   label: string
   icon: LucideIcon
   description: string
@@ -21,6 +29,7 @@ export const NAV: NavItem[] = [
     icon: Bot,
     description: 'Roles, profiles, runtimes, accounts, resources',
   },
+  { to: '/costs', label: 'Costs', icon: DollarSign, description: 'Agent session costs' },
   { to: '/disk', label: 'Disk', icon: HardDrive, description: 'Worktrees and free space' },
   { to: '/settings', label: 'Settings', icon: Settings, description: 'Theme, token and daemon' },
 ]

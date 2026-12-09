@@ -145,8 +145,40 @@ impl Job<'_> {
         self.event(
             "AGENT_TURN",
             &json!({ "exit": format!("{:?}", result.exit), "error": result.is_error,
-                     "cost_usd": result.cost_usd, "turns": result.turns }),
-        )
+                     "cost_usd": result.cost_usd, "turns": result.turns,
+                     "input_tokens": result.input_tokens,
+                     "output_tokens": result.output_tokens }),
+        )?;
+        self.record_cost(agent, result);
+        Ok(())
+    }
+
+    /// Save a cost record for this turn. Best effort: a failure is logged
+    /// but does not stop the ticket.
+    fn record_cost(&self, agent: &str, result: &TurnResult) {
+        let resolved = self.resolved(agent, self.ticket.session_id.as_deref()).ok();
+        let runtime = resolved
+            .as_ref()
+            .map_or_else(|| agent.to_owned(), |r| r.runtime.clone());
+        let agent_profile = resolved
+            .as_ref()
+            .and_then(|r| r.profile.as_ref().map(|p| format!("profile:{}", p.id)));
+        let cost = crate::db::RecordCost {
+            ticket_id: Some(self.ticket.id),
+            repo: self.ticket.repo.clone(),
+            runtime,
+            agent_profile,
+            model: result.model.clone(),
+            input_tokens: result.input_tokens,
+            output_tokens: result.output_tokens,
+            cache_tokens: result.cache_tokens,
+            cost_usd: result.cost_usd,
+            turns: result.turns.and_then(|t| u32::try_from(t).ok()),
+            duration_secs: result.duration_ms.map_or(0, |ms| ms / 1000),
+        };
+        if let Err(e) = self.svc.store.record_cost(&cost) {
+            self.log(&format!("cannot save session cost: {e:#}"));
+        }
     }
 
     /// The prompt that rebuilds context when a session cannot be resumed.

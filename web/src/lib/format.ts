@@ -48,6 +48,26 @@ export function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`
 }
 
+export function usd(value: number | null | undefined): string {
+  if (value == null) return '-'
+  return value < 0.01 && value > 0 ? `$${value.toFixed(4)}` : `$${value.toFixed(2)}`
+}
+
+export function tokens(value: number | null | undefined): string {
+  if (value == null) return '-'
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`
+  return String(value)
+}
+
+export function duration(secs: number): string {
+  if (secs < 60) return `${secs}s`
+  if (secs < 3600) return `${Math.floor(secs / 60)}m ${secs % 60}s`
+  const h = Math.floor(secs / 3600)
+  const m = Math.floor((secs % 3600) / 60)
+  return m ? `${h}h ${m}m` : `${h}h`
+}
+
 export type TextPart = { text: string; href?: string }
 
 /** Text cut into plain parts and web links. */

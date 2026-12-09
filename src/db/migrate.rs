@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 /// Migration `n` (from 1) is `MIGRATIONS[n - 1]`. Never edit a migration
 /// that shipped: add another.
-const MIGRATIONS: &[&str] = &[WORKFLOWS, CONFIGURATION];
+const MIGRATIONS: &[&str] = &[WORKFLOWS, CONFIGURATION, SESSION_COSTS];
 
 /// Project workflows: definitions, versions, runs, steps and the people
 /// they wait for.
@@ -113,6 +113,27 @@ CREATE TABLE secrets (
     value TEXT NOT NULL,
     set_at TEXT NOT NULL
 );
+";
+
+/// Cost of each agent session, one row per turn.
+const SESSION_COSTS: &str = "
+CREATE TABLE session_costs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER REFERENCES tickets (id),
+    repo TEXT NOT NULL,
+    runtime TEXT NOT NULL,
+    agent_profile TEXT,
+    model TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cache_tokens INTEGER,
+    cost_usd REAL,
+    turns INTEGER,
+    duration_secs INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX session_costs_ticket ON session_costs (ticket_id);
+CREATE INDEX session_costs_repo ON session_costs (repo, created_at);
 ";
 
 /// Bring the schema up to date.

@@ -213,7 +213,7 @@ impl Job<'_> {
         }
         progress.failure = None;
         if let Some(failure) = self.run_checks(&worktree, &mut progress).await? {
-            return self.checks_failed(progress, failure).await;
+            return Box::pin(self.checks_failed(progress, failure)).await;
         }
         self.log("checks passed");
         self.ticket.checks_skipped_by = None;

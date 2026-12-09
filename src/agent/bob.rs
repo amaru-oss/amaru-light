@@ -77,6 +77,9 @@ fn finish(message: &Value, result: &mut TurnResult) -> AgentEvent {
         result.is_error = true;
     }
     result.cost_usd = stats["session_costs"].as_f64();
+    result.input_tokens = stats["input_tokens"].as_u64();
+    result.output_tokens = stats["output_tokens"].as_u64();
+    result.model = stats["model"].as_str().map(str::to_owned);
     AgentEvent::Finished
 }
 

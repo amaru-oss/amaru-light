@@ -613,3 +613,59 @@ export type ProjectSpec = {
   repo: string
   agent: string
 } & Partial<Omit<ProjectSettings, 'repo' | 'agent'>>
+
+// --- Cost tracking ---
+
+export interface CostSummary {
+  total_cost_usd: number
+  total_input_tokens: number
+  total_output_tokens: number
+  total_cache_tokens: number
+  total_turns: number
+  total_duration_secs: number
+  session_count: number
+}
+
+export interface CostBreakdown {
+  key: string
+  total_cost_usd: number
+  total_input_tokens: number
+  total_output_tokens: number
+  total_cache_tokens: number
+  total_turns: number
+  total_duration_secs: number
+  session_count: number
+}
+
+export interface SessionCost {
+  id: number
+  ticket_id: number | null
+  repo: string
+  runtime: string
+  agent_profile: string | null
+  model: string | null
+  input_tokens: number | null
+  output_tokens: number | null
+  cache_tokens: number | null
+  cost_usd: number | null
+  turns: number | null
+  duration_secs: number
+  created_at: string
+}
+
+export interface CostsOverview {
+  summary: CostSummary
+  by_project: CostBreakdown[]
+}
+
+export interface TicketCostView {
+  summary: CostSummary
+  sessions: SessionCost[]
+}
+
+export interface ProjectCostView {
+  repo: string
+  summary: CostSummary
+  by_model: CostBreakdown[]
+  by_runtime: CostBreakdown[]
+}
