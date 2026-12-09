@@ -2,8 +2,8 @@
 
 use super::{
     CheckRun, Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest,
-    OpenPr, PrDetail, PrReview, PullRequest, Reaction, RefKind, ResolvedRef, Selector, Target,
-    TicketSource, body_closes, body_dependencies,
+    OpenPr, PrDetail, PrReview, PullRequest, Reaction, RefKind, ResolvedRef, ReviewSubmission,
+    Selector, Target, TicketSource, body_closes, body_dependencies,
 };
 use crate::process;
 use anyhow::{Context, Result, bail};
@@ -705,6 +705,35 @@ impl Forge for GitHub {
             .filter_map(|r| to_issue(r, false))
             .collect();
         Ok(Some(issues))
+    }
+
+    async fn submit_review(
+        &self,
+        repo: &str,
+        number: u64,
+        review: &ReviewSubmission,
+    ) -> Result<()> {
+        let path = format!("repos/{repo}/pulls/{number}/reviews");
+        let event_field = format!("event={}", review.event);
+        let body_field = format!("body={}", review.body);
+        if review.comments.is_empty() {
+            self.api(&[&path, "-f", &event_field, "-f", &body_field])
+                .await?;
+        } else {
+            let comments_json = serde_json::to_string(&review.comments)?;
+            let raw_field = format!("comments={comments_json}");
+            self.api(&[
+                &path,
+                "-f",
+                &event_field,
+                "-f",
+                &body_field,
+                "--raw-field",
+                &raw_field,
+            ])
+            .await?;
+        }
+        Ok(())
     }
 }
 
