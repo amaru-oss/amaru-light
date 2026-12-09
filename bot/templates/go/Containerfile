@@ -1,0 +1,29 @@
+{{containerfile_head}}
+
+# Go from the official image, for both amd64 and arm64. Change the tag to
+# the release in the project's go.mod (toolchain or go line) or CI.
+FROM docker.io/library/golang:1.27.5-bookworm AS go
+
+FROM ${BASE_IMAGE}
+
+{{containerfile_setup}}
+
+# gcc for cgo and `go test -race`.
+RUN microdnf install -y --setopt=install_weak_deps=0 \
+        curl diffutils findutils gcc gzip make procps-ng tar \
+    && microdnf clean all
+
+# The toolchain under /opt, owned by amaru. GOPATH (modules and build
+# cache) is ~/go and ~/.cache on the home volume, so downloads are kept
+# across restarts. GOTOOLCHAIN=local keeps go from downloading another
+# release when go.mod asks for one: change the image tag instead.
+COPY --from=go --chown=amaru:amaru /usr/local/go /opt/go
+ENV GOROOT=/opt/go \
+    GOTOOLCHAIN=local \
+    PATH=/opt/go/bin:/home/amaru/go/bin:$PATH
+{{containerfile_tail}}
+RUN /app/bin/amaru --version && git --version && gh --version | head -n 1 \
+    && go version && command -v gofmt && gcc --version | head -n 1
+
+# The web interface listens on this port (web.listen in amaru.yaml).
+EXPOSE 8765

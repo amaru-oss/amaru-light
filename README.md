@@ -99,7 +99,7 @@ amaru-bot status | list | logs my-bot | stop my-bot
 
 `amaru-bot new` writes a `Containerfile`, `amaru.yaml`, `project.yaml`,
 `agent-instructions.md` and a README for a `bare` project (no toolchain, the
-default), a `java` (Maven) or a `rust` one. The image builds on this
+default), a `java` (Maven), a `rust` or a `go` one. The image builds on this
 version's release of the base image, or on `early-access` for a development
 build. Use your own bot account: a separate GitHub user with a token that
 can only reach the repositories it works on.

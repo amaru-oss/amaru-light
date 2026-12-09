@@ -1,0 +1,13 @@
+# The usual Go CI gates. Adjust them to the project's own CI (a Makefile
+# target, golangci-lint, build tags).
+checks:
+  - name: gofmt
+    run: test -z "$(gofmt -l .)"
+    timeout: 5m
+  - name: vet
+    run: go vet ./...
+    timeout: 15m
+  - name: test
+    run: go test ./...
+    timeout: 45m
+max_fix_rounds: 3
