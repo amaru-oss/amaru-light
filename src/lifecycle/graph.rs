@@ -53,6 +53,7 @@ const fn mirror(node: &Node) -> State {
             SystemAction::Publish | SystemAction::PostAnalysis => State::Publishing,
             SystemAction::AwaitReview => State::AwaitingReview,
             SystemAction::AddressReview => State::AddressingReview,
+            SystemAction::CherryPick => State::Implementing,
         },
         _ => State::Implementing,
     }

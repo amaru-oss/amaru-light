@@ -13,6 +13,9 @@ use anyhow::{Context, Result};
 impl Job<'_> {
     /// Read the issue, pick the branch and its base, and announce the work.
     pub(super) async fn prepare(&mut self) -> Result<State> {
+        if self.ticket.origin == crate::ticket::Origin::Backport {
+            return self.prepare_backport().await;
+        }
         let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
         let issue = self.svc.source.issue(&repo, number).await?;
         if !issue.open {
@@ -31,14 +34,43 @@ impl Job<'_> {
         self.choose_base(&issue.blocked_by)?;
         self.start_mapped(&issue.labels)?;
         try_label(self.svc, &mut self.ticket, WORKING_LABEL).await;
-        let branch = self.ticket.branch.clone().unwrap_or_default();
-        let note = if self.ticket.goal == Goal::Analyze {
-            "Amaru is analyzing this issue.".to_owned()
-        } else {
-            format!("Amaru is working on this issue on branch `{branch}`.")
-        };
+        let note = self.start_note();
         self.svc.source.comment(&repo, number, &note).await?;
         Ok(State::Preparing)
+    }
+
+    /// Prepare a backport ticket: the base branch and source PR are already
+    /// set by the dispatch or the API. Start the backport workflow.
+    async fn prepare_backport(&mut self) -> Result<State> {
+        let target = self
+            .ticket
+            .base
+            .clone()
+            .unwrap_or_else(|| self.project.base_branch.clone());
+        let branch = format!(
+            "{}backport-{}-to-{}",
+            self.project.branch_prefix,
+            self.ticket.number,
+            slug(&target)
+        );
+        self.ticket.branch = Some(branch.clone());
+        self.start_run(crate::workflow::builtin::BACKPORT_ID)?;
+        let note = format!(
+            "Amaru is backporting PR #{} to `{target}` on branch `{branch}`.",
+            self.ticket.number
+        );
+        let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
+        self.svc.source.comment(&repo, number, &note).await?;
+        Ok(State::Preparing)
+    }
+
+    fn start_note(&self) -> String {
+        if self.ticket.goal == Goal::Analyze {
+            "Amaru is analyzing this issue.".into()
+        } else {
+            let branch = self.ticket.branch.as_deref().unwrap_or("");
+            format!("Amaru is working on this issue on branch `{branch}`.")
+        }
     }
 
     /// Analyze the issue instead of implementing it, when its labels say so.

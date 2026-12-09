@@ -280,6 +280,57 @@ pub fn choose_default_agent(svc: &Services, repo: &str, agent: Option<&str>) -> 
     svc.default_agent(project)
 }
 
+/// Manually trigger backports of a merged PR onto the given target branches.
+/// Creates one ticket per branch and returns them.
+pub async fn backport(
+    svc: &Services,
+    repo: &str,
+    pr_number: u64,
+    target_branches: &[String],
+) -> Result<Vec<(String, Ticket)>> {
+    svc.settings
+        .project(repo)
+        .with_context(|| format!("{repo} is not a configured project"))?;
+    let pr = svc.forge.pr(repo, pr_number).await?;
+    if !pr.merged {
+        bail!("PR #{pr_number} is not merged");
+    }
+    target_branches
+        .iter()
+        .map(|branch| backport_one(svc, repo, pr_number, branch))
+        .collect()
+}
+
+fn backport_one(
+    svc: &Services,
+    repo: &str,
+    pr_number: u64,
+    branch: &str,
+) -> Result<(String, Ticket)> {
+    if let Some(existing) = svc.store.find_backport(repo, pr_number, branch)? {
+        return Ok((branch.to_owned(), existing));
+    }
+    let title = format!("Backport #{pr_number} to {branch}");
+    let mut ticket = svc.store.claim_backport(repo, pr_number, &title)?;
+    ticket.source_pr = Some(pr_number);
+    ticket.base = Some(branch.to_owned());
+    ticket.reason = Some(format!(
+        "dispatch:{}",
+        crate::workflow::builtin::BACKPORT_ID
+    ));
+    svc.store.save(&ticket)?;
+    svc.store.event(
+        ticket.id,
+        "BACKPORT_CREATED",
+        &serde_json::json!({
+            "source_pr": pr_number,
+            "target_branch": branch,
+            "workflow": crate::workflow::builtin::BACKPORT_ID,
+        }),
+    )?;
+    Ok((branch.to_owned(), ticket))
+}
+
 /// Stop working on a ticket; a running daemon stops its agent at once.
 pub fn cancel(svc: &Services, id: i64) -> Result<Ticket> {
     let mut ticket = svc.store.get(id)?.context("no such ticket")?;
@@ -393,5 +444,39 @@ mod tests {
         let fake = Fake::new("").await;
         fake.forge.update_issue(9, |i| i.open = false);
         assert!(claim(&fake.svc, "me/app#9", false, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn backport_creates_tickets_for_each_branch() {
+        let fake = Fake::new("").await;
+        fake.forge.merge();
+        let result = backport(&fake.svc, "me/app", 100, &["3.x".into(), "2.x".into()])
+            .await
+            .unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].0, "3.x");
+        assert_eq!(result[0].1.origin, Origin::Backport);
+        assert_eq!(result[0].1.source_pr, Some(100));
+        assert_eq!(result[0].1.base, Some("3.x".into()));
+        assert_eq!(result[1].0, "2.x");
+        assert_eq!(result[1].1.base, Some("2.x".into()));
+    }
+
+    #[tokio::test]
+    async fn backport_requires_merged_pr() {
+        let fake = Fake::new("").await;
+        let err = backport(&fake.svc, "me/app", 100, &["3.x".into()])
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("not merged"));
+    }
+
+    #[tokio::test]
+    async fn backport_requires_target_branches() {
+        let fake = Fake::new("").await;
+        fake.forge.merge();
+        let result = backport(&fake.svc, "me/app", 100, &[]).await;
+        assert!(result.is_ok());
+        assert!(result.unwrap().is_empty());
     }
 }

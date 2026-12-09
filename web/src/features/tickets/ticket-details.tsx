@@ -21,11 +21,13 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
 const code = (value: string | null) =>
   value ? <code className="font-mono text-code break-all">{value}</code> : null
 
-const ORIGIN = {
+const ORIGIN: Record<string, string> = {
   manual: 'Claimed by hand',
   milestone: 'From a milestone',
   autonomous: 'Picked up by label',
-} as const
+  signal: 'Triggered by a signal',
+  backport: 'Backport of a merged PR',
+}
 
 export function TicketDetails({ ticket: t }: { ticket: Ticket }) {
   const { data: info } = useQuery(infoQuery)

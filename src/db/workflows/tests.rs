@@ -25,14 +25,19 @@ fn spec(name: &str) -> WorkflowSpec {
 fn seeds_the_default_workflow_once() {
     let (dir, store) = store();
     let all = store.workflows(None).unwrap();
-    assert_eq!(all.len(), 1);
-    assert!(all[0].builtin);
-    assert_eq!(all[0].published, Some(1));
-    assert_eq!(all[0].draft, None);
+    assert_eq!(all.len(), 2);
+    let default = all.iter().find(|w| w.id == builtin::DEFAULT_ID).unwrap();
+    assert!(default.builtin);
+    assert_eq!(default.published, Some(1));
+    assert_eq!(default.draft, None);
+    let backport = all.iter().find(|w| w.id == builtin::BACKPORT_ID).unwrap();
+    assert!(backport.builtin);
+    assert_eq!(backport.published, Some(1));
     drop(store);
     let again = Store::open(&dir.path().join("state/amaru.db")).unwrap();
-    assert_eq!(again.workflows(None).unwrap().len(), 1);
+    assert_eq!(again.workflows(None).unwrap().len(), 2);
     assert!(again.archive_workflow(builtin::DEFAULT_ID).is_err());
+    assert!(again.archive_workflow(builtin::BACKPORT_ID).is_err());
 }
 
 #[test]
@@ -111,7 +116,7 @@ fn lists_a_projects_own_and_shared_workflows() {
         .into_iter()
         .map(|w| w.name)
         .collect();
-    assert_eq!(names, ["Default", "Mine"]);
+    assert_eq!(names, ["Backport", "Default", "Mine"]);
 }
 
 #[test]

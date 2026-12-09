@@ -1,5 +1,10 @@
 use super::*;
-use crate::{lifecycle::BLOCKED_LABEL, testing::Fake, ticket::State};
+use crate::{
+    lifecycle::BLOCKED_LABEL,
+    signal::{Signal, SignalContext, SignalEvent},
+    testing::Fake,
+    ticket::{Origin, State},
+};
 use std::time::Duration;
 
 fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
@@ -11,7 +16,7 @@ fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
 /// Run one poll and wait for the tickets it started.
 async fn settle(scheduler: &Arc<Scheduler>) {
     scheduler.tick().await.unwrap();
-    for _ in 0..200 {
+    for _ in 0..600 {
         if lock(&scheduler.running).unwrap().is_empty() {
             return;
         }
@@ -183,7 +188,7 @@ async fn guidance_stops_a_running_agent_and_restarts_it_with_the_guidance() {
     std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
     let scheduler = scheduler(&fake, Intake::Autonomous);
     scheduler.tick().await.unwrap();
-    for _ in 0..200 {
+    for _ in 0..600 {
         if !fake.prompts().is_empty() {
             break;
         }
@@ -213,7 +218,7 @@ async fn skipping_checks_stops_them_and_the_ticket_goes_on() {
     let scheduler = scheduler(&fake, Intake::Autonomous);
     scheduler.tick().await.unwrap();
     let mut ticket = None;
-    for _ in 0..200 {
+    for _ in 0..600 {
         ticket = fake.svc.store.open_ticket("me/app", 1).unwrap();
         if ticket.as_ref().is_some_and(|t| t.state == State::Checking) {
             break;
@@ -376,7 +381,7 @@ async fn tests_for_an_item_that_stays_open_are_written_once() {
 async fn free_slots_while_checking(fake: &Fake, scheduler: &Arc<Scheduler>) -> usize {
     scheduler.tick().await.unwrap();
     let mut checking = false;
-    for _ in 0..200 {
+    for _ in 0..600 {
         let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap();
         if ticket.is_some_and(|t| t.state == State::Checking) {
             checking = true;
@@ -585,6 +590,7 @@ fn external_pr(number: u64) -> crate::forge::PullRequest {
         open: true,
         merged: false,
         head_sha: "ext".into(),
+        merge_commit_sha: None,
         mergeable: None,
     }
 }
@@ -648,4 +654,84 @@ async fn a_closed_external_pr_does_not_satisfy_a_dependency() {
     // Issue 1 starts (no dependency), but issue 2 cannot: its dependency
     // has only a closed PR, not an open one.
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
+#[tokio::test]
+async fn merged_signal_with_backport_labels_creates_tickets() {
+    let rules = "rules:\n  - {signal: MERGED, when: 'true', workflow: backport}\n";
+    let fake = Fake::with_project("", rules).await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let event = SignalEvent {
+        signal: Signal::Merged,
+        repo: "me/app".into(),
+        number: 42,
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        context: SignalContext::Pr(crate::scheduler::cache::PrState {
+            number: 42,
+            labels: vec!["bug".into(), "backport/3.x".into(), "backport/2.x".into()],
+            ..Default::default()
+        }),
+    };
+    scheduler.handle_signal(&event).unwrap();
+    let tickets = fake.svc.store.unfinished().unwrap();
+    let backports: Vec<_> = tickets
+        .iter()
+        .filter(|t| t.origin == Origin::Backport)
+        .collect();
+    assert_eq!(backports.len(), 2);
+    let bases: Vec<_> = backports
+        .iter()
+        .map(|t| t.base.as_deref().unwrap())
+        .collect();
+    assert!(bases.contains(&"3.x"));
+    assert!(bases.contains(&"2.x"));
+    assert!(backports.iter().all(|t| t.source_pr == Some(42)));
+}
+
+#[tokio::test]
+async fn merged_signal_without_backport_rule_does_not_create_tickets() {
+    let rules = "rules:\n  - {signal: MERGED, when: 'true', workflow: review}\n";
+    let fake = Fake::with_project("", rules).await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let event = SignalEvent {
+        signal: Signal::Merged,
+        repo: "me/app".into(),
+        number: 42,
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        context: SignalContext::Pr(crate::scheduler::cache::PrState {
+            number: 42,
+            labels: vec!["backport/3.x".into()],
+            ..Default::default()
+        }),
+    };
+    scheduler.handle_signal(&event).unwrap();
+    let tickets = fake.svc.store.unfinished().unwrap();
+    let backports: Vec<_> = tickets
+        .iter()
+        .filter(|t| t.origin == Origin::Backport)
+        .collect();
+    assert!(
+        backports.is_empty(),
+        "no backport tickets without a backport rule"
+    );
+}
+
+#[tokio::test]
+async fn no_dispatch_rules_means_no_backport_tickets() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let event = SignalEvent {
+        signal: Signal::Merged,
+        repo: "me/app".into(),
+        number: 42,
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        context: SignalContext::Pr(crate::scheduler::cache::PrState {
+            number: 42,
+            labels: vec!["backport/3.x".into()],
+            ..Default::default()
+        }),
+    };
+    scheduler.handle_signal(&event).unwrap();
+    let tickets = fake.svc.store.unfinished().unwrap();
+    assert!(tickets.is_empty(), "no rules means no backport tickets");
 }

@@ -42,6 +42,7 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/tickets/{id}/cancel", post(cancel))
         .route("/api/tickets/{id}/agent", post(choose_agent))
         .route("/api/projects/agent", post(default_agent))
+        .route("/api/prs/{owner}/{name}/{number}/backport", post(backport))
 }
 
 /// An error with the HTTP status it maps to.
@@ -388,6 +389,39 @@ struct DefaultAgentBody {
     /// Empty or missing: back to the agent in the project file.
     #[serde(default)]
     agent: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BackportBody {
+    target_branches: Vec<String>,
+}
+
+async fn backport(
+    State(web): State<Web>,
+    Path((owner, name, number)): Path<(String, String, u64)>,
+    Json(body): Json<BackportBody>,
+) -> ApiResult<Value> {
+    let repo = format!("{owner}/{name}");
+    if body.target_branches.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "target_branches must not be empty".into(),
+        ));
+    }
+    let results = actions::backport(&web.svc, &repo, number, &body.target_branches)
+        .await
+        .map_err(|e| ApiError::rejected(&e))?;
+    let tickets: Vec<Value> = results
+        .into_iter()
+        .map(|(branch, ticket)| {
+            json!({
+                "target_branch": branch,
+                "ticket_id": ticket.id,
+                "state": ticket.state,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "backports": tickets })))
 }
 
 async fn default_agent(

@@ -260,6 +260,25 @@ impl Store {
         Ok(Some(ticket))
     }
 
+    /// Create a backport ticket. Unlike `claim`, this does not check for
+    /// an existing ticket on the same number, because multiple backport
+    /// tickets may target different branches for the same source PR.
+    pub fn claim_backport(&self, repo: &str, number: u64, title: &str) -> Result<Ticket> {
+        let id = self.with(|c| {
+            let at = now();
+            c.execute(
+                "INSERT INTO tickets (repo, number, state, data, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, '{}', ?4, ?4)",
+                params![repo, number, State::Queued.as_str(), at],
+            )?;
+            Ok(c.last_insert_rowid())
+        })?;
+        let ticket = Ticket::new(id, repo.into(), number, title.into(), Origin::Backport);
+        self.save(&ticket)?;
+        self.event(id, "CLAIMED", &serde_json::json!({ "origin": "backport" }))?;
+        Ok(ticket)
+    }
+
     /// Queue an issue as `claim` does, keeping its Jira key.
     pub fn claim_issue(
         &self,
@@ -310,6 +329,30 @@ impl Store {
                 .optional()?)
         })?;
         data.as_deref().map(decode).transpose()
+    }
+
+    /// An unfinished backport ticket for `source_pr` targeting `base`.
+    pub fn find_backport(&self, repo: &str, source_pr: u64, base: &str) -> Result<Option<Ticket>> {
+        let sql = format!(
+            "SELECT data FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND state NOT IN ({}) ORDER BY id DESC LIMIT 200",
+            terminal_states()
+        );
+        let rows: Vec<String> = self.with(|c| {
+            let mut stmt = c.prepare(&sql)?;
+            let rows = stmt.query_map([repo], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        for row in &rows {
+            let ticket: Ticket = decode(row)?;
+            if ticket.origin == Origin::Backport
+                && ticket.source_pr == Some(source_pr)
+                && ticket.base.as_deref() == Some(base)
+            {
+                return Ok(Some(ticket));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether a ticket for the issue reached DONE: its pull request merged.
@@ -702,6 +745,21 @@ mod tests {
         store.choose_agent(&same, None).unwrap();
         assert_eq!(store.chosen_agent(&project).unwrap(), None);
         assert_eq!(store.chosen_agent(&AgentScope::Ticket(5)).unwrap(), None);
+    }
+
+    #[test]
+    fn claims_multiple_backport_tickets_for_same_number() {
+        let (_dir, store) = store();
+        let first = store
+            .claim_backport("me/app", 42, "Backport #42 to 3.x")
+            .unwrap();
+        assert_eq!(first.origin, Origin::Backport);
+        assert_eq!(first.number, 42);
+        let second = store
+            .claim_backport("me/app", 42, "Backport #42 to 2.x")
+            .unwrap();
+        assert_ne!(first.id, second.id);
+        assert_eq!(second.number, 42);
     }
 
     #[test]
