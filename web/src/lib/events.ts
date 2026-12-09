@@ -24,6 +24,12 @@ export interface EventView {
   code?: boolean
   /** Fold `detail` away until opened. */
   fold?: boolean
+  /** Render `text` as markdown instead of plain text. */
+  markdown?: boolean
+  /** Render `detail` as markdown instead of a code block. */
+  markdownDetail?: boolean
+  /** Hide this event from the timeline (merged into another). */
+  hidden?: boolean
 }
 
 function str(value: unknown): string {
@@ -69,7 +75,10 @@ export function describe(e: TicketEvent): EventView {
     case 'CANCELLED':
       return v('bad', 'Cancelled by the operator')
     case 'GUIDANCE':
-      return v('operator', `Guidance for the agent${by(p)}`, { detail: str(p.text) })
+      return v('operator', `Guidance for the agent${by(p)}`, {
+        detail: str(p.text),
+        markdownDetail: true,
+      })
     case 'AGENT_CHOSEN':
       return v(
         'state',
@@ -112,11 +121,15 @@ export function describe(e: TicketEvent): EventView {
     case 'CHECKS_SKIPPED':
       return v('quiet', 'Skipped the checks, as the operator asked')
     case 'AGENT_TEXT':
-      return v('agent', str(p.text))
+      return v('agent', str(p.text), { markdown: true })
     case 'SYSTEM_PROMPT':
-      return v('agent', 'System prompt', { detail: str(p.prompt), code: true, fold: true })
+      return v('quiet', 'System prompt', {
+        detail: str(p.prompt),
+        markdownDetail: true,
+        fold: true,
+      })
     case 'AGENT_PROMPT':
-      return v('agent', 'Prompt', { detail: str(p.prompt), code: true, fold: true })
+      return v('quiet', 'Prompt', { detail: str(p.prompt), markdownDetail: true, fold: true })
     case 'AGENT_RETRY':
       return v('quiet', `The agent CLI retries: ${str(p.notice)}`)
     case 'AGENT_TOOL': {
@@ -173,6 +186,7 @@ export function describe(e: TicketEvent): EventView {
       return v(
         'agent',
         `Self-review: ${outcome(p.status)}${p.summary ? `. ${str(p.summary)}` : ''}`,
+        { markdown: true },
       )
     case 'SESSION_LOST':
       return v('quiet', 'The agent session could not be resumed; started a new one')

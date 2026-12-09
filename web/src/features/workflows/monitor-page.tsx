@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { ArrowRightLeft, Ban, ExternalLink, Hand } from 'lucide-react'
 import { useMemo } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
+import { Markdown } from '@/components/app/markdown'
 import { Confirm } from '@/components/app/confirm-button'
 import { ErrorState, errorText } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
@@ -97,11 +98,9 @@ function Handovers({
                     {relative(s.finished_at)}
                   </span>
                 </p>
-                {h.reason ? <p className="text-body-sm">{h.reason}</p> : null}
+                {h.reason ? <Markdown>{h.reason}</Markdown> : null}
                 {h.context ? (
-                  <p className="text-body-sm whitespace-pre-wrap text-muted-foreground">
-                    {h.context}
-                  </p>
+                  <Markdown className="text-muted-foreground">{h.context}</Markdown>
                 ) : null}
               </li>
             )
@@ -218,7 +217,7 @@ export function MonitorPage({
             · started <span title={stamp(run.started_at)}>{relative(run.started_at)}</span> ·{' '}
             {duration(run.started_at, run.finished_at)}
           </p>
-          {run.error ? <p className="text-body-sm text-destructive">{run.error}</p> : null}
+          {run.error ? <Markdown className="text-destructive">{run.error}</Markdown> : null}
         </div>
         <div className="flex flex-wrap gap-2">
           <Button size="sm" asChild>

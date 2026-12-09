@@ -1,5 +1,6 @@
 import { Check, LoaderCircle, RotateCcw, X } from 'lucide-react'
 import { useState } from 'react'
+import { Markdown } from '@/components/app/markdown'
 import { errorText } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -137,12 +138,12 @@ export function InterventionForm({ request: i }: { request: Intervention }) {
         <Badge tone="warning">{ASKS[i.kind]}</Badge>
         <span className="text-label text-muted-foreground">waiting for you</span>
       </div>
-      {text(i.request.prompt) ? <p className="text-body-sm">{text(i.request.prompt)}</p> : null}
+      {text(i.request.prompt) ? <Markdown>{text(i.request.prompt)}</Markdown> : null}
       {text(i.request.summary) ? (
-        <p className="text-body-sm text-muted-foreground">{text(i.request.summary)}</p>
+        <Markdown className="text-muted-foreground">{text(i.request.summary)}</Markdown>
       ) : null}
       {i.kind === 'unblock' && text(i.request.reason) ? (
-        <p className="text-body-sm text-destructive">{text(i.request.reason)}</p>
+        <Markdown className="text-destructive">{text(i.request.reason)}</Markdown>
       ) : null}
       {i.kind === 'question' ? (
         <ol className="flex list-decimal flex-col gap-1 pl-5 text-body-sm">

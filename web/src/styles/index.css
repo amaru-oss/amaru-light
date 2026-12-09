@@ -44,3 +44,85 @@
     background-color: color-mix(in srgb, var(--primary) 25%, transparent);
   }
 }
+
+/* Markdown rendered inside timeline events and descriptions. */
+@layer components {
+  .markdown {
+    @apply text-body-sm leading-relaxed;
+
+    & > * + * {
+      @apply mt-2;
+    }
+
+    & h1,
+    & h2,
+    & h3,
+    & h4,
+    & h5,
+    & h6 {
+      @apply mt-3 mb-1 font-semibold text-foreground;
+    }
+    & h1 {
+      @apply text-body-lg;
+    }
+    & h2 {
+      @apply text-body;
+    }
+    & h3,
+    & h4,
+    & h5,
+    & h6 {
+      @apply text-body-sm;
+    }
+
+    & ul {
+      @apply list-disc pl-5;
+    }
+    & ol {
+      @apply list-decimal pl-5;
+    }
+    & li + li {
+      @apply mt-0.5;
+    }
+    & li > ul,
+    & li > ol {
+      @apply mt-0.5;
+    }
+
+    & code {
+      @apply rounded bg-muted px-1 py-0.5 font-mono text-code;
+    }
+    & pre {
+      @apply mt-2 overflow-auto rounded-md border border-border bg-canvas p-2.5 text-code;
+    }
+    & pre code {
+      @apply bg-transparent p-0;
+    }
+
+    & blockquote {
+      @apply border-l-2 border-border pl-3 text-muted-foreground italic;
+    }
+
+    & table {
+      @apply w-full border-collapse text-body-sm;
+    }
+    & th {
+      @apply border border-border bg-muted px-2 py-1 text-left font-medium;
+    }
+    & td {
+      @apply border border-border px-2 py-1;
+    }
+
+    & hr {
+      @apply my-3 border-border;
+    }
+
+    & img {
+      @apply max-w-full rounded;
+    }
+
+    & input[type='checkbox'] {
+      @apply mr-1.5 align-middle;
+    }
+  }
+}
