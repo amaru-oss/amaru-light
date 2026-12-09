@@ -318,9 +318,16 @@ impl Job<'_> {
                 // A ticket from before leases were kept: what origin has now.
                 let expected = self.ticket.lease.clone().unwrap_or(tip);
                 self.log("pushing the rebased branch");
-                workspace
+                if let Err(e) = workspace
                     .force_push(&worktree, target, branch, &expected)
-                    .await?;
+                    .await
+                {
+                    // Clear the stale lease so the next retry re-reads the
+                    // remote via ls-remote instead of reusing the same value.
+                    self.ticket.lease = None;
+                    self.save()?;
+                    return Err(e);
+                }
             }
             _ => workspace.push(&worktree, target, branch).await?,
         }
