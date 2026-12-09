@@ -882,6 +882,51 @@ async fn profiles_are_offered_as_agents_and_kept_while_used() {
     );
 }
 
+#[tokio::test]
+async fn retries_a_cancelled_ticket_via_the_api() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (status, body) = call(&app, post("/api/tickets", r#"{"issue":"me/app#4"}"#)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = body["ticket"]["id"].as_i64().unwrap();
+    let (status, _) = call(&app, post(&format!("/api/tickets/{id}/cancel"), "")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(&app, post(&format!("/api/tickets/{id}/retry"), "")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["state"], "QUEUED");
+    let (_, events) = call(&app, get(&format!("/api/tickets/{id}/events"))).await;
+    assert!(
+        events
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "RETRIED")
+    );
+}
+
+#[tokio::test]
+async fn retries_an_active_ticket_via_the_api() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, body) = call(&app, post("/api/tickets", r#"{"issue":"me/app#4"}"#)).await;
+    let id = body["ticket"]["id"].as_i64().unwrap();
+    let (status, body) = call(&app, post(&format!("/api/tickets/{id}/retry"), "")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["state"], "QUEUED");
+}
+
+#[tokio::test]
+async fn refuses_to_retry_a_done_ticket() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let mut ticket = fake.claim(4).await;
+    ticket.state = crate::ticket::State::Done;
+    fake.svc.store.save(&ticket).unwrap();
+    let (status, body) = call(&app, post(&format!("/api/tickets/{}/retry", ticket.id), "")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].as_str().unwrap().contains("cannot retry"));
+}
+
 mod cron;
 
 mod workflows;

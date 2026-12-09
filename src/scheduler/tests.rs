@@ -245,6 +245,24 @@ fn sign_out(fake: &Fake, out: bool) {
     }
 }
 
+#[tokio::test]
+async fn retry_clears_error_backoff_via_the_retries_channel() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    std::fs::write(fake.dir.path().join("agent/fail"), "").unwrap();
+    let mut scheduler = Scheduler::new(Arc::clone(&fake.svc), Intake::Autonomous);
+    scheduler.retry_pauses = vec![Duration::from_secs(3600)];
+    let scheduler = Arc::new(scheduler);
+    settle(&scheduler).await;
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert!(scheduler.resting(ticket.id));
+    std::fs::remove_file(fake.dir.path().join("agent/fail")).unwrap();
+    // The retry action signals via the shared retries set.
+    crate::actions::retry(&fake.svc, ticket.id).unwrap();
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
 fn kinds(fake: &Fake, id: i64) -> Vec<String> {
     let events = fake.svc.store.events(id, 0).unwrap();
     events.into_iter().map(|e| e.kind).collect()

@@ -479,6 +479,7 @@ impl Fake {
             forge: forge.clone(),
             prompts: Prompts::default(),
             sign_ins: Arc::default(),
+            retries: Arc::default(),
         });
         Self { dir, forge, svc }
     }

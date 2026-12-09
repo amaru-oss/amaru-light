@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Ban, FastForward, LoaderCircle, Play, Upload } from 'lucide-react'
+import { Ban, FastForward, LoaderCircle, Play, RotateCcw, Upload } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Confirm } from '@/components/app/confirm-button'
 import { errorText } from '@/components/app/page'
@@ -9,13 +9,14 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { infoQuery, useChooseAgent, useTicketAction, type TicketAction } from '@/lib/api/queries'
 import type { Ticket } from '@/lib/api/types'
 import { optionLabel } from '@/lib/agents'
-import { canPublish, canSkipChecks, canUnblock, isOpen, projectOf } from '@/lib/tickets'
+import { canPublish, canRetry, canSkipChecks, canUnblock, isOpen, projectOf } from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
 
 const DONE: Record<TicketAction, string> = {
   unblock: 'Unblocked: the ticket continues at the next poll.',
   publish: 'Publishing: checks, then the branch and the pull request.',
   'skip-checks': 'The checks are skipped this time.',
+  retry: 'Retrying: the ticket is picked up at the next poll.',
   cancel: 'Cancelled.',
 }
 
@@ -94,6 +95,14 @@ export function TicketActions({ ticket }: { ticket: Ticket }) {
           <Button disabled={action.isPending} onClick={() => run('skip-checks')}>
             {icon('skip-checks', <FastForward />)}
             Skip checks
+          </Button>
+        </Tooltip>
+      ) : null}
+      {canRetry(ticket) ? (
+        <Tooltip content="Clear the error backoff and let the scheduler pick the ticket up again, or revive a cancelled ticket.">
+          <Button disabled={action.isPending} onClick={() => run('retry')}>
+            {icon('retry', <RotateCcw />)}
+            Retry
           </Button>
         </Tooltip>
       ) : null}
