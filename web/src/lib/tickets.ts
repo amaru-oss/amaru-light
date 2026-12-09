@@ -146,14 +146,13 @@ export interface TicketFilters {
 
 const ALL_STATES: readonly TicketState[] = Object.keys(FALLBACK) as TicketState[]
 
-/** The states a group filter stands for; done includes cancelled. */
+/** The states a group filter stands for. */
 export function groupStates(group: TicketFilters['group'], states?: StateInfo[]): TicketState[] {
   if (!group) return []
   const names = states?.map((s) => s.name) ?? ALL_STATES
   return names.filter((name) => {
     const g = groupOf(name, states)
     if (group === 'open') return g !== 'done' && g !== 'cancelled'
-    if (group === 'done') return g === 'done' || g === 'cancelled'
     return g === group
   })
 }
@@ -173,16 +172,14 @@ export function ticketParams(f: TicketFilters, states?: StateInfo[]): string {
   return params.toString()
 }
 
-/** The counters' groups from the daemon's counts; done counts cancelled ones too. */
+/** The counters' groups from the daemon's counts. */
 export function countsToGroups(
   byState: Partial<Record<TicketState, number>>,
   states?: StateInfo[],
-): Record<'active' | 'review' | 'blocked' | 'done', number> {
-  const counts = { active: 0, review: 0, blocked: 0, done: 0 }
+): Record<Group, number> {
+  const counts: Record<Group, number> = { active: 0, review: 0, blocked: 0, done: 0, cancelled: 0 }
   for (const [state, n] of Object.entries(byState) as [TicketState, number][]) {
-    const g = groupOf(state, states)
-    if (g === 'cancelled') counts.done += n
-    else counts[g] += n
+    counts[groupOf(state, states)] += n
   }
   return counts
 }
