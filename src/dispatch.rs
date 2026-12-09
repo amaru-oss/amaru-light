@@ -46,11 +46,12 @@ impl DispatchRule {
 
     /// Evaluate the `when` condition against the signal context.
     ///
-    /// CEL evaluation (#93) is not yet available; for now, `"true"` matches
-    /// and anything else does not. When CEL lands, this method will compile
-    /// and evaluate the expression against the context variables.
-    pub fn condition_holds(&self, _ctx: &SignalContext) -> bool {
-        self.when.trim() == "true"
+    /// CEL evaluation (#93) is not yet available. For now, this evaluates
+    /// `"true"`, and the `issue.labels.exists(l, l == "…")` patterns that
+    /// `generate_rules` produces, combined with `&&` and `!`. When CEL
+    /// lands, this method will compile and evaluate the full expression.
+    pub fn condition_holds(&self, ctx: &SignalContext) -> bool {
+        eval_condition(self.when.trim(), ctx)
     }
 }
 
@@ -169,6 +170,154 @@ pub struct DispatchContext {
     pub pr: Option<PrState>,
     pub issue: Option<IssueState>,
     pub timestamp: String,
+}
+
+/// Evaluate a condition expression against a signal context.
+///
+/// Supports `"true"`, the `issue.labels.exists(l, …)` / negated forms
+/// that [`generate_rules`] produces, and `&&` combinations of these.
+/// Anything else evaluates to `false` until a full CEL evaluator lands.
+fn eval_condition(expr: &str, ctx: &SignalContext) -> bool {
+    let expr = expr.trim();
+    if expr == "true" {
+        return true;
+    }
+    if expr == "false" {
+        return false;
+    }
+    if let Some(parts) = split_and(expr) {
+        return parts.iter().all(|part| eval_condition(part, ctx));
+    }
+    if let Some(inner) = expr.strip_prefix('!') {
+        return !eval_condition(inner.trim(), ctx);
+    }
+    if let Some(labels) = extract_label_exists(expr) {
+        let issue_labels = match ctx {
+            SignalContext::Issue(issue) => &issue.labels,
+            SignalContext::Pr(pr) => &pr.labels,
+        };
+        return labels
+            .iter()
+            .any(|want| issue_labels.iter().any(|l| l.eq_ignore_ascii_case(want)));
+    }
+    false
+}
+
+/// Split `a && b && c` into clauses, respecting parenthesised groups.
+fn split_and(expr: &str) -> Option<Vec<&str>> {
+    let mut parts = Vec::new();
+    let mut depth = 0u32;
+    let mut start = 0;
+    let bytes = expr.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b'&' if depth == 0 && i + 1 < bytes.len() && bytes[i + 1] == b'&' => {
+                parts.push(expr[start..i].trim());
+                i += 2;
+                start = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    parts.push(expr[start..].trim());
+    Some(parts)
+}
+
+/// Parse `issue.labels.exists(l, l == "foo" || l == "bar")` and return
+/// the label values. Returns `None` when the expression is not in the
+/// recognised form.
+fn extract_label_exists(expr: &str) -> Option<Vec<String>> {
+    let expr = expr.trim();
+    let inner = expr
+        .strip_prefix("issue.labels.exists(l,")?
+        .strip_suffix(')')?
+        .trim();
+    let mut labels = Vec::new();
+    for clause in inner.split("||") {
+        let clause = clause.trim();
+        let value = clause.strip_prefix("l == ")?.trim();
+        let unquoted = value
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))?
+            .replace("\\\"", "\"");
+        labels.push(unquoted);
+    }
+    if labels.is_empty() {
+        None
+    } else {
+        Some(labels)
+    }
+}
+
+/// Generate dispatch rules from the legacy intake settings.
+///
+/// Each intake label becomes an `ISSUE_LABELED` rule for the `implement`
+/// workflow, and the analyze label (when set) produces an `analyze` rule
+/// that is evaluated first. Skip labels are added as negative conditions
+/// to the implement rules.
+pub fn generate_rules(intake: &crate::settings::IntakeSettings) -> Vec<DispatchRule> {
+    let mut rules = Vec::new();
+    if let Some(ref analyze) = intake.analyze_label {
+        rules.push(label_rule(std::slice::from_ref(analyze), &[], "analyze"));
+    }
+    if !intake.labels.is_empty() {
+        rules.push(label_rule(&intake.labels, &intake.skip_labels, "implement"));
+    }
+    rules
+}
+
+fn label_rule(labels: &[String], skip: &[String], workflow: &str) -> DispatchRule {
+    let label_cond = label_exists_cond(labels);
+    let skip_conds: Vec<String> = skip.iter().map(|l| negate_label_cond(l)).collect();
+    let when = if skip_conds.is_empty() {
+        label_cond
+    } else {
+        format!("{} && {}", label_cond, skip_conds.join(" && "))
+    };
+    DispatchRule {
+        signal: "ISSUE_LABELED".into(),
+        when,
+        workflow: workflow.into(),
+        enabled: true,
+    }
+}
+
+fn label_exists_cond(labels: &[String]) -> String {
+    if labels.len() == 1 {
+        format!(
+            "issue.labels.exists(l, l == \"{}\")",
+            labels[0].replace('"', "\\\"")
+        )
+    } else {
+        let alts: Vec<String> = labels
+            .iter()
+            .map(|l| format!("l == \"{}\"", l.replace('"', "\\\"")))
+            .collect();
+        format!("issue.labels.exists(l, {})", alts.join(" || "))
+    }
+}
+
+fn negate_label_cond(label: &str) -> String {
+    format!(
+        "!issue.labels.exists(l, l == \"{}\")",
+        label.replace('"', "\\\"")
+    )
+}
+
+/// The effective dispatch rules: explicit rules first, then any generated
+/// from the intake settings.
+pub fn effective_rules(project: &crate::settings::ProjectSettings) -> Vec<DispatchRule> {
+    let mut rules = project.rules.clone();
+    rules.extend(generate_rules(&project.intake));
+    rules
 }
 
 /// Validate dispatch rules: signal names must be known or `*`, workflow
@@ -498,5 +647,218 @@ mod tests {
         let yaml = serde_yaml::to_string(&rule).unwrap_or_default();
         let parsed: DispatchRule = serde_yaml::from_str(&yaml).unwrap_or_else(|_| rule.clone());
         assert_eq!(parsed, rule);
+    }
+
+    #[test]
+    fn generate_rules_from_labels() {
+        let intake = crate::settings::IntakeSettings {
+            labels: vec!["amaru".into()],
+            ..Default::default()
+        };
+        let rules = generate_rules(&intake);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].signal, "ISSUE_LABELED");
+        assert_eq!(rules[0].workflow, "implement");
+        assert!(
+            rules[0].when.contains("amaru"),
+            "condition: {}",
+            rules[0].when
+        );
+    }
+
+    #[test]
+    fn generate_rules_with_analyze_label() {
+        let intake = crate::settings::IntakeSettings {
+            labels: vec!["amaru".into()],
+            analyze_label: Some("amaru-analyze".into()),
+            ..Default::default()
+        };
+        let rules = generate_rules(&intake);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].workflow, "analyze");
+        assert_eq!(rules[1].workflow, "implement");
+    }
+
+    #[test]
+    fn generate_rules_with_skip_labels() {
+        let intake = crate::settings::IntakeSettings {
+            labels: vec!["amaru".into()],
+            skip_labels: vec!["wip".into()],
+            ..Default::default()
+        };
+        let rules = generate_rules(&intake);
+        assert_eq!(rules.len(), 1);
+        let when = &rules[0].when;
+        assert!(when.contains("amaru"), "condition: {when}");
+        assert!(when.contains("!issue.labels.exists"), "condition: {when}");
+        assert!(when.contains("wip"), "condition: {when}");
+    }
+
+    #[test]
+    fn generate_rules_with_multiple_labels() {
+        let intake = crate::settings::IntakeSettings {
+            labels: vec!["amaru".into(), "bot".into()],
+            skip_labels: Vec::new(),
+            ..Default::default()
+        };
+        let rules = generate_rules(&intake);
+        assert_eq!(rules.len(), 1);
+        let when = &rules[0].when;
+        assert!(when.contains("amaru"), "condition: {when}");
+        assert!(when.contains("bot"), "condition: {when}");
+    }
+
+    #[test]
+    fn generate_rules_empty_labels() {
+        let intake = crate::settings::IntakeSettings::default();
+        let rules = generate_rules(&intake);
+        assert!(rules.is_empty());
+    }
+
+    #[test]
+    fn condition_true_matches() {
+        let ctx = SignalContext::Issue(IssueState::default());
+        assert!(eval_condition("true", &ctx));
+    }
+
+    #[test]
+    fn condition_false_does_not_match() {
+        let ctx = SignalContext::Issue(IssueState::default());
+        assert!(!eval_condition("false", &ctx));
+    }
+
+    #[test]
+    fn condition_label_exists_matches() {
+        let ctx = SignalContext::Issue(IssueState {
+            labels: vec!["amaru".into(), "bug".into()],
+            ..IssueState::default()
+        });
+        assert!(eval_condition(
+            "issue.labels.exists(l, l == \"amaru\")",
+            &ctx
+        ));
+    }
+
+    #[test]
+    fn condition_label_exists_does_not_match() {
+        let ctx = SignalContext::Issue(IssueState {
+            labels: vec!["bug".into()],
+            ..IssueState::default()
+        });
+        assert!(!eval_condition(
+            "issue.labels.exists(l, l == \"amaru\")",
+            &ctx
+        ));
+    }
+
+    #[test]
+    fn condition_negated_label_exists() {
+        let ctx = SignalContext::Issue(IssueState {
+            labels: vec!["amaru".into()],
+            ..IssueState::default()
+        });
+        assert!(eval_condition(
+            "!issue.labels.exists(l, l == \"wip\")",
+            &ctx
+        ));
+        assert!(!eval_condition(
+            "!issue.labels.exists(l, l == \"amaru\")",
+            &ctx
+        ));
+    }
+
+    #[test]
+    fn condition_and_combination() {
+        let ctx = SignalContext::Issue(IssueState {
+            labels: vec!["amaru".into()],
+            ..IssueState::default()
+        });
+        let cond =
+            "issue.labels.exists(l, l == \"amaru\") && !issue.labels.exists(l, l == \"wip\")";
+        assert!(eval_condition(cond, &ctx));
+    }
+
+    #[test]
+    fn condition_and_fails_on_skip_label() {
+        let ctx = SignalContext::Issue(IssueState {
+            labels: vec!["amaru".into(), "wip".into()],
+            ..IssueState::default()
+        });
+        let cond =
+            "issue.labels.exists(l, l == \"amaru\") && !issue.labels.exists(l, l == \"wip\")";
+        assert!(!eval_condition(cond, &ctx));
+    }
+
+    #[test]
+    fn condition_multiple_label_alternatives() {
+        let ctx = SignalContext::Issue(IssueState {
+            labels: vec!["bot".into()],
+            ..IssueState::default()
+        });
+        let cond = "issue.labels.exists(l, l == \"amaru\" || l == \"bot\")";
+        assert!(eval_condition(cond, &ctx));
+    }
+
+    #[test]
+    fn generated_rules_condition_evaluates_correctly() {
+        let intake = crate::settings::IntakeSettings {
+            labels: vec!["amaru".into()],
+            skip_labels: vec!["wip".into()],
+            ..Default::default()
+        };
+        let rules = generate_rules(&intake);
+        let ctx_match = SignalContext::Issue(IssueState {
+            labels: vec!["amaru".into()],
+            ..IssueState::default()
+        });
+        let ctx_skip = SignalContext::Issue(IssueState {
+            labels: vec!["amaru".into(), "wip".into()],
+            ..IssueState::default()
+        });
+        let ctx_no = SignalContext::Issue(IssueState {
+            labels: vec!["unrelated".into()],
+            ..IssueState::default()
+        });
+        assert!(rules[0].condition_holds(&ctx_match));
+        assert!(!rules[0].condition_holds(&ctx_skip));
+        assert!(!rules[0].condition_holds(&ctx_no));
+    }
+
+    #[test]
+    fn effective_rules_merges_explicit_and_generated() {
+        let project = crate::settings::ProjectSettings {
+            repo: "me/app".into(),
+            agent: "claude".into(),
+            rules: vec![rule("OPENED", "review")],
+            intake: crate::settings::IntakeSettings {
+                labels: vec!["amaru".into()],
+                ..Default::default()
+            },
+            ..default_project()
+        };
+        let rules = effective_rules(&project);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].workflow, "review");
+        assert_eq!(rules[1].workflow, "implement");
+    }
+
+    fn default_project() -> crate::settings::ProjectSettings {
+        crate::settings::ProjectSettings {
+            repo: "me/app".into(),
+            base_branch: "main".into(),
+            fork: None,
+            branch_prefix: "amaru/".into(),
+            jira: None,
+            tickets_from: None,
+            intake: Default::default(),
+            agent: "claude".into(),
+            step_timeout: crate::settings::Span::secs(2700),
+            idle_timeout: crate::settings::Span::secs(1800),
+            checks: Vec::new(),
+            max_fix_rounds: 3,
+            review: Default::default(),
+            workspace: Default::default(),
+            rules: Vec::new(),
+        }
     }
 }

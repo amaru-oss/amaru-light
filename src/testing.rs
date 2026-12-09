@@ -202,6 +202,7 @@ impl FakeForge {
             number,
             title: "Add a feature".into(),
             body: "Please add it".into(),
+            labels: vec!["amaru".into()],
             open: true,
             ..Issue::default()
         })

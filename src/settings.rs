@@ -993,8 +993,10 @@ impl Settings {
             // A Jira project may be claimed by hand only.
             return Ok(());
         }
-        if project.intake.labels.is_empty() && project.intake.assignee.is_none() {
-            bail!("{repo}: intake needs labels, an assignee, or both");
+        let has_intake = !project.intake.labels.is_empty() || project.intake.assignee.is_some();
+        let has_rules = !project.rules.is_empty();
+        if !has_intake && !has_rules {
+            bail!("{repo}: intake needs labels, an assignee, or dispatch rules");
         }
         if let Err(e) = crate::dispatch::validate_rules(&project.rules) {
             bail!("{repo}: {e}");
@@ -1098,6 +1100,13 @@ mod tests {
             .is_err()
         );
         assert!(load(DAEMON, "repo: me/demo\nagent: claude\n").is_err());
+    }
+
+    #[test]
+    fn accepts_project_with_dispatch_rules_instead_of_intake() {
+        let project = "repo: me/demo\nagent: claude\nrules:\n  - {signal: ISSUE_LABELED, workflow: implement}\n";
+        let settings = load(DAEMON, project).unwrap();
+        assert_eq!(settings.projects[0].rules.len(), 1);
     }
 
     #[test]

@@ -618,6 +618,34 @@ async fn a_dependency_satisfied_by_an_external_pr_lets_the_issue_start() {
 }
 
 #[tokio::test]
+async fn dispatch_rules_from_intake_claim_via_signals() {
+    use crate::dispatch;
+    let fake = Fake::new("").await;
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let rules = dispatch::effective_rules(project);
+    assert!(
+        !rules.is_empty(),
+        "intake labels should generate dispatch rules"
+    );
+    assert_eq!(rules[0].signal, "ISSUE_LABELED");
+    assert_eq!(rules[0].workflow, "implement");
+}
+
+#[tokio::test]
+async fn polling_path_sets_dispatch_reason_on_claimed_tickets() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    scheduler.tick().await.unwrap();
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert_eq!(
+        ticket.reason.as_deref(),
+        Some("dispatch:implement"),
+        "polling path should set dispatch:workflow reason"
+    );
+}
+
+#[tokio::test]
 async fn a_waiting_ticket_wakes_when_its_dependency_gets_an_external_pr() {
     let fake = Fake::new("").await;
     fake.forge.update_issue(2, |i| i.blocked_by = vec![1]);
@@ -648,4 +676,110 @@ async fn a_closed_external_pr_does_not_satisfy_a_dependency() {
     // Issue 1 starts (no dependency), but issue 2 cannot: its dependency
     // has only a closed PR, not an open one.
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
+#[tokio::test]
+async fn polling_path_skips_issue_without_matching_label() {
+    let fake = Fake::new("").await;
+    fake.forge
+        .update_issue(1, |i| i.labels = vec!["unrelated".into()]);
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert!(
+        states(&fake).is_empty(),
+        "issue without intake label should not be claimed"
+    );
+}
+
+#[tokio::test]
+async fn signal_handler_respects_can_start_preconditions() {
+    use crate::{
+        lifecycle::WORKING_LABEL,
+        scheduler::cache::IssueState,
+        signal::{Signal, SignalContext, SignalEvent},
+    };
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let event = SignalEvent {
+        signal: Signal::IssueLabeled,
+        repo: "me/app".into(),
+        number: 1,
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        context: SignalContext::Issue(IssueState {
+            number: 1,
+            labels: vec!["amaru".into(), WORKING_LABEL.into()],
+            ..IssueState::default()
+        }),
+    };
+    scheduler.handle_signal(&event).unwrap();
+    assert!(
+        states(&fake).is_empty(),
+        "issue with working label should not be claimed via dispatch"
+    );
+}
+
+#[tokio::test]
+async fn signal_handler_skips_issues_with_skip_labels() {
+    use crate::{
+        scheduler::cache::IssueState,
+        signal::{Signal, SignalContext, SignalEvent},
+    };
+    let fake = Fake::new("").await;
+    fake.forge
+        .update_issue(1, |i| i.labels = vec!["amaru".into(), "amaru:hold".into()]);
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let event = SignalEvent {
+        signal: Signal::IssueLabeled,
+        repo: "me/app".into(),
+        number: 1,
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        context: SignalContext::Issue(IssueState {
+            number: 1,
+            labels: vec!["amaru".into(), "amaru:hold".into()],
+            ..IssueState::default()
+        }),
+    };
+    scheduler.handle_signal(&event).unwrap();
+    assert!(
+        states(&fake).is_empty(),
+        "issue with skip label should not be claimed"
+    );
+}
+
+#[tokio::test]
+async fn signal_handler_claims_matching_issue() {
+    use crate::{
+        scheduler::cache::IssueState,
+        signal::{Signal, SignalContext, SignalEvent},
+    };
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let event = SignalEvent {
+        signal: Signal::IssueLabeled,
+        repo: "me/app".into(),
+        number: 1,
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        context: SignalContext::Issue(IssueState {
+            number: 1,
+            title: "Add a feature".into(),
+            labels: vec!["amaru".into()],
+            ..IssueState::default()
+        }),
+    };
+    scheduler.handle_signal(&event).unwrap();
+    let result = states(&fake);
+    assert_eq!(result.len(), 1, "matching issue should be claimed");
+    assert_eq!(result[0].0, 1);
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert!(
+        ticket
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("dispatch:implement"),
+        "ticket reason: {:?}",
+        ticket.reason
+    );
 }
