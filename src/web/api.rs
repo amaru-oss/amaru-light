@@ -5,7 +5,7 @@ use super::{
     browse::{self, ListQuery},
 };
 use crate::{
-    actions::{self, Claimed},
+    actions::{self, Claimed, Triggered},
     agents::InUse,
     db::{CheckSkip, Event, Guidance, Listed},
     lifecycle::Services,
@@ -42,6 +42,16 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/tickets/{id}/cancel", post(cancel))
         .route("/api/tickets/{id}/agent", post(choose_agent))
         .route("/api/projects/agent", post(default_agent))
+        .merge(trigger_routes())
+}
+
+fn trigger_routes() -> Router<Web> {
+    Router::new()
+        .route("/api/issues/{owner}/{name}/{number}/implement", post(implement_issue))
+        .route("/api/prs/{owner}/{name}/{number}/adopt", post(adopt_pr).delete(stop_adopt_pr))
+        .route("/api/prs/{owner}/{name}/{number}/review", post(review_pr))
+        .route("/api/prs/{owner}/{name}/{number}/fix-ci", post(fix_ci_pr))
+        .route("/api/prs/{owner}/{name}/{number}/backport", post(backport_pr))
 }
 
 /// An error with the HTTP status it maps to.
@@ -403,4 +413,107 @@ async fn default_agent(
         .project(&body.repo)
         .map(|p| project(&web.svc, p));
     Ok(Json(json!({ "agent": now, "project": project })))
+}
+
+// ── Manual action triggers ──────────────────────────────────────────
+
+type RepoPath = (String, String, u64);
+
+fn repo_name((owner, name, _): &RepoPath) -> String {
+    format!("{owner}/{name}")
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ImplementBody {
+    #[serde(default)]
+    analyze: bool,
+    #[serde(default)]
+    agent: Option<String>,
+}
+
+async fn implement_issue(
+    State(web): State<Web>,
+    Path(path): Path<RepoPath>,
+    body: Result<Json<ImplementBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let repo = repo_name(&path);
+    let number = path.2;
+    let body = body.unwrap_or_else(|_| Json(ImplementBody::default()));
+    let analyze = body.analyze;
+    let agent = body.agent.as_deref().filter(|a| !a.is_empty());
+    let reference = format!("{repo}#{number}");
+    let (status, outcome, ticket) =
+        match actions::claim(&web.svc, &reference, analyze, agent).await {
+            Ok(Claimed::Queued(t)) => (StatusCode::CREATED, "queued", t),
+            Ok(Claimed::Exists(t)) => (StatusCode::OK, "exists", t),
+            Err(e) => return ApiError::rejected(&e).into_response(),
+        };
+    match load(&web, ticket.id) {
+        Ok(v) => (status, Json(json!({ "outcome": outcome, "ticket": v }))).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn adopt_pr(State(web): State<Web>, Path(path): Path<RepoPath>) -> Response {
+    pr_action(&web, &path, "adopt", None).await
+}
+
+async fn stop_adopt_pr(State(web): State<Web>, Path(path): Path<RepoPath>) -> Response {
+    let repo = repo_name(&path);
+    match actions::cancel_pr_ticket(&web.svc, &repo, path.2) {
+        Ok(ticket) => match load(&web, ticket.id) {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => e.into_response(),
+        },
+        Err(e) => ApiError::rejected(&e).into_response(),
+    }
+}
+
+async fn review_pr(State(web): State<Web>, Path(path): Path<RepoPath>) -> Response {
+    pr_action(&web, &path, "review", None).await
+}
+
+async fn fix_ci_pr(State(web): State<Web>, Path(path): Path<RepoPath>) -> Response {
+    pr_action(&web, &path, "fix-ci", None).await
+}
+
+#[derive(Debug, Deserialize)]
+struct BackportBody {
+    target_branches: Vec<String>,
+}
+
+async fn backport_pr(
+    State(web): State<Web>,
+    Path(path): Path<RepoPath>,
+    Json(body): Json<BackportBody>,
+) -> Response {
+    if body.target_branches.is_empty() {
+        return ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "target_branches must not be empty".into(),
+        )
+        .into_response();
+    }
+    let extra = json!({ "target_branches": body.target_branches });
+    pr_action(&web, &path, "backport", Some(&extra)).await
+}
+
+async fn pr_action(web: &Web, path: &RepoPath, workflow: &str, extra: Option<&Value>) -> Response {
+    let repo = repo_name(path);
+    match actions::trigger_pr_action(&web.svc, &repo, path.2, workflow, extra).await {
+        Ok(Triggered::Created(t)) => match load(web, t.id) {
+            Ok(v) => {
+                (StatusCode::CREATED, Json(json!({ "outcome": "created", "ticket": v })))
+                    .into_response()
+            }
+            Err(e) => e.into_response(),
+        },
+        Ok(Triggered::Exists(t)) => match load(web, t.id) {
+            Ok(v) => {
+                (StatusCode::OK, Json(json!({ "outcome": "exists", "ticket": v }))).into_response()
+            }
+            Err(e) => e.into_response(),
+        },
+        Err(e) => ApiError::rejected(&e).into_response(),
+    }
 }

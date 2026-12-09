@@ -1,4 +1,5 @@
 use super::*;
+use crate::forge::Forge;
 use crate::testing::Fake;
 use axum::{
     body::{Body, to_bytes},
@@ -880,6 +881,154 @@ async fn profiles_are_offered_as_agents_and_kept_while_used() {
         call(&app, delete("/api/profiles/rev")).await.0,
         StatusCode::OK
     );
+}
+
+// ── Manual action trigger tests ──────────────────────────────────────
+
+/// Create an open PR in the fake forge; returns its number (always 100 +
+/// index of the PR in the forge's list).
+async fn open_fake_pr(fake: &Fake, branch: &str) -> u64 {
+    use crate::forge::{NewPullRequest, Target};
+    let target = Target {
+        upstream: "me/app".into(),
+        fork: None,
+    };
+    let pr = fake
+        .forge
+        .open_pr(
+            &target,
+            &NewPullRequest {
+                branch: branch.into(),
+                base: "main".into(),
+                title: format!("PR {branch}"),
+                body: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+    pr.number
+}
+
+#[tokio::test]
+async fn implements_an_issue_through_the_trigger_endpoint() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (status, body) = call(&app, post("/api/issues/me/app/4/implement", "")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["outcome"], "queued");
+    assert_eq!(body["ticket"]["reference"], "me/app#4");
+    let (status, body) = call(&app, post("/api/issues/me/app/4/implement", "")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["outcome"], "exists");
+}
+
+#[tokio::test]
+async fn implements_an_issue_with_analyze_and_agent() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let body_json = r#"{"analyze":true,"agent":"other"}"#;
+    let (status, body) = call(&app, post("/api/issues/me/app/5/implement", body_json)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["ticket"]["agent"], "other");
+}
+
+#[tokio::test]
+async fn implements_rejects_unknown_project() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (status, body) = call(&app, post("/api/issues/other/app/1/implement", "")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].as_str().unwrap().contains("not a configured"));
+}
+
+#[tokio::test]
+async fn adopts_a_pr_and_stops() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let pr = open_fake_pr(&fake, "feature").await;
+    let path = format!("/api/prs/me/app/{pr}/adopt");
+    let (status, body) = call(&app, post(&path, "")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["outcome"], "created");
+    assert_eq!(
+        body["ticket"]["pr_url"],
+        format!("https://github.com/me/app/pull/{pr}")
+    );
+    let id = body["ticket"]["id"].as_i64().unwrap();
+    let (status, body) = call(&app, post(&path, "")).await;
+    assert_eq!((status, body["outcome"].as_str()), (StatusCode::OK, Some("exists")));
+    let (status, body) = call(&app, delete(&path)).await;
+    assert_eq!((status, body["state"].as_str()), (StatusCode::OK, Some("CANCELLED")));
+    assert_eq!(body["id"], id);
+}
+
+#[tokio::test]
+async fn reviews_a_pr() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let pr = open_fake_pr(&fake, "review-me").await;
+    let (status, body) = call(&app, post(&format!("/api/prs/me/app/{pr}/review"), "")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["outcome"], "created");
+    let ticket = fake.svc.store.get(body["ticket"]["id"].as_i64().unwrap()).unwrap().unwrap();
+    assert_eq!(ticket.reason.as_deref(), Some("dispatch:review"));
+    assert_eq!(ticket.pr_number, Some(pr));
+}
+
+#[tokio::test]
+async fn fixes_ci_on_a_pr() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let pr = open_fake_pr(&fake, "fix-me").await;
+    let (status, body) = call(&app, post(&format!("/api/prs/me/app/{pr}/fix-ci"), "")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ticket = fake.svc.store.get(body["ticket"]["id"].as_i64().unwrap()).unwrap().unwrap();
+    assert_eq!(ticket.reason.as_deref(), Some("dispatch:fix-ci"));
+}
+
+#[tokio::test]
+async fn backports_a_pr() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let pr = open_fake_pr(&fake, "backport-me").await;
+    let body_json = r#"{"target_branches":["3.x","4.x"]}"#;
+    let (status, body) = call(&app, post(&format!("/api/prs/me/app/{pr}/backport"), body_json)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let events = fake
+        .svc
+        .store
+        .events_where(body["ticket"]["id"].as_i64().unwrap(), 0, None)
+        .unwrap();
+    let dispatched = events.iter().find(|e| e.kind == "DISPATCHED").unwrap();
+    assert_eq!(dispatched.payload["target_branches"], json!(["3.x", "4.x"]));
+}
+
+#[tokio::test]
+async fn backport_rejects_empty_branches() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let body_json = r#"{"target_branches":[]}"#;
+    let (status, body) = call(&app, post("/api/prs/me/app/100/backport", body_json)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].as_str().unwrap().contains("target_branches"));
+}
+
+#[tokio::test]
+async fn pr_action_rejects_unknown_project() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (status, body) = call(&app, post("/api/prs/other/app/1/review", "")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].as_str().unwrap().contains("not a configured"));
+}
+
+#[tokio::test]
+async fn stop_adopt_when_no_ticket() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (status, body) = call(&app, delete("/api/prs/me/app/100/adopt")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].as_str().unwrap().contains("no open ticket"));
 }
 
 mod workflows;

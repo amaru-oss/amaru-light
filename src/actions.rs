@@ -280,6 +280,75 @@ pub fn choose_default_agent(svc: &Services, repo: &str, agent: Option<&str>) -> 
     svc.default_agent(project)
 }
 
+/// The result of triggering a manual action on a PR.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Triggered {
+    /// A new ticket was created for this action.
+    Created(Ticket),
+    /// A ticket for the same target already exists.
+    Exists(Ticket),
+}
+
+/// Create a ticket for a PR-based action (adopt, review, fix-ci, backport),
+/// bypassing dispatch rules.
+pub async fn trigger_pr_action(
+    svc: &Services,
+    repo: &str,
+    number: u64,
+    workflow: &str,
+    extra: Option<&serde_json::Value>,
+) -> Result<Triggered> {
+    svc.settings
+        .project(repo)
+        .with_context(|| format!("{repo} is not a configured project"))?;
+    if let Some(existing) = svc.store.open_ticket(repo, number)? {
+        return Ok(Triggered::Exists(existing));
+    }
+    let pr = svc
+        .forge
+        .pr(repo, number)
+        .await
+        .with_context(|| format!("PR {repo}#{number} not found"))?;
+    if !pr.open {
+        bail!("{repo}#{number} is not open");
+    }
+    let title = format!("{workflow} on #{number}");
+    let Some(mut ticket) = svc.store.claim(repo, number, &title, Origin::Manual)? else {
+        let existing = svc.store.open_ticket(repo, number)?.context("ticket vanished")?;
+        return Ok(Triggered::Exists(existing));
+    };
+    ticket.pr_number = Some(number);
+    ticket.reason = Some(format!("dispatch:{workflow}"));
+    svc.store.save(&ticket)?;
+    record_trigger(svc, &ticket, workflow, extra)?;
+    Ok(Triggered::Created(ticket))
+}
+
+fn record_trigger(
+    svc: &Services,
+    ticket: &Ticket,
+    workflow: &str,
+    extra: Option<&serde_json::Value>,
+) -> Result<()> {
+    let mut details = serde_json::json!({ "workflow": workflow, "origin": "manual" });
+    if let Some(extra) = extra
+        && let (Some(map), Some(extra_map)) = (details.as_object_mut(), extra.as_object())
+    {
+        map.extend(extra_map.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    svc.store.event(ticket.id, "DISPATCHED", &details)?;
+    Ok(())
+}
+
+/// Cancel the ticket for a PR, used by the stop-adopt endpoint.
+pub fn cancel_pr_ticket(svc: &Services, repo: &str, number: u64) -> Result<Ticket> {
+    let ticket = svc
+        .store
+        .open_ticket(repo, number)?
+        .with_context(|| format!("no open ticket for {repo}#{number}"))?;
+    cancel(svc, ticket.id)
+}
+
 /// Stop working on a ticket; a running daemon stops its agent at once.
 pub fn cancel(svc: &Services, id: i64) -> Result<Ticket> {
     let mut ticket = svc.store.get(id)?.context("no such ticket")?;
