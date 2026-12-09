@@ -17,6 +17,8 @@ pub enum Kind {
     Java,
     /// Rust with rustup, checked with fmt, clippy and test.
     Rust,
+    /// Go, checked with gofmt, go vet and go test.
+    Go,
 }
 
 impl Kind {
@@ -25,6 +27,7 @@ impl Kind {
             Self::Bare => "bare",
             Self::Java => "java",
             Self::Rust => "rust",
+            Self::Go => "go",
         }
     }
 
@@ -33,6 +36,7 @@ impl Kind {
             Self::Bare => include_str!("../templates/bare/Containerfile"),
             Self::Java => include_str!("../templates/java/Containerfile"),
             Self::Rust => include_str!("../templates/rust/Containerfile"),
+            Self::Go => include_str!("../templates/go/Containerfile"),
         }
     }
 
@@ -41,6 +45,7 @@ impl Kind {
             Self::Bare => include_str!("../templates/bare/checks.yaml"),
             Self::Java => include_str!("../templates/java/checks.yaml"),
             Self::Rust => include_str!("../templates/rust/checks.yaml"),
+            Self::Go => include_str!("../templates/go/checks.yaml"),
         }
     }
 
@@ -49,6 +54,7 @@ impl Kind {
             Self::Bare => "The image has no toolchain beyond the base image's: add the project's.",
             Self::Java => "The image has JDK 21 and Maven 3.9 from the official Maven image.",
             Self::Rust => "The image has Rust (rustup, with clippy and rustfmt) and a C toolchain.",
+            Self::Go => "The image has Go 1.27 from the official Go image, and gcc for cgo.",
         }
     }
 
@@ -66,6 +72,11 @@ impl Kind {
                 "`cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`\n\
                  and `cargo test --locked`. Set `RUST_TOOLCHAIN` in the `Containerfile` to\n\
                  the release in the project's `rust-toolchain.toml` or CI."
+            }
+            Self::Go => {
+                "`gofmt -l` (no unformatted files), `go vet ./...` and `go test ./...`.\n\
+                 Change the Go image tag in the `Containerfile` to the release in the\n\
+                 project's `go.mod` or CI."
             }
         }
     }
@@ -237,7 +248,7 @@ mod tests {
 
     #[test]
     fn every_placeholder_is_filled() {
-        for kind in [Kind::Bare, Kind::Java, Kind::Rust] {
+        for kind in [Kind::Bare, Kind::Java, Kind::Rust, Kind::Go] {
             let new = NewBot {
                 name: "demo".into(),
                 kind,

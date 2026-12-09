@@ -443,7 +443,7 @@ fn check_new_bot(fake: &Fake, kind: &str) {
 #[test]
 fn new_writes_bots_the_daemon_accepts() {
     let fake = Fake::new(&["podman"]);
-    for kind in ["bare", "java", "rust"] {
+    for kind in ["bare", "java", "rust", "go"] {
         check_new_bot(&fake, kind);
     }
 }
