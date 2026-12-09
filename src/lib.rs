@@ -12,6 +12,7 @@ pub mod configure;
 pub mod contract;
 pub mod db;
 pub mod diagnostics;
+pub mod dispatch;
 pub mod forge;
 pub mod guard;
 pub mod init;
@@ -24,6 +25,7 @@ pub mod prompts;
 pub mod scheduler;
 pub mod settings;
 pub mod setup;
+pub mod signal;
 #[cfg(test)]
 mod testing;
 pub mod ticket;
