@@ -52,6 +52,13 @@ impl Scheduler {
         if reason.is_some() {
             if reason != ticket.reason {
                 ticket.reason = reason;
+                if let Some(r) = &ticket.reason {
+                    let _ = self.svc().store.event(
+                        ticket.id,
+                        "WAITING",
+                        &serde_json::json!({ "reason": r }),
+                    );
+                }
                 self.svc().store.save(&ticket)?;
             }
             return Ok(());
