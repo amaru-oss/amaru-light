@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 /// Migration `n` (from 1) is `MIGRATIONS[n - 1]`. Never edit a migration
 /// that shipped: add another.
-const MIGRATIONS: &[&str] = &[WORKFLOWS, CONFIGURATION, SESSION_COSTS];
+const MIGRATIONS: &[&str] = &[WORKFLOWS, CONFIGURATION, SESSION_COSTS, CRON];
 
 /// Project workflows: definitions, versions, runs, steps and the people
 /// they wait for.
@@ -134,6 +134,30 @@ CREATE TABLE session_costs (
 );
 CREATE INDEX session_costs_ticket ON session_costs (ticket_id);
 CREATE INDEX session_costs_repo ON session_costs (repo, created_at);
+";
+
+/// Periodic jobs and their execution logs.
+const CRON: &str = "
+CREATE TABLE cron_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    schedule TEXT NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('shell', 'session', 'workflow')),
+    config TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE cron_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL REFERENCES cron_jobs (id),
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    exit_code INTEGER,
+    stdout TEXT,
+    stderr TEXT
+);
+CREATE INDEX cron_logs_job ON cron_logs (job_id, started_at);
 ";
 
 /// Bring the schema up to date.

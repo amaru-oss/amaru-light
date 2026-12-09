@@ -669,3 +669,41 @@ export interface ProjectCostView {
   by_model: CostBreakdown[]
   by_runtime: CostBreakdown[]
 }
+
+// --- Cron jobs ---
+
+export interface CronLogSummary {
+  started_at: string
+  finished_at: string | null
+  exit_code: number | null
+}
+
+export interface CronJob {
+  id: number
+  name: string
+  schedule: string
+  type: 'shell' | 'session'
+  config: Record<string, unknown>
+  enabled: boolean
+  created_at: string
+  updated_at: string
+  last_run: CronLogSummary | null
+}
+
+export interface CronLog {
+  id: number
+  job_id: number
+  started_at: string
+  finished_at: string | null
+  exit_code: number | null
+  stdout: string | null
+  stderr: string | null
+}
+
+export interface CronJobSpec {
+  name: string
+  schedule: string
+  type: 'shell' | 'session'
+  config: Record<string, unknown>
+  enabled?: boolean
+}
