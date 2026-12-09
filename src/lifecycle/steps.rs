@@ -26,6 +26,7 @@ impl Job<'_> {
         self.ticket.reason = waiting_for(self.svc, self.project, &issue.blocked_by).await?;
         if let Some(reason) = &self.ticket.reason {
             self.log(reason);
+            let _ = self.event("WAITING", &serde_json::json!({ "reason": reason }));
             return Ok(State::Waiting);
         }
         self.choose_base(&issue.blocked_by)?;
@@ -550,16 +551,24 @@ pub async fn waiting_for(
 ) -> Result<Option<String>> {
     for &dependency in blocked_by {
         let parent = svc.store.open_ticket(&project.repo, dependency)?;
-        if parent.is_some_and(|p| p.branch.is_some() && p.pr_number.is_some()) {
+        if parent
+            .as_ref()
+            .is_some_and(|p| p.branch.is_some() && p.pr_number.is_some())
+        {
             continue;
         }
         let external = svc.forge.prs_for_issue(&project.repo, dependency).await?;
         if external.iter().any(|pr| pr.open) {
             continue;
         }
+        let dep_name = project.issue_name(dependency);
+        let dep_ref = match &parent {
+            Some(p) => format!("[{}](#/tickets/{})", dep_name, p.id),
+            None => format!("{} (not claimed yet)", dep_name),
+        };
         return Ok(Some(format!(
             "waiting for {}, which this issue depends on, to have a pull request",
-            project.issue_name(dependency)
+            dep_ref
         )));
     }
     Ok(None)

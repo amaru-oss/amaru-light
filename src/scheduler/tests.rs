@@ -502,6 +502,24 @@ async fn a_ticket_waits_for_its_dependency_and_then_stacks_on_it() {
 }
 
 #[tokio::test]
+async fn waiting_for_dependency_links_to_ticket_when_it_exists() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    fake.forge.update_issue(2, |i| i.blocked_by = vec![1]);
+    let scheduler = scheduler(&fake, Intake::Manual);
+    // Claim issue #1 first so it has a ticket.
+    let dep = fake.claim(1).await;
+    // Claim issue #2 which depends on #1; #1 has no PR yet.
+    fake.claim(2).await;
+    settle(&scheduler).await;
+    let waiting = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    assert_eq!(waiting.state, State::Waiting);
+    let reason = waiting.reason.unwrap();
+    let expected_link = format!("[me/app#1](#/tickets/{})", dep.id);
+    assert!(reason.contains(&expected_link), "{reason}");
+}
+
+#[tokio::test]
 async fn a_failed_check_that_ran_elsewhere_is_fixed_on_a_worker_slot() {
     let project = "checks:\n  - {name: ci, run: \"test -f fixed.txt\", remote: true}\n";
     let fake = Fake::with_project("", project).await;
