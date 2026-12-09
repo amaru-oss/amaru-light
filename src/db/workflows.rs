@@ -128,29 +128,34 @@ impl Store {
     pub(super) fn seed_workflows(&self) -> Result<()> {
         self.with(|c| {
             let at = now();
-            let default = (
+            Self::seed_one(
+                c,
                 builtin::DEFAULT_ID,
                 builtin::DEFAULT_NAME,
                 builtin::DEFAULT_DESCRIPTION,
-            );
-            Self::seed_one(c, default, &builtin::default_graph(), &at)?;
-            let backport = (
+                builtin::default_graph,
+                &at,
+            )?;
+            Self::seed_one(
+                c,
                 builtin::BACKPORT_ID,
                 builtin::BACKPORT_NAME,
                 builtin::BACKPORT_DESCRIPTION,
-            );
-            Self::seed_one(c, backport, &builtin::backport_graph(), &at)?;
+                builtin::backport_graph,
+                &at,
+            )?;
             Ok(())
         })
     }
 
     fn seed_one(
         c: &rusqlite::Connection,
-        spec: (&str, &str, &str),
-        graph: &crate::workflow::model::Graph,
+        id: &str,
+        name: &str,
+        description: &str,
+        graph: fn() -> crate::workflow::model::Graph,
         at: &str,
     ) -> Result<()> {
-        let (id, name, description) = spec;
         let added = c.execute(
             "INSERT OR IGNORE INTO workflows (id, repo, name, description, builtin,
              created_at, updated_at) VALUES (?1, '', ?2, ?3, 1, ?4, ?4)",
@@ -161,7 +166,7 @@ impl Store {
                 "INSERT INTO workflow_versions (workflow_id, version, graph, issues, note,
                  created_at, updated_at, published_at)
                  VALUES (?1, 1, ?2, '[]', 'Built in', ?3, ?3, ?3)",
-                params![id, json(graph)?, at],
+                params![id, json(&graph())?, at],
             )?;
         }
         Ok(())

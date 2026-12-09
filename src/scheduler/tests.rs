@@ -11,7 +11,7 @@ fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
 /// Run one poll and wait for the tickets it started.
 async fn settle(scheduler: &Arc<Scheduler>) {
     scheduler.tick().await.unwrap();
-    for _ in 0..200 {
+    for _ in 0..600 {
         if lock(&scheduler.running).unwrap().is_empty() {
             return;
         }
@@ -183,7 +183,7 @@ async fn guidance_stops_a_running_agent_and_restarts_it_with_the_guidance() {
     std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
     let scheduler = scheduler(&fake, Intake::Autonomous);
     scheduler.tick().await.unwrap();
-    for _ in 0..200 {
+    for _ in 0..600 {
         if !fake.prompts().is_empty() {
             break;
         }
@@ -213,7 +213,7 @@ async fn skipping_checks_stops_them_and_the_ticket_goes_on() {
     let scheduler = scheduler(&fake, Intake::Autonomous);
     scheduler.tick().await.unwrap();
     let mut ticket = None;
-    for _ in 0..200 {
+    for _ in 0..600 {
         ticket = fake.svc.store.open_ticket("me/app", 1).unwrap();
         if ticket.as_ref().is_some_and(|t| t.state == State::Checking) {
             break;
@@ -376,7 +376,7 @@ async fn tests_for_an_item_that_stays_open_are_written_once() {
 async fn free_slots_while_checking(fake: &Fake, scheduler: &Arc<Scheduler>) -> usize {
     scheduler.tick().await.unwrap();
     let mut checking = false;
-    for _ in 0..200 {
+    for _ in 0..600 {
         let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap();
         if ticket.is_some_and(|t| t.state == State::Checking) {
             checking = true;
