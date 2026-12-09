@@ -117,7 +117,8 @@ CREATE TABLE secrets (
 
 /// Bring the schema up to date.
 pub fn migrate(conn: &Connection) -> Result<()> {
-    let applied: usize = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let applied: usize =
+        conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0).map(|v| v as usize))?;
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
         let version = index + 1;
         let tx = conn.unchecked_transaction()?;
