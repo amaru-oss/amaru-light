@@ -212,7 +212,7 @@ Typography has no wrapper component. Text uses the role utilities directly. See
 ### AppShell
 
 - **File:** `web/src/components/app/app-shell.tsx`.
-- **Anatomy:** skip link → sidebar (`w-64 bg-sidebar`, from `lg`) or Sheet (below `lg`) → sticky header (`h-14 z-30 bg-background/85 backdrop-blur`) with menu button, search button, ConnectionIndicator, **Claim issue**, ThemeToggle → `main#main` (`max-w-content px-(--layout-gutter) py-8 gap-6`).
+- **Anatomy:** skip link → sidebar (`w-64 bg-sidebar`, from `lg`) or Sheet (below `lg`) → sticky header (`h-14 z-30 bg-background/85 backdrop-blur`) with menu button, search button, ConnectionIndicator, **Claim issue**, ThemeToggle → `main#main` (`w-full px-(--layout-gutter) py-8 gap-6`).
 - **Sidebar:** brand block (logo, "Amaru Light", "Issues to pull requests"), nav (`aria-label="Main"`), footer facts (version, poll interval, parallel tickets) in `text-caption`.
 - **Nav item states:** `text-sidebar-foreground/80`, hover `bg-sidebar-accent`, active `data-[status=active]:bg-sidebar-accent data-[status=active]:text-sidebar-primary` (`:60`).
 - **Nav badges:** a warning pill with the blocked count on Tickets (`:39`, hand-rolled rather than a Badge) and a destructive dot on Agents when a project waits for a sign-in (`:47`).

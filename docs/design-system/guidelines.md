@@ -61,7 +61,7 @@ content is a small non-modal form.
 - Start every page with `PageHeader`. Give child pages `crumbs`. Give pages
   whose title is not plain text a `documentTitle`.
 - Put page content directly in `main`'s `gap-6` stack. Do not add another
-  max-width or gutter; `AppShell` already applies `max-w-content` and
+  max-width or gutter; `AppShell` already makes `main` `w-full` and applies
   `--layout-gutter`.
 - Group content in `Card`s. Use `CardHeader` + `CardTitle` (`h2`) for a titled
   block, `CardContent` (`p-5`) for the body, `CardFooter` for actions that
