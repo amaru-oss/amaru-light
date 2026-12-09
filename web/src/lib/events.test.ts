@@ -40,6 +40,12 @@ it('describes the guard and sign-in events', () => {
   expect(describe(event('AGENT_RETRY', { notice: 'rate limited' })).text).toContain('rate limited')
 })
 
+it('folds agent prompt', () => {
+  const v = describe(event('AGENT_PROMPT', { prompt: 'implement the feature' }))
+  expect(v).toMatchObject({ tone: 'quiet', text: 'Prompt', fold: true })
+  expect(v.detail).toBe('implement the feature')
+})
+
 it('shows unknown events as data', () => {
   const v = describe(event('SOMETHING_NEW', { a: 1 }))
   expect(v.detail).toBe('{"a":1}')

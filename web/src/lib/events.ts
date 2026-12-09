@@ -113,6 +113,8 @@ export function describe(e: TicketEvent): EventView {
       return v('bad', `Agent ${str(p.agent)} is not signed in`, { detail: str(p.detail) })
     case 'CHECKS_SKIPPED':
       return v('quiet', 'Skipped the checks, as the operator asked')
+    case 'AGENT_PROMPT':
+      return v('quiet', 'Prompt', { detail: str(p.prompt), fold: true })
     case 'AGENT_TEXT':
       return v('agent', str(p.text))
     case 'AGENT_RETRY':

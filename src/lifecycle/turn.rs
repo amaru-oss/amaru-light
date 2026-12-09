@@ -43,15 +43,16 @@ fn event_payload(event: &AgentEvent) -> Option<(&'static str, serde_json::Value)
         AgentEvent::Tool { name, input } => {
             let mut payload = json!({ "tool": name });
             if !input.is_empty() {
-                payload["input"] = json!(head(input, 2000));
+                payload["input"] = json!(head(input, 32_000));
             }
             Some(("AGENT_TOOL", payload))
         }
-        AgentEvent::ToolResult(output) => {
-            Some(("AGENT_TOOL_RESULT", json!({ "output": head(output, 2000) })))
-        }
+        AgentEvent::ToolResult(output) => Some((
+            "AGENT_TOOL_RESULT",
+            json!({ "output": head(output, 32_000) }),
+        )),
         AgentEvent::Retry(notice) => Some(("AGENT_RETRY", json!({ "notice": tail(notice, 500) }))),
-        AgentEvent::Text(text) => Some(("AGENT_TEXT", json!({ "text": tail(text, 500) }))),
+        AgentEvent::Text(text) => Some(("AGENT_TEXT", json!({ "text": tail(text, 32_000) }))),
         AgentEvent::Finished => None,
     }
 }
@@ -97,6 +98,7 @@ impl Job<'_> {
         };
         let how = session.map_or_else(|| "new session".to_owned(), |s| format!("session {s}"));
         self.log(&format!("{agent_name} turn started ({how})"));
+        let _ = self.event("AGENT_PROMPT", &json!({ "prompt": head(prompt, 32_000) }));
         let mut notice = String::new();
         let result = agent
             .run(&Turn { prompt, session }, place, &mut |event| {
@@ -465,6 +467,7 @@ pub(super) fn as_refs(vars: &[(String, String)]) -> Vec<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::one_line;
+    use crate::agent::AgentEvent;
 
     #[test]
     fn log_lines_keep_the_first_line_only() {
@@ -475,5 +478,53 @@ mod tests {
         );
         assert_eq!(one_line("abcdef", 3), "abc…");
         assert_eq!(one_line("é", 1), "…");
+    }
+
+    #[test]
+    fn agent_text_preserves_up_to_32k() {
+        let text = "x".repeat(31_000);
+        let (kind, payload) = super::event_payload(&AgentEvent::Text(text.clone())).unwrap();
+        assert_eq!(kind, "AGENT_TEXT");
+        assert_eq!(payload["text"].as_str().unwrap(), text);
+    }
+
+    #[test]
+    fn tool_input_preserves_up_to_32k() {
+        let input = "y".repeat(31_000);
+        let event = AgentEvent::Tool {
+            name: "Bash".into(),
+            input: input.clone(),
+        };
+        let (kind, payload) = super::event_payload(&event).unwrap();
+        assert_eq!(kind, "AGENT_TOOL");
+        assert_eq!(payload["input"].as_str().unwrap(), input);
+    }
+
+    #[test]
+    fn tool_result_preserves_up_to_32k() {
+        let output = "z".repeat(31_000);
+        let (kind, payload) =
+            super::event_payload(&AgentEvent::ToolResult(output.clone())).unwrap();
+        assert_eq!(kind, "AGENT_TOOL_RESULT");
+        assert_eq!(payload["output"].as_str().unwrap(), output);
+    }
+
+    #[test]
+    fn tool_input_truncated_beyond_32k() {
+        let input = "a".repeat(40_000);
+        let event = AgentEvent::Tool {
+            name: "Bash".into(),
+            input,
+        };
+        let (_, payload) = super::event_payload(&event).unwrap();
+        assert_eq!(payload["input"].as_str().unwrap().len(), 32_000);
+    }
+
+    #[test]
+    fn retry_stays_at_500() {
+        let notice = "b".repeat(1_000);
+        let (kind, payload) = super::event_payload(&AgentEvent::Retry(notice)).unwrap();
+        assert_eq!(kind, "AGENT_RETRY");
+        assert_eq!(payload["notice"].as_str().unwrap().len(), 500);
     }
 }
