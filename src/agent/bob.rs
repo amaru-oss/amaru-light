@@ -65,6 +65,14 @@ impl Bob {
     }
 }
 
+fn tool_event(message: &Value) -> Option<AgentEvent> {
+    message["tool_name"].as_str().map(|name| AgentEvent::Tool {
+        name: name.to_owned(),
+        input: String::new(),
+        id: message["tool_id"].as_str().map(str::to_owned),
+    })
+}
+
 fn finish(message: &Value, result: &mut TurnResult) -> AgentEvent {
     let stats = &message["stats"];
     if let Some(id) = stats["task_id"].as_str() {
@@ -105,21 +113,25 @@ impl Driver for Bob {
             .collect()
     }
 
-    fn parse(&self, line: &str, result: &mut TurnResult) -> Option<AgentEvent> {
-        let message: Value = serde_json::from_str(line).ok()?;
-        match message["type"].as_str()? {
+    fn parse(&self, line: &str, result: &mut TurnResult) -> Vec<AgentEvent> {
+        let Some(message) = serde_json::from_str::<Value>(line).ok() else {
+            return vec![];
+        };
+        let Some(kind) = message["type"].as_str() else {
+            return vec![];
+        };
+        match kind {
             "message" if message["role"] == "assistant" && message["isReasoning"] != true => {
-                self.stream(message["content"].as_str()?, result);
-                None
+                if let Some(text) = message["content"].as_str() {
+                    self.stream(text, result);
+                }
+                vec![]
             }
             "tool_use" => {
                 self.end_message();
-                message["tool_name"].as_str().map(|n| AgentEvent::Tool {
-                    name: n.to_owned(),
-                    input: String::new(),
-                })
+                tool_event(&message).into_iter().collect()
             }
-            "tool_result" => self.ended_message(),
+            "tool_result" => self.ended_message().into_iter().collect(),
             // Bob reports a failed task, such as one that hit --max-turns
             // or --max-cost, as an error event before it ends.
             "error" => {
@@ -127,10 +139,10 @@ impl Driver for Bob {
                 if let Some(text) = message["message"].as_str() {
                     result.text = text.to_owned();
                 }
-                None
+                vec![]
             }
-            "result" => Some(finish(&message, result)),
-            _ => None,
+            "result" => vec![finish(&message, result)],
+            _ => vec![],
         }
     }
 }
@@ -218,19 +230,21 @@ mod tests {
         let mut result = TurnResult::default();
         let events: Vec<_> = STREAM
             .iter()
-            .filter_map(|l| bob.parse(l, &mut result))
+            .flat_map(|l| bob.parse(l, &mut result))
             .collect();
         assert_eq!(
             events,
             [
                 AgentEvent::Tool {
                     name: "read_file".into(),
-                    input: String::new()
+                    input: String::new(),
+                    id: Some("t1".into()),
                 },
                 AgentEvent::Text("Let me look.".into()),
                 AgentEvent::Tool {
                     name: "execute_command".into(),
-                    input: String::new()
+                    input: String::new(),
+                    id: Some("t2".into()),
                 },
                 AgentEvent::Finished,
             ]

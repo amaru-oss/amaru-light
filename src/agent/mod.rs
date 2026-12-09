@@ -32,8 +32,14 @@ pub enum AgentEvent {
     Tool {
         name: String,
         input: String,
+        /// Pairs the result with the right call when calls run in parallel.
+        id: Option<String>,
     },
-    ToolResult(String),
+    ToolResult {
+        output: String,
+        /// Matches the `id` on the `Tool` this result belongs to.
+        id: Option<String>,
+    },
     /// The CLI is retrying, for example reconnecting to the model. Not progress.
     Retry(String),
     Finished,
@@ -73,7 +79,7 @@ pub trait Driver: Send + Sync {
     /// Arguments for a turn; the prompt goes to stdin.
     fn args(&self, turn: &Turn<'_>, settings: &AgentSettings) -> Vec<String>;
     /// Read one line of the CLI's JSON stream.
-    fn parse(&self, line: &str, result: &mut TurnResult) -> Option<AgentEvent>;
+    fn parse(&self, line: &str, result: &mut TurnResult) -> Vec<AgentEvent>;
     /// Environment variables the driver sets from the settings, under the
     /// agent's own `env`.
     fn env(&self, _settings: &AgentSettings) -> BTreeMap<String, String> {
@@ -139,11 +145,12 @@ impl Agent {
             ..TurnResult::default()
         };
         let output = process::run_watched(&spec, place.cancel, &mut |line| {
-            let event = self.driver.parse(line, &mut result);
-            if let Some(event) = &event {
+            let events = self.driver.parse(line, &mut result);
+            let is_progress = !events.iter().any(|e| matches!(e, AgentEvent::Retry(_)));
+            for event in &events {
                 on_event(event);
             }
-            !matches!(event, Some(AgentEvent::Retry(_)))
+            is_progress
         })
         .await?;
         result.exit = Some(output.exit);

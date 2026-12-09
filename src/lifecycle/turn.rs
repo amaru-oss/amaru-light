@@ -40,19 +40,19 @@ fn head(text: &str, limit: usize) -> &str {
 fn event_payload(event: &AgentEvent) -> Option<(&'static str, serde_json::Value)> {
     match event {
         AgentEvent::Session(id) => Some(("AGENT_SESSION", json!({ "session": id }))),
-        AgentEvent::Tool { name, input } => {
+        AgentEvent::Tool { name, input, id } => {
             let mut payload = json!({ "tool": name });
             if !input.is_empty() {
-                payload["input"] = json!(head(input, 2000));
+                payload["input"] = json!(head(input, 32_000));
+            }
+            if let Some(id) = id {
+                payload["tool_use_id"] = json!(id);
             }
             Some(("AGENT_TOOL", payload))
         }
-        AgentEvent::ToolResult(output) => {
-            Some(("AGENT_TOOL_RESULT", json!({ "output": head(output, 2000) })))
-        }
         AgentEvent::Retry(notice) => Some(("AGENT_RETRY", json!({ "notice": tail(notice, 500) }))),
-        AgentEvent::Text(text) => Some(("AGENT_TEXT", json!({ "text": tail(text, 500) }))),
-        AgentEvent::Finished => None,
+        AgentEvent::Text(text) => Some(("AGENT_TEXT", json!({ "text": tail(text, 32_000) }))),
+        AgentEvent::ToolResult { .. } | AgentEvent::Finished => None,
     }
 }
 
@@ -97,6 +97,7 @@ impl Job<'_> {
         };
         let how = session.map_or_else(|| "new session".to_owned(), |s| format!("session {s}"));
         self.log(&format!("{agent_name} turn started ({how})"));
+        self.record_prompt(prompt);
         let mut notice = String::new();
         let result = agent
             .run(&Turn { prompt, session }, place, &mut |event| {
@@ -121,8 +122,15 @@ impl Job<'_> {
             }
             _ => {}
         }
+        if let AgentEvent::ToolResult { output, id } = event {
+            let extra = json!({ "output": head(output, 32_000) });
+            let _ = self
+                .svc
+                .store
+                .patch_tool_event(self.ticket.id, id.as_deref(), &extra);
+            return;
+        }
         if let Some((kind, payload)) = event_payload(event) {
-            // The event log is best effort; the turn result is what counts.
             let _ = self.event(kind, &payload);
         }
     }
@@ -178,6 +186,21 @@ impl Job<'_> {
         };
         if let Err(e) = self.svc.store.record_cost(&cost) {
             self.log(&format!("cannot save session cost: {e:#}"));
+        }
+    }
+
+    /// Record the prompt as timeline events. When the prompt has a system
+    /// part (role or profile, joined by `\n\n---\n\n`), it goes into a
+    /// separate `SYSTEM_PROMPT` event so the timeline shows both.
+    fn record_prompt(&self, prompt: &str) {
+        const LIMIT: usize = 32_000;
+        if let Some(pos) = prompt.rfind("\n\n---\n\n") {
+            let system = &prompt[..pos];
+            let user = &prompt[pos + 7..];
+            let _ = self.event("SYSTEM_PROMPT", &json!({ "prompt": head(system, LIMIT) }));
+            let _ = self.event("AGENT_PROMPT", &json!({ "prompt": head(user, LIMIT) }));
+        } else {
+            let _ = self.event("AGENT_PROMPT", &json!({ "prompt": head(prompt, LIMIT) }));
         }
     }
 

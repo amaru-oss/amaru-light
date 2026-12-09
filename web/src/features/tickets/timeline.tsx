@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { eventsQuery } from '@/lib/api/queries'
 import type { TicketEvent } from '@/lib/api/types'
-import { type EventTone, type EventView, mergeToolEvents } from '@/lib/events'
+import { describe, type EventTone, type EventView } from '@/lib/events'
 import { clock, stamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -35,18 +35,18 @@ export const TEXT: Record<EventTone, string> = {
 }
 
 export function Detail({ text, fold }: { text: string; fold?: boolean }) {
-  const pre = (
+  const content = (
     <pre className="mt-1.5 max-h-72 overflow-auto rounded-md border border-border bg-canvas p-2.5 text-code break-words whitespace-pre-wrap text-foreground">
       {text}
     </pre>
   )
-  if (!fold) return pre
+  if (!fold) return content
   return (
     <Collapsible className="group/detail inline">
       <CollapsibleTrigger className="inline-flex items-center align-middle text-muted-foreground/60 hover:text-muted-foreground">
         <ChevronRight className="size-3.5 transition-transform group-data-[state=open]/detail:rotate-90" />
       </CollapsibleTrigger>
-      <CollapsibleContent>{pre}</CollapsibleContent>
+      <CollapsibleContent>{content}</CollapsibleContent>
     </Collapsible>
   )
 }
@@ -87,7 +87,7 @@ export function EventRow({ event, view }: { event: TicketEvent; view: EventView 
 export function Timeline({ id }: { id: number }) {
   const client = useQueryClient()
   const events = useQuery(eventsQuery(client, id))
-  const [showTools, setShowTools] = useState(true)
+  const [showTools, setShowTools] = useState(false)
   const [hasNew, setHasNew] = useState(false)
   const end = useRef<HTMLLIElement>(null)
   const bottomVisible = useRef(false)
@@ -127,10 +127,10 @@ export function Timeline({ id }: { id: number }) {
     setHasNew(false)
   }
 
-  const merged = mergeToolEvents(events.data ?? [])
+  const all = (events.data ?? []).map((e) => ({ event: e, view: describe(e) }))
   const visible = showTools
-    ? merged
-    : merged.filter(({ view }) => view.tone !== 'tool' && view.tone !== 'quiet')
+    ? all
+    : all.filter(({ view }) => view.tone !== 'tool' && view.tone !== 'quiet')
 
   return (
     <section aria-labelledby="timeline-title" className="flex flex-col gap-3">

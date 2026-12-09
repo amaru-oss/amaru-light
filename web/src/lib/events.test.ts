@@ -1,9 +1,8 @@
 import { expect, it } from 'vitest'
-import { describe, mergeToolEvents, outcome } from './events'
+import { describe, outcome } from './events'
 
-let nextId = 1
 const event = (kind: string, payload: Record<string, unknown>) => ({
-  id: nextId++,
+  id: 1,
   at: '2026-12-01T10:00:00Z',
   kind,
   payload,
@@ -27,9 +26,27 @@ it('shows tool name without input', () => {
   expect(v.detail).toBeUndefined()
 })
 
-it('hides tool result events', () => {
+it('shows tool with input and output', () => {
+  const v = describe(event('AGENT_TOOL', { tool: 'Bash', input: 'ls -la', output: 'file.txt' }))
+  expect(v).toMatchObject({ tone: 'tool', text: 'Bash', fold: true, code: true })
+  expect(v.detail).toContain('ls -la')
+  expect(v.detail).toContain('file.txt')
+})
+
+it('shows system and agent prompts as visible foldable events', () => {
+  const sys = describe(event('SYSTEM_PROMPT', { prompt: 'You are a helpful engineer.' }))
+  expect(sys).toMatchObject({ tone: 'agent', text: 'System prompt', fold: true, code: true })
+  expect(sys.detail).toBe('You are a helpful engineer.')
+  const user = describe(event('AGENT_PROMPT', { prompt: 'Fix the bug.' }))
+  expect(user).toMatchObject({ tone: 'agent', text: 'Prompt', fold: true, code: true })
+  expect(user.detail).toBe('Fix the bug.')
+})
+
+it('handles legacy AGENT_TOOL_RESULT events from early-access', () => {
   const v = describe(event('AGENT_TOOL_RESULT', { output: 'some output' }))
-  expect(v.hidden).toBe(true)
+  expect(v.tone).toBe('tool')
+  expect(v.detail).toBe('some output')
+  expect(v.fold).toBe(true)
 })
 
 it('describes the guard and sign-in events', () => {
@@ -43,29 +60,6 @@ it('describes the guard and sign-in events', () => {
 it('shows unknown events as data', () => {
   const v = describe(event('SOMETHING_NEW', { a: 1 }))
   expect(v.detail).toBe('{"a":1}')
-})
-
-it('merges tool result into preceding tool event', () => {
-  const events = [
-    event('AGENT_TOOL', { tool: 'Bash', input: 'ls -la' }),
-    event('AGENT_TOOL_RESULT', { output: 'file.txt\ndir/' }),
-  ]
-  const merged = mergeToolEvents(events)
-  expect(merged).toHaveLength(1)
-  expect(merged[0]!.view.text).toBe('Bash')
-  expect(merged[0]!.view.detail).toContain('ls -la')
-  expect(merged[0]!.view.detail).toContain('file.txt')
-  expect(merged[0]!.view.fold).toBe(true)
-})
-
-it('keeps tool result as separate when no preceding tool', () => {
-  const events = [
-    event('STATE', { from: 'QUEUED', to: 'PREPARING' }),
-    event('AGENT_TOOL_RESULT', { output: 'orphaned' }),
-  ]
-  const merged = mergeToolEvents(events)
-  expect(merged).toHaveLength(1)
-  expect(merged[0]!.view.tone).toBe('state')
 })
 
 it('reads Rust outcomes', () => {
