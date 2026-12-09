@@ -758,7 +758,11 @@ async fn signal_handler_claims_matching_issue() {
     assert_eq!(result[0].0, 1);
     let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
     assert!(
-        ticket.reason.as_deref().unwrap_or("").contains("dispatch:implement"),
+        ticket
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("dispatch:implement"),
         "ticket reason: {:?}",
         ticket.reason
     );
