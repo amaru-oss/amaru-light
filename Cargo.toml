@@ -25,6 +25,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process"
 [dev-dependencies]
 simhub = { path = "simhub" }
 tempfile = "3"
+tokio = { version = "1.54.1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 [lints]

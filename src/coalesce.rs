@@ -1,9 +1,10 @@
 //! Short-window signal coalescing: buffer signals, deduplicate rapid-fire
 //! events, and apply smart cancellation rules before forwarding.
 
+use crate::scheduler::log;
 use crate::signal::{Signal, SignalEvent};
 use std::collections::HashMap;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 
 /// Key for deduplicating buffered signals within a coalesce window.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -22,6 +23,7 @@ impl SignalKey {
         }
     }
 
+    #[cfg(test)]
     fn pr_key(repo: &str, number: u64, signal: Signal) -> Self {
         Self {
             repo: repo.to_owned(),
@@ -31,90 +33,84 @@ impl SignalKey {
     }
 }
 
-/// Buffers incoming signals for a configurable window, deduplicates them,
-/// applies smart cancellation rules, and forwards the coalesced batch.
-pub struct SignalCoalescer {
+/// Spawns a task that reads signals from `input_rx`, buffers them for
+/// `window`, and forwards the coalesced batch to `output_tx`.
+pub fn start(
     window: std::time::Duration,
-    input_tx: mpsc::UnboundedSender<SignalEvent>,
+    input_rx: broadcast::Receiver<SignalEvent>,
+    output_tx: broadcast::Sender<SignalEvent>,
+) {
+    tokio::spawn(async move {
+        run_loop(window, input_rx, &output_tx).await;
+    });
 }
 
-impl SignalCoalescer {
-    /// Start a coalescer that reads from a broadcast receiver and forwards
-    /// coalesced signals to `output_tx`. Returns the coalescer handle.
-    pub fn start(
-        window: std::time::Duration,
-        mut input_rx: broadcast::Receiver<SignalEvent>,
-        output_tx: broadcast::Sender<SignalEvent>,
-    ) -> Self {
-        let (relay_tx, mut relay_rx) = mpsc::unbounded_channel::<SignalEvent>();
-        let relay_tx2 = relay_tx.clone();
-
-        tokio::spawn(async move {
-            while let Ok(event) = input_rx.recv().await {
-                let _ = relay_tx2.send(event);
-            }
-        });
-
-        tokio::spawn(async move {
-            Self::run_loop(window, &mut relay_rx, &output_tx).await;
-        });
-
-        Self {
-            window,
-            input_tx: relay_tx,
-        }
-    }
-
-    async fn run_loop(
-        window: std::time::Duration,
-        relay_rx: &mut mpsc::UnboundedReceiver<SignalEvent>,
-        output_tx: &broadcast::Sender<SignalEvent>,
-    ) {
-        loop {
-            let Some(first) = relay_rx.recv().await else {
-                return;
-            };
-            let mut buffer = Buffer::new();
-            buffer.insert(first);
-
-            let deadline = tokio::time::Instant::now() + window;
-            loop {
-                tokio::select! {
-                    () = tokio::time::sleep_until(deadline) => break,
-                    event = relay_rx.recv() => {
-                        match event {
-                            Some(e) => buffer.insert(e),
-                            None => {
-                                buffer.flush(output_tx);
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
+async fn run_loop(
+    window: std::time::Duration,
+    mut rx: broadcast::Receiver<SignalEvent>,
+    output_tx: &broadcast::Sender<SignalEvent>,
+) {
+    loop {
+        let Some(first) = recv_next(&mut rx).await else {
+            return;
+        };
+        let mut buffer = Buffer::new();
+        buffer.insert(first);
+        if !fill_window(window, &mut rx, &mut buffer).await {
             buffer.flush(output_tx);
+            return;
         }
-    }
-
-    /// The configured coalesce window.
-    pub const fn window(&self) -> std::time::Duration {
-        self.window
-    }
-
-    /// Inject a signal directly (used in tests or when bypassing broadcast).
-    pub fn send(&self, event: SignalEvent) {
-        let _ = self.input_tx.send(event);
+        buffer.flush(output_tx);
     }
 }
 
-/// Accumulates signals within one coalesce window.
+/// Wait for the next event, logging and skipping `Lagged` errors.
+/// Returns `None` only when the channel is closed.
+async fn recv_next(rx: &mut broadcast::Receiver<SignalEvent>) -> Option<SignalEvent> {
+    loop {
+        match rx.recv().await {
+            Ok(event) => return Some(event),
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                log(&format!("coalescer lagged, {n} signals dropped"));
+            }
+            Err(broadcast::error::RecvError::Closed) => return None,
+        }
+    }
+}
+
+/// Collect events into `buffer` until the window expires.
+/// Returns `false` when the channel closes mid-window.
+async fn fill_window(
+    window: std::time::Duration,
+    rx: &mut broadcast::Receiver<SignalEvent>,
+    buffer: &mut Buffer,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + window;
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep_until(deadline) => return true,
+            result = rx.recv() => match result {
+                Ok(e) => buffer.insert(e),
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    log(&format!("coalescer lagged, {n} signals dropped"));
+                }
+                Err(broadcast::error::RecvError::Closed) => return false,
+            },
+        }
+    }
+}
+
+/// Accumulates signals within one coalesce window, preserving insertion
+/// order so that dispatch sees signals in the sequence they arrived.
 struct Buffer {
+    order: Vec<SignalKey>,
     events: HashMap<SignalKey, SignalEvent>,
 }
 
 impl Buffer {
     fn new() -> Self {
         Self {
+            order: Vec::new(),
             events: HashMap::new(),
         }
     }
@@ -122,37 +118,53 @@ impl Buffer {
     fn insert(&mut self, event: SignalEvent) {
         self.apply_cancellation(&event);
         let key = SignalKey::of(&event);
-        self.events.insert(key, event);
+        if self.events.insert(key.clone(), event).is_none() {
+            self.order.push(key);
+        }
     }
 
-    /// Smart cancellation: when a signal arrives, evict stale buffered ones
-    /// for the same PR/issue.
     fn apply_cancellation(&mut self, event: &SignalEvent) {
         if event.signal == Signal::Pushed {
-            let ci_failed = SignalKey::pr_key(&event.repo, event.number, Signal::CiFailed);
-            let ci_green = SignalKey::pr_key(&event.repo, event.number, Signal::CiGreen);
-            self.events.remove(&ci_failed);
-            self.events.remove(&ci_green);
+            self.remove_key(&SignalKey::of(&SignalEvent {
+                signal: Signal::CiFailed,
+                ..event.clone()
+            }));
+            self.remove_key(&SignalKey::of(&SignalEvent {
+                signal: Signal::CiGreen,
+                ..event.clone()
+            }));
+        }
+    }
+
+    fn remove_key(&mut self, key: &SignalKey) {
+        if self.events.remove(key).is_some() {
+            self.order.retain(|k| k != key);
         }
     }
 
     fn flush(self, output_tx: &broadcast::Sender<SignalEvent>) {
-        for event in self.events.into_values() {
-            let _ = output_tx.send(event);
+        for key in &self.order {
+            if let Some(event) = self.events.get(key) {
+                let _ = output_tx.send(event.clone());
+            }
         }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.events.len()
     }
 }
 
-/// Build a `SignalCoalescer` wired to a scheduler's broadcast sender.
-/// Returns `(coalescer, coalesced_rx)` where `coalesced_rx` carries the
-/// deduplicated signals.
+/// Build a coalescer wired to a broadcast sender.
+/// Returns a receiver that carries the deduplicated signals.
 pub fn coalescer(
     window: std::time::Duration,
     raw_rx: broadcast::Receiver<SignalEvent>,
-) -> (SignalCoalescer, broadcast::Receiver<SignalEvent>) {
+) -> broadcast::Receiver<SignalEvent> {
     let (coalesced_tx, coalesced_rx) = broadcast::channel(256);
-    let coalescer = SignalCoalescer::start(window, raw_rx, coalesced_tx);
-    (coalescer, coalesced_rx)
+    start(window, raw_rx, coalesced_tx);
+    coalesced_rx
 }
 
 #[cfg(test)]
@@ -202,71 +214,71 @@ mod tests {
         events
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn forwards_signals_after_window() {
         let (raw_tx, raw_rx) = broadcast::channel(64);
-        let (_coalescer, mut out_rx) = coalescer(Duration::from_millis(50), raw_rx);
+        let mut out_rx = coalescer(Duration::from_secs(10), raw_rx);
 
         let _ = raw_tx.send(event(Signal::Opened, "r", 1));
-        let events = collect_events(&mut out_rx, Duration::from_millis(200)).await;
+        let events = collect_events(&mut out_rx, Duration::from_secs(20)).await;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].signal, Signal::Opened);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn deduplicates_same_signal_for_same_pr() {
         let (raw_tx, raw_rx) = broadcast::channel(64);
-        let (_coalescer, mut out_rx) = coalescer(Duration::from_millis(50), raw_rx);
+        let mut out_rx = coalescer(Duration::from_secs(10), raw_rx);
 
         let _ = raw_tx.send(event(Signal::NewComments, "r", 1));
         let _ = raw_tx.send(event(Signal::NewComments, "r", 1));
         let _ = raw_tx.send(event(Signal::NewComments, "r", 1));
 
-        let events = collect_events(&mut out_rx, Duration::from_millis(200)).await;
+        let events = collect_events(&mut out_rx, Duration::from_secs(20)).await;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].signal, Signal::NewComments);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn pushed_evicts_ci_failed_and_ci_green() {
         let (raw_tx, raw_rx) = broadcast::channel(64);
-        let (_coalescer, mut out_rx) = coalescer(Duration::from_millis(50), raw_rx);
+        let mut out_rx = coalescer(Duration::from_secs(10), raw_rx);
 
         let _ = raw_tx.send(event(Signal::CiFailed, "r", 1));
         let _ = raw_tx.send(event(Signal::CiGreen, "r", 1));
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::task::yield_now().await;
         let _ = raw_tx.send(event(Signal::Pushed, "r", 1));
 
-        let events = collect_events(&mut out_rx, Duration::from_millis(200)).await;
+        let events = collect_events(&mut out_rx, Duration::from_secs(20)).await;
         let signals: Vec<_> = events.iter().map(|e| &e.signal).collect();
         assert!(signals.contains(&&Signal::Pushed));
         assert!(!signals.contains(&&Signal::CiFailed));
         assert!(!signals.contains(&&Signal::CiGreen));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn pushed_does_not_evict_ci_for_other_pr() {
         let (raw_tx, raw_rx) = broadcast::channel(64);
-        let (_coalescer, mut out_rx) = coalescer(Duration::from_millis(50), raw_rx);
+        let mut out_rx = coalescer(Duration::from_secs(10), raw_rx);
 
         let _ = raw_tx.send(event(Signal::CiFailed, "r", 2));
         let _ = raw_tx.send(event(Signal::Pushed, "r", 1));
 
-        let events = collect_events(&mut out_rx, Duration::from_millis(200)).await;
+        let events = collect_events(&mut out_rx, Duration::from_secs(20)).await;
         let signals: Vec<_> = events.iter().map(|e| (&e.signal, e.number)).collect();
         assert!(signals.contains(&(&Signal::CiFailed, 2)));
         assert!(signals.contains(&(&Signal::Pushed, 1)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn labeled_collapsed_into_one() {
         let (raw_tx, raw_rx) = broadcast::channel(64);
-        let (_coalescer, mut out_rx) = coalescer(Duration::from_millis(50), raw_rx);
+        let mut out_rx = coalescer(Duration::from_secs(10), raw_rx);
 
         let _ = raw_tx.send(event(Signal::Labeled, "r", 1));
         let _ = raw_tx.send(event(Signal::Labeled, "r", 1));
 
-        let events = collect_events(&mut out_rx, Duration::from_millis(200)).await;
+        let events = collect_events(&mut out_rx, Duration::from_secs(20)).await;
         let labeled: Vec<_> = events
             .iter()
             .filter(|e| e.signal == Signal::Labeled)
@@ -274,38 +286,55 @@ mod tests {
         assert_eq!(labeled.len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn different_prs_not_collapsed() {
         let (raw_tx, raw_rx) = broadcast::channel(64);
-        let (_coalescer, mut out_rx) = coalescer(Duration::from_millis(50), raw_rx);
+        let mut out_rx = coalescer(Duration::from_secs(10), raw_rx);
 
         let _ = raw_tx.send(event(Signal::NewComments, "r", 1));
         let _ = raw_tx.send(event(Signal::NewComments, "r", 2));
 
-        let events = collect_events(&mut out_rx, Duration::from_millis(200)).await;
+        let events = collect_events(&mut out_rx, Duration::from_secs(20)).await;
         assert_eq!(events.len(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn different_repos_not_collapsed() {
         let (raw_tx, raw_rx) = broadcast::channel(64);
-        let (_coalescer, mut out_rx) = coalescer(Duration::from_millis(50), raw_rx);
+        let mut out_rx = coalescer(Duration::from_secs(10), raw_rx);
 
         let _ = raw_tx.send(event(Signal::NewComments, "a/b", 1));
         let _ = raw_tx.send(event(Signal::NewComments, "c/d", 1));
 
-        let events = collect_events(&mut out_rx, Duration::from_millis(200)).await;
+        let events = collect_events(&mut out_rx, Duration::from_secs(20)).await;
         assert_eq!(events.len(), 2);
     }
 
-    #[tokio::test]
-    async fn buffer_cancellation_pushed_then_ci() {
+    #[tokio::test(start_paused = true)]
+    async fn preserves_insertion_order() {
+        let (raw_tx, raw_rx) = broadcast::channel(64);
+        let mut out_rx = coalescer(Duration::from_secs(10), raw_rx);
+
+        let _ = raw_tx.send(event(Signal::Opened, "r", 1));
+        let _ = raw_tx.send(event(Signal::CiFailed, "r", 1));
+        let _ = raw_tx.send(event(Signal::NewComments, "r", 1));
+
+        let events = collect_events(&mut out_rx, Duration::from_secs(20)).await;
+        let signals: Vec<_> = events.iter().map(|e| e.signal.clone()).collect();
+        assert_eq!(
+            signals,
+            [Signal::Opened, Signal::CiFailed, Signal::NewComments]
+        );
+    }
+
+    #[test]
+    fn buffer_cancellation_pushed_then_ci() {
         let buffer = &mut Buffer::new();
         buffer.insert(event(Signal::CiFailed, "r", 1));
         buffer.insert(event(Signal::CiGreen, "r", 1));
-        assert_eq!(buffer.events.len(), 2);
+        assert_eq!(buffer.len(), 2);
         buffer.insert(event(Signal::Pushed, "r", 1));
-        assert_eq!(buffer.events.len(), 1);
+        assert_eq!(buffer.len(), 1);
         assert!(
             buffer
                 .events
@@ -313,8 +342,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn buffer_new_comments_replaces() {
+    #[test]
+    fn buffer_new_comments_replaces() {
         let buffer = &mut Buffer::new();
         let first = event(Signal::NewComments, "r", 1);
         let second = SignalEvent {
@@ -323,16 +352,16 @@ mod tests {
         };
         buffer.insert(first);
         buffer.insert(second.clone());
-        assert_eq!(buffer.events.len(), 1);
+        assert_eq!(buffer.len(), 1);
         let key = SignalKey::pr_key("r", 1, Signal::NewComments);
         assert_eq!(buffer.events[&key].timestamp, second.timestamp);
     }
 
-    #[tokio::test]
-    async fn buffer_labeled_replaces() {
+    #[test]
+    fn buffer_labeled_replaces() {
         let buffer = &mut Buffer::new();
         buffer.insert(event(Signal::Labeled, "r", 1));
         buffer.insert(event(Signal::Labeled, "r", 1));
-        assert_eq!(buffer.events.len(), 1);
+        assert_eq!(buffer.len(), 1);
     }
 }
