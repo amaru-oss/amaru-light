@@ -58,6 +58,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
         forge: github,
         settings: Arc::new(file.clone()),
         sign_ins: Arc::default(),
+        sse_tx: None,
     };
     let live = Live::with_sources(svc, file, make_source);
     let svc = live.reload()?;

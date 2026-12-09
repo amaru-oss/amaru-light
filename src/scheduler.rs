@@ -2,7 +2,10 @@
 
 pub mod cache;
 
-use crate::{db::now, forge::Issue, lifecycle::Services, live::Live, signal::SignalEvent};
+use crate::{
+    db::now, forge::Issue, lifecycle::Services, live::Live, signal::SignalEvent,
+    web::events::SseEvent,
+};
 use anyhow::Result;
 use cache::RepoCache;
 use std::{
@@ -62,6 +65,8 @@ pub struct Scheduler {
     cache: RepoCache,
     /// Broadcast channel for signals detected between poll cycles.
     signal_tx: broadcast::Sender<SignalEvent>,
+    /// Broadcast channel for SSE events pushed to connected UI clients.
+    sse_tx: broadcast::Sender<SseEvent>,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -100,6 +105,17 @@ impl Scheduler {
 
     /// A scheduler that follows the settings as they change.
     pub fn live(live: Arc<Live>, intake: Intake) -> Self {
+        let (sse_tx, _) = broadcast::channel(256);
+        Self::live_with_events(live, intake, sse_tx)
+    }
+
+    /// A scheduler with an existing SSE broadcast sender, so the web
+    /// server and the scheduler share the same channel.
+    pub fn live_with_events(
+        live: Arc<Live>,
+        intake: Intake,
+        sse_tx: broadcast::Sender<SseEvent>,
+    ) -> Self {
         let slots = live.current().settings.daemon.max_parallel;
         let (signal_tx, _) = broadcast::channel(256);
         Self {
@@ -112,7 +128,13 @@ impl Scheduler {
             intake,
             cache: RepoCache::new(),
             signal_tx,
+            sse_tx,
         }
+    }
+
+    /// The SSE broadcast sender, for sharing with the web server.
+    pub const fn sse_sender(&self) -> &broadcast::Sender<SseEvent> {
+        &self.sse_tx
     }
 
     /// The in-memory cache of open PRs and issues.

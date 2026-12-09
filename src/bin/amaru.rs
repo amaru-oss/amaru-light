@@ -19,7 +19,7 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode, sync::Arc};
 use tokio::{
     signal::unix::{SignalKind, signal},
-    sync::watch,
+    sync::{broadcast, watch},
 };
 
 #[derive(Parser)]
@@ -215,25 +215,7 @@ fn reload_on_hangup(live: Arc<Live>, config: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// Run the scheduler, and with `web` the web page, until the scheduler is
-/// done or Ctrl-C is pressed.
-async fn run(live: Arc<Live>, intake: Intake, web: bool) -> Result<()> {
-    let svc = live.current();
-    prepare_guard(&svc).await;
-    let file = svc.settings.sources.file.clone();
-    reload_on_hangup(Arc::clone(&live), file)?;
-    let (stop, stop_rx) = watch::channel(false);
-    let server = if web && svc.settings.daemon.web.enabled {
-        Some(amaru_light::web::start(Arc::clone(&live), stop_rx.clone()).await?)
-    } else {
-        None
-    };
-    // The web page is already up, so the agents can be signed in while the
-    // setup steps run; a failed step is reported and work starts anyway.
-    let failed = setup::prepare(&svc.settings).await;
-    if failed > 0 {
-        eprintln!("agent setup: {failed} step(s) failed; they run again at the next start");
-    }
+fn stop_on_ctrl_c(stop: &watch::Sender<bool>) {
     let ctrl_c = stop.clone();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
@@ -241,10 +223,31 @@ async fn run(live: Arc<Live>, intake: Intake, web: bool) -> Result<()> {
             let _ = ctrl_c.send(true);
         }
     });
-    let result = Box::pin(Arc::new(Scheduler::live(live, intake)).run(stop_rx)).await;
+}
+
+/// Run the scheduler, and with `web` the web page, until the scheduler is
+/// done or Ctrl-C is pressed.
+async fn run(live: Arc<Live>, intake: Intake, web: bool) -> Result<()> {
+    let svc = live.current();
+    prepare_guard(&svc).await;
+    reload_on_hangup(Arc::clone(&live), svc.settings.sources.file.clone())?;
+    let (stop, stop_rx) = watch::channel(false);
+    let (sse_tx, _) = broadcast::channel(256);
+    live.set_sse_sender(sse_tx.clone())?;
+    let server = if web && svc.settings.daemon.web.enabled {
+        Some(amaru_light::web::start(Arc::clone(&live), stop_rx.clone(), sse_tx.clone()).await?)
+    } else {
+        None
+    };
+    let failed = setup::prepare(&svc.settings).await;
+    if failed > 0 {
+        eprintln!("agent setup: {failed} step(s) failed; they run again at the next start");
+    }
+    stop_on_ctrl_c(&stop);
+    let scheduler = Scheduler::live_with_events(live, intake, sse_tx);
+    let result = Box::pin(Arc::new(scheduler).run(stop_rx)).await;
     let _ = stop.send(true);
     if let Some(server) = server {
-        // The server ends with the stop signal; a panic in it is not ours.
         let _ = server.await;
     }
     result

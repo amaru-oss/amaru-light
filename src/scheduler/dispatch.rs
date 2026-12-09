@@ -5,6 +5,7 @@ use crate::{
     dispatch::{self, QueueAction},
     signal::SignalEvent,
     ticket::{Origin, State},
+    web::events::SseEvent,
 };
 use anyhow::Result;
 use serde_json::json;
@@ -17,20 +18,41 @@ impl Scheduler {
     pub fn handle_signal(self: &Arc<Self>, event: &SignalEvent) -> Result<()> {
         let svc = self.svc();
         let Some(project) = svc.settings.project(&event.repo) else {
+            self.emit_sse_signal(event, None, None);
             return Ok(());
         };
         let rules = &project.rules;
         if rules.is_empty() {
+            self.emit_sse_signal(event, None, None);
             return Ok(());
         }
         self.apply_queue_actions(event)?;
         let Some(rule) = dispatch::match_rule(rules, event) else {
+            self.emit_sse_signal(event, None, None);
             return Ok(());
         };
         if rule.workflow == "ignore" {
+            self.emit_sse_signal(event, None, None);
             return Ok(());
         }
+        self.emit_sse_signal(event, Some(&rule.signal), Some(&rule.workflow));
         self.create_dispatched(event, &rule.workflow)
+    }
+
+    fn emit_sse_signal(
+        &self,
+        event: &SignalEvent,
+        rule: Option<&str>,
+        action: Option<&str>,
+    ) {
+        let signal_name = dispatch::signal_name(&event.signal);
+        let _ = self.sse_tx.send(SseEvent::Signal {
+            signal: signal_name.to_owned(),
+            repo: event.repo.clone(),
+            number: event.number,
+            rule: rule.map(str::to_owned),
+            action: action.map(str::to_owned),
+        });
     }
 
     fn create_dispatched(self: &Arc<Self>, event: &SignalEvent, workflow: &str) -> Result<()> {

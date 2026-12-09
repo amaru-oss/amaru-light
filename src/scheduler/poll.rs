@@ -5,6 +5,7 @@ use crate::{
     forge::{CheckRun, OpenPr, PrReview},
     scheduler::cache::{IssueState, PrState},
     signal,
+    web::events::SseEvent,
 };
 use anyhow::Result;
 
@@ -36,6 +37,7 @@ impl Scheduler {
         let mut events = signal::detect_pr_signals(repo, &old, &states);
         self.detect_disappeared(repo, &old, &states, &mut events)
             .await;
+        self.emit_pr_state_sse(repo, &old, &states);
         self.cache.set_prs(repo, states);
         self.emit(events);
         Ok(())
@@ -69,6 +71,27 @@ impl Scheduler {
     fn emit(&self, events: Vec<signal::SignalEvent>) {
         for event in events {
             let _ = self.signal_tx.send(event);
+        }
+    }
+
+    fn emit_pr_state_sse(&self, repo: &str, old: &[PrState], new: &[PrState]) {
+        for pr in new {
+            let prev = old.iter().find(|p| p.number == pr.number);
+            let changed = prev.is_none_or(|p| {
+                p.ci_status != pr.ci_status
+                    || p.approvals != pr.approvals
+                    || p.review_state != pr.review_state
+                    || p.mergeable != pr.mergeable
+                    || p.labels != pr.labels
+            });
+            if changed {
+                let _ = self.sse_tx.send(SseEvent::PrState {
+                    repo: repo.to_owned(),
+                    number: pr.number,
+                    ci_status: pr.ci_status.clone(),
+                    approvals: pr.approvals,
+                });
+            }
         }
     }
 

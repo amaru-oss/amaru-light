@@ -9,9 +9,11 @@
 
 use crate::{
     forge::TicketSource, lifecycle::Services, process, scheduler::log, settings::Settings,
+    web::events::SseEvent,
 };
 use anyhow::{Result, anyhow};
 use std::sync::{Arc, RwLock};
+use tokio::sync::broadcast;
 
 /// Builds the ticket trackers for a set of settings.
 pub type MakeSource = Box<dyn Fn(&Settings) -> Arc<dyn TicketSource> + Send + Sync>;
@@ -110,6 +112,21 @@ impl Live {
             .read()
             .map_err(|_| anyhow!("settings lock poisoned"))?
             .clone())
+    }
+
+    /// Set the SSE broadcast sender on the current services so that ticket
+    /// state transitions can push events to connected UI clients.
+    pub fn set_sse_sender(&self, tx: broadcast::Sender<SseEvent>) -> Result<()> {
+        let now = self.current();
+        let next = Arc::new(Services {
+            sse_tx: Some(tx),
+            ..Services::clone(&now)
+        });
+        *self
+            .current
+            .write()
+            .map_err(|_| anyhow!("services lock poisoned"))? = next;
+        Ok(())
     }
 }
 

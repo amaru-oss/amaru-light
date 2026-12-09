@@ -10,6 +10,7 @@ mod assets;
 mod browse;
 mod config;
 mod disk;
+pub mod events;
 mod profiles;
 mod roles;
 mod runtimes;
@@ -26,8 +27,9 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
+use events::SseEvent;
 use std::{net::SocketAddr, sync::Arc};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 /// The environment variable that holds the API token, if any.
 pub const TOKEN_ENV: &str = "AMARU_WEB_TOKEN";
@@ -46,6 +48,8 @@ struct Web {
     logins: Arc<Logins>,
     /// Runtime installs and uninstalls started from the page, by runtime.
     installs: Arc<Logins>,
+    /// Broadcast channel for SSE events pushed to connected clients.
+    events: broadcast::Sender<SseEvent>,
 }
 
 /// axum clones the state for each request: each clone takes the services
@@ -58,6 +62,7 @@ impl Clone for Web {
             token: self.token.clone(),
             logins: Arc::clone(&self.logins),
             installs: Arc::clone(&self.installs),
+            events: self.events.clone(),
         }
     }
 }
@@ -71,6 +76,10 @@ impl Web {
     }
 }
 
+/// The buffer size for the SSE broadcast channel: slow clients that fall
+/// behind lose events and can re-fetch current state via the browse API.
+const SSE_BUFFER: usize = 256;
+
 /// Build the routes for services that do not change, with `token`
 /// required by the API when set.
 pub fn router(svc: Arc<Services>, token: Option<String>) -> Router {
@@ -79,12 +88,24 @@ pub fn router(svc: Arc<Services>, token: Option<String>) -> Router {
 
 /// Build the routes, with `token` required by the API when set.
 pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
+    let (events, _) = broadcast::channel(SSE_BUFFER);
+    live_router_with_events(live, token, events)
+}
+
+/// Build the routes with an existing SSE broadcast sender, so the
+/// scheduler and the web server share the same channel.
+pub fn live_router_with_events(
+    live: Arc<Live>,
+    token: Option<String>,
+    events: broadcast::Sender<SseEvent>,
+) -> Router {
     let web = Web {
         svc: live.current(),
         live,
         token,
         logins: Arc::default(),
         installs: Arc::default(),
+        events,
     };
     let api = api::routes()
         .merge(runtimes::routes())
@@ -96,6 +117,7 @@ pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
         .merge(browse::routes())
         .merge(config::routes())
         .merge(setup::routes())
+        .merge(events::routes())
         .layer(middleware::from_fn_with_state(web.clone(), guard));
     assets::routes().merge(api).with_state(web)
 }
@@ -105,6 +127,7 @@ pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
 pub async fn start(
     live: Arc<Live>,
     mut stop: watch::Receiver<bool>,
+    events: broadcast::Sender<SseEvent>,
 ) -> Result<tokio::task::JoinHandle<()>> {
     let settings = Arc::clone(&live.current().settings);
     let listen = settings.daemon.web.listen.clone();
@@ -114,7 +137,7 @@ pub async fn start(
         .await
         .with_context(|| format!("cannot listen on {addr} (web.listen)"))?;
     log(&format!("web: http://{addr}"));
-    let app = live_router(live, token);
+    let app = live_router_with_events(live, token, events);
     Ok(tokio::spawn(async move {
         let server = axum::serve(listener, app).with_graceful_shutdown(async move {
             // A dropped sender also ends the server.
