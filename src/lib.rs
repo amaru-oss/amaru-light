@@ -10,6 +10,7 @@ pub mod checks;
 pub mod cleanup;
 pub mod configure;
 pub mod contract;
+pub mod cron;
 pub mod db;
 pub mod diagnostics;
 pub mod forge;

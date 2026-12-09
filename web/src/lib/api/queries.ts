@@ -13,6 +13,9 @@ import type {
   Account,
   Claimed,
   Cleaned,
+  CronJob,
+  CronJobSpec,
+  CronLog,
   DefaultAgentResult,
   Deleted,
   Info,
@@ -66,6 +69,8 @@ export const keys = {
   versions: (id: string) => ['resources', id, 'versions'] as const,
   profiles: ['profiles'] as const,
   worktrees: ['worktrees'] as const,
+  cronJobs: ['cron-jobs'] as const,
+  cronLogs: (id: number) => ['cron-logs', id] as const,
 }
 
 const runtimePath = (name: string) => `/api/runtimes/${encodeURIComponent(name)}`
@@ -474,3 +479,52 @@ export const projectCostsQuery = (repo: string, period?: string) =>
     },
     refetchInterval: POLL.list,
   })
+
+// --- Cron jobs ---
+
+export const cronJobsQuery = queryOptions({
+  queryKey: keys.cronJobs,
+  queryFn: () => api.get<CronJob[]>('/api/cron'),
+  refetchInterval: POLL.list,
+})
+
+export const cronLogsQuery = (id: number) =>
+  queryOptions({
+    queryKey: keys.cronLogs(id),
+    queryFn: () => api.get<CronLog[]>(`/api/cron/${id}/logs`),
+  })
+
+export function useCreateCronJob() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (spec: CronJobSpec) => api.post<CronJob>('/api/cron', spec),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.cronJobs }),
+  })
+}
+
+export function useUpdateCronJob(id: number) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (spec: CronJobSpec) => api.put<CronJob>(`/api/cron/${id}`, spec),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.cronJobs }),
+  })
+}
+
+export function useDeleteCronJob(id: number) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.delete<Deleted>(`/api/cron/${id}`),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.cronJobs }),
+  })
+}
+
+export function useTriggerCronJob(id: number) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.post<{ triggered: number }>(`/api/cron/${id}/run`),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: keys.cronJobs })
+      client.invalidateQueries({ queryKey: keys.cronLogs(id) })
+    },
+  })
+}

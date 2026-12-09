@@ -234,6 +234,7 @@ async fn run(live: Arc<Live>, intake: Intake, web: bool) -> Result<()> {
     if failed > 0 {
         eprintln!("agent setup: {failed} step(s) failed; they run again at the next start");
     }
+    start_cron(Arc::clone(&live), stop_rx.clone());
     let ctrl_c = stop.clone();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
@@ -248,6 +249,12 @@ async fn run(live: Arc<Live>, intake: Intake, web: bool) -> Result<()> {
         let _ = server.await;
     }
     result
+}
+
+fn start_cron(live: Arc<amaru_light::live::Live>, stop: watch::Receiver<bool>) {
+    tokio::spawn(async move {
+        amaru_light::cron::run(live, stop).await;
+    });
 }
 
 async fn claim(

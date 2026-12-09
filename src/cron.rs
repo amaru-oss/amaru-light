@@ -1,0 +1,365 @@
+//! A periodic task scheduler: standard cron expressions drive shell commands
+//! and agent sessions. The engine runs as a tokio task alongside the daemon
+//! scheduler, checking every minute which jobs are due.
+
+use crate::{
+    agent::{Agent, AgentEvent, Turn, Workplace},
+    db::CronJob,
+    forge::Target,
+    lifecycle::Services,
+    live::Live,
+    scheduler::log,
+    worktree::UPSTREAM_REMOTE,
+};
+use anyhow::Result;
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::sync::watch;
+
+/// How often the engine checks which jobs are due.
+const TICK: Duration = Duration::from_secs(60);
+
+/// Default log retention: logs older than this many days are pruned.
+const DEFAULT_RETENTION_DAYS: u64 = 7;
+
+/// Run the cron engine: every minute, check which enabled jobs are due and
+/// run them. Prune old logs on each tick. Stops when `stop` is set.
+pub async fn run(live: Arc<Live>, mut stop: watch::Receiver<bool>) {
+    loop {
+        let svc = live.current();
+        if let Err(e) = tick(&svc).await {
+            log(&format!("cron: tick failed: {e:#}"));
+        }
+        tokio::select! {
+            () = tokio::time::sleep(TICK) => {}
+            _ = stop.wait_for(|s| *s) => return,
+        }
+    }
+}
+
+/// One tick: check due jobs, run them, prune old logs.
+async fn tick(svc: &Services) -> Result<()> {
+    let now = chrono::Utc::now();
+    let jobs = svc.store.enabled_cron_jobs()?;
+    for job in &jobs {
+        if is_due(&job.schedule, &now)
+            && let Err(e) = run_job(svc, job).await
+        {
+            log(&format!("cron: job '{}' failed: {e:#}", job.name));
+        }
+    }
+    let cutoff = now - chrono::Duration::days(i64::try_from(DEFAULT_RETENTION_DAYS)?);
+    let pruned = svc.store.cron_prune_logs(&cutoff.to_rfc3339())?;
+    if pruned > 0 {
+        log(&format!("cron: pruned {pruned} old log entries"));
+    }
+    Ok(())
+}
+
+/// Run a single cron job now, from a manual trigger or the cron tick.
+pub async fn run_job_now(svc: &Services, job: &CronJob) -> Result<()> {
+    run_job(svc, job).await
+}
+
+type Output = (i32, String, String);
+
+fn fail(msg: impl Into<String>) -> Output {
+    (1, String::new(), msg.into())
+}
+
+fn job_config_str<'a>(job: &'a CronJob, key: &str) -> &'a str {
+    job.config[key].as_str().unwrap_or_default()
+}
+
+fn job_timeout(job: &CronJob) -> Duration {
+    Duration::from_secs(job.config["timeout"].as_u64().unwrap_or(30 * 60))
+}
+
+/// Resolve the target for a configured project.
+fn resolve_target(svc: &Services, repo: &str) -> Result<Target, Output> {
+    let project = svc
+        .settings
+        .project(repo)
+        .ok_or_else(|| fail(format!("{repo} is not a configured project")))?;
+    Ok(Target {
+        upstream: project.repo.clone(),
+        fork: project.fork.clone(),
+    })
+}
+
+/// Resolve the working directory for a cron job. When the job names a
+/// repo, sync its mirror and use it (or a persistent worktree when
+/// `worktree: true`); otherwise fall back to a generic directory.
+async fn working_dir(svc: &Services, job: &CronJob) -> Result<PathBuf, Output> {
+    let repo = job_config_str(job, "repo");
+    if repo.is_empty() {
+        let dir = svc.settings.state_dir().join("cron-sessions");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| fail(format!("cannot create session dir: {e:#}")))?;
+        return Ok(dir);
+    }
+    let target = resolve_target(svc, repo)?;
+    let mirror = svc
+        .workspace
+        .sync(&target)
+        .await
+        .map_err(|e| fail(format!("cannot sync {repo}: {e:#}")))?;
+    if !job.config["worktree"].as_bool().unwrap_or(false) {
+        return Ok(mirror);
+    }
+    let branch = format!("cron/{}", job.name.replace(' ', "-"));
+    svc.workspace
+        .create(&target, &branch, &format!("{UPSTREAM_REMOTE}/HEAD"))
+        .await
+        .map_err(|e| fail(format!("cannot create worktree for {repo}: {e:#}")))
+}
+
+/// Run a single cron job: log, execute, finish.
+async fn run_job(svc: &Services, job: &CronJob) -> Result<()> {
+    log(&format!("cron: running '{}'", job.name));
+    let log_id = svc.store.cron_log_start(job.id)?;
+    let dir = match working_dir(svc, job).await {
+        Ok(d) => d,
+        Err(out) => {
+            let (exit_code, stdout, stderr) = out;
+            svc.store
+                .cron_log_finish(log_id, exit_code, &stdout, &stderr)?;
+            return Ok(());
+        }
+    };
+    let (exit_code, stdout, stderr) = match job.job_type.as_str() {
+        "shell" => run_shell(job, &dir).await,
+        "session" => run_session(svc, job, &dir).await,
+        other => fail(format!("unknown job type: {other}")),
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    svc.store
+        .cron_log_finish(log_id, exit_code, &stdout, &stderr)?;
+    if exit_code != 0 {
+        log(&format!("cron: '{}' exited {exit_code}", job.name));
+    }
+    Ok(())
+}
+
+/// Run a shell command and capture its output.
+async fn run_shell(job: &CronJob, cwd: &PathBuf) -> Output {
+    let command = job_config_str(job, "command");
+    if command.is_empty() {
+        return fail("no command configured");
+    }
+    match tokio::time::timeout(
+        job_timeout(job),
+        tokio::process::Command::new("sh")
+            .args(["-c", command])
+            .current_dir(cwd)
+            .output(),
+    )
+    .await
+    {
+        Ok(Ok(output)) => {
+            let code = output.status.code().unwrap_or(-1);
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            (code, stdout, stderr)
+        }
+        Ok(Err(e)) => fail(format!("{e:#}")),
+        Err(_) => fail("timed out"),
+    }
+}
+
+/// Resolve the agent for a project.
+fn resolve_agent(svc: &Services, repo: &str) -> Result<Agent, Output> {
+    let project = svc
+        .settings
+        .project(repo)
+        .ok_or_else(|| fail(format!("{repo} is not a configured project")))?;
+    let name = svc
+        .default_agent(project)
+        .unwrap_or_else(|_| project.agent.clone());
+    let settings = svc
+        .settings
+        .agent(&name)
+        .map_err(|_| fail(format!("agent '{name}' is not defined")))?;
+    Ok(Agent::new(settings.clone()))
+}
+
+/// Run an agent turn and return the captured output.
+async fn exec_agent(job: &CronJob, agent: Agent, prompt: &str, cwd: &PathBuf) -> Output {
+    let turn = Turn {
+        prompt,
+        session: None,
+    };
+    let place = Workplace {
+        cwd,
+        timeout: job_timeout(job),
+        idle: None,
+        cancel: None,
+    };
+    let mut text = String::new();
+    let result = agent
+        .run(&turn, place, &mut |event| {
+            if let AgentEvent::Text(t) = event {
+                text.push_str(t);
+                text.push('\n');
+            }
+        })
+        .await;
+    finish_agent(result, text)
+}
+
+fn finish_agent(result: Result<crate::agent::TurnResult>, mut text: String) -> Output {
+    match result {
+        Ok(r) => {
+            if !r.text.is_empty() && text.is_empty() {
+                text = r.text;
+            }
+            let code = match r.exit {
+                Some(crate::process::Exit::Code(c)) => c,
+                _ if r.is_error => 1,
+                _ => 0,
+            };
+            (code, text, r.stderr)
+        }
+        Err(e) => (1, text, format!("{e:#}")),
+    }
+}
+
+/// Run an agent session with a prompt against a project.
+async fn run_session(svc: &Services, job: &CronJob, cwd: &PathBuf) -> Output {
+    let prompt = job_config_str(job, "prompt");
+    if prompt.is_empty() {
+        return fail("no prompt configured");
+    }
+    let repo = job_config_str(job, "repo");
+    if repo.is_empty() {
+        return fail("no repo configured");
+    }
+    let agent = match resolve_agent(svc, repo) {
+        Ok(a) => a,
+        Err(out) => return out,
+    };
+    exec_agent(job, agent, prompt, cwd).await
+}
+
+/// Whether `schedule` is due at `now`, to the minute.
+fn is_due(schedule: &str, now: &chrono::DateTime<chrono::Utc>) -> bool {
+    use chrono::Datelike;
+    use chrono::Timelike;
+    let fields: Vec<&str> = schedule.split_whitespace().collect();
+    if fields.len() != 5 {
+        return false;
+    }
+    let values = [
+        now.minute(),
+        now.hour(),
+        now.day(),
+        now.month(),
+        now.weekday().num_days_from_sunday(),
+    ];
+    fields
+        .iter()
+        .zip(values.iter())
+        .all(|(field, value)| matches_field(field, *value))
+}
+
+/// Whether one cron field matches a value.
+fn matches_field(field: &str, value: u32) -> bool {
+    if field == "*" {
+        return true;
+    }
+    if let Some(step) = field.strip_prefix("*/") {
+        return step
+            .parse::<u32>()
+            .is_ok_and(|s| s > 0 && value.is_multiple_of(s));
+    }
+    for part in field.split(',') {
+        if let Some((lo, hi)) = part.split_once('-') {
+            if let (Ok(lo), Ok(hi)) = (lo.parse::<u32>(), hi.parse::<u32>())
+                && value >= lo
+                && value <= hi
+            {
+                return true;
+            }
+        } else if part.parse::<u32>().is_ok_and(|v| v == value) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn utc(
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+    ) -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc
+            .with_ymd_and_hms(year, month, day, hour, minute, 0)
+            .unwrap()
+    }
+
+    #[test]
+    fn every_minute() {
+        assert!(is_due("* * * * *", &utc(2026, 1, 1, 0, 0)));
+        assert!(is_due("* * * * *", &utc(2026, 6, 15, 12, 30)));
+    }
+
+    #[test]
+    fn exact_minute_and_hour() {
+        assert!(is_due("0 3 * * *", &utc(2026, 1, 1, 3, 0)));
+        assert!(!is_due("0 3 * * *", &utc(2026, 1, 1, 4, 0)));
+        assert!(!is_due("0 3 * * *", &utc(2026, 1, 1, 3, 1)));
+    }
+
+    #[test]
+    fn step_expression() {
+        assert!(is_due("0 */6 * * *", &utc(2026, 1, 1, 0, 0)));
+        assert!(is_due("0 */6 * * *", &utc(2026, 1, 1, 6, 0)));
+        assert!(is_due("0 */6 * * *", &utc(2026, 1, 1, 12, 0)));
+        assert!(!is_due("0 */6 * * *", &utc(2026, 1, 1, 7, 0)));
+    }
+
+    #[test]
+    fn day_of_week() {
+        assert!(is_due("0 9 * * 1", &utc(2026, 1, 5, 9, 0)));
+        assert!(!is_due("0 9 * * 1", &utc(2026, 1, 6, 9, 0)));
+    }
+
+    #[test]
+    fn comma_separated() {
+        assert!(is_due("0,30 * * * *", &utc(2026, 1, 1, 0, 0)));
+        assert!(is_due("0,30 * * * *", &utc(2026, 1, 1, 0, 30)));
+        assert!(!is_due("0,30 * * * *", &utc(2026, 1, 1, 0, 15)));
+    }
+
+    #[test]
+    fn range() {
+        assert!(is_due("* 9-17 * * *", &utc(2026, 1, 1, 9, 0)));
+        assert!(is_due("* 9-17 * * *", &utc(2026, 1, 1, 17, 0)));
+        assert!(!is_due("* 9-17 * * *", &utc(2026, 1, 1, 18, 0)));
+    }
+
+    #[test]
+    fn invalid_schedule() {
+        assert!(!is_due("not cron", &utc(2026, 1, 1, 0, 0)));
+        assert!(!is_due("", &utc(2026, 1, 1, 0, 0)));
+    }
+
+    #[test]
+    fn field_matching() {
+        assert!(matches_field("*", 42));
+        assert!(matches_field("42", 42));
+        assert!(!matches_field("43", 42));
+        assert!(matches_field("*/5", 15));
+        assert!(!matches_field("*/5", 13));
+        assert!(matches_field("1,5,10", 5));
+        assert!(!matches_field("1,5,10", 3));
+        assert!(matches_field("1-5", 3));
+        assert!(!matches_field("1-5", 6));
+    }
+}
