@@ -1,4 +1,5 @@
 import { AlertOctagon, FileCode2, GitMerge, MessageCircle, MessagesSquare } from 'lucide-react'
+import { Markdown } from '@/components/app/markdown'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import type { Feedback, FeedbackKind, Ticket } from '@/lib/api/types'
@@ -31,7 +32,11 @@ function Item({ f, replied }: { f: Feedback; replied: boolean }) {
         ) : null}
         {replied ? <Badge tone="success">replied</Badge> : null}
       </div>
-      {f.body ? <p className="line-clamp-6 text-body-sm whitespace-pre-wrap">{f.body}</p> : null}
+      {f.body ? (
+        <div className="line-clamp-6">
+          <Markdown>{f.body}</Markdown>
+        </div>
+      ) : null}
     </li>
   )
 }

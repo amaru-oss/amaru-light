@@ -1,6 +1,7 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { LoaderCircle } from 'lucide-react'
+import { Markdown } from '@/components/app/markdown'
 import { ErrorState } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -40,15 +41,19 @@ function ActivityRow({ event }: { event: ProjectEvent }) {
           </span>
         ) : null}
         {v.text ? (
-          <span
-            className={cn(
-              'line-clamp-3 break-words',
-              TEXT[v.tone],
-              v.code && 'font-mono text-code',
-            )}
-          >
-            {v.text}
-          </span>
+          v.markdown ? (
+            <Markdown className={cn('line-clamp-3 break-words', TEXT[v.tone])}>{v.text}</Markdown>
+          ) : (
+            <span
+              className={cn(
+                'line-clamp-3 break-words',
+                TEXT[v.tone],
+                v.code && 'font-mono text-code',
+              )}
+            >
+              {v.text}
+            </span>
+          )
         ) : null}
         {v.detail ? <Detail text={v.detail} fold /> : null}
       </div>

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Clock, FastForward } from 'lucide-react'
+import { Markdown } from '@/components/app/markdown'
 import { Card } from '@/components/ui/card'
 import { pendingQuery } from '@/lib/api/queries'
 import { relative, stamp } from '@/lib/format'
@@ -24,7 +25,7 @@ export function PendingPanel({ id }: { id: number }) {
                   {relative(g.at)}
                 </time>
               </span>
-              <p className="text-body-sm whitespace-pre-wrap">{g.text}</p>
+              <Markdown>{g.text}</Markdown>
             </li>
           ))}
           {data.check_skips.map((s) => (
