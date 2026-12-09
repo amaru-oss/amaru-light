@@ -1,7 +1,9 @@
 //! CEL (Common Expression Language) engine for dispatch rule conditions.
 //!
 //! Wraps `cel-interpreter` to compile expressions at config load time and
-//! evaluate them against signal context at dispatch time.
+//! evaluate them against signal context at dispatch time.  Expressions are
+//! validated at compile time by running them against a sample context, so
+//! typos like `pr.lables` or a PR rule reading `issue.*` are caught early.
 
 use crate::scheduler::cache::{IssueState, PrState};
 use crate::signal::{Signal, SignalContext};
@@ -9,6 +11,13 @@ use anyhow::{Context as _, Result, bail};
 use cel_interpreter::{Context, Program, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Which signal context an expression will be evaluated against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExprScope {
+    Pr,
+    Issue,
+}
 
 pub struct CompiledExpr {
     source: String,
@@ -23,9 +32,23 @@ impl std::fmt::Debug for CompiledExpr {
     }
 }
 
-pub fn compile(expression: &str) -> Result<CompiledExpr> {
+/// Parse, then validate the expression against a sample context of the
+/// given scope.  Field typos and undeclared references fail here rather
+/// than at every dispatch-time evaluation.
+pub fn compile(expression: &str, scope: ExprScope) -> Result<CompiledExpr> {
     let program = Program::compile(expression)
         .map_err(|e| anyhow::anyhow!("CEL parse error in {expression:?}: {e}"))?;
+
+    let mut ctx = Context::default();
+    add_signal_var(&mut ctx, "VALIDATE");
+    match scope {
+        ExprScope::Pr => add_pr_vars(&mut ctx, &sample_pr()),
+        ExprScope::Issue => add_issue_vars(&mut ctx, &sample_issue()),
+    }
+    program
+        .execute(&ctx)
+        .map_err(|e| anyhow::anyhow!("CEL validation error in {expression:?}: {e}"))?;
+
     Ok(CompiledExpr {
         source: expression.to_owned(),
         program,
@@ -80,6 +103,11 @@ fn add_pr_vars(context: &mut Context<'_>, pr: &PrState) {
 }
 
 fn pr_to_cel_map(pr: &PrState) -> HashMap<String, Value> {
+    let mergeable_state = match pr.mergeable {
+        Some(true) => "clean",
+        Some(false) => "conflicting",
+        None => "unknown",
+    };
     HashMap::from([
         ("number".into(), Value::Int(pr.number.cast_signed())),
         ("title".into(), str_val(&pr.title)),
@@ -94,6 +122,7 @@ fn pr_to_cel_map(pr: &PrState) -> HashMap<String, Value> {
             "mergeable".into(),
             Value::Bool(pr.mergeable.unwrap_or(false)),
         ),
+        ("mergeable_state".into(), str_val(mergeable_state)),
         ("head_sha".into(), str_val(&pr.head_sha)),
         ("base_branch".into(), str_val(&pr.base_branch)),
         ("additions".into(), Value::Int(pr.additions.cast_signed())),
@@ -123,6 +152,33 @@ fn issue_to_cel_map(issue: &IssueState) -> HashMap<String, Value> {
         ),
         ("age_hours".into(), Value::Int(age_hours(&issue.created_at))),
     ])
+}
+
+fn sample_pr() -> PrState {
+    PrState {
+        number: 1,
+        title: "sample".into(),
+        author: "sample".into(),
+        labels: vec!["sample".into()],
+        ci_status: "pending".into(),
+        review_state: "pending".into(),
+        head_sha: "0000000".into(),
+        base_branch: "main".into(),
+        created_at: "2000-01-01T00:00:00Z".into(),
+        ..PrState::default()
+    }
+}
+
+fn sample_issue() -> IssueState {
+    IssueState {
+        number: 1,
+        title: "sample".into(),
+        author: "sample".into(),
+        labels: vec!["sample".into()],
+        assignee: Some("sample".into()),
+        milestone: Some("sample".into()),
+        created_at: "2000-01-01T00:00:00Z".into(),
+    }
 }
 
 fn age_hours(created_at: &str) -> i64 {
@@ -168,12 +224,12 @@ mod tests {
     }
 
     fn eval_pr(expression: &str, pr: &PrState) -> bool {
-        let expr = compile(expression).unwrap();
+        let expr = compile(expression, ExprScope::Pr).unwrap();
         evaluate(&expr, &Signal::Opened, &SignalContext::Pr(pr.clone())).unwrap()
     }
 
     fn eval_issue(expression: &str, issue: &IssueState) -> bool {
-        let expr = compile(expression).unwrap();
+        let expr = compile(expression, ExprScope::Issue).unwrap();
         evaluate(
             &expr,
             &Signal::IssueOpened,
@@ -182,17 +238,64 @@ mod tests {
         .unwrap()
     }
 
+    // -- compile-time validation tests --
+
     #[test]
     fn compile_invalid_expression_fails() {
-        let result = compile("((( invalid");
+        let result = compile("((( invalid", ExprScope::Pr);
         assert!(result.is_err());
     }
 
     #[test]
     fn compile_valid_expression_succeeds() {
-        let result = compile("1 + 1 == 2");
+        let result = compile("1 + 1 == 2", ExprScope::Pr);
         assert!(result.is_ok());
     }
+
+    #[test]
+    fn compile_rejects_typo_in_field_name() {
+        let result = compile("pr.lables.size() > 0", ExprScope::Pr);
+        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("lables"),
+            "error should name the bad field: {msg}"
+        );
+    }
+
+    #[test]
+    fn compile_rejects_unknown_pr_field() {
+        let result = compile("pr.nope == true", ExprScope::Pr);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn compile_rejects_pr_rule_reading_issue() {
+        let result = compile(r#"issue.labels.size() > 0"#, ExprScope::Pr);
+        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(msg.contains("issue"), "error should mention 'issue': {msg}");
+    }
+
+    #[test]
+    fn compile_rejects_issue_rule_reading_pr() {
+        let result = compile("pr.draft == false", ExprScope::Issue);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn compile_type_mismatch_does_not_fail_at_compile() {
+        // CEL is dynamically typed: `pr.approvals == "2"` parses and
+        // evaluates to false (int != string), so it compiles without
+        // error.  This is correct CEL behaviour.
+        let result = compile(r#"pr.approvals == "2""#, ExprScope::Pr);
+        assert!(result.is_ok());
+        let expr = result.unwrap();
+        let val = evaluate(&expr, &Signal::Opened, &SignalContext::Pr(test_pr())).unwrap();
+        assert!(!val);
+    }
+
+    // -- example expressions from #93 --
 
     #[test]
     fn issue_labels_exists() {
@@ -286,6 +389,8 @@ mod tests {
         assert!(!eval_pr(expr, &pr));
     }
 
+    // -- edge cases --
+
     #[test]
     fn empty_labels() {
         let expr = r#"issue.labels.exists(l, l == "amaru")"#;
@@ -319,9 +424,34 @@ mod tests {
     }
 
     #[test]
+    fn pr_mergeable_state_unknown_when_none() {
+        let expr = r#"pr.mergeable_state == "unknown""#;
+        let mut pr = test_pr();
+        pr.mergeable = None;
+        assert!(eval_pr(expr, &pr));
+    }
+
+    #[test]
+    fn pr_mergeable_state_clean() {
+        let expr = r#"pr.mergeable_state == "clean""#;
+        let pr = test_pr();
+        assert!(eval_pr(expr, &pr));
+    }
+
+    #[test]
+    fn pr_mergeable_state_conflicting() {
+        let expr = r#"pr.mergeable_state == "conflicting""#;
+        let mut pr = test_pr();
+        pr.mergeable = Some(false);
+        assert!(eval_pr(expr, &pr));
+    }
+
+    // -- signal and field access --
+
+    #[test]
     fn signal_name_is_available() {
         let expr = r#"signal.name == "OPENED""#;
-        let e = compile(expr).unwrap();
+        let e = compile(expr, ExprScope::Pr).unwrap();
         let result = evaluate(&e, &Signal::Opened, &SignalContext::Pr(test_pr())).unwrap();
         assert!(result);
     }
@@ -329,7 +459,7 @@ mod tests {
     #[test]
     fn signal_name_issue_opened() {
         let expr = r#"signal.name == "ISSUE_OPENED""#;
-        let e = compile(expr).unwrap();
+        let e = compile(expr, ExprScope::Issue).unwrap();
         let result = evaluate(
             &e,
             &Signal::IssueOpened,
@@ -341,7 +471,7 @@ mod tests {
 
     #[test]
     fn non_bool_result_is_error() {
-        let expr = compile("1 + 1").unwrap();
+        let expr = compile("1 + 1", ExprScope::Pr).unwrap();
         let result = evaluate(&expr, &Signal::Opened, &SignalContext::Pr(test_pr()));
         assert!(result.is_err());
     }
@@ -440,7 +570,7 @@ mod tests {
     #[test]
     fn complex_expression_combining_pr_and_signal() {
         let expr = r#"signal.name == "CI_GREEN" && pr.ci_status == "green" && pr.approvals >= 1"#;
-        let e = compile(expr).unwrap();
+        let e = compile(expr, ExprScope::Pr).unwrap();
         let result = evaluate(&e, &Signal::CiGreen, &SignalContext::Pr(test_pr())).unwrap();
         assert!(result);
     }
