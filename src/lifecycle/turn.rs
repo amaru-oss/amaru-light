@@ -8,6 +8,7 @@ use crate::{
     process::Exit,
     process::tail,
     ticket::Goal,
+    web::events::SseEvent,
 };
 use anyhow::Result;
 use serde_json::json;
@@ -87,7 +88,9 @@ impl Job<'_> {
         session: Option<&str>,
     ) -> Result<TurnResult> {
         let agent_name = agent;
-        let agent = Agent::new(self.resolved(agent, session)?.settings);
+        let resolved = self.resolved(agent, session)?;
+        let runtime = resolved.runtime.clone();
+        let agent = Agent::new(resolved.settings);
         let cwd = self.worktree()?;
         let place = Workplace {
             cwd: &cwd,
@@ -97,6 +100,7 @@ impl Job<'_> {
         };
         let how = session.map_or_else(|| "new session".to_owned(), |s| format!("session {s}"));
         self.log(&format!("{agent_name} turn started ({how})"));
+        self.emit_session("started", Some(&runtime));
         let mut notice = String::new();
         let result = agent
             .run(&Turn { prompt, session }, place, &mut |event| {
@@ -104,7 +108,18 @@ impl Job<'_> {
             })
             .await?;
         self.record_turn(agent_name, &result)?;
+        self.emit_session("ended", Some(&runtime));
         Ok(result)
+    }
+
+    fn emit_session(&self, event: &str, runtime: Option<&str>) {
+        if let Some(tx) = &self.svc.sse_tx {
+            let _ = tx.send(SseEvent::Session {
+                ticket_id: self.ticket.id,
+                runtime: runtime.map(str::to_owned),
+                event: event.to_owned(),
+            });
+        }
     }
 
     /// Log and record one event of a running turn. `notice` is the latest

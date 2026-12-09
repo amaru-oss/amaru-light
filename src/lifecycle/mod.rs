@@ -23,11 +23,13 @@ use crate::{
     prompts::Prompts,
     settings::{ProjectSettings, SelfReview, Settings},
     ticket::{State, Ticket},
+    web::events::SseEvent,
     worktree::Workspace,
 };
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::{fmt, path::PathBuf, sync::Arc};
+use tokio::sync::broadcast;
 
 pub use graph::{answer, run_graph, start as start_run, sync_run};
 pub use resolve::Resolved;
@@ -50,6 +52,8 @@ pub struct Services {
     pub prompts: Prompts,
     /// Whether each agent is signed in, as the scheduler last checked.
     pub sign_ins: Arc<SignIns>,
+    /// SSE broadcast sender for pushing real-time events to the UI.
+    pub sse_tx: Option<broadcast::Sender<SseEvent>>,
 }
 
 impl fmt::Debug for Services {
@@ -283,6 +287,15 @@ impl<'a> Job<'a> {
         let from = self.ticket.state;
         if from != next {
             self.log(&format!("{from} -> {next}"));
+            if let Some(tx) = &self.svc.sse_tx {
+                let _ = tx.send(SseEvent::Ticket {
+                    ticket_id: self.ticket.id,
+                    repo: self.ticket.repo.clone(),
+                    number: self.ticket.number,
+                    from: from.to_string(),
+                    to: next.to_string(),
+                });
+            }
         }
         self.ticket.state = next;
         self.save()?;

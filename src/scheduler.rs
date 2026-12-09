@@ -1,7 +1,13 @@
 //! The daemon loop: claim work, keep tickets moving, watch pull requests.
 
-use crate::{db::now, forge::Issue, lifecycle::Services, live::Live};
+pub mod cache;
+
+use crate::{
+    db::now, forge::Issue, lifecycle::Services, live::Live, signal::SignalEvent,
+    web::events::SseEvent,
+};
 use anyhow::Result;
+use cache::RepoCache;
 use std::{
     collections::HashMap,
     sync::{
@@ -10,7 +16,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, broadcast, watch};
 
 /// How long a ticket rests after each error in a row before it is tried
 /// again: an API outage, a rate limit or a dropped connection usually passes
@@ -55,6 +61,12 @@ pub struct Scheduler {
     /// The pauses between retries; tests shorten them.
     retry_pauses: Vec<Duration>,
     intake: Intake,
+    /// In-memory cache of open PRs and issues, shared with the web API.
+    cache: RepoCache,
+    /// Broadcast channel for signals detected between poll cycles.
+    signal_tx: broadcast::Sender<SignalEvent>,
+    /// Broadcast channel for SSE events pushed to connected UI clients.
+    sse_tx: broadcast::Sender<SseEvent>,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -93,7 +105,19 @@ impl Scheduler {
 
     /// A scheduler that follows the settings as they change.
     pub fn live(live: Arc<Live>, intake: Intake) -> Self {
+        let (sse_tx, _) = broadcast::channel(256);
+        Self::live_with_events(live, intake, sse_tx)
+    }
+
+    /// A scheduler with an existing SSE broadcast sender, so the web
+    /// server and the scheduler share the same channel.
+    pub fn live_with_events(
+        live: Arc<Live>,
+        intake: Intake,
+        sse_tx: broadcast::Sender<SseEvent>,
+    ) -> Self {
         let slots = live.current().settings.daemon.max_parallel;
+        let (signal_tx, _) = broadcast::channel(256);
         Self {
             live,
             slots: Arc::new(Semaphore::new(slots)),
@@ -102,7 +126,25 @@ impl Scheduler {
             errors: Arc::default(),
             retry_pauses: RETRY_PAUSES.to_vec(),
             intake,
+            cache: RepoCache::new(),
+            signal_tx,
+            sse_tx,
         }
+    }
+
+    /// The SSE broadcast sender, for sharing with the web server.
+    pub const fn sse_sender(&self) -> &broadcast::Sender<SseEvent> {
+        &self.sse_tx
+    }
+
+    /// The in-memory cache of open PRs and issues.
+    pub const fn cache(&self) -> &RepoCache {
+        &self.cache
+    }
+
+    /// Subscribe to signals emitted after each poll cycle.
+    pub fn subscribe(&self) -> broadcast::Receiver<SignalEvent> {
+        self.signal_tx.subscribe()
     }
 
     /// The services as they are now.
@@ -158,6 +200,9 @@ impl Scheduler {
     async fn poll(self: &Arc<Self>) -> Result<()> {
         self.check_agents().await;
         self.claim_new().await?;
+        if let Err(e) = self.poll_prs().await {
+            log(&format!("PR polling failed: {e:#}"));
+        }
         for ticket in self.svc().store.unfinished()? {
             if let Err(e) = Box::pin(self.maintain(ticket)).await {
                 log(&format!("ticket update failed: {e:#}"));
@@ -208,8 +253,10 @@ impl Scheduler {
     }
 }
 
+mod dispatch;
 mod intake;
 mod maintain;
+mod poll;
 mod run;
 mod sign_in;
 
