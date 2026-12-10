@@ -125,12 +125,13 @@ data, and a request without an answer fails the run.
 
 The page's code is treated as untrusted: its committed `web/` folder is
 piped into a container volume, its dependencies install without their
-install scripts, without its `.npmrc` and only from the npm registry, and
-the page is built and captured without network access and without any
-host folder; a last container copies out only the PNG files. The Makefile
-and `scripts/screenshots.sh` themselves run on the host, so when you run
-it on a pull request's branch, check that the pull request does not change
-them.
+install scripts and without its `.npmrc`, and the run stops if
+`package.json` or `package-lock.json` names a package from anywhere but the
+npm registry; the page is built and captured without network access and
+without any host folder; a last container copies out only the PNG files.
+The Makefile and `scripts/screenshots.sh` themselves run on the host, so
+when you run it on a pull request's branch, check that the pull request
+does not change them.
 
 After reviewing the pull request, check out its branch and run
 `make screenshots`, then
