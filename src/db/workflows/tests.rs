@@ -25,14 +25,20 @@ fn spec(name: &str) -> WorkflowSpec {
 fn seeds_the_default_workflow_once() {
     let (dir, store) = store();
     let all = store.workflows(None).unwrap();
-    assert_eq!(all.len(), 1);
-    assert!(all[0].builtin);
-    assert_eq!(all[0].published, Some(1));
-    assert_eq!(all[0].draft, None);
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|w| w.builtin));
+    let names: Vec<_> = all.iter().map(|w| w.name.as_str()).collect();
+    assert!(names.contains(&"Default"));
+    assert!(names.contains(&"Fix CI"));
+    assert!(
+        all.iter()
+            .all(|w| w.published == Some(1) && w.draft.is_none())
+    );
     drop(store);
     let again = Store::open(&dir.path().join("state/amaru.db")).unwrap();
-    assert_eq!(again.workflows(None).unwrap().len(), 1);
+    assert_eq!(again.workflows(None).unwrap().len(), 2);
     assert!(again.archive_workflow(builtin::DEFAULT_ID).is_err());
+    assert!(again.archive_workflow(builtin::FIX_CI_ID).is_err());
 }
 
 #[test]
@@ -111,7 +117,7 @@ fn lists_a_projects_own_and_shared_workflows() {
         .into_iter()
         .map(|w| w.name)
         .collect();
-    assert_eq!(names, ["Default", "Mine"]);
+    assert_eq!(names, ["Default", "Fix CI", "Mine"]);
 }
 
 #[test]

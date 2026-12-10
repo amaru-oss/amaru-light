@@ -121,6 +121,7 @@ pub enum Origin {
     Manual,
     Milestone,
     Autonomous,
+    Signal,
 }
 
 /// Where an agent session lives: see `Ticket::session_pin`.

@@ -1,7 +1,12 @@
 //! The daemon loop: claim work, keep tickets moving, watch pull requests.
 
-use crate::{db::now, forge::Issue, lifecycle::Services, live::Live};
+pub mod cache;
+
+use crate::{
+    db::now, fixci::FixAttempts, forge::Issue, lifecycle::Services, live::Live, signal::SignalEvent,
+};
 use anyhow::Result;
+use cache::RepoCache;
 use std::{
     collections::HashMap,
     sync::{
@@ -10,7 +15,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, broadcast, watch};
 
 /// How long a ticket rests after each error in a row before it is tried
 /// again: an API outage, a rate limit or a dropped connection usually passes
@@ -55,6 +60,12 @@ pub struct Scheduler {
     /// The pauses between retries; tests shorten them.
     retry_pauses: Vec<Duration>,
     intake: Intake,
+    /// In-memory cache of open PRs and issues, shared with the web API.
+    cache: RepoCache,
+    /// Broadcast channel for signals detected between poll cycles.
+    signal_tx: broadcast::Sender<SignalEvent>,
+    /// Fix-CI attempt tracking per (repo, pr_number, head_sha).
+    fix_attempts: FixAttempts,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -94,6 +105,7 @@ impl Scheduler {
     /// A scheduler that follows the settings as they change.
     pub fn live(live: Arc<Live>, intake: Intake) -> Self {
         let slots = live.current().settings.daemon.max_parallel;
+        let (signal_tx, _) = broadcast::channel(256);
         Self {
             live,
             slots: Arc::new(Semaphore::new(slots)),
@@ -102,7 +114,25 @@ impl Scheduler {
             errors: Arc::default(),
             retry_pauses: RETRY_PAUSES.to_vec(),
             intake,
+            cache: RepoCache::new(),
+            signal_tx,
+            fix_attempts: FixAttempts::new(),
         }
+    }
+
+    /// The in-memory cache of open PRs and issues.
+    pub const fn cache(&self) -> &RepoCache {
+        &self.cache
+    }
+
+    /// Fix-CI attempt tracker.
+    pub const fn fix_attempts(&self) -> &FixAttempts {
+        &self.fix_attempts
+    }
+
+    /// Subscribe to signals emitted after each poll cycle.
+    pub fn subscribe(&self) -> broadcast::Receiver<SignalEvent> {
+        self.signal_tx.subscribe()
     }
 
     /// The services as they are now.
@@ -158,6 +188,9 @@ impl Scheduler {
     async fn poll(self: &Arc<Self>) -> Result<()> {
         self.check_agents().await;
         self.claim_new().await?;
+        if let Err(e) = self.poll_prs().await {
+            log(&format!("PR polling failed: {e:#}"));
+        }
         for ticket in self.svc().store.unfinished()? {
             if let Err(e) = Box::pin(self.maintain(ticket)).await {
                 log(&format!("ticket update failed: {e:#}"));
@@ -234,8 +267,10 @@ impl Scheduler {
     }
 }
 
+mod dispatch;
 mod intake;
 mod maintain;
+mod poll;
 mod run;
 mod sign_in;
 

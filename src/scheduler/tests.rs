@@ -667,3 +667,29 @@ async fn a_closed_external_pr_does_not_satisfy_a_dependency() {
     // has only a closed PR, not an open one.
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }
+
+#[tokio::test]
+async fn fix_ci_ticket_runs_the_fix_ci_workflow() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(5, |_| {});
+    let ticket = crate::fixci::trigger(&fake.svc, "me/app", 5).await.unwrap();
+    let id = ticket.id;
+    assert_eq!(ticket.reason.as_deref(), Some("dispatch:fix-ci"));
+    let scheduler = scheduler(&fake, Intake::Manual);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let ticket = fake.svc.store.get(id).unwrap().unwrap();
+    assert_eq!(ticket.state, State::Done);
+    let events = kinds(&fake, id);
+    assert!(events.contains(&"RUN_STARTED".to_owned()), "{events:?}");
+    let (last, _) = fake
+        .svc
+        .store
+        .runs(&crate::db::RunQuery {
+            ticket: Some(id),
+            limit: 1,
+            ..crate::db::RunQuery::default()
+        })
+        .unwrap();
+    assert_eq!(last[0].workflow_id, "fix-ci");
+}

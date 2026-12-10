@@ -19,9 +19,11 @@ impl Job<'_> {
             return Ok(State::Cancelled);
         }
         self.choose_goal(&issue.labels);
-        self.ticket.title = issue.title;
-        self.ticket.body = issue.body;
-        self.ticket.key = issue.key;
+        (self.ticket.title, self.ticket.body, self.ticket.key) =
+            (issue.title, issue.body, issue.key);
+        if self.ticket.reason.as_deref() == Some("dispatch:fix-ci") {
+            return self.prepare_fix_ci(&repo, number).await;
+        }
         self.ticket.branch = Some(self.branch_name());
         self.ticket.reason = waiting_for(self.svc, self.project, &issue.blocked_by).await?;
         if let Some(reason) = &self.ticket.reason {
@@ -38,6 +40,21 @@ impl Job<'_> {
             format!("Amaru is working on this issue on branch `{branch}`.")
         };
         self.svc.source.comment(&repo, number, &note).await?;
+        Ok(State::Preparing)
+    }
+
+    async fn prepare_fix_ci(&mut self, repo: &str, number: u64) -> Result<State> {
+        if self.ticket.branch.is_none() {
+            self.ticket.branch = Some(self.branch_name());
+        }
+        if self.ticket.base.is_none() {
+            self.ticket.base = Some(self.project.base_branch.clone());
+        }
+        self.start_run(crate::workflow::builtin::FIX_CI_ID)?;
+        try_label(self.svc, &mut self.ticket, WORKING_LABEL).await;
+        let branch = self.ticket.branch.clone().unwrap_or_default();
+        let note = format!("Amaru is fixing the CI failure on branch `{branch}`.");
+        self.svc.source.comment(repo, number, &note).await?;
         Ok(State::Preparing)
     }
 
