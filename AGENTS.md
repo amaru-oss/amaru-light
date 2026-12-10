@@ -60,3 +60,64 @@ cd web && npm run format      # fix web formatting (Prettier)
 - A new setting needs an entry in the example files (`examples/`), which the tests load.
 - When running tests from an agent session, unset `CLAUDE_CONFIG_DIR` and
   `CODEX_HOME` first so the tests cannot touch the session's agent settings.
+
+## UI and Design Guidelines
+
+When a pull request includes UI changes, all applicable guidelines in this section must be followed.
+
+### Design consistency
+
+- Strictly follow the existing design system. Never invent colors, typography, spacing, shadows, border radii, or other design tokens.
+- Reuse existing design tokens, styles, and components whenever possible.
+- If a required design token or component does not exist, evaluate whether the existing design system can accommodate the requirement before introducing anything new.
+- New UI components must be implemented in the application and added to `design/amaru-light.pen`, following the existing design system and component conventions.
+- Document new components and their variants, states, and usage conventions as appropriate.
+- Preserve visual consistency across existing screens and components.
+
+### Pencil design file
+
+- The canonical Pencil design file is `design/amaru-light.pen`.
+- Keep `design/amaru-light.pen` synchronized with the implemented UI.
+- When introducing new components or significantly changing existing UI, update the corresponding designs in `design/amaru-light.pen` using [Pencil](https://www.pen.dev/).
+- Pencil can be used in either headless or graphical mode, depending on the available environment and workflow.
+- Never create duplicate Pencil files or alternative design files elsewhere in the repository.
+- Updating `design/amaru-light.pen` is recommended but is not a merge blocker.
+- If the design file is not updated as part of the pull request, create a follow-up GitHub issue describing the required design synchronization work. Reference that issue in the pull request.
+
+### Pull request screenshots
+
+- Pull requests containing UI changes must include screenshots demonstrating the changes in the PR description.
+- Include screenshots of all relevant screens and states affected by the implementation.
+- Prefer screenshots that show both the changed UI and its surrounding context.
+- Use GitHub CLI to attach screenshot files when appropriate, following the [GitHub CLI documentation on attaching files](https://docs.github.com/en/github-cli/github-cli/attaching-files-with-github-cli).
+- Ensure screenshots accurately represent the final implementation.
+- Do not include screenshots containing sensitive information, credentials, tokens, or real user data.
+
+### Component states and responsiveness
+
+- New components must account for all relevant interaction states, including loading, empty, error, disabled, hover, focus, and active states, where applicable.
+- Ensure UI changes preserve accessibility and keyboard navigation.
+- Maintain responsive behavior across supported screen sizes, especially desktop and mobile.
+- Reuse existing responsive patterns and breakpoints instead of introducing arbitrary values.
+
+### Frontend dependencies
+
+- Avoid adding frontend dependencies unless they provide clear and necessary value.
+- Before introducing a dependency, check whether the requirement can be satisfied with existing libraries, components, browser APIs, or project utilities.
+- Prefer native platform capabilities and existing project dependencies over introducing new packages.
+- Avoid dependencies that duplicate existing functionality.
+- Any new dependency must have a clear justification in the pull request.
+
+### Asset format preference
+
+When selecting or introducing visual assets, prefer the following formats, in order:
+
+1. **SVG** — preferred for icons, logos, illustrations, and scalable vector graphics.
+2. **WebP** — preferred for photographic and raster images where vector graphics are not suitable.
+3. **PNG** — use when lossless raster quality, transparency, or compatibility is required.
+4. **JPEG/JPG** — use primarily for photographs when the alternatives are not appropriate.
+
+- Prefer vector assets whenever possible.
+- Optimize raster assets for web delivery.
+- Avoid unnecessarily large assets and redundant image formats.
+- Do not replace existing assets or introduce new ones without considering their impact on bundle size and visual quality.
