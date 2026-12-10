@@ -37,7 +37,7 @@ web-check:
 ## Screenshots of the checked-out commit's web page, with made-up data;
 ## PR=n takes a pull request's head, REF=rev another commit.
 screenshots:
-	RUNTIME="$(RUNTIME)" ./scripts/screenshots.sh "$(or $(PR),$(REF),HEAD)"
+	RUNTIME="$(RUNTIME)" ./scripts/screenshots.sh $(if $(PR),--pr "$(PR)","$(or $(REF),HEAD)")
 
 ## Post the screenshots on a pull request after reviewing it.
 attach-screenshots:

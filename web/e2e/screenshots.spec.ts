@@ -65,7 +65,12 @@ for (const screen of SCREENS.filter((s) => !only || only.includes(s.name))) {
         height: Math.max(variant.viewport.height, height),
       })
       // Let the page lay itself out again at the new size.
-      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))))
+      await page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done(null))),
+          ),
+      )
       await page.screenshot({
         path: `screenshots/${screen.name}-${variant.name}.png`,
         animations: 'disabled',
