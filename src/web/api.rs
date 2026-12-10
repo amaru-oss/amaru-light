@@ -17,7 +17,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -43,6 +43,8 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/tickets/{id}/cancel", post(cancel))
         .route("/api/tickets/{id}/agent", post(choose_agent))
         .route("/api/projects/agent", post(default_agent))
+        .route("/api/resolve", get(resolve))
+        .route("/api/prs/{owner}/{name}/{number}/adopt", delete(drop_pr))
 }
 
 /// An error with the HTTP status it maps to.
@@ -70,6 +72,10 @@ impl ApiError {
 
     fn not_found(id: i64) -> Self {
         Self(StatusCode::NOT_FOUND, format!("no ticket {id}"))
+    }
+
+    fn bad(message: &str) -> Self {
+        Self(StatusCode::BAD_REQUEST, message.to_owned())
     }
 }
 
@@ -395,6 +401,116 @@ struct DefaultAgentBody {
     /// Empty or missing: back to the agent in the project file.
     #[serde(default)]
     agent: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolveQuery {
+    #[serde(rename = "ref")]
+    reference: String,
+}
+
+async fn gh_login(web: &Web) -> Option<String> {
+    static LOGIN: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    LOGIN
+        .get_or_try_init(|| async {
+            let gh = &web.svc.settings.daemon.gh;
+            let cwd = std::env::temp_dir();
+            crate::process::capture(
+                gh,
+                &["api", "user", "--jq", ".login"],
+                &cwd,
+                std::time::Duration::from_secs(10),
+            )
+            .await
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .ok_or(())
+        })
+        .await
+        .ok()
+        .cloned()
+}
+
+async fn enrich(web: &Web, repo: &str, number: u64, r: &mut crate::forge::ResolvedRef) {
+    use crate::forge::RefKind;
+    if r.kind == RefKind::PullRequest && !r.author.is_empty() {
+        enrich_pr(web, repo, number, r).await;
+    }
+    if r.kind == RefKind::Issue {
+        enrich_issue(web, repo, number, r).await;
+    }
+}
+
+async fn enrich_pr(web: &Web, repo: &str, number: u64, r: &mut crate::forge::ResolvedRef) {
+    let me = web
+        .svc
+        .settings
+        .daemon
+        .bot_login
+        .clone()
+        .or(gh_login(web).await);
+    if let Some(me) = me {
+        r.external = !r.author.eq_ignore_ascii_case(&me);
+    }
+    if r.external
+        && let Ok(pr) = web.svc.forge.pr(repo, number).await
+    {
+        r.maintainer_can_modify = pr.maintainer_can_modify;
+    }
+}
+
+async fn enrich_issue(web: &Web, repo: &str, number: u64, r: &mut crate::forge::ResolvedRef) {
+    let Ok(prs) = web.svc.forge.prs_for_issue(repo, number).await else {
+        return;
+    };
+    let open: Vec<_> = prs.into_iter().filter(|pr| pr.open).collect();
+    r.existing_prs = open.iter().map(|pr| pr.number).collect();
+    let push_repo = web
+        .svc
+        .settings
+        .project(repo)
+        .and_then(|p| p.fork.as_deref())
+        .unwrap_or(repo);
+    for pr in &open {
+        let same = pr.head_repo.is_empty() || pr.head_repo.eq_ignore_ascii_case(push_repo);
+        let can = same
+            || web.svc.forge.can_push(&pr.head_repo).await
+            || (pr.maintainer_can_modify && web.svc.forge.can_push(repo).await);
+        if can {
+            r.can_adopt = true;
+            return;
+        }
+    }
+}
+
+async fn resolve(State(web): State<Web>, Query(q): Query<ResolveQuery>) -> Response {
+    let Some(parsed) = crate::app::parse_reference(&q.reference) else {
+        return ApiError::bad("Invalid reference. Use owner/name#42 or a GitHub URL.")
+            .into_response();
+    };
+    if web.svc.settings.project(&parsed.repo).is_none() {
+        return ApiError::bad(&format!("{} is not a configured project", parsed.repo))
+            .into_response();
+    }
+    match web.svc.source.resolve(&parsed.repo, parsed.number).await {
+        Ok(mut r) => {
+            enrich(&web, &parsed.repo, parsed.number, &mut r).await;
+            Json(r).into_response()
+        }
+        Err(e) => ApiError::rejected(&e).into_response(),
+    }
+}
+
+async fn drop_pr(
+    State(web): State<Web>,
+    Path((owner, name, number)): Path<(String, String, u64)>,
+) -> ApiResult<TicketView> {
+    let repo = format!("{owner}/{name}");
+    let ticket = actions::drop_pr(&web.svc, &repo, number)
+        .await
+        .map_err(|e| ApiError::rejected(&e))?;
+    Ok(Json(load(&web, ticket.id)?))
 }
 
 async fn default_agent(

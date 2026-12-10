@@ -135,6 +135,70 @@ fn edges() -> Vec<Edge> {
     edges
 }
 
+pub const ADOPT_ID: &str = "adopt";
+pub const ADOPT_NAME: &str = "Adopt";
+pub const ADOPT_DESCRIPTION: &str = "Take ownership of an existing pull request and shepherd it through checks and review to merge.";
+
+/// Where the designer draws each step of the adopt workflow.
+fn adopt_place(id: &str) -> Position {
+    let (x, y) = match id {
+        "run_checks" => (0.0, 0.0),
+        "publish" => (300.0, 0.0),
+        "await_review" => (600.0, 0.0),
+        "review_result" => (900.0, 0.0),
+        "merged" => (1200.0, -130.0),
+        "closed" => (1200.0, 0.0),
+        _ => (1200.0, 130.0),
+    };
+    Position { x, y }
+}
+
+fn adopt_node(id: &str, name: &str, kind: NodeKind) -> Node {
+    Node {
+        id: id.into(),
+        name: name.into(),
+        description: String::new(),
+        position: adopt_place(id),
+        kind,
+    }
+}
+
+/// The built-in Adopt workflow: checks, publish, review loop — no implement step.
+pub fn adopt_graph() -> Graph {
+    use SystemAction::{AddressReview, AwaitReview, Publish, RunChecks};
+
+    let end = |result| NodeKind::Terminal(TerminalStep { result });
+    let nodes = vec![
+        adopt_node("run_checks", "Run checks", system(RunChecks, None)),
+        adopt_node("publish", "Publish", system(Publish, None)),
+        adopt_node("await_review", "Await review", system(AwaitReview, None)),
+        adopt_node("review_result", "Review result", NodeKind::Condition),
+        adopt_node(
+            "address_review",
+            "Address review",
+            system(AddressReview, Some(50)),
+        ),
+        adopt_node("merged", "Merged", end(TerminalResult::Success)),
+        adopt_node("closed", "Closed", end(TerminalResult::Cancelled)),
+    ];
+
+    let edges = vec![
+        edge("run_checks", "publish", None),
+        edge("publish", "await_review", None),
+        edge("await_review", "review_result", None),
+        edge("review_result", "address_review", review_is("changes")),
+        edge("review_result", "closed", review_is("closed")),
+        edge("review_result", "merged", None),
+        edge("address_review", "run_checks", None),
+    ];
+
+    Graph {
+        start: "run_checks".into(),
+        nodes,
+        edges,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,5 +207,10 @@ mod tests {
     #[test]
     fn the_default_workflow_is_valid() {
         assert_eq!(validate(&default_graph(), &|_| true), vec![]);
+    }
+
+    #[test]
+    fn the_adopt_workflow_is_valid() {
+        assert_eq!(validate(&adopt_graph(), &|_| true), vec![]);
     }
 }

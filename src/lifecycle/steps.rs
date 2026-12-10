@@ -13,10 +13,22 @@ use anyhow::{Context, Result};
 impl Job<'_> {
     /// Read the issue, pick the branch and its base, and announce the work.
     pub(super) async fn prepare(&mut self) -> Result<State> {
+        if self.ticket.origin == crate::ticket::Origin::Adopted {
+            return self.prepare_adopted().await;
+        }
+        self.prepare_issue().await
+    }
+
+    async fn prepare_issue(&mut self) -> Result<State> {
         let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
         let issue = self.svc.source.issue(&repo, number).await?;
         if !issue.open {
             return Ok(State::Cancelled);
+        }
+        if self.ticket.origin == crate::ticket::Origin::Manual
+            && let Some(state) = self.try_adopt_existing(number).await?
+        {
+            return Ok(state);
         }
         self.choose_goal(&issue.labels);
         self.ticket.title = issue.title;
@@ -32,14 +44,101 @@ impl Job<'_> {
         self.choose_base(&issue.blocked_by)?;
         self.start_mapped(&issue.labels)?;
         try_label(self.svc, &mut self.ticket, WORKING_LABEL).await;
+        self.announce_issue(&repo, number).await?;
+        Ok(State::Preparing)
+    }
+
+    async fn announce_issue(&self, repo: &str, number: u64) -> Result<()> {
         let branch = self.ticket.branch.clone().unwrap_or_default();
         let note = if self.ticket.goal == Goal::Analyze {
             "Amaru is analyzing this issue.".to_owned()
         } else {
             format!("Amaru is working on this issue on branch `{branch}`.")
         };
-        self.svc.source.comment(&repo, number, &note).await?;
+        self.svc.source.comment(repo, number, &note).await
+    }
+
+    async fn any_pr_for_issue(&self, number: u64) -> Option<crate::forge::PullRequest> {
+        self.svc
+            .forge
+            .prs_for_issue(&self.ticket.repo, number)
+            .await
+            .ok()?
+            .into_iter()
+            .find(|pr| pr.open)
+    }
+
+    async fn try_adopt_existing(&mut self, number: u64) -> Result<Option<State>> {
+        let Some(pr) = self.any_pr_for_issue(number).await else {
+            return Ok(None);
+        };
+        if self.can_push_to_pr(&pr).await {
+            return self.adopt_existing_pr(pr).await.map(Some);
+        }
+        self.log(&format!(
+            "PR #{} from {} addresses this issue but the daemon cannot push there; implementing from scratch",
+            pr.number, pr.head_repo
+        ));
+        Ok(None)
+    }
+
+    async fn can_push_to_pr(&self, pr: &crate::forge::PullRequest) -> bool {
+        let push_repo = self.project.fork.as_deref().unwrap_or(&self.project.repo);
+        if pr.head_repo.is_empty() || pr.head_repo.eq_ignore_ascii_case(push_repo) {
+            return true;
+        }
+        self.svc.forge.can_push(&pr.head_repo).await
+            || (pr.maintainer_can_modify && self.svc.forge.can_push(&self.project.repo).await)
+    }
+
+    async fn adopt_existing_pr(&mut self, pr: crate::forge::PullRequest) -> Result<State> {
+        self.log(&format!("adopting existing PR #{}", pr.number));
+        self.ticket.pr_number = Some(pr.number);
+        self.ticket.origin = crate::ticket::Origin::Adopted;
+        let branch = format!("{}adopt-{}", self.project.branch_prefix, pr.number);
+        self.ticket.branch = Some(branch);
+        self.ticket.base = Some(self.project.base_branch.clone());
+        let push_repo = self.project.fork.as_deref().unwrap_or(&self.project.repo);
+        if !pr.head_repo.is_empty() && !pr.head_repo.eq_ignore_ascii_case(push_repo) {
+            self.ticket.push_to = Some(pr.head_repo.clone());
+        }
+        self.save()?;
+        self.start_adopt_workflow()?;
         Ok(State::Preparing)
+    }
+
+    /// Prepare an adopted PR: the branch and PR already exist; start the
+    /// adopt workflow and move to preparing the worktree.
+    async fn prepare_adopted(&mut self) -> Result<State> {
+        let pr_number = self
+            .ticket
+            .pr_number
+            .context("adopted ticket has no pr_number")?;
+        let repo = self.ticket.repo.clone();
+        let pr = self.svc.forge.pr(&repo, pr_number).await?;
+        if !pr.open {
+            return Ok(State::Cancelled);
+        }
+        self.start_adopt_workflow()?;
+        Ok(State::Preparing)
+    }
+
+    fn start_adopt_workflow(&self) -> Result<()> {
+        let store = &self.svc.store;
+        let query = crate::db::RunQuery {
+            ticket: Some(self.ticket.id),
+            limit: 1,
+            ..crate::db::RunQuery::default()
+        };
+        if store.runs(&query)?.1 > 0 {
+            return Ok(());
+        }
+        if let Some(workflow) = store.workflow(crate::workflow::builtin::ADOPT_ID)?
+            && let Some(version) = workflow.published
+        {
+            crate::lifecycle::start_run(self.svc, self.ticket.id, &workflow.id, version)?;
+        }
+        Ok(())
     }
 
     /// Analyze the issue instead of implementing it, when its labels say so.
@@ -97,11 +196,21 @@ impl Job<'_> {
         self.log(&format!("syncing {}", target.upstream));
         self.svc.workspace.sync(&target).await?;
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
-        let path = self
-            .svc
-            .workspace
-            .create(&target, &branch, &self.base_ref()?)
-            .await?;
+        let path = if self.ticket.origin == crate::ticket::Origin::Adopted {
+            let pr_number = self
+                .ticket
+                .pr_number
+                .context("adopted ticket has no pr_number")?;
+            self.svc
+                .workspace
+                .adopt(&target, &branch, pr_number)
+                .await?
+        } else {
+            self.svc
+                .workspace
+                .create(&target, &branch, &self.base_ref()?)
+                .await?
+        };
         self.ticket.worktree = Some(path);
         Ok(if self.ticket.goal == Goal::Analyze {
             State::Analyzing

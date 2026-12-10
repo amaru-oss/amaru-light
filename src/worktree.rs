@@ -171,6 +171,27 @@ impl Workspace {
         Ok(path)
     }
 
+    /// Create a worktree for an adopted PR: fetch the PR's head from
+    /// upstream and check it out as a local branch.
+    pub async fn adopt(&self, target: &Target, branch: &str, pr_number: u64) -> Result<PathBuf> {
+        let mirror = self.mirror(&target.upstream);
+        let path = self.worktree_path(&target.upstream, branch);
+        if !path.join(".git").exists() {
+            let refspec = format!("refs/pull/{pr_number}/head:{branch}");
+            if git(&mirror, &["fetch", "--quiet", PUSH_REMOTE, &refspec])
+                .await
+                .is_err()
+            {
+                git(&mirror, &["fetch", "--quiet", UPSTREAM_REMOTE, &refspec]).await?;
+            }
+            let dest = path.to_string_lossy().into_owned();
+            git(&mirror, &["worktree", "prune"]).await?;
+            git(&mirror, &["worktree", "add", "--quiet", &dest, branch]).await?;
+        }
+        exclude_amaru(&mirror).await?;
+        Ok(path)
+    }
+
     /// The commit `branch` points at on `origin`, or `None` when `origin` has
     /// no such branch.
     pub async fn pushed(&self, worktree: &Path, branch: &str) -> Result<Option<String>> {

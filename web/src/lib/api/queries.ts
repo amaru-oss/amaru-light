@@ -26,6 +26,7 @@ import type {
   Profile,
   ProfileSpec,
   ProjectEvents,
+  ResolvedRef,
   Resource,
   ResourceKind,
   ResourceSpec,
@@ -242,6 +243,10 @@ export const worktreesQuery = queryOptions({
   // Measuring walks every file: only on demand.
   staleTime: Infinity,
 })
+
+export function resolveRef(reference: string) {
+  return api.get<ResolvedRef>(`/api/resolve?ref=${encodeURIComponent(reference)}`)
+}
 
 // ---------- mutations ----------
 

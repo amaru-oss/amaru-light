@@ -66,9 +66,9 @@ export function CommandPalette({
             <CommandList>
               <CommandEmpty>Nothing matches.</CommandEmpty>
               <CommandGroup heading="Actions">
-                <CommandItem value="claim an issue" onSelect={() => run(openClaim)}>
+                <CommandItem value="claim work issue pr adopt" onSelect={() => run(openClaim)}>
                   <Plus />
-                  Claim an issue…
+                  Claim work…
                 </CommandItem>
               </CommandGroup>
               <CommandGroup heading="Pages">

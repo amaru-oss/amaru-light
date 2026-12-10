@@ -8,6 +8,7 @@ import type {
   Pending,
   Project,
   ProjectEvents,
+  ResolvedRef,
   Ticket,
   TicketCostView,
   TicketCounts,
@@ -291,6 +292,39 @@ const worktrees: Worktrees = {
   disk: { size_bytes: 500_000_000_000, free_bytes: 320_000_000_000 },
 }
 
+// Resolve responses for the claim dialog, keyed by the `ref` query param.
+const resolveResponses: Record<string, ResolvedRef> = {
+  [`${REPO}#200`]: {
+    kind: 'issue',
+    title: 'Improve error handling in the API layer',
+    author: 'octocat',
+    open: true,
+  },
+  [`${REPO}#210`]: {
+    kind: 'pull_request',
+    title: 'Retry failed webhook deliveries',
+    author: 'octocat',
+    open: true,
+    external: false,
+  },
+  [`${REPO}#201`]: {
+    kind: 'issue',
+    title: 'Add rate limiting to the webhook endpoint',
+    author: 'octocat',
+    open: true,
+    existing_prs: [250],
+    can_adopt: true,
+  },
+  [`${REPO}#260`]: {
+    kind: 'pull_request',
+    title: 'Fix flaky test in CI',
+    author: 'contributor',
+    open: true,
+    external: true,
+    maintainer_can_modify: false,
+  },
+}
+
 /** A fixed answer, or one computed from the request URL. */
 export type Answer = unknown | ((url: URL) => unknown)
 
@@ -302,6 +336,10 @@ export const ANSWERS: Record<string, Answer> = {
   '/api/projects/events': activity,
   '/api/runs': runs,
   '/api/worktrees': worktrees,
+  '/api/resolve': (url: URL) => {
+    const ref = url.searchParams.get('ref') ?? ''
+    return resolveResponses[ref] ?? { kind: 'issue', title: ref, author: '', open: true }
+  },
   '/api/interventions': [],
   '/api/workflows': [],
   '/api/projects/workflows': [],

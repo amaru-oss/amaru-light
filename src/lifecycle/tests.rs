@@ -273,6 +273,9 @@ async fn a_dependency_with_an_external_pr_does_not_block() {
         open: true,
         merged: false,
         head_sha: "ext".into(),
+        head_ref: String::new(),
+        head_repo: String::new(),
+        maintainer_can_modify: false,
         mergeable: None,
     };
     fake.forge.state().external_prs.push((1, ext));
@@ -292,12 +295,116 @@ async fn a_fork_project_sees_an_external_pr_on_its_dependency() {
         open: true,
         merged: false,
         head_sha: "ext".into(),
+        head_ref: String::new(),
+        head_repo: String::new(),
+        maintainer_can_modify: false,
         mergeable: None,
     };
     fake.forge.state().external_prs.push((1, ext));
     let ticket = drive(&fake, fake.claim(2).await).await;
     assert_eq!(ticket.state, State::AwaitingReview);
     assert!(ticket.stacked_on.is_none());
+}
+
+#[tokio::test]
+async fn manual_claim_adopts_an_existing_pr_for_the_issue() {
+    let fake = Fake::new("").await;
+    fake.create_pr_ref(50).await;
+    let ext = crate::forge::PullRequest {
+        number: 50,
+        url: "https://example.com/pr/50".into(),
+        open: true,
+        merged: false,
+        head_sha: "ext".into(),
+        head_ref: "fix-branch".into(),
+        head_repo: "me/app".into(),
+        maintainer_can_modify: false,
+        mergeable: None,
+    };
+    fake.forge.state().external_prs.push((1, ext));
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.origin, Origin::Adopted);
+    assert_eq!(ticket.branch.as_deref(), Some("amaru/adopt-50"));
+    assert!(ticket.pr_number.is_some());
+}
+
+#[tokio::test]
+async fn autonomous_claim_does_not_adopt_existing_prs() {
+    let fake = Fake::new("").await;
+    fake.forge
+        .update_issue(1, |i| i.labels = vec!["amaru".into()]);
+    let ext = crate::forge::PullRequest {
+        number: 50,
+        url: "https://example.com/pr/50".into(),
+        open: true,
+        merged: false,
+        head_sha: "ext".into(),
+        head_ref: "fix-branch".into(),
+        head_repo: "me/app".into(),
+        maintainer_can_modify: false,
+        mergeable: None,
+    };
+    fake.forge.state().external_prs.push((1, ext));
+    let ticket = fake
+        .svc
+        .store
+        .claim(
+            "me/app",
+            1,
+            "Add a feature",
+            crate::ticket::Origin::Autonomous,
+        )
+        .unwrap()
+        .unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_ne!(ticket.origin, Origin::Adopted);
+    assert_eq!(ticket.pr_number, Some(100));
+}
+
+#[tokio::test]
+async fn auto_adopt_uses_bot_owned_branch_name() {
+    let fake = Fake::new("").await;
+    fake.create_pr_ref(50).await;
+    let ext = crate::forge::PullRequest {
+        number: 50,
+        url: "https://example.com/pr/50".into(),
+        open: true,
+        merged: false,
+        head_sha: "ext".into(),
+        head_ref: "main".into(),
+        head_repo: "me/app".into(),
+        maintainer_can_modify: false,
+        mergeable: None,
+    };
+    fake.forge.state().external_prs.push((1, ext));
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.origin, Origin::Adopted);
+    assert_eq!(
+        ticket.branch.as_deref(),
+        Some("amaru/adopt-50"),
+        "must not reuse the PR's head_ref"
+    );
+}
+
+#[tokio::test]
+async fn unpushable_fork_pr_is_not_adopted() {
+    let fake = Fake::with_project("", "fork: bot/app\n").await;
+    fake.forge.state().pushable_repos = vec!["bot/app".into()];
+    let ext = crate::forge::PullRequest {
+        number: 50,
+        url: "https://example.com/pr/50".into(),
+        open: true,
+        merged: false,
+        head_sha: "ext".into(),
+        head_ref: "fix".into(),
+        head_repo: "stranger/app".into(),
+        maintainer_can_modify: false,
+        mergeable: None,
+    };
+    fake.forge.state().external_prs.push((1, ext));
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_ne!(ticket.origin, Origin::Adopted);
+    assert_eq!(ticket.state, State::AwaitingReview);
 }
 
 fn feedback(id: &str, author: &str) -> Feedback {

@@ -88,25 +88,85 @@ fn trackers(settings: &Settings, github: &Arc<GitHub>, http: &Arc<Curl>) -> Arc<
     Arc::new(trackers)
 }
 
-/// Split `owner/name#42`, or the issue's GitHub URL, into the repository
-/// and the issue number.
-pub fn parse_issue(text: &str) -> Option<(String, u64)> {
+/// What kind of reference the user typed, when the URL makes it clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefHint {
+    Issue,
+    PullRequest,
+    /// `owner/name#42` — could be either.
+    Ambiguous,
+}
+
+/// A parsed reference to an issue or pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedRef {
+    pub repo: String,
+    pub number: u64,
+    pub hint: RefHint,
+}
+
+/// Split `owner/name#42`, or a GitHub issue/PR URL, into the repository,
+/// number and a hint about which kind it is.
+pub fn parse_reference(text: &str) -> Option<ParsedRef> {
     let text = text.trim();
-    let (repo, number) = match text.strip_prefix("https://github.com/") {
-        Some(path) => path.trim_end_matches('/').split_once("/issues/")?,
-        None => text.split_once('#')?,
+    let (repo, number, hint) = match text.strip_prefix("https://github.com/") {
+        Some(path) => {
+            let path = path.trim_end_matches('/');
+            if let Some((repo, n)) = path.split_once("/issues/") {
+                (repo, n, RefHint::Issue)
+            } else if let Some((repo, n)) = path.split_once("/pull/") {
+                (repo, n, RefHint::PullRequest)
+            } else {
+                return None;
+            }
+        }
+        None => {
+            let (repo, n) = text.split_once('#')?;
+            (repo, n, RefHint::Ambiguous)
+        }
     };
     let number = number.parse().ok()?;
     let mut parts = repo.split('/');
     let well_formed = parts.next().is_some_and(|p| !p.is_empty())
         && parts.next().is_some_and(|p| !p.is_empty())
         && parts.next().is_none();
-    well_formed.then(|| (repo.to_owned(), number))
+    well_formed.then(|| ParsedRef {
+        repo: repo.to_owned(),
+        number,
+        hint,
+    })
+}
+
+/// Split `owner/name#42`, or the issue's GitHub URL, into the repository
+/// and the issue number.
+pub fn parse_issue(text: &str) -> Option<(String, u64)> {
+    let r = parse_reference(text)?;
+    (r.hint != RefHint::PullRequest).then_some((r.repo, r.number))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_references() {
+        let r = parse_reference("me/app#42").unwrap();
+        assert_eq!(r.repo, "me/app");
+        assert_eq!(r.number, 42);
+        assert_eq!(r.hint, RefHint::Ambiguous);
+
+        let r = parse_reference(" https://github.com/me/app/issues/7/ ").unwrap();
+        assert_eq!(r.hint, RefHint::Issue);
+        assert_eq!(r.number, 7);
+
+        let r = parse_reference("https://github.com/me/app/pull/7").unwrap();
+        assert_eq!(r.hint, RefHint::PullRequest);
+        assert_eq!(r.number, 7);
+
+        assert!(parse_reference("app#42").is_none());
+        assert!(parse_reference("me/app#x").is_none());
+        assert!(parse_reference("https://github.com/me/app/x/issues/7").is_none());
+    }
 
     #[test]
     fn parses_issue_references() {

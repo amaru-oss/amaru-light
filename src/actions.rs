@@ -1,7 +1,7 @@
 //! What a person can do to tickets, from the command line or the web page.
 
 use crate::{
-    app::parse_issue,
+    app::{RefHint, parse_reference},
     db::AgentScope,
     forge::Issue,
     lifecycle::{BLOCKED_LABEL, Services, unblock},
@@ -19,22 +19,43 @@ pub enum Claimed {
     Exists(Ticket),
 }
 
-/// Find the project and number of `owner/name#42`, a GitHub issue URL, or a
-/// Jira key such as `CAMEL-12345` or its URL. An issue of a repository that
-/// another project takes its tickets from goes to that project.
-fn resolve<'a>(svc: &'a Services, reference: &str) -> Result<(&'a ProjectSettings, u64)> {
+/// Resolved reference: the project and number, with a hint about whether
+/// the input was explicitly a PR URL.
+struct Ref<'a> {
+    project: &'a ProjectSettings,
+    number: u64,
+    hint: RefHint,
+}
+
+/// Find the project and number of `owner/name#42`, a GitHub issue/PR URL,
+/// or a Jira key such as `CAMEL-12345`.
+fn resolve_ref<'a>(svc: &'a Services, reference: &str) -> Result<Ref<'a>> {
     let reference = reference.trim();
-    if let Some(found) = svc.settings.jira_issue(reference) {
-        return Ok(found);
+    if let Some((project, number)) = svc.settings.jira_issue(reference) {
+        return Ok(Ref {
+            project,
+            number,
+            hint: RefHint::Issue,
+        });
     }
-    let (repo, number) = parse_issue(reference)
-        .context("expected an issue as owner/name#number, or a Jira key such as CAMEL-12345")?;
-    // A repository that is a project of its own claims its issues there.
+    let parsed = parse_reference(reference)
+        .context("expected owner/name#number, a GitHub URL, or a Jira key")?;
     let project = svc
         .settings
-        .project(&repo)
-        .or_else(|| svc.settings.tests_for(&repo))
-        .with_context(|| format!("{repo} is not a configured project"))?;
+        .project(&parsed.repo)
+        .or_else(|| svc.settings.tests_for(&parsed.repo))
+        .with_context(|| format!("{} is not a configured project", parsed.repo))?;
+    if parsed.hint != RefHint::PullRequest {
+        check_tickets_from(project, &parsed.repo, parsed.number)?;
+    }
+    Ok(Ref {
+        project,
+        number: parsed.number,
+        hint: parsed.hint,
+    })
+}
+
+fn check_tickets_from(project: &ProjectSettings, repo: &str, number: u64) -> Result<()> {
     if let Some(from) = &project.tickets_from {
         bail!("{repo} takes its tickets from {from}: claim {from}#{number} instead");
     }
@@ -44,34 +65,168 @@ fn resolve<'a>(svc: &'a Services, reference: &str) -> Result<(&'a ProjectSetting
             jira.key(number)
         );
     }
-    Ok((project, number))
+    Ok(())
 }
 
-/// Queue an issue as a manual ticket: `owner/name#42`, its URL, or a Jira
-/// key such as `CAMEL-12345`. With `analyze`, the ticket analyzes the issue
-/// and comments on it instead of implementing it.
+/// Queue an issue or adopt a PR. Accepts `owner/name#42`, a GitHub issue
+/// or PR URL, or a Jira key. When the reference is a pull request, the
+/// ticket adopts it; when it is an issue, the full workflow runs.
 pub async fn claim(
     svc: &Services,
     reference: &str,
     analyze: bool,
     agent: Option<&str>,
 ) -> Result<Claimed> {
-    let (project, number) = resolve(svc, reference)?;
+    let r = resolve_ref(svc, reference)?;
     let agent = agent.map(|a| known_agent(svc, a)).transpose()?;
-    let repo = project.repo.clone();
-    let name = project.issue_name(number);
-    if let Some(existing) = svc.store.open_ticket(&repo, number)? {
+    let repo = r.project.repo.clone();
+    if let Some(existing) = svc.store.open_ticket(&repo, r.number)? {
         return Ok(Claimed::Exists(existing));
     }
-    let issue = svc.source.issue(&repo, number).await?;
-    if !issue.open {
-        bail!("{name} is closed");
+    if r.hint == RefHint::PullRequest {
+        let pr_result = claim_pr(svc, r.project, r.number, agent).await;
+        if !is_not_found(&pr_result) {
+            return wake_on_queued(svc, pr_result);
+        }
     }
-    let claimed = enqueue(svc, &repo, &issue, analyze, agent)?;
-    if matches!(claimed, Claimed::Queued(_)) {
+    let result = match try_issue(svc, r.project, r.number, analyze, agent).await {
+        IssueResult::Claimed(c) => Ok(*c),
+        IssueResult::Closed => bail!("{} is closed", r.project.issue_name(r.number)),
+        IssueResult::NotFound(_) if r.hint != RefHint::PullRequest => {
+            claim_pr(svc, r.project, r.number, agent).await
+        }
+        IssueResult::NotFound(e) => Err(e),
+    };
+    wake_on_queued(svc, result)
+}
+
+fn wake_on_queued(svc: &Services, result: Result<Claimed>) -> Result<Claimed> {
+    if let Ok(Claimed::Queued(_)) = &result {
         svc.wake.notify_one();
     }
-    Ok(claimed)
+    result
+}
+
+enum IssueResult {
+    Claimed(Box<Claimed>),
+    Closed,
+    NotFound(anyhow::Error),
+}
+
+async fn try_issue(
+    svc: &Services,
+    project: &ProjectSettings,
+    number: u64,
+    analyze: bool,
+    agent: Option<&str>,
+) -> IssueResult {
+    let repo = &project.repo;
+    match svc.source.issue(repo, number).await {
+        Ok(issue) if !issue.open => IssueResult::Closed,
+        Ok(issue) => match enqueue(svc, repo, &issue, analyze, agent) {
+            Ok(c) => IssueResult::Claimed(Box::new(c)),
+            Err(e) => IssueResult::NotFound(e),
+        },
+        Err(e) => IssueResult::NotFound(e),
+    }
+}
+
+fn is_not_found(result: &Result<Claimed>) -> bool {
+    match result {
+        Err(e) => {
+            let msg = format!("{e:#}");
+            msg.contains("HTTP 404") || msg.contains("Not Found (HTTP")
+        }
+        Ok(_) => false,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn claim_pr(
+    svc: &Services,
+    project: &ProjectSettings,
+    pr_number: u64,
+    agent: Option<&str>,
+) -> Result<Claimed> {
+    let repo = &project.repo;
+    if let Some(existing) = svc.store.open_ticket(repo, pr_number)? {
+        return Ok(Claimed::Exists(existing));
+    }
+    let pr = svc.forge.pr(repo, pr_number).await?;
+    if !pr.open {
+        bail!("{repo}#{pr_number} is not an open pull request");
+    }
+    if pr.merged {
+        bail!("{repo}#{pr_number} is already merged");
+    }
+    let Some(push_to) = push_target(svc, project, &pr).await else {
+        bail!(
+            "{repo}#{pr_number} comes from {} and the daemon cannot push there",
+            pr.head_repo
+        );
+    };
+    let title = svc
+        .source
+        .resolve(repo, pr_number)
+        .await
+        .ok()
+        .map(|r| r.title)
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| format!("PR #{pr_number}"));
+    let branch = format!("{}adopt-{pr_number}", project.branch_prefix);
+    enqueue_adopted(svc, project, pr_number, title, branch, push_to, agent)
+}
+
+async fn push_target(
+    svc: &Services,
+    project: &ProjectSettings,
+    pr: &crate::forge::PullRequest,
+) -> Option<Option<String>> {
+    let push_repo = project.fork.as_deref().unwrap_or(&project.repo);
+    if pr.head_repo.is_empty() || pr.head_repo.eq_ignore_ascii_case(push_repo) {
+        return Some(None);
+    }
+    if svc.forge.can_push(&pr.head_repo).await {
+        return Some(Some(pr.head_repo.clone()));
+    }
+    if pr.maintainer_can_modify && svc.forge.can_push(&project.repo).await {
+        return Some(Some(pr.head_repo.clone()));
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enqueue_adopted(
+    svc: &Services,
+    project: &ProjectSettings,
+    pr_number: u64,
+    title: String,
+    branch: String,
+    push_to: Option<String>,
+    agent: Option<&str>,
+) -> Result<Claimed> {
+    let adopt = crate::db::AdoptPr {
+        repo: project.repo.clone(),
+        number: pr_number,
+        title,
+        branch,
+        base: project.base_branch.clone(),
+        origin: Origin::Adopted,
+    };
+    match svc.store.claim_pr(&adopt)? {
+        Some(mut t) => {
+            t.push_to = push_to;
+            if t.push_to.is_some() {
+                svc.store.save(&t)?;
+            }
+            Ok(Claimed::Queued(setup(svc, t, false, agent)?))
+        }
+        None => Ok(Claimed::Exists(
+            svc.store
+                .open_ticket(&project.repo, pr_number)?
+                .context("ticket vanished")?,
+        )),
+    }
 }
 
 /// Queue the fetched issue, unless a ticket for it appeared meanwhile.
@@ -344,6 +499,18 @@ pub fn retry(svc: &Services, id: i64) -> Result<Ticket> {
     }
 }
 
+/// Stop babysitting a pull request: cancel the ticket that adopted it.
+pub async fn drop_pr(svc: &Services, repo: &str, pr_number: u64) -> Result<Ticket> {
+    let ticket = svc
+        .store
+        .open_ticket(repo, pr_number)?
+        .with_context(|| format!("no active ticket for {repo}#{pr_number}"))?;
+    if ticket.origin != Origin::Adopted {
+        bail!("{repo}#{pr_number} was not adopted");
+    }
+    cancel(svc, ticket.id)
+}
+
 /// Stop working on a ticket; a running daemon stops its agent at once.
 pub fn cancel(svc: &Services, id: i64) -> Result<Ticket> {
     let mut ticket = svc.store.get(id)?.context("no such ticket")?;
@@ -515,5 +682,63 @@ mod tests {
         waiting.state = State::AwaitingReview;
         fake.svc.store.save(&waiting).unwrap();
         assert!(retry(&fake.svc, ticket.id).is_err());
+    }
+
+    #[tokio::test]
+    async fn adopts_a_pr_and_drops_it() {
+        let fake = Fake::new("").await;
+        fake.forge.add_pr(crate::forge::NewPullRequest {
+            branch: "fix-bug".into(),
+            base: "main".into(),
+            title: "Fix a bug".into(),
+            body: "Details".into(),
+        });
+        let pr_url = "https://github.com/me/app/pull/100";
+        let Claimed::Queued(ticket) = claim(&fake.svc, pr_url, false, None).await.unwrap() else {
+            unreachable!("a new PR is adopted")
+        };
+        assert_eq!(ticket.origin, Origin::Adopted);
+        assert_eq!(ticket.pr_number, Some(100));
+        assert_eq!(ticket.branch.as_deref(), Some("amaru/adopt-100"));
+        assert!(matches!(
+            claim(&fake.svc, pr_url, false, None).await.unwrap(),
+            Claimed::Exists(_)
+        ));
+        let dropped = drop_pr(&fake.svc, "me/app", 100).await.unwrap();
+        assert_eq!(dropped.state, State::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn adopted_branch_always_uses_bot_prefix() {
+        let fake = Fake::new("").await;
+        fake.forge.add_pr(crate::forge::NewPullRequest {
+            branch: "main".into(),
+            base: "main".into(),
+            title: "Fix a bug".into(),
+            body: "Details".into(),
+        });
+        let pr_url = "https://github.com/me/app/pull/100";
+        let Claimed::Queued(ticket) = claim(&fake.svc, pr_url, false, None).await.unwrap() else {
+            unreachable!("a new PR is adopted")
+        };
+        assert_eq!(
+            ticket.branch.as_deref(),
+            Some("amaru/adopt-100"),
+            "must not reuse the PR's head_ref to avoid overwriting upstream branches"
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_to_adopt_a_closed_pr() {
+        let fake = Fake::new("").await;
+        fake.forge.add_pr(crate::forge::NewPullRequest {
+            branch: "fix-bug".into(),
+            base: "main".into(),
+            title: "Fix a bug".into(),
+            body: "Details".into(),
+        });
+        fake.forge.state().ending = crate::testing::Ending::Closed;
+        let pr_url = "https://github.com/me/app/pull/100";
+        assert!(claim(&fake.svc, pr_url, false, None).await.is_err());
     }
 }

@@ -219,7 +219,11 @@ impl<'a> Job<'a> {
     fn target(&self) -> Target {
         Target {
             upstream: self.project.repo.clone(),
-            fork: self.project.fork.clone(),
+            fork: self
+                .ticket
+                .push_to
+                .clone()
+                .or_else(|| self.project.fork.clone()),
         }
     }
 

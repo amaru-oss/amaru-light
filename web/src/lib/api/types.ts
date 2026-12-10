@@ -19,7 +19,24 @@ export const TICKET_STATES = [
 
 export type TicketState = (typeof TICKET_STATES)[number]
 export type Goal = 'implement' | 'analyze'
-export type Origin = 'manual' | 'milestone' | 'autonomous'
+export type Origin = 'manual' | 'milestone' | 'autonomous' | 'adopted'
+export type RefKind = 'issue' | 'pull_request'
+
+export interface ResolvedRef {
+  kind: RefKind
+  title: string
+  author: string
+  open: boolean
+  closes?: number[]
+  /** Open PR numbers that reference this issue with a closing keyword. */
+  existing_prs?: number[]
+  /** Whether the daemon can adopt at least one of existing_prs. */
+  can_adopt?: boolean
+  /** True when the PR author is not the account the daemon pushes as. */
+  external?: boolean
+  /** Whether repo maintainers can push to the PR's head branch. */
+  maintainer_can_modify?: boolean
+}
 export type FeedbackKind = 'review' | 'line_comment' | 'comment' | 'failed_check' | 'conflict'
 
 export interface Feedback {

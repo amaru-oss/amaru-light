@@ -11,10 +11,13 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 
 impl Scheduler {
-    /// Cancel, unblock, clean up, or poll the pull request of one ticket.
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn maintain(&self, mut ticket: Ticket) -> Result<()> {
         if self.is_running(ticket.id)? {
             return self.forward_stop(&ticket);
+        }
+        if ticket.origin == crate::ticket::Origin::Adopted {
+            return Box::pin(self.maintain_adopted(ticket)).await;
         }
         let issue = self.svc().source.issue(&ticket.repo, ticket.number).await?;
         if !issue.open && !self.tests_elsewhere(&ticket) {
@@ -32,6 +35,24 @@ impl Scheduler {
             }
             State::Blocked => self.clean_up(ticket).await,
             State::Waiting => self.wake(ticket, &issue.blocked_by).await,
+            State::AwaitingReview if self.has_guidance(&ticket)? => self.take_guidance(ticket),
+            State::AwaitingReview => {
+                let ticket = poll_review(&self.svc(), ticket).await?;
+                sync_run(&self.svc(), &ticket)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn maintain_adopted(&self, ticket: Ticket) -> Result<()> {
+        if let Some(pr_number) = ticket.pr_number {
+            let pr = self.svc().forge.pr(&ticket.repo, pr_number).await?;
+            if !pr.open {
+                return self.closed(ticket).await;
+            }
+        }
+        match ticket.state {
+            State::Blocked => self.clean_up(ticket).await,
             State::AwaitingReview if self.has_guidance(&ticket)? => self.take_guidance(ticket),
             State::AwaitingReview => {
                 let ticket = poll_review(&self.svc(), ticket).await?;
