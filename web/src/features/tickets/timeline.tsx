@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ChevronRight, History } from 'lucide-react'
+import { ArrowDown, ChevronRight, History, LoaderCircle } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Markdown } from '@/components/app/markdown'
 import { EmptyState, ErrorState } from '@/components/app/page'
@@ -9,7 +9,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { eventsQuery } from '@/lib/api/queries'
+import { eventsQuery, loadOlderEvents } from '@/lib/api/queries'
 import type { TicketEvent } from '@/lib/api/types'
 import { describe, type EventTone, type EventView } from '@/lib/events'
 import { clock, stamp } from '@/lib/format'
@@ -100,22 +100,24 @@ export function EventRow({ event, view }: { event: TicketEvent; view: EventView 
   )
 }
 
-/** The ticket's event log, fetched a piece at a time. */
+/** The ticket's event log, newest first, with older pages loaded on scroll. */
 export function Timeline({ id }: { id: number }) {
   const client = useQueryClient()
   const events = useQuery(eventsQuery(client, id))
   const [showTools, setShowTools] = useState(false)
   const [hasNew, setHasNew] = useState(false)
-  const end = useRef<HTMLLIElement>(null)
-  const bottomVisible = useRef(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const topRef = useRef<HTMLLIElement>(null)
+  const topVisible = useRef(false)
   const seen = useRef<number | null>(null)
-  const count = events.data?.length ?? 0
+  const count = events.data?.events.length ?? 0
+  const hasMore = events.data?.has_more ?? false
 
-  const observerRef = useCallback((node: HTMLLIElement | null) => {
+  const topObserverRef = useCallback((node: HTMLLIElement | null) => {
     if (!node) return
     const obs = new IntersectionObserver(
       ([entry]) => {
-        bottomVisible.current = !!entry?.isIntersecting
+        topVisible.current = !!entry?.isIntersecting
         if (entry?.isIntersecting) setHasNew(false)
       },
       { threshold: 0.1 },
@@ -124,30 +126,45 @@ export function Timeline({ id }: { id: number }) {
     return () => obs.disconnect()
   }, [])
 
+  const olderSentinelRef = useCallback(
+    (node: HTMLLIElement | null) => {
+      if (!node || !hasMore) return
+      const obs = new IntersectionObserver(
+        ([entry]) => {
+          if (entry?.isIntersecting && !loadingOlder) {
+            setLoadingOlder(true)
+            void loadOlderEvents(client, id).finally(() => setLoadingOlder(false))
+          }
+        },
+        { threshold: 0.1, rootMargin: '0px 0px 600px 0px' },
+      )
+      obs.observe(node)
+      return () => obs.disconnect()
+    },
+    [client, id, hasMore, loadingOlder],
+  )
+
   useEffect(() => {
     if (!count || seen.current === null) {
       seen.current = count
       return
     }
-    if (count > seen.current) {
-      if (!bottomVisible.current) {
-        setHasNew(true)
-      } else {
-        end.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-      }
+    if (count > seen.current && !topVisible.current) {
+      setHasNew(true)
     }
     seen.current = count
   }, [count])
 
-  const scrollToBottom = () => {
-    end.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  const scrollToTop = () => {
+    topRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     setHasNew(false)
   }
 
-  const all = (events.data ?? []).map((e) => ({ event: e, view: describe(e) }))
+  const all = (events.data?.events ?? []).map((e) => ({ event: e, view: describe(e) }))
   const visible = showTools
     ? all
     : all.filter(({ view }) => view.tone !== 'tool' && view.tone !== 'quiet')
+  const reversed = [...visible].reverse()
 
   return (
     <section aria-labelledby="timeline-title" className="flex flex-col gap-3">
@@ -174,32 +191,41 @@ export function Timeline({ id }: { id: number }) {
         ) : !count ? (
           <EmptyState icon={History} title="No events yet" />
         ) : (
-          <ol aria-live="polite" aria-relevant="additions">
-            {visible.map(({ event, view }) => (
-              <EventRow key={event.id} event={event} view={view} />
-            ))}
-            <li
-              ref={(node) => {
-                ;(end as React.MutableRefObject<HTMLLIElement | null>).current = node
-                observerRef(node)
-              }}
-              aria-hidden="true"
-            />
-          </ol>
+          <>
+            {hasNew ? (
+              <div className="sticky top-16 z-10 flex justify-center py-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="gap-1.5 opacity-80 shadow-md hover:opacity-100"
+                  onClick={scrollToTop}
+                >
+                  <ArrowDown className="size-3.5 rotate-180" />
+                  New events
+                </Button>
+              </div>
+            ) : null}
+            <ol aria-live="polite" aria-relevant="additions">
+              <li
+                ref={(node) => {
+                  ;(topRef as React.MutableRefObject<HTMLLIElement | null>).current = node
+                  topObserverRef(node)
+                }}
+                aria-hidden="true"
+              />
+              {reversed.map(({ event, view }) => (
+                <EventRow key={event.id} event={event} view={view} />
+              ))}
+              {hasMore ? (
+                <li ref={olderSentinelRef} className="flex justify-center py-2" aria-hidden="true">
+                  {loadingOlder ? (
+                    <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
+                  ) : null}
+                </li>
+              ) : null}
+            </ol>
+          </>
         )}
-        {hasNew ? (
-          <div className="sticky bottom-2 flex justify-center">
-            <Button
-              size="sm"
-              variant="secondary"
-              className="gap-1.5 opacity-80 shadow-md hover:opacity-100"
-              onClick={scrollToBottom}
-            >
-              <ArrowDown className="size-3.5" />
-              New events
-            </Button>
-          </div>
-        ) : null}
       </Card>
     </section>
   )

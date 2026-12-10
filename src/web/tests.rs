@@ -61,7 +61,8 @@ async fn claims_lists_and_acts_on_tickets() {
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["state"], "QUEUED");
     let (_, events) = call(&app, get(&format!("/api/tickets/{id}/events"))).await;
-    assert_eq!(events[0]["kind"], "CLAIMED");
+    assert_eq!(events["events"][0]["kind"], "CLAIMED");
+    assert_eq!(events["has_more"], false);
     let (status, body) = call(&app, post(&format!("/api/tickets/{id}/unblock"), "")).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body["error"].as_str().unwrap().contains("not blocked"));
@@ -710,6 +711,60 @@ async fn lists_a_projects_activity_newest_first() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+async fn seed_events(n: u64) -> (Router, i64) {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, body) = call(&app, post("/api/tickets", r#"{"issue":"me/app#4"}"#)).await;
+    let id = body["ticket"]["id"].as_i64().unwrap();
+    for i in 0..n {
+        fake.svc
+            .store
+            .event(id, "STATE", &json!({ "i": i }))
+            .unwrap();
+    }
+    (app, id)
+}
+
+#[tokio::test]
+async fn paginates_ticket_events_backward() {
+    let (app, id) = seed_events(5).await;
+    let (_, page) = call(&app, get(&format!("/api/tickets/{id}/events?limit=3"))).await;
+    let events = page["events"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert!(events[0]["id"].as_i64() < events[2]["id"].as_i64());
+    assert_eq!(page["has_more"], true);
+    let before = events[0]["id"].as_i64().unwrap();
+    let (_, page2) = call(
+        &app,
+        get(&format!("/api/tickets/{id}/events?before={before}&limit=3")),
+    )
+    .await;
+    let ev2 = page2["events"].as_array().unwrap();
+    assert!(ev2.iter().all(|e| e["id"].as_i64() < Some(before)));
+    assert!(ev2[0]["id"].as_i64() < ev2.last().unwrap()["id"].as_i64());
+}
+
+#[tokio::test]
+async fn polls_ticket_events_forward() {
+    let (app, id) = seed_events(5).await;
+    let (_, page) = call(&app, get(&format!("/api/tickets/{id}/events?limit=3"))).await;
+    let last = page["events"].as_array().unwrap().last().unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let (_, poll) = call(&app, get(&format!("/api/tickets/{id}/events?after={last}"))).await;
+    assert_eq!(poll["has_more"], false);
+    assert!(
+        poll["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["id"].as_i64() > Some(last))
+    );
+    let (_, all) = call(&app, get(&format!("/api/tickets/{id}/events"))).await;
+    assert_eq!(all["events"].as_array().unwrap().len(), 6);
+    assert_eq!(all["has_more"], false);
+}
+
 fn put(path: &str, body: &str) -> Request<Body> {
     Request::put(path)
         .header(header::CONTENT_TYPE, "application/json")
@@ -894,9 +949,9 @@ async fn retries_a_cancelled_ticket_via_the_api() {
     let (status, body) = call(&app, post(&format!("/api/tickets/{id}/retry"), "")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["state"], "QUEUED");
-    let (_, events) = call(&app, get(&format!("/api/tickets/{id}/events"))).await;
+    let (_, body) = call(&app, get(&format!("/api/tickets/{id}/events"))).await;
     assert!(
-        events
+        body["events"]
             .as_array()
             .unwrap()
             .iter()

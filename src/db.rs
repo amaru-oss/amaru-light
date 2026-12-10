@@ -639,12 +639,42 @@ impl Store {
 
     /// Events of a ticket after `after`, only those of a run when given.
     pub fn events_where(&self, ticket: i64, after: i64, run: Option<i64>) -> Result<Vec<Event>> {
-        let rows: Vec<(Event, String)> = self.with(|c| {
-            let mut stmt = c.prepare(
-                "SELECT id, at, kind, payload, run_id, step_id FROM events
-                 WHERE ticket_id = ?1 AND id > ?2 AND (?3 IS NULL OR run_id = ?3) ORDER BY id",
-            )?;
-            let rows = stmt.query_map(params![ticket, after, run], |r| {
+        let rows = self.event_rows(
+            "SELECT id, at, kind, payload, run_id, step_id FROM events
+             WHERE ticket_id = ?1 AND id > ?2 AND (?3 IS NULL OR run_id = ?3) ORDER BY id",
+            params![ticket, after, run],
+        )?;
+        parse_events(rows)
+    }
+
+    /// The last `limit` events of a ticket before `before` (or from the end),
+    /// oldest first. Returns the events and whether more exist.
+    pub fn events_before(
+        &self,
+        ticket: i64,
+        before: Option<i64>,
+        limit: i64,
+        run: Option<i64>,
+    ) -> Result<(Vec<Event>, bool)> {
+        let rows = self.event_rows(
+            "SELECT id, at, kind, payload, run_id, step_id FROM (
+                 SELECT id, at, kind, payload, run_id, step_id FROM events
+                 WHERE ticket_id = ?1
+                   AND (?2 IS NULL OR id < ?2)
+                   AND (?4 IS NULL OR run_id = ?4)
+                 ORDER BY id DESC LIMIT ?3
+             ) sub ORDER BY id",
+            params![ticket, before, limit + 1, run],
+        )?;
+        let has_more = i64::try_from(rows.len()).is_ok_and(|n| n > limit);
+        let skip = if has_more { 1 } else { 0 };
+        parse_events(rows.into_iter().skip(skip).collect()).map(|e| (e, has_more))
+    }
+
+    fn event_rows(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<(Event, String)>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(sql)?;
+            let rows = stmt.query_map(params, |r| {
                 let event = Event {
                     id: r.get(0)?,
                     at: r.get(1)?,
@@ -656,14 +686,17 @@ impl Store {
                 Ok((event, r.get(3)?))
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })?;
-        rows.into_iter()
-            .map(|(mut event, payload)| {
-                event.payload = serde_json::from_str(&payload)?;
-                Ok(event)
-            })
-            .collect()
+        })
     }
+}
+
+fn parse_events(rows: Vec<(Event, String)>) -> Result<Vec<Event>> {
+    rows.into_iter()
+        .map(|(mut event, payload)| {
+            event.payload = serde_json::from_str(&payload)?;
+            Ok(event)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -755,6 +788,29 @@ mod tests {
         assert_eq!(events[0].kind, "CLAIMED");
         assert_eq!(events[1].payload["to"], "PREPARING");
         assert_eq!(store.events(ticket.id, events[0].id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn paginates_events_backward_with_has_more() {
+        let (_dir, store) = store();
+        let ticket = store
+            .claim("me/demo", 1, "T", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        for i in 0..4 {
+            store.event(ticket.id, "STATE", &json!({ "i": i })).unwrap();
+        }
+        // 5 events total: 1 CLAIMED + 4 STATE.
+        let (page, has_more) = store.events_before(ticket.id, None, 3, None).unwrap();
+        assert_eq!(page.len(), 3);
+        assert!(has_more);
+        assert!(page[0].id < page[2].id);
+        let (page2, has_more2) = store
+            .events_before(ticket.id, Some(page[0].id), 3, None)
+            .unwrap();
+        assert_eq!(page2.len(), 2);
+        assert!(!has_more2);
+        assert!(page2.iter().all(|e| e.id < page[0].id));
     }
 
     #[test]

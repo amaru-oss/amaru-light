@@ -13,6 +13,7 @@ import type {
   TicketCostView,
   TicketCounts,
   TicketEvent,
+  TicketEvents,
   TicketPage,
   TicketState,
   Worktrees,
@@ -219,7 +220,7 @@ const counts: TicketCounts = {
 
 const page: TicketPage = { tickets, total: tickets.length, page: 1, per_page: 50 }
 
-const events: TicketEvent[] = [
+const eventList: TicketEvent[] = [
   { id: 1, at: at(32), kind: 'CLAIMED', payload: { origin: 'autonomous' } },
   { id: 2, at: at(31), kind: 'AGENT_CHOSEN', payload: { agent: 'claude' } },
   { id: 3, at: at(30), kind: 'STATE', payload: { from: 'QUEUED', to: 'PREPARING' } },
@@ -245,6 +246,8 @@ const events: TicketEvent[] = [
     payload: { exit: 0, turns: 12, cost_usd: 0.42 },
   },
 ]
+
+const events: TicketEvents = { events: eventList, has_more: false }
 
 const pending: Pending = { guidance: [], check_skips: [] }
 
@@ -343,15 +346,18 @@ export const ANSWERS: Record<string, Answer> = {
   '/api/interventions': [],
   '/api/workflows': [],
   '/api/projects/workflows': [],
-  // Each ticket; its events only on the first fetch, as the daemon returns
-  // only events after the last one the page holds.
+  // Each ticket; its events only on the first fetch (limit without after),
+  // polling fetches return an empty page.
   ...Object.fromEntries(
     tickets.flatMap((t) => [
       [`/api/tickets/${t.id}`, t],
       [`/api/tickets/${t.id}/pending`, pending],
       [
         `/api/tickets/${t.id}/events`,
-        (url: URL) => (url.searchParams.get('after') === '0' ? events : []),
+        (url: URL) => {
+          const noAfter = !url.searchParams.has('after')
+          return noAfter ? events : { events: [], has_more: false }
+        },
       ],
       [`/api/costs/tickets/${t.id}`, costs],
     ]),

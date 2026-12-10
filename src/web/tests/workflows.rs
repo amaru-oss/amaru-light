@@ -134,7 +134,10 @@ async fn shows_a_run_with_its_graph_steps_and_events() {
     let (_, step) = call(&app, get(&format!("/api/runs/{id}/steps/{step}"))).await;
     assert_eq!(step["attempts"].as_array().unwrap().len(), 1);
     let events = get(&format!("/api/tickets/{ticket}/events?run={id}"));
-    assert_eq!(call(&app, events).await.1[0]["kind"], "RUN_STARTED");
+    assert_eq!(
+        call(&app, events).await.1["events"][0]["kind"],
+        "RUN_STARTED"
+    );
     let (_, runs) = call(&app, get(&format!("/api/tickets/{ticket}/runs"))).await;
     assert_eq!(runs.as_array().unwrap().len(), 1);
 }
