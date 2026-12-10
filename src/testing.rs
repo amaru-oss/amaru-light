@@ -5,7 +5,7 @@ use crate::{
     db::Store,
     forge::{
         Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, PullRequest, Reaction,
-        Selector, Target, TicketSource,
+        RefKind, ResolvedRef, Selector, Target, TicketSource,
     },
     lifecycle::Services,
     process,
@@ -166,6 +166,9 @@ pub struct ForgeState {
     pub issue_comments: Vec<(u64, IssueComment)>,
     /// Pull requests created outside Amaru, by issue number they reference.
     pub external_prs: Vec<(u64, PullRequest)>,
+    /// Repos the bot can push to. When empty, `can_push` uses the trait
+    /// default (true for all).
+    pub pushable_repos: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -180,6 +183,11 @@ impl FakeForge {
     }
     pub fn merge(&self) {
         self.state().ending = Ending::Merged;
+    }
+    /// Add a pre-existing pull request the forge knows about, as though
+    /// someone else opened it.
+    pub fn add_pr(&self, pr: NewPullRequest) {
+        self.state().prs.push(pr);
     }
     pub fn set_blocked_by(&self, number: u64, by: Vec<u64>) {
         self.update_issue(number, |i| i.blocked_by = by);
@@ -217,7 +225,39 @@ impl FakeForge {
             open: ending == Ending::Open,
             merged,
             head_sha: "abc".into(),
+            head_ref: format!("pr-{}", 100 + index),
+            head_repo: "me/app".into(),
+            maintainer_can_modify: false,
             mergeable,
+        }
+    }
+    fn resolve_ref(&self, number: u64) -> ResolvedRef {
+        let state = self.state();
+        let pr_index = number
+            .checked_sub(100)
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|i| *i < state.prs.len());
+        let (kind, title, author, open) = match pr_index {
+            Some(i) => (
+                RefKind::PullRequest,
+                state.prs[i].title.clone(),
+                "other-user".into(),
+                state.ending == Ending::Open,
+            ),
+            None => {
+                let issue = state.issues.iter().find(|i| i.number == number);
+                let (t, o) = issue
+                    .map(|i| (i.title.clone(), i.open))
+                    .unwrap_or((format!("Issue #{number}"), true));
+                (RefKind::Issue, t, String::new(), o)
+            }
+        };
+        ResolvedRef {
+            kind,
+            title,
+            author,
+            open,
+            ..Default::default()
         }
     }
 }
@@ -275,10 +315,23 @@ impl TicketSource for FakeForge {
         let on = state.issue_comments.iter().filter(|(n, _)| *n == number);
         Ok(on.map(|(_, c)| c.clone()).collect())
     }
+    async fn resolve(&self, _: &str, number: u64) -> Result<ResolvedRef> {
+        Ok(self.resolve_ref(number))
+    }
 }
 
 #[async_trait]
 impl Forge for FakeForge {
+    async fn can_push(&self, repo: &str) -> bool {
+        let state = self.state();
+        if state.pushable_repos.is_empty() {
+            return true;
+        }
+        state
+            .pushable_repos
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(repo))
+    }
     async fn find_pr(&self, _: &Target, branch: &str) -> Result<Option<PullRequest>> {
         let index = self.state().prs.iter().position(|p| p.branch == branch);
         Ok(index.map(|i| self.pr_for(i)))
@@ -570,6 +623,21 @@ impl Fake {
 
     pub async fn upstream_has(&self, branch: &str) -> bool {
         self.repo_has("me/app", branch).await
+    }
+
+    /// Create a `refs/pull/N/head` ref in the bare repo, pointing at HEAD.
+    pub async fn create_pr_ref(&self, pr_number: u64) {
+        let bare = self.dir.path().join("remotes/me/app.git");
+        let head = process::capture(
+            "git",
+            &["rev-parse", "HEAD"],
+            &bare,
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        let refname = format!("refs/pull/{pr_number}/head");
+        git(&bare, &["update-ref", &refname, head.trim()]).await;
     }
 
     /// Whether the bare repository `owner/name` has `branch`.

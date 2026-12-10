@@ -185,6 +185,16 @@ pub struct Listed {
     pub updated_at: String,
 }
 
+/// The fields needed to adopt a pull request as a ticket.
+pub struct AdoptPr {
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub branch: String,
+    pub base: String,
+    pub origin: Origin,
+}
+
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
@@ -288,6 +298,35 @@ impl Store {
         let ticket = Ticket::new(id, repo.into(), number, title.into(), origin);
         self.save(&ticket)?;
         self.event(id, "CLAIMED", &serde_json::json!({ "origin": origin }))?;
+        Ok(Some(ticket))
+    }
+
+    /// Queue a pull request for adoption: creates a ticket from a PR number,
+    /// setting its PR number and branch so the lifecycle checks out the
+    /// existing branch instead of creating one.
+    pub fn claim_pr(&self, pr: &AdoptPr) -> Result<Option<Ticket>> {
+        if self.open_ticket(&pr.repo, pr.number)?.is_some() {
+            return Ok(None);
+        }
+        let id = self.with(|c| {
+            let at = now();
+            c.execute(
+                "INSERT INTO tickets (repo, number, state, data, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, '{}', ?4, ?4)",
+                params![pr.repo, pr.number, State::Queued.as_str(), at],
+            )?;
+            Ok(c.last_insert_rowid())
+        })?;
+        let mut ticket = Ticket::new(id, pr.repo.clone(), pr.number, pr.title.clone(), pr.origin);
+        ticket.pr_number = Some(pr.number);
+        ticket.branch = Some(pr.branch.clone());
+        ticket.base = Some(pr.base.clone());
+        self.save(&ticket)?;
+        self.event(
+            id,
+            "CLAIMED",
+            &serde_json::json!({ "origin": pr.origin, "pr": pr.number }),
+        )?;
         Ok(Some(ticket))
     }
 
@@ -759,6 +798,29 @@ mod tests {
         store.choose_agent(&same, None).unwrap();
         assert_eq!(store.chosen_agent(&project).unwrap(), None);
         assert_eq!(store.chosen_agent(&AgentScope::Ticket(5)).unwrap(), None);
+    }
+
+    #[test]
+    fn claims_a_pr_for_adoption() {
+        let (_dir, store) = store();
+        let adopt = |title: String| AdoptPr {
+            repo: "me/demo".into(),
+            number: 42,
+            title,
+            branch: "fix-bug".into(),
+            base: "main".into(),
+            origin: Origin::Adopted,
+        };
+        let ticket = store.claim_pr(&adopt("Fix bug".into())).unwrap().unwrap();
+        assert_eq!(ticket.origin, Origin::Adopted);
+        assert_eq!(ticket.pr_number, Some(42));
+        assert_eq!(ticket.branch.as_deref(), Some("fix-bug"));
+        assert_eq!(ticket.base.as_deref(), Some("main"));
+        assert!(store.claim_pr(&adopt("Again".into())).unwrap().is_none());
+        let mut done = ticket;
+        done.state = State::Done;
+        store.save(&done).unwrap();
+        assert!(store.claim_pr(&adopt("Again".into())).unwrap().is_some());
     }
 
     #[test]

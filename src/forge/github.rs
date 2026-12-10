@@ -2,7 +2,7 @@
 
 use super::{
     Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, PullRequest,
-    Reaction, Selector, Target, TicketSource, body_dependencies,
+    Reaction, RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes, body_dependencies,
 };
 use crate::process;
 use anyhow::{Context, Result, bail};
@@ -61,6 +61,9 @@ fn to_pr(raw: &Value) -> Result<PullRequest> {
         open: raw["state"] == "open",
         merged: raw["merged_at"].is_string() || raw["merged"] == true,
         head_sha: text(&raw["head"]["sha"]),
+        head_ref: text(&raw["head"]["ref"]),
+        head_repo: text(&raw["head"]["repo"]["full_name"]),
+        maintainer_can_modify: raw["maintainer_can_modify"] == true,
         mergeable: raw["mergeable"].as_bool(),
     })
 }
@@ -310,6 +313,28 @@ impl TicketSource for GitHub {
         Ok(issue)
     }
 
+    async fn resolve(&self, repo: &str, number: u64) -> Result<ResolvedRef> {
+        let raw = self.raw_issue(repo, number).await?;
+        let is_pr = raw.get("pull_request").is_some();
+        let closes = if is_pr {
+            body_closes(&text(&raw["body"]))
+        } else {
+            Vec::new()
+        };
+        Ok(ResolvedRef {
+            kind: if is_pr {
+                RefKind::PullRequest
+            } else {
+                RefKind::Issue
+            },
+            title: text(&raw["title"]),
+            author: text(&raw["user"]["login"]),
+            open: raw["state"] == "open",
+            closes,
+            ..Default::default()
+        })
+    }
+
     async fn comment(&self, repo: &str, number: u64, body: &str) -> Result<()> {
         let path = format!("repos/{repo}/issues/{number}/comments");
         self.api(&[&path, "-f", &format!("body={body}")]).await?;
@@ -361,6 +386,14 @@ impl TicketSource for GitHub {
 
 #[async_trait]
 impl Forge for GitHub {
+    async fn can_push(&self, repo: &str) -> bool {
+        self.api(&[&format!("repos/{repo}")])
+            .await
+            .ok()
+            .and_then(|v| v["permissions"]["push"].as_bool())
+            .unwrap_or(false)
+    }
+
     async fn ensure_fork(&self, target: &Target) -> Result<()> {
         let Some(fork) = &target.fork else {
             return Ok(());

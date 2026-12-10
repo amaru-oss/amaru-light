@@ -26,6 +26,7 @@ const ORIGIN = {
   manual: 'Claimed by hand',
   milestone: 'From a milestone',
   autonomous: 'Picked up by label',
+  adopted: 'Adopted pull request',
 } as const
 
 export function TicketDetails({ ticket: t }: { ticket: Ticket }) {

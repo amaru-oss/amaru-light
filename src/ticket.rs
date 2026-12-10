@@ -121,6 +121,7 @@ pub enum Origin {
     Manual,
     Milestone,
     Autonomous,
+    Adopted,
 }
 
 /// Where an agent session lives: see `Ticket::session_pin`.
@@ -171,6 +172,10 @@ pub struct Ticket {
     pub branch: Option<String>,
     /// The branch this ticket's branch starts from and targets.
     pub base: Option<String>,
+    /// The repository to push to when it differs from the project's fork,
+    /// for example when adopting a fork PR with maintainer edits allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_to: Option<String>,
     /// Another ticket's issue number when this branch is stacked on it.
     pub stacked_on: Option<u64>,
     pub worktree: Option<PathBuf>,

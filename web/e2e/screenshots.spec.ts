@@ -6,12 +6,38 @@ import { expect, test, type Page } from '@playwright/test'
 import { ANSWERS, NOW } from './fixtures'
 
 /** The screens to capture, as hash addresses. Add a screen a change adds or alters. */
-const SCREENS = [
+const SCREENS: Screen[] = [
   { name: 'tickets', path: '/' },
   { name: 'ticket', path: '/#/tickets/1' },
   { name: 'projects', path: '/#/projects' },
   { name: 'project', path: '/#/projects/acme/widgets' },
+  {
+    name: 'claim-issue',
+    path: '/',
+    setup: (page) => openClaimDialog(page, 'acme/widgets#200'),
+  },
+  {
+    name: 'claim-adopt',
+    path: '/',
+    setup: (page) => openClaimDialog(page, 'acme/widgets#210'),
+  },
+  {
+    name: 'claim-existing-pr',
+    path: '/',
+    setup: (page) => openClaimDialog(page, 'acme/widgets#201'),
+  },
+  {
+    name: 'claim-external',
+    path: '/',
+    setup: (page) => openClaimDialog(page, 'acme/widgets#260'),
+  },
 ]
+
+interface Screen {
+  name: string
+  path: string
+  setup?: (page: Page) => Promise<void>
+}
 
 const VARIANTS = [
   { name: 'light', theme: 'light', viewport: { width: 1440, height: 900 } },
@@ -45,6 +71,13 @@ async function mockApi(page: Page): Promise<Set<string>> {
   return missing
 }
 
+async function openClaimDialog(page: Page, reference: string) {
+  await page.getByRole('button', { name: 'Claim work' }).click()
+  await page.getByPlaceholder('owner/name#42').fill(reference)
+  await page.waitForResponse((r) => r.url().includes('/api/resolve'))
+  await page.waitForLoadState('networkidle')
+}
+
 for (const screen of SCREENS.filter((s) => !only || only.includes(s.name))) {
   for (const variant of VARIANTS) {
     test(`${screen.name}-${variant.name}`, async ({ page }) => {
@@ -56,6 +89,8 @@ for (const screen of SCREENS.filter((s) => !only || only.includes(s.name))) {
       await page.goto(screen.path)
       await page.waitForLoadState('networkidle')
       await page.evaluate(() => document.fonts.ready)
+
+      if (screen.setup) await screen.setup(page)
 
       // Grow the window to the whole page, rather than a full-page capture,
       // so that the sidebar, as tall as the window, reaches the bottom.

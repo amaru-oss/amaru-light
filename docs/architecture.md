@@ -123,6 +123,33 @@ QUEUED -> WAITING (a dependency has no pull request yet) -> QUEUED
 any state -> BLOCKED (reason posted on the issue) | CANCELLED (issue closed)
 ```
 
+An adopted PR (`Origin::Adopted`) skips implementation:
+
+```text
+QUEUED -> PREPARING -> CHECKING -> AWAITING_REVIEW -> DONE
+```
+
+Preparing fetches the PR's head via `refs/pull/N/head` into a bot-owned
+branch (`amaru/adopt-N`), never the PR's original `head_ref`, to avoid
+overwriting upstream branches. The Adopt workflow runs checks and review
+but not `implement` or `self_review`.
+
+### Ticket origins
+
+A ticket enters the queue through one of four origins (`Origin` in
+`src/ticket.rs`):
+
+| Origin | How it enters |
+| --- | --- |
+| `Manual` | Claimed by a person from the CLI or the web page |
+| `Milestone` | Picked up from a GitHub milestone |
+| `Autonomous` | Picked up by label (`intake.label`) |
+| `Adopted` | An existing pull request the daemon takes over |
+
+When a manually claimed issue already has an open PR that the daemon can
+push to, the ticket auto-adopts it and switches to the Adopt workflow.
+Autonomous and milestone pickups do not auto-adopt.
+
 An issue claimed for analysis (`intake.analyze_label` or `--analyze`) takes
 `PREPARING -> ANALYZING -> DONE`: the agent writes `.amaru/analysis.md`,
 the daemon posts it on the issue, and nothing is pushed
@@ -155,7 +182,9 @@ code.
   the workflow, else the project's default mapping; with no mapping the
   ticket takes the built-in pipeline above. A run can also start from the
   web page. The built-in Default workflow (`src/workflow/builtin.rs`)
-  reproduces that pipeline as a graph.
+  reproduces that pipeline as a graph. The built-in Adopt workflow does the
+  same for adopted PRs: it runs `run_checks`, review and publish steps,
+  skipping `implement` and `self_review` since the code already exists.
 - **The engine decides.** `src/workflow/plan.rs` computes, as pure
   functions, which steps follow a step that ended. `src/lifecycle/graph.rs`
   runs them in the ticket's job, so steps on parallel branches run one at

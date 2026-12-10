@@ -122,29 +122,52 @@ fn version_of(row: VersionRow) -> Result<Version> {
     })
 }
 
+struct Seed {
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    graph: Graph,
+}
+
+fn seed_one(c: &Connection, s: &Seed, at: &str) -> Result<()> {
+    let added = c.execute(
+        "INSERT OR IGNORE INTO workflows (id, repo, name, description, builtin,
+         created_at, updated_at) VALUES (?1, '', ?2, ?3, 1, ?4, ?4)",
+        params![s.id, s.name, s.description, at],
+    )?;
+    if added > 0 {
+        c.execute(
+            "INSERT INTO workflow_versions (workflow_id, version, graph, issues, note,
+             created_at, updated_at, published_at)
+             VALUES (?1, 1, ?2, '[]', 'Built in', ?3, ?3, ?3)",
+            params![s.id, json(&s.graph)?, at],
+        )?;
+    }
+    Ok(())
+}
+
 // Definitions and versions.
 impl Store {
     /// Add the built-in workflows a new database starts with.
     pub(super) fn seed_workflows(&self) -> Result<()> {
+        let seeds = [
+            Seed {
+                id: builtin::DEFAULT_ID,
+                name: builtin::DEFAULT_NAME,
+                description: builtin::DEFAULT_DESCRIPTION,
+                graph: builtin::default_graph(),
+            },
+            Seed {
+                id: builtin::ADOPT_ID,
+                name: builtin::ADOPT_NAME,
+                description: builtin::ADOPT_DESCRIPTION,
+                graph: builtin::adopt_graph(),
+            },
+        ];
         self.with(|c| {
             let at = now();
-            let added = c.execute(
-                "INSERT OR IGNORE INTO workflows (id, repo, name, description, builtin,
-                 created_at, updated_at) VALUES (?1, '', ?2, ?3, 1, ?4, ?4)",
-                params![
-                    builtin::DEFAULT_ID,
-                    builtin::DEFAULT_NAME,
-                    builtin::DEFAULT_DESCRIPTION,
-                    at
-                ],
-            )?;
-            if added > 0 {
-                c.execute(
-                    "INSERT INTO workflow_versions (workflow_id, version, graph, issues, note,
-                     created_at, updated_at, published_at)
-                     VALUES (?1, 1, ?2, '[]', 'Built in', ?3, ?3, ?3)",
-                    params![builtin::DEFAULT_ID, json(&builtin::default_graph())?, at],
-                )?;
+            for s in &seeds {
+                seed_one(c, s, &at)?;
             }
             Ok(())
         })

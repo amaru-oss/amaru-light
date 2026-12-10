@@ -179,14 +179,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                 className="hidden sm:inline-flex"
               >
                 <Plus />
-                Claim issue
+                Claim work
               </Button>
               <Button
                 variant="primary"
                 size="icon-sm"
                 onClick={openClaim}
                 className="sm:hidden"
-                aria-label="Claim issue"
+                aria-label="Claim work"
               >
                 <Plus />
               </Button>

@@ -60,6 +60,7 @@ impl Target {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PullRequest {
     pub number: u64,
@@ -67,6 +68,15 @@ pub struct PullRequest {
     pub open: bool,
     pub merged: bool,
     pub head_sha: String,
+    /// The branch name of the pull request's head.
+    #[serde(default)]
+    pub head_ref: String,
+    /// The repository the head branch lives on (`owner/name`).
+    #[serde(default)]
+    pub head_repo: String,
+    /// Whether repo maintainers can push to the PR's head branch.
+    #[serde(default)]
+    pub maintainer_can_modify: bool,
     /// False when the pull request conflicts with its base branch; `None`
     /// while the forge has not worked it out yet.
     #[serde(default)]
@@ -133,6 +143,40 @@ impl Reaction {
     }
 }
 
+/// Whether a number refers to an issue or a pull request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefKind {
+    #[default]
+    Issue,
+    PullRequest,
+}
+
+/// The result of resolving a reference.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ResolvedRef {
+    pub kind: RefKind,
+    pub title: String,
+    pub author: String,
+    pub open: bool,
+    /// Issue numbers this PR closes (`Fixes #N`, `Closes #N`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub closes: Vec<u64>,
+    /// Open PR numbers that reference this issue with a closing keyword.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub existing_prs: Vec<u64>,
+    /// Whether the daemon can adopt at least one of `existing_prs`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_adopt: bool,
+    /// True when the PR author is not the account the daemon pushes as.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub external: bool,
+    /// Whether repo maintainers can push to the PR's head branch.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub maintainer_can_modify: bool,
+}
+
 #[async_trait]
 pub trait TicketSource: Send + Sync {
     /// Open issues matching the selector.
@@ -152,6 +196,17 @@ pub trait TicketSource: Send + Sync {
         _since: &str,
     ) -> Result<Vec<IssueComment>> {
         Ok(Vec::new())
+    }
+    /// Tell whether a number is an issue or a pull request, with its title
+    /// and author. The default treats everything as an issue.
+    async fn resolve(&self, repo: &str, number: u64) -> Result<ResolvedRef> {
+        let issue = self.issue(repo, number).await?;
+        Ok(ResolvedRef {
+            kind: RefKind::Issue,
+            title: issue.title,
+            open: issue.open,
+            ..Default::default()
+        })
     }
 }
 
@@ -180,6 +235,10 @@ impl std::error::Error for ForkError {}
 
 #[async_trait]
 pub trait Forge: Send + Sync {
+    /// Whether the authenticated user can push to `repo`.
+    async fn can_push(&self, _repo: &str) -> bool {
+        true
+    }
     /// Make sure the target's fork exists and is a fork of its upstream
     /// repository, creating it when it is missing. Does nothing without a
     /// fork. Safe to call before every step.
@@ -308,6 +367,10 @@ impl TicketSource for Trackers {
         let (source, repo) = self.of(repo);
         source.comments_since(repo, number, since).await
     }
+    async fn resolve(&self, repo: &str, number: u64) -> Result<ResolvedRef> {
+        let (source, repo) = self.of(repo);
+        source.resolve(repo, number).await
+    }
 }
 
 /// What a new pull request contains.
@@ -339,6 +402,31 @@ pub fn body_dependencies(body: &str) -> Vec<u64> {
     found
 }
 
+/// Find issue numbers closed by a PR body (`Fixes #12`, `Closes #7`, etc.).
+pub fn body_closes(body: &str) -> Vec<u64> {
+    let lower = body.to_lowercase();
+    let mut found = Vec::new();
+    for keyword in [
+        "fixes", "fixed", "fix", "closes", "closed", "close", "resolves", "resolved", "resolve",
+    ] {
+        for (at, _) in lower.match_indices(keyword) {
+            if at > 0 && lower.as_bytes()[at - 1].is_ascii_alphanumeric() {
+                continue;
+            }
+            let after = lower[at + keyword.len()..].trim_start();
+            if let Some(rest) = after.strip_prefix('#') {
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                if let Ok(n) = digits.parse()
+                    && !found.contains(&n)
+                {
+                    found.push(n);
+                }
+            }
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,6 +452,20 @@ mod tests {
         let body = "Depends on #12.\nAlso blocked by #7 and depends on #12";
         assert_eq!(body_dependencies(body), [12, 7]);
         assert!(body_dependencies("see #3").is_empty());
+    }
+
+    #[test]
+    fn finds_closed_issues_in_the_body() {
+        assert_eq!(body_closes("Fixes #12 and closes #7"), [12, 7]);
+        assert_eq!(body_closes("Resolves #5"), [5]);
+        assert_eq!(body_closes("fix #3"), [3]);
+        assert!(body_closes("see #3").is_empty());
+        assert!(body_closes("depends on #3").is_empty());
+        assert!(
+            body_closes("prefix #3").is_empty(),
+            "must not match inside words"
+        );
+        assert!(body_closes("hotfix #3").is_empty());
     }
 
     /// Records the repository of every call.
