@@ -109,6 +109,11 @@ export interface TicketEvent {
   step_id?: number | null
 }
 
+export interface TicketEvents {
+  events: TicketEvent[]
+  has_more: boolean
+}
+
 export interface Guidance {
   id: number
   at: string

@@ -37,7 +37,7 @@ import type {
   Ticket,
   TicketCounts,
   TicketPage,
-  TicketEvent,
+  TicketEvents,
   Worktrees,
 } from './types'
 
@@ -134,26 +134,44 @@ export const pendingQuery = (id: number) =>
     refetchInterval: POLL.ticket,
   })
 
+const TICKET_EVENTS_PER_PAGE = 200
+
 /**
- * The ticket's event log. Each fetch asks only for events after the last one
- * held, so a long timeline is downloaded once.
+ * The ticket's event log, loaded newest-first with pagination.
+ * Initial load fetches the last {@link TICKET_EVENTS_PER_PAGE} events;
+ * polling appends new events via `after`.
+ * Use {@link loadOlderEvents} to prepend older pages on scroll.
  */
 export const eventsQuery = (client: QueryClient, id: number) =>
   queryOptions({
     queryKey: keys.events(id),
-    queryFn: async () => {
-      let all = client.getQueryData<TicketEvent[]>(keys.events(id)) ?? []
-      // The daemon returns at most 1000 events a request.
-      for (;;) {
-        const after = all.at(-1)?.id ?? 0
-        const fresh = await api.get<TicketEvent[]>(`/api/tickets/${id}/events?after=${after}`)
-        if (!fresh.length) return all
-        all = [...all, ...fresh]
-        if (fresh.length < 1000) return all
+    queryFn: async (): Promise<TicketEvents> => {
+      const prev = client.getQueryData<TicketEvents>(keys.events(id))
+      if (!prev) {
+        return api.get<TicketEvents>(`/api/tickets/${id}/events?limit=${TICKET_EVENTS_PER_PAGE}`)
       }
+      const after = prev.events.at(-1)?.id ?? 0
+      const page = await api.get<TicketEvents>(`/api/tickets/${id}/events?after=${after}`)
+      if (!page.events.length) return prev
+      const latest = client.getQueryData<TicketEvents>(keys.events(id)) ?? prev
+      return { ...latest, events: [...latest.events, ...page.events] }
     },
     refetchInterval: POLL.ticket,
   })
+
+export async function loadOlderEvents(client: QueryClient, id: number): Promise<void> {
+  const data = client.getQueryData<TicketEvents>(keys.events(id))
+  const oldest = data?.events[0]
+  if (!data?.has_more || !oldest) return
+  await client.cancelQueries({ queryKey: keys.events(id) })
+  const page = await api.get<TicketEvents>(
+    `/api/tickets/${id}/events?before=${oldest.id}&limit=${TICKET_EVENTS_PER_PAGE}`,
+  )
+  client.setQueryData<TicketEvents>(keys.events(id), (prev) => {
+    if (!prev) return prev
+    return { events: [...page.events, ...prev.events], has_more: page.has_more }
+  })
+}
 
 export const runtimesQuery = queryOptions({
   queryKey: keys.runtimes,

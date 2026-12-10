@@ -264,22 +264,38 @@ async fn ticket(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<Ticket
 #[derive(Debug, Deserialize)]
 struct EventQuery {
     after: Option<i64>,
+    before: Option<i64>,
+    limit: Option<i64>,
     /// Only the events of this workflow run.
     run: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct EventPage {
+    events: Vec<Event>,
+    has_more: bool,
 }
 
 async fn events(
     State(web): State<Web>,
     Path(id): Path<i64>,
     Query(q): Query<EventQuery>,
-) -> ApiResult<Vec<Event>> {
+) -> ApiResult<EventPage> {
     load(&web, id)?;
-    let mut all = web
+    if q.before.is_some() || (q.limit.is_some() && q.after.is_none()) {
+        let limit = q.limit.unwrap_or(50).clamp(1, 1_000);
+        let (events, has_more) = web.svc.store.events_before(id, q.before, limit, q.run)?;
+        return Ok(Json(EventPage { events, has_more }));
+    }
+    let mut events = web
         .svc
         .store
         .events_where(id, q.after.unwrap_or(0), q.run)?;
-    all.truncate(MAX_EVENTS);
-    Ok(Json(all))
+    events.truncate(MAX_EVENTS);
+    Ok(Json(EventPage {
+        events,
+        has_more: false,
+    }))
 }
 
 /// What the operator asked for that the ticket's agent has not had yet.
