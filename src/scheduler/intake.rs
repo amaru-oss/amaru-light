@@ -1,10 +1,18 @@
 //! Claiming new issues from the configured intake.
+//!
+//! The polling path (`claim_new`) fetches issues from the forge and
+//! evaluates dispatch rules to decide which workflow each issue should
+//! use.  The same rules are also evaluated reactively by the dispatch
+//! loop when an `ISSUE_LABELED` signal fires between poll cycles.
 
 use super::{Intake, Scheduler, has_label, log, rank};
 use crate::{
+    dispatch::{self, DispatchRule},
     forge::{Issue, Selector},
     lifecycle::{BLOCKED_LABEL, Services, WORKING_LABEL},
+    scheduler::cache::IssueState,
     settings::ProjectSettings,
+    signal::SignalContext,
     ticket::Origin,
 };
 use anyhow::Result;
@@ -62,7 +70,10 @@ impl Scheduler {
                 Intake::Milestone { .. } | Intake::Manual => continue,
             };
             match found {
-                Ok(issues) => self.claim_ready(project, issues).await?,
+                Ok(issues) => {
+                    self.cache_issues(&project.repo, &issues);
+                    self.claim_ready(project, issues).await?;
+                }
                 Err(e) => log(&format!("{}: cannot list issues: {e:#}", project.repo)),
             }
         }
@@ -79,21 +90,35 @@ impl Scheduler {
         self.svc().source.eligible(&project.repo, &selector).await
     }
 
-    /// Claim issues that can start now, best ranked first.
+    /// Claim issues that can start now, best ranked first.  Each issue
+    /// is matched against the project's dispatch rules (explicit rules
+    /// first, then rules generated from the intake config) to decide
+    /// which workflow drives it.
     async fn claim_ready(&self, project: &ProjectSettings, mut issues: Vec<Issue>) -> Result<()> {
         issues.sort_by_key(|i| rank(i, &project.intake.priority_labels));
+        let rules = dispatch::effective_rules(project);
         let origin = match self.intake {
             Intake::Milestone { .. } => Origin::Milestone,
             _ => Origin::Autonomous,
         };
         for issue in issues {
-            if self.can_start(project, &issue).await?
-                && let Some(ticket) = self
-                    .svc()
-                    .store
-                    .claim_issue(&project.repo, &issue, origin)?
+            if !self.can_start(project, &issue).await? {
+                continue;
+            }
+            let workflow = match match_issue_rule(&rules, &issue) {
+                Some(w) if w == "ignore" => continue,
+                Some(w) => w,
+                None if matches!(self.intake, Intake::Milestone { .. }) => "implement".into(),
+                None => continue,
+            };
+            if let Some(mut ticket) = self
+                .svc()
+                .store
+                .claim_issue(&project.repo, &issue, origin)?
             {
-                log(&format!("claimed {}", ticket.reference()));
+                ticket.reason = Some(format!("dispatch:{workflow}"));
+                self.svc().store.save(&ticket)?;
+                log(&format!("claimed {} -> {workflow}", ticket.reference()));
             }
         }
         Ok(())
@@ -102,7 +127,7 @@ impl Scheduler {
     /// Not skipped, not taken, every dependency already has a pull request
     /// this issue can stack on, and no existing pull request already
     /// references this issue.
-    async fn can_start(&self, project: &ProjectSettings, issue: &Issue) -> Result<bool> {
+    pub(super) async fn can_start(&self, project: &ProjectSettings, issue: &Issue) -> Result<bool> {
         let svc = self.svc();
         if !issue.open
             || svc
@@ -126,4 +151,28 @@ impl Scheduler {
         }
         Ok(true)
     }
+}
+
+/// Evaluate `ISSUE_LABELED` rules against an issue's labels.  Returns
+/// the workflow of the first rule that matches, or `None`.
+fn match_issue_rule(rules: &[DispatchRule], issue: &Issue) -> Option<String> {
+    let ctx = SignalContext::Issue(IssueState {
+        number: issue.number,
+        title: issue.title.clone(),
+        labels: issue.labels.clone(),
+        assignee: issue.assignees.first().cloned(),
+        milestone: issue.milestone.clone(),
+        created_at: issue.created_at.clone(),
+        ..IssueState::default()
+    });
+    let issue_rules: Vec<&DispatchRule> = rules
+        .iter()
+        .filter(|r| r.enabled && r.signal == "ISSUE_LABELED")
+        .collect();
+    for rule in issue_rules {
+        if rule.condition_holds(&ctx) {
+            return Some(rule.workflow.clone());
+        }
+    }
+    None
 }
