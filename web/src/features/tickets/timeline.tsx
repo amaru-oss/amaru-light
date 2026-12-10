@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ChevronRight, History } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Markdown } from '@/components/app/markdown'
 import { EmptyState, ErrorState } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -34,8 +35,20 @@ export const TEXT: Record<EventTone, string> = {
   quiet: 'text-body-sm text-muted-foreground',
 }
 
-export function Detail({ text, fold }: { text: string; fold?: boolean }) {
-  const content = (
+export function Detail({
+  text,
+  fold,
+  markdown,
+}: {
+  text: string
+  fold?: boolean
+  markdown?: boolean
+}) {
+  const content = markdown ? (
+    <div className="mt-1.5 max-h-72 overflow-auto rounded-md border border-border bg-canvas p-2.5 text-body-sm text-foreground">
+      <Markdown>{text}</Markdown>
+    </div>
+  ) : (
     <pre className="mt-1.5 max-h-72 overflow-auto rounded-md border border-border bg-canvas p-2.5 text-code break-words whitespace-pre-wrap text-foreground">
       {text}
     </pre>
@@ -73,11 +86,15 @@ export function EventRow({ event, view }: { event: TicketEvent; view: EventView 
           </span>
         ) : null}
         {v.text ? (
-          <span className={cn('break-words', TEXT[v.tone], v.code && 'font-mono text-code')}>
-            {v.text}
-          </span>
+          v.markdown ? (
+            <Markdown className={cn('break-words', TEXT[v.tone])}>{v.text}</Markdown>
+          ) : (
+            <span className={cn('break-words', TEXT[v.tone], v.code && 'font-mono text-code')}>
+              {v.text}
+            </span>
+          )
         ) : null}
-        {v.detail ? <Detail text={v.detail} fold={v.fold} /> : null}
+        {v.detail ? <Detail text={v.detail} fold={v.fold} markdown={v.markdownDetail} /> : null}
       </div>
     </li>
   )
