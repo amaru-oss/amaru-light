@@ -14,5 +14,5 @@ Closes #
 - [ ] `make web-check` passes, if `web/` changed
 - [ ] Tests cover the change
 - [ ] Docs, `examples/*.yaml` and the README are up to date
-- [ ] Screenshots attached to this description, for a change to the web page (light and dark)
-- [ ] The UI change follows its design in `design/amaru-light.pen`
+- [ ] A new or changed screen is in `SCREENS` in `web/e2e/screenshots.spec.ts`, with its answers in `web/e2e/fixtures.ts` (no screenshots in the pull request: a reviewer takes them)
+- [ ] The UI change follows the design system; `design/amaru-light.pen` is updated, or a follow-up issue is linked

@@ -98,6 +98,7 @@ running job keeps the one it started with. `SIGHUP` reads the file again. See
 | `claude` | `claude -p --output-format stream-json --verbose` | `--resume <session>` |
 | `codex` | `codex exec --json` | `codex exec --json resume <session>` |
 | `bob` | `bob run --format stream-json --trust` | `--resume <session>` |
+| `opencode` | `opencode run --standalone --format json` | `--session <session>` |
 
 Each step has a wall-clock budget (`step_timeout`) and an idle timeout. A
 turn of the ticket's own session that exhausts `step_timeout` is resumed

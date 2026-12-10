@@ -22,7 +22,7 @@ which workflows it supports. It is built from the routes
 **Inferred: functional domains.** The areas group into three domains:
 
 - **Work:** Tickets, Ticket, Project Overview and Tasks. Daily use.
-- **Configuration:** Projects, Project Settings, Settings. Mostly read-only views of the daemon and project files.
+- **Configuration:** Projects, Project Settings, Settings. What the daemon and project files declare is shown read only; runtimes, projects, policy and secrets that the files leave out are set on the page.
 - **Infrastructure:** Agents and Disk. The resources the daemon depends on.
 
 ## Page hierarchy
@@ -188,10 +188,13 @@ same rules; the page only hides what would be refused.
   bookmarked and shared (`ticket-search.ts`).
 - **Ticket page:** header with state and links → actions → callouts → guidance →
   main column (pending, feedback, timeline) + side column (facts, agent summary).
-- **Settings are read-only** except the default agent, the token and the theme.
-  The page shows the project and daemon files; the files are edited on disk.
-  Roles, resources, profiles and accounts are not file settings: they live
-  in the database and are edited on the Agents pages (#70).
+- **Each setting has one owner.** What the daemon and project files declare is
+  read only on the page; the files are edited on disk (`SIGHUP` reads them
+  again). Runtimes, projects, the policy and secrets that the files leave
+  out are set on the page, stored in the database and applied at once. Roles,
+  resources, profiles and accounts are not file settings: they live in the
+  database and are edited on the Agents pages (#70). See
+  [configuration-architecture.md](../configuration-architecture.md).
 
 ## Implemented and incomplete
 
@@ -204,4 +207,4 @@ same rules; the page only hides what would be refused.
 | Two `Section` components | `features/projects/section.tsx`, `components/app/settings-list.tsx:28` | Different props and style |
 | Orphan doc comments | `features/projects/section.tsx:32`, `features/projects/project-worktrees.tsx:88` | Comments left at the end of the files |
 | Unused prop | `ActivityList` `limit` in `features/projects/project-activity.tsx` | Never passed |
-| Editing settings | Projects, Settings | **Product decision:** of the files, only the default agent can be changed from the page; the Agents entities (#70) are edited on the page |
+| Editing settings | Projects, Settings | **Product decision:** file-declared settings stay read only on the page (detaching them is deferred); everything else is edited on the page |
