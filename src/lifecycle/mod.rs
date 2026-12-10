@@ -33,6 +33,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+use tokio::sync::Notify;
 
 pub use graph::{answer, run_graph, start as start_run, sync_run};
 pub use resolve::Resolved;
@@ -57,6 +58,8 @@ pub struct Services {
     pub sign_ins: Arc<SignIns>,
     /// Ticket ids whose error backoff should be cleared by the scheduler.
     pub retries: Arc<Mutex<HashSet<i64>>>,
+    /// Wakes the scheduler loop when a ticket needs attention now.
+    pub wake: Arc<Notify>,
 }
 
 impl fmt::Debug for Services {
