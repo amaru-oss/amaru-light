@@ -61,15 +61,16 @@ impl Scheduler {
     /// A job stops where the ticket starts or stops needing a slot (into or
     /// out of checks that run elsewhere): go on now, not at the next poll.
     fn hand_over(self: &Arc<Self>, ticket: &Ticket, worker: bool) {
-        let svc = self.svc();
-        let moved = svc
-            .store
-            .get(ticket.id)
-            .ok()
-            .flatten()
-            .is_some_and(|t| t.state.needs_slot() && t.needs_worker() != worker);
-        if moved && let Err(e) = self.dispatch() {
-            log(&format!("{}: {e:#}", ticket.reference()));
+        let current = self.svc().store.get(ticket.id).ok().flatten();
+        let Some(ref t) = current else { return };
+        if t.state.needs_slot() {
+            if t.needs_worker() != worker
+                && let Err(e) = self.dispatch()
+            {
+                log(&format!("{}: {e:#}", ticket.reference()));
+            }
+        } else {
+            self.queue_wake(ticket.id);
         }
     }
 

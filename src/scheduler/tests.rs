@@ -685,3 +685,25 @@ async fn a_closed_external_pr_does_not_satisfy_a_dependency() {
     // has only a closed PR, not an open one.
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }
+
+#[tokio::test]
+async fn claiming_a_ticket_wakes_the_scheduler() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    crate::actions::claim(&fake.svc, "me/app#1", false, None)
+        .await
+        .unwrap();
+    let woke = tokio::time::timeout(Duration::from_millis(100), fake.svc.wake.notified()).await;
+    assert!(woke.is_ok(), "claim did not wake the scheduler");
+}
+
+#[tokio::test]
+async fn hand_over_wakes_when_no_slot_needed() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let woke = tokio::time::timeout(Duration::from_millis(100), fake.svc.wake.notified()).await;
+    assert!(woke.is_ok(), "hand_over did not wake the scheduler");
+}

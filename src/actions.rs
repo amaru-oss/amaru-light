@@ -67,7 +67,11 @@ pub async fn claim(
     if !issue.open {
         bail!("{name} is closed");
     }
-    enqueue(svc, &repo, &issue, analyze, agent)
+    let claimed = enqueue(svc, &repo, &issue, analyze, agent)?;
+    if matches!(claimed, Claimed::Queued(_)) {
+        svc.wake.notify_one();
+    }
+    Ok(claimed)
 }
 
 /// Queue the fetched issue, unless a ticket for it appeared meanwhile.

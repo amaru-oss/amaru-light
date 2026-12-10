@@ -55,6 +55,7 @@ pub struct Scheduler {
     /// The pauses between retries; tests shorten them.
     retry_pauses: Vec<Duration>,
     intake: Intake,
+    wake_ids: Mutex<Vec<i64>>,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -102,6 +103,7 @@ impl Scheduler {
             errors: Arc::default(),
             retry_pauses: RETRY_PAUSES.to_vec(),
             intake,
+            wake_ids: Mutex::default(),
         }
     }
 
@@ -124,6 +126,14 @@ impl Scheduler {
         }
     }
 
+    /// Signal the main loop to run `maintain()` for one ticket now.
+    pub(super) fn queue_wake(&self, id: i64) {
+        if let Ok(mut ids) = lock(&self.wake_ids) {
+            ids.push(id);
+        }
+        self.svc().wake.notify_one();
+    }
+
     /// Poll until `stop` is set, or until a milestone drain has nothing left.
     pub async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) -> Result<()> {
         loop {
@@ -135,10 +145,35 @@ impl Scheduler {
                 log("done: every ticket has a pull request or needs a human");
                 return Ok(());
             }
-            tokio::select! {
-                () = tokio::time::sleep(interval) => {}
-                _ = stop.wait_for(|s| *s) => return Ok(()),
+            let wake = Arc::clone(&self.svc().wake);
+            let sleep = tokio::time::sleep(interval);
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    () = &mut sleep => break,
+                    _ = stop.wait_for(|s| *s) => return Ok(()),
+                    _ = wake.notified() => {
+                        self.maintain_woken().await;
+                    }
+                }
             }
+        }
+    }
+
+    /// Process tickets that asked for immediate maintenance.
+    async fn maintain_woken(self: &Arc<Self>) {
+        let ids = lock(&self.wake_ids)
+            .map(|mut ids| std::mem::take(&mut *ids))
+            .unwrap_or_default();
+        for id in ids {
+            if let Ok(Some(ticket)) = self.svc().store.get(id)
+                && let Err(e) = Box::pin(self.maintain(ticket)).await
+            {
+                log(&format!("ticket update failed: {e:#}"));
+            }
+        }
+        if let Err(e) = self.dispatch() {
+            log(&format!("dispatch after wake failed: {e:#}"));
         }
     }
 
