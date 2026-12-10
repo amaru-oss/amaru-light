@@ -488,14 +488,25 @@ impl Job<'_> {
         }
         let target = self.target();
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
-        self.ensure_remotes().await?;
-        self.push_branch(&target, &branch).await?;
-        self.ticket.rebase_turns = 0;
-        self.ticket.scope.turns = 0;
-        let (pr, known) = if self.ticket.origin == crate::ticket::Origin::Adopted
+        // For adopted PRs, fetch the PR before pushing so we can push to its
+        // head branch instead of the local adopt branch.
+        let adopted_pr = if self.ticket.origin == crate::ticket::Origin::Adopted
             && let Some(pr_number) = self.ticket.pr_number
         {
-            let pr = self.svc.forge.pr(&self.ticket.repo, pr_number).await?;
+            Some(self.svc.forge.pr(&self.ticket.repo, pr_number).await?)
+        } else {
+            None
+        };
+        let push_branch = adopted_pr
+            .as_ref()
+            .map(|pr| pr.head_ref.as_str())
+            .filter(|r| !r.is_empty())
+            .unwrap_or(&branch);
+        self.ensure_remotes().await?;
+        self.push_branch(&target, push_branch).await?;
+        self.ticket.rebase_turns = 0;
+        self.ticket.scope.turns = 0;
+        let (pr, known) = if let Some(pr) = adopted_pr {
             (pr, true)
         } else {
             let pr = self.ensure_pr(&target, &branch).await?;

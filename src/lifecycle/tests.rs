@@ -407,6 +407,35 @@ async fn unpushable_fork_pr_is_not_adopted() {
     assert_eq!(ticket.state, State::AwaitingReview);
 }
 
+#[tokio::test]
+async fn adopted_pr_pushes_to_the_prs_head_branch() {
+    let fake = Fake::new("").await;
+    fake.create_pr_ref(50).await;
+    let ext = crate::forge::PullRequest {
+        number: 50,
+        url: "https://example.com/pr/50".into(),
+        open: true,
+        merged: false,
+        head_sha: "ext".into(),
+        head_ref: "contributor/fix-bug".into(),
+        head_repo: "me/app".into(),
+        maintainer_can_modify: false,
+        mergeable: None,
+    };
+    fake.forge.state().external_prs.push((1, ext));
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.origin, Origin::Adopted);
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(
+        fake.upstream_has("contributor/fix-bug").await,
+        "push must land on the PR's head_ref"
+    );
+    assert!(
+        !fake.upstream_has("amaru/adopt-50").await,
+        "must not push to the local adopt branch"
+    );
+}
+
 fn feedback(id: &str, author: &str) -> Feedback {
     Feedback {
         id: id.into(),
