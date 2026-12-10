@@ -28,22 +28,13 @@ pub enum Session {
     Separate,
 }
 
-fn head(text: &str, limit: usize) -> &str {
-    let end = limit.min(text.len());
-    let end = (0..=end)
-        .rev()
-        .find(|i| text.is_char_boundary(*i))
-        .unwrap_or(0);
-    &text[..end]
-}
-
 fn event_payload(event: &AgentEvent) -> Option<(&'static str, serde_json::Value)> {
     match event {
         AgentEvent::Session(id) => Some(("AGENT_SESSION", json!({ "session": id }))),
         AgentEvent::Tool { name, input, id } => {
             let mut payload = json!({ "tool": name });
             if !input.is_empty() {
-                payload["input"] = json!(head(input, 32_000));
+                payload["input"] = json!(input);
             }
             if let Some(id) = id {
                 payload["tool_use_id"] = json!(id);
@@ -51,7 +42,7 @@ fn event_payload(event: &AgentEvent) -> Option<(&'static str, serde_json::Value)
             Some(("AGENT_TOOL", payload))
         }
         AgentEvent::Retry(notice) => Some(("AGENT_RETRY", json!({ "notice": tail(notice, 500) }))),
-        AgentEvent::Text(text) => Some(("AGENT_TEXT", json!({ "text": tail(text, 32_000) }))),
+        AgentEvent::Text(text) => Some(("AGENT_TEXT", json!({ "text": text }))),
         AgentEvent::ToolResult { .. } | AgentEvent::Finished => None,
     }
 }
@@ -123,7 +114,7 @@ impl Job<'_> {
             _ => {}
         }
         if let AgentEvent::ToolResult { output, id } = event {
-            let extra = json!({ "output": head(output, 32_000) });
+            let extra = json!({ "output": output });
             let _ = self
                 .svc
                 .store
@@ -193,14 +184,13 @@ impl Job<'_> {
     /// part (role or profile, joined by `\n\n---\n\n`), it goes into a
     /// separate `SYSTEM_PROMPT` event so the timeline shows both.
     fn record_prompt(&self, prompt: &str) {
-        const LIMIT: usize = 32_000;
         if let Some(pos) = prompt.rfind("\n\n---\n\n") {
             let system = &prompt[..pos];
             let user = &prompt[pos + 7..];
-            let _ = self.event("SYSTEM_PROMPT", &json!({ "prompt": head(system, LIMIT) }));
-            let _ = self.event("AGENT_PROMPT", &json!({ "prompt": head(user, LIMIT) }));
+            let _ = self.event("SYSTEM_PROMPT", &json!({ "prompt": system }));
+            let _ = self.event("AGENT_PROMPT", &json!({ "prompt": user }));
         } else {
-            let _ = self.event("AGENT_PROMPT", &json!({ "prompt": head(prompt, LIMIT) }));
+            let _ = self.event("AGENT_PROMPT", &json!({ "prompt": prompt }));
         }
     }
 
