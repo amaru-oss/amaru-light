@@ -6,6 +6,7 @@ pub mod actions;
 pub mod agent;
 pub mod agents;
 pub mod app;
+pub mod cel;
 pub mod checks;
 pub mod cleanup;
 pub mod configure;
@@ -25,6 +26,7 @@ pub mod prompts;
 pub mod scheduler;
 pub mod settings;
 pub mod setup;
+pub mod signal;
 #[cfg(test)]
 mod testing;
 pub mod ticket;
