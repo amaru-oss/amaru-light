@@ -288,7 +288,7 @@ Typography has no wrapper component. Text uses the role utilities directly. See
 
 - **File:** `web/src/components/app/settings-list.tsx`.
 - **Parts:** `Setting` (label/value row, `sm:grid-cols-[11rem_1fr]`), `Section` (uppercase `h3` eyebrow), `Tags`, `Mono`, `YesNo`.
-- **Use:** read-only settings on the Projects, project Settings and daemon Settings views.
+- **Use:** read-only settings (those a file declares) on the Projects, project Settings and daemon Settings views.
 
 ### TokenGate
 

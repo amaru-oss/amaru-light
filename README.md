@@ -38,6 +38,9 @@ QUEUED → WAITING (for an issue it depends on) → QUEUED, by itself
 any step → BLOCKED (with the reason on the issue) → resumes when unblocked
 ```
 
+This is a summary; every state is in
+[the architecture](docs/architecture.md#ticket-lifecycle).
+
 > [!NOTE]
 > Amaru Light is in alpha: settings can still change between versions.
 

@@ -26,7 +26,7 @@ You need Rust at the release pinned in `rust-toolchain.toml`, a C compiler,
 Node.js 22 or later, and Podman or Docker for the image checks.
 
 ```sh
-make install        # the web page, then target/release/amaru and amaru-guard
+make install        # the web page, then target/release/amaru, amaru-guard and amaru-bot
 make check          # cargo fmt --check, clippy -D warnings, cargo test
 make web-check      # the web page: type check, lint, format check, tests, build
 ```
@@ -53,11 +53,20 @@ copies. The tests need no credentials and no network.
 
 ### Changes to the web page
 
-Screens are designed first in `design/amaru-light.pen` (open it with
-the Pencil app), then built in `web/`. Follow the design system
+Screens are designed in `design/amaru-light.pen` (open it with the Pencil
+app) and built in `web/`. Follow the design system
 in [docs/design-system/](docs/design-system/README.md): use its tokens and
 components rather than new colours or one-off styles. Check the page in
 light and dark themes and at a narrow width.
+
+Keep `design/amaru-light.pen` in step with the page when you add a component
+or change a screen. This is recommended, not a merge blocker: if you do not
+update it, open a follow-up issue for the design work and link it in the pull
+request.
+
+When a change adds or alters a screen, add it to `SCREENS` in
+`web/e2e/screenshots.spec.ts` and give `web/e2e/fixtures.ts` the made-up API
+answers it needs, so that its screenshots show the change.
 
 ### Working with a coding agent
 
@@ -85,8 +94,10 @@ full stop, and say what changes for the user rather than which file changed.
 
 - Fill in the pull request template and link the issue (`Closes #42`).
 - CI must pass.
-- For a change to the web page, attach screenshots to the pull request
-  description. Do not commit screenshots to the repository.
+- For a change to the web page, do not take or attach screenshots: a
+  reviewer does that after reviewing the pull request
+  ([docs/development.md](docs/development.md#screenshots)). Do not commit
+  screenshots to the repository.
 - A maintainer reviews every pull request. Expect questions; reply in the
   thread and push fixes as new commits. A maintainer merges it once
   approved.

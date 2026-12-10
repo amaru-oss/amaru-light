@@ -8,7 +8,7 @@ them in the same change when the code moves.
 The page is a React 19 single-page app built with Vite, TanStack Router (hash
 URLs), TanStack Query, Table and Form, Tailwind CSS v4, shadcn components
 (`new-york` style) on the `radix-ui` package, and lucide icons. See
-[Building the page](../web-ui.md#building-the-page) for how it is built and
+[The web page](../development.md#the-web-page) for how it is built and
 embedded in the binary.
 
 ## The design board

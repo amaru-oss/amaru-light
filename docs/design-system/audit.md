@@ -48,7 +48,6 @@ Contrast decisions are recorded next to the values. The gaps are:
 | **Busy state on Button** | Every caller swaps in a spinner by hand | `LoaderCircle animate-spin` in features |
 | **`aria-busy`** | Loading regions are not marked busy | 0 uses in `web/src` |
 | **Token sync check** | The Light and website token files can drift silently | `foundations.css:8` |
-| **Design file** | `design/amaru-light.pen` holds no screens | 176 bytes |
 | **Website reference page for Light** | Light has no equivalent of `/design-system/foundations`; these docs fill the gap | `../website/app/(home)/design-system/foundations/page.tsx` |
 
 ## Inconsistencies
@@ -125,13 +124,12 @@ planned for use.
    confirms) or move to a single style.
 3. **New tokens.** Approve z-index, overlay, hint text and eyebrow tokens. Some
    belong in the shared file and would need the website's agreement.
-4. **Editing settings from the page.** Today only the default agent, token and
-   theme can change. If more becomes editable, forms will need a settings
-   pattern that does not exist yet.
+4. **Editing settings from the page.** Runtimes, projects, the policy and
+   secrets that no file declares can be edited on the page; file-declared
+   settings stay read only. Decide whether the edit forms need a shared
+   settings pattern, and how a file-managed entity is shown as read only.
 5. **Project settings shown twice** (Projects list and project Settings tab).
    Decide whether the list keeps only a summary.
-6. **Design file.** Decide whether `design/amaru-light.pen` should hold screens
-   built from these foundations, or be removed.
 
 ## Recommendations by impact
 
