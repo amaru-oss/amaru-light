@@ -373,6 +373,14 @@ impl Forge for FakeForge {
         Ok(self.pr_for(index))
     }
     async fn pr(&self, _: &str, number: u64) -> Result<PullRequest> {
+        if let Some((_, pr)) = self
+            .state()
+            .external_prs
+            .iter()
+            .find(|(_, p)| p.number == number)
+        {
+            return Ok(pr.clone());
+        }
         Ok(self.pr_for(usize::try_from(number - 100)?))
     }
     async fn feedback(&self, _: &str, _: &PullRequest) -> Result<Vec<Feedback>> {
