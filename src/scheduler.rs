@@ -1,7 +1,10 @@
 //! The daemon loop: claim work, keep tickets moving, watch pull requests.
 
+pub mod cache;
+
 use crate::{db::now, forge::Issue, lifecycle::Services, live::Live};
 use anyhow::Result;
+use cache::RepoCache;
 use std::{
     collections::HashMap,
     sync::{
@@ -55,6 +58,8 @@ pub struct Scheduler {
     /// The pauses between retries; tests shorten them.
     retry_pauses: Vec<Duration>,
     intake: Intake,
+    /// In-memory cache of open PRs and issues, shared with the web API.
+    cache: RepoCache,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -102,7 +107,13 @@ impl Scheduler {
             errors: Arc::default(),
             retry_pauses: RETRY_PAUSES.to_vec(),
             intake,
+            cache: RepoCache::new(),
         }
+    }
+
+    /// The in-memory cache of open PRs and issues.
+    pub const fn cache(&self) -> &RepoCache {
+        &self.cache
     }
 
     /// The services as they are now.
@@ -158,6 +169,9 @@ impl Scheduler {
     async fn poll(self: &Arc<Self>) -> Result<()> {
         self.check_agents().await;
         self.claim_new().await?;
+        if let Err(e) = self.poll_prs().await {
+            log(&format!("PR polling failed: {e:#}"));
+        }
         for ticket in self.svc().store.unfinished()? {
             if let Err(e) = Box::pin(self.maintain(ticket)).await {
                 log(&format!("ticket update failed: {e:#}"));
@@ -236,6 +250,7 @@ impl Scheduler {
 
 mod intake;
 mod maintain;
+mod poll;
 mod run;
 mod sign_in;
 
