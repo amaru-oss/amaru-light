@@ -109,6 +109,36 @@ structs in `src/web/` and `src/workflow/`. The workflow canvas uses React
 Flow; its stylesheet is imported from the bundle, never inline, and themed
 with the semantic tokens in `web/src/features/workflows/canvas.css`.
 
+### Screenshots
+
+`make screenshots` takes screenshots of the page of the checked-out commit
+into `web/screenshots/`: each screen listed in
+`web/e2e/screenshots.spec.ts`, in light, dark and narrow layouts. Commit
+first: uncommitted changes are not in them. `PR=<number>` takes a pull
+request's head instead, without checking it out, and `REF=<revision>`
+another commit. It needs only podman or docker: Playwright runs in its
+official image, whose version must match the exact `@playwright/test`
+version in `web/package.json`. The page gets the made-up answers of
+`web/e2e/fixtures.ts`, not a daemon, so the screenshots never show real
+data, and a request without an answer fails the run.
+`SCREENS=ticket,projects` limits the run to some screens.
+
+The page's code is treated as untrusted: its committed `web/` folder is
+piped into a container volume, its dependencies install without their
+install scripts, without its `.npmrc` and only from the npm registry, and
+the page is built and captured without network access and without any
+host folder; a last container copies out only the PNG files. The Makefile
+and `scripts/screenshots.sh` themselves run on the host, so when you run
+it on a pull request's branch, check that the pull request does not change
+them.
+
+After reviewing the pull request, check out its branch and run
+`make screenshots`, then
+`make attach-screenshots PR=<number>` to post them as a comment
+(`gh pr comment --attach`, which needs push access). It refuses
+screenshots of any commit but the pull request's head, or of a run that
+failed, and attaches only regular PNG files.
+
 ## Prompts
 
 The prompts in `prompts/` are compiled into the binary (`src/prompts.rs`).
