@@ -149,6 +149,12 @@ async fn claim_pr(
     agent: Option<&str>,
 ) -> Result<Claimed> {
     let repo = &project.repo;
+    if project.tickets_from.is_some() || project.jira.is_some() {
+        bail!(
+            "{repo} uses an external issue tracker; \
+             adopt is not yet supported (see #163)"
+        );
+    }
     if let Some(existing) = svc.store.open_ticket(repo, pr_number)? {
         return Ok(Claimed::Exists(existing));
     }

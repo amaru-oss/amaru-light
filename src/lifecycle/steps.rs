@@ -481,6 +481,7 @@ impl Job<'_> {
     /// that has a pull request already, this ends a review round or a
     /// guidance turn: a rebased branch replaces the one on `origin`, and the
     /// feedback the round addressed is answered.
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn publish(&mut self) -> Result<State> {
         if let Some(next) = Box::pin(self.ready_to_push()).await? {
             return Ok(next);
@@ -491,9 +492,17 @@ impl Job<'_> {
         self.push_branch(&target, &branch).await?;
         self.ticket.rebase_turns = 0;
         self.ticket.scope.turns = 0;
-        let pr = self.ensure_pr(&target, &branch).await?;
-        let known = self.ticket.pr_number == Some(pr.number);
-        self.ticket.pr_number = Some(pr.number);
+        let (pr, known) = if self.ticket.origin == crate::ticket::Origin::Adopted
+            && let Some(pr_number) = self.ticket.pr_number
+        {
+            let pr = self.svc.forge.pr(&self.ticket.repo, pr_number).await?;
+            (pr, true)
+        } else {
+            let pr = self.ensure_pr(&target, &branch).await?;
+            let known = self.ticket.pr_number == Some(pr.number);
+            self.ticket.pr_number = Some(pr.number);
+            (pr, known)
+        };
         self.save()?;
         if known {
             self.answer_review(pr.number).await?;
@@ -501,7 +510,6 @@ impl Job<'_> {
         self.ticket.checks_skipped_by = None;
         self.ticket.flaky_checks.clear();
         if !known {
-            // A new pull request: link it from the issue.
             let note = format!("Amaru opened {} for this issue.", pr.url);
             let (repo, number) = (&self.ticket.repo, self.ticket.number);
             self.svc.source.comment(repo, number, &note).await?;
