@@ -1,0 +1,76 @@
+// Screenshots of the web page for pull requests: `make screenshots`.
+// Every API request is answered from fixtures.ts; a request without an
+// answer fails the screenshot, so add one when a page needs new data.
+
+import { expect, test, type Page } from '@playwright/test'
+import { ANSWERS, NOW } from './fixtures'
+
+/** The screens to capture, as hash addresses. Add a screen a change adds or alters. */
+const SCREENS = [
+  { name: 'tickets', path: '/' },
+  { name: 'ticket', path: '/#/tickets/1' },
+  { name: 'projects', path: '/#/projects' },
+  { name: 'project', path: '/#/projects/acme/widgets' },
+]
+
+const VARIANTS = [
+  { name: 'light', theme: 'light', viewport: { width: 1440, height: 900 } },
+  { name: 'dark', theme: 'dark', viewport: { width: 1440, height: 900 } },
+  { name: 'mobile', theme: 'light', viewport: { width: 390, height: 844 } },
+]
+
+/** `SCREENS=tickets,ticket` limits the run to those screens. */
+const only = process.env.SCREENS?.split(',').filter(Boolean)
+const unknown = only?.filter((name) => !SCREENS.some((s) => s.name === name)) ?? []
+if (unknown.length) {
+  throw new Error(`Unknown screens: ${unknown.join(', ')}; the screens are in SCREENS.`)
+}
+
+/** Answer the page's API requests and return the paths no fixture answers. */
+async function mockApi(page: Page): Promise<Set<string>> {
+  const missing = new Set<string>()
+  await page.route('**/api/**', async (route) => {
+    const url = new URL(route.request().url())
+    if (route.request().method() !== 'GET') {
+      missing.add(`${route.request().method()} ${url.pathname}`)
+      return route.fulfill({ status: 405, json: { error: 'Not in a screenshot.' } })
+    }
+    if (!(url.pathname in ANSWERS)) {
+      missing.add(url.pathname)
+      return route.fulfill({ status: 404, json: { error: 'No fixture.' } })
+    }
+    const answer = ANSWERS[url.pathname]
+    return route.fulfill({ json: typeof answer === 'function' ? answer(url) : answer })
+  })
+  return missing
+}
+
+for (const screen of SCREENS.filter((s) => !only || only.includes(s.name))) {
+  for (const variant of VARIANTS) {
+    test(`${screen.name}-${variant.name}`, async ({ page }) => {
+      await page.setViewportSize(variant.viewport)
+      await page.clock.setFixedTime(NOW)
+      await page.addInitScript((theme) => localStorage.setItem('amaru-theme', theme), variant.theme)
+      const missing = await mockApi(page)
+
+      await page.goto(screen.path)
+      await page.waitForLoadState('networkidle')
+      await page.evaluate(() => document.fonts.ready)
+
+      // Grow the window to the whole page, rather than a full-page capture,
+      // so that the sidebar, as tall as the window, reaches the bottom.
+      const height = await page.evaluate(() => document.documentElement.scrollHeight)
+      await page.setViewportSize({
+        ...variant.viewport,
+        height: Math.max(variant.viewport.height, height),
+      })
+      // Let the page lay itself out again at the new size.
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))))
+      await page.screenshot({
+        path: `screenshots/${screen.name}-${variant.name}.png`,
+        animations: 'disabled',
+      })
+      expect([...missing], 'API requests without a fixture in e2e/fixtures.ts').toEqual([])
+    })
+  }
+}

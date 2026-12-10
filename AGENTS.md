@@ -84,14 +84,15 @@ When a pull request includes UI changes, all applicable guidelines in this secti
 - Updating `design/amaru-light.pen` is recommended but is not a merge blocker.
 - If the design file is not updated as part of the pull request, create a follow-up GitHub issue describing the required design synchronization work. Reference that issue in the pull request.
 
-### Pull request screenshots
+### Screenshots
 
-- Pull requests containing UI changes must include screenshots demonstrating the changes in the PR description.
-- Include screenshots of all relevant screens and states affected by the implementation.
-- Prefer screenshots that show both the changed UI and its surrounding context.
-- Use GitHub CLI to attach screenshot files when appropriate, following the [GitHub CLI documentation on attaching files](https://docs.github.com/en/github-cli/github-cli/attaching-files-with-github-cli).
-- Ensure screenshots accurately represent the final implementation.
-- Do not include screenshots containing sensitive information, credentials, tokens, or real user data.
+- Do not take screenshots or add them to pull requests: a reviewer does
+  that after reviewing (see [docs/development.md](docs/development.md#screenshots)).
+- When a change adds or alters a screen, add it to `SCREENS` in
+  `web/e2e/screenshots.spec.ts`, and give `web/e2e/fixtures.ts` the API
+  answers it needs, so that the screenshots show the change.
+- Fixtures hold made-up data only: never credentials, tokens or real user
+  data.
 
 ### Component states and responsiveness
 

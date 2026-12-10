@@ -4,12 +4,14 @@ IMAGE ?= localhost/amaru-light:latest
 TARGET ?=
 CONFIG ?= amaru.yaml
 
-.PHONY: help web web-dev web-check install package image image-check check fmt fmt-check clippy test doctor serve status clean
+.PHONY: help web web-dev web-check screenshots attach-screenshots install package image image-check check fmt fmt-check clippy test doctor serve status clean
 
 help:
 	@echo "Amaru Light"
 	@echo "  make web                     build the web page into web/dist (needs Node.js)"
 	@echo "  make web-dev                 run the web page with live reload against a running daemon"
+	@echo "  make screenshots             screenshots of the web page into web/screenshots (podman or docker)"
+	@echo "  make attach-screenshots PR=n post them on pull request n (gh)"
 	@echo "  make install                 build the web page and the release binaries (amaru, amaru-guard, amaru-bot)"
 	@echo "  make package                 build an installable archive in dist/"
 	@echo "  make image                   build the base image (podman or docker)"
@@ -31,6 +33,15 @@ web-dev:
 ## Run every web quality gate that CI runs.
 web-check:
 	cd web && npm ci && npm run typecheck && npm run lint && npm run format:check && npm test && npm run build
+
+## Screenshots of the checked-out commit's web page, with made-up data;
+## PR=n takes a pull request's head, REF=rev another commit.
+screenshots:
+	RUNTIME="$(RUNTIME)" ./scripts/screenshots.sh "$(or $(PR),$(REF),HEAD)"
+
+## Post the screenshots on a pull request after reviewing it.
+attach-screenshots:
+	./scripts/attach-screenshots.sh "$(PR)"
 
 install: web
 	$(CARGO) build --release --locked -p amaru-light -p amaru-guard -p amaru-bot
