@@ -55,7 +55,7 @@ function ActivityRow({ event }: { event: ProjectEvent }) {
             </span>
           )
         ) : null}
-        {v.detail ? <Detail text={v.detail} fold /> : null}
+        {v.detail ? <Detail text={v.detail} fold markdown={v.markdownDetail} /> : null}
       </div>
     </li>
   )
