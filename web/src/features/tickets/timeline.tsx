@@ -9,8 +9,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { eventsQuery, loadOlderEvents } from '@/lib/api/queries'
-import type { TicketEvent } from '@/lib/api/types'
+import { eventsQuery, keys, loadOlderEvents } from '@/lib/api/queries'
+import type { TicketEvent, TicketEvents } from '@/lib/api/types'
 import { describe, type EventTone, type EventView } from '@/lib/events'
 import { clock, stamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -109,6 +109,7 @@ export function Timeline({ id }: { id: number }) {
   const [loadingOlder, setLoadingOlder] = useState(false)
   const loadingOlderRef = useRef(false)
   const [olderError, setOlderError] = useState(false)
+  const [liveText, setLiveText] = useState('')
   const topRef = useRef<HTMLLIElement>(null)
   const topVisible = useRef(false)
   const seen = useRef<number | null>(null)
@@ -145,7 +146,18 @@ export function Timeline({ id }: { id: number }) {
           if (entry?.isIntersecting && !loadingOlderRef.current) {
             loadingOlderRef.current = true
             setLoadingOlder(true)
+            const prevLen = client.getQueryData<TicketEvents>(keys.events(id))?.events.length ?? 0
             loadOlderEvents(client, id)
+              .then(() => {
+                const newLen =
+                  client.getQueryData<TicketEvents>(keys.events(id))?.events.length ?? 0
+                const loaded = newLen - prevLen
+                if (loaded > 0) {
+                  setLiveText(
+                    loaded === 1 ? 'Loaded 1 older event' : `Loaded ${loaded} older events`,
+                  )
+                }
+              })
               .catch(() => setOlderError(true))
               .finally(() => {
                 loadingOlderRef.current = false
@@ -170,6 +182,7 @@ export function Timeline({ id }: { id: number }) {
     }
     if (newestId !== seen.current && !topVisible.current) {
       setHasNew(true)
+      setLiveText('New events')
     }
     seen.current = newestId
   }, [newestId])
@@ -224,7 +237,8 @@ export function Timeline({ id }: { id: number }) {
                 </Button>
               </div>
             ) : null}
-            <ol aria-live="polite" aria-relevant="additions">
+            <output className="sr-only">{liveText}</output>
+            <ol>
               <li ref={topSentinelRef} aria-hidden="true" />
               {reversed.map(({ event, view }) => (
                 <EventRow key={event.id} event={event} view={view} />
