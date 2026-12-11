@@ -237,10 +237,16 @@ fn edge_kinds(graph: &Graph, node: &Node) -> Vec<Issue> {
                 "Work can only be handed to an agent step.",
             ));
         }
-        if e.when.is_some() && !matches!(node.kind, NodeKind::Condition) {
+        if has_condition(e) && !matches!(node.kind, NodeKind::Condition) {
             issues.push(Issue::edge(
                 &e.id,
                 "Only a condition's branches have conditions.",
+            ));
+        }
+        if e.when.is_some() && e.cel.is_some() {
+            issues.push(Issue::edge(
+                &e.id,
+                "Use either a predicate or a CEL expression, not both.",
             ));
         }
     }
@@ -426,6 +432,11 @@ fn readable(node: &Node) -> Vec<String> {
     out
 }
 
+/// Whether an edge has a condition (predicate or CEL).
+pub const fn has_condition(e: &super::model::Edge) -> bool {
+    e.when.is_some() || e.cel.is_some()
+}
+
 /// A condition has one default branch and reads values that exist.
 fn conditions(graph: &Graph) -> Vec<Issue> {
     let mut issues = Vec::new();
@@ -435,23 +446,34 @@ fn conditions(graph: &Graph) -> Vec<Issue> {
         .filter(|n| matches!(n.kind, NodeKind::Condition))
     {
         let out: Vec<_> = graph.outgoing(&node.id).collect();
-        if out.iter().filter(|e| e.when.is_none()).count() != 1 {
+        if out.iter().filter(|e| !has_condition(e)).count() != 1 {
             issues.push(Issue::node(
                 &node.id,
                 "A condition needs exactly one default branch.",
             ));
         }
-        for e in out {
-            for t in e.when.iter().flat_map(|w| w.tests()) {
-                let known = t.target().is_some_and(|(n, f)| {
-                    graph
-                        .node(n)
-                        .is_some_and(|n| readable(n).iter().any(|r| r == f))
-                });
-                if !known {
-                    issues.push(Issue::edge(&e.id, format!("Nothing reports {}.", t.path)));
-                }
+        for e in &out {
+            issues.extend(predicate_issues(graph, e));
+            if let Some(expr) = &e.cel
+                && let Err(err) = cel::Program::compile(expr)
+            {
+                issues.push(Issue::edge(&e.id, format!("Invalid CEL expression: {err}")));
             }
+        }
+    }
+    issues
+}
+
+fn predicate_issues(graph: &Graph, e: &super::model::Edge) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    for t in e.when.iter().flat_map(|w| w.tests()) {
+        let known = t.target().is_some_and(|(n, f)| {
+            graph
+                .node(n)
+                .is_some_and(|n| readable(n).iter().any(|r| r == f))
+        });
+        if !known {
+            issues.push(Issue::edge(&e.id, format!("Nothing reports {}.", t.path)));
         }
     }
     issues
