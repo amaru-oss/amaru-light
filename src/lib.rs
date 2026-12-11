@@ -18,6 +18,7 @@ pub mod contract;
 pub mod cron;
 pub mod db;
 pub mod diagnostics;
+pub mod dispatch;
 pub mod forge;
 pub mod guard;
 pub mod init;
