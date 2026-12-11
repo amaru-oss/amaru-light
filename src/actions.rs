@@ -287,6 +287,7 @@ async fn reopen(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
         "UNBLOCKED",
         &serde_json::json!({ "to": ticket.state }),
     )?;
+    svc.wake.notify_one();
     Ok(ticket)
 }
 
@@ -352,6 +353,7 @@ pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Tick
     if ticket.state == State::Blocked {
         return reopen(svc, ticket).await;
     }
+    svc.queue_wake(id);
     Ok(ticket)
 }
 
@@ -379,6 +381,7 @@ pub async fn skip_checks(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
     if blocked_on_checks {
         return reopen(svc, ticket).await;
     }
+    svc.queue_wake(id);
     Ok(ticket)
 }
 
@@ -387,6 +390,7 @@ pub async fn skip_checks(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
 /// later step stopped. The ticket runs the checks (unless the operator skips
 /// them), then pushes the branch and opens or updates the pull request,
 /// without another agent turn or a self-review.
+#[allow(clippy::too_many_lines)]
 pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
     let mut ticket = svc.store.get(id)?.context("no such ticket")?;
     if ticket.state != State::Blocked {
@@ -415,6 +419,7 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
         "PUBLISH",
         &serde_json::json!({ "by": by, "from": from }),
     )?;
+    svc.wake.notify_one();
     Ok(ticket)
 }
 
@@ -491,6 +496,7 @@ pub fn retry(svc: &Services, id: i64) -> Result<Ticket> {
                 "RETRIED",
                 &serde_json::json!({ "from": "CANCELLED", "to": ticket.state }),
             )?;
+            svc.wake.notify_one();
             Ok(ticket)
         }
         s if s.needs_slot() => {
@@ -499,6 +505,7 @@ pub fn retry(svc: &Services, id: i64) -> Result<Ticket> {
             }
             svc.store
                 .event(id, "RETRIED", &serde_json::json!({ "state": s }))?;
+            svc.wake.notify_one();
             Ok(ticket)
         }
         _ => bail!("ticket {id} is {}, cannot retry", ticket.state),
@@ -528,6 +535,7 @@ pub fn cancel(svc: &Services, id: i64) -> Result<Ticket> {
     svc.store
         .event(id, "CANCELLED", &serde_json::json!({ "by": "operator" }))?;
     crate::lifecycle::sync_run(svc, &ticket)?;
+    svc.wake.notify_one();
     Ok(ticket)
 }
 
@@ -732,6 +740,86 @@ mod tests {
             Some("amaru/adopt-100"),
             "must not reuse the PR's head_ref to avoid overwriting upstream branches"
         );
+    }
+
+    fn drain_wake_ids(svc: &crate::lifecycle::Services) -> Vec<i64> {
+        svc.wake_ids
+            .lock()
+            .map(|mut ids| std::mem::take(&mut *ids))
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn guide_on_awaiting_review_wakes_with_ticket_id() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let mut waiting = ticket.clone();
+        waiting.state = State::AwaitingReview;
+        fake.svc.store.save(&waiting).unwrap();
+        guide(&fake.svc, ticket.id, "fix the tests", "op")
+            .await
+            .unwrap();
+        let ids = drain_wake_ids(&fake.svc);
+        assert!(
+            ids.contains(&ticket.id),
+            "guidance should queue a wake for the ticket"
+        );
+    }
+
+    #[tokio::test]
+    async fn guide_on_blocked_wakes_without_ticket_id() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let mut blocked = ticket.clone();
+        blocked.state = State::Blocked;
+        blocked.blocked_from = Some(State::Implementing);
+        fake.svc.store.save(&blocked).unwrap();
+        let t = guide(&fake.svc, ticket.id, "try again", "op")
+            .await
+            .unwrap();
+        assert_eq!(t.state, State::Implementing);
+        let ids = drain_wake_ids(&fake.svc);
+        assert!(
+            ids.is_empty(),
+            "blocked path goes through reopen(), not queue_wake()"
+        );
+    }
+
+    #[tokio::test]
+    async fn skip_checks_non_blocked_wakes_with_ticket_id() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let mut checking = ticket.clone();
+        checking.state = State::Checking;
+        fake.svc.store.save(&checking).unwrap();
+        skip_checks(&fake.svc, ticket.id, "op").await.unwrap();
+        let ids = drain_wake_ids(&fake.svc);
+        assert!(
+            ids.contains(&ticket.id),
+            "skip_checks should queue a wake for the ticket"
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_cancelled_wakes_scheduler() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let mut cancelled = ticket.clone();
+        cancelled.state = State::Cancelled;
+        cancelled.blocked_from = Some(State::Implementing);
+        fake.svc.store.save(&cancelled).unwrap();
+        retry(&fake.svc, ticket.id).unwrap();
+        let ids = drain_wake_ids(&fake.svc);
+        assert!(ids.is_empty(), "retry uses bare notify, not queue_wake");
+    }
+
+    #[tokio::test]
+    async fn cancel_wakes_scheduler() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        cancel(&fake.svc, ticket.id).unwrap();
+        let ids = drain_wake_ids(&fake.svc);
+        assert!(ids.is_empty(), "cancel uses bare notify, not queue_wake");
     }
 
     #[tokio::test]

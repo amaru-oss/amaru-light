@@ -162,9 +162,12 @@ impl Scheduler {
 
     /// Process tickets that asked for immediate maintenance.
     async fn maintain_woken(self: &Arc<Self>) {
-        let ids = lock(&self.wake_ids)
+        let mut ids = lock(&self.wake_ids)
             .map(|mut ids| std::mem::take(&mut *ids))
             .unwrap_or_default();
+        if let Ok(mut svc_ids) = self.svc().wake_ids.lock() {
+            ids.append(&mut *svc_ids);
+        }
         for id in ids {
             if let Ok(Some(ticket)) = self.svc().store.get(id)
                 && let Err(e) = Box::pin(self.maintain(ticket)).await

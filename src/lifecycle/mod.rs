@@ -60,6 +60,8 @@ pub struct Services {
     pub retries: Arc<Mutex<HashSet<i64>>>,
     /// Wakes the scheduler loop when a ticket needs attention now.
     pub wake: Arc<Notify>,
+    /// Ticket ids that need `maintain()` now, pushed by actions.
+    pub wake_ids: Arc<Mutex<Vec<i64>>>,
 }
 
 impl fmt::Debug for Services {
@@ -69,6 +71,14 @@ impl fmt::Debug for Services {
 }
 
 impl Services {
+    /// Push a ticket id for immediate `maintain()` and wake the scheduler.
+    pub fn queue_wake(&self, id: i64) {
+        if let Ok(mut ids) = self.wake_ids.lock() {
+            ids.push(id);
+        }
+        self.wake.notify_one();
+    }
+
     /// The agent new tickets of `project` get: the one chosen on the web
     /// page or the command line, else the one in the project file.
     pub fn default_agent(&self, project: &ProjectSettings) -> Result<String> {
