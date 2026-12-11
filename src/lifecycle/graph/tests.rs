@@ -455,7 +455,12 @@ async fn branch_head(fake: &Fake, branch: &str) -> String {
 
 /// The content of `file` on the ticket's pushed branch, if it is there.
 async fn pushed(fake: &Fake, ticket: &Ticket, file: &str) -> Option<String> {
-    let show = format!("{}:{file}", ticket.branch.clone().unwrap());
+    let branch = ticket
+        .head_ref
+        .clone()
+        .or_else(|| ticket.branch.clone())
+        .unwrap();
+    let show = format!("{branch}:{file}");
     fake.upstream_git(&["show", &show]).await.ok()
 }
 
@@ -576,11 +581,16 @@ async fn an_adopted_ticket_runs_the_adopt_workflow_and_its_review() {
     let fake = Fake::new("").await;
     fake.create_pr_ref(50).await;
     adoptable(&fake);
-    let ticket = fake.drive(fake.claim(1).await).await;
+    let mut ticket = fake.claim(1).await;
+    ticket.adopt_mode = Some(crate::ticket::AdoptMode::Babysit);
+    fake.svc.store.save(&ticket).unwrap();
+    let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
-    assert_eq!(ticket.pr_number, Some(50));
     assert!(fake.prompts().is_empty(), "no implement turn");
-    assert!(fake.upstream_has("amaru/adopt-50").await);
+    assert!(
+        fake.upstream_has("fix-branch").await,
+        "babysit pushes to the PR's head branch"
+    );
     let run = last_run(&fake, &ticket);
     assert_eq!(run.workflow_id, crate::workflow::builtin::ADOPT_ID);
     assert_eq!(

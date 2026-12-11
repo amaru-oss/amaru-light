@@ -1,6 +1,6 @@
 import { useForm } from '@tanstack/react-form'
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { LoaderCircle, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -15,10 +15,11 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { toast } from '@/components/ui/toast'
 import { errorText } from '@/components/app/page'
 import { infoQuery, resolveRef, useClaim } from '@/lib/api/queries'
-import type { ResolvedRef } from '@/lib/api/types'
+import type { AdoptMode, ResolvedRef } from '@/lib/api/types'
 import { stateLabel } from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
 
@@ -66,15 +67,20 @@ export function ClaimDialog({
 
   const isPr = resolved?.kind === 'pull_request'
   const isExternal = isPr && resolved.external
+  const hasExistingPr = !isPr && resolved?.can_adopt && (resolved.existing_prs?.length ?? 0) > 0
+  const showAdoptMode = isPr || hasExistingPr
+
+  const canBabysit = isPr ? resolved.maintainer_can_modify || !isExternal : hasExistingPr
 
   const form = useForm({
-    defaultValues: { issue: '', agent: '', analyze: false },
+    defaultValues: { issue: '', agent: '', analyze: false, adopt_mode: '' as '' | AdoptMode },
     onSubmit: async ({ value, formApi }) => {
       try {
         const result = await claim.mutateAsync({
           issue: value.issue.trim(),
           agent: value.agent,
           analyze: value.analyze,
+          adopt_mode: value.adopt_mode || undefined,
         })
         const t = result.ticket
         if (result.outcome === 'queued') {
@@ -117,6 +123,7 @@ export function ClaimDialog({
       return
     }
     setResolving(true)
+    form.setFieldValue('adopt_mode', '')
     const seq = ++resolveSeqRef.current
     debounceRef.current = setTimeout(() => {
       resolveRef(trimmed)
@@ -231,14 +238,8 @@ export function ClaimDialog({
             </div>
           ) : null}
           {!isPr && resolved?.existing_prs && resolved.existing_prs.length > 0 ? (
-            <div
-              className={`flex gap-2.5 rounded-md border p-3 text-body-sm ${
-                resolved.can_adopt ? 'border-info/40 bg-info/5' : 'border-warning/40 bg-warning/5'
-              }`}
-            >
-              <TriangleAlert
-                className={`mt-0.5 size-4 shrink-0 ${resolved.can_adopt ? 'text-info' : 'text-warning'}`}
-              />
+            <div className="flex gap-2.5 rounded-md border border-info/40 bg-info/5 p-3 text-body-sm">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-info" />
               <p>
                 This issue already has{' '}
                 {resolved.existing_prs.length === 1 ? 'a pull request' : 'pull requests'}:{' '}
@@ -261,10 +262,7 @@ export function ClaimDialog({
                     </button>
                   </span>
                 ))}
-                .{' '}
-                {resolved.can_adopt
-                  ? 'The lifecycle will adopt it when it starts.'
-                  : 'The daemon cannot push to it — claiming will implement from scratch.'}
+                . Choose an adoption mode below, or claim the issue to implement from scratch.
               </p>
             </div>
           ) : null}
@@ -283,17 +281,66 @@ export function ClaimDialog({
                 {resolved.maintainer_can_modify ? (
                   <>
                     This PR belongs to <span className="font-medium">{resolved.author}</span>, who
-                    allows maintainer edits. Adopting it will push commits to their branch.
+                    allows maintainer edits. Babysit mode will push commits to their branch.
                   </>
                 ) : (
                   <>
                     This PR belongs to <span className="font-medium">{resolved.author}</span> and
-                    does not allow maintainer edits. The daemon will not be able to push to this
-                    branch.
+                    does not allow maintainer edits. Use takeover to work on a bot-owned branch.
                   </>
                 )}
               </p>
             </div>
+          ) : null}
+          {resolved?.existing_ticket ? (
+            <div className="flex gap-2.5 rounded-md border border-warning/40 bg-warning/5 p-3 text-body-sm">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
+              <p>
+                Already covered by{' '}
+                <Link
+                  to="/tickets/$id"
+                  params={{ id: resolved.existing_ticket.id }}
+                  className="font-medium underline underline-offset-2"
+                  onClick={() => handleOpenChange(false)}
+                >
+                  ticket {resolved.existing_ticket.id}
+                </Link>{' '}
+                ({stateLabel(resolved.existing_ticket.state)}).
+              </p>
+            </div>
+          ) : null}
+          {showAdoptMode ? (
+            <form.Field name="adopt_mode">
+              {(field) => (
+                <div className="flex flex-col gap-1.5">
+                  <Label>Adoption mode</Label>
+                  <ToggleGroup
+                    type="single"
+                    value={field.state.value}
+                    onValueChange={(v) => field.handleChange((v || '') as '' | AdoptMode)}
+                    className="grid grid-cols-2"
+                  >
+                    <ToggleGroupItem value="takeover" className="flex flex-col items-start py-2">
+                      <span className="font-medium">Takeover</span>
+                      <span className="text-label font-normal text-muted-foreground">
+                        New PR on a bot-owned branch
+                      </span>
+                    </ToggleGroupItem>
+                    <ToggleGroupItem
+                      value="babysit"
+                      disabled={!canBabysit}
+                      className="flex flex-col items-start py-2"
+                    >
+                      <span className="font-medium">Babysit</span>
+                      <span className="text-label font-normal text-muted-foreground">
+                        Push to the PR&apos;s branch
+                        {!canBabysit && ' (no access)'}
+                      </span>
+                    </ToggleGroupItem>
+                  </ToggleGroup>
+                </div>
+              )}
+            </form.Field>
           ) : null}
           {options.length > 0 ? (
             <form.Field name="agent">
@@ -338,13 +385,27 @@ export function ClaimDialog({
           </form.Field>
           <DialogFooter>
             <Button onClick={() => handleOpenChange(false)}>Cancel</Button>
-            <form.Subscribe selector={(s) => [s.canSubmit, s.isSubmitting] as const}>
-              {([canSubmit, submitting]) => (
-                <Button type="submit" variant="primary" disabled={!canSubmit || submitting}>
-                  {submitting ? <LoaderCircle className="animate-spin" /> : null}
-                  {isPr ? 'Adopt' : 'Claim'}
-                </Button>
-              )}
+            <form.Subscribe
+              selector={(s) => [s.canSubmit, s.isSubmitting, s.values.adopt_mode] as const}
+            >
+              {([canSubmit, submitting, adoptMode]) => {
+                const needsResolve = !resolved && !resolving
+                const needsAdoptMode = showAdoptMode && !adoptMode
+                const duplicate = !!resolved?.existing_ticket
+                const blocked =
+                  !canSubmit ||
+                  submitting ||
+                  resolving ||
+                  needsResolve ||
+                  needsAdoptMode ||
+                  duplicate
+                return (
+                  <Button type="submit" variant="primary" disabled={blocked}>
+                    {submitting ? <LoaderCircle className="animate-spin" /> : null}
+                    {isPr ? 'Adopt' : 'Claim'}
+                  </Button>
+                )
+              }}
             </form.Subscribe>
           </DialogFooter>
         </form>

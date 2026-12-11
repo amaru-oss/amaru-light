@@ -95,6 +95,9 @@ async fn claims_an_issue_numbered_like_an_adopted_pull_request() {
         branch: "amaru/adopt-100".into(),
         base: "main".into(),
         origin: crate::ticket::Origin::Adopted,
+        adopt_mode: crate::ticket::AdoptMode::Takeover,
+        head_ref: None,
+        push_to: None,
     };
     let adopted = fake.svc.store.claim_pr(&adopt).unwrap().unwrap();
     fake.forge
@@ -756,7 +759,12 @@ async fn a_closed_external_pr_does_not_satisfy_a_dependency() {
 async fn claiming_a_ticket_wakes_the_scheduler() {
     let fake = Fake::new("").await;
     fake.forge.update_issue(1, |_| {});
-    crate::actions::claim(&fake.svc, "me/app#1", false, None)
+    let opts = crate::actions::ClaimOpts {
+        analyze: false,
+        agent: None,
+        adopt_mode: None,
+    };
+    crate::actions::claim(&fake.svc, "me/app#1", opts)
         .await
         .unwrap();
     let woke = tokio::time::timeout(Duration::from_millis(100), fake.svc.wake.notified()).await;
