@@ -201,7 +201,7 @@ async fn push_target(
     None
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::large_stack_frames)]
 fn enqueue_adopted(
     svc: &Services,
     project: &ProjectSettings,
@@ -236,6 +236,7 @@ fn enqueue_adopted(
 }
 
 /// Queue the fetched issue, unless a ticket for it appeared meanwhile.
+#[allow(clippy::large_stack_frames)]
 fn enqueue(
     svc: &Services,
     repo: &str,

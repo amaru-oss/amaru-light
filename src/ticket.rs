@@ -198,6 +198,12 @@ pub struct Ticket {
     /// Feedback the daemon reacted to, or tried to, so it reacts only once.
     #[serde(default)]
     pub reacted_feedback: Vec<String>,
+    /// Feedback IDs from the last addressing transition that did not complete.
+    /// When the same IDs are still pending, `poll_review` skips the
+    /// transition to avoid flapping between AWAITING_REVIEW and
+    /// ADDRESSING_REVIEW.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addressing_feedback: Vec<String>,
     /// When the ticket became blocked, as an RFC 3339 time.
     pub blocked_at: Option<String>,
     /// The state to return to when a human unblocks the ticket.

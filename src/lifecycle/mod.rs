@@ -491,6 +491,7 @@ pub fn unblock(ticket: &mut Ticket) {
     {
         ticket.guard_allowed.push(fingerprint);
     }
+    ticket.addressing_feedback.clear();
     if ticket.state == State::AddressingReview {
         ticket.review_rounds = 0;
     }
