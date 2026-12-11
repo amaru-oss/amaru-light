@@ -73,35 +73,32 @@ impl Job<'_> {
         let Some(pr) = self.any_pr_for_issue(number).await? else {
             return Ok(None);
         };
-        if self.can_push_to_pr(&pr).await? {
-            return self.adopt_existing_pr(pr).await.map(Some);
-        }
-        self.log(&format!(
-            "PR #{} from {} addresses this issue but the daemon cannot push there; implementing from scratch",
-            pr.number, pr.head_repo
-        ));
-        Ok(None)
+        let Some(mode) = self.ticket.adopt_mode else {
+            return Err(blocked(format!(
+                "PR #{} addresses this issue — choose babysit or takeover \
+                 via the web page or `amaru claim {repo}#{n} --babysit` / `--takeover`",
+                pr.number,
+                repo = self.ticket.repo,
+                n = pr.number,
+            )));
+        };
+        self.adopt_existing_pr(pr, mode).await.map(Some)
     }
 
-    async fn can_push_to_pr(&self, pr: &crate::forge::PullRequest) -> Result<bool> {
-        let push_repo = self.project.fork.as_deref().unwrap_or(&self.project.repo);
-        if pr.head_repo.is_empty() || pr.head_repo.eq_ignore_ascii_case(push_repo) {
-            return Ok(true);
-        }
-        Ok(self.svc.forge.can_push(&pr.head_repo).await?
-            || (pr.maintainer_can_modify && self.svc.forge.can_push(&self.project.repo).await?))
-    }
-
-    async fn adopt_existing_pr(&mut self, pr: crate::forge::PullRequest) -> Result<State> {
+    async fn adopt_existing_pr(
+        &mut self,
+        pr: crate::forge::PullRequest,
+        mode: crate::ticket::AdoptMode,
+    ) -> Result<State> {
         self.log(&format!("adopting existing PR #{}", pr.number));
-        self.ticket.pr_number = Some(pr.number);
         self.ticket.origin = crate::ticket::Origin::Adopted;
+        self.ticket.adopt_mode = Some(mode);
+        self.ticket.pr_number = Some(pr.number);
         let branch = format!("{}adopt-{}", self.project.branch_prefix, pr.number);
         self.ticket.branch = Some(branch);
         self.ticket.base = Some(self.project.base_branch.clone());
-        let push_repo = self.project.fork.as_deref().unwrap_or(&self.project.repo);
-        if !pr.head_repo.is_empty() && !pr.head_repo.eq_ignore_ascii_case(push_repo) {
-            self.ticket.push_to = Some(pr.head_repo.clone());
+        if mode == crate::ticket::AdoptMode::Babysit && !pr.head_ref.is_empty() {
+            self.ticket.head_ref = Some(pr.head_ref.clone());
         }
         self.save()?;
         self.start_adopt_workflow()?;
@@ -119,6 +116,11 @@ impl Job<'_> {
         let pr = self.svc.forge.pr(&repo, pr_number).await?;
         if !pr.open {
             return Ok(State::Cancelled);
+        }
+        let babysit = self.ticket.adopt_mode == Some(crate::ticket::AdoptMode::Babysit);
+        if babysit && self.ticket.head_ref.is_none() && !pr.head_ref.is_empty() {
+            self.ticket.head_ref = Some(pr.head_ref.clone());
+            self.save()?;
         }
         self.start_adopt_workflow()?;
         Ok(State::Preparing)
@@ -494,12 +496,12 @@ impl Job<'_> {
         let target = self.target();
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
         self.ensure_remotes().await?;
-        self.push_branch(&target, &branch).await?;
+        let remote_ref = self.remote_branch()?;
+        self.push_branch(&target, &remote_ref).await?;
         self.ticket.rebase_turns = 0;
         self.ticket.scope.turns = 0;
-        let (pr, known) = if self.ticket.origin == crate::ticket::Origin::Adopted
-            && let Some(pr_number) = self.ticket.pr_number
-        {
+        let is_babysit = self.ticket.adopt_mode == Some(crate::ticket::AdoptMode::Babysit);
+        let (pr, known) = if is_babysit && let Some(pr_number) = self.ticket.pr_number {
             let pr = self.svc.forge.pr(&self.ticket.repo, pr_number).await?;
             (pr, true)
         } else {
@@ -609,7 +611,12 @@ impl Job<'_> {
     fn pr_body(&self, log: &str) -> String {
         let t = &self.ticket;
         let subject = t.subject();
-        let link = subject.closing_word(t.complete);
+        let is_takeover = t.adopt_mode == Some(crate::ticket::AdoptMode::Takeover);
+        let link = if is_takeover {
+            "Supersedes"
+        } else {
+            subject.closing_word(t.complete)
+        };
         let stacked = t
             .stacked_on
             .map(|n| {

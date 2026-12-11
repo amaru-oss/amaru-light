@@ -193,6 +193,11 @@ pub struct AdoptPr {
     pub branch: String,
     pub base: String,
     pub origin: Origin,
+    pub adopt_mode: crate::ticket::AdoptMode,
+    /// The branch name on the remote the PR comes from.
+    pub head_ref: Option<String>,
+    /// The repository to push to when it differs from the project's fork.
+    pub push_to: Option<String>,
 }
 
 pub fn now() -> String {
@@ -381,7 +386,10 @@ impl Store {
         ticket.pr_number = Some(pr.number);
         ticket.branch = Some(pr.branch.clone());
         ticket.base = Some(pr.base.clone());
-        let claimed = serde_json::json!({ "origin": pr.origin, "pr": pr.number });
+        ticket.adopt_mode = Some(pr.adopt_mode);
+        ticket.head_ref.clone_from(&pr.head_ref);
+        ticket.push_to.clone_from(&pr.push_to);
+        let claimed = serde_json::json!({ "origin": pr.origin, "pr": pr.number, "adopt_mode": pr.adopt_mode });
         self.save_with_event(&mut ticket, None, "CLAIMED", &claimed)?;
         Ok(Some(ticket))
     }
@@ -890,25 +898,30 @@ mod tests {
         assert_eq!(stored.label(), "CAMEL-12");
     }
 
+    fn adopt_pr(repo: &str, number: u64) -> AdoptPr {
+        AdoptPr {
+            repo: repo.into(),
+            number,
+            title: "PR".into(),
+            branch: format!("amaru/adopt-{number}"),
+            base: "main".into(),
+            origin: Origin::Adopted,
+            adopt_mode: crate::ticket::AdoptMode::Takeover,
+            head_ref: None,
+            push_to: None,
+        }
+    }
+
     #[test]
     fn a_pull_request_and_an_issue_with_one_number_are_two_tickets() {
         let (_dir, store) = store();
-        let pr = AdoptPr {
-            repo: "me/demo".into(),
-            number: 12,
-            title: "PR".into(),
-            branch: "amaru/adopt-12".into(),
-            base: "main".into(),
-            origin: Origin::Adopted,
-        };
-        let adopted = store.claim_pr(&pr).unwrap().unwrap();
+        let adopted = store.claim_pr(&adopt_pr("me/demo", 12)).unwrap().unwrap();
         let issue = crate::forge::Issue {
             number: 12,
             title: "Issue".into(),
             ..crate::forge::Issue::default()
         };
-        let jira = Kind::Jira;
-        let claimed = store.claim_issue("me/demo", &jira, &issue, Origin::Manual);
+        let claimed = store.claim_issue("me/demo", &Kind::Jira, &issue, Origin::Manual);
         let claimed = claimed.unwrap().unwrap();
         assert_ne!(adopted.id, claimed.id);
         let found = |kind: &Kind| store.open_ticket("me/demo", kind, 12).unwrap().unwrap().id;
@@ -1215,12 +1228,18 @@ mod tests {
             branch: "fix-bug".into(),
             base: "main".into(),
             origin: Origin::Adopted,
+            adopt_mode: crate::ticket::AdoptMode::Babysit,
+            head_ref: Some("feature/fix".into()),
+            push_to: Some("contributor/demo".into()),
         };
         let ticket = store.claim_pr(&adopt("Fix bug".into())).unwrap().unwrap();
         assert_eq!(ticket.origin, Origin::Adopted);
         assert_eq!(ticket.pr_number, Some(42));
         assert_eq!(ticket.branch.as_deref(), Some("fix-bug"));
         assert_eq!(ticket.base.as_deref(), Some("main"));
+        assert_eq!(ticket.adopt_mode, Some(crate::ticket::AdoptMode::Babysit));
+        assert_eq!(ticket.head_ref.as_deref(), Some("feature/fix"));
+        assert_eq!(ticket.push_to.as_deref(), Some("contributor/demo"));
         assert!(store.claim_pr(&adopt("Again".into())).unwrap().is_none());
         let mut done = ticket;
         done.state = State::Done;

@@ -292,6 +292,18 @@ impl Subject {
     }
 }
 
+/// How an adopted pull request is handled.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptMode {
+    /// Push to the PR's head branch and shepherd the adopted PR itself
+    /// to merge. Requires write access to the head repository.
+    Babysit,
+    /// Work on a bot-owned branch and open a new PR that supersedes
+    /// the original.
+    Takeover,
+}
+
 /// Where an agent session lives: see `Ticket::session_pin`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SessionPin {
@@ -353,6 +365,10 @@ pub struct Ticket {
     /// for example when adopting a fork PR with maintainer edits allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_to: Option<String>,
+    /// The branch name on the remote for an adopted PR: the daemon pushes
+    /// to this branch so the existing pull request receives the work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_ref: Option<String>,
     /// Another ticket's issue number when this branch is stacked on it.
     pub stacked_on: Option<u64>,
     pub worktree: Option<PathBuf>,
@@ -368,6 +384,9 @@ pub struct Ticket {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_pin: Option<Box<SessionPin>>,
     pub pr_number: Option<u64>,
+    /// How an adopted PR is handled. Set only when `origin` is `Adopted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopt_mode: Option<AdoptMode>,
     pub fix_rounds: u32,
     pub review_rounds: u32,
     /// Feedback handled so far: review and comment ids.
@@ -504,7 +523,7 @@ impl Ticket {
     /// Whether `number` is the pull request itself, as when a pull request
     /// was adopted by its number, rather than an issue.
     pub fn number_is_pr(&self) -> bool {
-        self.origin == Origin::Adopted && self.pr_number == Some(self.number)
+        self.kind == Kind::PullRequest
     }
 
     /// The git ref the ticket branch starts from and is compared with.
