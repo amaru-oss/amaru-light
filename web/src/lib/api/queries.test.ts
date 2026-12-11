@@ -1,49 +1,156 @@
-import { expect, it, vi } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
+import { beforeEach, expect, it, vi } from 'vitest'
 import type { TicketEvents } from './types'
-import { eventsQuery, keys } from './queries'
 
-vi.mock('./client', () => ({
-  api: {
-    get: vi.fn(),
-  },
-  ApiError: class extends Error {
-    status: number
-    constructor(s: number, m: string) {
-      super(m)
-      this.status = s
-    }
-  },
-}))
+const mockGet = vi.fn()
+vi.mock('@/lib/api/client', () => ({ api: { get: (...args: unknown[]) => mockGet(...args) } }))
 
-// eslint-disable-next-line @typescript-eslint/consistent-type-imports
-const { api } = await import('./client')
-const get = vi.mocked(api.get)
+// Import after the mock is in place.
+const { eventsQuery, loadOlderEvents, keys } = await import('./queries')
 
-function event(id: number) {
-  return { id, at: `2026-12-01T00:00:0${id}Z`, kind: 'STATE', payload: {} }
-}
+const ev = (id: number) => ({ id, at: '2026-01-01T00:00:00Z', kind: 'STATE', payload: {} })
+
+// The queryFn ignores its context; cast to satisfy the typed signature.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const callQueryFn = (id: number) => eventsQuery(client, id).queryFn!(undefined as any)
+
+let client: QueryClient
+
+beforeEach(() => {
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  mockGet.mockReset()
+})
+
+it('initial load fetches the last page', async () => {
+  const page: TicketEvents = { events: [ev(1), ev(2)], has_more: false }
+  mockGet.mockResolvedValueOnce(page)
+  const result = await callQueryFn(7)
+  expect(mockGet).toHaveBeenCalledWith('/api/tickets/7/events?limit=200')
+  expect(result).toEqual(page)
+})
+
+it('poll appends new events after the last seen id', async () => {
+  client.setQueryData<TicketEvents>(keys.events(7), {
+    events: [ev(1), ev(2)],
+    has_more: false,
+  })
+  mockGet.mockResolvedValueOnce({ events: [ev(3)], has_more: false })
+  const result = await callQueryFn(7)
+  expect(mockGet).toHaveBeenCalledWith('/api/tickets/7/events?after=2')
+  expect(result.events.map((e) => e.id)).toEqual([1, 2, 3])
+})
+
+it('empty poll returns latest from cache — no false "New events"', async () => {
+  const prev: TicketEvents = { events: [ev(1), ev(2)], has_more: false }
+  client.setQueryData(keys.events(7), prev)
+  mockGet.mockResolvedValueOnce({ events: [], has_more: false })
+  const result = await callQueryFn(7)
+  expect(result).toBe(prev)
+})
 
 it('empty poll preserves a concurrent cache update', async () => {
-  const client = new QueryClient()
-  const id = 42
-
-  const prev: TicketEvents = { events: [event(5)], has_more: false }
-  client.setQueryData(keys.events(id), prev)
-
+  const prev: TicketEvents = { events: [ev(5)], has_more: false }
+  client.setQueryData(keys.events(7), prev)
   const withOlder: TicketEvents = {
-    events: [event(1), event(2), event(5)],
+    events: [ev(1), ev(2), ev(5)],
     has_more: false,
   }
-
-  get.mockImplementation(async () => {
-    // Simulate loadOlderEvents updating the cache while the poll is in flight.
-    client.setQueryData(keys.events(id), withOlder)
+  mockGet.mockImplementation(async () => {
+    client.setQueryData(keys.events(7), withOlder)
     return { events: [], has_more: false } as TicketEvents
   })
-
-  const opts = eventsQuery(client, id)
-  const result = await opts.queryFn!({} as never)
-
+  const result = await callQueryFn(7)
   expect(result).toEqual(withOlder)
+})
+
+it('poll preserves has_more from cache', async () => {
+  client.setQueryData<TicketEvents>(keys.events(7), {
+    events: [ev(3), ev(4), ev(5)],
+    has_more: true,
+  })
+  mockGet.mockResolvedValueOnce({ events: [ev(6)], has_more: false })
+  const result = await callQueryFn(7)
+  expect(result.has_more).toBe(true)
+  expect(result.events.map((e) => e.id)).toEqual([3, 4, 5, 6])
+})
+
+it('loadOlderEvents prepends older page and updates has_more', async () => {
+  client.setQueryData<TicketEvents>(keys.events(7), {
+    events: [ev(3), ev(4), ev(5)],
+    has_more: true,
+  })
+  mockGet.mockResolvedValueOnce({ events: [ev(1), ev(2)], has_more: false })
+  await loadOlderEvents(client, 7)
+  expect(mockGet).toHaveBeenCalledWith('/api/tickets/7/events?before=3&limit=200')
+  const data = client.getQueryData<TicketEvents>(keys.events(7))!
+  expect(data.events.map((e) => e.id)).toEqual([1, 2, 3, 4, 5])
+  expect(data.has_more).toBe(false)
+})
+
+it('loadOlderEvents is a no-op when has_more is false', async () => {
+  client.setQueryData<TicketEvents>(keys.events(7), {
+    events: [ev(1)],
+    has_more: false,
+  })
+  await loadOlderEvents(client, 7)
+  expect(mockGet).not.toHaveBeenCalled()
+})
+
+it('loadOlderEvents is a no-op when cache is empty', async () => {
+  await loadOlderEvents(client, 7)
+  expect(mockGet).not.toHaveBeenCalled()
+})
+
+it('poll after loadOlderEvents keeps prepended events', async () => {
+  client.setQueryData<TicketEvents>(keys.events(7), {
+    events: [ev(3), ev(4), ev(5)],
+    has_more: true,
+  })
+  // loadOlderEvents prepends [1,2] and sets has_more to false.
+  mockGet.mockResolvedValueOnce({ events: [ev(1), ev(2)], has_more: false })
+  await loadOlderEvents(client, 7)
+
+  // A poll reads prev (which now has [1..5]), fetches after=5, gets [6].
+  // It re-reads latest from cache (still [1..5]) and merges.
+  mockGet.mockResolvedValueOnce({ events: [ev(6)], has_more: false })
+  const result = await callQueryFn(7)
+  expect(result.events.map((e) => e.id)).toEqual([1, 2, 3, 4, 5, 6])
+  expect(result.has_more).toBe(false)
+})
+
+it('concurrent loadOlderEvents and poll merge correctly', async () => {
+  client.setQueryData<TicketEvents>(keys.events(7), {
+    events: [ev(3), ev(4), ev(5)],
+    has_more: true,
+  })
+
+  // The poll reads prev=[3,4,5] and fires api.get(after=5).
+  // Meanwhile loadOlderEvents updates cache to [1,2,3,4,5].
+  // When the poll's api.get resolves, it re-reads latest=[1,2,3,4,5] and appends [6].
+  let resolvePoll!: (v: TicketEvents) => void
+  const pollPromise = new Promise<TicketEvents>((r) => {
+    resolvePoll = r
+  })
+
+  mockGet.mockImplementation((url: string) => {
+    if (url.includes('after=')) return pollPromise
+    // loadOlderEvents fetch
+    return Promise.resolve({ events: [ev(1), ev(2)], has_more: false })
+  })
+
+  // Start the poll (it will suspend on the api.get call).
+  const pollResult = callQueryFn(7)
+
+  // While the poll is in flight, loadOlderEvents completes and updates the cache.
+  await loadOlderEvents(client, 7)
+  expect(client.getQueryData<TicketEvents>(keys.events(7))!.events.map((e) => e.id)).toEqual([
+    1, 2, 3, 4, 5,
+  ])
+
+  // Now the poll's fetch resolves with new event 6.
+  resolvePoll({ events: [ev(6)], has_more: false })
+  const result = await pollResult
+
+  // The poll re-reads latest from cache (which loadOlderEvents updated) and appends.
+  expect(result.events.map((e) => e.id)).toEqual([1, 2, 3, 4, 5, 6])
 })

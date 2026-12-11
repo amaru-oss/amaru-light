@@ -765,6 +765,80 @@ async fn polls_ticket_events_forward() {
     assert_eq!(all["has_more"], false);
 }
 
+#[tokio::test]
+async fn ignores_after_when_before_is_also_given() {
+    let (app, id) = seed_events(10).await;
+    // 11 events total (1 CLAIMED + 10 STATE).
+    let (_, all) = call(&app, get(&format!("/api/tickets/{id}/events"))).await;
+    let ids: Vec<i64> = all["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_i64().unwrap())
+        .collect();
+    // Pick a midpoint: `before` the 6th event, `after` the 3rd.
+    let before = ids[5];
+    let after = ids[2];
+    let (_, page) = call(
+        &app,
+        get(&format!(
+            "/api/tickets/{id}/events?before={before}&after={after}"
+        )),
+    )
+    .await;
+    let page_ids: Vec<i64> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_i64().unwrap())
+        .collect();
+    // `before` wins: all returned ids are strictly less than `before`.
+    assert!(page_ids.iter().all(|&eid| eid < before));
+    // `after` is ignored: the page includes events at or below `after`.
+    assert!(page_ids.iter().any(|&eid| eid <= after));
+}
+
+#[tokio::test]
+async fn ignores_limit_when_after_is_given() {
+    let (app, id) = seed_events(10).await;
+    // 11 events total. Get the 3rd event's id.
+    let (_, all) = call(&app, get(&format!("/api/tickets/{id}/events"))).await;
+    let third = all["events"].as_array().unwrap()[2]["id"]
+        .as_i64()
+        .unwrap();
+    // Ask for after=third with limit=2: the limit is ignored.
+    let (_, page) = call(
+        &app,
+        get(&format!(
+            "/api/tickets/{id}/events?after={third}&limit=2"
+        )),
+    )
+    .await;
+    let events = page["events"].as_array().unwrap();
+    // All 8 events after the 3rd are returned, not just 2.
+    assert_eq!(events.len(), 8);
+    assert_eq!(page["has_more"], false);
+    assert!(events.iter().all(|e| e["id"].as_i64() > Some(third)));
+}
+
+#[tokio::test]
+async fn clamps_limit_to_valid_range() {
+    let (app, id) = seed_events(5).await;
+    // 6 events total (1 CLAIMED + 5 STATE).
+    // limit=0 → clamped to 1
+    let (_, page) = call(&app, get(&format!("/api/tickets/{id}/events?limit=0"))).await;
+    assert_eq!(page["events"].as_array().unwrap().len(), 1);
+    assert_eq!(page["has_more"], true);
+    // limit=-5 → clamped to 1
+    let (_, page) = call(&app, get(&format!("/api/tickets/{id}/events?limit=-5"))).await;
+    assert_eq!(page["events"].as_array().unwrap().len(), 1);
+    assert_eq!(page["has_more"], true);
+    // limit=9999 → clamped to 1000, but only 6 events exist
+    let (_, page) = call(&app, get(&format!("/api/tickets/{id}/events?limit=9999"))).await;
+    assert_eq!(page["events"].as_array().unwrap().len(), 6);
+    assert_eq!(page["has_more"], false);
+}
+
 fn put(path: &str, body: &str) -> Request<Body> {
     Request::put(path)
         .header(header::CONTENT_TYPE, "application/json")
