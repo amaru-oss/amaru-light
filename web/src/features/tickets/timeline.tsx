@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ChevronRight, History, LoaderCircle, RotateCcw } from 'lucide-react'
+import { ArrowUp, ChevronRight, History, LoaderCircle, RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Markdown } from '@/components/app/markdown'
 import { EmptyState, ErrorState } from '@/components/app/page'
@@ -219,7 +219,7 @@ export function Timeline({ id }: { id: number }) {
                   className="gap-1.5 opacity-80 shadow-md hover:opacity-100"
                   onClick={scrollToTop}
                 >
-                  <ArrowDown className="size-3.5 rotate-180" />
+                  <ArrowUp className="size-3.5" />
                   New events
                 </Button>
               </div>
