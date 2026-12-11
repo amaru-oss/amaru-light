@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ChevronRight, History, LoaderCircle } from 'lucide-react'
+import { ArrowDown, ChevronRight, History, LoaderCircle, RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Markdown } from '@/components/app/markdown'
 import { EmptyState, ErrorState } from '@/components/app/page'
@@ -107,6 +107,8 @@ export function Timeline({ id }: { id: number }) {
   const [showTools, setShowTools] = useState(false)
   const [hasNew, setHasNew] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
+  const loadingOlderRef = useRef(false)
+  const [olderError, setOlderError] = useState(false)
   const topRef = useRef<HTMLLIElement>(null)
   const topVisible = useRef(false)
   const seen = useRef<number | null>(null)
@@ -128,12 +130,18 @@ export function Timeline({ id }: { id: number }) {
 
   const olderSentinelRef = useCallback(
     (node: HTMLLIElement | null) => {
-      if (!node || !hasMore) return
+      if (!node || !hasMore || olderError) return
       const obs = new IntersectionObserver(
         ([entry]) => {
-          if (entry?.isIntersecting && !loadingOlder) {
+          if (entry?.isIntersecting && !loadingOlderRef.current) {
+            loadingOlderRef.current = true
             setLoadingOlder(true)
-            void loadOlderEvents(client, id).finally(() => setLoadingOlder(false))
+            loadOlderEvents(client, id)
+              .catch(() => setOlderError(true))
+              .finally(() => {
+                loadingOlderRef.current = false
+                setLoadingOlder(false)
+              })
           }
         },
         { threshold: 0.1, rootMargin: '0px 0px 600px 0px' },
@@ -141,8 +149,10 @@ export function Timeline({ id }: { id: number }) {
       obs.observe(node)
       return () => obs.disconnect()
     },
-    [client, id, hasMore, loadingOlder],
+    [client, id, hasMore, olderError],
   )
+
+  const retryOlder = () => setOlderError(false)
 
   useEffect(() => {
     if (!count || seen.current === null) {
@@ -217,11 +227,24 @@ export function Timeline({ id }: { id: number }) {
                 <EventRow key={event.id} event={event} view={view} />
               ))}
               {hasMore ? (
-                <li ref={olderSentinelRef} className="flex justify-center py-2" aria-hidden="true">
-                  {loadingOlder ? (
-                    <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
-                  ) : null}
-                </li>
+                olderError ? (
+                  <li className="flex justify-center py-2">
+                    <Button size="sm" variant="ghost" onClick={retryOlder}>
+                      <RotateCcw className="size-3.5" />
+                      Load older events
+                    </Button>
+                  </li>
+                ) : (
+                  <li
+                    ref={olderSentinelRef}
+                    className="flex justify-center py-2"
+                    aria-hidden="true"
+                  >
+                    {loadingOlder ? (
+                      <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
+                    ) : null}
+                  </li>
+                )
               ) : null}
             </ol>
           </>
