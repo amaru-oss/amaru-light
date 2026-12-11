@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUp, ChevronRight, History, LoaderCircle, RotateCcw } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Markdown } from '@/components/app/markdown'
 import { EmptyState, ErrorState } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
@@ -113,6 +113,8 @@ export function Timeline({ id }: { id: number }) {
   const topRef = useRef<HTMLLIElement>(null)
   const topVisible = useRef(false)
   const seen = useRef<number | null>(null)
+  const listRef = useRef<HTMLOListElement>(null)
+  const scrollSnap = useRef({ height: 0, newest: null as number | null })
   const newestId = events.data?.events.at(-1)?.id ?? null
   const count = events.data?.events.length ?? 0
   const hasMore = events.data?.has_more ?? false
@@ -187,6 +189,23 @@ export function Timeline({ id }: { id: number }) {
     seen.current = newestId
   }, [newestId])
 
+  // Keep the visible content in place when new events are inserted at the top.
+  useLayoutEffect(() => {
+    const ol = listRef.current
+    if (!ol) return
+    const prev = scrollSnap.current
+    if (
+      prev.newest !== null &&
+      newestId !== null &&
+      newestId !== prev.newest &&
+      !topVisible.current
+    ) {
+      const delta = ol.scrollHeight - prev.height
+      if (delta > 0) window.scrollBy(0, delta)
+    }
+    scrollSnap.current = { height: ol.scrollHeight, newest: newestId }
+  })
+
   const scrollToTop = () => {
     topRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     setHasNew(false)
@@ -238,7 +257,7 @@ export function Timeline({ id }: { id: number }) {
               </div>
             ) : null}
             <output className="sr-only">{liveText}</output>
-            <ol>
+            <ol ref={listRef}>
               <li ref={topSentinelRef} aria-hidden="true" />
               {reversed.map(({ event, view }) => (
                 <EventRow key={event.id} event={event} view={view} />
