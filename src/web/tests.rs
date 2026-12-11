@@ -1000,9 +1000,13 @@ async fn rejects_review_of_unknown_project() {
     let app = router(Arc::clone(&fake.svc), None);
     let (status, body) = call(&app, post("/api/prs/other/repo/1/review", "")).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body["error"].as_str().unwrap().contains("not a configured project"));
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("not a configured project")
+    );
 }
-
 
 mod workflows;
 

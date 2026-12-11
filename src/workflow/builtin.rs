@@ -216,9 +216,7 @@ fn review_step() -> NodeKind {
                 "Every finding is specific: file, line and what is wrong.".into(),
                 "Suggestions are concrete and can be applied as-is.".into(),
             ],
-            artifacts: vec![
-                "A GitHub review with inline comments and an overall verdict.".into(),
-            ],
+            artifacts: vec!["A GitHub review with inline comments and an overall verdict.".into()],
             ..Contract::default()
         },
         session: SessionMode::Fresh,

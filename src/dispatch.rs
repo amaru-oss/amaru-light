@@ -269,9 +269,9 @@ impl ReviewTracker {
             .seen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.get(&key).is_some_and(|(sha, at)| {
-            sha == head_sha && at.elapsed() < self.cooldown
-        })
+        guard
+            .get(&key)
+            .is_some_and(|(sha, at)| sha == head_sha && at.elapsed() < self.cooldown)
     }
 
     /// Record that `head_sha` of `repo#number` was reviewed now.
