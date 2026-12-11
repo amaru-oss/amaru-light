@@ -126,6 +126,7 @@ pub enum Origin {
     Milestone,
     Autonomous,
     Adopted,
+    Signal,
 }
 
 /// What a ticket's `number` names, fixed when the ticket is claimed. The
