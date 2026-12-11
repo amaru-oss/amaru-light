@@ -126,6 +126,14 @@ export function Timeline({ id }: { id: number }) {
     return () => obs.disconnect()
   }, [])
 
+  const topSentinelRef = useCallback(
+    (node: HTMLLIElement | null) => {
+      ;(topRef as React.MutableRefObject<HTMLLIElement | null>).current = node
+      return topObserverRef(node)
+    },
+    [topObserverRef],
+  )
+
   const olderSentinelRef = useCallback(
     (node: HTMLLIElement | null) => {
       if (!node || !hasMore) return
@@ -206,13 +214,7 @@ export function Timeline({ id }: { id: number }) {
               </div>
             ) : null}
             <ol aria-live="polite" aria-relevant="additions">
-              <li
-                ref={(node) => {
-                  ;(topRef as React.MutableRefObject<HTMLLIElement | null>).current = node
-                  topObserverRef(node)
-                }}
-                aria-hidden="true"
-              />
+              <li ref={topSentinelRef} aria-hidden="true" />
               {reversed.map(({ event, view }) => (
                 <EventRow key={event.id} event={event} view={view} />
               ))}
