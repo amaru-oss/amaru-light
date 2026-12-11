@@ -49,6 +49,11 @@ async fn records_branch_pushed_event_after_publish() {
     assert_eq!(pushed.payload["pr"], 100);
     assert_eq!(pushed.payload["new_pr"], true);
     assert!(pushed.payload["pr_url"].as_str().is_some());
+    assert!(
+        pushed.payload["sha"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
 }
 
 #[tokio::test]

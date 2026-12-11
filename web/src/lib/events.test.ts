@@ -105,10 +105,11 @@ it('describes a new branch push', () => {
       pr: 42,
       pr_url: 'https://github.com/owner/repo/pull/42',
       new_pr: true,
+      sha: 'abc1234def5678',
     }),
   )
   expect(v.tone).toBe('quiet')
-  expect(v.text).toBe('Pushed branch `amaru/1-fix-bug` → opened PR #42')
+  expect(v.text).toBe('Pushed branch `amaru/1-fix-bug` (abc1234) → opened PR #42')
   expect(v.detail).toBe('https://github.com/owner/repo/pull/42')
 })
 
@@ -119,10 +120,11 @@ it('describes an updated branch push', () => {
       pr: 42,
       pr_url: 'https://github.com/owner/repo/pull/42',
       new_pr: false,
+      sha: 'abc1234def5678',
     }),
   )
   expect(v.tone).toBe('quiet')
-  expect(v.text).toBe('Pushed branch `amaru/1-fix-bug` → updated PR #42')
+  expect(v.text).toBe('Pushed branch `amaru/1-fix-bug` (abc1234) → updated PR #42')
 })
 
 it('shows unknown events as data', () => {
