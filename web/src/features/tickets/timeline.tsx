@@ -112,6 +112,7 @@ export function Timeline({ id }: { id: number }) {
   const topRef = useRef<HTMLLIElement>(null)
   const topVisible = useRef(false)
   const seen = useRef<number | null>(null)
+  const newestId = events.data?.events.at(-1)?.id ?? null
   const count = events.data?.events.length ?? 0
   const hasMore = events.data?.has_more ?? false
 
@@ -155,15 +156,15 @@ export function Timeline({ id }: { id: number }) {
   const retryOlder = () => setOlderError(false)
 
   useEffect(() => {
-    if (!count || seen.current === null) {
-      seen.current = count
+    if (newestId === null || seen.current === null) {
+      seen.current = newestId
       return
     }
-    if (count > seen.current && !topVisible.current) {
+    if (newestId !== seen.current && !topVisible.current) {
       setHasNew(true)
     }
-    seen.current = count
-  }, [count])
+    seen.current = newestId
+  }, [newestId])
 
   const scrollToTop = () => {
     topRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
