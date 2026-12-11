@@ -451,7 +451,9 @@ impl Job<'_> {
         }
     }
 
-    /// Where the agent reads the issue as it is now.
+    /// Where the agent reads the issue as it is now. For Jira, the body
+    /// already contains comments; for GitHub, the manifest in
+    /// `{{context_manifest}}` tells the agent what files to read.
     fn latest(&self) -> String {
         let t = &self.ticket;
         if t.key.is_some() {
@@ -460,10 +462,7 @@ impl Job<'_> {
                 t.body
             );
         }
-        "The full issue context — comments, referenced issues and any pull request \
-         details — is in `.amaru/context/`. Read `issue.md` and `issue-comments.md` \
-         there for the latest state."
-            .to_owned()
+        String::new()
     }
 
     /// Placeholders that describe the ticket's issue and branch.
@@ -482,6 +481,7 @@ impl Job<'_> {
                 issue = self.issue_name(),
             )
         });
+        let context_manifest = super::context::manifest(&self.context_files);
         vec![
             ("repo".into(), t.repo.clone()),
             ("source".into(), self.project.tickets_repo().to_owned()),
@@ -489,6 +489,7 @@ impl Job<'_> {
             ("number".into(), t.number.to_string()),
             ("issue".into(), self.issue_name()),
             ("latest".into(), latest),
+            ("context_manifest".into(), context_manifest),
             ("conventions".into(), conventions),
             ("title".into(), t.title.clone()),
             ("body".into(), t.body.clone()),

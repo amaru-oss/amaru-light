@@ -1744,5 +1744,42 @@ async fn writes_issue_context_to_the_worktree() {
     let referenced = file(&worktree, ".amaru/context/referenced-issues/2.md");
     assert!(referenced.contains("Background issue"), "{referenced}");
     assert_eq!(file(&worktree, ".amaru/context/.gitignore").trim(), "*");
-    assert!(fake.prompts()[0].contains(".amaru/context/"));
+    let prompt = &fake.prompts()[0];
+    assert!(prompt.contains("- issue.md"), "manifest lists issue.md");
+    assert!(
+        prompt.contains("- issue-comments.md"),
+        "manifest lists comments"
+    );
+    assert!(
+        prompt.contains("- referenced-issues/2.md"),
+        "manifest lists ref"
+    );
+    assert!(
+        prompt.contains("Read these files instead of fetching"),
+        "manifest has instruction"
+    );
+}
+
+#[tokio::test]
+async fn guidance_writes_context_files() {
+    let fake = Fake::new("test -f guided.txt").await;
+    fake.forge.state().issue_comments.push((
+        1,
+        crate::forge::IssueComment {
+            id: "c1".into(),
+            author: "alice".into(),
+            body: "The plan".into(),
+            created_at: "2024-06-01T00:00:00Z".into(),
+        },
+    ));
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let guided = crate::actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let ticket = drive(&fake, guided).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let worktree = ticket.worktree.clone().unwrap();
+    assert!(!file(&worktree, ".amaru/context/issue.md").is_empty());
+    assert!(file(&worktree, ".amaru/context/issue-comments.md").contains("The plan"));
 }

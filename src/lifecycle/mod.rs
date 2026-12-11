@@ -180,6 +180,8 @@ pub struct Job<'a> {
     step: Option<(i64, i64)>,
     /// A workflow step's own limit for one agent turn.
     timeout: Option<std::time::Duration>,
+    /// Files written to `.amaru/context/` by the last `write_context()`.
+    context_files: Vec<String>,
 }
 
 /// The role text and resource versions a profile's turn used.
@@ -203,6 +205,7 @@ impl<'a> Job<'a> {
             profile_used: None,
             step: None,
             timeout: None,
+            context_files: Vec::new(),
         })
     }
 

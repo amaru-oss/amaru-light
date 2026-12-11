@@ -263,11 +263,24 @@ impl Job<'_> {
     }
 
     /// Write PR review context (reviews and diff) for the addressing turn.
-    fn write_review_context(&self, pr: &PullRequest, feedback: &[Feedback]) -> Result<()> {
+    pub(super) fn write_review_context(
+        &mut self,
+        pr: &PullRequest,
+        feedback: &[Feedback],
+    ) -> Result<()> {
         let worktree = self.worktree()?;
         let dir = super::context::ensure_dir(&worktree)?;
         super::context::write_pr(&dir, pr)?;
-        super::context::write_pr_reviews(&dir, feedback)?;
+        if !self.context_files.contains(&"pr.md".to_owned()) {
+            self.context_files.push("pr.md".into());
+        }
+        let has_reviews = feedback
+            .iter()
+            .any(|f| !matches!(f.kind, FeedbackKind::FailedCheck));
+        if has_reviews {
+            super::context::write_pr_reviews(&dir, feedback)?;
+            self.context_files.push("pr-reviews.md".into());
+        }
         let base = self.base_ref().unwrap_or_default();
         let range = format!("{base}..HEAD");
         let diff = std::process::Command::new("git")
@@ -277,7 +290,11 @@ impl Job<'_> {
             .ok()
             .and_then(|o| String::from_utf8(o.stdout).ok())
             .unwrap_or_default();
-        super::context::write_pr_diff(&dir, &diff)
+        if !diff.trim().is_empty() {
+            super::context::write_pr_diff(&dir, &diff)?;
+            self.context_files.push("pr-diff.md".into());
+        }
+        Ok(())
     }
 
     fn review_prompt(&self, pr: &PullRequest, feedback: &[Feedback]) -> Result<String> {

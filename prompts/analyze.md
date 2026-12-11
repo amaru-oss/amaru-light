@@ -6,7 +6,9 @@ You are analyzing issue {{issue}} of {{repo}}, in a git worktree of the reposito
 
 {{latest}}
 
-Read the relevant code and the repository's AGENTS.md or CLAUDE.md, then write an analysis for the people who will work on this issue. The full issue context (comments, referenced issues) is in `.amaru/context/`.
+{{context_manifest}}
+
+Read the relevant code and the repository's AGENTS.md or CLAUDE.md, then write an analysis for the people who will work on this issue.
 
 - What the issue asks for, or what goes wrong and why, pointing at the code involved (files and functions).
 - How you would solve it, and what the change would touch.

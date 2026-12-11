@@ -19,6 +19,33 @@ pub fn ensure_dir(worktree: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Format the manifest of written files for the prompt.
+pub fn manifest(files: &[String]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut out =
+        String::from("`.amaru/context/` contains the pre-fetched issue context for this work:\n");
+    for f in files {
+        let desc = match f.as_str() {
+            "issue.md" => "issue title, body, labels, assignees",
+            "issue-comments.md" => "all issue comments",
+            "pr.md" => "pull request metadata",
+            "pr-reviews.md" => "review comments to address",
+            "pr-diff.md" => "current diff",
+            other if other.starts_with("referenced-issues/") => "referenced issue",
+            _ => "",
+        };
+        if desc.is_empty() {
+            out.push_str(&format!("- {f}\n"));
+        } else {
+            out.push_str(&format!("- {f} — {desc}\n"));
+        }
+    }
+    out.push_str("Read these files instead of fetching context with `gh` or other tools.");
+    out
+}
+
 pub fn write_issue(dir: &Path, issue: &Issue) -> Result<()> {
     let state = if issue.open { "open" } else { "closed" };
     let labels = if issue.labels.is_empty() {
@@ -266,6 +293,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_comments(dir.path(), &[]).unwrap();
         assert!(!dir.path().join("issue-comments.md").exists());
+    }
+
+    #[test]
+    fn manifest_lists_written_files_with_descriptions() {
+        let files = vec![
+            "issue.md".into(),
+            "issue-comments.md".into(),
+            "referenced-issues/42.md".into(),
+            "pr.md".into(),
+        ];
+        let m = manifest(&files);
+        assert!(m.contains("- issue.md — issue title"));
+        assert!(m.contains("- issue-comments.md — all issue comments"));
+        assert!(m.contains("- referenced-issues/42.md — referenced issue"));
+        assert!(m.contains("- pr.md — pull request metadata"));
+        assert!(m.contains("Read these files instead of fetching"));
+    }
+
+    #[test]
+    fn manifest_is_empty_when_no_files() {
+        assert!(manifest(&[]).is_empty());
     }
 
     #[test]

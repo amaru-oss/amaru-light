@@ -258,7 +258,8 @@ impl Job<'_> {
     }
 
     /// Write issue (and PR) context to `.amaru/context/` so the agent has
-    /// the full picture. Also refreshes the ticket body for Jira issues
+    /// the full picture. Populates `self.context_files` with the paths of
+    /// the files it wrote. Also refreshes the ticket body for Jira issues
     /// whose comments are part of the body.
     pub(super) async fn write_context(&mut self) -> Result<()> {
         let worktree = self.worktree()?;
@@ -268,21 +269,27 @@ impl Job<'_> {
         if self.ticket.key.is_some() {
             self.ticket.body.clone_from(&issue.body);
         }
+        self.context_files.clear();
         super::context::write_issue(&dir, &issue)?;
+        self.context_files.push("issue.md".into());
         let comments = self.svc.source.all_comments(&repo, number).await?;
-        super::context::write_comments(&dir, &comments)?;
+        if !comments.is_empty() {
+            super::context::write_comments(&dir, &comments)?;
+            self.context_files.push("issue-comments.md".into());
+        }
         self.write_referenced(&dir, &repo, &issue, &comments)
             .await?;
         if let Some(pr_number) = self.ticket.pr_number
             && let Ok(pr) = self.svc.forge.pr(&repo, pr_number).await
         {
             super::context::write_pr(&dir, &pr)?;
+            self.context_files.push("pr.md".into());
         }
         Ok(())
     }
 
     async fn write_referenced(
-        &self,
+        &mut self,
         dir: &std::path::Path,
         repo: &str,
         issue: &crate::forge::Issue,
@@ -300,6 +307,8 @@ impl Job<'_> {
                 .await
                 .unwrap_or_default();
             super::context::write_referenced_issue(dir, ref_num, &ref_issue, &ref_comments)?;
+            self.context_files
+                .push(format!("referenced-issues/{ref_num}.md"));
         }
         Ok(())
     }
