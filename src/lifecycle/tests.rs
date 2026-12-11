@@ -2152,3 +2152,53 @@ async fn a_referenced_pull_request_is_left_out_quietly() {
     assert!(!file(&worktree, ".amaru/context/referenced-issues/2.md").is_empty());
     assert!(events_on(&fake, &ticket, "CONTEXT_SKIPPED").is_empty());
 }
+
+#[tokio::test]
+async fn retargets_stacked_ticket_when_base_merges() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(first.state, State::AwaitingReview);
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(second.stacked_on, Some(1));
+    assert_eq!(second.base, first.branch);
+    assert_eq!(second.state, State::AwaitingReview);
+    // Merge the first ticket's PR (index 0, not the latest).
+    fake.forge.merge_at(0).await;
+    let first = poll_review(&fake.svc, first).await.unwrap();
+    assert_eq!(first.state, State::Done);
+    // The stacked ticket should be retargeted.
+    let second = fake.svc.store.get(second.id).unwrap().unwrap();
+    assert!(second.stacked_on.is_none());
+    assert_eq!(second.base.as_deref(), Some("main"));
+    assert_eq!(second.state, State::Publishing);
+    // The forge should have been asked to retarget the PR.
+    let retargets = &fake.forge.state().retargets;
+    assert_eq!(retargets.len(), 1);
+    assert_eq!(retargets[0], (second.pr_number.unwrap(), "main".to_owned()));
+    assert!(has_event(&fake, &second, "RETARGETED"));
+}
+
+#[tokio::test]
+async fn stacked_ticket_freshens_when_base_advances() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(first.state, State::AwaitingReview);
+    let first_branch = first.branch.clone().unwrap();
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(second.stacked_on, Some(1));
+    assert_eq!(second.state, State::AwaitingReview);
+    // Advance the first ticket's branch with new commits.
+    move_upstream_branch(&fake, &first_branch).await;
+    // Add review feedback so the second ticket is driven again through
+    // address_review → check → publish → freshen.
+    fake.forge.state().feedback.clear();
+    fake.forge.add_feedback(feedback("review-stacked", "me"));
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::AddressingReview);
+    let second = drive(&fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    // The branch should have been rebased onto the new base.
+    assert!(has_event(&fake, &second, "BRANCH_REBASED"));
+}

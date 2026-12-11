@@ -17,12 +17,16 @@ impl Job<'_> {
     /// and then through the checks again. True when the agent changed the
     /// branch, so it goes through the checks instead of being pushed.
     pub(super) async fn freshen(&mut self) -> Result<bool> {
-        if self.ticket.stacked_on.is_some() {
-            return Ok(false);
-        }
         let worktree = self.worktree()?;
-        let base = self.base_ref()?;
-        self.svc.workspace.sync(&self.target()).await?;
+        let base = if self.ticket.stacked_on.is_some() {
+            let nominal = self.base_ref()?;
+            let mirror = self.svc.workspace.mirror(&self.target().upstream);
+            self.svc.workspace.fetch_ref(&mirror, &nominal).await?
+        } else {
+            let base = self.base_ref()?;
+            self.svc.workspace.sync(&self.target()).await?;
+            base
+        };
         if self.svc.workspace.contains(&worktree, &base).await? {
             return Ok(false);
         }
