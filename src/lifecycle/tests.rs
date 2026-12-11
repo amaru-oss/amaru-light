@@ -36,6 +36,22 @@ async fn takes_an_issue_to_a_pull_request_in_one_session() {
 }
 
 #[tokio::test]
+async fn records_branch_pushed_event_after_publish() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let pushed = events
+        .iter()
+        .find(|e| e.kind == "BRANCH_PUSHED")
+        .expect("BRANCH_PUSHED event should be recorded");
+    assert_eq!(pushed.payload["branch"], "amaru/1-add-a-feature");
+    assert_eq!(pushed.payload["pr"], 100);
+    assert_eq!(pushed.payload["new_pr"], true);
+    assert!(pushed.payload["pr_url"].as_str().is_some());
+}
+
+#[tokio::test]
 async fn gives_the_agent_its_role_and_shows_its_decisions() {
     let fake = Fake::new("").await;
     let ticket = drive(&fake, fake.claim(1).await).await;

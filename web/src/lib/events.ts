@@ -190,6 +190,12 @@ export function describe(e: TicketEvent): EventView {
         `Self-review: ${outcome(p.status)}${p.summary ? `. ${str(p.summary)}` : ''}`,
         { markdown: true },
       )
+    case 'BRANCH_PUSHED':
+      return v(
+        'quiet',
+        `Pushed branch \`${str(p.branch)}\` → ${p.new_pr ? 'opened' : 'updated'} PR #${str(p.pr)}`,
+        { detail: str(p.pr_url) || undefined },
+      )
     case 'SESSION_LOST':
       return v('quiet', 'The agent session could not be resumed; started a new one')
     case 'LABEL_SKIPPED':

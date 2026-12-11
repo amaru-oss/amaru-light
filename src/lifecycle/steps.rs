@@ -503,6 +503,15 @@ impl Job<'_> {
             self.ticket.pr_number = Some(pr.number);
             (pr, known)
         };
+        self.event(
+            "BRANCH_PUSHED",
+            &serde_json::json!({
+                "branch": branch,
+                "pr": pr.number,
+                "pr_url": pr.url,
+                "new_pr": !known,
+            }),
+        )?;
         self.save()?;
         if known {
             self.answer_review(pr.number).await?;
