@@ -536,6 +536,16 @@ impl Forge for GitHub {
         }
         Ok(prs)
     }
+
+    async fn pr_labels(&self, repo: &str, pr_number: u64) -> Result<Vec<String>> {
+        let result = self
+            .api(&[&format!("repos/{repo}/issues/{pr_number}/labels")])
+            .await?;
+        Ok(items(&result)
+            .iter()
+            .filter_map(|l| l["name"].as_str().map(str::to_owned))
+            .collect())
+    }
 }
 
 /// Whether the body of a pull request references `issue_number` with a

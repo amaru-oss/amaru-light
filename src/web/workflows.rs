@@ -386,14 +386,26 @@ struct IssueBody {
     agent: Option<String>,
 }
 
-/// Claim an issue and run a workflow on it.
+/// Claim an issue and run a workflow on it. PR references are rejected;
+/// use the claim endpoint to adopt a PR instead.
 async fn start_on_issue(
     State(web): State<Web>,
     Json(body): Json<IssueBody>,
 ) -> Result<(StatusCode, Json<Run>), ApiError> {
     found(&web, &body.workflow)?;
-    let agent = body.agent.as_deref().filter(|a| !a.is_empty());
-    let ticket = match actions::claim(&web.svc, &body.issue, false, agent).await {
+    if let Some(r) = crate::app::parse_reference(&body.issue)
+        && r.hint == crate::app::RefHint::PullRequest
+    {
+        return Err(ApiError::rejected(&anyhow::anyhow!(
+            "use the claim endpoint to adopt a pull request"
+        )));
+    }
+    let opts = actions::ClaimOpts {
+        analyze: false,
+        agent: body.agent.as_deref().filter(|a| !a.is_empty()),
+        adopt_mode: None,
+    };
+    let ticket = match actions::claim(&web.svc, &body.issue, opts).await {
         Ok(Claimed::Queued(t)) => t,
         Ok(Claimed::Exists(t)) => {
             return Err(conflict(format!("{} is already claimed", t.reference())));

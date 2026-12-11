@@ -328,7 +328,7 @@ impl Job<'_> {
         self.ensure_remotes().await?;
         self.svc.workspace.sync(&self.target()).await?;
         if self.ticket.lease.is_none() {
-            let branch = self.ticket.branch.clone().context("ticket has no branch")?;
+            let branch = self.remote_branch()?;
             self.ticket.lease = self
                 .svc
                 .workspace
@@ -364,8 +364,11 @@ impl Job<'_> {
 
     /// Push the branch. A branch the agent rewrote, as by a rebase onto the
     /// base, replaces the one on `origin` only while that is still at the
-    /// lease, where it was before the agent changed it: work someone else
-    /// pushed meanwhile is never lost.
+    /// lease, where it was before the agent changed it.
+    ///
+    /// For babysit mode on the first push, there is no lease: the daemon
+    /// falls back to the remote tip. Work the contributor pushed between
+    /// the adopt and the first publish may be overwritten.
     pub(super) async fn push_branch(&mut self, target: &Target, branch: &str) -> Result<()> {
         let worktree = self.worktree()?;
         let workspace = &self.svc.workspace;

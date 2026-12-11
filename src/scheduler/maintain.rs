@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 
 impl Scheduler {
-    #[allow(clippy::too_many_lines)]
+    /// Keep an unfinished ticket in step with its issue or pull request.
     pub(super) async fn maintain(&self, mut ticket: Ticket) -> Result<()> {
         if self.is_running(ticket.id) {
             return self.forward_stop(&ticket);
@@ -23,18 +23,54 @@ impl Scheduler {
         if !issue.open && !self.tests_elsewhere(&ticket) {
             return self.closed(ticket).await;
         }
+        self.maintain_states(&mut ticket, &issue).await
+    }
+
+    async fn maintain_states(
+        &self,
+        ticket: &mut Ticket,
+        issue: &crate::forge::Issue,
+    ) -> Result<()> {
+        match ticket.state {
+            State::Blocked if self.answered(ticket).await? => Ok(()),
+            State::Blocked
+                if ticket.labels.iter().any(|l| l == BLOCKED_LABEL)
+                    && !has_label(issue, BLOCKED_LABEL) =>
+            {
+                unblock(ticket);
+                log(&format!("{} unblocked", ticket.reference()));
+                self.svc().store.save(ticket)
+            }
+            State::Blocked => self.clean_up(ticket.clone()).await,
+            State::Waiting => self.wake(ticket.clone(), &issue.blocked_by).await,
+            State::AwaitingReview if self.has_guidance(ticket)? => {
+                self.take_guidance(ticket.clone())
+            }
+            State::AwaitingReview => {
+                let t = poll_review(&self.svc(), ticket.clone()).await?;
+                sync_run(&self.svc(), &t)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn maintain_adopted(&self, mut ticket: Ticket) -> Result<()> {
+        let pr_number = ticket.pr_number.unwrap_or(ticket.number);
+        let pr = self.svc().forge.pr(&ticket.repo, pr_number).await?;
+        if !pr.open {
+            return self.closed(ticket).await;
+        }
         match ticket.state {
             State::Blocked if self.answered(&ticket).await? => Ok(()),
             State::Blocked
                 if ticket.labels.iter().any(|l| l == BLOCKED_LABEL)
-                    && !has_label(&issue, BLOCKED_LABEL) =>
+                    && !self.pr_has_label(&ticket, pr_number, BLOCKED_LABEL).await =>
             {
                 unblock(&mut ticket);
                 log(&format!("{} unblocked", ticket.reference()));
                 self.svc().store.save(&ticket)
             }
             State::Blocked => self.clean_up(ticket).await,
-            State::Waiting => self.wake(ticket, &issue.blocked_by).await,
             State::AwaitingReview if self.has_guidance(&ticket)? => self.take_guidance(ticket),
             State::AwaitingReview => {
                 let ticket = poll_review(&self.svc(), ticket).await?;
@@ -44,22 +80,14 @@ impl Scheduler {
         }
     }
 
-    async fn maintain_adopted(&self, ticket: Ticket) -> Result<()> {
-        if let Some(pr_number) = ticket.pr_number {
-            let pr = self.svc().forge.pr(&ticket.repo, pr_number).await?;
-            if !pr.open {
-                return self.closed(ticket).await;
-            }
-        }
-        match ticket.state {
-            State::Blocked => self.clean_up(ticket).await,
-            State::AwaitingReview if self.has_guidance(&ticket)? => self.take_guidance(ticket),
-            State::AwaitingReview => {
-                let ticket = poll_review(&self.svc(), ticket).await?;
-                sync_run(&self.svc(), &ticket)
-            }
-            _ => Ok(()),
-        }
+    async fn pr_has_label(&self, ticket: &Ticket, pr_number: u64, label: &str) -> bool {
+        self.svc()
+            .forge
+            .pr_labels(&ticket.repo, pr_number)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(label))
     }
 
     /// Queue a waiting ticket again once what it waits for is there.

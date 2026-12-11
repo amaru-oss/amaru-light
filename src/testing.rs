@@ -484,6 +484,15 @@ impl Forge for FakeForge {
             .map(|(_, pr)| pr.clone())
             .collect())
     }
+    async fn pr_labels(&self, _: &str, pr_number: u64) -> Result<Vec<String>> {
+        let state = self.state();
+        Ok(state
+            .labels
+            .iter()
+            .filter(|(n, _)| *n == pr_number)
+            .map(|(_, l)| l.clone())
+            .collect())
+    }
 }
 
 pub struct Fake {
