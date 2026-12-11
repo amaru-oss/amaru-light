@@ -803,15 +803,11 @@ async fn ignores_limit_when_after_is_given() {
     let (app, id) = seed_events(10).await;
     // 11 events total. Get the 3rd event's id.
     let (_, all) = call(&app, get(&format!("/api/tickets/{id}/events"))).await;
-    let third = all["events"].as_array().unwrap()[2]["id"]
-        .as_i64()
-        .unwrap();
+    let third = all["events"].as_array().unwrap()[2]["id"].as_i64().unwrap();
     // Ask for after=third with limit=2: the limit is ignored.
     let (_, page) = call(
         &app,
-        get(&format!(
-            "/api/tickets/{id}/events?after={third}&limit=2"
-        )),
+        get(&format!("/api/tickets/{id}/events?after={third}&limit=2")),
     )
     .await;
     let events = page["events"].as_array().unwrap();
