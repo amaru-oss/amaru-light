@@ -2325,3 +2325,96 @@ async fn a_referenced_pull_request_is_left_out_quietly() {
     assert!(!file(&worktree, ".amaru/context/referenced-issues/2.md").is_empty());
     assert!(events_on(&fake, &ticket, "CONTEXT_SKIPPED").is_empty());
 }
+
+#[tokio::test]
+async fn retargets_stacked_ticket_when_base_merges() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(first.state, State::AwaitingReview);
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(second.stacked_on, Some(1));
+    assert_eq!(second.base, first.branch);
+    assert_eq!(second.state, State::AwaitingReview);
+    // Merge the first ticket's PR (index 0, not the latest).
+    fake.forge.merge_at(0).await;
+    let first = poll_review(&fake.svc, first).await.unwrap();
+    assert_eq!(first.state, State::Done);
+    // The merge does not touch the stacked ticket: it retargets itself from
+    // its own job, so a parent job never writes to a running dependent.
+    let second = fake.svc.store.get(second.id).unwrap().unwrap();
+    assert_eq!(second.stacked_on, Some(1));
+    // Its next poll moves it to Publishing, and the job retargets and rebases.
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Publishing);
+    let second = drive(&fake, second).await;
+    assert!(second.stacked_on.is_none());
+    assert_eq!(second.base.as_deref(), Some("main"));
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(has_event(&fake, &second, "RETARGETED"));
+    // The forge was asked to retarget the PR to the base branch.
+    let retargets = &fake.forge.state().retargets;
+    assert_eq!(retargets.len(), 1);
+    assert_eq!(retargets[0], (second.pr_number.unwrap(), "main".to_owned()));
+}
+
+#[tokio::test]
+async fn stacked_ticket_rebases_onto_base_after_squash_merge() {
+    let fake = Fake::new("").await;
+    // Give the first ticket two commits on the same line, so a plain rebase
+    // onto the squashed base would replay them and conflict; only `--onto`
+    // from the fork point applies the stacked ticket's own commit cleanly.
+    let first = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let first = poll_review(&fake.svc, first).await.unwrap();
+    assert_eq!(first.state, State::AddressingReview);
+    let first = drive(&fake, first).await;
+    assert_eq!(first.state, State::AwaitingReview);
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(second.stacked_on, Some(1));
+    // Squash-merge the first ticket: its commits land on the base under a new
+    // id, so they are no longer ancestors of `main`.
+    fake.forge.squash_merge_at(0).await;
+    let first = poll_review(&fake.svc, first).await.unwrap();
+    assert_eq!(first.state, State::Done);
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Publishing);
+    let second = drive(&fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(second.stacked_on.is_none());
+    assert!(has_event(&fake, &second, "RETARGETED"));
+    // The rebase was clean (no agent conflict turn), and only the stacked
+    // ticket's own commit sits on the base: the parent's were not replayed.
+    assert!(has_event(&fake, &second, "BRANCH_REBASED"));
+    assert!(!has_event(&fake, &second, "REBASE_CONFLICT"));
+    let worktree = second.worktree.clone().unwrap();
+    let ahead = fake
+        .svc
+        .workspace
+        .ahead(&worktree, "upstream/main")
+        .await
+        .unwrap();
+    assert_eq!(ahead, 1, "only the stacked ticket's own commit on the base");
+}
+
+#[tokio::test]
+async fn stacked_ticket_freshens_when_base_advances() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(first.state, State::AwaitingReview);
+    let first_branch = first.branch.clone().unwrap();
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(second.stacked_on, Some(1));
+    assert_eq!(second.state, State::AwaitingReview);
+    // Advance the first ticket's branch with a new commit; the stacked ticket
+    // notices on its next poll and publishes again, with no reviewer involved.
+    move_upstream_branch(&fake, &first_branch).await;
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Publishing);
+    let second = drive(&fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    // The branch was rebased onto the advanced base.
+    assert!(has_event(&fake, &second, "BRANCH_REBASED"));
+}

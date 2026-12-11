@@ -372,6 +372,12 @@ pub struct Ticket {
     pub head_ref: Option<String>,
     /// Another ticket's issue number when this branch is stacked on it.
     pub stacked_on: Option<u64>,
+    /// For a stacked ticket whose parent merged: the fork point its own work
+    /// sits on, so `freshen` rebases `--onto` the base from there and does not
+    /// replay the parent's commits (squash and rebase merges give them new
+    /// ids). Cleared once the branch is rebased onto the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_point: Option<String>,
     pub worktree: Option<PathBuf>,
     /// The agent CLI session, resumed for every later step.
     pub session_id: Option<String>,

@@ -4,6 +4,7 @@
 //! resort.
 
 use super::{Job, blocked, turn::Session};
+use crate::ticket::Kind;
 use anyhow::Result;
 use serde_json::json;
 
@@ -17,17 +18,24 @@ impl Job<'_> {
     /// and then through the checks again. True when the agent changed the
     /// branch, so it goes through the checks instead of being pushed.
     pub(super) async fn freshen(&mut self) -> Result<bool> {
-        if self.ticket.stacked_on.is_some() {
-            return Ok(false);
-        }
         let worktree = self.worktree()?;
-        let base = self.base_ref()?;
-        self.svc.workspace.sync(&self.target()).await?;
-        if self.svc.workspace.contains(&worktree, &base).await? {
+        // A stacked ticket whose parent merged retargets itself onto the base
+        // first, so the rest runs on the non-stacked path with a fork point.
+        self.retarget_if_parent_merged().await?;
+        let base = self.freshen_base().await?;
+        // With a fork point, the branch sits on a parent whose commits are now
+        // on the base under new ids: rebase only its own commits, so there is
+        // always something to do even when the base is already an ancestor.
+        let fork = self.ticket.fork_point.clone();
+        if fork.is_none() && self.svc.workspace.contains(&worktree, &base).await? {
             return Ok(false);
         }
         self.remember_lease().await?;
-        if self.svc.workspace.rebase(&worktree, &base).await? {
+        if self
+            .rebase_or_onto(&worktree, &base, fork.as_deref())
+            .await?
+        {
+            self.clear_fork_point()?;
             self.log(&format!("rebased the branch onto {base}"));
             self.event("BRANCH_REBASED", &json!({ "onto": base, "by": "amaru" }))?;
             return Ok(false);
@@ -36,23 +44,135 @@ impl Job<'_> {
             self.log(&format!(
                 "the branch still conflicts with {base}; pushing it as it is"
             ));
+            self.clear_fork_point()?;
             self.event("REBASE_GIVEN_UP", &json!({ "onto": base }))?;
             return Ok(false);
         }
-        Box::pin(self.rebase_turn(&base)).await?;
+        Box::pin(self.rebase_turn(&base, fork.as_deref())).await?;
         Ok(true)
     }
 
+    /// Fetch the ref the branch should sit on and return it: a stacked ticket's
+    /// parent branch from `origin`, or the project base from `upstream`.
+    async fn freshen_base(&self) -> Result<String> {
+        if self.ticket.stacked_on.is_some() {
+            let nominal = self.base_ref()?;
+            let mirror = self.svc.workspace.mirror(&self.target().upstream);
+            self.svc.workspace.fetch_ref(&mirror, &nominal).await
+        } else {
+            let base = self.base_ref()?;
+            self.svc.workspace.sync(&self.target()).await?;
+            Ok(base)
+        }
+    }
+
+    /// Rebase onto `base`, replaying only the commits since `fork` when one is
+    /// set, so a merged parent's commits are not replayed. True when clean.
+    async fn rebase_or_onto(
+        &self,
+        worktree: &std::path::Path,
+        base: &str,
+        fork: Option<&str>,
+    ) -> Result<bool> {
+        match fork {
+            Some(fork) => self.svc.workspace.rebase_onto(worktree, base, fork).await,
+            None => self.svc.workspace.rebase(worktree, base).await,
+        }
+    }
+
+    /// When the ticket this branch is stacked on has merged, retarget it onto
+    /// the project's base branch from its own job, so a parent job never
+    /// writes to a dependent that may be running. The fork point, the parent
+    /// branch's tip the branch's own commits sit on, is kept so the rebase
+    /// uses `--onto` and does not replay the parent's now-merged commits.
+    async fn retarget_if_parent_merged(&mut self) -> Result<()> {
+        let Some(parent) = self.ticket.stacked_on else {
+            return Ok(());
+        };
+        let kind = Kind::issues_of(self.project);
+        if !self.svc.store.was_done(&self.ticket.repo, &kind, parent)? {
+            return Ok(());
+        }
+        let worktree = self.worktree()?;
+        let parent_branch = self.base_ref()?;
+        let fork = self
+            .svc
+            .workspace
+            .merge_base(&worktree, "HEAD", &parent_branch)
+            .await?;
+        self.record_retarget(parent, fork).await
+    }
+
+    /// Point the ticket at the project's base branch, keeping `fork` as the
+    /// point its own commits sit on for the `--onto` rebase, then move the
+    /// pull request's base to match.
+    async fn record_retarget(&mut self, parent: u64, fork: String) -> Result<()> {
+        let base = self.project.base_branch.clone();
+        let old = self.ticket.base.replace(base.clone());
+        self.ticket.stacked_on = None;
+        self.ticket.rebase_turns = 0;
+        self.ticket.fork_point = Some(fork);
+        self.log(&format!(
+            "#{parent} merged: retargeted from {} to {base}",
+            old.as_deref().unwrap_or("(none)")
+        ));
+        self.event(
+            "RETARGETED",
+            &json!({ "from": old, "to": base, "because": format!("#{parent} merged") }),
+        )?;
+        self.save()?;
+        self.retarget_pr(&base).await;
+        Ok(())
+    }
+
+    /// Change the pull request's base on the forge to match the retarget.
+    /// Best-effort: a forge that refuses only leaves the base as it was, which
+    /// a person can fix; it must not stop the ticket. Skipped for fork
+    /// projects, whose pull requests already target the base branch.
+    async fn retarget_pr(&self, base: &str) {
+        let Some(pr) = self
+            .ticket
+            .pr_number
+            .filter(|_| self.project.fork.is_none())
+        else {
+            return;
+        };
+        if let Err(e) = self
+            .svc
+            .forge
+            .retarget_pr(&self.ticket.repo, pr, base)
+            .await
+        {
+            self.log(&format!("cannot retarget PR #{pr} to {base}: {e:#}"));
+        }
+    }
+
+    fn clear_fork_point(&mut self) -> Result<()> {
+        if self.ticket.fork_point.take().is_some() {
+            self.save()?;
+        }
+        Ok(())
+    }
+
     /// The agent rebases the branch onto a base it conflicts with; the
-    /// change then goes through the checks again.
-    async fn rebase_turn(&mut self, base: &str) -> Result<()> {
+    /// change then goes through the checks again. With a fork point, the
+    /// agent rebases `--onto` it, as the daemon's clean rebase would have.
+    async fn rebase_turn(&mut self, base: &str, fork: Option<&str>) -> Result<()> {
         self.ticket.rebase_turns += 1;
         self.log(&format!(
             "the branch conflicts with {base}: the agent rebases it"
         ));
-        self.event("REBASE_CONFLICT", &json!({ "onto": base }))?;
+        self.event("REBASE_CONFLICT", &json!({ "onto": base, "fork": fork }))?;
         let branch = self.ticket.branch.clone().unwrap_or_default();
-        let vars = [("base", base), ("branch", branch.as_str())];
+        let command = match fork {
+            Some(fork) => format!("git rebase --onto {base} {fork}"),
+            None => format!("git rebase {base}"),
+        };
+        let vars = [
+            ("base", base),
+            ("branch", branch.as_str()),
+            ("command", command.as_str()),
+        ];
         let prompt = self.svc.prompts.render("rebase", &vars);
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
         self.accept(report).await?;

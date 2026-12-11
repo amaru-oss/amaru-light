@@ -514,6 +514,22 @@ impl Store {
             .transpose()
     }
 
+    /// Unfinished tickets stacked on a given issue number.
+    pub fn dependents(&self, repo: &str, number: u64) -> Result<Vec<Ticket>> {
+        let sql = format!(
+            "SELECT data, version FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND json_extract(data, '$.stacked_on') = ?2
+             AND state NOT IN ({}) ORDER BY id",
+            terminal_states()
+        );
+        let rows: Vec<(String, i64)> = self.with(|c| {
+            let mut stmt = c.prepare(&sql)?;
+            let rows = stmt.query_map(params![repo, number], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        rows.iter().map(|(d, v)| decode(d, *v)).collect()
+    }
+
     /// Whether a ticket for the item reached DONE: its pull request merged.
     /// An unsettled ticket matches any kind, as in [`Store::open_ticket`].
     pub fn was_done(&self, repo: &str, kind: &Kind, number: u64) -> Result<bool> {

@@ -4,7 +4,7 @@ use super::{Job, Services, StepEnd, WORKING_LABEL, blocked, turn::Session};
 use crate::{
     forge::{Feedback, FeedbackKind, PullRequest, Target},
     settings::ProjectSettings,
-    ticket::{ReviewRound, State, Ticket},
+    ticket::{Kind, ReviewRound, State, Ticket},
 };
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -173,7 +173,26 @@ pub async fn finish(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.state = State::Done;
     svc.store
         .save_with_event(ticket, None, "STATE", &json!({ "to": State::Done }))?;
+    // Tickets stacked on this one retarget themselves, each from its own job
+    // (see `poll_review` and `Job::retarget_if_parent_merged`): a parent job
+    // must never write to a dependent that may be running. Waking the
+    // scheduler only lets them notice the merge sooner.
+    wake_dependents(svc, ticket)?;
     release(svc, ticket).await
+}
+
+/// Wake the scheduler when tickets are stacked on this one, so they re-poll
+/// and rebase or retarget onto its new tip or base without waiting for the
+/// next scheduled pass.
+fn wake_dependents(svc: &Services, ticket: &Ticket) -> Result<()> {
+    if !svc
+        .store
+        .dependents(&ticket.repo, ticket.number)?
+        .is_empty()
+    {
+        svc.wake.notify_one();
+    }
+    Ok(())
 }
 
 /// Let go of a ticket whose work is over: the issue loses the working label
@@ -214,25 +233,95 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     if pr.merged {
         finish(svc, &mut ticket).await?;
     } else if !pr.open {
-        ticket.reason = Some("the pull request was closed without merging".into());
-        ticket.state = State::Cancelled;
-        svc.store.save_with_event(
-            &mut ticket,
-            None,
-            "STATE",
-            &json!({ "from": State::AwaitingReview, "to": State::Cancelled, "why": "pull request closed" }),
-        )?;
-        release(svc, &mut ticket).await?;
+        cancel_closed(svc, &mut ticket).await?;
+    } else if ticket.stacked_on.is_some() && stacked_base_moved(svc, project, &ticket).await? {
+        republish_stacked(svc, &mut ticket)?;
     } else {
-        let feedback = pending(svc, project, &ticket, &pr).await?;
-        if feedback.is_empty() || !has_new_feedback(&ticket, &feedback) {
-            return Ok(ticket);
-        }
-        acknowledge(svc, project, &mut ticket, &feedback).await;
-        ticket.addressing_feedback = feedback.iter().map(|f| f.id.clone()).collect();
-        start_addressing(svc, &mut ticket)?;
+        return handle_feedback(svc, project, ticket, &pr).await;
     }
     Ok(ticket)
+}
+
+/// Cancel a ticket whose pull request was closed without merging.
+async fn cancel_closed(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    ticket.reason = Some("the pull request was closed without merging".into());
+    ticket.state = State::Cancelled;
+    svc.store.save_with_event(
+        ticket,
+        None,
+        "STATE",
+        &json!({ "from": State::AwaitingReview, "to": State::Cancelled, "why": "pull request closed" }),
+    )?;
+    release(svc, ticket).await
+}
+
+/// The base this branch is stacked on merged or advanced: publish again so
+/// `freshen` rebases (and retargets, when the parent merged) and pushes with a
+/// lease. Driving it through the real publish path keeps idle stacked pull
+/// requests up to date without a reviewer.
+fn republish_stacked(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    ticket.state = State::Publishing;
+    let to = json!({ "from": State::AwaitingReview, "to": State::Publishing });
+    svc.store.save_with_event(ticket, None, "STATE", &to)
+}
+
+/// Start a review round when new, actionable feedback is waiting; otherwise
+/// leave the ticket awaiting review.
+async fn handle_feedback(
+    svc: &Services,
+    project: &ProjectSettings,
+    mut ticket: Ticket,
+    pr: &PullRequest,
+) -> Result<Ticket> {
+    let feedback = pending(svc, project, &ticket, pr).await?;
+    if feedback.is_empty() || !has_new_feedback(&ticket, &feedback) {
+        return Ok(ticket);
+    }
+    acknowledge(svc, project, &mut ticket, &feedback).await;
+    ticket.addressing_feedback = feedback.iter().map(|f| f.id.clone()).collect();
+    start_addressing(svc, &mut ticket)?;
+    Ok(ticket)
+}
+
+/// Whether a stacked ticket's base moved since its branch last sat on it: the
+/// ticket it is stacked on merged, or that ticket's branch advanced past what
+/// this branch contains. Either way the branch needs rebasing. A branch
+/// advance is read from `origin`, with the worktree (recreated on demand) as
+/// the point of comparison; without one, only a merge is detected.
+///
+/// Only for the built-in pipeline: a workflow-driven ticket's state belongs to
+/// its run, so forcing it to `PUBLISHING` here would fight the graph driver.
+async fn stacked_base_moved(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &Ticket,
+) -> Result<bool> {
+    let Some(parent) = ticket.stacked_on else {
+        return Ok(false);
+    };
+    if svc.store.active_run(ticket.id)?.is_some() {
+        return Ok(false);
+    }
+    if svc
+        .store
+        .was_done(&ticket.repo, &Kind::issues_of(project), parent)?
+    {
+        return Ok(true);
+    }
+    let (Some(worktree), Some(parent_branch)) = (ticket.worktree.clone(), ticket.base.clone())
+    else {
+        return Ok(false);
+    };
+    if !worktree.exists() {
+        return Ok(false);
+    }
+    let target = Target {
+        upstream: project.repo.clone(),
+        fork: ticket.push_to.clone().or_else(|| project.fork.clone()),
+    };
+    let mirror = svc.workspace.mirror(&target.upstream);
+    let tip = svc.workspace.fetch_ref(&mirror, &parent_branch).await?;
+    Ok(!svc.workspace.contains(&worktree, &tip).await?)
 }
 
 fn start_addressing(svc: &Services, ticket: &mut Ticket) -> Result<()> {

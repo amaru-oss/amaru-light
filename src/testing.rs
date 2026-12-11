@@ -193,6 +193,8 @@ pub struct ForgeState {
     /// permit, so a test can act between the pull request and what the
     /// job does next.
     pub open_pr_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    /// PRs retargeted to a new base, as `(pr_number, new_base)`.
+    pub retargets: Vec<(u64, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -214,14 +216,27 @@ impl FakeForge {
     /// base branch of the upstream repository with a merge commit, and the
     /// issues its body closes are closed.
     pub async fn merge(&self) {
-        let index = self.latest();
+        self.merge_at(self.latest()).await;
+    }
+    /// Merge a specific pull request by its index in `prs`.
+    pub async fn merge_at(&self, index: usize) {
+        self.land_at(index, false).await;
+    }
+    /// Squash-merge a pull request: its head lands on the base as a single new
+    /// commit, so the branch's own commits are not ancestors of the base, as
+    /// GitHub's squash and rebase merges do. Exercises the `--onto` rebase a
+    /// ticket stacked on it then needs.
+    pub async fn squash_merge_at(&self, index: usize) {
+        self.land_at(index, true).await;
+    }
+    async fn land_at(&self, index: usize, squash: bool) {
         let (pr, target, remotes) = {
             let state = self.state();
             let target = state.pr_states[index].target.clone();
             (state.prs[index].clone(), target, state.remotes.clone())
         };
         if let (Some(target), Some(remotes)) = (target, remotes) {
-            land(&remotes, &target, &pr, 100 + index as u64).await;
+            land(&remotes, &target, &pr, 100 + index as u64, squash).await;
         }
         self.state().pr_states[index].ending = Ending::Merged;
         for number in body_closes(&pr.body) {
@@ -493,6 +508,12 @@ impl Forge for FakeForge {
         state.reactions.push(to.id.clone());
         Ok(())
     }
+    async fn retarget_pr(&self, _: &str, pr_number: u64, new_base: &str) -> Result<()> {
+        self.state()
+            .retargets
+            .push((pr_number, new_base.to_owned()));
+        Ok(())
+    }
     async fn prs_for_issue(&self, _: &str, issue_number: u64) -> Result<Vec<PullRequest>> {
         let state = self.state();
         Ok(state
@@ -534,35 +555,50 @@ async fn git_out(cwd: &Path, args: &[&str]) -> String {
 /// repository with a merge commit, as GitHub's merge button does. Like
 /// GitHub, it keeps the head as `refs/pull/<number>/head`, and it panics on a
 /// conflict, which GitHub would refuse to merge.
-async fn land(remotes: &Path, target: &Target, pr: &NewPullRequest, number: u64) {
+async fn land(remotes: &Path, target: &Target, pr: &NewPullRequest, number: u64, squash: bool) {
     let upstream = remotes.join(format!("{}.git", target.upstream));
     let head_repo = remotes.join(format!("{}.git", target.push_repo()));
     let head = format!("refs/pull/{number}/head");
     let fetch = format!("+refs/heads/{}:{head}", pr.branch);
-    let from = head_repo.to_string_lossy();
-    git(&upstream, &["fetch", "-q", &from, &fetch]).await;
-    let base = format!("refs/heads/{}", pr.base);
-    let tree = git_out(&upstream, &["merge-tree", "--write-tree", &base, &head]).await;
-    let message = format!("Merge pull request #{number}");
-    let commit = git_out(
+    git(
         &upstream,
-        &[
-            "-c",
-            "user.name=GitHub",
-            "-c",
-            "user.email=noreply@github.com",
-            "commit-tree",
-            &tree,
-            "-p",
-            &base,
-            "-p",
-            &head,
-            "-m",
-            &message,
-        ],
+        &["fetch", "-q", &head_repo.to_string_lossy(), &fetch],
     )
     .await;
+    let base = format!("refs/heads/{}", pr.base);
+    let commit = land_commit(&upstream, &base, &head, number, squash).await;
     git(&upstream, &["update-ref", &base, &commit]).await;
+}
+
+/// The commit a merge lands on the base: a squash merge is one new commit with
+/// the head's tree and the base as its only parent, so the head's own commits
+/// are not ancestors of the base; a merge keeps the head as a second parent.
+async fn land_commit(upstream: &Path, base: &str, head: &str, number: u64, squash: bool) -> String {
+    let id = [
+        "-c",
+        "user.name=GitHub",
+        "-c",
+        "user.email=noreply@github.com",
+    ];
+    let (tree, parents, message): (String, Vec<&str>, String) = if squash {
+        let tree = git_out(upstream, &["rev-parse", &format!("{head}^{{tree}}")]).await;
+        (tree, vec!["-p", base], format!("Squash #{number}"))
+    } else {
+        let tree = git_out(upstream, &["merge-tree", "--write-tree", base, head]).await;
+        (
+            tree,
+            vec!["-p", base, "-p", head],
+            format!("Merge pull request #{number}"),
+        )
+    };
+    let args = [
+        &id[..],
+        &["commit-tree", &tree],
+        &parents[..],
+        &["-m", &message],
+    ]
+    .concat();
+    git_out(upstream, &args).await
 }
 
 async fn upstream(root: &Path) {
