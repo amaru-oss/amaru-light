@@ -298,6 +298,7 @@ impl Scheduler {
     }
 }
 
+mod dispatch;
 mod intake;
 mod maintain;
 mod poll;
