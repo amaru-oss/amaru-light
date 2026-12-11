@@ -152,8 +152,8 @@ export const eventsQuery = (client: QueryClient, id: number) =>
       }
       const after = prev.events.at(-1)?.id ?? 0
       const page = await api.get<TicketEvents>(`/api/tickets/${id}/events?after=${after}`)
-      if (!page.events.length) return prev
       const latest = client.getQueryData<TicketEvents>(keys.events(id)) ?? prev
+      if (!page.events.length) return latest
       return { ...latest, events: [...latest.events, ...page.events] }
     },
     refetchInterval: POLL.ticket,
