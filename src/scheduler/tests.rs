@@ -1,5 +1,10 @@
 use super::*;
-use crate::{lifecycle::BLOCKED_LABEL, testing::Fake, ticket::State};
+use crate::{
+    forge::{Feedback, FeedbackKind},
+    lifecycle::BLOCKED_LABEL,
+    testing::Fake,
+    ticket::State,
+};
 use std::time::Duration;
 
 fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
@@ -709,4 +714,82 @@ async fn hand_over_wakes_when_no_slot_needed() {
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
     let woke = tokio::time::timeout(Duration::from_millis(100), fake.svc.wake.notified()).await;
     assert!(woke.is_ok(), "hand_over did not wake the scheduler");
+}
+
+fn review_feedback(id: &str) -> Feedback {
+    Feedback {
+        id: id.into(),
+        kind: FeedbackKind::LineComment,
+        author: "me".into(),
+        body: "please rename".into(),
+        path: Some("feature.txt".into()),
+        line: Some(1),
+        node_id: None,
+    }
+}
+
+#[tokio::test]
+async fn poll_review_does_not_flap_on_the_same_feedback() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+
+    // Add feedback and let the scheduler address it. The first cycle
+    // addresses the feedback and brings the ticket back to AwaitingReview.
+    fake.forge.add_feedback(review_feedback("line-7"));
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert!(ticket.handled_feedback.contains(&"line-7".to_owned()));
+    assert!(ticket.addressing_feedback.is_empty());
+
+    // Same feedback id is now handled, so it won't trigger again. Add a
+    // persistent feedback item (never handled because the agent won't see
+    // it via screened_feedback in the guard-filtered or empty case).
+    // Simulate by clearing handled_feedback but keeping addressing_feedback.
+    let mut ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    ticket.handled_feedback.clear();
+    ticket.addressing_feedback = vec!["line-7".into()];
+    fake.svc.store.save(&ticket).unwrap();
+
+    let events_before = fake.svc.store.events(ticket.id, 0).unwrap().len();
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+
+    // The ticket should stay in AwaitingReview: poll_review skips the
+    // transition because the feedback IDs haven't changed.
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let events_after = fake.svc.store.events(ticket.id, 0).unwrap().len();
+    let new_events = events_after - events_before;
+    assert!(
+        new_events < 3,
+        "expected no flapping state events, got {new_events} new events"
+    );
+}
+
+#[tokio::test]
+async fn new_feedback_breaks_through_the_addressing_guard() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+
+    // Set up addressing_feedback as if a prior round didn't complete.
+    let mut ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    ticket.addressing_feedback = vec!["old-1".into()];
+    fake.svc.store.save(&ticket).unwrap();
+
+    // Add NEW feedback with a different id: this should trigger addressing.
+    fake.forge.add_feedback(review_feedback("new-2"));
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert!(
+        ticket.handled_feedback.contains(&"new-2".to_owned()),
+        "new feedback should have been addressed"
+    );
 }

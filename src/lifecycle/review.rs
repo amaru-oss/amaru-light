@@ -161,6 +161,16 @@ pub(super) async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     Ok(())
 }
 
+/// Whether new feedback appeared since the last addressing attempt.
+fn has_new_feedback(ticket: &Ticket, feedback: &[Feedback]) -> bool {
+    if ticket.addressing_feedback.is_empty() {
+        return true;
+    }
+    feedback
+        .iter()
+        .any(|f| !ticket.addressing_feedback.contains(&f.id))
+}
+
 /// Check a ticket waiting for review: merged, closed, or new feedback.
 pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     let project = svc
@@ -172,8 +182,6 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     if pr.merged {
         finish(svc, &mut ticket).await?;
     } else if !pr.open {
-        // Closing the pull request is a person's decision about the work:
-        // the ticket ends, and claiming the issue again starts it over.
         ticket.reason = Some("the pull request was closed without merging".into());
         ticket.state = State::Cancelled;
         svc.store.save(&ticket)?;
@@ -185,10 +193,11 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
         release(svc, &mut ticket).await?;
     } else {
         let feedback = pending(svc, project, &ticket, &pr).await?;
-        if feedback.is_empty() {
+        if feedback.is_empty() || !has_new_feedback(&ticket, &feedback) {
             return Ok(ticket);
         }
         acknowledge(svc, project, &mut ticket, &feedback).await;
+        ticket.addressing_feedback = feedback.iter().map(|f| f.id.clone()).collect();
         start_addressing(svc, &mut ticket)?;
     }
     Ok(ticket)
@@ -345,6 +354,7 @@ impl Job<'_> {
         self.ticket
             .handled_feedback
             .extend(round.feedback.iter().map(|f| f.id.clone()));
+        self.ticket.addressing_feedback.clear();
         self.save()?;
         let repo = &self.ticket.repo;
         for item in &round.feedback {

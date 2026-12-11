@@ -207,6 +207,35 @@ async fn addresses_review_feedback_from_allowed_reviewers_only() {
 }
 
 #[tokio::test]
+async fn poll_review_skips_already_seen_feedback() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+
+    // First poll: transitions to AddressingReview and records the IDs.
+    let mut ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert_eq!(ticket.addressing_feedback, ["line-7"]);
+
+    // Simulate the addressing round failing to complete: set the ticket
+    // back to AwaitingReview with the addressing_feedback still set.
+    ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    ticket.state = State::AwaitingReview;
+    fake.svc.store.save(&ticket).unwrap();
+
+    // Second poll with the same feedback: should NOT transition again.
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+
+    // Add new feedback: should transition again.
+    fake.forge.add_feedback(feedback("line-99", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert!(ticket.addressing_feedback.contains(&"line-7".to_owned()));
+    assert!(ticket.addressing_feedback.contains(&"line-99".to_owned()));
+}
+
+#[tokio::test]
 async fn reacts_once_to_each_comment_it_picks_up() {
     let fake = Fake::new("").await;
     let ticket = drive(&fake, fake.claim(1).await).await;
@@ -426,10 +455,12 @@ async fn unblock_returns_to_the_blocked_state() {
     ticket.blocked_from = Some(State::Checking);
     ticket.fix_rounds = 4;
     ticket.checks = Some(Box::new(crate::checks::Progress::new("abc")));
+    ticket.addressing_feedback = vec!["old-1".into()];
     unblock(&mut ticket);
     assert_eq!(ticket.state, State::Checking);
     assert_eq!(ticket.fix_rounds, 0);
     assert!(ticket.checks.is_none());
+    assert!(ticket.addressing_feedback.is_empty());
 }
 
 #[tokio::test]
