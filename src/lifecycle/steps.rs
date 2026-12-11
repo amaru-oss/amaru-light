@@ -510,6 +510,7 @@ impl Job<'_> {
                 "pr": pr.number,
                 "pr_url": pr.url,
                 "new_pr": !known,
+                "sha": pr.head_sha,
             }),
         )?;
         self.save()?;
