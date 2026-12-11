@@ -20,6 +20,9 @@ pub struct Issue {
     pub key: Option<String>,
     pub title: String,
     pub body: String,
+    /// Who opened the issue: `user.login` on GitHub, `reporter.name` on Jira.
+    #[serde(default)]
+    pub author: String,
     pub labels: Vec<String>,
     pub assignees: Vec<String>,
     pub milestone: Option<String>,
@@ -260,6 +263,71 @@ pub trait Forge: Send + Sync {
         let _ = (repo, issue_number);
         Ok(Vec::new())
     }
+
+    /// All open pull requests for the repository. Returns `None` when the
+    /// response has not changed since the last call (ETag 304).
+    async fn open_prs(&self, _repo: &str) -> Result<Option<Vec<OpenPr>>> {
+        Ok(Some(Vec::new()))
+    }
+
+    /// Fields the list endpoint does not carry: `mergeable`, `additions`
+    /// and `deletions` come from the single-PR endpoint only.
+    async fn pr_detail(&self, _repo: &str, _number: u64) -> Result<PrDetail> {
+        Ok(PrDetail::default())
+    }
+
+    /// CI check runs for a commit, used to build the PR's ci_status.
+    async fn check_runs(&self, _repo: &str, _sha: &str) -> Result<Vec<CheckRun>> {
+        Ok(Vec::new())
+    }
+
+    /// Reviews on a pull request, used to count approvals and determine
+    /// the review state.
+    async fn pr_reviews(&self, _repo: &str, _number: u64) -> Result<Vec<PrReview>> {
+        Ok(Vec::new())
+    }
+
+    /// All open issues for the repository. Returns `None` when the
+    /// response has not changed since the last call (ETag 304).
+    async fn open_issues(&self, _repo: &str) -> Result<Option<Vec<Issue>>> {
+        Ok(Some(Vec::new()))
+    }
+}
+
+/// A pull request from the list endpoint, before per-PR details.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct OpenPr {
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    pub labels: Vec<String>,
+    pub draft: bool,
+    pub head_sha: String,
+    pub base_branch: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Fields from the single-PR endpoint that the list doesn't carry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrDetail {
+    pub mergeable: Option<bool>,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+/// One check run from the commit status.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CheckRun {
+    pub name: String,
+    pub conclusion: Option<String>,
+}
+
+/// One review on a pull request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrReview {
+    pub state: String,
+    pub author: String,
 }
 
 /// Sends each project's ticket calls to its tracker: Jira for the

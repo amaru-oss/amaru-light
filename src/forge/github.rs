@@ -1,8 +1,9 @@
 //! GitHub through the `gh` CLI, authenticated by the `GH_TOKEN` of the bot.
 
 use super::{
-    Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, PullRequest,
-    Reaction, RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes, body_dependencies,
+    CheckRun, Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest,
+    OpenPr, PrDetail, PrReview, PullRequest, Reaction, RefKind, ResolvedRef, Selector, Target,
+    TicketSource, body_closes, body_dependencies,
 };
 use crate::process;
 use anyhow::{Context, Result, bail};
@@ -63,6 +64,7 @@ fn to_issue(raw: &Value, pull_requests: bool) -> Option<Issue> {
         key: None,
         title: text(&raw["title"]),
         body: text(&raw["body"]),
+        author: text(&raw["user"]["login"]),
         labels: names(&raw["labels"], "name"),
         assignees: names(&raw["assignees"], "login"),
         milestone: raw["milestone"]["title"].as_str().map(str::to_owned),
@@ -71,6 +73,20 @@ fn to_issue(raw: &Value, pull_requests: bool) -> Option<Issue> {
         created_at: text(&raw["created_at"]),
         blocked_by: Vec::new(),
     })
+}
+
+fn to_open_pr(raw: &Value) -> OpenPr {
+    OpenPr {
+        number: raw["number"].as_u64().unwrap_or(0),
+        title: text(&raw["title"]),
+        author: text(&raw["user"]["login"]),
+        labels: names(&raw["labels"], "name"),
+        draft: raw["draft"].as_bool().unwrap_or(false),
+        head_sha: text(&raw["head"]["sha"]),
+        base_branch: text(&raw["base"]["ref"]),
+        created_at: text(&raw["created_at"]),
+        updated_at: text(&raw["updated_at"]),
+    }
 }
 
 fn to_pr(raw: &Value) -> Result<PullRequest> {
@@ -631,6 +647,64 @@ impl Forge for GitHub {
             }
         }
         Ok(prs)
+    }
+
+    async fn open_prs(&self, repo: &str) -> Result<Option<Vec<OpenPr>>> {
+        let path = format!("repos/{repo}/pulls?state=open&per_page=100");
+        let value = self.api_conditional(&[&path]).await?;
+        let Some(list) = value else {
+            return Ok(None);
+        };
+        Ok(Some(items(&list).iter().map(to_open_pr).collect()))
+    }
+
+    async fn pr_detail(&self, repo: &str, number: u64) -> Result<PrDetail> {
+        let raw = self.api(&[&format!("repos/{repo}/pulls/{number}")]).await?;
+        Ok(PrDetail {
+            mergeable: raw["mergeable"].as_bool(),
+            additions: raw["additions"].as_u64().unwrap_or(0),
+            deletions: raw["deletions"].as_u64().unwrap_or(0),
+        })
+    }
+
+    async fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>> {
+        if sha.is_empty() {
+            return Ok(Vec::new());
+        }
+        let path = format!("repos/{repo}/commits/{sha}/check-runs?per_page=100");
+        let runs = self.api(&[&path]).await?;
+        Ok(items(&runs["check_runs"])
+            .iter()
+            .map(|r| CheckRun {
+                name: text(&r["name"]),
+                conclusion: r["conclusion"].as_str().map(str::to_owned),
+            })
+            .collect())
+    }
+
+    async fn pr_reviews(&self, repo: &str, number: u64) -> Result<Vec<PrReview>> {
+        let path = format!("repos/{repo}/pulls/{number}/reviews?per_page=100");
+        let list = self.api(&[&path]).await?;
+        Ok(items(&list)
+            .iter()
+            .map(|r| PrReview {
+                state: text(&r["state"]),
+                author: text(&r["user"]["login"]),
+            })
+            .collect())
+    }
+
+    async fn open_issues(&self, repo: &str) -> Result<Option<Vec<Issue>>> {
+        let path = format!("repos/{repo}/issues?state=open&per_page=100");
+        let value = self.api_conditional(&[&path]).await?;
+        let Some(list) = value else {
+            return Ok(None);
+        };
+        let issues = items(&list)
+            .iter()
+            .filter_map(|r| to_issue(r, false))
+            .collect();
+        Ok(Some(issues))
     }
 }
 
