@@ -98,22 +98,33 @@ impl Job<'_> {
         format!("{doing}{stopped}{rebase}")
     }
 
+    /// Write issue and PR context so the agent has the full picture.
+    async fn prepare_guidance_context(&mut self) -> Result<()> {
+        if self.ticket.pr_number.is_some() {
+            self.refresh().await?;
+        }
+        Box::pin(self.write_context()).await?;
+        if let Some(pr_number) = self.ticket.pr_number {
+            let repo = self.ticket.repo.clone();
+            if let Ok(pr) = self.svc.forge.pr(&repo, pr_number).await {
+                let feedback = self.svc.forge.feedback(&repo, &pr).await?;
+                self.write_review_context(&pr, &feedback)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Resume the agent's session with the operator's guidance, then verify
     /// the result as after any other change: the checks run again.
     pub(super) async fn follow_guidance(&mut self) -> Result<State> {
         let guidance = self.pending_guidance()?;
+        Box::pin(self.prepare_guidance_context()).await?;
         let mut vars = self.issue_vars();
         vars.push(("guidance".into(), directions(&guidance)));
         vars.push(("situation".into(), self.situation(&guidance)));
         let prompt = self.svc.prompts.render("guide", &as_refs(&vars));
-        if self.ticket.pr_number.is_some() {
-            // The directions may ask for a rebase: onto the latest base, and
-            // pushed with a lease on what the pull request has now.
-            self.refresh().await?;
-        }
         self.log("giving the agent the operator's guidance");
         self.deliver(&guidance)?;
-        // The operator looked at it: the fix budget starts over.
         self.ticket.fix_rounds = 0;
         let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
