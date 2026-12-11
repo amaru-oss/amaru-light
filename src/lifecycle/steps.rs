@@ -269,6 +269,7 @@ impl Job<'_> {
         self.log(&format!("syncing {}", target.upstream));
         self.svc.workspace.sync(&target).await?;
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
+        self.ensure_stacked_base(&target).await?;
         let path = if self.ticket.origin == crate::ticket::Origin::Adopted {
             self.adopt_worktree(&target, &branch).await?
         } else {
@@ -283,6 +284,24 @@ impl Job<'_> {
         } else {
             State::Implementing
         })
+    }
+
+    /// A stacked branch starts from its parent's `origin/<branch>`, so fetch
+    /// that tracking ref before the worktree is created from it.
+    async fn ensure_stacked_base(&self, target: &Target) -> Result<()> {
+        if let Some(parent_branch) = self
+            .ticket
+            .base
+            .clone()
+            .filter(|_| self.ticket.stacked_on.is_some())
+        {
+            let mirror = self.svc.workspace.mirror(&target.upstream);
+            self.svc
+                .workspace
+                .fetch_ref(&mirror, &parent_branch)
+                .await?;
+        }
+        Ok(())
     }
 
     /// A worktree on the adopted pull request's head. The files it changes
@@ -620,6 +639,7 @@ impl Job<'_> {
             let (repo, number) = (&self.ticket.repo, self.ticket.number);
             self.svc.source.comment(repo, number, &note).await?;
         }
+        self.wake_dependents();
         Ok(StepEnd::Published(pr.number))
     }
 
@@ -645,6 +665,29 @@ impl Job<'_> {
              request with `--takeover`",
             repo = pr.head_repo,
         ))))
+    }
+
+    /// Queue the tickets stacked on this one for maintenance now, so they
+    /// rebase onto the branch that was just pushed without waiting for the next
+    /// regular poll. Best-effort: a store error is logged, not dropped.
+    fn wake_dependents(&self) {
+        match self
+            .svc
+            .store
+            .dependents(&self.ticket.repo, self.ticket.number)
+        {
+            Ok(deps) if !deps.is_empty() => {
+                self.log(&format!(
+                    "waking {} ticket(s) stacked on this one",
+                    deps.len()
+                ));
+                for dep in deps {
+                    self.svc.queue_wake(dep.id);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => self.log(&format!("cannot look up dependents to wake: {e:#}")),
+        }
     }
 
     /// Put the branch in order for the push: history repaired, leftovers

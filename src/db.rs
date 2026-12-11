@@ -514,6 +514,22 @@ impl Store {
             .transpose()
     }
 
+    /// Unfinished tickets stacked on a given issue number.
+    pub fn dependents(&self, repo: &str, number: u64) -> Result<Vec<Ticket>> {
+        let sql = format!(
+            "SELECT data, version FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND json_extract(data, '$.stacked_on') = ?2
+             AND state NOT IN ({}) ORDER BY id",
+            terminal_states()
+        );
+        let rows: Vec<(String, i64)> = self.with(|c| {
+            let mut stmt = c.prepare(&sql)?;
+            let rows = stmt.query_map(params![repo, number], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        rows.iter().map(|(d, v)| decode(d, *v)).collect()
+    }
+
     /// Whether a ticket for the item reached DONE: its pull request merged.
     /// An unsettled ticket matches any kind, as in [`Store::open_ticket`].
     pub fn was_done(&self, repo: &str, kind: &Kind, number: u64) -> Result<bool> {
@@ -524,6 +540,29 @@ impl Store {
                 params![repo, kind.name(), number, State::Done.as_str()],
                 |r| r.get(0),
             )?)
+        })
+    }
+
+    /// Whether the ticket that owns `branch` merged: a DONE ticket has this
+    /// branch and no unfinished one does. Identifies the specific parent a
+    /// stacked branch sits on, so a sibling ticket for the same issue (a
+    /// "Part of" PR that merged while the issue stays open and is claimed
+    /// again) is not mistaken for it.
+    pub fn branch_done(&self, repo: &str, branch: &str) -> Result<bool> {
+        let active = format!(
+            "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND json_extract(data, '$.branch') = ?2 AND state NOT IN ({}))",
+            terminal_states()
+        );
+        self.with(|c| {
+            let done: bool = c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE
+                 AND json_extract(data, '$.branch') = ?2 AND state = ?3)",
+                params![repo, branch, State::Done.as_str()],
+                |r| r.get(0),
+            )?;
+            let active: bool = c.query_row(&active, params![repo, branch], |r| r.get(0))?;
+            Ok(done && !active)
         })
     }
 
@@ -879,6 +918,33 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn branch_done_identifies_the_merged_parent_by_its_branch() {
+        let (_dir, store) = store();
+        let branch = "amaru/1-fix";
+        let mut done = store
+            .claim("me/app", 1, "Fix", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        done.branch = Some(branch.into());
+        done.state = State::Done;
+        store.save(&mut done).unwrap();
+        // A DONE ticket owns the branch and no live one does: the parent merged.
+        assert!(store.branch_done("me/app", branch).unwrap());
+        assert!(store.branch_done("ME/APP", branch).unwrap());
+        assert!(!store.branch_done("me/app", "amaru/other").unwrap());
+        // The issue is claimed again on the same branch (a merged "Part of" PR
+        // left the issue open). The parent this branch stacks on is now the
+        // live ticket, so it must not count as merged.
+        let mut again = store
+            .claim("me/app", 1, "Fix", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        again.branch = Some(branch.into());
+        store.save(&mut again).unwrap();
+        assert!(!store.branch_done("me/app", branch).unwrap());
     }
 
     #[test]

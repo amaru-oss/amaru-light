@@ -183,7 +183,30 @@ pub async fn finish(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.state = State::Done;
     svc.store
         .save_with_event(ticket, None, "STATE", &json!({ "to": State::Done }))?;
+    // Tickets stacked on this one retarget themselves, each from its own job
+    // (see `poll_review` and `Job::retarget_if_parent_merged`): a parent job
+    // must never write to a dependent that may be running. Queueing them for
+    // maintenance only lets them notice the merge sooner.
+    wake_dependents(svc, ticket);
     release(svc, ticket).await
+}
+
+/// Queue the tickets stacked on this one for maintenance now, so they re-poll
+/// and rebase or retarget onto its new tip or base without waiting for the next
+/// regular pass. Best-effort: a store error is logged, not propagated, so it
+/// never skips the caller's own `release`.
+fn wake_dependents(svc: &Services, ticket: &Ticket) {
+    match svc.store.dependents(&ticket.repo, ticket.number) {
+        Ok(deps) => {
+            for dep in deps {
+                svc.queue_wake(dep.id);
+            }
+        }
+        Err(e) => crate::scheduler::log(&format!(
+            "{}: cannot look up dependents to wake: {e:#}",
+            ticket.reference()
+        )),
+    }
 }
 
 /// Let go of a ticket whose work is over: the issue loses the working label
@@ -232,21 +255,10 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
         finish(svc, &mut ticket).await?;
     } else if !pr.open {
         cancel_closed(svc, &mut ticket).await?;
+    } else if ticket.stacked_on.is_some() && stacked_base_moved(svc, project, &ticket).await? {
+        republish_stacked(svc, &mut ticket)?;
     } else {
-        let feedback = pending(svc, project, &ticket, &pr).await?;
-        if feedback.is_empty() {
-            return Ok(ticket);
-        }
-        if has_new_feedback(&ticket, &feedback) {
-            acknowledge(svc, project, &mut ticket, &feedback).await;
-            ticket.addressing_feedback = feedback.iter().map(|f| f.id.clone()).collect();
-            start_addressing(svc, &mut ticket)?;
-        } else {
-            // The same feedback is still open and the agent made no headway
-            // on the last round: a human has to step in. `unblock` clears the
-            // guard and resets the round count, so it is the way back.
-            stall(svc, project, &mut ticket, &feedback).await?;
-        }
+        return handle_feedback(svc, project, ticket, &pr).await;
     }
     Ok(ticket)
 }
@@ -286,6 +298,108 @@ async fn stall(
         ids.join(", ")
     );
     super::block(svc, project, ticket, &reason, None).await
+}
+
+/// The base this branch is stacked on merged or advanced: publish again so
+/// `freshen` rebases (and retargets, when the parent merged) and pushes with a
+/// lease. Driving it through the real publish path keeps idle stacked pull
+/// requests up to date without a reviewer.
+fn republish_stacked(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    ticket.state = State::Publishing;
+    let to = json!({ "from": State::AwaitingReview, "to": State::Publishing });
+    svc.store.save_with_event(ticket, None, "STATE", &to)
+}
+
+/// Start a review round when new, actionable feedback is waiting; block the
+/// ticket when the same feedback is still open and the last round made no
+/// headway; otherwise leave it awaiting review.
+async fn handle_feedback(
+    svc: &Services,
+    project: &ProjectSettings,
+    mut ticket: Ticket,
+    pr: &PullRequest,
+) -> Result<Ticket> {
+    let feedback = pending(svc, project, &ticket, pr).await?;
+    if feedback.is_empty() {
+        return Ok(ticket);
+    }
+    if has_new_feedback(&ticket, &feedback) {
+        acknowledge(svc, project, &mut ticket, &feedback).await;
+        ticket.addressing_feedback = feedback.iter().map(|f| f.id.clone()).collect();
+        start_addressing(svc, &mut ticket)?;
+    } else {
+        // The same feedback is still open and the agent made no headway on the
+        // last round: a human has to step in. `unblock` clears the guard and
+        // resets the round count, so it is the way back.
+        stall(svc, project, &mut ticket, &feedback).await?;
+    }
+    Ok(ticket)
+}
+
+/// Whether a stacked ticket's base moved since its branch last sat on it: the
+/// ticket it is stacked on merged, or that ticket's branch advanced past what
+/// this branch contains. Either way the branch needs rebasing. A branch
+/// advance is read from `origin`, with the worktree (recreated on demand) as
+/// the point of comparison; without one, only a merge is detected.
+///
+/// Only for the built-in pipeline: a workflow-driven ticket's state belongs to
+/// its run, so forcing it to `PUBLISHING` here would fight the graph driver.
+async fn stacked_base_moved(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &Ticket,
+) -> Result<bool> {
+    if ticket.stacked_on.is_none() {
+        return Ok(false);
+    }
+    if svc.store.active_run(ticket.id)?.is_some() {
+        return Ok(false);
+    }
+    let Some(parent_branch) = ticket.base.clone() else {
+        return Ok(false);
+    };
+    // The parent this branch stacks on, identified by its branch rather than
+    // any DONE ticket for the issue, has merged: republish so it retargets.
+    if svc.store.branch_done(&ticket.repo, &parent_branch)? {
+        return Ok(true);
+    }
+    let Some(worktree) = ticket.worktree.clone().filter(|w| w.exists()) else {
+        return Ok(false);
+    };
+    let mirror = svc.workspace.mirror(&project.repo);
+    // A failed fetch (the parent branch was deleted, or the network is down)
+    // must not stop review handling: `fetched_tip` logs it and returns None,
+    // so `poll_review` falls through to the feedback check.
+    let Some(tip) = fetched_tip(svc, ticket, &mirror, &parent_branch).await else {
+        return Ok(false);
+    };
+    if svc.workspace.contains(&worktree, &tip).await? {
+        return Ok(false);
+    }
+    // Do not republish for a parent tip a rebase was already given up on: it
+    // would only conflict the same way. Wait for the parent to move past it.
+    let tip_sha = svc.workspace.resolve(&worktree, &tip).await?;
+    Ok(ticket.rebase_given_up_at.as_deref() != Some(tip_sha.as_str()))
+}
+
+/// Fetch the parent branch's tip, or log and return None so the caller can
+/// fall through instead of stopping review handling (the branch may be gone).
+async fn fetched_tip(
+    svc: &Services,
+    ticket: &Ticket,
+    mirror: &std::path::Path,
+    branch: &str,
+) -> Option<String> {
+    match svc.workspace.fetch_ref(mirror, branch).await {
+        Ok(tip) => Some(tip),
+        Err(e) => {
+            crate::scheduler::log(&format!(
+                "{}: cannot fetch base {branch} to check if it moved: {e:#}",
+                ticket.reference()
+            ));
+            None
+        }
+    }
 }
 
 fn start_addressing(svc: &Services, ticket: &mut Ticket) -> Result<()> {
