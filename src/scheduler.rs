@@ -156,6 +156,13 @@ impl Scheduler {
 
     /// Poll until `stop` is set, or until a milestone drain has nothing left.
     pub async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) -> Result<()> {
+        let dispatch_handle = self.start_dispatch_loop();
+        let result = self.run_loop(&mut stop).await;
+        dispatch_handle.abort();
+        result
+    }
+
+    async fn run_loop(self: &Arc<Self>, stop: &mut watch::Receiver<bool>) -> Result<()> {
         loop {
             let interval = self.svc().settings.daemon.poll_interval.0;
             if let Err(e) = self.tick().await {
@@ -298,6 +305,7 @@ impl Scheduler {
     }
 }
 
+mod dispatch;
 mod intake;
 mod maintain;
 mod poll;
