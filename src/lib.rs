@@ -29,6 +29,7 @@ pub mod prompts;
 pub mod scheduler;
 pub mod settings;
 pub mod setup;
+pub mod signal;
 #[cfg(test)]
 mod testing;
 pub mod ticket;
