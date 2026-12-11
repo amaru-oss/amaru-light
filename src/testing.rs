@@ -542,6 +542,7 @@ impl Fake {
             sign_ins: Arc::default(),
             retries: Arc::default(),
             wake: Arc::default(),
+            wake_ids: Arc::default(),
         });
         Self { dir, forge, svc }
     }

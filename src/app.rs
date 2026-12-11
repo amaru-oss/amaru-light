@@ -60,6 +60,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
         sign_ins: Arc::default(),
         retries: Arc::default(),
         wake: Arc::default(),
+        wake_ids: Arc::default(),
     };
     let live = Live::with_sources(svc, file, make_source);
     let svc = live.reload()?;
