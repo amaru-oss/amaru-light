@@ -13825,7 +13825,7 @@
                                   "id": "j5lPb",
                                   "name": "SwitchLabel",
                                   "fill": "$foreground",
-                                  "content": "Follow new events · off",
+                                  "content": "Verbose · off",
                                   "fontFamily": "$font-sans",
                                   "fontSize": 12,
                                   "fontWeight": "500"
@@ -25852,7 +25852,7 @@
                                   "id": "cSZs9",
                                   "name": "WorkflowStepLabel",
                                   "fill": "$foreground",
-                                  "content": "Timeline + Follow new events",
+                                  "content": "Timeline + Verbose + New events",
                                   "fontFamily": "$font-sans",
                                   "fontSize": 12,
                                   "fontWeight": "normal"
@@ -46599,7 +46599,7 @@
                           "content": "ui/switch.tsx"
                         },
                         "yu6sc": {
-                          "content": "Track 36×20 full radius, primary on, input off; 16px canvas thumb with shadow-sm. Claim dialog “Analyze only”, Ticket “Follow new events”."
+                          "content": "Track 36×20 full radius, primary on, input off; 16px canvas thumb with shadow-sm. Claim dialog “Analyze only”, Ticket “Verbose”."
                         }
                       }
                     }
@@ -54243,7 +54243,7 @@
                           "content": "features/tickets/timeline.tsx · lib/events.ts"
                         },
                         "yu6sc": {
-                          "content": "One event. Grid 72px (80 from sm) | 1fr: mono caption HH:MM:SS right-aligned · border-l with a 10px dot (ring-4 card). Tones: state (primary dot, foreground), operator (accent-foreground), agent (info dot), tool (muted dot, mono muted text), bad (destructive), guard (warning), quiet (border dot, muted). Quiet and tool rows prefix an uppercase kind caption. Long output folds behind “Show full text” in a canvas pre. Polled every 3s with ?after=."
+                          "content": "One event. Grid 72px (80 from sm) | 1fr: mono caption HH:MM:SS right-aligned · border-l with a 10px dot (ring-4 card). Tones: state (primary dot, foreground), operator (accent-foreground), agent (info dot), tool (muted dot, mono muted text), bad (destructive), guard (warning), quiet (border dot, muted). Quiet and tool rows prefix an uppercase kind caption. Long output folds behind “Show full text” in a canvas pre. Newest first; older pages loaded on scroll via an IntersectionObserver sentinel (LoaderCircle spinner; on error, ghost “Load older events” button with RotateCcw to retry). Sticky “New events” secondary sm button (ArrowUp + label, shadow-md, opacity-80) at top-16 when polling adds events while the top is out of view. “Verbose” toggle shows tool and quiet rows."
                         }
                       }
                     }
@@ -66004,9 +66004,9 @@
                                             {
                                               "type": "text",
                                               "id": "dCXs6",
-                                              "name": "TicketPageFollowLabelText",
+                                              "name": "TicketPageVerboseLabelText",
                                               "fill": "$muted-foreground",
-                                              "content": "Follow new events",
+                                              "content": "Verbose",
                                               "fontFamily": "$font-sans",
                                               "fontSize": 12,
                                               "fontWeight": "normal"
@@ -66015,10 +66015,7 @@
                                               "id": "X64la",
                                               "type": "ref",
                                               "ref": "j3lPe0",
-                                              "variant": {
-                                                "checked": "true"
-                                              },
-                                              "name": "TicketPageFollowSwitch"
+                                              "name": "TicketPageVerboseSwitch"
                                             }
                                           ]
                                         },
@@ -66035,181 +66032,331 @@
                                             "L3udm": {
                                               "type": "frame",
                                               "id": "g5DnO",
-                                              "name": "TicketPageTimelineList",
+                                              "name": "TicketPageTimelineContent",
                                               "width": "fill_container",
                                               "layout": "vertical",
-                                              "padding": [
-                                                12,
-                                                0
-                                              ],
                                               "children": [
                                                 {
-                                                  "id": "W2CQt",
-                                                  "type": "ref",
-                                                  "ref": "x5Q6lo",
-                                                  "variant": {
-                                                    "tone": "state"
-                                                  },
-                                                  "name": "TicketPageEvent",
+                                                  "type": "frame",
+                                                  "id": "nE1vB",
+                                                  "name": "TicketPageNewEventsBar",
                                                   "width": "fill_container",
-                                                  "descendants": {
-                                                    "R3oL2Z": {
-                                                      "content": "10:31:02"
-                                                    },
-                                                    "pshwP": {
-                                                      "content": "Claimed (manual)"
+                                                  "padding": [
+                                                    8,
+                                                    0
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "nE2vC",
+                                                      "name": "TicketPageNewEventsButton",
+                                                      "height": 32,
+                                                      "fill": "$secondary",
+                                                      "cornerRadius": "$radius-md",
+                                                      "effect": {
+                                                        "type": "shadow",
+                                                        "shadowType": "outer",
+                                                        "color": "#00000020",
+                                                        "offset": {
+                                                          "x": 0,
+                                                          "y": 4
+                                                        },
+                                                        "blur": 6
+                                                      },
+                                                      "gap": 6,
+                                                      "padding": [
+                                                        0,
+                                                        12
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "opacity": 0.8,
+                                                      "children": [
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "nE3vD",
+                                                          "name": "TicketPageNewEventsIcon",
+                                                          "width": 14,
+                                                          "height": 14,
+                                                          "icon": "arrow-up",
+                                                          "library": "lucide",
+                                                          "fill": "$secondary-foreground"
+                                                        },
+                                                        {
+                                                          "type": "text",
+                                                          "id": "nE4vE",
+                                                          "name": "TicketPageNewEventsLabel",
+                                                          "fill": "$secondary-foreground",
+                                                          "content": "New events",
+                                                          "fontFamily": "$font-sans",
+                                                          "fontSize": 12,
+                                                          "fontWeight": "500"
+                                                        }
+                                                      ]
                                                     }
-                                                  }
+                                                  ]
                                                 },
                                                 {
-                                                  "id": "kcZdF",
-                                                  "type": "ref",
-                                                  "ref": "x5Q6lo",
-                                                  "variant": {
-                                                    "tone": "state"
-                                                  },
-                                                  "name": "TicketPageEvent",
+                                                  "type": "frame",
+                                                  "id": "g5DnP",
+                                                  "name": "TicketPageTimelineList",
                                                   "width": "fill_container",
-                                                  "descendants": {
-                                                    "R3oL2Z": {
-                                                      "content": "10:31:05"
+                                                  "layout": "vertical",
+                                                  "padding": [
+                                                    12,
+                                                    0
+                                                  ],
+                                                  "children": [
+                                                    {
+                                                      "id": "U7HtG",
+                                                      "type": "ref",
+                                                      "ref": "x5Q6lo",
+                                                      "variant": {
+                                                        "tone": "state"
+                                                      },
+                                                      "name": "TicketPageEvent",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "R3oL2Z": {
+                                                          "content": "10:58:40"
+                                                        },
+                                                        "pshwP": {
+                                                          "content": "checking → blocked"
+                                                        }
+                                                      }
                                                     },
-                                                    "pshwP": {
-                                                      "content": "queued → preparing"
+                                                    {
+                                                      "id": "hJxDa",
+                                                      "type": "ref",
+                                                      "ref": "x5Q6lo",
+                                                      "variant": {
+                                                        "tone": "bad"
+                                                      },
+                                                      "name": "TicketPageEvent",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "HvnPh": {
+                                                          "content": "10:47:02"
+                                                        },
+                                                        "q7jd7N": {
+                                                          "content": "Check verify failed (1)"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": "N4kYip",
+                                                      "type": "ref",
+                                                      "ref": "x5Q6lo",
+                                                      "variant": {
+                                                        "tone": "state"
+                                                      },
+                                                      "name": "TicketPageEvent",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "R3oL2Z": {
+                                                          "content": "10:45:30"
+                                                        },
+                                                        "pshwP": {
+                                                          "content": "implementing → checking"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": "DFAoa",
+                                                      "type": "ref",
+                                                      "ref": "x5Q6lo",
+                                                      "variant": {
+                                                        "tone": "agent"
+                                                      },
+                                                      "name": "TicketPageEvent",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "YaLdA": {
+                                                          "content": "10:44:51"
+                                                        },
+                                                        "L32zV": {
+                                                          "content": "Guarded the null route id in RouteBuilder.configure."
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": "Iek1K",
+                                                      "type": "ref",
+                                                      "ref": "x5Q6lo",
+                                                      "variant": {
+                                                        "tone": "tool"
+                                                      },
+                                                      "name": "TicketPageEvent",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "RsF8R": {
+                                                          "content": "10:40:12"
+                                                        },
+                                                        "fZc3r": {
+                                                          "content": "AGENT TOOL"
+                                                        },
+                                                        "ghBc1": {
+                                                          "content": "mvn -q -pl core/camel-core verify"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": "RPIOf",
+                                                      "type": "ref",
+                                                      "ref": "x5Q6lo",
+                                                      "variant": {
+                                                        "tone": "state"
+                                                      },
+                                                      "name": "TicketPageEvent",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "R3oL2Z": {
+                                                          "content": "10:32:10"
+                                                        },
+                                                        "pshwP": {
+                                                          "content": "preparing → implementing"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": "OSrny",
+                                                      "type": "ref",
+                                                      "ref": "x5Q6lo",
+                                                      "variant": {
+                                                        "tone": "quiet"
+                                                      },
+                                                      "name": "TicketPageEvent",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "I1MpQC": {
+                                                          "content": "10:31:40"
+                                                        },
+                                                        "M6X4Ud": {
+                                                          "content": "AGENT SESSION"
+                                                        },
+                                                        "lLWLE": {
+                                                          "content": "Agent session 7f3c…"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": "kcZdF",
+                                                      "type": "ref",
+                                                      "ref": "x5Q6lo",
+                                                      "variant": {
+                                                        "tone": "state"
+                                                      },
+                                                      "name": "TicketPageEvent",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "R3oL2Z": {
+                                                          "content": "10:31:05"
+                                                        },
+                                                        "pshwP": {
+                                                          "content": "queued → preparing"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": "W2CQt",
+                                                      "type": "ref",
+                                                      "ref": "x5Q6lo",
+                                                      "variant": {
+                                                        "tone": "state"
+                                                      },
+                                                      "name": "TicketPageEvent",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "R3oL2Z": {
+                                                          "content": "10:31:02"
+                                                        },
+                                                        "pshwP": {
+                                                          "content": "Claimed (manual)"
+                                                        }
+                                                      }
                                                     }
-                                                  }
+                                                  ]
                                                 },
                                                 {
-                                                  "id": "OSrny",
-                                                  "type": "ref",
-                                                  "ref": "x5Q6lo",
-                                                  "variant": {
-                                                    "tone": "quiet"
-                                                  },
-                                                  "name": "TicketPageEvent",
+                                                  "type": "frame",
+                                                  "id": "nE5vF",
+                                                  "name": "TicketPageOlderSentinel",
                                                   "width": "fill_container",
-                                                  "descendants": {
-                                                    "I1MpQC": {
-                                                      "content": "10:31:40"
+                                                  "layout": "vertical",
+                                                  "gap": 8,
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "nE5vFA",
+                                                      "name": "TicketPageOlderLoading",
+                                                      "width": "fill_container",
+                                                      "padding": [
+                                                        8,
+                                                        0
+                                                      ],
+                                                      "justifyContent": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "nE6vG",
+                                                          "name": "TicketPageOlderSpinner",
+                                                          "width": 16,
+                                                          "height": 16,
+                                                          "icon": "loader-circle",
+                                                          "library": "lucide",
+                                                          "fill": "$muted-foreground"
+                                                        }
+                                                      ]
                                                     },
-                                                    "M6X4Ud": {
-                                                      "content": "AGENT SESSION"
-                                                    },
-                                                    "lLWLE": {
-                                                      "content": "Agent session 7f3c…"
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "nE5vFB",
+                                                      "name": "TicketPageOlderRetry",
+                                                      "width": "fill_container",
+                                                      "padding": [
+                                                        8,
+                                                        0
+                                                      ],
+                                                      "justifyContent": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "nE7vH",
+                                                          "name": "TicketPageOlderRetryButton",
+                                                          "height": 32,
+                                                          "cornerRadius": "$radius-md",
+                                                          "gap": 6,
+                                                          "padding": [
+                                                            0,
+                                                            12
+                                                          ],
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "icon",
+                                                              "id": "nE8vI",
+                                                              "name": "TicketPageOlderRetryIcon",
+                                                              "width": 14,
+                                                              "height": 14,
+                                                              "icon": "rotate-ccw",
+                                                              "library": "lucide",
+                                                              "fill": "$foreground"
+                                                            },
+                                                            {
+                                                              "type": "text",
+                                                              "id": "nE9vJ",
+                                                              "name": "TicketPageOlderRetryLabel",
+                                                              "fill": "$foreground",
+                                                              "content": "Load older events",
+                                                              "fontFamily": "$font-sans",
+                                                              "fontSize": 12,
+                                                              "fontWeight": "500"
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
                                                     }
-                                                  }
-                                                },
-                                                {
-                                                  "id": "RPIOf",
-                                                  "type": "ref",
-                                                  "ref": "x5Q6lo",
-                                                  "variant": {
-                                                    "tone": "state"
-                                                  },
-                                                  "name": "TicketPageEvent",
-                                                  "width": "fill_container",
-                                                  "descendants": {
-                                                    "R3oL2Z": {
-                                                      "content": "10:32:10"
-                                                    },
-                                                    "pshwP": {
-                                                      "content": "preparing → implementing"
-                                                    }
-                                                  }
-                                                },
-                                                {
-                                                  "id": "Iek1K",
-                                                  "type": "ref",
-                                                  "ref": "x5Q6lo",
-                                                  "variant": {
-                                                    "tone": "tool"
-                                                  },
-                                                  "name": "TicketPageEvent",
-                                                  "width": "fill_container",
-                                                  "descendants": {
-                                                    "RsF8R": {
-                                                      "content": "10:40:12"
-                                                    },
-                                                    "fZc3r": {
-                                                      "content": "AGENT TOOL"
-                                                    },
-                                                    "ghBc1": {
-                                                      "content": "mvn -q -pl core/camel-core verify"
-                                                    }
-                                                  }
-                                                },
-                                                {
-                                                  "id": "DFAoa",
-                                                  "type": "ref",
-                                                  "ref": "x5Q6lo",
-                                                  "variant": {
-                                                    "tone": "agent"
-                                                  },
-                                                  "name": "TicketPageEvent",
-                                                  "width": "fill_container",
-                                                  "descendants": {
-                                                    "YaLdA": {
-                                                      "content": "10:44:51"
-                                                    },
-                                                    "L32zV": {
-                                                      "content": "Guarded the null route id in RouteBuilder.configure."
-                                                    }
-                                                  }
-                                                },
-                                                {
-                                                  "id": "N4kYip",
-                                                  "type": "ref",
-                                                  "ref": "x5Q6lo",
-                                                  "variant": {
-                                                    "tone": "state"
-                                                  },
-                                                  "name": "TicketPageEvent",
-                                                  "width": "fill_container",
-                                                  "descendants": {
-                                                    "R3oL2Z": {
-                                                      "content": "10:45:30"
-                                                    },
-                                                    "pshwP": {
-                                                      "content": "implementing → checking"
-                                                    }
-                                                  }
-                                                },
-                                                {
-                                                  "id": "hJxDa",
-                                                  "type": "ref",
-                                                  "ref": "x5Q6lo",
-                                                  "variant": {
-                                                    "tone": "bad"
-                                                  },
-                                                  "name": "TicketPageEvent",
-                                                  "width": "fill_container",
-                                                  "descendants": {
-                                                    "HvnPh": {
-                                                      "content": "10:47:02"
-                                                    },
-                                                    "q7jd7N": {
-                                                      "content": "Check verify failed (1)"
-                                                    }
-                                                  }
-                                                },
-                                                {
-                                                  "id": "U7HtG",
-                                                  "type": "ref",
-                                                  "ref": "x5Q6lo",
-                                                  "variant": {
-                                                    "tone": "state"
-                                                  },
-                                                  "name": "TicketPageEvent",
-                                                  "width": "fill_container",
-                                                  "descendants": {
-                                                    "R3oL2Z": {
-                                                      "content": "10:58:40"
-                                                    },
-                                                    "pshwP": {
-                                                      "content": "checking → blocked"
-                                                    }
-                                                  }
+                                                  ]
                                                 }
                                               ]
                                             },
