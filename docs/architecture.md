@@ -119,6 +119,9 @@ PUBLISHING -> AWAITING_REVIEW -> DONE (a human merged the pull request)
                   |      ^
                   v      | push and reply
               ADDRESSING_REVIEW
+AWAITING_REVIEW -> PUBLISHING (a stacked ticket whose base branch moved or
+                   merged: freshen rebases, or retargets onto the base, and
+                   pushes; `src/lifecycle/review.rs`)
 QUEUED -> WAITING (a dependency has no pull request yet) -> QUEUED
 any state -> BLOCKED (reason posted on the issue) | CANCELLED (issue closed)
 ```

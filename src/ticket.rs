@@ -371,6 +371,19 @@ pub struct Ticket {
     pub head_ref: Option<String>,
     /// Another ticket's issue number when this branch is stacked on it.
     pub stacked_on: Option<u64>,
+    /// For a stacked ticket whose parent merged: the fork point its own work
+    /// sits on, so `freshen` rebases `--onto` the base from there and does not
+    /// replay the parent's commits (squash and rebase merges give them new
+    /// ids). Cleared once the branch is rebased onto the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_point: Option<String>,
+    /// For a stacked ticket: the parent commit a rebase onto the parent was
+    /// last given up on. While `origin/<parent>` still points here, the ticket
+    /// is not republished for maintenance again (the rebase would only conflict
+    /// the same way); it waits for the parent to move past it. Cleared once the
+    /// branch sits on its base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebase_given_up_at: Option<String>,
     pub worktree: Option<PathBuf>,
     /// The agent CLI session, resumed for every later step.
     pub session_id: Option<String>,
@@ -536,11 +549,14 @@ impl Ticket {
         self.kind == Kind::PullRequest
     }
 
-    /// The git ref the ticket branch starts from and is compared with.
+    /// The git ref the ticket branch starts from and is compared with. A
+    /// stacked ticket reads its parent through `origin/<branch>` (the
+    /// remote-tracking ref kept by `Workspace::fetch_ref`), never the local
+    /// `refs/heads/<branch>`, which belongs to the parent's own job.
     pub fn base_ref(&self) -> Option<String> {
         let base = self.base.as_deref()?;
         Some(if self.stacked_on.is_some() {
-            base.to_owned()
+            format!("origin/{base}")
         } else {
             format!("upstream/{base}")
         })
@@ -612,7 +628,7 @@ mod tests {
         assert_eq!(t.base_ref().as_deref(), Some("upstream/main"));
         t.stacked_on = Some(3);
         t.base = Some("amaru/3-x".into());
-        assert_eq!(t.base_ref().as_deref(), Some("amaru/3-x"));
+        assert_eq!(t.base_ref().as_deref(), Some("origin/amaru/3-x"));
     }
 
     fn ticket(kind: Kind, key: Option<&str>) -> Ticket {

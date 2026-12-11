@@ -106,6 +106,28 @@ impl Workspace {
         Ok(mirror)
     }
 
+    /// Fetch `branch` from `origin` so that a stacked ticket sees its parent
+    /// branch's latest commits, and return the tracking ref to read it by.
+    /// Only `refs/remotes/origin/<branch>` is written: the local
+    /// `refs/heads/<branch>` belongs to the parent's own job and may hold
+    /// commits it has not pushed, so this never moves it.
+    pub async fn fetch_ref(&self, mirror: &Path, branch: &str) -> Result<String> {
+        let remote_ref = format!("refs/remotes/{PUSH_REMOTE}/{branch}");
+        let refspec = format!("{branch}:{remote_ref}");
+        git(
+            mirror,
+            &["fetch", "--quiet", "--force", PUSH_REMOTE, &refspec],
+        )
+        .await
+        .with_context(|| format!("{branch} not found on {PUSH_REMOTE}"))?;
+        Ok(format!("{PUSH_REMOTE}/{branch}"))
+    }
+
+    /// The commit `rev` resolves to in `dir`.
+    pub async fn resolve(&self, dir: &Path, rev: &str) -> Result<String> {
+        Ok(git(dir, &["rev-parse", rev]).await?.trim().to_owned())
+    }
+
     /// Make sure the clone, and `worktree` when given, push to `origin` (the
     /// fork, or the repository without one) and take their base from
     /// `upstream`, whatever changed them since. Idempotent: it changes
@@ -385,6 +407,27 @@ impl Workspace {
         }
         self.abort(worktree).await?;
         Ok(false)
+    }
+
+    /// Rebase only the commits since `fork` onto `base_ref` (`git rebase
+    /// --onto`), so commits already in `base_ref` under new ids, as after a
+    /// squash or rebase merge of the branch this one was stacked on, are not
+    /// replayed. True when it applied cleanly; a rebase that stops is aborted.
+    pub async fn rebase_onto(&self, worktree: &Path, base_ref: &str, fork: &str) -> Result<bool> {
+        if git(worktree, &["rebase", "--quiet", "--onto", base_ref, fork])
+            .await
+            .is_ok()
+        {
+            return Ok(true);
+        }
+        self.abort(worktree).await?;
+        Ok(false)
+    }
+
+    /// The most recent common ancestor of `a` and `b`, as a commit id.
+    pub async fn merge_base(&self, worktree: &Path, a: &str, b: &str) -> Result<String> {
+        let out = git(worktree, &["merge-base", a, b]).await?;
+        Ok(out.trim().to_owned())
     }
 
     /// Abort the git operation the worktree is in the middle of, if any:

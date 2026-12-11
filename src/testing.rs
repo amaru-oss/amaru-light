@@ -79,8 +79,10 @@ case "$prompt" in
     else echo '{"status":"done","summary":"Added the feature","complete":true,"assumptions":["Kept the old name"]}' > .amaru/result.json; fi ;;
   *"project check"*) touch fixed.txt; c add fixed.txt; c commit -qm fix
     echo '{"status":"done","summary":"Fixed"}' > .amaru/result.json ;;
-  *"Rebase"*) if [ -f "$dir/merge-instead" ]; then c merge -q --no-edit upstream/main
-    elif ! c rebase -q upstream/main >/dev/null 2>&1 && [ ! -f "$dir/half-rebase" ]; then
+  *"Rebase"*) cmd=$(printf '%s' "$prompt" | sed -n 's/.*run `git \([^`]*\)`.*/\1/p' | head -n1)
+    [ -z "$cmd" ] && cmd="rebase upstream/main"
+    if [ -f "$dir/merge-instead" ]; then c merge -q --no-edit upstream/main
+    elif ! c $cmd >/dev/null 2>&1 && [ ! -f "$dir/half-rebase" ]; then
       echo both > feature.txt; c add feature.txt; GIT_EDITOR=true c rebase --continue >/dev/null
     fi
     echo '{"status":"done","summary":"Rebased"}' > .amaru/result.json ;;
@@ -204,6 +206,8 @@ pub struct ForgeState {
     pub mergeable_reads: Vec<Option<bool>>,
     /// The error `pr_labels` fails with, as when GitHub cannot be reached.
     pub pr_labels_error: Option<String>,
+    /// PRs retargeted to a new base, as `(pr_number, new_base)`.
+    pub retargets: Vec<(u64, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -225,14 +229,27 @@ impl FakeForge {
     /// base branch of the upstream repository with a merge commit, and the
     /// issues its body closes are closed.
     pub async fn merge(&self) {
-        let index = self.latest();
+        self.merge_at(self.latest()).await;
+    }
+    /// Merge a specific pull request by its index in `prs`.
+    pub async fn merge_at(&self, index: usize) {
+        self.land_at(index, false).await;
+    }
+    /// Squash-merge a pull request: its head lands on the base as a single new
+    /// commit, so the branch's own commits are not ancestors of the base, as
+    /// GitHub's squash and rebase merges do. Exercises the `--onto` rebase a
+    /// ticket stacked on it then needs.
+    pub async fn squash_merge_at(&self, index: usize) {
+        self.land_at(index, true).await;
+    }
+    async fn land_at(&self, index: usize, squash: bool) {
         let (pr, target, remotes) = {
             let state = self.state();
             let target = state.pr_states[index].target.clone();
             (state.prs[index].clone(), target, state.remotes.clone())
         };
         if let (Some(target), Some(remotes)) = (target, remotes) {
-            land(&remotes, &target, &pr, 100 + index as u64).await;
+            land(&remotes, &target, &pr, 100 + index as u64, squash).await;
         }
         self.state().pr_states[index].ending = Ending::Merged;
         for number in body_closes(&pr.body) {
@@ -520,6 +537,12 @@ impl Forge for FakeForge {
         state.reactions.push(to.id.clone());
         Ok(())
     }
+    async fn retarget_pr(&self, _: &str, pr_number: u64, new_base: &str) -> Result<()> {
+        self.state()
+            .retargets
+            .push((pr_number, new_base.to_owned()));
+        Ok(())
+    }
     async fn prs_for_issue(&self, _: &str, issue_number: u64) -> Result<Vec<PullRequest>> {
         let state = self.state();
         Ok(state
@@ -564,35 +587,50 @@ async fn git_out(cwd: &Path, args: &[&str]) -> String {
 /// repository with a merge commit, as GitHub's merge button does. Like
 /// GitHub, it keeps the head as `refs/pull/<number>/head`, and it panics on a
 /// conflict, which GitHub would refuse to merge.
-async fn land(remotes: &Path, target: &Target, pr: &NewPullRequest, number: u64) {
+async fn land(remotes: &Path, target: &Target, pr: &NewPullRequest, number: u64, squash: bool) {
     let upstream = remotes.join(format!("{}.git", target.upstream));
     let head_repo = remotes.join(format!("{}.git", target.push_repo()));
     let head = format!("refs/pull/{number}/head");
     let fetch = format!("+refs/heads/{}:{head}", pr.branch);
-    let from = head_repo.to_string_lossy();
-    git(&upstream, &["fetch", "-q", &from, &fetch]).await;
-    let base = format!("refs/heads/{}", pr.base);
-    let tree = git_out(&upstream, &["merge-tree", "--write-tree", &base, &head]).await;
-    let message = format!("Merge pull request #{number}");
-    let commit = git_out(
+    git(
         &upstream,
-        &[
-            "-c",
-            "user.name=GitHub",
-            "-c",
-            "user.email=noreply@github.com",
-            "commit-tree",
-            &tree,
-            "-p",
-            &base,
-            "-p",
-            &head,
-            "-m",
-            &message,
-        ],
+        &["fetch", "-q", &head_repo.to_string_lossy(), &fetch],
     )
     .await;
+    let base = format!("refs/heads/{}", pr.base);
+    let commit = land_commit(&upstream, &base, &head, number, squash).await;
     git(&upstream, &["update-ref", &base, &commit]).await;
+}
+
+/// The commit a merge lands on the base: a squash merge is one new commit with
+/// the head's tree and the base as its only parent, so the head's own commits
+/// are not ancestors of the base; a merge keeps the head as a second parent.
+async fn land_commit(upstream: &Path, base: &str, head: &str, number: u64, squash: bool) -> String {
+    let id = [
+        "-c",
+        "user.name=GitHub",
+        "-c",
+        "user.email=noreply@github.com",
+    ];
+    let (tree, parents, message): (String, Vec<&str>, String) = if squash {
+        let tree = git_out(upstream, &["rev-parse", &format!("{head}^{{tree}}")]).await;
+        (tree, vec!["-p", base], format!("Squash #{number}"))
+    } else {
+        let tree = git_out(upstream, &["merge-tree", "--write-tree", base, head]).await;
+        (
+            tree,
+            vec!["-p", base, "-p", head],
+            format!("Merge pull request #{number}"),
+        )
+    };
+    let args = [
+        &id[..],
+        &["commit-tree", &tree],
+        &parents[..],
+        &["-m", &message],
+    ]
+    .concat();
+    git_out(upstream, &args).await
 }
 
 async fn upstream(root: &Path) {
@@ -806,6 +844,31 @@ impl Fake {
         )
         .await;
         git(&work, &["push", "-q", "origin", "main"]).await;
+    }
+
+    /// Commit `content` to `file` on top of `branch` on origin, as a push to a
+    /// parent branch would, so a ticket stacked on it must rebase. Overwrites
+    /// the file, so it conflicts with a dependent that changed the same file.
+    pub async fn push_commit(&self, branch: &str, file: &str, content: &str) {
+        let root = self.dir.path();
+        let work = root.join("push-work");
+        if !work.exists() {
+            let bare = root.join("remotes/me/app.git");
+            let (bare, dest) = (bare.to_string_lossy(), work.to_string_lossy());
+            git(root, &["clone", "-q", &bare, &dest]).await;
+        }
+        git(&work, &["fetch", "-q", "origin"]).await;
+        let track = format!("origin/{branch}");
+        git(&work, &["checkout", "-q", "-B", branch, &track]).await;
+        std::fs::write(work.join(file), content).unwrap();
+        git(&work, &["add", file]).await;
+        let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        git(
+            &work,
+            &[&id[..], &["commit", "-qm", "parent change"]].concat(),
+        )
+        .await;
+        git(&work, &["push", "-q", "origin", branch]).await;
     }
 
     /// Run git in the upstream bare repository.
