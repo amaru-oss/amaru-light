@@ -14,8 +14,9 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
 COPY guard/ guard/
-# A workspace member: cargo reads its manifest, the image does not ship it.
+# Workspace members: cargo reads their manifests, the image ships neither.
 COPY bot/ bot/
+COPY simhub/ simhub/
 COPY prompts/ prompts/
 COPY --from=web /web/dist web/dist
 # amaru-guard links a prebuilt ONNX Runtime that the build downloads.

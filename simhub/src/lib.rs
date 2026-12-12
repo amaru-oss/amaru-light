@@ -1,0 +1,181 @@
+//! simhub: a small, stateful stand-in for the GitHub API, for Amaru Light's
+//! integration tests.
+//!
+//! It answers only the calls Amaru Light makes, and keeps GitHub's rules
+//! where they matter: issues and pull requests share one number sequence,
+//! `/issues/{n}` also returns pull requests, a pull request needs its head
+//! branch, a merge lands on the base branch of a real Git repository and
+//! closes the issues the body names, and a login without write access is
+//! refused what GitHub refuses it.
+//!
+//! The real `gh` reaches it with `GH_HOST=github.localhost` (plain HTTP to
+//! `api.github.localhost`) and `HTTP_PROXY` set to [`Simhub::proxy`]. Git
+//! reaches the repositories under [`Simhub::remotes`] through
+//! `url.<remotes>.insteadOf=https://github.com/`.
+
+mod api;
+mod git;
+mod model;
+
+pub use model::{CheckRun, Comment, Item, Pr};
+
+use anyhow::{Context, Result, bail};
+use model::{Repo, State};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+/// What the server and the test share.
+#[derive(Debug)]
+struct Hub {
+    remotes: PathBuf,
+    state: Mutex<State>,
+}
+
+impl Hub {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // A panic while holding the lock leaves the state as it was; a test
+        // that panicked has failed already.
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn path(&self, repo: &str) -> PathBuf {
+        self.remotes.join(format!("{repo}.git"))
+    }
+}
+
+/// A running simhub. The server stops when this is dropped.
+#[derive(Debug)]
+pub struct Simhub {
+    hub: Arc<Hub>,
+    addr: SocketAddr,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Simhub {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl Simhub {
+    /// Start on a free local port, with the repositories under `root`.
+    pub async fn start(root: &Path) -> Result<Self> {
+        let remotes = root.join("remotes");
+        std::fs::create_dir_all(&remotes)?;
+        let hub = Arc::new(Hub {
+            remotes,
+            state: Mutex::default(),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let app = api::router(Arc::clone(&hub));
+        let server = tokio::spawn(async move {
+            // The server only ends when the test drops it.
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(Self { hub, addr, server })
+    }
+
+    /// The value for `HTTP_PROXY`, so that `gh` reaches this server.
+    pub fn proxy(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// Where the bare repositories are: `<remotes>/<owner>/<name>.git`.
+    pub fn remotes(&self) -> &Path {
+        &self.hub.remotes
+    }
+
+    /// The bare repository of `owner/name`.
+    pub fn repo_path(&self, repo: &str) -> PathBuf {
+        self.hub.path(repo)
+    }
+
+    /// Accept `token` as `login`.
+    pub fn add_user(&self, login: &str, token: &str) {
+        self.hub.lock().tokens.insert(token.into(), login.into());
+    }
+
+    /// Create `owner/name` with one commit on `main` holding `files`.
+    pub async fn create_repo(&self, repo: &str, files: &[(&str, &str)]) -> Result<()> {
+        let work = self
+            .hub
+            .remotes
+            .join(format!(".seed-{}", repo.replace('/', "-")));
+        git::seed(&work, &self.hub.path(repo), files).await?;
+        let entry = Repo {
+            full_name: repo.into(),
+            ..Repo::default()
+        };
+        self.hub.lock().repos.insert(repo.to_lowercase(), entry);
+        Ok(())
+    }
+
+    /// Give `login` write access to `repo`.
+    pub fn grant(&self, repo: &str, login: &str) -> Result<()> {
+        let mut state = self.hub.lock();
+        let repo = state.repo_mut(repo).context("no such repository")?;
+        repo.writers.push(login.into());
+        Ok(())
+    }
+
+    /// Open `issue` (its title, body, author, labels) and give back its
+    /// number; the number and state are simhub's.
+    pub fn open_issue(&self, repo: &str, issue: Item) -> Result<u64> {
+        let mut state = self.hub.lock();
+        let repo = state.repo_mut(repo).context("no such repository")?;
+        let number = repo.next_number();
+        repo.items.push(Item {
+            number,
+            open: true,
+            pr: None,
+            ..issue
+        });
+        Ok(number)
+    }
+
+    /// An issue or pull request as simhub holds it.
+    pub fn item(&self, repo: &str, number: u64) -> Option<Item> {
+        self.hub.lock().repo(repo)?.item(number).cloned()
+    }
+
+    /// The pull requests of `repo`, oldest first.
+    pub fn pulls(&self, repo: &str) -> Vec<Item> {
+        let state = self.hub.lock();
+        let items = state
+            .repo(repo)
+            .map(|r| r.items.clone())
+            .unwrap_or_default();
+        items.into_iter().filter(|i| i.pr.is_some()).collect()
+    }
+
+    /// Merge pull request `number` as a person with the merge button would.
+    pub async fn merge(&self, repo: &str, number: u64) -> Result<()> {
+        api::merge(&self.hub, repo, number).await
+    }
+
+    /// Every request so far, as `METHOD /path?query`.
+    pub fn requests(&self) -> Vec<String> {
+        self.hub.lock().requests.clone()
+    }
+
+    /// Requests simhub had no route for. A test should assert there are none:
+    /// a new call needs a route here first.
+    pub fn unknown(&self) -> Vec<String> {
+        self.hub.lock().unknown.clone()
+    }
+
+    /// Fail unless every request had a route.
+    pub fn check_no_unknown(&self) -> Result<()> {
+        let unknown = self.unknown();
+        if !unknown.is_empty() {
+            bail!("simhub has no route for: {unknown:?}");
+        }
+        Ok(())
+    }
+}

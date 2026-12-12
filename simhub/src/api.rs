@@ -1,0 +1,681 @@
+//! The HTTP side: one handler that reads the request and dispatches on its
+//! path, so that a call without a route is recorded instead of lost.
+
+use crate::{
+    Hub, git,
+    model::{self, Comment, Item, Pr, Repo, State, closes},
+};
+use anyhow::{Context, Result};
+use axum::{
+    Router,
+    body::Bytes,
+    extract::State as Shared,
+    http::{HeaderMap, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Arc};
+
+pub fn router(hub: Arc<Hub>) -> Router {
+    Router::new().fallback(handle).with_state(hub)
+}
+
+/// A request, read.
+struct Req {
+    method: Method,
+    segs: Vec<String>,
+    query: BTreeMap<String, String>,
+    body: Value,
+    login: String,
+}
+
+impl Req {
+    fn field(&self, key: &str) -> String {
+        let from_body = self.body[key].as_str().map(str::to_owned);
+        from_body
+            .or_else(|| self.query.get(key).cloned())
+            .unwrap_or_default()
+    }
+}
+
+/// An answer: a status and JSON.
+type Answer = (StatusCode, Value);
+
+fn fail(status: StatusCode, message: &str) -> Answer {
+    let docs = "https://docs.github.com/rest";
+    (
+        status,
+        json!({ "message": message, "documentation_url": docs }),
+    )
+}
+
+fn not_found() -> Answer {
+    fail(StatusCode::NOT_FOUND, "Not Found")
+}
+
+async fn handle(
+    Shared(hub): Shared<Arc<Hub>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let line = format!(
+        "{method} {}",
+        uri.path_and_query().map_or("/", |p| p.as_str())
+    );
+    hub.lock().requests.push(line.clone());
+    let Some(login) = caller(&hub, &headers) else {
+        return json_response(fail(StatusCode::UNAUTHORIZED, "Bad credentials"));
+    };
+    let req = read(method, &uri, &body, login);
+    let answer = match dispatch(&hub, &req).await {
+        Ok(Some(answer)) => answer,
+        Ok(None) => {
+            hub.lock().unknown.push(line);
+            not_found()
+        }
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    };
+    json_response(answer)
+}
+
+/// The login of the token in `Authorization`, when simhub knows it.
+fn caller(hub: &Hub, headers: &HeaderMap) -> Option<String> {
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.strip_prefix("token ")
+                .or_else(|| v.strip_prefix("Bearer "))
+        })?;
+    hub.lock().tokens.get(token).cloned()
+}
+
+fn read(method: Method, uri: &Uri, body: &Bytes, login: String) -> Req {
+    Req {
+        method,
+        segs: uri
+            .path()
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(decode)
+            .collect(),
+        query: uri.query().map(parse_query).unwrap_or_default(),
+        body: serde_json::from_slice(body).unwrap_or(Value::Null),
+        login,
+    }
+}
+
+fn json_response((status, value): Answer) -> Response {
+    (status, axum::Json(value)).into_response()
+}
+
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok());
+        match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (b'+', _) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (other, _) => {
+                out.push(other);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_query(query: &str) -> BTreeMap<String, String> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(k, v)| (decode(k), decode(v)))
+        .collect()
+}
+
+/// The answer for a route, or `None` for a call simhub does not know.
+async fn dispatch(hub: &Hub, req: &Req) -> Result<Option<Answer>> {
+    let segs: Vec<&str> = req.segs.iter().map(String::as_str).collect();
+    let get = req.method == Method::GET;
+    let post = req.method == Method::POST;
+    let answer = match segs.as_slice() {
+        ["user"] if get => (StatusCode::OK, json!({ "login": req.login })),
+        ["graphql"] if post => graphql(hub, req),
+        ["search", "issues"] if get => search(hub, req),
+        ["repos", owner, name, rest @ ..] => {
+            let repo = format!("{owner}/{name}");
+            if hub.lock().repo(&repo).is_none() {
+                return Ok(Some(not_found()));
+            }
+            match repos(hub, req, &repo, rest).await? {
+                Some(answer) => answer,
+                None => return Ok(None),
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(answer))
+}
+
+/// Routes under `/repos/{owner}/{name}`.
+async fn repos(hub: &Hub, req: &Req, repo: &str, rest: &[&str]) -> Result<Option<Answer>> {
+    let get = req.method == Method::GET;
+    let number = rest.get(1).and_then(|n| n.parse::<u64>().ok());
+    let answer = match (rest, number) {
+        ([], _) if get => with_repo(hub, repo, |s, r| {
+            (StatusCode::OK, model::repo_json(s, r, &req.login))
+        }),
+        (["forks"], _) if req.method == Method::POST => fork(hub, req, repo).await?,
+        (["milestones"], _) if get => (StatusCode::OK, json!([])),
+        (["commits", sha, "check-runs"], _) if get => check_runs(hub, repo, sha),
+        (["issues", ..], _) => return Ok(issues(hub, req, repo, &rest[1..], number)),
+        (["pulls", ..], _) => return pulls(hub, req, repo, &rest[1..], number).await,
+        _ => return Ok(None),
+    };
+    Ok(Some(answer))
+}
+
+/// Routes under `/repos/{owner}/{name}/issues`.
+fn issues(hub: &Hub, req: &Req, repo: &str, rest: &[&str], number: Option<u64>) -> Option<Answer> {
+    let get = req.method == Method::GET;
+    let post = req.method == Method::POST;
+    Some(match (rest, number) {
+        ([], _) if get => list_issues(hub, req, repo),
+        ([_], Some(n)) if get => with_item(hub, repo, n, |r, i| {
+            (StatusCode::OK, model::issue_json(r, i))
+        }),
+        ([_, "dependencies", "blocked_by"], Some(_)) if get => (StatusCode::OK, json!([])),
+        ([_, "comments"], Some(n)) if get => list_comments(hub, repo, n),
+        ([_, "comments"], Some(n)) if post => add_comment(hub, req, repo, n),
+        ([_, "labels"], Some(n)) if post => add_labels(hub, req, repo, n),
+        ([_, "labels", label], Some(n)) if req.method == Method::DELETE => {
+            remove_label(hub, req, repo, n, label)
+        }
+        _ => return None,
+    })
+}
+
+/// Routes under `/repos/{owner}/{name}/pulls`.
+async fn pulls(
+    hub: &Hub,
+    req: &Req,
+    repo: &str,
+    rest: &[&str],
+    number: Option<u64>,
+) -> Result<Option<Answer>> {
+    let get = req.method == Method::GET;
+    let post = req.method == Method::POST;
+    Ok(Some(match (rest, number) {
+        ([], _) if get => list_pulls(hub, req, repo).await?,
+        ([], _) if post => open_pull(hub, req, repo).await?,
+        ([_], Some(n)) if get => match pull(hub, repo, n).await? {
+            Some(value) => (StatusCode::OK, value),
+            None => not_found(),
+        },
+        ([_, "reviews"], Some(n)) if get => reviews(hub, repo, n, |p| &p.reviews, "PRR"),
+        ([_, "comments"], Some(n)) if get => reviews(hub, repo, n, |p| &p.line_comments, "PRRC"),
+        ([_, "comments", id, "replies"], Some(n)) if post => reply(hub, req, repo, n, id),
+        _ => return Ok(None),
+    }))
+}
+
+fn with_repo(hub: &Hub, repo: &str, f: impl FnOnce(&State, &Repo) -> Answer) -> Answer {
+    let state = hub.lock();
+    state.repo(repo).map_or_else(not_found, |r| f(&state, r))
+}
+
+fn with_item(hub: &Hub, repo: &str, number: u64, f: impl FnOnce(&Repo, &Item) -> Answer) -> Answer {
+    let state = hub.lock();
+    let found = state.repo(repo).and_then(|r| Some((r, r.item(number)?)));
+    found.map_or_else(not_found, |(r, i)| f(r, i))
+}
+
+fn list_issues(hub: &Hub, req: &Req, repo: &str) -> Answer {
+    let wanted_state = req.query.get("state").map_or("open", String::as_str);
+    let labels: Vec<&str> = req
+        .query
+        .get("labels")
+        .map(|l| l.split(',').collect())
+        .unwrap_or_default();
+    let assignee = req.query.get("assignee");
+    let per_page = req
+        .query
+        .get("per_page")
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(30);
+    with_repo(hub, repo, |_, r| {
+        let listed: Vec<Value> = r
+            .items
+            .iter()
+            .rev()
+            .filter(|i| wanted_state == "all" || (wanted_state == "open") == i.open)
+            .filter(|i| labels.iter().all(|l| i.labels.iter().any(|have| have == l)))
+            .filter(|i| assignee.is_none_or(|a| i.assignees.contains(a)))
+            .take(per_page)
+            .map(|i| model::issue_json(r, i))
+            .collect();
+        (StatusCode::OK, Value::Array(listed))
+    })
+}
+
+fn list_comments(hub: &Hub, repo: &str, number: u64) -> Answer {
+    with_item(hub, repo, number, |_, i| {
+        let listed = i.comments.iter().map(|c| model::comment_json(c, "IC"));
+        (StatusCode::OK, Value::Array(listed.collect()))
+    })
+}
+
+fn add_comment(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
+    let mut state = hub.lock();
+    let id = state.next_id();
+    let Some(item) = state.repo_mut(repo).and_then(|r| r.item_mut(number)) else {
+        return not_found();
+    };
+    let comment = Comment {
+        id,
+        user: req.login.clone(),
+        body: req.field("body"),
+        ..Comment::default()
+    };
+    let value = model::comment_json(&comment, "IC");
+    item.comments.push(comment);
+    (StatusCode::CREATED, value)
+}
+
+fn may_triage(state: &State, req: &Req, repo: &str) -> bool {
+    state.repo(repo).is_some_and(|r| r.can_push(&req.login))
+}
+
+fn add_labels(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
+    let mut state = hub.lock();
+    if !may_triage(&state, req, repo) {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "Must have admin rights to Repository.",
+        );
+    }
+    let given = req.body["labels"].as_array().cloned().unwrap_or_default();
+    let Some(item) = state.repo_mut(repo).and_then(|r| r.item_mut(number)) else {
+        return not_found();
+    };
+    for label in given.iter().filter_map(Value::as_str) {
+        if !item.labels.iter().any(|l| l == label) {
+            item.labels.push(label.to_owned());
+        }
+    }
+    (
+        StatusCode::OK,
+        model::issue_json(&Repo::default(), item)["labels"].clone(),
+    )
+}
+
+fn remove_label(hub: &Hub, req: &Req, repo: &str, number: u64, label: &str) -> Answer {
+    let mut state = hub.lock();
+    if !may_triage(&state, req, repo) {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "Must have admin rights to Repository.",
+        );
+    }
+    let Some(item) = state.repo_mut(repo).and_then(|r| r.item_mut(number)) else {
+        return not_found();
+    };
+    if !item.labels.iter().any(|l| l == label) {
+        return fail(StatusCode::NOT_FOUND, "Label does not exist");
+    }
+    item.labels.retain(|l| l != label);
+    (StatusCode::OK, json!([]))
+}
+
+/// Fork `upstream` into the caller's account, or the organization asked for.
+async fn fork(hub: &Hub, req: &Req, upstream: &str) -> Result<Answer> {
+    let owner = Some(req.field("organization"))
+        .filter(|o| !o.is_empty())
+        .unwrap_or_else(|| req.login.clone());
+    let name = Some(req.field("name"))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| upstream.split('/').nth(1).unwrap_or_default().to_owned());
+    // GitHub answers with the fork the account already has, whatever its name.
+    let existing = existing_fork(&hub.lock(), upstream, &owner);
+    let full_name = match existing {
+        Some(name) => name,
+        None => clone_fork(hub, upstream, &format!("{owner}/{name}")).await?,
+    };
+    let state = hub.lock();
+    let repo = state.repo(&full_name).context("the fork vanished")?;
+    Ok((
+        StatusCode::ACCEPTED,
+        model::repo_json(&state, repo, &req.login),
+    ))
+}
+
+fn existing_fork(state: &State, upstream: &str, owner: &str) -> Option<String> {
+    let is_fork = |r: &&Repo| {
+        r.owner().eq_ignore_ascii_case(owner)
+            && r.parent
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(upstream))
+    };
+    state
+        .repos
+        .values()
+        .find(is_fork)
+        .map(|r| r.full_name.clone())
+}
+
+async fn clone_fork(hub: &Hub, upstream: &str, full_name: &str) -> Result<String> {
+    let dest = hub.path(full_name);
+    std::fs::create_dir_all(dest.parent().context("fork path has no parent")?)?;
+    let source = hub.path(upstream).to_string_lossy().into_owned();
+    let dest = dest.to_string_lossy().into_owned();
+    git::git(&hub.remotes, &["clone", "-q", "--bare", &source, &dest]).await?;
+    let entry = Repo {
+        full_name: full_name.to_owned(),
+        parent: Some(upstream.to_owned()),
+        ..Repo::default()
+    };
+    hub.lock().repos.insert(full_name.to_lowercase(), entry);
+    Ok(full_name.to_owned())
+}
+
+/// A pull request as the pulls API shows it, with its head and
+/// mergeability read from Git.
+async fn pull(hub: &Hub, repo: &str, number: u64) -> Result<Option<Value>> {
+    let found = {
+        let state = hub.lock();
+        state
+            .repo(repo)
+            .and_then(|r| Some((r.clone(), r.item(number)?.clone())))
+    };
+    let Some((repo, item)) = found else {
+        return Ok(None);
+    };
+    let Some(pr) = item.pr.clone() else {
+        return Ok(None);
+    };
+    let head = hub.path(&pr.head_repo);
+    let sha = git::head_sha(&head, &pr.head_ref).await?;
+    let mut mergeable = None;
+    if item.open && !sha.is_empty() {
+        let base = hub.path(&repo.full_name);
+        let fetched = git::fetch_head(&base, &head, &pr.head_ref, number).await?;
+        let base_ref = format!("refs/heads/{}", pr.base);
+        mergeable = Some(git::merge_tree(&base, &base_ref, &fetched).await?.is_some());
+    }
+    Ok(Some(model::pr_json(&repo, &item, &sha, mergeable)))
+}
+
+/// `head` is `owner:branch`, or a bare branch of the repository itself.
+fn split_head(repo: &str, head: &str) -> (String, String) {
+    match head.split_once(':') {
+        Some((owner, branch)) => (owner.to_owned(), branch.to_owned()),
+        None => (
+            repo.split('/').next().unwrap_or_default().to_owned(),
+            head.to_owned(),
+        ),
+    }
+}
+
+/// The repository that holds `owner`'s branches for pull requests on `repo`.
+fn head_repo(state: &State, repo: &str, owner: &str) -> Option<String> {
+    let is_owners = |r: &&Repo| r.owner().eq_ignore_ascii_case(owner);
+    let own = state.repo(repo).filter(is_owners);
+    let fork = state.repos.values().filter(is_owners).find(|r| {
+        r.parent
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(repo))
+    });
+    own.or(fork).map(|r| r.full_name.clone())
+}
+
+async fn list_pulls(hub: &Hub, req: &Req, repo: &str) -> Result<Answer> {
+    let wanted = req.query.get("state").map_or("open", String::as_str);
+    let head = req.query.get("head").map(|h| split_head(repo, h));
+    let numbers = pull_numbers(&hub.lock(), repo, wanted, head.as_ref());
+    let mut listed = Vec::new();
+    for number in numbers {
+        listed.extend(pull(hub, repo, number).await?);
+    }
+    Ok((StatusCode::OK, Value::Array(listed)))
+}
+
+/// The pull requests in `wanted` state (`open`, `closed` or `all`), newest
+/// first, only those with the head `(owner, branch)` when one is given.
+fn pull_numbers(
+    state: &State,
+    repo: &str,
+    wanted: &str,
+    head: Option<&(String, String)>,
+) -> Vec<u64> {
+    let holder = head.and_then(|(owner, _)| head_repo(state, repo, owner));
+    let matches = |p: &Pr| {
+        head.is_none_or(|(_, branch)| {
+            holder.as_deref() == Some(p.head_repo.as_str()) && &p.head_ref == branch
+        })
+    };
+    let Some(r) = state.repo(repo) else {
+        return Vec::new();
+    };
+    r.items
+        .iter()
+        .rev()
+        .filter(|i| wanted == "all" || (wanted == "open") == i.open)
+        .filter(|i| i.pr.as_ref().is_some_and(matches))
+        .map(|i| i.number)
+        .collect()
+}
+
+fn invalid(message: &str) -> Answer {
+    fail(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+
+/// Open a pull request: like GitHub, refuse a head branch that does not
+/// exist and a second open pull request for the same head.
+async fn open_pull(hub: &Hub, req: &Req, repo: &str) -> Result<Answer> {
+    let (owner, branch) = split_head(repo, &req.field("head"));
+    let Some(holder) = head_repo(&hub.lock(), repo, &owner) else {
+        return Ok(invalid("Validation Failed: head"));
+    };
+    if git::head_sha(&hub.path(&holder), &branch).await?.is_empty() {
+        return Ok(invalid("Validation Failed: head"));
+    }
+    let pr = Pr {
+        head_repo: holder,
+        head_ref: branch,
+        base: req.field("base"),
+        ..Pr::default()
+    };
+    let number = match record_pull(hub, req, repo, pr)? {
+        Ok(number) => number,
+        Err(refused) => return Ok(refused),
+    };
+    let value = pull(hub, repo, number)
+        .await?
+        .context("the pull request vanished")?;
+    Ok((StatusCode::CREATED, value))
+}
+
+/// Keep a new pull request, unless its head already has an open one.
+fn record_pull(hub: &Hub, req: &Req, repo: &str, pr: Pr) -> Result<Result<u64, Answer>> {
+    let mut state = hub.lock();
+    let r = state.repo_mut(repo).context("no such repository")?;
+    let open = r.items.iter().filter(|i| i.open);
+    if open
+        .filter_map(|i| i.pr.as_ref())
+        .any(|p| p.head_repo == pr.head_repo && p.head_ref == pr.head_ref)
+    {
+        let owner = pr.head_repo.split('/').next().unwrap_or_default();
+        let message = format!("A pull request already exists for {owner}:{}.", pr.head_ref);
+        return Ok(Err(invalid(&message)));
+    }
+    let number = r.next_number();
+    r.items.push(Item {
+        number,
+        title: req.field("title"),
+        body: req.field("body"),
+        user: req.login.clone(),
+        open: true,
+        pr: Some(pr),
+        ..Item::default()
+    });
+    Ok(Ok(number))
+}
+
+fn reviews(
+    hub: &Hub,
+    repo: &str,
+    number: u64,
+    pick: impl Fn(&Pr) -> &Vec<Comment>,
+    prefix: &str,
+) -> Answer {
+    with_item(hub, repo, number, |_, i| match &i.pr {
+        Some(pr) => (
+            StatusCode::OK,
+            Value::Array(
+                pick(pr)
+                    .iter()
+                    .map(|c| model::comment_json(c, prefix))
+                    .collect(),
+            ),
+        ),
+        None => not_found(),
+    })
+}
+
+fn reply(hub: &Hub, req: &Req, repo: &str, number: u64, to: &str) -> Answer {
+    let mut state = hub.lock();
+    let id = state.next_id();
+    let pr = state
+        .repo_mut(repo)
+        .and_then(|r| r.item_mut(number))
+        .and_then(|i| i.pr.as_mut());
+    let Some(pr) = pr else { return not_found() };
+    let Some(original) = pr
+        .line_comments
+        .iter()
+        .find(|c| c.id.to_string() == to)
+        .cloned()
+    else {
+        return not_found();
+    };
+    let comment = Comment {
+        id,
+        user: req.login.clone(),
+        body: req.field("body"),
+        in_reply_to: Some(original.id),
+        ..original
+    };
+    let value = model::comment_json(&comment, "PRRC");
+    pr.line_comments.push(comment);
+    (StatusCode::CREATED, value)
+}
+
+fn check_runs(hub: &Hub, repo: &str, sha: &str) -> Answer {
+    with_repo(hub, repo, |_, r| {
+        let runs: Vec<Value> = r.checks.get(sha).into_iter().flatten().map(|c| {
+            json!({ "id": c.id, "name": c.name, "status": "completed", "conclusion": c.conclusion,
+                    "output": { "title": c.name, "summary": c.summary } })
+        }).collect();
+        (
+            StatusCode::OK,
+            json!({ "total_count": runs.len(), "check_runs": runs }),
+        )
+    })
+}
+
+/// `q=repo:o/n type:pr is:open N in:body`: open pull requests whose body
+/// holds the number.
+fn search(hub: &Hub, req: &Req) -> Answer {
+    let q = req.query.get("q").cloned().unwrap_or_default();
+    let mut repo = None;
+    let mut words = Vec::new();
+    for token in q.split_whitespace() {
+        match token.split_once(':') {
+            Some(("repo", name)) => repo = Some(name.to_owned()),
+            Some(_) => {}
+            None => words.push(token.to_owned()),
+        }
+    }
+    let Some(repo) = repo else {
+        return invalid("Validation Failed: q");
+    };
+    with_repo(hub, &repo, |_, r| {
+        let found: Vec<Value> = r
+            .items
+            .iter()
+            .filter(|i| i.open && i.pr.is_some())
+            .filter(|i| words.iter().all(|w| i.body.contains(w.as_str())))
+            .map(|i| model::issue_json(r, i))
+            .collect();
+        (
+            StatusCode::OK,
+            json!({ "total_count": found.len(), "incomplete_results": false, "items": found }),
+        )
+    })
+}
+
+/// Only the `addReaction` mutation, the one GraphQL call Amaru makes.
+fn graphql(hub: &Hub, req: &Req) -> Answer {
+    let query = req.field("query");
+    let subject = req.body["variables"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if !query.contains("addReaction") || subject.is_empty() {
+        hub.lock().unknown.push(format!("POST /graphql {query}"));
+        return (
+            StatusCode::OK,
+            json!({ "errors": [{ "message": "simhub only knows addReaction" }] }),
+        );
+    }
+    let content = query
+        .split("content:")
+        .nth(1)
+        .and_then(|c| c.split_whitespace().next())
+        .unwrap_or_default()
+        .trim_end_matches('}')
+        .to_owned();
+    hub.lock().reactions.push((subject, content.clone()));
+    (
+        StatusCode::OK,
+        json!({ "data": { "addReaction": { "reaction": { "content": content } } } }),
+    )
+}
+
+/// Merge a pull request into its base and close the issues its body closes.
+pub async fn merge(hub: &Hub, repo: &str, number: u64) -> Result<()> {
+    let item = hub.lock().repo(repo).and_then(|r| r.item(number).cloned());
+    let item = item.context("no such pull request")?;
+    let pr = item.pr.clone().context("not a pull request")?;
+    anyhow::ensure!(item.open, "pull request #{number} is closed");
+    let base = hub.path(repo);
+    let head_repo = hub.path(&pr.head_repo);
+    let head = git::fetch_head(&base, &head_repo, &pr.head_ref, number).await?;
+    let message = format!("Merge pull request #{number}");
+    git::merge(&base, &pr.base, &head, &message).await?;
+    let mut state = hub.lock();
+    let r = state.repo_mut(repo).context("no such repository")?;
+    for closed in closes(&item.body) {
+        if let Some(issue) = r.item_mut(closed).filter(|i| i.pr.is_none()) {
+            issue.open = false;
+        }
+    }
+    let merged = r.item_mut(number).context("no such pull request")?;
+    merged.open = false;
+    if let Some(pr) = merged.pr.as_mut() {
+        pr.merged = true;
+    }
+    Ok(())
+}

@@ -59,6 +59,14 @@ The crates follow the lint configuration of
 - Unit tests live next to the code, for example `src/lifecycle/tests.rs`,
   `src/scheduler/tests.rs` and `src/web/tests.rs`.
 - `tests/amaru_cli.rs` runs the command line end to end.
+- `tests/serve.rs` runs `amaru serve` end to end: the real daemon, `gh` and
+  Git against `simhub/`, a small stateful stand-in for the GitHub API backed
+  by bare Git repositories, and a scripted agent. `gh` reaches simhub through
+  `GH_HOST=github.localhost` (plain HTTP) and `HTTP_PROXY`; Git reaches its
+  repositories through `url.<simhub remotes>.insteadOf=https://github.com/`.
+  These tests need `gh` and Git 2.38 or later, so `cargo test` skips them;
+  run them with `make itest`. A test fails on any GitHub call simhub has no
+  route for: give simhub the route when Amaru starts making a new call.
 - `src/testing.rs` holds the shared test doubles: an in-memory forge, a
   scripted agent CLI and local Git remotes. The tests need no credentials
   and no network. The forge keeps GitHub's rules where they matter: its
