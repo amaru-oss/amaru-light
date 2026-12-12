@@ -583,7 +583,7 @@ async fn an_adopted_ticket_runs_the_adopt_workflow_and_its_review() {
     adoptable(&fake);
     let mut ticket = fake.claim(1).await;
     ticket.adopt_mode = Some(crate::ticket::AdoptMode::Babysit);
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert!(fake.prompts().is_empty(), "no implement turn");
@@ -602,13 +602,8 @@ async fn an_adopted_ticket_runs_the_adopt_workflow_and_its_review() {
         (&["line-7".to_owned()][..], Some(50))
     );
     assert!(opened_none(&fake));
-    assert_eq!(
-        pushed(&fake, &ticket, "feature.txt")
-            .await
-            .as_deref()
-            .map(str::trim),
-        Some("renamed")
-    );
+    let content = pushed(&fake, &ticket, "feature.txt").await;
+    assert_eq!(content.as_deref().map(str::trim), Some("renamed"));
 }
 
 #[tokio::test]

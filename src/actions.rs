@@ -287,7 +287,7 @@ fn enqueue(
         Some(mut ticket) => {
             if let Some(mode) = opts.adopt_mode {
                 ticket.adopt_mode = Some(mode);
-                svc.store.save(&ticket)?;
+                svc.store.save(&mut ticket)?;
             }
             Ok(Claimed::Queued(setup(svc, ticket, opts.analyze, agent)?))
         }
