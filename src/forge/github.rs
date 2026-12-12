@@ -1,8 +1,9 @@
 //! GitHub through the `gh` CLI, authenticated by the `GH_TOKEN` of the bot.
 
 use super::{
-    Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, PullRequest,
-    Reaction, RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes, body_dependencies,
+    Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, NotAnIssue,
+    PullRequest, Reaction, RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes,
+    body_dependencies,
 };
 use crate::process;
 use anyhow::{Context, Result, bail};
@@ -308,7 +309,7 @@ impl TicketSource for GitHub {
     async fn issue(&self, repo: &str, number: u64) -> Result<Issue> {
         let raw = self.raw_issue(repo, number).await?;
         let mut issue = to_issue(&raw, self.pull_requests)
-            .with_context(|| format!("{repo}#{number} is not an issue"))?;
+            .ok_or_else(|| NotAnIssue(format!("{repo}#{number}")))?;
         issue.blocked_by = self.blockers(repo, &issue).await?;
         Ok(issue)
     }

@@ -17,71 +17,130 @@ pub(super) struct Rejection {
     pub fingerprint: String,
 }
 
+/// How many fingerprints of passed text a ticket remembers.
+const MAX_PASSED: usize = 500;
+
+/// What the guard made of a text.
+enum Screened {
+    Pass,
+    Reject(Rejection),
+    /// The guard gave no answer: the error, for the human.
+    Failed(String),
+}
+
 impl Job<'_> {
     /// Check `text`, an untrusted `input` described as `what`, with the guard.
     /// `None` means the text may reach the agent: the guard passed it, a
-    /// human let it through, or the guard does not check this input.
+    /// human let it through, or the guard does not check this input. A
+    /// guard that gave no answer stops the ticket, unless `on_error` is
+    /// `allow`.
     pub(super) async fn screen(
-        &self,
+        &mut self,
         input: GuardInput,
         what: &str,
         text: &str,
     ) -> Result<Option<Rejection>> {
+        match Box::pin(self.ask_guard(input, what, text)).await? {
+            Screened::Pass => Ok(None),
+            Screened::Reject(rejection) => Ok(Some(rejection)),
+            Screened::Failed(error) => match self.svc.settings.daemon.guard.on_error {
+                GuardOnError::Allow => Ok(None),
+                GuardOnError::Block => Err(blocked(format!(
+                    "the prompt guard could not check {what}: {error}"
+                ))),
+            },
+        }
+    }
+
+    /// Whether optional text, such as a comment, may reach the agent. Text
+    /// the guard rejects, or cannot check while `on_error` is `block`, is
+    /// left out instead of stopping the ticket: a third party must not be
+    /// able to stop the work with a comment.
+    pub(super) async fn passes_optional(
+        &mut self,
+        input: GuardInput,
+        what: &str,
+        text: &str,
+    ) -> Result<bool> {
+        match Box::pin(self.ask_guard(input, what, text)).await? {
+            Screened::Pass => Ok(true),
+            Screened::Reject(_) => Ok(false),
+            Screened::Failed(_) => match self.svc.settings.daemon.guard.on_error {
+                GuardOnError::Allow => Ok(true),
+                GuardOnError::Block => {
+                    self.log(&format!("left {what} out of the agent's context"));
+                    Ok(false)
+                }
+            },
+        }
+    }
+
+    /// Ask the guard about `text` and record its answer. Text that passed
+    /// before is not checked again, so an unchanged comment costs no guard
+    /// run and no event on every turn.
+    async fn ask_guard(&mut self, input: GuardInput, what: &str, text: &str) -> Result<Screened> {
         if !self.svc.settings.daemon.guard.checks(input) || text.trim().is_empty() {
-            return Ok(None);
+            return Ok(Screened::Pass);
         }
         let print = fingerprint(text);
+        if self.ticket.guard_passed.contains(&print) {
+            return Ok(Screened::Pass);
+        }
         if self.ticket.guard_allowed.contains(&print) {
             let payload = json!({ "input": input, "what": what, "by": "human" });
             self.event("GUARD_ALLOWED", &payload)?;
-            return Ok(None);
+            return Ok(Screened::Pass);
         }
         let Some(guard) = Guard::of(&self.svc.settings) else {
-            return Ok(None);
+            return Ok(Screened::Pass);
         };
         let verdict = Box::pin(guard.check(text)).await;
-        self.judge_verdict(input, what, verdict).map(|why| {
-            why.map(|reason| Rejection {
-                reason,
-                fingerprint: print,
-            })
-        })
+        let screened = self.judge_verdict(input, what, verdict, print.clone())?;
+        if let Screened::Pass = &screened {
+            self.remember_passed(print);
+        }
+        Ok(screened)
     }
 
-    /// Record the guard's answer; the reason for the human when it rejected
-    /// the text. A guard that gave no answer stops the ticket, unless
-    /// `on_error` is `allow`.
+    fn remember_passed(&mut self, print: String) {
+        let passed = &mut self.ticket.guard_passed;
+        passed.push(print);
+        if passed.len() > MAX_PASSED {
+            passed.drain(..passed.len() - MAX_PASSED);
+        }
+    }
+
+    /// Record the guard's answer.
     fn judge_verdict(
         &self,
         input: GuardInput,
         what: &str,
         verdict: Result<Verdict>,
-    ) -> Result<Option<String>> {
+        fingerprint: String,
+    ) -> Result<Screened> {
         match verdict {
             Ok(Verdict::Pass) => {
                 self.event("GUARD_PASSED", &json!({ "input": input, "what": what }))?;
-                Ok(None)
+                Ok(Screened::Pass)
             }
             Ok(Verdict::Reject { why }) => {
                 self.log(&format!("the guard rejected {what} ({why})"));
                 let payload = json!({ "input": input, "what": what, "why": why });
                 self.event("GUARD_REJECTED", &payload)?;
-                Ok(Some(format!(
-                    "the prompt guard flagged {what} as a possible prompt injection ({why}), \
-                     so it was not given to the agent"
-                )))
+                Ok(Screened::Reject(Rejection {
+                    reason: format!(
+                        "the prompt guard flagged {what} as a possible prompt injection ({why}), \
+                         so it was not given to the agent"
+                    ),
+                    fingerprint,
+                }))
             }
             Err(e) => {
                 let error = format!("{e:#}");
                 self.log(&format!("the guard could not check {what}: {error}"));
                 let payload = json!({ "input": input, "what": what, "error": error });
                 self.event("GUARD_ERROR", &payload)?;
-                match self.svc.settings.daemon.guard.on_error {
-                    GuardOnError::Allow => Ok(None),
-                    GuardOnError::Block => Err(blocked(format!(
-                        "the prompt guard could not check {what}: {error}"
-                    ))),
-                }
+                Ok(Screened::Failed(error))
             }
         }
     }
@@ -105,34 +164,40 @@ impl Job<'_> {
     }
 
     /// Check the issue's title and body, as the prompt gives them to the
-    /// agent and as `issue`, just fetched, reads in its context files.
+    /// agent and as `issue`, just fetched, reads in its context files. The
+    /// ticket takes the fetched title and body, which the prompt then
+    /// gives, only once they pass: for Jira, whose body carries the
+    /// comments, on every turn; otherwise after a human unblocked the
+    /// ticket the guard stopped, maybe after editing the issue.
     pub(super) async fn screen_issue(&mut self, issue: &Issue) -> Result<()> {
-        if !self.svc.settings.daemon.guard.checks(GuardInput::Issue) {
-            return Ok(());
+        let refresh = self.ticket.key.is_some() || !self.ticket.guard_allowed.is_empty();
+        let now = format!("{}\n\n{}", issue.title, issue.body);
+        if self.svc.settings.daemon.guard.checks(GuardInput::Issue) {
+            let text = format!("{}\n\n{}", self.ticket.title, self.ticket.body);
+            if refresh || text == now {
+                self.screen_or_block(GuardInput::Issue, "the issue", &now)
+                    .await?;
+            } else {
+                self.screen_or_block(GuardInput::Issue, "the issue", &text)
+                    .await?;
+                self.screen_or_block(GuardInput::Issue, "the issue as it reads now", &now)
+                    .await?;
+            }
         }
-        if !self.ticket.guard_allowed.is_empty() {
-            // A human unblocked the ticket after the guard stopped it, maybe
-            // after editing the issue: check what the issue says now.
+        if refresh && (self.ticket.title != issue.title || self.ticket.body != issue.body) {
             self.ticket.title.clone_from(&issue.title);
             self.ticket.body.clone_from(&issue.body);
             self.save()?;
         }
-        let text = format!("{}\n\n{}", self.ticket.title, self.ticket.body);
-        self.screen_or_block(GuardInput::Issue, "the issue", &text)
-            .await?;
-        let now = format!("{}\n\n{}", issue.title, issue.body);
-        if now == text {
-            return Ok(());
-        }
-        self.screen_or_block(GuardInput::Issue, "the issue as it reads now", &now)
-            .await
+        Ok(())
     }
 
-    /// Keep the items whose text the guard lets through. A rejected item is
-    /// left out, and its `GUARD_REJECTED` event says so: one comment must not
-    /// stop the ticket for everyone else.
+    /// Keep the optional items, such as comments, whose text may reach the
+    /// agent. A rejected item, or one the guard could not check, is left
+    /// out, and its event says so: one comment must not stop the ticket for
+    /// everyone else.
     pub(super) async fn keep_passed<T>(
-        &self,
+        &mut self,
         input: GuardInput,
         items: Vec<T>,
         what: impl Fn(&T) -> String,
@@ -140,8 +205,7 @@ impl Job<'_> {
     ) -> Result<Vec<T>> {
         let mut kept = Vec::with_capacity(items.len());
         for item in items {
-            let rejected = Box::pin(self.screen(input, &what(&item), text(&item))).await?;
-            if rejected.is_none() {
+            if Box::pin(self.passes_optional(input, &what(&item), text(&item))).await? {
                 kept.push(item);
             }
         }

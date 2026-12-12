@@ -250,36 +250,32 @@ impl Job<'_> {
         Ok(StepEnd::Changed)
     }
 
-    /// Count the round, fetch the base and keep the round on the ticket;
-    /// the prompt for the agent's turn.
+    /// Fetch the base and write the agent's context, then count the round
+    /// and keep it on the ticket; the prompt for the agent's turn. The
+    /// context comes first: when it stops the ticket, the feedback has no
+    /// reaction yet and the round is not counted, so a retry starts it
+    /// afresh.
     async fn start_round(&mut self, pr: &PullRequest, feedback: Vec<Feedback>) -> Result<String> {
+        self.refresh().await?;
+        Box::pin(self.prepare_input(Some(pr))).await?;
+        self.write_review_context(&feedback).await?;
         self.acknowledge(&feedback).await?;
         self.next_review_round()?;
-        self.refresh().await?;
-        Box::pin(self.prepare_agent_input()).await?;
-        self.write_review_context(pr, &feedback).await?;
         let prompt = self.review_prompt(pr, &feedback)?;
-        self.ticket.review = Some(ReviewRound {
+        self.ticket.review = Some(Box::new(ReviewRound {
             feedback,
             replies: Vec::new(),
             assumptions: Vec::new(),
-        });
+        }));
         self.save()?;
         Ok(prompt)
     }
 
-    /// Write PR review context (reviews and diff) for the addressing turn.
-    pub(super) async fn write_review_context(
-        &mut self,
-        pr: &PullRequest,
-        feedback: &[Feedback],
-    ) -> Result<()> {
+    /// Write the review feedback and the branch's diff for the agent, after
+    /// `prepare_input` wrote the rest of its context.
+    pub(super) async fn write_review_context(&mut self, feedback: &[Feedback]) -> Result<()> {
         let worktree = self.worktree()?;
         let dir = super::context::ensure_dir(&worktree)?;
-        super::context::write_pr(&dir, pr)?;
-        if !self.context_files.contains(&"pr.md".to_owned()) {
-            self.context_files.push("pr.md".into());
-        }
         let has_reviews = feedback
             .iter()
             .any(|f| !matches!(f.kind, FeedbackKind::FailedCheck));
@@ -291,9 +287,10 @@ impl Job<'_> {
             self.log("the ticket has no base branch: the agent's context has no diff");
             return Ok(());
         };
-        match self.svc.workspace.diff(&worktree, &base).await {
-            Ok(diff) if !diff.trim().is_empty() => {
-                super::context::write_pr_diff(&dir, &diff)?;
+        let limit = super::context::MAX_DIFF_BYTES;
+        match self.svc.workspace.diff(&worktree, &base, limit).await {
+            Ok((diff, total)) if !diff.trim().is_empty() => {
+                super::context::write_pr_diff(&dir, &diff, total)?;
                 self.context_files.push("pr-diff.md".into());
             }
             Ok(_) => {}

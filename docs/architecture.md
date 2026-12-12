@@ -179,12 +179,17 @@ rebases and CI fixes are in `src/lifecycle/review.rs`; directions from
 Every agent turn that works on the issue (implement, analyze, a review
 round, guidance, and each agent step of a workflow) first runs
 `prepare_agent_input` (`src/lifecycle/context.rs`). It fetches the issue,
-its comments, the issues it references and the pull request, screens the
-text with the prompt guard, and writes what passes to `.amaru/context/`. A
-rejected issue blocks the ticket; a rejected comment or referenced issue is
-left out, so that one comment cannot stop the work. A referenced issue or
-pull request that cannot be fetched is left out too, with a
-`CONTEXT_SKIPPED` event.
+its comments and the issues it references, screens the text with the
+prompt guard, empties `.amaru/context/` and writes what passes there, with
+the pull request a review round or guidance already fetched. A rejected
+issue blocks the ticket. A comment or referenced issue that is rejected, or
+that the guard cannot check, is left out, so that one comment cannot stop
+the work; a Jira issue's body carries its comments, so there a rejected
+comment blocks the ticket. A referenced issue that cannot be fetched is
+left out with a `CONTEXT_SKIPPED` event, and a referenced pull request is
+left out quietly. Text the guard passed once is not checked again: the
+ticket keeps its fingerprints. A ticket that adopted a pull request by its
+number has no issue: its context is the pull request and its feedback.
 
 ## Project workflows
 

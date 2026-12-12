@@ -237,6 +237,18 @@ impl std::fmt::Display for ForkError {
 
 impl std::error::Error for ForkError {}
 
+/// The number asked for as an issue is a pull request.
+#[derive(Debug)]
+pub struct NotAnIssue(pub String);
+
+impl std::fmt::Display for NotAnIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is not an issue", self.0)
+    }
+}
+
+impl std::error::Error for NotAnIssue {}
+
 #[async_trait]
 pub trait Forge: Send + Sync {
     /// Whether the authenticated user can push to `repo`.

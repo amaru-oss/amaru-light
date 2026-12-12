@@ -409,9 +409,40 @@ impl Workspace {
         Ok((log, stat))
     }
 
-    /// The change of the worktree's HEAD on top of `base_ref`.
-    pub async fn diff(&self, worktree: &Path, base_ref: &str) -> Result<String> {
-        git(worktree, &["diff", &format!("{base_ref}..HEAD")]).await
+    /// The change of the worktree's HEAD since it forked from `base_ref`,
+    /// without what `base_ref` gained since, cut after about `limit` bytes;
+    /// and the size of the whole diff.
+    pub async fn diff(
+        &self,
+        worktree: &Path,
+        base_ref: &str,
+        limit: usize,
+    ) -> Result<(String, usize)> {
+        let range = format!("{base_ref}...HEAD");
+        let spec = process::Spec {
+            program: "git".into(),
+            args: vec!["diff".into(), range.clone()],
+            cwd: worktree.to_path_buf(),
+            timeout: GIT_TIMEOUT,
+            ..process::Spec::default()
+        };
+        let (mut text, mut total) = (String::new(), 0);
+        let output = process::run(&spec, None, &mut |line| {
+            total += line.len() + 1;
+            if text.len() <= limit {
+                text.push_str(line);
+                text.push('\n');
+            }
+        })
+        .await?;
+        if !output.success() {
+            bail!(
+                "git diff {range} failed ({:?}): {}",
+                output.exit,
+                output.stderr.trim()
+            );
+        }
+        Ok((text, total))
     }
 
     /// Delete a ticket's worktree with everything in it, build output

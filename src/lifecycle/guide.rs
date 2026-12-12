@@ -2,9 +2,23 @@
 //! receives in its own session, to get it past a point where it is stuck.
 
 use super::{Job, StepEnd, turn::Session, turn::as_refs};
-use crate::{db::Guidance, forge::Feedback, settings::GuardInput, ticket::State};
+use crate::{
+    db::Guidance,
+    forge::{Feedback, FeedbackKind},
+    settings::GuardInput,
+    ticket::State,
+};
 use anyhow::Result;
 use serde_json::json;
+
+/// The text of feedback to screen: none for a conflict, whose text Amaru
+/// wrote itself.
+const fn review_text(f: &Feedback) -> &str {
+    match f.kind {
+        FeedbackKind::Conflict => "",
+        _ => f.body.as_str(),
+    }
+}
 
 /// Guidance from the operator, ready to place in a prompt.
 fn directions(guidance: &[Guidance]) -> String {
@@ -111,27 +125,33 @@ impl Job<'_> {
     }
 
     /// Write issue and PR context so the agent has the full picture. Review
-    /// feedback the guard rejects is left out; unlike a review round, the
-    /// guidance turn does not act on it, so it gets no reply here.
+    /// feedback the guard rejects, or cannot check, is left out; unlike a
+    /// review round, the guidance turn does not act on it, so it gets no
+    /// reply here.
     async fn prepare_guidance_context(&mut self) -> Result<()> {
-        if self.ticket.pr_number.is_some() {
-            self.refresh().await?;
-        }
-        Box::pin(self.prepare_agent_input()).await?;
         let Some(pr_number) = self.ticket.pr_number else {
-            return Ok(());
+            return Box::pin(self.prepare_input(None)).await;
         };
+        self.refresh().await?;
         let repo = self.ticket.repo.clone();
         let pr = match self.svc.forge.pr(&repo, pr_number).await {
             Ok(pr) => pr,
-            Err(e) => return self.skip_context(&format!("pull request #{pr_number}"), &e),
+            Err(e) => {
+                self.skip_context(&format!("pull request #{pr_number}"), &e)?;
+                return Box::pin(self.prepare_input(None)).await;
+            }
         };
+        Box::pin(self.prepare_input(Some(&pr))).await?;
         let feedback = self.svc.forge.feedback(&repo, &pr).await?;
+        // Failed checks are not written for the agent.
+        let feedback: Vec<Feedback> = feedback
+            .into_iter()
+            .filter(|f| f.kind != FeedbackKind::FailedCheck)
+            .collect();
         let what = |f: &Feedback| format!("{:?} `{}` by {}", f.kind, f.id, f.author);
         let feedback =
-            Box::pin(self.keep_passed(GuardInput::Review, feedback, what, |f| f.body.as_str()))
-                .await?;
-        self.write_review_context(&pr, &feedback).await
+            Box::pin(self.keep_passed(GuardInput::Review, feedback, what, review_text)).await?;
+        self.write_review_context(&feedback).await
     }
 
     /// Resume the agent's session with the operator's guidance, then verify

@@ -341,7 +341,8 @@ pub enum GuardInput {
     /// The issue title, body and comments, and the issues it references; for
     /// Jira, the description and comments.
     Issue,
-    /// Each review, review comment and failed CI check of the pull request.
+    /// Each review, review comment and failed CI check of the pull request,
+    /// and the title of a pull request that was adopted.
     Review,
     /// The output of a failed project check.
     Checks,
