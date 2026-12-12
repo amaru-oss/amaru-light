@@ -5,14 +5,21 @@ use crate::{
     forge::{Issue, Selector},
     lifecycle::{BLOCKED_LABEL, Services, WORKING_LABEL},
     settings::ProjectSettings,
-    ticket::Origin,
+    ticket::{Kind, Origin},
 };
 use anyhow::Result;
 
 /// Whether `dependency` has an open pull request: either through a ticket
 /// in the store, or through an external PR on the forge.
-async fn dependency_has_pr(svc: &Services, repo: &str, dependency: u64) -> Result<bool> {
-    let parent = svc.store.open_ticket(repo, dependency)?;
+async fn dependency_has_pr(
+    svc: &Services,
+    project: &ProjectSettings,
+    dependency: u64,
+) -> Result<bool> {
+    let repo = &project.repo;
+    let parent = svc
+        .store
+        .open_ticket(repo, &Kind::issues_of(project), dependency)?;
     if parent.is_some_and(|p| p.pr_number.is_some()) {
         return Ok(true);
     }
@@ -32,8 +39,9 @@ fn skip_by_label_or_history(
         .analyze_label
         .as_deref()
         .is_some_and(|l| has_label(issue, l));
-    let stays_open = project.jira.is_some() || project.tickets_from.is_some() || analyzed;
-    if stays_open && store.was_done(&project.repo, issue.number)? {
+    let kind = Kind::issues_of(project);
+    let stays_open = kind.stays_open() || analyzed;
+    if stays_open && store.was_done(&project.repo, &kind, issue.number)? {
         return Ok(true);
     }
     let skipped = project
@@ -86,6 +94,7 @@ impl Scheduler {
             Intake::Milestone { .. } => Origin::Milestone,
             _ => Origin::Autonomous,
         };
+        let kind = Kind::issues_of(project);
         for issue in issues {
             // Skipping an issue that cannot be checked is safer than starting
             // it (it may have a pull request already), and must not stop the
@@ -101,10 +110,10 @@ impl Scheduler {
                 }
             };
             if start
-                && let Some(ticket) = self
-                    .svc()
-                    .store
-                    .claim_issue(&project.repo, &issue, origin)?
+                && let Some(ticket) =
+                    self.svc()
+                        .store
+                        .claim_issue(&project.repo, &kind, &issue, origin)?
             {
                 log(&format!("claimed {}", ticket.reference()));
             }
@@ -120,7 +129,7 @@ impl Scheduler {
         if !issue.open
             || svc
                 .store
-                .open_ticket(&project.repo, issue.number)?
+                .open_ticket(&project.repo, &Kind::issues_of(project), issue.number)?
                 .is_some()
         {
             return Ok(false);
@@ -133,7 +142,7 @@ impl Scheduler {
             return Ok(false);
         }
         for dependency in &issue.blocked_by {
-            if !dependency_has_pr(&svc, &project.repo, *dependency).await? {
+            if !dependency_has_pr(&svc, project, *dependency).await? {
                 return Ok(false);
             }
         }

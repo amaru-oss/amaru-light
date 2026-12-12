@@ -447,12 +447,7 @@ impl Job<'_> {
     /// `#42`, the Jira key, or `owner/name#42` when the tickets come from
     /// another repository, for prompts.
     pub(super) fn issue_name(&self) -> String {
-        let t = &self.ticket;
-        match (&t.key, &self.project.tickets_from) {
-            (Some(key), _) => key.clone(),
-            (None, Some(from)) => format!("{from}#{}", t.number),
-            (None, None) => format!("#{}", t.number),
-        }
+        self.ticket.subject().short()
     }
 
     /// Where the agent reads the issue as it is now. For Jira, the body
@@ -460,7 +455,7 @@ impl Job<'_> {
     /// `{{context_manifest}}` tells the agent what files to read.
     fn latest(&self) -> String {
         let t = &self.ticket;
-        if t.key.is_some() {
+        if t.subject().jira_key().is_some() {
             return format!(
                 "The issue as it reads now, with its comments:\n\n{}",
                 t.body
@@ -472,13 +467,14 @@ impl Job<'_> {
     /// Placeholders that describe the ticket's issue and branch.
     pub(super) fn issue_vars(&self) -> Vec<(String, String)> {
         let t = &self.ticket;
+        let subject = t.subject();
         let latest = self.latest();
-        let conventions = t.key.as_ref().map_or_else(String::new, |key| {
+        let conventions = subject.jira_key().map_or_else(String::new, |key| {
             format!(
                 "\n- The issue is {key} in Jira. Start the subject of every commit message with `{key}: `, as the project requires."
             )
         });
-        let tested = self.project.tickets_from.as_ref().map_or_else(String::new, |from| {
+        let tested = subject.tested_repo().map_or_else(String::new, |from| {
             format!(
                 "\n\n{repo} holds the tests for {from}, and you write the tests that {issue} asks for. When {issue} is a pull request, its head is the code under test: it is normally open and not merged into {from}'s default branch, because the tests verify it before it merges. Amaru's checks build {from} from that head, and Amaru opens the pull request in {repo} that links {issue}. That the change is not merged, or that {from}'s default branch does not have it yet, is never a reason to stop, report \"blocked\" or wait for the merge.",
                 repo = t.repo,

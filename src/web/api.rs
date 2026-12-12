@@ -100,7 +100,7 @@ pub(super) type ApiResult<T> = Result<Json<T>, ApiError>;
 #[derive(Debug, Serialize)]
 pub(super) struct TicketView {
     #[serde(flatten)]
-    listed: Listed,
+    listed: Box<Listed>,
     /// `owner/name#42` or the Jira key.
     reference: String,
     issue_url: String,
@@ -112,10 +112,11 @@ pub(super) struct TicketView {
 
 pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
     let t = &listed.ticket;
-    let issue_url = svc.settings.project(&t.repo).map_or_else(
-        || format!("https://github.com/{}/issues/{}", t.repo, t.number),
-        |p| p.issue_url(t.number),
-    );
+    let jira = svc.settings.project(&t.repo).and_then(|p| p.jira.as_ref());
+    let issue_url = t
+        .subject()
+        .link(&t.repo, jira)
+        .unwrap_or_else(|| format!("https://github.com/{}/issues/{}", t.repo, t.number));
     let pr_url = t
         .pr_number
         .map(|n| format!("https://github.com/{}/pull/{n}", t.repo));
@@ -135,7 +136,7 @@ pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
     TicketView {
         reference: listed.ticket.reference(),
         agent,
-        listed,
+        listed: Box::new(listed),
         issue_url,
         pr_url,
         branch_url,

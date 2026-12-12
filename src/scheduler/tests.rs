@@ -3,7 +3,7 @@ use crate::{
     forge::{Feedback, FeedbackKind},
     lifecycle::BLOCKED_LABEL,
     testing::Fake,
-    ticket::State,
+    ticket::{Kind, State},
 };
 use std::time::Duration;
 
@@ -26,6 +26,12 @@ async fn settle(scheduler: &Arc<Scheduler>) {
         lock(&scheduler.running).is_empty(),
         "tickets did not settle"
     );
+}
+
+/// The unfinished ticket for issue `number` of `me/app`.
+fn open(fake: &Fake, number: u64) -> Option<crate::ticket::Ticket> {
+    let kind = Kind::GitHub;
+    fake.svc.store.open_ticket("me/app", &kind, number).unwrap()
 }
 
 fn states(fake: &Fake) -> Vec<(u64, State)> {
@@ -53,6 +59,36 @@ async fn claims_ready_issues_and_skips_the_rest() {
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }
 
+/// Pull request #100 was adopted before the project took its tickets from
+/// Jira (adopting is refused in Jira projects for now): APP-100 is another
+/// item, and the intake claims it.
+#[tokio::test]
+async fn claims_an_issue_numbered_like_an_adopted_pull_request() {
+    let fake = Fake::jira().await;
+    let adopt = crate::db::AdoptPr {
+        repo: "me/app".into(),
+        number: 100,
+        title: "Fix a bug".into(),
+        branch: "amaru/adopt-100".into(),
+        base: "main".into(),
+        origin: crate::ticket::Origin::Adopted,
+    };
+    let adopted = fake.svc.store.claim_pr(&adopt).unwrap().unwrap();
+    fake.forge
+        .update_issue(100, |i| i.key = Some("APP-100".into()));
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    scheduler.claim_new().await.unwrap();
+    let unfinished = fake.svc.store.unfinished().unwrap();
+    let subjects: Vec<_> = unfinished.iter().map(|t| (t.id, t.subject())).collect();
+    let issue = crate::ticket::IssueRef::Jira("APP-100".into());
+    assert_eq!(subjects.len(), 2, "{subjects:?}");
+    assert_eq!(
+        subjects[0],
+        (adopted.id, crate::ticket::Subject::PullRequest(100))
+    );
+    assert_eq!(subjects[1].1, crate::ticket::Subject::Issue(issue));
+}
+
 #[tokio::test]
 async fn stacks_once_the_dependency_has_a_pull_request() {
     let fake = Fake::new("").await;
@@ -65,7 +101,7 @@ async fn stacks_once_the_dependency_has_a_pull_request() {
         states(&fake),
         [(1, State::AwaitingReview), (2, State::AwaitingReview)]
     );
-    let second = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    let second = open(&fake, 2).unwrap();
     assert_eq!(second.stacked_on, Some(1));
 }
 
@@ -81,7 +117,7 @@ async fn removing_the_blocked_label_resumes_and_closing_cancels() {
         .labels
         .retain(|(_, l)| l != BLOCKED_LABEL);
     scheduler.tick().await.unwrap();
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert_eq!(ticket.fix_rounds, 0);
     settle(&scheduler).await;
     let worktree = fake.svc.store.recent(1).unwrap()[0].worktree.clone();
@@ -149,7 +185,7 @@ async fn a_blocked_ticket_without_its_label_waits_for_unblock() {
     assert_eq!(states(&fake), [(1, State::Blocked)]);
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Blocked)]);
-    let mut ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let mut ticket = open(&fake, 1).unwrap();
     crate::lifecycle::unblock(&mut ticket);
     assert_eq!(ticket.state, State::Checking);
 }
@@ -160,7 +196,7 @@ async fn guidance_for_a_ticket_in_review_runs_a_turn_and_pushes() {
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(&fake, Intake::Autonomous);
     settle(&scheduler).await;
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert_eq!(ticket.state, State::AwaitingReview);
     let comments = fake.forge.state().comments.len();
     crate::actions::guide(&fake.svc, ticket.id, "Also add guided.txt", "web")
@@ -193,7 +229,7 @@ async fn guidance_stops_a_running_agent_and_restarts_it_with_the_guidance() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert_eq!(ticket.state, State::Implementing);
     crate::actions::guide(&fake.svc, ticket.id, "Try the other way", "web")
         .await
@@ -218,7 +254,7 @@ async fn skipping_checks_stops_them_and_the_ticket_goes_on() {
     scheduler.tick().await.unwrap();
     let mut ticket = None;
     for _ in 0..200 {
-        ticket = fake.svc.store.open_ticket("me/app", 1).unwrap();
+        ticket = open(&fake, 1);
         if ticket.as_ref().is_some_and(|t| t.state == State::Checking) {
             break;
         }
@@ -258,7 +294,7 @@ async fn retry_clears_error_backoff_via_the_retries_channel() {
     scheduler.retry_pauses = vec![Duration::from_secs(3600)];
     let scheduler = Arc::new(scheduler);
     settle(&scheduler).await;
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert!(scheduler.resting(ticket.id));
     std::fs::remove_file(fake.dir.path().join("agent/fail")).unwrap();
     // The retry action signals via the shared retries set.
@@ -315,7 +351,7 @@ async fn signing_out_during_a_turn_does_not_count_as_an_error() {
     for _ in 0..4 {
         settle(&scheduler).await;
     }
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert_ne!(ticket.state, State::Blocked);
     let kinds = kinds(&fake, ticket.id);
     assert!(
@@ -399,7 +435,7 @@ async fn free_slots_while_checking(fake: &Fake, scheduler: &Arc<Scheduler>) -> u
     scheduler.tick().await.unwrap();
     let mut checking = false;
     for _ in 0..200 {
-        let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap();
+        let ticket = open(fake, 1);
         if ticket.is_some_and(|t| t.state == State::Checking) {
             checking = true;
             break;
@@ -420,7 +456,7 @@ async fn checks_that_run_elsewhere_free_the_worker_slot() {
     let scheduler = scheduler(&fake, Intake::Autonomous);
     let max = fake.svc.settings.daemon.max_parallel;
     assert_eq!(free_slots_while_checking(&fake, &scheduler).await, max);
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert!(lock(&scheduler.running).contains_key(&ticket.id));
     crate::actions::skip_checks(&fake.svc, ticket.id, "web")
         .await
@@ -437,7 +473,7 @@ async fn local_checks_free_the_worker_slot() {
     let scheduler = scheduler(&fake, Intake::Autonomous);
     let max = fake.svc.settings.daemon.max_parallel;
     assert_eq!(free_slots_while_checking(&fake, &scheduler).await, max);
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     crate::actions::skip_checks(&fake.svc, ticket.id, "web")
         .await
         .unwrap();
@@ -458,7 +494,7 @@ async fn retries_a_failing_agent_before_blocking() {
     }
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Blocked)]);
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert!(ticket.reason.unwrap().contains("API overloaded"));
 }
 
@@ -471,7 +507,7 @@ async fn a_ticket_rests_after_an_error_and_recovers() {
     scheduler.retry_pauses = vec![Duration::from_secs(3600)];
     let scheduler = Arc::new(scheduler);
     settle(&scheduler).await;
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert!(scheduler.resting(ticket.id));
     std::fs::remove_file(fake.dir.path().join("agent/fail")).unwrap();
     settle(&scheduler).await;
@@ -489,7 +525,7 @@ async fn a_ticket_waits_for_its_dependency_and_then_stacks_on_it() {
     let scheduler = scheduler(&fake, Intake::Manual);
     fake.claim(2).await;
     settle(&scheduler).await;
-    let waiting = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    let waiting = open(&fake, 2).unwrap();
     assert_eq!(waiting.state, State::Waiting);
     let reason = waiting.reason.unwrap();
     assert!(reason.contains("waiting for me/app#1"), "{reason}");
@@ -499,7 +535,7 @@ async fn a_ticket_waits_for_its_dependency_and_then_stacks_on_it() {
     settle(&scheduler).await;
     settle(&scheduler).await;
     settle(&scheduler).await;
-    let second = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    let second = open(&fake, 2).unwrap();
     assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
     assert_eq!(second.stacked_on, Some(1));
     assert_eq!(second.reason, None);
@@ -516,7 +552,7 @@ async fn waiting_for_dependency_links_to_ticket_when_it_exists() {
     // Claim issue #2 which depends on #1; #1 has no PR yet.
     fake.claim(2).await;
     settle(&scheduler).await;
-    let waiting = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    let waiting = open(&fake, 2).unwrap();
     assert_eq!(waiting.state, State::Waiting);
     let reason = waiting.reason.unwrap();
     let expected_link = format!("[me/app#1](#/tickets/{})", dep.id);
@@ -532,7 +568,7 @@ async fn a_failed_check_that_ran_elsewhere_is_fixed_on_a_worker_slot() {
     settle(&scheduler).await;
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert_eq!(ticket.fix_rounds, 1);
     assert!(ticket.checks.is_none());
     assert_eq!(fake.prompts().len(), 2);
@@ -546,7 +582,7 @@ async fn a_failed_local_check_is_fixed_on_a_worker_slot() {
     settle(&scheduler).await;
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert_eq!(ticket.fix_rounds, 1);
     assert_eq!(fake.prompts().len(), 2);
 }
@@ -667,12 +703,12 @@ async fn a_waiting_ticket_wakes_when_its_dependency_gets_an_external_pr() {
     let scheduler = scheduler(&fake, Intake::Manual);
     fake.claim(2).await;
     settle(&scheduler).await;
-    let waiting = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    let waiting = open(&fake, 2).unwrap();
     assert_eq!(waiting.state, State::Waiting);
     fake.forge.state().external_prs.push((1, external_pr(50)));
     settle(&scheduler).await;
     settle(&scheduler).await;
-    let ticket = fake.svc.store.open_ticket("me/app", 2).unwrap().unwrap();
+    let ticket = open(&fake, 2).unwrap();
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_eq!(ticket.reason, None);
 }
@@ -740,7 +776,7 @@ async fn poll_review_does_not_flap_on_the_same_feedback() {
     fake.forge.add_feedback(review_feedback("line-7"));
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert!(ticket.handled_feedback.contains(&"line-7".to_owned()));
     assert!(ticket.addressing_feedback.is_empty());
 
@@ -748,7 +784,7 @@ async fn poll_review_does_not_flap_on_the_same_feedback() {
     // persistent feedback item (never handled because the agent won't see
     // it via screened_feedback in the guard-filtered or empty case).
     // Simulate by clearing handled_feedback but keeping addressing_feedback.
-    let mut ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let mut ticket = open(&fake, 1).unwrap();
     ticket.handled_feedback.clear();
     ticket.addressing_feedback = vec!["line-7".into()];
     fake.svc.store.save(&ticket).unwrap();
@@ -778,7 +814,7 @@ async fn new_feedback_breaks_through_the_addressing_guard() {
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 
     // Set up addressing_feedback as if a prior round didn't complete.
-    let mut ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let mut ticket = open(&fake, 1).unwrap();
     ticket.addressing_feedback = vec!["old-1".into()];
     fake.svc.store.save(&ticket).unwrap();
 
@@ -786,7 +822,7 @@ async fn new_feedback_breaks_through_the_addressing_guard() {
     fake.forge.add_feedback(review_feedback("new-2"));
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert!(
         ticket.handled_feedback.contains(&"new-2".to_owned()),
         "new feedback should have been addressed"
