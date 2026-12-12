@@ -220,8 +220,10 @@ impl Scheduler {
             .unwrap_or_default()
             >= keep;
         if let (true, Some(worktree)) = (expired, ticket.worktree.take()) {
-            self.svc().workspace.remove(&ticket.repo, &worktree).await?;
+            // Saved first: a save refused as a conflict, as when a job just
+            // started on the ticket, leaves the worktree to the job.
             self.svc().store.save(&mut ticket)?;
+            self.svc().workspace.remove(&ticket.repo, &worktree).await?;
             log(&format!(
                 "{}: removed the blocked worktree",
                 ticket.reference()

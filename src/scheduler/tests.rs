@@ -904,3 +904,36 @@ async fn guidance_for_a_workflow_ticket_in_review_runs_a_turn_and_pushes() {
     assert_eq!(nodes[5..8], round);
     assert_eq!(nodes[8..], ["self_review", "publish", "await_review"]);
 }
+
+#[tokio::test]
+async fn cancelling_a_running_ticket_stops_its_job_cancelled() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let ticket = fake.claim(1).await;
+    let id = ticket.id;
+    let (stop, cancel) = watch::channel(false);
+    let dispatched_at = crate::db::now();
+    let slot = RunSlot {
+        stop,
+        dispatched_at,
+    };
+    lock(&scheduler.running).insert(id, slot);
+    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, Some(cancel)).unwrap();
+    let operator = async {
+        while fake.svc.store.get(id).unwrap().unwrap().state != State::Implementing {
+            tokio::task::yield_now().await;
+        }
+        crate::actions::cancel(&fake.svc, id).unwrap();
+        let stored = fake.svc.store.get(id).unwrap().unwrap();
+        Box::pin(scheduler.maintain(stored)).await.unwrap();
+    };
+    let (driven, ()) = tokio::join!(Box::pin(job.drive()), operator);
+    driven.unwrap();
+    let stored = fake.svc.store.get(id).unwrap().unwrap();
+    assert_eq!(stored.state, State::Cancelled);
+    assert!(stored.worktree.is_none());
+    let events = fake.svc.store.events(id, 0).unwrap();
+    let to = |e: &crate::db::Event| e.kind == "STATE" && e.payload["to"] == "CANCELLED";
+    assert!(events.iter().any(to), "no cancel recorded by the job");
+    assert!(fake.forge.state().prs.is_empty());
+}

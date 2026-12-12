@@ -297,12 +297,14 @@ pub async fn resume(svc: &Services, id: i64) -> Result<Ticket> {
 }
 
 async fn reopen(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
-    // A label left behind must not stop a person from unblocking.
-    crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
     unblock(&mut ticket);
     let unblocked = serde_json::json!({ "to": ticket.state });
     svc.store
         .save_with_event(&mut ticket, None, "UNBLOCKED", &unblocked)?;
+    // Saved first: a save refused as a conflict leaves the label, which
+    // keeps the ticket blocked. A label left behind after the save must not
+    // stop a person from unblocking.
+    crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
     svc.wake.notify_one();
     Ok(ticket)
 }
@@ -419,14 +421,14 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
     if !publishable || ticket.branch.is_none() {
         bail!("ticket {id} stopped before its work was committed: it has nothing to publish");
     }
-    // A label left behind must not stop a person from unblocking.
-    crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
     unblock(&mut ticket);
     ticket.state = State::Checking;
     ticket.self_reviewed = true;
     let published = serde_json::json!({ "by": by, "from": from });
     svc.store
         .save_with_event(&mut ticket, None, "PUBLISH", &published)?;
+    // A label left behind must not stop a person from unblocking.
+    crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
     svc.wake.notify_one();
     Ok(ticket)
 }

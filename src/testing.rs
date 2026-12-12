@@ -189,6 +189,10 @@ pub struct ForgeState {
     /// Issues that do not exist: fetching them or their comments fails, as
     /// GitHub answers 404.
     pub missing: Vec<u64>,
+    /// When set, `open_pr` opens the pull request and then waits for a
+    /// permit, so a test can act between the pull request and what the
+    /// job does next.
+    pub open_pr_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
 }
 
 #[derive(Debug, Default)]
@@ -446,15 +450,20 @@ impl Forge for FakeForge {
         Ok(())
     }
     async fn open_pr(&self, target: &Target, pr: &NewPullRequest) -> Result<PullRequest> {
-        let mut state = self.state();
-        let index = state.prs.len();
-        state.prs.push(pr.clone());
-        state.pr_states.push(PrState {
-            target: Some(target.clone()),
-            ..PrState::default()
-        });
-        state.heads.push(target.head(&pr.branch));
-        drop(state);
+        let (index, gate) = {
+            let mut state = self.state();
+            let index = state.prs.len();
+            state.prs.push(pr.clone());
+            state.pr_states.push(PrState {
+                target: Some(target.clone()),
+                ..PrState::default()
+            });
+            state.heads.push(target.head(&pr.branch));
+            (index, state.open_pr_gate.clone())
+        };
+        if let Some(gate) = gate {
+            gate.acquire().await?.forget();
+        }
         Ok(self.pr_for(index))
     }
     async fn pr(&self, _: &str, number: u64) -> Result<PullRequest> {

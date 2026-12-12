@@ -38,6 +38,7 @@ use tokio::sync::Notify;
 
 pub use graph::{answer, run_graph, start as start_run, sync_run};
 pub use resolve::Resolved;
+use review::release;
 pub use review::{finish, poll_review};
 pub use steps::waiting_for;
 
@@ -361,20 +362,48 @@ impl<'a> Job<'a> {
     /// Run steps until the ticket waits for a review, a human, or is done.
     pub async fn drive(&mut self) -> Result<()> {
         match Box::pin(self.run_steps()).await {
-            Err(e) if e.is::<Conflict>() => self.give_way(&e),
+            Err(e) if e.is::<Conflict>() => Box::pin(self.give_way(&e)).await,
             other => other,
         }
     }
 
-    /// Someone else saved the ticket while the job held it, such as an
-    /// operator who cancelled it: their change stands. The job takes the
-    /// ticket as stored and ends; the scheduler starts it again if the
-    /// ticket still needs work.
-    fn give_way(&mut self, conflict: &anyhow::Error) -> Result<()> {
+    /// Someone else saved the ticket while the job held it. Only an operator
+    /// changes a ticket a job holds: they cancelled it, and maybe retried it
+    /// since. Their state stands, but the job's copy keeps what the job did
+    /// that the stored one lacks, such as a pull request it opened or an
+    /// agent session. The job then ends; the scheduler starts it again if
+    /// the ticket still needs work.
+    async fn give_way(&mut self, conflict: &anyhow::Error) -> Result<()> {
         self.log(&format!("{conflict:#}; stopping to let that change stand"));
+        let stored = self
+            .svc
+            .store
+            .get(self.ticket.id)?
+            .context("ticket vanished")?;
+        if stored.state == State::Cancelled {
+            return Box::pin(self.end_cancelled()).await;
+        }
+        // Retrying a cancelled ticket sets these three; nothing else does.
+        self.ticket.version = stored.version;
+        self.ticket.state = stored.state;
+        self.ticket.reason = stored.reason;
+        self.ticket.blocked_from = stored.blocked_from;
+        self.save()
+    }
+
+    /// End the job on a cancelled ticket. When the operator cancelled it,
+    /// their save stands at the stored version, and the job's copy, with
+    /// the progress it made, is saved over it as cancelled. The job lets go
+    /// of the issue and the worktree as a finished run does; the next sweep
+    /// would delete the worktree of a cancelled ticket anyway.
+    async fn end_cancelled(&mut self) -> Result<()> {
         let stored = self.svc.store.get(self.ticket.id)?;
-        self.ticket = stored.context("ticket vanished")?;
-        Ok(())
+        if let Some(stored) = stored.filter(|t| t.state == State::Cancelled) {
+            self.ticket.version = stored.version;
+        }
+        self.transition(State::Cancelled)?;
+        sync_run(self.svc, &self.ticket)?;
+        release(self.svc, &mut self.ticket).await
     }
 
     async fn run_steps(&mut self) -> Result<()> {
@@ -386,7 +415,7 @@ impl<'a> Job<'a> {
                 return Ok(());
             }
             if self.is_cancelled() {
-                return self.halt();
+                return Box::pin(self.halt()).await;
             }
             if Box::pin(self.drive_workflow()).await? {
                 return Ok(());
@@ -399,7 +428,7 @@ impl<'a> Job<'a> {
             let guided = self.wants_guidance_turn()?;
             match Box::pin(self.step(guided)).await {
                 Ok(next) => self.transition(next)?,
-                Err(_) if self.is_cancelled() => return self.halt(),
+                Err(_) if self.is_cancelled() => return Box::pin(self.halt()).await,
                 Err(e) => self.stop(e).await?,
             }
         }
@@ -417,7 +446,7 @@ impl<'a> Job<'a> {
         };
         match Box::pin(self.drive_graph(run)).await {
             Ok(()) => {}
-            Err(_) if self.is_cancelled() => self.halt()?,
+            Err(_) if self.is_cancelled() => Box::pin(self.halt()).await?,
             Err(e) => self.stop(e).await?,
         }
         Ok(true)
@@ -426,27 +455,29 @@ impl<'a> Job<'a> {
     /// The job was told to stop. Either the ticket was cancelled, or new
     /// guidance came for its agent: then the job ends where it is, and the
     /// scheduler starts it again on its next poll with the guidance first.
-    fn halt(&mut self) -> Result<()> {
-        let stored = self.svc.store.get(self.ticket.id)?;
-        let cancelled = stored.as_ref().is_none_or(|t| t.state == State::Cancelled);
-        if !cancelled && !self.pending_guidance()?.is_empty() {
-            self.log("stopped the agent to give it the operator's guidance");
-            return self.event("INTERRUPTED", &json!({ "for": "guidance" }));
+    ///
+    /// Only a ticket stored as cancelled is cancelled: the stop may come
+    /// after the job already used what it was for, such as skipped checks.
+    async fn halt(&mut self) -> Result<()> {
+        let stored = self
+            .svc
+            .store
+            .get(self.ticket.id)?
+            .context("ticket vanished")?;
+        if stored.state == State::Cancelled {
+            return Box::pin(self.end_cancelled()).await;
         }
-        let skipped = self.ticket.state == State::Checking
-            && self.svc.store.wants_check_skip(self.ticket.id)?;
-        if !cancelled && skipped {
-            self.log("stopped the checks, which the operator skipped");
-            return self.event("INTERRUPTED", &json!({ "for": "skipped checks" }));
-        }
-        // The operator's cancel saved the stored ticket: record it on the
-        // job's copy, which has the progress the job made, at the stored
-        // version. A ticket changed again since then is a conflict.
-        if let Some(stored) = stored.filter(|t| t.state == State::Cancelled) {
-            self.ticket.version = stored.version;
-        }
-        self.transition(State::Cancelled)?;
-        sync_run(self.svc, &self.ticket)
+        let why = if !self.pending_guidance()?.is_empty() {
+            "guidance"
+        } else if self.ticket.state == State::Checking
+            && self.svc.store.wants_check_skip(self.ticket.id)?
+        {
+            "skipped checks"
+        } else {
+            "a request it already handled"
+        };
+        self.log(&format!("stopped for {why}; the scheduler starts it again"));
+        self.event("INTERRUPTED", &json!({ "for": why }))
     }
 
     /// Recreate a missing worktree (after cleanup or on a new machine).
@@ -484,7 +515,7 @@ impl<'a> Job<'a> {
     /// Turn a step error into a blocked or cancelled ticket; pass others on.
     async fn stop(&mut self, error: anyhow::Error) -> Result<()> {
         if error.is::<Cancelled>() {
-            return self.transition(State::Cancelled);
+            return Box::pin(self.halt()).await;
         }
         match error.downcast::<Blocked>() {
             Ok(Blocked(reason)) => self.block(&reason).await,
