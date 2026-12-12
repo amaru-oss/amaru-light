@@ -321,6 +321,10 @@ pub struct PinnedResource {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Ticket {
     pub id: i64,
+    /// The version of the stored row this copy was read at or last saved
+    /// as; kept in its own column, not in the ticket's JSON.
+    #[serde(skip)]
+    pub version: i64,
     pub repo: String,
     /// The number of what `kind` says: a GitHub issue or pull request, the
     /// number part of a Jira key, or an issue of another repository. Never

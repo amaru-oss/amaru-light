@@ -157,12 +157,9 @@ pub async fn answer(svc: &Services, id: i64, response: &Value, by: &str) -> Resu
         // the ticket blocked.
         crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
         unblock(&mut ticket);
-        svc.store.save(&ticket)?;
-        svc.store.event(
-            ticket.id,
-            "UNBLOCKED",
-            &json!({ "to": ticket.state, "by": by }),
-        )?;
+        let unblocked = json!({ "to": ticket.state, "by": by });
+        svc.store
+            .save_with_event(&mut ticket, None, "UNBLOCKED", &unblocked)?;
     }
     Ok(ticket)
 }

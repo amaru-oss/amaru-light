@@ -251,6 +251,12 @@ project's Workflows tab, and a live monitor for each run.
 - Each state transition is stored before its side effect, and side effects
   are idempotent, so a restart resumes where it stopped. Check results are
   saved per commit, so a restart does not run again the checks that passed.
+- A ticket row has a version that every save counts up. A save of a copy
+  read at an older version fails with `Conflict` (`src/db.rs`) instead of
+  undoing what someone else saved: a job that holds the ticket ends and
+  takes the stored ticket (an operator's cancel stands), and an operator's
+  action fails with "try again" (HTTP 409 on the web page). A state change
+  and its event are saved in one transaction (`Store::save_with_event`).
 - Transient errors retry with backoff and do not consume fix budgets.
 - No merges. Pushes only to branches the daemon created; a rebased branch
   is pushed with `--force-with-lease`.

@@ -241,7 +241,7 @@ fn enqueue_adopted(
         Some(mut t) => {
             t.push_to = push_to;
             if t.push_to.is_some() {
-                svc.store.save(&t)?;
+                svc.store.save(&mut t)?;
             }
             Ok(Claimed::Queued(setup(svc, t, false, agent)?))
         }
@@ -276,7 +276,7 @@ fn enqueue(
 fn setup(svc: &Services, mut ticket: Ticket, analyze: bool, agent: Option<&str>) -> Result<Ticket> {
     if analyze {
         ticket.goal = Goal::Analyze;
-        svc.store.save(&ticket)?;
+        svc.store.save(&mut ticket)?;
     }
     if let Some(agent) = agent {
         svc.store
@@ -300,12 +300,9 @@ async fn reopen(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     // A label left behind must not stop a person from unblocking.
     crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
     unblock(&mut ticket);
-    svc.store.save(&ticket)?;
-    svc.store.event(
-        ticket.id,
-        "UNBLOCKED",
-        &serde_json::json!({ "to": ticket.state }),
-    )?;
+    let unblocked = serde_json::json!({ "to": ticket.state });
+    svc.store
+        .save_with_event(&mut ticket, None, "UNBLOCKED", &unblocked)?;
     svc.wake.notify_one();
     Ok(ticket)
 }
@@ -335,13 +332,9 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
     ticket.reason = None;
     ticket.state = next;
     ticket.fix_rounds = 0;
-    svc.store.save(ticket)?;
-    svc.store.event(
-        ticket.id,
-        "REOPENED",
-        &serde_json::json!({ "to": next, "by": by }),
-    )?;
-    Ok(())
+    let reopened = serde_json::json!({ "to": next, "by": by });
+    svc.store
+        .save_with_event(ticket, None, "REOPENED", &reopened)
 }
 
 /// Give the ticket's agent directions in its own session. A blocked ticket
@@ -431,12 +424,9 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
     unblock(&mut ticket);
     ticket.state = State::Checking;
     ticket.self_reviewed = true;
-    svc.store.save(&ticket)?;
-    svc.store.event(
-        id,
-        "PUBLISH",
-        &serde_json::json!({ "by": by, "from": from }),
-    )?;
+    let published = serde_json::json!({ "by": by, "from": from });
+    svc.store
+        .save_with_event(&mut ticket, None, "PUBLISH", &published)?;
     svc.wake.notify_one();
     Ok(ticket)
 }
@@ -508,12 +498,9 @@ pub fn retry(svc: &Services, id: i64) -> Result<Ticket> {
             ticket.state = ticket.blocked_from.unwrap_or(State::Queued);
             ticket.blocked_from = None;
             ticket.reason = None;
-            svc.store.save(&ticket)?;
-            svc.store.event(
-                id,
-                "RETRIED",
-                &serde_json::json!({ "from": "CANCELLED", "to": ticket.state }),
-            )?;
+            let retried = serde_json::json!({ "from": "CANCELLED", "to": ticket.state });
+            svc.store
+                .save_with_event(&mut ticket, None, "RETRIED", &retried)?;
             svc.wake.notify_one();
             Ok(ticket)
         }
@@ -547,9 +534,9 @@ pub fn cancel(svc: &Services, id: i64) -> Result<Ticket> {
         bail!("ticket {id} is already {}", ticket.state);
     }
     ticket.state = State::Cancelled;
-    svc.store.save(&ticket)?;
+    let cancelled = serde_json::json!({ "by": "operator" });
     svc.store
-        .event(id, "CANCELLED", &serde_json::json!({ "by": "operator" }))?;
+        .save_with_event(&mut ticket, None, "CANCELLED", &cancelled)?;
     crate::lifecycle::sync_run(svc, &ticket)?;
     svc.wake.notify_one();
     Ok(ticket)
@@ -610,7 +597,7 @@ mod tests {
         let mut blocked = ticket.clone();
         blocked.state = State::Blocked;
         blocked.blocked_from = Some(State::Implementing);
-        fake.svc.store.save(&blocked).unwrap();
+        fake.svc.store.save(&mut blocked).unwrap();
         assert_eq!(
             resume(&fake.svc, ticket.id).await.unwrap().state,
             State::Implementing
@@ -691,7 +678,7 @@ mod tests {
         let mut cancelled = ticket.clone();
         cancelled.state = State::Cancelled;
         cancelled.blocked_from = Some(State::Implementing);
-        fake.svc.store.save(&cancelled).unwrap();
+        fake.svc.store.save(&mut cancelled).unwrap();
         let retried = retry(&fake.svc, ticket.id).unwrap();
         assert_eq!(retried.state, State::Implementing);
         assert_eq!(retried.blocked_from, None);
@@ -707,7 +694,7 @@ mod tests {
         let mut cancelled = ticket.clone();
         cancelled.state = State::Cancelled;
         cancelled.blocked_from = None;
-        fake.svc.store.save(&cancelled).unwrap();
+        fake.svc.store.save(&mut cancelled).unwrap();
         let retried = retry(&fake.svc, ticket.id).unwrap();
         assert_eq!(retried.state, State::Queued);
     }
@@ -725,21 +712,12 @@ mod tests {
     #[tokio::test]
     async fn refuses_to_retry_done_and_blocked_tickets() {
         let fake = Fake::new("").await;
-        let ticket = fake.claim(5).await;
-        let mut done = ticket.clone();
-        done.state = State::Done;
-        fake.svc.store.save(&done).unwrap();
-        assert!(retry(&fake.svc, ticket.id).is_err());
-
-        let mut blocked = ticket.clone();
-        blocked.state = State::Blocked;
-        fake.svc.store.save(&blocked).unwrap();
-        assert!(retry(&fake.svc, ticket.id).is_err());
-
-        let mut waiting = ticket.clone();
-        waiting.state = State::AwaitingReview;
-        fake.svc.store.save(&waiting).unwrap();
-        assert!(retry(&fake.svc, ticket.id).is_err());
+        let mut ticket = fake.claim(5).await;
+        for state in [State::Done, State::Blocked, State::AwaitingReview] {
+            ticket.state = state;
+            fake.svc.store.save(&mut ticket).unwrap();
+            assert!(retry(&fake.svc, ticket.id).is_err());
+        }
     }
 
     #[tokio::test]
@@ -799,7 +777,7 @@ mod tests {
         let ticket = fake.claim(5).await;
         let mut waiting = ticket.clone();
         waiting.state = State::AwaitingReview;
-        fake.svc.store.save(&waiting).unwrap();
+        fake.svc.store.save(&mut waiting).unwrap();
         guide(&fake.svc, ticket.id, "fix the tests", "op")
             .await
             .unwrap();
@@ -817,7 +795,7 @@ mod tests {
         let mut blocked = ticket.clone();
         blocked.state = State::Blocked;
         blocked.blocked_from = Some(State::Implementing);
-        fake.svc.store.save(&blocked).unwrap();
+        fake.svc.store.save(&mut blocked).unwrap();
         let t = guide(&fake.svc, ticket.id, "try again", "op")
             .await
             .unwrap();
@@ -835,7 +813,7 @@ mod tests {
         let ticket = fake.claim(5).await;
         let mut checking = ticket.clone();
         checking.state = State::Checking;
-        fake.svc.store.save(&checking).unwrap();
+        fake.svc.store.save(&mut checking).unwrap();
         skip_checks(&fake.svc, ticket.id, "op").await.unwrap();
         let ids = drain_wake_ids(&fake.svc);
         assert!(
@@ -851,7 +829,7 @@ mod tests {
         let mut cancelled = ticket.clone();
         cancelled.state = State::Cancelled;
         cancelled.blocked_from = Some(State::Implementing);
-        fake.svc.store.save(&cancelled).unwrap();
+        fake.svc.store.save(&mut cancelled).unwrap();
         retry(&fake.svc, ticket.id).unwrap();
         let ids = drain_wake_ids(&fake.svc);
         assert!(ids.is_empty(), "retry uses bare notify, not queue_wake");

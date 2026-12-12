@@ -56,9 +56,10 @@ impl ApiError {
         Self(status, message)
     }
 
-    /// Invalid input, or a conflict when something still uses the item.
+    /// Invalid input, or a conflict when something still uses the item or
+    /// the ticket changed while the action ran.
     pub(super) fn rejected(error: &anyhow::Error) -> Self {
-        let status = if error.downcast_ref::<InUse>().is_some() {
+        let status = if is_conflict(error) {
             StatusCode::CONFLICT
         } else {
             StatusCode::UNPROCESSABLE_ENTITY
@@ -81,11 +82,15 @@ impl ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
-        if error.downcast_ref::<InUse>().is_some() {
+        if is_conflict(&error) {
             return Self::rejected(&error);
         }
         Self(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}"))
     }
+}
+
+fn is_conflict(error: &anyhow::Error) -> bool {
+    error.is::<InUse>() || error.is::<crate::db::Conflict>()
 }
 
 impl IntoResponse for ApiError {

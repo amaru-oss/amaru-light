@@ -242,7 +242,7 @@ async fn poll_review_skips_already_seen_feedback() {
     // back to AwaitingReview with the addressing_feedback still set.
     ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
     ticket.state = State::AwaitingReview;
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
 
     // Second poll with the same feedback: should NOT transition again.
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
@@ -550,6 +550,28 @@ async fn works_without_permission_to_label_issues() {
     assert!(last.contains(&format!("amaru unblock {}", ticket.id)));
     let events = fake.svc.store.events(ticket.id, 0).unwrap();
     assert!(events.iter().any(|e| e.kind == "LABEL_SKIPPED"));
+}
+
+#[tokio::test]
+async fn a_cancel_during_an_agent_turn_is_not_undone_by_the_job() {
+    let fake = Fake::new("").await;
+    let ticket = fake.claim(1).await;
+    let id = ticket.id;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    let operator = async {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while fake.svc.store.get(id).unwrap().unwrap().state != State::Implementing {
+            assert!(std::time::Instant::now() < deadline, "never implemented");
+            tokio::task::yield_now().await;
+        }
+        crate::actions::cancel(&fake.svc, id).unwrap();
+    };
+    let (driven, ()) = tokio::join!(Box::pin(job.drive()), operator);
+    driven.unwrap();
+    assert_eq!(job.ticket().state, State::Cancelled);
+    let stored = fake.svc.store.get(id).unwrap().unwrap();
+    assert_eq!(stored.state, State::Cancelled);
+    assert!(fake.forge.state().prs.is_empty());
 }
 
 #[tokio::test]
@@ -1171,7 +1193,7 @@ async fn unblocking_a_failed_rebase_push_forces_it() {
     let mut ticket = review_turn_only(&fake, ticket).await;
     ticket.lease = None;
     ticket.state = State::Publishing;
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert!(pushed_onto_main(&fake, &branch).await);
@@ -1217,7 +1239,7 @@ async fn stale_lease_is_cleared_on_push_failure() {
     assert!(ticket.lease.is_some());
     move_upstream_branch(&fake, &branch).await;
     ticket.state = State::Publishing;
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     // First attempt: the push fails because the lease is stale.
     let mut job = Job::new(&fake.svc, ticket, None).unwrap();
     assert!(job.drive().await.is_err());
@@ -1288,7 +1310,7 @@ async fn refuses_to_publish_a_ticket_without_work() {
     );
     ticket.state = State::Blocked;
     ticket.blocked_from = Some(State::Preparing);
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     assert!(
         crate::actions::publish(&fake.svc, ticket.id, "web")
             .await
@@ -1363,7 +1385,7 @@ async fn stopped_while_checking(fake: &Fake, mut ticket: Ticket, failure: bool) 
     }
     ticket.checks = Some(Box::new(progress));
     ticket.state = State::Checking;
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     ticket
 }
 

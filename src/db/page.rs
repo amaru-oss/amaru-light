@@ -137,21 +137,21 @@ impl Store {
         let limit = bind(&mut args, Sql::Integer(limit));
         let offset = bind(&mut args, Sql::Integer(offset));
         let sql = format!(
-            "SELECT data, created_at, updated_at FROM tickets WHERE {clause}
+            "SELECT data, version, created_at, updated_at FROM tickets WHERE {clause}
              ORDER BY {} LIMIT {limit} OFFSET {offset}",
             order(query)
         );
-        let rows: Vec<(String, String, String)> = self.with(|c| {
+        let rows: Vec<(String, i64, String, String)> = self.with(|c| {
             let mut stmt = c.prepare(&sql)?;
             let rows = stmt.query_map(params_from_iter(args), |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })?;
         rows.into_iter()
-            .map(|(data, created_at, updated_at)| {
+            .map(|(data, version, created_at, updated_at)| {
                 Ok(Listed {
-                    ticket: decode(&data)?,
+                    ticket: decode(&data, version)?,
                     created_at,
                     updated_at,
                 })

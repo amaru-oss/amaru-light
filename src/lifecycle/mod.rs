@@ -17,7 +17,7 @@ mod steps;
 mod turn;
 
 use crate::{
-    db::{AgentScope, Store, now},
+    db::{AgentScope, Conflict, Store, now},
     forge::{Forge, ForkError, Target, TicketSource},
     login::SignIns,
     process::Cancel,
@@ -313,8 +313,8 @@ impl<'a> Job<'a> {
         self.ticket.base_ref().context("ticket has no base")
     }
 
-    fn save(&self) -> Result<()> {
-        self.svc.store.save(&self.ticket)
+    fn save(&mut self) -> Result<()> {
+        self.svc.store.save(&mut self.ticket)
     }
 
     fn event(&self, kind: &str, payload: &serde_json::Value) -> Result<()> {
@@ -347,8 +347,11 @@ impl<'a> Job<'a> {
             self.log(&format!("{from} -> {next}"));
         }
         self.ticket.state = next;
-        self.save()?;
-        self.event("STATE", &json!({ "from": from, "to": next }))
+        let run = self.step.map(|(run, step)| (run, Some(step)));
+        let payload = json!({ "from": from, "to": next });
+        self.svc
+            .store
+            .save_with_event(&mut self.ticket, run, "STATE", &payload)
     }
 
     fn is_cancelled(&self) -> bool {
@@ -357,6 +360,24 @@ impl<'a> Job<'a> {
 
     /// Run steps until the ticket waits for a review, a human, or is done.
     pub async fn drive(&mut self) -> Result<()> {
+        match Box::pin(self.run_steps()).await {
+            Err(e) if e.is::<Conflict>() => self.give_way(&e),
+            other => other,
+        }
+    }
+
+    /// Someone else saved the ticket while the job held it, such as an
+    /// operator who cancelled it: their change stands. The job takes the
+    /// ticket as stored and ends; the scheduler starts it again if the
+    /// ticket still needs work.
+    fn give_way(&mut self, conflict: &anyhow::Error) -> Result<()> {
+        self.log(&format!("{conflict:#}; stopping to let that change stand"));
+        let stored = self.svc.store.get(self.ticket.id)?;
+        self.ticket = stored.context("ticket vanished")?;
+        Ok(())
+    }
+
+    async fn run_steps(&mut self) -> Result<()> {
         while self.ticket.state.needs_slot() {
             if self
                 .worker
@@ -407,7 +428,7 @@ impl<'a> Job<'a> {
     /// scheduler starts it again on its next poll with the guidance first.
     fn halt(&mut self) -> Result<()> {
         let stored = self.svc.store.get(self.ticket.id)?;
-        let cancelled = stored.is_none_or(|t| t.state == State::Cancelled);
+        let cancelled = stored.as_ref().is_none_or(|t| t.state == State::Cancelled);
         if !cancelled && !self.pending_guidance()?.is_empty() {
             self.log("stopped the agent to give it the operator's guidance");
             return self.event("INTERRUPTED", &json!({ "for": "guidance" }));
@@ -417,6 +438,12 @@ impl<'a> Job<'a> {
         if !cancelled && skipped {
             self.log("stopped the checks, which the operator skipped");
             return self.event("INTERRUPTED", &json!({ "for": "skipped checks" }));
+        }
+        // The operator's cancel saved the stored ticket: record it on the
+        // job's copy, which has the progress the job made, at the stored
+        // version. A ticket changed again since then is a conflict.
+        if let Some(stored) = stored.filter(|t| t.state == State::Cancelled) {
+            self.ticket.version = stored.version;
         }
         self.transition(State::Cancelled)?;
         sync_run(self.svc, &self.ticket)

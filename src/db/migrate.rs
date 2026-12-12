@@ -9,7 +9,14 @@ use rusqlite::Connection;
 
 /// Migration `n` (from 1) is `MIGRATIONS[n - 1]`. Never edit a migration
 /// that shipped: add another.
-const MIGRATIONS: &[&str] = &[WORKFLOWS, CONFIGURATION, SESSION_COSTS, CRON, TICKET_KINDS];
+const MIGRATIONS: &[&str] = &[
+    WORKFLOWS,
+    CONFIGURATION,
+    SESSION_COSTS,
+    CRON,
+    TICKET_KINDS,
+    TICKET_VERSION,
+];
 
 /// Project workflows: definitions, versions, runs, steps and the people
 /// they wait for.
@@ -172,6 +179,12 @@ UPDATE tickets SET kind = 'pull_request'
 UPDATE tickets SET kind = 'jira'
     WHERE kind IS NULL AND json_extract(data, '$.key') IS NOT NULL;
 UPDATE tickets SET data = json_set(data, '$.kind', kind) WHERE kind IS NOT NULL;
+";
+
+/// The version of each ticket row, counted up by every save: a save of a
+/// copy read at an older version is refused (see `Store::save`).
+const TICKET_VERSION: &str = "
+ALTER TABLE tickets ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
 ";
 
 /// Bring the schema up to date.
