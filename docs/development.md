@@ -61,7 +61,8 @@ The crates follow the lint configuration of
 - `tests/amaru_cli.rs` runs the command line end to end.
 - `tests/serve.rs` runs `amaru serve` end to end: the real daemon, `gh` and
   Git against `simhub/`, a small stateful stand-in for the GitHub API backed
-  by bare Git repositories, and `simhub-agent`, a scripted agent CLI that
+  by bare Git repositories (with a Jira REST API under `/jira` for Jira
+  projects), and `simhub-agent`, a scripted agent CLI that
   answers like Claude Code, Codex, IBM Bob or OpenCode (it tells which from
   its arguments) and follows a per-test `scenario.json` (see the comment at
   the top of `simhub/src/bin/simhub-agent.rs`). It logs every turn, and a

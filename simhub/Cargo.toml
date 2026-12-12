@@ -2,7 +2,7 @@
 name = "simhub"
 version = "0.2.0-dev"
 edition = "2024"
-description = "Stand-ins for the GitHub API and an agent CLI, for Amaru Light's integration tests"
+description = "Stand-ins for the GitHub and Jira APIs and an agent CLI, for Amaru Light's integration tests"
 license = "Apache-2.0"
 publish = false
 

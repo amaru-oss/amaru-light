@@ -123,6 +123,8 @@ pub struct State {
     pub reactions: Vec<(String, String)>,
     /// Requests to fail, in the order they were added.
     pub faults: Vec<Fault>,
+    /// Jira issues, served under `/jira`.
+    pub jira: Vec<crate::jira::JiraIssue>,
 }
 
 impl State {

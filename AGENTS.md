@@ -17,7 +17,7 @@ built in Rust with a React/TypeScript web interface.
 | `web/` | React/TypeScript web page (TanStack Router, Query, Tailwind CSS, Radix UI) |
 | `guard/` | `amaru-guard` crate: prompt injection classifier (ONNX Runtime) |
 | `bot/` | `amaru-bot` crate: runs coding bots in containers |
-| `simhub/` | `simhub` crate (tests only): a stand-in for the GitHub API and `simhub-agent`, a scripted agent CLI, that `make itest` runs `amaru serve` against |
+| `simhub/` | `simhub` crate (tests only): a stand-in for the GitHub and Jira APIs and `simhub-agent`, a scripted agent CLI, that `make itest` runs `amaru serve` against |
 | `prompts/` | Prompt templates compiled into the binary |
 | `docs/` | Developer documentation (architecture, development, releasing) |
 | `examples/` | Example configuration files (loaded by tests) |

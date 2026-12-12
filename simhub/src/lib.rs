@@ -12,11 +12,16 @@
 //! `api.github.localhost`) and `HTTP_PROXY` set to [`Simhub::proxy`]. Git
 //! reaches the repositories under [`Simhub::remotes`] through
 //! `url.<remotes>.insteadOf=https://github.com/`.
+//!
+//! It also serves a small Jira (REST API version 2) under [`Simhub::jira_url`],
+//! for projects whose tickets come from Jira.
 
 mod api;
 mod git;
+mod jira;
 mod model;
 
+pub use jira::JiraIssue;
 pub use model::{CheckRun, Comment, Fault, Item, Pr};
 
 use anyhow::{Context, Result, bail};
@@ -222,6 +227,22 @@ impl Simhub {
     /// The reactions added so far: (node id, content).
     pub fn reactions(&self) -> Vec<(String, String)> {
         self.hub.lock().reactions.clone()
+    }
+
+    /// The base URL of the Jira stand-in, for a project's `jira.url`.
+    pub fn jira_url(&self) -> String {
+        format!("http://{}/jira", self.addr)
+    }
+
+    /// Create a Jira issue.
+    pub fn add_jira_issue(&self, issue: JiraIssue) {
+        self.hub.lock().jira.push(issue);
+    }
+
+    /// A Jira issue as simhub holds it.
+    pub fn jira_issue(&self, key: &str) -> Option<JiraIssue> {
+        let state = self.hub.lock();
+        state.jira.iter().find(|i| i.key == key).cloned()
     }
 
     /// Every request so far, as `METHOD /path?query`.

@@ -21,12 +21,13 @@ pub fn router(hub: Arc<Hub>) -> Router {
 }
 
 /// A request, read.
-struct Req {
-    method: Method,
-    segs: Vec<String>,
-    query: BTreeMap<String, String>,
-    body: Value,
-    login: String,
+pub struct Req {
+    pub method: Method,
+    pub segs: Vec<String>,
+    pub query: BTreeMap<String, String>,
+    pub body: Value,
+    /// Empty for a request without a token (Jira allows reading so).
+    pub login: String,
 }
 
 impl Req {
@@ -39,9 +40,9 @@ impl Req {
 }
 
 /// An answer: a status and JSON.
-type Answer = (StatusCode, Value);
+pub type Answer = (StatusCode, Value);
 
-fn fail(status: StatusCode, message: &str) -> Answer {
+pub fn fail(status: StatusCode, message: &str) -> Answer {
     let docs = "https://docs.github.com/rest";
     (
         status,
@@ -49,7 +50,7 @@ fn fail(status: StatusCode, message: &str) -> Answer {
     )
 }
 
-fn not_found() -> Answer {
+pub fn not_found() -> Answer {
     fail(StatusCode::NOT_FOUND, "Not Found")
 }
 
@@ -65,23 +66,35 @@ async fn handle(
         uri.path_and_query().map_or("/", |p| p.as_str())
     );
     hub.lock().requests.push(line.clone());
-    let Some(login) = caller(&hub, &headers) else {
+    let jira = uri.path().starts_with("/jira/");
+    let login = caller(&hub, &headers);
+    if login.is_none() && (!jira || headers.contains_key("authorization")) {
         return json_response(fail(StatusCode::UNAUTHORIZED, "Bad credentials"));
-    };
+    }
     let fault = hub.lock().fault(method.as_str(), uri.path());
     if let Some(fault) = fault.as_ref().filter(|f| !f.after) {
         return json_response(faulted(fault));
     }
-    let req = read(method, &uri, &body, login);
-    let answer = match dispatch(&hub, &req).await {
+    let req = read(method, &uri, &body, login.unwrap_or_default());
+    let answer = route(&hub, &req, jira, line).await;
+    json_response(fault.as_ref().map_or(answer, faulted))
+}
+
+/// The answer of a request, recorded as unknown when it has no route.
+async fn route(hub: &Hub, req: &Req, jira: bool, line: String) -> Answer {
+    let routed = if jira {
+        Ok(crate::jira::dispatch(hub, req))
+    } else {
+        dispatch(hub, req).await
+    };
+    match routed {
         Ok(Some(answer)) => answer,
         Ok(None) => {
             hub.lock().unknown.push(line);
             not_found()
         }
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
-    };
-    json_response(fault.as_ref().map_or(answer, faulted))
+    }
 }
 
 /// The answer of a request that `fault` makes fail.

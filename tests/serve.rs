@@ -7,7 +7,7 @@
 //! they are ignored by `cargo test`; run them with `make itest`.
 
 use serde_json::{Value, json};
-use simhub::{Comment, Fault, Item, Simhub};
+use simhub::{Comment, Fault, Item, JiraIssue, Simhub};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -16,6 +16,7 @@ use std::{
 use tokio::process::{Child, Command};
 
 const BOT_TOKEN: &str = "bot-token";
+const JIRA_TOKEN: &str = "jira-token";
 
 /// What the host may set that must not reach the daemon.
 const UNSET: [&str; 12] = [
@@ -37,11 +38,14 @@ const UNSET: [&str; 12] = [
 struct Setup {
     driver: &'static str,
     check: &'static str,
+    /// More of the project file; `{jira}` stands for simhub's Jira URL.
+    project: &'static str,
 }
 
 const DEFAULT: Setup = Setup {
     driver: "claude",
     check: "test -f feature.txt",
+    project: "",
 };
 
 /// A running `amaru serve`, the simhub it talks to and the scripted agent.
@@ -60,11 +64,12 @@ impl World {
         let hub = Simhub::start(dir.path()).await.unwrap();
         hub.add_user("me", "me-token");
         hub.add_user("bot", BOT_TOKEN);
+        hub.add_user("jira-bot", JIRA_TOKEN);
         hub.create_repo("me/app", &[("README", "hi\n")])
             .await
             .unwrap();
         let port = free_port();
-        write_files(dir.path(), port, setup);
+        write_files(dir.path(), port, setup, &hub.jira_url());
         Self {
             dir,
             hub,
@@ -232,6 +237,7 @@ fn isolate(command: &mut Command, root: &Path, hub: &Simhub) {
         ("SIMHUB_AGENT", agent.as_str()),
         ("GH_HOST", "github.localhost"),
         ("GH_TOKEN", BOT_TOKEN),
+        ("JIRA_TOKEN", JIRA_TOKEN),
         ("GH_CONFIG_DIR", gh_config.as_str()),
         ("GH_NO_UPDATE_NOTIFIER", "1"),
         ("GH_PROMPT_DISABLED", "1"),
@@ -252,7 +258,7 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-fn write_files(root: &Path, port: u16, setup: &Setup) {
+fn write_files(root: &Path, port: u16, setup: &Setup, jira: &str) {
     std::fs::create_dir_all(root.join("home")).unwrap();
     std::fs::create_dir_all(root.join("agent")).unwrap();
     let driver = setup.driver;
@@ -264,8 +270,9 @@ fn write_files(root: &Path, port: u16, setup: &Setup) {
     std::fs::write(root.join("daemon.yaml"), daemon).unwrap();
     let project = format!(
         "repo: me/app\nfork: bot/app\nagent: {driver}\nintake: {{labels: [amaru]}}\n\
-         review: {{reviewers: [me]}}\nchecks:\n  - {{name: check, run: \"{}\"}}\n",
-        setup.check.replace("{root}", &root.display().to_string())
+         review: {{reviewers: [me]}}\nchecks:\n  - {{name: check, run: \"{}\"}}\n{}",
+        setup.check.replace("{root}", &root.display().to_string()),
+        setup.project.replace("{jira}", jira)
     );
     std::fs::write(root.join("project.yaml"), project).unwrap();
 }
@@ -593,5 +600,115 @@ async fn opens_one_pull_request_when_github_loses_the_answer() {
 
     let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
     opened_from_the_fork(&world, number, &ticket).await;
+    check_invariants(&world);
+}
+
+const JIRA: &str = "jira: {url: \"{jira}\", project: APP}\n";
+
+/// A Jira project, started with `jira_start`.
+async fn jira_world(project: &'static str) -> World {
+    let setup = Setup { project, ..DEFAULT };
+    jira_start(World::new(&setup).await)
+}
+
+/// Give `world` `APP-1`, labelled for the bot, and GitHub's own issue #1,
+/// which has nothing to do with it; then start the daemon.
+fn jira_start(mut world: World) -> World {
+    let github_one = world.hub.open_issue("me/app", issue("A GitHub issue", &[]));
+    assert_eq!(github_one.unwrap(), 1);
+    world.hub.add_jira_issue(JiraIssue {
+        key: "APP-1".into(),
+        summary: "Add a feature".into(),
+        description: "Please add it, says Jira".into(),
+        labels: vec!["amaru".into()],
+        ..JiraIssue::default()
+    });
+    world.start();
+    world
+}
+
+/// The pull request for `APP-1`: from the fork, naming the Jira issue and
+/// closing nothing on GitHub. Gives back its number.
+fn jira_pull_request(world: &World) -> u64 {
+    let pulls = world.hub.pulls("me/app");
+    assert_eq!(pulls.len(), 1, "{pulls:#?}");
+    assert_eq!(pulls[0].pr.as_ref().unwrap().head_repo, "bot/app");
+    let body = &pulls[0].body;
+    assert!(body.starts_with("Fixes [APP-1]("), "{body}");
+    pulls[0].number
+}
+
+/// GitHub's #1 is as it was: the ticket's number is not an issue there.
+fn github_one_untouched(world: &World) {
+    let one = world.hub.item("me/app", 1).unwrap();
+    assert!(
+        one.open && one.comments.is_empty() && one.labels.is_empty(),
+        "{one:#?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn takes_a_jira_issue_to_a_merged_pull_request() {
+    let world = jira_world(JIRA).await;
+    world.wait_for(1, "AWAITING_REVIEW").await;
+    let pr = jira_pull_request(&world);
+    let prompt = world.turns()[0]["prompt"].as_str().unwrap().to_owned();
+    assert!(prompt.contains("Please add it, says Jira"), "{prompt}");
+    let comments = world.hub.jira_issue("APP-1").unwrap().comments;
+    assert!(!comments.is_empty(), "the bot tells Jira");
+    assert!(
+        comments.iter().all(|c| c.user == "jira-bot"),
+        "{comments:#?}"
+    );
+    let pr_url = format!("me/app/pull/{pr}");
+    assert!(
+        comments.iter().any(|c| c.body.contains(&pr_url)),
+        "{comments:#?}"
+    );
+
+    world.hub.merge("me/app", pr).await.unwrap();
+    world.wait_for(1, "DONE").await;
+    github_one_untouched(&world);
+    check_invariants(&world);
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn reads_a_public_jira_without_a_token() {
+    let world =
+        jira_world("jira: {url: \"{jira}\", project: APP, token_env: NO_JIRA_TOKEN}\n").await;
+    world.wait_for(1, "AWAITING_REVIEW").await;
+    jira_pull_request(&world);
+    assert!(world.hub.jira_issue("APP-1").unwrap().comments.is_empty());
+    let requests = world.hub.requests();
+    let posted = requests
+        .iter()
+        .filter(|r| r.starts_with("POST") && r.contains("/jira/"));
+    assert_eq!(posted.count(), 0, "{requests:#?}");
+    github_one_untouched(&world);
+    check_invariants(&world);
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_jira_that_refuses_comments_does_not_stop_the_work() {
+    let setup = Setup {
+        project: JIRA,
+        ..DEFAULT
+    };
+    let world = World::new(&setup).await;
+    world.hub.fail(Fault {
+        method: "POST".into(),
+        path: "/jira/rest/api/2/issue/APP-1/comment".into(),
+        status: 403,
+        after: false,
+        times: u32::MAX,
+    });
+    let world = jira_start(world);
+    world.wait_for(1, "AWAITING_REVIEW").await;
+    jira_pull_request(&world);
+    assert!(world.hub.jira_issue("APP-1").unwrap().comments.is_empty());
+    github_one_untouched(&world);
     check_invariants(&world);
 }
