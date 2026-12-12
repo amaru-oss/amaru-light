@@ -71,8 +71,13 @@ The crates follow the lint configuration of
   repositories through `url.<simhub remotes>.insteadOf=https://github.com/`.
   These tests need `gh`, Git 2.38 or later and the simhub-agent binary, so
   `cargo test` skips them; run them with `make itest`, which builds the agent
-  first. A test fails on any GitHub call simhub has no
-  route for: give simhub the route when Amaru starts making a new call.
+  first. A test plays the people around the bot through simhub's own
+  methods: reviews, line and issue comments, a push to `main` by someone
+  else, a merge, and `fail` to make chosen requests fail before or after
+  GitHub would have acted on them. It can also kill the daemon and start it
+  again. Each scenario ends with `check_invariants`: simhub had a route for
+  every call (give it one when Amaru starts making a new call), no head has
+  two open pull requests, and the bot never posts the same comment twice.
 - `src/testing.rs` holds the shared test doubles: an in-memory forge, a
   scripted agent CLI and local Git remotes. The tests need no credentials
   and no network. The forge keeps GitHub's rules where they matter: its

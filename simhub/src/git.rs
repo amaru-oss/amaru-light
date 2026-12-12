@@ -114,3 +114,35 @@ pub async fn seed(work: &Path, bare: &Path, files: &[(&str, &str)]) -> Result<()
     std::fs::remove_dir_all(work)?;
     Ok(())
 }
+
+/// Commit `files` on `branch` of the bare repository `bare`, as a person
+/// pushing from a clone in the scratch folder `work`, which is removed after.
+pub async fn push_files(
+    work: &Path,
+    bare: &Path,
+    branch: &str,
+    files: &[(&str, &str)],
+    message: &str,
+) -> Result<String> {
+    let parent = work.parent().context("scratch path has no parent")?;
+    let (source, dest) = (bare.to_string_lossy(), work.to_string_lossy());
+    git(parent, &["clone", "-q", "-b", branch, &source, &dest]).await?;
+    for (name, content) in files {
+        std::fs::write(work.join(name), content)?;
+    }
+    git(work, &["add", "-A"]).await?;
+    let commit = [
+        "-c",
+        "user.name=someone",
+        "-c",
+        "user.email=someone@example.com",
+        "commit",
+        "-qm",
+        message,
+    ];
+    git(work, &commit).await?;
+    git(work, &["push", "-q", "origin", branch]).await?;
+    let sha = git(work, &["rev-parse", "HEAD"]).await?;
+    std::fs::remove_dir_all(work)?;
+    Ok(sha)
+}

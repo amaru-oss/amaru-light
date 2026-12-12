@@ -11,7 +11,7 @@
 //! "run": ["sh command"], "result": {...}, "stall": 40, "fail": "message",
 //! "exit": 2}]}`. The n-th turn of a kind takes the n-th scenario turn with
 //! that `when`. Every turn is logged to `turns.jsonl` in the same folder
-//! (kind, driver, arguments, the first line of the prompt). A prompt of no
+//! (kind, driver, arguments, the prompt). A prompt of no
 //! known kind is logged as `unknown` and fails the turn, so that a test sees
 //! it instead of a silent default.
 
@@ -76,8 +76,9 @@ const KINDS: &[(&str, &str)] = &[
     ("You are writing tests", "tests"),
     ("You are working on issue", "implement"),
     ("project check", "fix_checks"),
-    ("Rebase", "rebase"),
+    // Before "Rebase": a conflict in the feedback asks for a rebase too.
     ("received this feedback", "address_review"),
+    ("Rebase", "rebase"),
     ("must hold only your change", "stray_files"),
 ];
 
@@ -104,7 +105,7 @@ async fn main() -> Result<()> {
     if let Some(code) = stop_early(driver, &session, kind, &turn).await? {
         std::process::exit(code);
     }
-    act(kind, &turn).await?;
+    act(kind, &turn, &prompt).await?;
     emit(driver, &session, None);
     Ok(())
 }
@@ -177,7 +178,7 @@ fn log_turn(
         "driver": driver.name(),
         "args": args,
         "cwd": std::env::current_dir()?.display().to_string(),
-        "prompt": prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default(),
+        "prompt": prompt,
     });
     let mut file = std::fs::OpenOptions::new()
         .create(true)
@@ -200,7 +201,7 @@ fn scenario_turn(dir: &Path, kind: &str, nth: usize) -> Result<Value> {
 }
 
 /// Change the worktree, commit, and write `.amaru/result.json`.
-async fn act(kind: &str, turn: &Value) -> Result<()> {
+async fn act(kind: &str, turn: &Value, prompt: &str) -> Result<()> {
     let mut files: Vec<(String, String)> = turn["files"]
         .as_object()
         .map(|m| {
@@ -221,16 +222,28 @@ async fn act(kind: &str, turn: &Value) -> Result<()> {
     let result = turn
         .get("result")
         .cloned()
-        .unwrap_or_else(|| default_result(kind));
+        .unwrap_or_else(|| default_result(kind, prompt));
     std::fs::write(".amaru/result.json", with_files(result).await?.to_string())?;
     Ok(())
 }
+
+/// Who the scenario's commands commit as, whatever Git config they find.
+const IDENTITY: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "agent"),
+    ("GIT_AUTHOR_EMAIL", "agent@example.com"),
+    ("GIT_COMMITTER_NAME", "agent"),
+    ("GIT_COMMITTER_EMAIL", "agent@example.com"),
+];
 
 /// The scenario's shell commands, in the worktree.
 async fn run_commands(turn: &Value) -> Result<()> {
     let commands = turn["run"].as_array().into_iter().flatten();
     for command in commands.filter_map(Value::as_str) {
-        let status = Command::new("sh").args(["-c", command]).status().await?;
+        let status = Command::new("sh")
+            .args(["-c", command])
+            .envs(IDENTITY)
+            .status()
+            .await?;
         if !status.success() {
             bail!("scenario command failed: {command}");
         }
@@ -268,12 +281,27 @@ async fn commit(kind: &str) -> Result<()> {
     Ok(())
 }
 
-fn default_result(kind: &str) -> Value {
-    if kind == "step" {
-        json!({ "contract": 2, "outcome": "completed", "summary": "Did the step" })
-    } else {
-        json!({ "status": "done", "summary": format!("Did the {kind} turn"), "complete": true })
+fn default_result(kind: &str, prompt: &str) -> Value {
+    match kind {
+        "step" => json!({ "contract": 2, "outcome": "completed", "summary": "Did the step" }),
+        "address_review" => {
+            let replies: Vec<Value> = feedback_ids(prompt)
+                .map(|id| json!({ "thread_id": id, "body": format!("Addressed {id}") }))
+                .collect();
+            json!({ "status": "done", "summary": "Addressed the feedback", "complete": true, "replies": replies })
+        }
+        _ => {
+            json!({ "status": "done", "summary": format!("Did the {kind} turn"), "complete": true })
+        }
     }
+}
+
+/// The ids of the feedback items a review prompt lists (``- id `X` ``).
+fn feedback_ids(prompt: &str) -> impl Iterator<Item = &str> {
+    prompt
+        .lines()
+        .filter_map(|l| l.strip_prefix("- id `"))
+        .filter_map(|l| l.split('`').next())
 }
 
 /// Add the files the branch changes, unless the scenario listed them.
