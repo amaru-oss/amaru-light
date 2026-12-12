@@ -189,6 +189,8 @@ pub struct ForgeState {
     /// Issues that do not exist: fetching them or their comments fails, as
     /// GitHub answers 404.
     pub missing: Vec<u64>,
+    /// PRs retargeted to a new base, as `(pr_number, new_base)`.
+    pub retargets: Vec<(u64, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -210,7 +212,10 @@ impl FakeForge {
     /// base branch of the upstream repository with a merge commit, and the
     /// issues its body closes are closed.
     pub async fn merge(&self) {
-        let index = self.latest();
+        self.merge_at(self.latest()).await;
+    }
+    /// Merge a specific pull request by its index in `prs`.
+    pub async fn merge_at(&self, index: usize) {
         let (pr, target, remotes) = {
             let state = self.state();
             let target = state.pr_states[index].target.clone();
@@ -482,6 +487,12 @@ impl Forge for FakeForge {
             "Resource not accessible by integration"
         );
         state.reactions.push(to.id.clone());
+        Ok(())
+    }
+    async fn retarget_pr(&self, _: &str, pr_number: u64, new_base: &str) -> Result<()> {
+        self.state()
+            .retargets
+            .push((pr_number, new_base.to_owned()));
         Ok(())
     }
     async fn prs_for_issue(&self, _: &str, issue_number: u64) -> Result<Vec<PullRequest>> {
