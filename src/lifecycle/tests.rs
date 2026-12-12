@@ -295,7 +295,7 @@ async fn finishes_when_the_pull_request_is_merged() {
     let fake = Fake::new("").await;
     let ticket = drive(&fake, fake.claim(1).await).await;
     let worktree = ticket.worktree.clone().unwrap();
-    fake.forge.merge();
+    fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::Done);
     assert!(!worktree.exists());
@@ -916,7 +916,7 @@ async fn rebases_a_conflicting_pull_request_on_its_own() {
     let ticket = drive(&fake, fake.claim(1).await).await;
     let branch = ticket.branch.clone().unwrap();
     fake.upstream_commit("feature.txt", "theirs\n").await;
-    fake.forge.state().mergeable = Some(false);
+    fake.forge.set_mergeable(Some(false));
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::AddressingReview);
     let ticket = drive(&fake, ticket).await;
@@ -933,7 +933,7 @@ async fn rebases_a_conflicting_pull_request_on_its_own() {
 async fn leaves_conflicts_alone_without_respond() {
     let fake = Fake::with_project("", "review: {reviewers: [me], respond: false}\n").await;
     let ticket = drive(&fake, fake.claim(1).await).await;
-    fake.forge.state().mergeable = Some(false);
+    fake.forge.set_mergeable(Some(false));
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::AwaitingReview);
 }
@@ -1641,7 +1641,7 @@ async fn guidance_refuses_a_done_ticket_with_a_merged_pr() {
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::AwaitingReview);
     assert!(ticket.pr_number.is_some());
-    fake.forge.merge();
+    fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::Done);
     let err = crate::actions::guide(&fake.svc, ticket.id, "Add a footer", "web")
@@ -1692,7 +1692,7 @@ async fn undelivered_guidance_expires_on_merge() {
         .store
         .add_guidance(ticket.id, "web", "one more thing", None)
         .unwrap();
-    fake.forge.merge();
+    fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::Done);
     assert!(has_event(&fake, &ticket, "GUIDANCE_EXPIRED"));

@@ -5,7 +5,7 @@ use crate::{
     db::Store,
     forge::{
         Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, PullRequest, Reaction,
-        RefKind, ResolvedRef, Selector, Target, TicketSource,
+        RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes,
     },
     lifecycle::Services,
     process,
@@ -135,16 +135,31 @@ pub enum Ending {
     Closed,
 }
 
+/// What the forge knows of one pull request besides what was asked for.
+#[derive(Clone, Debug, Default)]
+pub struct PrState {
+    pub ending: Ending,
+    /// Whether the pull request can merge into its base: `Some(false)`
+    /// when it conflicts, `None` while GitHub has not computed it.
+    pub mergeable: Option<bool>,
+    /// Where the pull request was opened, for those Amaru opened.
+    pub target: Option<Target>,
+}
+
 #[derive(Debug, Default)]
 pub struct ForgeState {
     pub comments: Vec<(u64, String)>,
     pub labels: Vec<(u64, String)>,
+    /// Pull request `100 + i` is `prs[i]`, its state `pr_states[i]`.
     pub prs: Vec<NewPullRequest>,
+    pub pr_states: Vec<PrState>,
     pub feedback: Vec<Feedback>,
     pub replies: Vec<(String, String)>,
     /// Feedback ids reacted to, in order.
     pub reactions: Vec<String>,
-    pub ending: Ending,
+    /// Like `GitHub::with_pull_requests`: `issue()` takes pull request
+    /// numbers too. Without it, it refuses them as GitHub's adapter does.
+    pub pull_requests: bool,
     /// Refuse the fork, as when it is not a fork of the upstream repository.
     pub fork_unusable: bool,
     /// Calls the forge refuses, as for a bot without write access.
@@ -159,9 +174,6 @@ pub struct ForgeState {
     pub fork_checks: usize,
     /// The `head` of each opened pull request.
     pub heads: Vec<String>,
-    /// Whether the pull request can merge into its base: `Some(false)`
-    /// when it conflicts.
-    pub mergeable: Option<bool>,
     /// Comments people made on issues, by issue number.
     pub issue_comments: Vec<(u64, IssueComment)>,
     /// Pull requests created outside Amaru, by issue number they reference.
@@ -181,13 +193,54 @@ impl FakeForge {
     pub fn add_feedback(&self, f: Feedback) {
         self.state().feedback.push(f);
     }
-    pub fn merge(&self) {
-        self.state().ending = Ending::Merged;
+    /// The index of the latest pull request, which the helpers below act on.
+    fn latest(&self) -> usize {
+        let count = self.state().prs.len();
+        count.checked_sub(1).expect("no pull request yet")
+    }
+    /// Merge the latest pull request as GitHub does: its head lands on the
+    /// base branch of the upstream repository with a merge commit, and the
+    /// issues its body closes are closed.
+    pub async fn merge(&self) {
+        let index = self.latest();
+        let (pr, target, remotes) = {
+            let state = self.state();
+            let target = state.pr_states[index].target.clone();
+            (state.prs[index].clone(), target, state.remotes.clone())
+        };
+        if let (Some(target), Some(remotes)) = (target, remotes) {
+            land(&remotes, &target, &pr, 100 + index as u64).await;
+        }
+        self.state().pr_states[index].ending = Ending::Merged;
+        for number in body_closes(&pr.body) {
+            self.update_issue(number, |i| i.open = false);
+        }
+    }
+    /// Close the latest pull request without merging it.
+    pub fn close(&self) {
+        let index = self.latest();
+        self.state().pr_states[index].ending = Ending::Closed;
+    }
+    /// Say whether the latest pull request can merge into its base.
+    pub fn set_mergeable(&self, mergeable: Option<bool>) {
+        let index = self.latest();
+        self.state().pr_states[index].mergeable = mergeable;
     }
     /// Add a pre-existing pull request the forge knows about, as though
     /// someone else opened it.
     pub fn add_pr(&self, pr: NewPullRequest) {
-        self.state().prs.push(pr);
+        let mut state = self.state();
+        state.prs.push(pr);
+        state.pr_states.push(PrState::default());
+    }
+    /// Whether `number` names a pull request rather than an issue.
+    fn is_pr(&self, number: u64) -> bool {
+        let state = self.state();
+        let own = number
+            .checked_sub(100)
+            .and_then(|i| usize::try_from(i).ok())
+            .is_some_and(|i| i < state.prs.len());
+        own || state.external_prs.iter().any(|(_, p)| p.number == number)
     }
     pub fn set_blocked_by(&self, number: u64, by: Vec<u64>) {
         self.update_issue(number, |i| i.blocked_by = by);
@@ -215,10 +268,10 @@ impl FakeForge {
         })
     }
     fn pr_for(&self, index: usize) -> PullRequest {
-        let state = self.state();
-        let (ending, mergeable) = (state.ending, state.mergeable);
+        let PrState {
+            ending, mergeable, ..
+        } = self.state().pr_states[index].clone();
         let merged = ending == Ending::Merged;
-        drop(state);
         PullRequest {
             number: 100 + index as u64,
             url: format!("https://example.com/pr/{}", 100 + index),
@@ -242,7 +295,7 @@ impl FakeForge {
                 RefKind::PullRequest,
                 state.prs[i].title.clone(),
                 "other-user".into(),
-                state.ending == Ending::Open,
+                state.pr_states[i].ending == Ending::Open,
             ),
             None => {
                 let issue = state.issues.iter().find(|i| i.number == number);
@@ -280,7 +333,9 @@ impl TicketSource for FakeForge {
             .filter(|i| i.open && i.milestone.as_deref() == Some(milestone))
             .collect())
     }
-    async fn issue(&self, _: &str, number: u64) -> Result<Issue> {
+    async fn issue(&self, repo: &str, number: u64) -> Result<Issue> {
+        let refused = !self.state().pull_requests && self.is_pr(number);
+        anyhow::ensure!(!refused, "{repo}#{number} is not an issue");
         let mut issue = self.lookup(number);
         let labels = self.state().labels.clone();
         issue.labels.extend(
@@ -372,9 +427,15 @@ impl Forge for FakeForge {
         Ok(())
     }
     async fn open_pr(&self, target: &Target, pr: &NewPullRequest) -> Result<PullRequest> {
-        let index = self.state().prs.len();
-        self.state().prs.push(pr.clone());
-        self.state().heads.push(target.head(&pr.branch));
+        let mut state = self.state();
+        let index = state.prs.len();
+        state.prs.push(pr.clone());
+        state.pr_states.push(PrState {
+            target: Some(target.clone()),
+            ..PrState::default()
+        });
+        state.heads.push(target.head(&pr.branch));
+        drop(state);
         Ok(self.pr_for(index))
     }
     async fn pr(&self, _: &str, number: u64) -> Result<PullRequest> {
@@ -425,6 +486,46 @@ async fn git(cwd: &Path, args: &[&str]) {
     process::capture("git", args, cwd, Duration::from_secs(60))
         .await
         .unwrap();
+}
+
+async fn git_out(cwd: &Path, args: &[&str]) -> String {
+    let out = process::capture("git", args, cwd, Duration::from_secs(60)).await;
+    out.unwrap().trim().to_owned()
+}
+
+/// Merge pull request `number` into its base in the upstream bare
+/// repository with a merge commit, as GitHub's merge button does. Like
+/// GitHub, it keeps the head as `refs/pull/<number>/head`, and it panics on a
+/// conflict, which GitHub would refuse to merge.
+async fn land(remotes: &Path, target: &Target, pr: &NewPullRequest, number: u64) {
+    let upstream = remotes.join(format!("{}.git", target.upstream));
+    let head_repo = remotes.join(format!("{}.git", target.push_repo()));
+    let head = format!("refs/pull/{number}/head");
+    let fetch = format!("+refs/heads/{}:{head}", pr.branch);
+    let from = head_repo.to_string_lossy();
+    git(&upstream, &["fetch", "-q", &from, &fetch]).await;
+    let base = format!("refs/heads/{}", pr.base);
+    let tree = git_out(&upstream, &["merge-tree", "--write-tree", &base, &head]).await;
+    let message = format!("Merge pull request #{number}");
+    let commit = git_out(
+        &upstream,
+        &[
+            "-c",
+            "user.name=GitHub",
+            "-c",
+            "user.email=noreply@github.com",
+            "commit-tree",
+            &tree,
+            "-p",
+            &base,
+            "-p",
+            &head,
+            "-m",
+            &message,
+        ],
+    )
+    .await;
+    git(&upstream, &["update-ref", &base, &commit]).await;
 }
 
 async fn upstream(root: &Path) {
@@ -669,5 +770,72 @@ impl Fake {
         .await
         .unwrap();
         out.contains(branch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lifecycle::Job;
+
+    async fn published(fake: &Fake) -> Ticket {
+        let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+        job.drive().await.unwrap();
+        job.into_ticket()
+    }
+
+    #[tokio::test]
+    async fn refuses_pull_request_numbers_as_issues_like_github() {
+        let fake = Fake::new("").await;
+        let ticket = published(&fake).await;
+        let pr = ticket.pr_number.unwrap();
+        let err = fake.forge.issue("me/app", pr).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("me/app#{pr} is not an issue"));
+        let external = PullRequest {
+            number: 50,
+            ..fake.forge.pr("me/app", pr).await.unwrap()
+        };
+        fake.forge.state().external_prs.push((1, external));
+        assert!(fake.forge.issue("me/app", 50).await.is_err());
+        assert!(fake.forge.issue("me/app", 1).await.is_ok());
+        fake.forge.state().pull_requests = true;
+        assert!(fake.forge.issue("me/app", pr).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn merging_moves_upstream_main_and_closes_the_issue() {
+        let fake = Fake::new("").await;
+        let ticket = published(&fake).await;
+        let branch = ticket.branch.unwrap();
+        let before = fake.upstream_git(&["rev-parse", "main"]).await.unwrap();
+        fake.forge.merge().await;
+        let main = fake.upstream_git(&["rev-parse", "main"]).await.unwrap();
+        assert_ne!(main, before);
+        let head = fake.upstream_git(&["rev-parse", &branch]).await.unwrap();
+        let ancestor = ["merge-base", "--is-ancestor", head.trim(), "main"];
+        assert!(fake.upstream_git(&ancestor).await.is_ok());
+        let shown = fake.upstream_git(&["show", "main:feature.txt"]).await;
+        assert_eq!(shown.unwrap(), "done\n");
+        assert!(!fake.forge.issue("me/app", 1).await.unwrap().open);
+        assert!(fake.forge.pr("me/app", 100).await.unwrap().merged);
+    }
+
+    #[tokio::test]
+    async fn each_pull_request_ends_on_its_own() {
+        let fake = Fake::new("").await;
+        let pr = |branch: &str| NewPullRequest {
+            branch: branch.into(),
+            base: "main".into(),
+            title: branch.into(),
+            body: String::new(),
+        };
+        fake.forge.add_pr(pr("one"));
+        fake.forge.add_pr(pr("two"));
+        fake.forge.close();
+        fake.forge.set_mergeable(Some(false));
+        let one = fake.forge.pr("me/app", 100).await.unwrap();
+        let two = fake.forge.pr("me/app", 101).await.unwrap();
+        assert!(one.open && one.mergeable.is_none());
+        assert!(!two.open && !two.merged && two.mergeable == Some(false));
     }
 }
