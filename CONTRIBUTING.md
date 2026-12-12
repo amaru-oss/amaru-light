@@ -28,12 +28,13 @@ Node.js 22 or later, and Podman or Docker for the image checks.
 ```sh
 make install        # the web page, then target/release/amaru, amaru-guard and amaru-bot
 make check          # cargo fmt --check, clippy -D warnings, cargo test
+make itest          # amaru serve end to end against simhub (needs gh)
 make web-check      # the web page: type check, lint, format check, tests, build
 ```
 
-`make check` and `make web-check` are what CI runs. Run `make image-check`
-too when you change the `Containerfile`, `packaging/` or anything the image
-copies. The tests need no credentials and no network.
+`make check`, `make web-check` and `make itest` (the end-to-end scenarios)
+are what CI runs. Run `make image-check` too when you change the
+`Containerfile`, `packaging/` or anything the image copies. The tests need no credentials and no network.
 
 ## Make the change
 
@@ -45,11 +46,51 @@ copies. The tests need no credentials and no network.
 3. Follow the rules in [docs/development.md](docs/development.md): no
    `unwrap`, `expect`, `panic` or `unsafe` outside tests, short functions,
    and no blocking threads in the daemon.
-4. Add or change tests with the code. Unit tests live next to the code;
-   `src/testing.rs` has the shared test doubles.
+4. Add or change tests with the code, including an end-to-end scenario for
+   a change to what the bot does: see [Testing a change](#testing-a-change).
 5. Update the docs the change makes stale: `docs/`, `examples/*.yaml`,
    `README.md` and code comments. A new setting needs an entry in the example
    files, which the tests load.
+
+### Testing a change
+
+Every change comes with tests, at two levels:
+
+- **Unit and component tests** for the logic itself, next to the code.
+  `src/testing.rs` has the shared test doubles: an in-memory forge, a
+  scripted agent and local Git remotes.
+- **End-to-end scenarios** in `tests/serve.rs`, which `make itest` runs and
+  CI runs on every pull request. Each scenario starts the real `amaru
+  serve` with the real `gh` and Git, against simhub (a stand-in for GitHub
+  backed by real Git repositories) and simhub-agent (an agent CLI that
+  follows a script). A scenario reads as a user story: a person opens an
+  issue, reviews, comments, pushes to `main` or merges, and the test checks
+  what they would see on GitHub (pull requests, branches, comments,
+  reactions) and what reached the agent.
+
+A feature that changes what the bot does on GitHub or with the agent needs
+an end-to-end scenario that shows it working from the user's side. That
+covers a new kind of ticket or intake, a lifecycle or review step, how the
+bot recovers from a failure or a restart, and a new agent driver. Add one
+for a bug fix in those areas too, when the bug can be reproduced there:
+the scenario must fail without the fix. A change to the web page alone,
+docs, or a refactor that unit tests cover needs no scenario.
+
+When you write one:
+
+- Play the people through simhub's methods (`open_issue`, `add_review`,
+  `add_line_comment`, `push`, `merge`) and script the agent's turns in
+  `scenario.json` (see the comment at the top of
+  `simhub/src/bin/simhub-agent.rs`).
+- Make GitHub fail with `fail` (before or after it acts), and crash the
+  daemon with `kill` and `start`, to test recovery.
+- Assert outcomes, not calls, and end with `check_invariants`.
+- When Amaru starts calling GitHub in a new way, give simhub the route,
+  keeping GitHub's rules: a test fails on any call simhub does not know.
+  When you add a prompt template, add its marker to simhub-agent's `KINDS`.
+
+`make itest` needs `gh` and Git 2.38 or later, and no credentials or
+network.
 
 ### Changes to the web page
 
