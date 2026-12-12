@@ -793,14 +793,36 @@ async fn new_feedback_breaks_through_the_addressing_guard() {
     );
 }
 
-#[tokio::test]
-async fn guidance_for_a_workflow_ticket_in_review_runs_a_turn_and_pushes() {
-    let fake = Fake::new("").await;
+/// The project's tickets run the built-in Default workflow.
+fn default_workflow(fake: &Fake) {
     let mapping = crate::workflow::records::Mapping {
         label: String::new(),
         workflow_id: crate::workflow::builtin::DEFAULT_ID.into(),
     };
     fake.svc.store.set_mappings("me/app", &[mapping]).unwrap();
+}
+
+#[tokio::test]
+async fn feedback_for_a_workflow_ticket_is_addressed_on_the_next_poll() {
+    let fake = Fake::new("").await;
+    default_workflow(&fake);
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    fake.forge.add_feedback(review_feedback("line-7"));
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert_eq!(ticket.handled_feedback, ["line-7"]);
+    let replies = fake.forge.state().replies.clone();
+    assert_eq!(replies, [("line-7".to_owned(), "renamed".to_owned())]);
+}
+
+#[tokio::test]
+async fn guidance_for_a_workflow_ticket_in_review_runs_a_turn_and_pushes() {
+    let fake = Fake::new("").await;
+    default_workflow(&fake);
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(&fake, Intake::Autonomous);
     settle(&scheduler).await;
