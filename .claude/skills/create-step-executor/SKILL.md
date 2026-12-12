@@ -40,7 +40,7 @@ follows. The executor never decides that.
    pipeline's own loops (fix rounds, publish rounds) stay inside. These
    return a `StepEnd` (`src/lifecycle/mod.rs`): map it to the outcome, and
    never read `ticket.state` back as a result. Give guidance through
-   `self.guide()`, the function the built-in pipeline uses too.
+   `self.guide()`, the same check and turn the built-in pipeline uses.
 3. Before each side effect, make sure the state it depends on is saved
    (`self.save()`), and make the side effect idempotent: a restart runs
    the step again from the start.
