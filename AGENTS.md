@@ -58,6 +58,20 @@ cd web && npm run format      # fix web formatting (Prettier)
 - No `std::thread::spawn` or `std::thread::sleep` — the daemon runs on tokio.
 - Use [Conventional Commits](https://www.conventionalcommits.org) for commit messages.
 - A new setting needs an entry in the example files (`examples/`), which the tests load.
+- Untrusted text must go through the prompt guard before an agent reads it.
+  Untrusted text is anything written by third parties or produced by an
+  automated source: issue titles, bodies and comments (GitHub or Jira),
+  pull request reviews and comments, CI and project check output, and any
+  new source of the same kind. Screen it with the helpers in
+  `src/lifecycle/screen.rs` (`screen_or_block`, `screen_issue`,
+  `screen_feedback`) on every path that puts it in a prompt, including
+  workflow steps.
+  - Exceptions: guidance a user gives directly (the web page, or
+    `amaru guide` on the command line), and text Amaru produces itself
+    (role text, prompt templates, handovers between steps).
+  - Pick the `GuardInput` (`src/settings.rs`) that matches the kind of
+    source. Add a variant only for a new kind, and update
+    `default_guard_inputs` and `examples/` when you do.
 - When running tests from an agent session, unset `CLAUDE_CONFIG_DIR` and
   `CODEX_HOME` first so the tests cannot touch the session's agent settings.
 
