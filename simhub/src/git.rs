@@ -1,0 +1,116 @@
+//! The repositories are bare Git repositories under `<root>/<owner>/<name>.git`.
+
+use anyhow::{Context, Result, bail};
+use std::{path::Path, time::Duration};
+
+/// What a Git command ended with.
+struct Output {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+async fn run(dir: &Path, args: &[&str]) -> Result<Output> {
+    let mut command = tokio::process::Command::new("git");
+    command.args(args).current_dir(dir).kill_on_drop(true);
+    // The host's settings must not change what the repositories hold.
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    let output = tokio::time::timeout(Duration::from_secs(60), command.output())
+        .await
+        .context("git took more than a minute")??;
+    Ok(Output {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+    })
+}
+
+/// Run Git in `dir` and give back its trimmed output, or fail with its error.
+pub async fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = run(dir, args).await?;
+    if out.code != Some(0) {
+        bail!("git {} failed: {}", args.join(" "), out.stderr);
+    }
+    Ok(out.stdout)
+}
+
+/// The commit a branch points at, or an empty string when it has none.
+pub async fn head_sha(repo: &Path, branch: &str) -> Result<String> {
+    let rev = format!("refs/heads/{branch}");
+    Ok(run(repo, &["rev-parse", "--verify", "-q", &rev])
+        .await?
+        .stdout)
+}
+
+/// Copy a pull request's head into the base repository as
+/// `refs/pull/<number>/head`, as GitHub does.
+pub async fn fetch_head(base: &Path, head: &Path, branch: &str, number: u64) -> Result<String> {
+    let target = format!("refs/pull/{number}/head");
+    let spec = format!("+refs/heads/{branch}:{target}");
+    git(base, &["fetch", "-q", &head.to_string_lossy(), &spec]).await?;
+    Ok(target)
+}
+
+/// The tree of merging `head` into `base`, or `None` on a conflict.
+pub async fn merge_tree(repo: &Path, base: &str, head: &str) -> Result<Option<String>> {
+    let out = run(repo, &["merge-tree", "--write-tree", base, head]).await?;
+    match out.code {
+        Some(0) => Ok(out.stdout.lines().next().map(str::to_owned)),
+        Some(1) => Ok(None),
+        _ => bail!("git merge-tree failed: {}", out.stderr),
+    }
+}
+
+/// Merge `head` into the branch `base` with a merge commit, like GitHub's
+/// merge button. Fails on a conflict, which GitHub refuses to merge.
+pub async fn merge(repo: &Path, base: &str, head: &str, message: &str) -> Result<String> {
+    let base_ref = format!("refs/heads/{base}");
+    let tree = merge_tree(repo, &base_ref, head)
+        .await?
+        .context("Pull Request is not mergeable")?;
+    let args = [
+        "-c",
+        "user.name=GitHub",
+        "-c",
+        "user.email=noreply@github.com",
+        "commit-tree",
+        &tree,
+        "-p",
+        &base_ref,
+        "-p",
+        head,
+        "-m",
+        message,
+    ];
+    let commit = git(repo, &args).await?;
+    git(repo, &["update-ref", &base_ref, &commit]).await?;
+    Ok(commit)
+}
+
+/// Make the bare repository `bare` with one commit on `main` holding
+/// `files`, built in the scratch folder `work`, which is removed after.
+pub async fn seed(work: &Path, bare: &Path, files: &[(&str, &str)]) -> Result<()> {
+    std::fs::create_dir_all(work)?;
+    git(work, &["init", "-q", "-b", "main"]).await?;
+    for (name, content) in files {
+        std::fs::write(work.join(name), content)?;
+    }
+    git(work, &["add", "-A"]).await?;
+    let identity = [
+        "-c",
+        "user.name=simhub",
+        "-c",
+        "user.email=simhub@example.com",
+    ];
+    git(work, &[&identity[..], &["commit", "-qm", "init"]].concat()).await?;
+    std::fs::create_dir_all(bare.parent().context("repository path has no parent")?)?;
+    git(
+        work,
+        &["clone", "-q", "--bare", ".", &bare.to_string_lossy()],
+    )
+    .await?;
+    std::fs::remove_dir_all(work)?;
+    Ok(())
+}

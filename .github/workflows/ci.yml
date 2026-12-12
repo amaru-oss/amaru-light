@@ -53,6 +53,18 @@ jobs:
       - name: Test
         run: make test
 
+  # `amaru serve` end to end against simhub, a stand-in for GitHub, with the
+  # real gh and git (tests/serve.rs). No credentials and no network.
+  itest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Integration tests
+        run: make itest
+
   web:
     runs-on: ubuntu-latest
     defaults:

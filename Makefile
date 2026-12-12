@@ -4,7 +4,7 @@ IMAGE ?= localhost/amaru-light:latest
 TARGET ?=
 CONFIG ?= amaru.yaml
 
-.PHONY: help web web-dev web-check screenshots attach-screenshots install package image image-check check fmt fmt-check clippy test doctor serve status clean
+.PHONY: help web web-dev web-check screenshots attach-screenshots install package image image-check check fmt fmt-check clippy test itest doctor serve status clean
 
 help:
 	@echo "Amaru Light"
@@ -17,6 +17,7 @@ help:
 	@echo "  make image                   build the base image (podman or docker)"
 	@echo "  make image-check             build the base image and smoke-test it"
 	@echo "  make check                   format check, lint and test (Rust)"
+	@echo "  make itest                   amaru serve end to end against a stand-in GitHub (needs gh)"
 	@echo "  make web-check               type check, lint, format check, test and build the page"
 	@echo "  make doctor CONFIG=...       check the tools and credentials"
 	@echo "  make serve CONFIG=...        run the daemon"
@@ -71,6 +72,10 @@ clippy:
 
 test:
 	$(CARGO) test --locked --workspace
+
+## `amaru serve` end to end against simhub (needs gh and Git 2.38 or later).
+itest:
+	$(CARGO) test --locked -p amaru-light --test serve -- --ignored
 
 doctor:
 	$(CARGO) run --locked --bin amaru -- -c "$(CONFIG)" doctor

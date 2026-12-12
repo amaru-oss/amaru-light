@@ -1,0 +1,256 @@
+//! What simhub knows besides the Git repositories, and its JSON as GitHub
+//! writes it.
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// A comment on an issue or pull request, a review, or a line comment.
+#[derive(Clone, Debug, Default)]
+pub struct Comment {
+    pub id: u64,
+    pub user: String,
+    pub body: String,
+    /// For a review: `APPROVED`, `CHANGES_REQUESTED` or `COMMENTED`.
+    pub state: Option<String>,
+    /// For a line comment: the file and line.
+    pub path: Option<String>,
+    pub line: Option<u64>,
+    /// For a reply to a line comment: the comment it answers.
+    pub in_reply_to: Option<u64>,
+}
+
+/// What makes an issue a pull request.
+#[derive(Clone, Debug, Default)]
+pub struct Pr {
+    /// `owner/name` of the repository that holds the head branch.
+    pub head_repo: String,
+    pub head_ref: String,
+    pub base: String,
+    pub merged: bool,
+    pub reviews: Vec<Comment>,
+    pub line_comments: Vec<Comment>,
+}
+
+/// An issue or a pull request: they share one number sequence, as on GitHub.
+#[derive(Clone, Debug, Default)]
+pub struct Item {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub user: String,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+    pub open: bool,
+    pub comments: Vec<Comment>,
+    pub pr: Option<Pr>,
+}
+
+/// A check run on a commit.
+#[derive(Clone, Debug)]
+pub struct CheckRun {
+    pub id: u64,
+    pub name: String,
+    pub conclusion: String,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Repo {
+    pub full_name: String,
+    /// The repository this one is a fork of.
+    pub parent: Option<String>,
+    /// Logins with write access besides the owner.
+    pub writers: Vec<String>,
+    pub items: Vec<Item>,
+    /// Check runs by commit sha.
+    pub checks: BTreeMap<String, Vec<CheckRun>>,
+}
+
+impl Repo {
+    pub fn owner(&self) -> &str {
+        self.full_name.split('/').next().unwrap_or_default()
+    }
+
+    pub fn can_push(&self, login: &str) -> bool {
+        self.owner().eq_ignore_ascii_case(login)
+            || self.writers.iter().any(|w| w.eq_ignore_ascii_case(login))
+    }
+
+    pub fn item(&self, number: u64) -> Option<&Item> {
+        self.items.iter().find(|i| i.number == number)
+    }
+
+    pub fn item_mut(&mut self, number: u64) -> Option<&mut Item> {
+        self.items.iter_mut().find(|i| i.number == number)
+    }
+
+    pub const fn next_number(&self) -> u64 {
+        self.items.len() as u64 + 1
+    }
+}
+
+/// Everything simhub knows, behind one lock.
+#[derive(Debug, Default)]
+pub struct State {
+    /// Repositories by lowercase `owner/name`.
+    pub repos: BTreeMap<String, Repo>,
+    /// Logins by token.
+    pub tokens: BTreeMap<String, String>,
+    /// The last id given to a comment, review or check run.
+    pub last_id: u64,
+    /// Every request, as `METHOD /path?query`, in order.
+    pub requests: Vec<String>,
+    /// Requests simhub has no route for: a test should fail on any.
+    pub unknown: Vec<String>,
+    /// Reactions by the node id they were added to.
+    pub reactions: Vec<(String, String)>,
+}
+
+impl State {
+    pub fn repo(&self, name: &str) -> Option<&Repo> {
+        self.repos.get(&name.to_lowercase())
+    }
+
+    pub fn repo_mut(&mut self, name: &str) -> Option<&mut Repo> {
+        self.repos.get_mut(&name.to_lowercase())
+    }
+
+    pub const fn next_id(&mut self) -> u64 {
+        self.last_id += 1;
+        self.last_id
+    }
+}
+
+pub const BASE: &str = "http://github.localhost";
+
+fn names(list: &[String], key: &str) -> Value {
+    Value::Array(list.iter().map(|n| json!({ key: n })).collect())
+}
+
+pub fn issue_json(repo: &Repo, item: &Item) -> Value {
+    let mut value = json!({
+        "number": item.number,
+        "node_id": format!("I_{}", item.number),
+        "title": item.title,
+        "body": item.body,
+        "state": if item.open { "open" } else { "closed" },
+        "user": { "login": item.user },
+        "labels": names(&item.labels, "name"),
+        "assignees": names(&item.assignees, "login"),
+        "milestone": null,
+        "created_at": "2026-01-01T00:00:00Z",
+        "html_url": format!("{BASE}/{}/issues/{}", repo.full_name, item.number),
+    });
+    if item.pr.is_some() {
+        value["pull_request"] = json!({
+            "url": format!("{BASE}/{}/pull/{}", repo.full_name, item.number),
+        });
+    }
+    value
+}
+
+/// A pull request as GitHub's pulls API writes it; `head_sha` and
+/// `mergeable` come from Git.
+pub fn pr_json(repo: &Repo, item: &Item, head_sha: &str, mergeable: Option<bool>) -> Value {
+    let pr = item.pr.clone().unwrap_or_default();
+    json!({
+        "number": item.number,
+        "node_id": format!("PR_{}", item.number),
+        "title": item.title,
+        "body": item.body,
+        "state": if item.open { "open" } else { "closed" },
+        "user": { "login": item.user },
+        "html_url": format!("{BASE}/{}/pull/{}", repo.full_name, item.number),
+        "merged": pr.merged,
+        "merged_at": if pr.merged { json!("2026-01-01T00:00:00Z") } else { Value::Null },
+        "mergeable": mergeable,
+        "maintainer_can_modify": false,
+        "head": {
+            "ref": pr.head_ref,
+            "sha": head_sha,
+            "label": format!("{}:{}", pr.head_repo.split('/').next().unwrap_or_default(), pr.head_ref),
+            "repo": { "full_name": pr.head_repo },
+        },
+        "base": { "ref": pr.base, "repo": { "full_name": repo.full_name } },
+    })
+}
+
+pub fn repo_json(state: &State, repo: &Repo, login: &str) -> Value {
+    let name = repo.full_name.split('/').nth(1).unwrap_or_default();
+    let mut value = json!({
+        "full_name": repo.full_name,
+        "name": name,
+        "owner": { "login": repo.owner() },
+        "fork": repo.parent.is_some(),
+        "default_branch": "main",
+        "permissions": { "pull": true, "push": repo.can_push(login), "admin": repo.owner().eq_ignore_ascii_case(login) },
+    });
+    if let Some(parent) = repo.parent.as_deref().and_then(|p| state.repo(p)) {
+        let source = parent
+            .parent
+            .clone()
+            .unwrap_or_else(|| parent.full_name.clone());
+        value["parent"] = json!({ "full_name": parent.full_name });
+        value["source"] = json!({ "full_name": source });
+    }
+    value
+}
+
+pub fn comment_json(comment: &Comment, prefix: &str) -> Value {
+    json!({
+        "id": comment.id,
+        "node_id": format!("{prefix}_{}", comment.id),
+        "user": { "login": comment.user },
+        "body": comment.body,
+        "state": comment.state,
+        "path": comment.path,
+        "line": comment.line,
+        "in_reply_to_id": comment.in_reply_to,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+    })
+}
+
+/// The issue numbers a pull request body closes in its own repository:
+/// `Closes #N`, `Fixes #N`, `Resolves #N` and their other forms.
+pub fn closes(body: &str) -> Vec<u64> {
+    let lower = body.to_lowercase();
+    let words = lower.split(|c: char| c.is_whitespace() || c == ',');
+    let mut found = Vec::new();
+    let mut keyword = false;
+    for word in words.filter(|w| !w.is_empty()) {
+        let reference = word
+            .strip_prefix('#')
+            .map(|n| n.trim_end_matches(['.', ':', ')']));
+        if keyword
+            && let Some(Ok(n)) = reference.map(str::parse::<u64>)
+            && !found.contains(&n)
+        {
+            found.push(n);
+        }
+        keyword = matches!(
+            word.trim_end_matches(':'),
+            "close"
+                | "closes"
+                | "closed"
+                | "fix"
+                | "fixes"
+                | "fixed"
+                | "resolve"
+                | "resolves"
+                | "resolved"
+        );
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::closes;
+
+    #[test]
+    fn finds_closing_keywords() {
+        assert_eq!(closes("Closes #1\n\nFixes #4, resolves: #7."), [1, 4, 7]);
+        assert_eq!(closes("See #2; closes #x"), Vec::<u64>::new());
+    }
+}

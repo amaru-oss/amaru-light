@@ -23,6 +23,7 @@ serde_yaml = "0.9"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync", "signal", "fs"] }
 
 [dev-dependencies]
+simhub = { path = "simhub" }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 
@@ -30,7 +31,7 @@ tower = { version = "0.5", features = ["util"] }
 workspace = true
 
 [workspace]
-members = [".", "bot", "guard"]
+members = [".", "bot", "guard", "simhub"]
 
 # Lint levels copied from the workspace lints of wanaku-ai/wanaku (156f7697).
 # `from_iter_instead_of_collect` is left out: Rust 1.98 removed it.

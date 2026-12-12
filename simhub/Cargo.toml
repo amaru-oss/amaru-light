@@ -1,0 +1,19 @@
+[package]
+name = "simhub"
+version = "0.2.0-dev"
+edition = "2024"
+description = "A small stateful stand-in for the GitHub API, for Amaru Light's integration tests"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+serde_json = "1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "net"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
