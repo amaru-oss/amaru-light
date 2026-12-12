@@ -9,6 +9,12 @@ updates:
       interval: weekly
     commit-message:
       prefix: build
+    # ort and ort-sys are pinned together by hand in guard/Cargo.toml: ort
+    # rc.9 does not build with a newer ort-sys, and a newer ort needs code
+    # changes, so Dependabot must not move either one.
+    ignore:
+      - dependency-name: ort
+      - dependency-name: ort-sys
     groups:
       cargo:
         update-types: [minor, patch]
