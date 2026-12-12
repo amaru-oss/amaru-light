@@ -34,7 +34,7 @@ impl Job<'_> {
         let prompt = self.with_guidance(prompt)?;
         let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
-        self.accept(report, State::Done).await?;
+        self.accept(report).await?;
         let analysis = read_analysis(&worktree)?;
         if analysis.trim().is_empty() {
             return Err(blocked(format!(

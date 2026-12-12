@@ -4,7 +4,6 @@
 //! resort.
 
 use super::{Job, blocked, turn::Session};
-use crate::ticket::State;
 use anyhow::Result;
 use serde_json::json;
 
@@ -15,37 +14,38 @@ pub const MAX_REBASE_TURNS: u32 = 2;
 impl Job<'_> {
     /// Rebase the branch onto its base when the base moved, before it is
     /// pushed. A clean rebase is pushed at once; conflicts go to the agent,
-    /// and then through the checks again. Returns the state to go to
-    /// instead of publishing, if any.
-    pub(super) async fn freshen(&mut self) -> Result<Option<State>> {
+    /// and then through the checks again. True when the agent changed the
+    /// branch, so it goes through the checks instead of being pushed.
+    pub(super) async fn freshen(&mut self) -> Result<bool> {
         if self.ticket.stacked_on.is_some() {
-            return Ok(None);
+            return Ok(false);
         }
         let worktree = self.worktree()?;
         let base = self.base_ref()?;
         self.svc.workspace.sync(&self.target()).await?;
         if self.svc.workspace.contains(&worktree, &base).await? {
-            return Ok(None);
+            return Ok(false);
         }
         self.remember_lease().await?;
         if self.svc.workspace.rebase(&worktree, &base).await? {
             self.log(&format!("rebased the branch onto {base}"));
             self.event("BRANCH_REBASED", &json!({ "onto": base, "by": "amaru" }))?;
-            return Ok(None);
+            return Ok(false);
         }
         if self.ticket.rebase_turns >= MAX_REBASE_TURNS {
             self.log(&format!(
                 "the branch still conflicts with {base}; pushing it as it is"
             ));
             self.event("REBASE_GIVEN_UP", &json!({ "onto": base }))?;
-            return Ok(None);
+            return Ok(false);
         }
-        Box::pin(self.rebase_turn(&base)).await.map(Some)
+        Box::pin(self.rebase_turn(&base)).await?;
+        Ok(true)
     }
 
     /// The agent rebases the branch onto a base it conflicts with; the
     /// change then goes through the checks again.
-    async fn rebase_turn(&mut self, base: &str) -> Result<State> {
+    async fn rebase_turn(&mut self, base: &str) -> Result<()> {
         self.ticket.rebase_turns += 1;
         self.log(&format!(
             "the branch conflicts with {base}: the agent rebases it"
@@ -55,10 +55,9 @@ impl Job<'_> {
         let vars = [("base", base), ("branch", branch.as_str())];
         let prompt = self.svc.prompts.render("rebase", &vars);
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
-        let next = self.accept(report, State::Checking).await?;
+        self.accept(report).await?;
         Box::pin(self.repair_history()).await?;
-        self.commit_leftovers("Complete the rebase").await?;
-        Ok(next)
+        self.commit_leftovers("Complete the rebase").await
     }
 
     /// Keep the commit the branch has on `origin` before it is rewritten:
@@ -151,7 +150,6 @@ impl Job<'_> {
         ];
         let prompt = self.svc.prompts.render("repair", &vars);
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
-        self.accept(report, State::Checking).await?;
-        Ok(())
+        self.accept(report).await
     }
 }

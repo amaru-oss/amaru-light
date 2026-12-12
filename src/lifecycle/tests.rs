@@ -1093,8 +1093,8 @@ async fn has_the_agent_resolve_conflicts_before_the_first_push() {
 /// when the operator interrupts the job before the checks are done.
 async fn review_turn_only(fake: &Fake, ticket: Ticket) -> Ticket {
     let mut job = Job::new(&fake.svc, ticket, None).unwrap();
-    let next = Box::pin(job.address_review()).await.unwrap();
-    job.transition(next).unwrap();
+    let end = Box::pin(job.address_review()).await.unwrap();
+    job.transition(job.next_state(end)).unwrap();
     job.into_ticket()
 }
 

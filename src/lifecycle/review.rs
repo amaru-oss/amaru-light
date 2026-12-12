@@ -1,6 +1,6 @@
 //! Watching the pull request and acting on the feedback it receives.
 
-use super::{Job, Services, WORKING_LABEL, blocked, turn::Session};
+use super::{Job, Services, StepEnd, WORKING_LABEL, blocked, turn::Session};
 use crate::{
     forge::{Feedback, FeedbackKind, PullRequest, Target},
     settings::ProjectSettings,
@@ -225,7 +225,7 @@ impl Job<'_> {
     /// kept on the ticket until the branch is pushed and the feedback
     /// answered, so an interruption on the way (guidance, skipped checks, a
     /// restart) does not lose it.
-    pub(super) async fn address_review(&mut self) -> Result<State> {
+    pub(super) async fn address_review(&mut self) -> Result<StepEnd> {
         let number = self
             .ticket
             .pr_number
@@ -234,7 +234,7 @@ impl Job<'_> {
         let feedback = Box::pin(self.screened_feedback(&pr)).await?;
         if feedback.is_empty() {
             self.ticket.review = None;
-            return Ok(State::AwaitingReview);
+            return Ok(StepEnd::NoFeedback);
         }
         let prompt = self.start_round(&pr, feedback).await?;
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
@@ -243,11 +243,11 @@ impl Job<'_> {
             round.replies.clone_from(&report.replies);
             round.assumptions.clone_from(&report.assumptions);
         }
-        let next = self.conclude(report, State::Checking, challenges).await?;
+        self.conclude(report, challenges).await?;
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Address review feedback").await?;
         self.ticket.fix_rounds = 0;
-        Ok(next)
+        Ok(StepEnd::Changed)
     }
 
     /// Count the round, fetch the base and keep the round on the ticket;

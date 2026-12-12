@@ -190,6 +190,13 @@ code.
   runs them in the ticket's job, so steps on parallel branches run one at
   a time and a restart runs an interrupted step again. Each transition is
   one transaction.
+- **One set of step bodies.** The checks, self review, publish and address
+  review steps (`src/lifecycle/steps.rs`, `review.rs`) return a `StepEnd`
+  (checks passed, review passed, branch changed, fix needs a slot,
+  published, no feedback), never a next state. The built-in pipeline turns
+  it into the ticket's next state (`Job::next_state`); system steps turn it
+  into their outcome (`src/lifecycle/graph/system.rs`). The operator's
+  guidance goes through one function, `Job::guide`, in both.
 - **Agent steps run under a contract.** The step's objective, scope,
   constraints, criteria, stop conditions and output fields go into the
   prompt, with what earlier steps reported and handed over. The agent

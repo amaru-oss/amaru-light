@@ -403,3 +403,203 @@ async fn a_restarted_daemon_runs_an_interrupted_step_again() {
         .count();
     assert_eq!(b_steps, 1);
 }
+
+// The classic lifecycle's scenarios, run through the Default and Adopt
+// workflows: both engines share the step bodies, so they must agree.
+
+fn feedback(id: &str) -> crate::forge::Feedback {
+    crate::forge::Feedback {
+        id: id.into(),
+        kind: crate::forge::FeedbackKind::LineComment,
+        author: "me".into(),
+        body: "please rename".into(),
+        path: Some("feature.txt".into()),
+        line: Some(1),
+        node_id: Some(format!("node-{id}")),
+    }
+}
+
+fn names(fake: &Fake, run: &Run) -> Vec<String> {
+    steps(fake, run).into_iter().map(|s| s.0).collect()
+}
+
+async fn branch_head(fake: &Fake, branch: &str) -> String {
+    fake.upstream_git(&["rev-parse", branch]).await.unwrap()
+}
+
+/// The content of `file` on the ticket's pushed branch, if it is there.
+async fn pushed(fake: &Fake, ticket: &Ticket, file: &str) -> Option<String> {
+    let show = format!("{}:{file}", ticket.branch.clone().unwrap());
+    fake.upstream_git(&["show", &show]).await.ok()
+}
+
+/// The steps a review round with changes adds to a Default run.
+const REVIEW_ROUND: [&str; 6] = [
+    "review_result",
+    "address_review",
+    "run_checks",
+    "self_review",
+    "publish",
+    "await_review",
+];
+
+/// A reviewer asks for a change, and the scheduler's poll sees it.
+async fn review_round(fake: &Fake, ticket: Ticket) -> Ticket {
+    fake.forge.add_feedback(feedback("line-7"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    sync_run(&fake.svc, &ticket).unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    fake.drive(ticket).await
+}
+
+#[tokio::test]
+async fn the_default_workflow_fixes_failing_checks_in_the_same_session() {
+    let fake = Fake::new("test -f fixed.txt").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.fix_rounds, 1);
+    let prompts = fake.prompts();
+    assert!(prompts[0].contains("**Implement**"));
+    assert!(prompts[1].contains("test -f fixed.txt"));
+    assert!(fake.resumed_every_turn_after_the_first());
+    assert!(pushed(&fake, &ticket, "fixed.txt").await.is_some());
+    let run = last_run(&fake, &ticket);
+    let done: Vec<StepStatus> = steps(&fake, &run).into_iter().map(|s| s.1).collect();
+    assert_eq!(done[..4], [StepStatus::Done; 4]);
+    assert_eq!(fake.forge.state().prs.len(), 1);
+}
+
+#[tokio::test]
+async fn the_default_workflow_addresses_review_feedback_and_publishes_again() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    let first = branch_head(&fake, &branch).await;
+    let ticket = Box::pin(review_round(&fake, ticket)).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.handled_feedback, ["line-7"]);
+    let replies = fake.forge.state().replies.clone();
+    assert_eq!(replies, [("line-7".to_owned(), "renamed".to_owned())]);
+    assert_ne!(branch_head(&fake, &branch).await, first);
+    let last = fake.forge.state().comments.last().unwrap().1.clone();
+    assert!(last.starts_with("Amaru addressed the latest feedback"));
+    let run = last_run(&fake, &ticket);
+    assert_eq!(names(&fake, &run)[5..], REVIEW_ROUND);
+    assert_eq!(steps(&fake, &run).last().unwrap().1, StepStatus::Waiting);
+    // The round is over: the same feedback is not addressed again.
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(fake.forge.state().prs.len(), 1);
+}
+
+#[tokio::test]
+async fn guidance_resumes_a_blocked_workflow_run_in_its_session() {
+    let fake = Fake::new("test -f guided.txt").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let why = "still fails after 3 fix rounds";
+    assert!(ticket.reason.clone().unwrap().contains(why));
+    let guided = actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let ticket = fake.drive(guided).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    let turn = prompts.iter().find(|p| p.contains("Add guided.txt"));
+    assert!(turn.is_some_and(|t| t.contains("stepped in on your work") && t.contains(why)));
+    assert!(fake.resumed_every_turn_after_the_first());
+    let pending = fake.svc.store.pending_guidance(ticket.id).unwrap();
+    assert!(pending.is_empty());
+    assert!(pushed(&fake, &ticket, "guided.txt").await.is_some());
+    assert_eq!(fake.forge.state().prs.len(), 1);
+    let run = last_run(&fake, &ticket);
+    let checks: Vec<StepStatus> = steps(&fake, &run)
+        .into_iter()
+        .filter(|s| s.0 == "run_checks")
+        .map(|s| s.1)
+        .collect();
+    assert_eq!(checks, [StepStatus::Failed, StepStatus::Done]);
+}
+
+fn adoptable(fake: &Fake) {
+    let ext = crate::forge::PullRequest {
+        number: 50,
+        url: "https://example.com/pr/50".into(),
+        open: true,
+        merged: false,
+        head_sha: "ext".into(),
+        head_ref: "fix-branch".into(),
+        head_repo: "me/app".into(),
+        maintainer_can_modify: false,
+        mergeable: None,
+    };
+    fake.forge.state().external_prs.push((1, ext));
+}
+
+/// Amaru opened no pull request, and said it opened none.
+fn opened_none(fake: &Fake) -> bool {
+    let forge = fake.forge.state();
+    forge.prs.is_empty() && !forge.comments.iter().any(|(_, c)| c.contains("opened"))
+}
+
+#[tokio::test]
+async fn an_adopted_ticket_runs_the_adopt_workflow_and_its_review() {
+    let fake = Fake::new("").await;
+    fake.create_pr_ref(50).await;
+    adoptable(&fake);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.pr_number, Some(50));
+    assert!(fake.prompts().is_empty(), "no implement turn");
+    assert!(fake.upstream_has("amaru/adopt-50").await);
+    let run = last_run(&fake, &ticket);
+    assert_eq!(run.workflow_id, crate::workflow::builtin::ADOPT_ID);
+    assert_eq!(
+        names(&fake, &run),
+        ["run_checks", "publish", "await_review"]
+    );
+    assert!(opened_none(&fake));
+    let ticket = Box::pin(review_round(&fake, ticket)).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.handled_feedback, ["line-7"]);
+    assert_eq!(ticket.pr_number, Some(50));
+    assert!(opened_none(&fake));
+    assert_eq!(
+        pushed(&fake, &ticket, "feature.txt")
+            .await
+            .as_deref()
+            .map(str::trim),
+        Some("renamed")
+    );
+}
+
+#[tokio::test]
+async fn a_merged_workflow_ticket_is_never_reopened() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    fake.forge.merge().await;
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    sync_run(&fake.svc, &ticket).unwrap();
+    assert_eq!(ticket.state, State::Done);
+    let head = branch_head(&fake, &branch).await;
+    let (prompts, comments) = (fake.prompts().len(), fake.forge.state().comments.len());
+    fake.forge.add_feedback(feedback("line-7"));
+    assert!(
+        actions::guide(&fake.svc, ticket.id, "One more thing", "web")
+            .await
+            .is_err()
+    );
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done);
+    assert_eq!(fake.prompts().len(), prompts);
+    assert_eq!(fake.forge.state().comments.len(), comments);
+    assert_eq!(branch_head(&fake, &branch).await, head);
+    let run = last_run(&fake, &ticket);
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert_eq!(runs(&fake, &ticket).len(), 1);
+}
