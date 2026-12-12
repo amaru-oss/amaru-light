@@ -1,8 +1,8 @@
 //! A second opinion: when the ticket's agent runs out of fix rounds on a
 //! failing check, another agent looks at it once before a person is asked.
 
-use super::{Job, blocked, turn::Session, turn::as_refs};
-use crate::{checks, contract::Status, ticket::State};
+use super::{Job, StepEnd, blocked, turn::Session, turn::as_refs};
+use crate::{checks, contract::Status};
 use anyhow::Result;
 use serde_json::json;
 
@@ -50,7 +50,7 @@ impl Job<'_> {
     /// The fix budget is spent: another agent tries once, in its own
     /// session, and the change goes through the checks again. Without
     /// another agent, or after its turn, the ticket stops.
-    pub(super) async fn second_opinion(&mut self, failure: &checks::Failure) -> Result<State> {
+    pub(super) async fn second_opinion(&mut self, failure: &checks::Failure) -> Result<StepEnd> {
         let max = self.project.max_fix_rounds;
         let Some(other) = self.second_agent()? else {
             return Err(self.out_of_fixes(failure));
@@ -76,6 +76,6 @@ impl Job<'_> {
                 failure.command, report.summary
             )));
         }
-        Ok(State::Checking)
+        Ok(StepEnd::Changed)
     }
 }

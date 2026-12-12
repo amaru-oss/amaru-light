@@ -6,7 +6,7 @@
 //! that, Amaru takes out itself.
 
 use super::{Job, turn::Session};
-use crate::{contract::Report, ticket::State};
+use crate::contract::Report;
 use anyhow::Result;
 use serde_json::json;
 
@@ -81,9 +81,9 @@ impl Job<'_> {
     }
 
     /// Make sure the branch carries only the change before it is pushed.
-    /// The state to go to instead of pushing, when the branch changed on
-    /// the way and has to go through the checks again.
-    pub(super) async fn keep_to_the_change(&mut self) -> Result<Option<State>> {
+    /// True when the branch changed on the way and has to go through the
+    /// checks again instead of being pushed.
+    pub(super) async fn keep_to_the_change(&mut self) -> Result<bool> {
         let worktree = self.worktree()?;
         let start = self.svc.workspace.head(&worktree).await?;
         loop {
@@ -99,7 +99,7 @@ impl Job<'_> {
             Box::pin(self.scope_turn(&unlisted)).await?;
         }
         let head = self.svc.workspace.head(&worktree).await?;
-        Ok((head != start).then_some(State::Checking))
+        Ok(head != start)
     }
 
     async fn unlisted(&self) -> Result<Unlisted> {
@@ -133,7 +133,7 @@ impl Job<'_> {
         self.event("SCOPE_CHECK", &what)?;
         let prompt = self.scope_prompt(unlisted)?;
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
-        self.accept(report, State::Checking).await?;
+        self.accept(report).await?;
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Complete the agent's changes")
             .await?;

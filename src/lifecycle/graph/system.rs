@@ -1,12 +1,13 @@
 //! System steps: the daemon's own pipeline steps, run as workflow steps.
 //!
-//! Each one calls the step the built-in pipeline runs, and turns the state
-//! that step returns into an outcome. Their loops stay theirs: checks still
-//! go back to the agent to fix, up to the project's fix rounds.
+//! Each one calls the step the built-in pipeline runs, and turns the
+//! `StepEnd` that step returns into an outcome. Their loops stay theirs:
+//! checks still go back to the agent to fix, up to the project's fix
+//! rounds.
 
 use super::Exec;
 use crate::{
-    lifecycle::{Job, analyze::read_analysis, blocked},
+    lifecycle::{Job, StepEnd, analyze::read_analysis, blocked},
     settings::SelfReview,
     ticket::State,
     workflow::{
@@ -30,8 +31,9 @@ fn ended(outputs: &[(&str, serde_json::Value)]) -> Exec {
 
 impl Job<'_> {
     pub(super) async fn system_step(&mut self, action: SystemAction) -> Result<Exec> {
-        if action != SystemAction::AwaitReview && self.wants_guidance_turn()? {
-            Box::pin(self.follow_guidance()).await?;
+        if action != SystemAction::AwaitReview {
+            // The step's own work follows whatever the guidance changed.
+            Box::pin(self.guide()).await?;
         }
         match action {
             SystemAction::RunChecks => Box::pin(self.checks_until_green()).await,
@@ -46,10 +48,11 @@ impl Job<'_> {
     /// Run the checks, with the agent fixing failures, until they pass.
     async fn checks_until_green(&mut self) -> Result<Exec> {
         loop {
+            // Shown on the page, and what the scheduler holds a slot by.
             self.ticket.state = State::Checking;
-            let next = Box::pin(self.check()).await?;
+            let end = Box::pin(self.check()).await?;
             self.save()?;
-            if next != State::Checking {
+            if end == StepEnd::ChecksPassed {
                 return Ok(ended(&[("passed", json!(true))]));
             }
             if self.worker == Some(false) {
@@ -64,8 +67,7 @@ impl Job<'_> {
         if self.project.review.self_review == SelfReview::Off || self.ticket.self_reviewed {
             return Ok(ended(&[("changed", json!(false))]));
         }
-        let next = Box::pin(self.self_review()).await?;
-        if next == State::Checking {
+        if Box::pin(self.self_review()).await? == StepEnd::Changed {
             Box::pin(self.checks_until_green()).await?;
             return Ok(ended(&[("changed", json!(true))]));
         }
@@ -77,16 +79,11 @@ impl Job<'_> {
     async fn publish_step(&mut self) -> Result<Exec> {
         for _ in 0..MAX_PUBLISH_ROUNDS {
             self.ticket.state = State::Publishing;
-            match Box::pin(self.publish()).await? {
-                State::Checking => {
-                    if let Exec::Yield = Box::pin(self.checks_until_green()).await? {
-                        return Ok(Exec::Yield);
-                    }
-                }
-                _ => {
-                    let pr = self.ticket.pr_number;
-                    return Ok(ended(&[("pull_request", json!(pr))]));
-                }
+            if let StepEnd::Published(pr) = Box::pin(self.publish()).await? {
+                return Ok(ended(&[("pull_request", json!(pr))]));
+            }
+            if let Exec::Yield = Box::pin(self.checks_until_green()).await? {
+                return Ok(Exec::Yield);
             }
         }
         Err(blocked("the branch kept changing on the way to the push"))
@@ -94,9 +91,8 @@ impl Job<'_> {
 
     /// Answer review feedback in the ticket's session.
     async fn address_step(&mut self) -> Result<Exec> {
-        let next = Box::pin(self.address_review()).await?;
-        if next == State::AwaitingReview && !self.pending_guidance()?.is_empty() {
-            Box::pin(self.follow_guidance()).await?;
+        if Box::pin(self.address_review()).await? == StepEnd::NoFeedback {
+            Box::pin(self.guide()).await?;
         }
         Ok(ended(&[]))
     }

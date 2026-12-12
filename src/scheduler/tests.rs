@@ -792,3 +792,34 @@ async fn new_feedback_breaks_through_the_addressing_guard() {
         "new feedback should have been addressed"
     );
 }
+
+#[tokio::test]
+async fn guidance_for_a_workflow_ticket_in_review_runs_a_turn_and_pushes() {
+    let fake = Fake::new("").await;
+    let mapping = crate::workflow::records::Mapping {
+        label: String::new(),
+        workflow_id: crate::workflow::builtin::DEFAULT_ID.into(),
+    };
+    fake.svc.store.set_mappings("me/app", &[mapping]).unwrap();
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let run = fake.svc.store.active_run(ticket.id).unwrap().unwrap();
+    crate::actions::guide(&fake.svc, ticket.id, "Also add guided.txt", "web")
+        .await
+        .unwrap();
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let last = fake.prompts().last().unwrap().clone();
+    assert!(last.contains("Also add guided.txt") && last.contains("stepped in on your work"));
+    assert_eq!(fake.forge.state().prs.len(), 1);
+    let show = format!("{}:guided.txt", ticket.branch.unwrap());
+    assert!(fake.upstream_git(&["show", &show]).await.is_ok());
+    let steps = fake.svc.store.steps(run.id).unwrap();
+    let nodes: Vec<&str> = steps.iter().map(|s| s.node.as_str()).collect();
+    let round = ["review_result", "address_review", "run_checks"];
+    assert_eq!(nodes[5..8], round);
+    assert_eq!(nodes[8..], ["self_review", "publish", "await_review"]);
+}

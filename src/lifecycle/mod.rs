@@ -162,6 +162,29 @@ impl fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+/// How a step that both engines run ended. The step does its work and
+/// says what came of it; it never picks the next state. The classic
+/// lifecycle turns this into the ticket's next state (`Job::next_state`),
+/// and the workflow engine into the outcome of the system step that ran it
+/// (`graph/system.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepEnd {
+    /// The checks passed, or the operator skipped them.
+    ChecksPassed,
+    /// The independent review found nothing to change.
+    ReviewPassed,
+    /// The agent changed the branch: it goes through the checks again.
+    Changed,
+    /// A check failed, and the agent fixes it once the ticket holds a
+    /// worker slot.
+    NeedsFix,
+    /// The branch is pushed and this pull request is open.
+    Published(u64),
+    /// There was no feedback left to address: the pull request waits for
+    /// its review.
+    NoFeedback,
+}
+
 /// Stop the ticket with a reason for the human.
 pub fn blocked(reason: impl Into<String>) -> anyhow::Error {
     Blocked(reason.into()).into()
@@ -350,12 +373,7 @@ impl<'a> Job<'a> {
             if let Err(e) = self.ensure_worktree().await {
                 return self.stop(e).await;
             }
-            let result = if self.wants_guidance_turn()? {
-                Box::pin(self.follow_guidance()).await
-            } else {
-                Box::pin(self.step()).await
-            };
-            match result {
+            match Box::pin(self.step()).await {
                 Ok(next) => self.transition(next)?,
                 Err(_) if self.is_cancelled() => return self.halt(),
                 Err(e) => self.stop(e).await?,
@@ -412,18 +430,24 @@ impl<'a> Job<'a> {
         Ok(())
     }
 
+    /// One step of the classic lifecycle: the operator's guidance first,
+    /// when there is some the agent can act on, else the state's own step.
     async fn step(&mut self) -> Result<State> {
-        match self.ticket.state {
-            State::Queued => self.prepare().await,
-            State::Preparing => self.create_worktree().await,
-            State::Analyzing => self.analyze().await,
-            State::Implementing => self.implement().await,
-            State::Checking => Box::pin(self.check()).await,
-            State::SelfReview => Box::pin(self.self_review()).await,
-            State::Publishing => Box::pin(self.publish()).await,
-            State::AddressingReview => Box::pin(self.address_review()).await,
-            other => Ok(other),
+        if let Some(end) = Box::pin(self.guide()).await? {
+            return Ok(self.next_state(end));
         }
+        let end = match self.ticket.state {
+            State::Queued => return self.prepare().await,
+            State::Preparing => return self.create_worktree().await,
+            State::Analyzing => return self.analyze().await,
+            State::Implementing => return self.implement().await,
+            State::Checking => Box::pin(self.check()).await?,
+            State::SelfReview => Box::pin(self.self_review()).await?,
+            State::Publishing => Box::pin(self.publish()).await?,
+            State::AddressingReview => Box::pin(self.address_review()).await?,
+            other => return Ok(other),
+        };
+        Ok(self.next_state(end))
     }
 
     /// Turn a step error into a blocked or cancelled ticket; pass others on.

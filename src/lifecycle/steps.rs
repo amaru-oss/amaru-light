@@ -1,6 +1,6 @@
 //! The steps from a laimed issue to an open pull request.
 
-use super::{Job, WORKING_LABEL, blocked, try_label, turn::Session, turn::as_refs};
+use super::{Job, StepEnd, WORKING_LABEL, blocked, try_label, turn::Session, turn::as_refs};
 use crate::{
     checks::{self, Progress},
     contract::Status,
@@ -237,11 +237,11 @@ impl Job<'_> {
         let prompt = self.svc.prompts.render(name, &as_refs(&vars));
         let prompt = self.with_guidance(prompt)?;
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
-        let next = self.accept(report, State::Checking).await?;
+        self.accept(report).await?;
         self.commit_leftovers("Complete the agent's changes")
             .await?;
         self.require_commits().await?;
-        Ok(next)
+        Ok(State::Checking)
     }
 
     /// Stop the ticket when its branch has nothing on top of the base.
@@ -314,6 +314,16 @@ impl Job<'_> {
         Ok(())
     }
 
+    /// The classic lifecycle's next state after a shared step ended.
+    pub(super) fn next_state(&self, end: StepEnd) -> State {
+        match end {
+            StepEnd::ChecksPassed => self.after_checks(),
+            StepEnd::ReviewPassed => State::Publishing,
+            StepEnd::Changed | StepEnd::NeedsFix => State::Checking,
+            StepEnd::Published(_) | StepEnd::NoFeedback => State::AwaitingReview,
+        }
+    }
+
     /// The state after the checks pass.
     fn after_checks(&self) -> State {
         let review = self.project.review.self_review != SelfReview::Off;
@@ -352,10 +362,10 @@ impl Job<'_> {
     /// the session to fix them. Each result is saved as it comes: a daemon
     /// restarted in the middle does not run again the checks that passed on
     /// the same commit, and sends a failure the agent was fixing back to it.
-    pub(super) async fn check(&mut self) -> Result<State> {
+    pub(super) async fn check(&mut self) -> Result<StepEnd> {
         if self.skip_checks()? {
             self.ticket.checks = None;
-            return Ok(self.after_checks());
+            return Ok(StepEnd::ChecksPassed);
         }
         let worktree = self.worktree()?;
         let mut progress = self.progress(&worktree).await?;
@@ -374,7 +384,7 @@ impl Job<'_> {
         self.log("checks passed");
         self.ticket.checks_skipped_by = None;
         self.ticket.checks = None;
-        Ok(self.after_checks())
+        Ok(StepEnd::ChecksPassed)
     }
 
     /// How far the checks of the worktree's commit got; nowhere when the
@@ -423,7 +433,7 @@ impl Job<'_> {
         &mut self,
         mut progress: Box<Progress>,
         failure: checks::Failure,
-    ) -> Result<State> {
+    ) -> Result<StepEnd> {
         self.log(&format!(
             "check `{}` failed ({})",
             failure.name, failure.exit
@@ -431,7 +441,7 @@ impl Job<'_> {
         self.event("CHECK_FAILED", &serde_json::to_value(&failure)?)?;
         let Some(failure) = self.rerun(failure).await? else {
             self.ticket.checks = None;
-            return Ok(self.after_checks());
+            return Ok(StepEnd::ChecksPassed);
         };
         self.ticket.fix_rounds += 1;
         progress.failure = Some(failure.clone());
@@ -441,7 +451,7 @@ impl Job<'_> {
             // The checks hold no slot, and the agent needs one: the scheduler
             // goes on with the ticket on a slot.
             self.log("the agent fixes it once it has a worker slot");
-            return Ok(State::Checking);
+            return Ok(StepEnd::NeedsFix);
         }
         self.fix_checks(&failure).await
     }
@@ -474,7 +484,7 @@ impl Job<'_> {
 
     /// Resume the session to fix a failing check, whose fix round is
     /// counted already.
-    async fn fix_checks(&mut self, failure: &checks::Failure) -> Result<State> {
+    async fn fix_checks(&mut self, failure: &checks::Failure) -> Result<StepEnd> {
         if self.out_of_fix_rounds() {
             return Box::pin(self.second_opinion(failure)).await;
         }
@@ -488,13 +498,13 @@ impl Job<'_> {
         let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         self.forget_check_failure();
-        let next = self.accept(report, State::Checking).await?;
+        self.accept(report).await?;
         self.commit_leftovers("Fix the project checks").await?;
-        Ok(next)
+        Ok(StepEnd::Changed)
     }
 
     /// An independent reviewer session looks at the change before it is published.
-    pub(super) async fn self_review(&mut self) -> Result<State> {
+    pub(super) async fn self_review(&mut self) -> Result<StepEnd> {
         let reviewer = match self.project.review.self_review {
             SelfReview::OtherAgent => self.project.review.reviewer_agent.clone(),
             _ => None,
@@ -511,26 +521,27 @@ impl Job<'_> {
         self.ticket.self_reviewed = true;
         self.event("SELF_REVIEW", &serde_json::json!({ "status": format!("{:?}", review.status), "summary": review.summary }))?;
         if review.status == Status::Done {
-            return Ok(State::Publishing);
+            return Ok(StepEnd::ReviewPassed);
         }
         let prompt = self
             .svc
             .prompts
             .render("address_self_review", &[("findings", &review.summary)]);
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
-        let next = self.accept(report, State::Checking).await?;
+        self.accept(report).await?;
         self.commit_leftovers("Address the review findings").await?;
-        Ok(next)
+        Ok(StepEnd::Changed)
     }
 
     /// Push the branch and open (or find) the pull request. On a branch
     /// that has a pull request already, this ends a review round or a
     /// guidance turn: a rebased branch replaces the one on `origin`, and the
-    /// feedback the round addressed is answered.
+    /// feedback the round addressed is answered. `Changed` instead, without
+    /// a push, when the agent changed the branch on the way.
     #[allow(clippy::too_many_lines)]
-    pub(super) async fn publish(&mut self) -> Result<State> {
-        if let Some(next) = Box::pin(self.ready_to_push()).await? {
-            return Ok(next);
+    pub(super) async fn publish(&mut self) -> Result<StepEnd> {
+        if Box::pin(self.ready_to_push()).await? {
+            return Ok(StepEnd::Changed);
         }
         let target = self.target();
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
@@ -570,21 +581,21 @@ impl Job<'_> {
             let (repo, number) = (&self.ticket.repo, self.ticket.number);
             self.svc.source.comment(repo, number, &note).await?;
         }
-        Ok(State::AwaitingReview)
+        Ok(StepEnd::Published(pr.number))
     }
 
     /// Put the branch in order for the push: history repaired, leftovers
-    /// committed, work on it, and on the latest base. The state to go to
-    /// instead of pushing, if the agent changed the branch on the way.
-    async fn ready_to_push(&mut self) -> Result<Option<State>> {
+    /// committed, work on it, and on the latest base. True when the agent
+    /// changed the branch on the way, so it goes through the checks first.
+    async fn ready_to_push(&mut self) -> Result<bool> {
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Complete the agent's changes")
             .await?;
         if self.ticket.pr_number.is_none() {
             self.require_commits().await?;
         }
-        if let Some(next) = Box::pin(self.keep_to_the_change()).await? {
-            return Ok(Some(next));
+        if Box::pin(self.keep_to_the_change()).await? {
+            return Ok(true);
         }
         Box::pin(self.freshen()).await
     }

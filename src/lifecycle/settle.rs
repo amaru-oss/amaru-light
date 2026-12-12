@@ -6,7 +6,7 @@
 use super::{Job, blocked, turn::Session};
 use crate::{
     contract::{Blocker, Report, Status},
-    ticket::{Goal, State},
+    ticket::Goal,
 };
 use anyhow::Result;
 use serde_json::json;
@@ -141,10 +141,11 @@ fn reason(report: &Report, challenges: u32) -> String {
 }
 
 impl Job<'_> {
-    /// Act on the agent's report: the next state, or the stop it asks for.
-    pub(super) async fn accept(&mut self, report: Report, next: State) -> Result<State> {
+    /// Act on the agent's report: go on when it is done, else the stop it
+    /// asks for.
+    pub(super) async fn accept(&mut self, report: Report) -> Result<()> {
         let (report, challenges) = self.settle(report).await?;
-        self.conclude(report, next, challenges).await
+        self.conclude(report, challenges).await
     }
 
     /// Send a report that stops the ticket for a reason the agent or the
@@ -173,13 +174,8 @@ impl Job<'_> {
         Ok((report, challenges))
     }
 
-    /// Record the report and turn its status into the next state.
-    pub(super) async fn conclude(
-        &mut self,
-        report: Report,
-        next: State,
-        challenges: u32,
-    ) -> Result<State> {
+    /// Record the report; an error when its status stops the ticket.
+    pub(super) async fn conclude(&mut self, report: Report, challenges: u32) -> Result<()> {
         self.ticket.summary = Some(report.summary.clone());
         self.ticket.complete = report.complete;
         for assumption in &report.assumptions {
@@ -189,7 +185,7 @@ impl Job<'_> {
         }
         self.save()?;
         match report.status {
-            Status::Done => Ok(next),
+            Status::Done => Ok(()),
             Status::Blocked => Err(blocked(reason(&report, challenges))),
             Status::NeedsClarification => {
                 let question = report.question.clone().unwrap_or(report.summary);

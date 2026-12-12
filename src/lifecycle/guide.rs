@@ -1,7 +1,7 @@
 //! Guidance from the operator: free-form directions that a ticket's agent
 //! receives in its own session, to get it past a point where it is stuck.
 
-use super::{Job, turn::Session, turn::as_refs};
+use super::{Job, StepEnd, turn::Session, turn::as_refs};
 use crate::{db::Guidance, ticket::State};
 use anyhow::Result;
 use serde_json::json;
@@ -28,7 +28,7 @@ impl Job<'_> {
     /// Exception: `Implementing` without a session is the first turn, where
     /// `implement()` folds the guidance into the implementation prompt via
     /// `with_guidance()` — better context for a cold start.
-    pub(super) fn wants_guidance_turn(&self) -> Result<bool> {
+    fn wants_guidance_turn(&self) -> Result<bool> {
         let guidable = matches!(
             self.ticket.state,
             State::Implementing
@@ -40,6 +40,18 @@ impl Job<'_> {
         let first_turn =
             self.ticket.state == State::Implementing && self.ticket.session_id.is_none();
         Ok(guidable && !first_turn && !self.pending_guidance()?.is_empty())
+    }
+
+    /// Give the agent the operator's guidance, when there is some it can
+    /// act on in the ticket's state: one turn in its session. `None` when
+    /// there was none to give. Both engines call this before a step: the
+    /// classic lifecycle instead of the state's step, the workflow engine
+    /// before a system step's own work.
+    pub(super) async fn guide(&mut self) -> Result<Option<StepEnd>> {
+        if !self.wants_guidance_turn()? {
+            return Ok(None);
+        }
+        Box::pin(self.follow_guidance()).await.map(Some)
     }
 
     /// Mark the guidance as given to the agent, before its turn starts: newer
@@ -116,7 +128,7 @@ impl Job<'_> {
 
     /// Resume the agent's session with the operator's guidance, then verify
     /// the result as after any other change: the checks run again.
-    pub(super) async fn follow_guidance(&mut self) -> Result<State> {
+    async fn follow_guidance(&mut self) -> Result<StepEnd> {
         let guidance = self.pending_guidance()?;
         Box::pin(self.prepare_guidance_context()).await?;
         let mut vars = self.issue_vars();
@@ -136,10 +148,10 @@ impl Job<'_> {
             }
             round.assumptions.extend(report.assumptions.iter().cloned());
         }
-        let next = self.conclude(report, State::Checking, challenges).await?;
+        self.conclude(report, challenges).await?;
         self.commit_leftovers("Follow the operator's guidance")
             .await?;
         self.require_commits().await?;
-        Ok(next)
+        Ok(StepEnd::Changed)
     }
 }
