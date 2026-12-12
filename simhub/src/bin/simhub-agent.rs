@@ -1,0 +1,335 @@
+//! simhub-agent: a scripted stand-in for an agent CLI, for Amaru Light's
+//! integration tests.
+//!
+//! The daemon runs it as the `command` of an agent. It answers like the CLI
+//! of its driver, which it tells from its arguments (Claude Code, Codex,
+//! IBM Bob or OpenCode): sign-in checks, the event stream and session ids.
+//! What it does on each turn comes from `scenario.json` in the folder named
+//! by `SIMHUB_AGENT`; turns the scenario leaves out get a default.
+//!
+//! Scenario: `{"turns": [{"when": "implement", "files": {"a.txt": "x\n"},
+//! "run": ["sh command"], "result": {...}, "stall": 40, "fail": "message",
+//! "exit": 2}]}`. The n-th turn of a kind takes the n-th scenario turn with
+//! that `when`. Every turn is logged to `turns.jsonl` in the same folder
+//! (kind, driver, arguments, the first line of the prompt). A prompt of no
+//! known kind is logged as `unknown` and fails the turn, so that a test sees
+//! it instead of a silent default.
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+use tokio::process::Command;
+
+/// The CLI the daemon thinks it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Driver {
+    Claude,
+    Codex,
+    Bob,
+    OpenCode,
+}
+
+impl Driver {
+    fn from_args(args: &[String]) -> Self {
+        match args.first().map(String::as_str) {
+            Some("exec" | "login") => Self::Codex,
+            Some("run") if args.iter().any(|a| a == "--standalone") => Self::OpenCode,
+            Some("run") => Self::Bob,
+            _ => Self::Claude,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Bob => "bob",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    /// The session the daemon asks to resume, if any.
+    fn resumed(self, args: &[String]) -> Option<String> {
+        let flag = match self {
+            Self::Claude | Self::Bob => "--resume",
+            Self::Codex => "resume",
+            Self::OpenCode => "--session",
+        };
+        let at = args.iter().position(|a| a == flag)?;
+        args.get(at + 1).cloned()
+    }
+}
+
+/// Prompt markers, most specific first, and the turn kind each one means.
+/// Keep in step with `prompts/`: an unmatched prompt fails the turn.
+const KINDS: &[(&str, &str)] = &[
+    ("\"contract\": 2", "step"),
+    ("did not accept your report", "challenge"),
+    ("cannot push the branch", "push_fix"),
+    ("reached its time limit", "timeout"),
+    ("You are a second engineer", "second_opinion"),
+    ("stepped in on your work", "guidance"),
+    ("You are analyzing issue", "analyze"),
+    ("You are writing tests", "tests"),
+    ("You are working on issue", "implement"),
+    ("project check", "fix_checks"),
+    ("Rebase", "rebase"),
+    ("received this feedback", "address_review"),
+    ("must hold only your change", "stray_files"),
+];
+
+fn kind_of(prompt: &str) -> &'static str {
+    KINDS
+        .iter()
+        .find(|(marker, _)| prompt.contains(marker))
+        .map_or("unknown", |(_, kind)| kind)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let driver = Driver::from_args(&args);
+    let dir = PathBuf::from(std::env::var("SIMHUB_AGENT").context("SIMHUB_AGENT is not set")?);
+    if is_status(&args) {
+        return signed_in(&dir, driver);
+    }
+    let prompt = read_prompt()?;
+    let kind = kind_of(&prompt);
+    let session = driver.resumed(&args).unwrap_or_else(|| "sess-1".to_owned());
+    let nth = log_turn(&dir, kind, driver, &args, &prompt)?;
+    let turn = scenario_turn(&dir, kind, nth)?;
+    if let Some(code) = stop_early(driver, &session, kind, &turn).await? {
+        std::process::exit(code);
+    }
+    act(kind, &turn).await?;
+    emit(driver, &session, None);
+    Ok(())
+}
+
+/// Stall or fail as the scenario asks; the exit code when the turn ends here.
+async fn stop_early(
+    driver: Driver,
+    session: &str,
+    kind: &str,
+    turn: &Value,
+) -> Result<Option<i32>> {
+    if kind == "unknown" {
+        let message = "simhub-agent: no turn kind matches this prompt";
+        emit(driver, session, Some(message));
+        return Ok(Some(3));
+    }
+    if let Some(secs) = turn["stall"].as_u64() {
+        emit_start(driver, session);
+        tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+    }
+    let Some(message) = turn["fail"].as_str() else {
+        return Ok(None);
+    };
+    emit(driver, session, Some(message));
+    let code = turn["exit"].as_i64().and_then(|c| i32::try_from(c).ok());
+    Ok(Some(code.unwrap_or(1)))
+}
+
+fn is_status(args: &[String]) -> bool {
+    let pair: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
+    matches!(pair.as_slice(), ["auth" | "login", "status"])
+}
+
+/// Signed in unless the folder holds `signed-out`.
+fn signed_in(dir: &Path, driver: Driver) -> Result<()> {
+    if dir.join("signed-out").exists() {
+        println!("Not logged in");
+        std::process::exit(1);
+    }
+    println!("Logged in to {}", driver.name());
+    Ok(())
+}
+
+fn read_prompt() -> Result<String> {
+    // Read through the device: `std::io::stdin` is denied in this workspace
+    // because the daemon must never read from a terminal; this is not the
+    // daemon, and its stdin is the prompt the daemon pipes in.
+    let mut prompt = String::new();
+    std::fs::File::open("/dev/stdin")?.read_to_string(&mut prompt)?;
+    Ok(prompt)
+}
+
+/// Log the turn and give back how many turns of its kind came before.
+fn log_turn(
+    dir: &Path,
+    kind: &str,
+    driver: Driver,
+    args: &[String],
+    prompt: &str,
+) -> Result<usize> {
+    let log = dir.join("turns.jsonl");
+    let before = std::fs::read_to_string(&log).unwrap_or_default();
+    let nth = before
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|l| l["kind"] == kind)
+        .count();
+    let entry = json!({
+        "kind": kind,
+        "driver": driver.name(),
+        "args": args,
+        "cwd": std::env::current_dir()?.display().to_string(),
+        "prompt": prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default(),
+    });
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)?;
+    writeln!(file, "{entry}")?;
+    Ok(nth)
+}
+
+/// The `nth` scenario turn for `kind`, or an empty object for the default.
+fn scenario_turn(dir: &Path, kind: &str, nth: usize) -> Result<Value> {
+    let path = dir.join("scenario.json");
+    let scenario: Value = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).with_context(|| format!("{}", path.display()))?,
+        Err(_) => json!({}),
+    };
+    let turns = scenario["turns"].as_array().cloned().unwrap_or_default();
+    let mine: Vec<Value> = turns.into_iter().filter(|t| t["when"] == kind).collect();
+    Ok(mine.get(nth).cloned().unwrap_or_else(|| json!({})))
+}
+
+/// Change the worktree, commit, and write `.amaru/result.json`.
+async fn act(kind: &str, turn: &Value) -> Result<()> {
+    let mut files: Vec<(String, String)> = turn["files"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if files.is_empty() && turn["run"].is_null() && kind == "implement" {
+        files.push(("feature.txt".into(), "done\n".into()));
+    }
+    for (name, content) in &files {
+        std::fs::write(name, content)?;
+    }
+    run_commands(turn).await?;
+    commit(kind).await?;
+    std::fs::create_dir_all(".amaru")?;
+    let result = turn
+        .get("result")
+        .cloned()
+        .unwrap_or_else(|| default_result(kind));
+    std::fs::write(".amaru/result.json", with_files(result).await?.to_string())?;
+    Ok(())
+}
+
+/// The scenario's shell commands, in the worktree.
+async fn run_commands(turn: &Value) -> Result<()> {
+    let commands = turn["run"].as_array().into_iter().flatten();
+    for command in commands.filter_map(Value::as_str) {
+        let status = Command::new("sh").args(["-c", command]).status().await?;
+        if !status.success() {
+            bail!("scenario command failed: {command}");
+        }
+    }
+    Ok(())
+}
+
+async fn git(args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=agent",
+            "-c",
+            "user.email=agent@example.com",
+        ])
+        .args(args)
+        .output()
+        .await?;
+    if !output.status.success() {
+        bail!(
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Commit what the turn changed, if anything.
+async fn commit(kind: &str) -> Result<()> {
+    // Amaru keeps .amaru/ out of Git itself (it is ignored in the worktree).
+    git(&["add", "-A"]).await?;
+    if !git(&["diff", "--cached", "--name-only"]).await?.is_empty() {
+        git(&["commit", "-qm", &format!("simhub-agent: {kind}")]).await?;
+    }
+    Ok(())
+}
+
+fn default_result(kind: &str) -> Value {
+    if kind == "step" {
+        json!({ "contract": 2, "outcome": "completed", "summary": "Did the step" })
+    } else {
+        json!({ "status": "done", "summary": format!("Did the {kind} turn"), "complete": true })
+    }
+}
+
+/// Add the files the branch changes, unless the scenario listed them.
+async fn with_files(mut result: Value) -> Result<Value> {
+    if result.get("files").is_none() {
+        let changed = git(&["diff", "--name-only", "upstream/main...HEAD"])
+            .await
+            .unwrap_or_default();
+        let files: Vec<&str> = changed.lines().collect();
+        result["files"] = json!(files);
+    }
+    Ok(result)
+}
+
+fn emit_start(driver: Driver, session: &str) {
+    let line = match driver {
+        Driver::Claude => json!({ "type": "system", "subtype": "init", "session_id": session }),
+        Driver::Codex => json!({ "type": "thread.started", "thread_id": session }),
+        Driver::OpenCode => {
+            json!({ "type": "step_start", "sessionID": session, "part": { "type": "step-start" } })
+        }
+        Driver::Bob => json!({ "type": "message", "role": "assistant", "content": "Working." }),
+    };
+    println!("{line}");
+}
+
+/// The rest of the stream: a message and the end of the turn, failed when
+/// `error` is given.
+fn emit(driver: Driver, session: &str, error: Option<&str>) {
+    emit_start(driver, session);
+    let text = error.unwrap_or("Done.");
+    let lines = match driver {
+        Driver::Claude => vec![
+            json!({ "type": "result", "is_error": error.is_some(), "result": text, "session_id": session, "total_cost_usd": 0.01 }),
+        ],
+        Driver::Codex => vec![
+            json!({ "type": "item.completed", "item": { "type": "agent_message", "text": text } }),
+            if error.is_some() {
+                json!({ "type": "turn.failed", "error": { "message": text } })
+            } else {
+                json!({ "type": "turn.completed", "usage": {} })
+            },
+        ],
+        Driver::Bob => vec![
+            json!({ "type": "result", "status": if error.is_some() { "error" } else { "success" }, "last_message": text, "stats": { "task_id": session } }),
+        ],
+        Driver::OpenCode => vec![
+            json!({ "type": "text", "sessionID": session, "part": { "type": "text", "text": text } }),
+            if error.is_some() {
+                json!({ "type": "error", "sessionID": session, "error": { "type": "simhub", "message": text } })
+            } else {
+                json!({ "type": "step_finish", "sessionID": session, "part": { "type": "step-finish", "reason": "stop", "cost": 0.01 } })
+            },
+        ],
+    };
+    for line in lines {
+        println!("{line}");
+    }
+}
