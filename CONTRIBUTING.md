@@ -62,10 +62,10 @@ Every change comes with tests, at two levels:
 - **End-to-end scenarios** in `tests/serve.rs`, which `make itest` runs and
   CI runs on every pull request. Each scenario starts the real `amaru
   serve` with the real `gh` and Git, against simhub (a stand-in for GitHub
-  backed by real Git repositories) and simhub-agent (an agent CLI that
+  backed by real Git repositories, and for Jira) and simhub-agent (an agent CLI that
   follows a script). A scenario reads as a user story: a person opens an
   issue, reviews, comments, pushes to `main` or merges, and the test checks
-  what they would see on GitHub (pull requests, branches, comments,
+  what they would see on GitHub or Jira (pull requests, branches, comments,
   reactions) and what reached the agent.
 
 A feature that changes what the bot does on GitHub or with the agent needs
@@ -79,7 +79,7 @@ docs, or a refactor that unit tests cover needs no scenario.
 When you write one:
 
 - Play the people through simhub's methods (`open_issue`, `add_review`,
-  `add_line_comment`, `push`, `merge`) and script the agent's turns in
+  `add_line_comment`, `push`, `merge`, and `add_jira_issue` for Jira) and script the agent's turns in
   `scenario.json` (see the comment at the top of
   `simhub/src/bin/simhub-agent.rs`).
 - Make GitHub fail with `fail` (before or after it acts), and crash the
