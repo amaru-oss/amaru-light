@@ -404,8 +404,12 @@ impl TicketSource for GitHub {
 #[async_trait]
 impl Forge for GitHub {
     async fn can_push(&self, repo: &str) -> Result<bool> {
-        let v = self.api(&[&format!("repos/{repo}")]).await?;
-        Ok(v["permissions"]["push"].as_bool().unwrap_or(false))
+        // A repository the token cannot see (a private fork) is one it
+        // cannot push to.
+        Ok(self
+            .repository(repo)
+            .await?
+            .is_some_and(|v| v["permissions"]["push"].as_bool().unwrap_or(false)))
     }
 
     async fn ensure_fork(&self, target: &Target) -> Result<()> {

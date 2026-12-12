@@ -280,9 +280,8 @@ pub async fn resume(svc: &Services, id: i64) -> Result<Ticket> {
 }
 
 async fn reopen(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
-    svc.source
-        .remove_label(&ticket.repo, ticket.number, BLOCKED_LABEL)
-        .await?;
+    // A label left behind must not stop a person from unblocking.
+    crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
     unblock(&mut ticket);
     svc.store.save(&ticket)?;
     svc.store.event(
@@ -410,9 +409,8 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
     if !publishable || ticket.branch.is_none() {
         bail!("ticket {id} stopped before its work was committed: it has nothing to publish");
     }
-    svc.source
-        .remove_label(&ticket.repo, ticket.number, BLOCKED_LABEL)
-        .await?;
+    // A label left behind must not stop a person from unblocking.
+    crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
     unblock(&mut ticket);
     ticket.state = State::Checking;
     ticket.self_reviewed = true;

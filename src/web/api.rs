@@ -512,19 +512,15 @@ async fn enrich_issue(web: &Web, repo: &str, number: u64, r: &mut crate::forge::
 /// Whether the daemon can push to `pr`. The answer only decides whether the
 /// preview offers to adopt it: a failed check is logged and counts as no.
 async fn can_push_to(web: &Web, pr: &crate::forge::PullRequest, repo: &str) -> bool {
-    let forge = &web.svc.forge;
-    let checked = match forge.can_push(&pr.head_repo).await {
-        Ok(true) => Ok(true),
-        Ok(false) if pr.maintainer_can_modify => forge.can_push(repo).await,
-        other => other,
+    let check = |target: &str, result: anyhow::Result<bool>| {
+        result.unwrap_or_else(|e| {
+            crate::scheduler::log(&format!("{target}: cannot check push access: {e:#}"));
+            false
+        })
     };
-    checked.unwrap_or_else(|e| {
-        crate::scheduler::log(&format!(
-            "{}: cannot check push access: {e:#}",
-            pr.head_repo
-        ));
-        false
-    })
+    let forge = &web.svc.forge;
+    check(&pr.head_repo, forge.can_push(&pr.head_repo).await)
+        || (pr.maintainer_can_modify && check(repo, forge.can_push(repo).await))
 }
 
 async fn resolve(State(web): State<Web>, Query(q): Query<ResolveQuery>) -> Response {

@@ -152,6 +152,10 @@ async fn reports_api_errors_but_not_a_missing_label() {
     assert!(format!("{error:#}").contains("HTTP 502"), "{error:#}");
     let error = gh.can_push("bot/down").await.unwrap_err();
     assert!(format!("{error:#}").contains("HTTP 502"), "{error:#}");
+    assert!(
+        !gh.can_push("bot/taken").await.unwrap(),
+        "a 404 is no access"
+    );
 }
 
 fn forked(fork: &str) -> Target {

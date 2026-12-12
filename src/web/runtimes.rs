@@ -185,19 +185,21 @@ fn users(web: &Web, name: &str) -> Value {
 /// Unfinished tickets whose agent runs on `name`.
 fn busy_tickets(web: &Web, name: &str) -> anyhow::Result<Vec<i64>> {
     let svc = &web.svc;
-    Ok(svc
-        .store
-        .unfinished()?
-        .into_iter()
-        .filter(|t| {
-            svc.settings.project(&t.repo).is_some_and(|p| {
-                svc.ticket_agent(p, t)
-                    .and_then(|k| svc.resolve_pinned(&k, t.session_pin.as_deref()))
-                    .is_ok_and(|r| r.runtime == name)
-            })
-        })
-        .map(|t| t.id)
-        .collect())
+    let mut busy = Vec::new();
+    for t in svc.store.unfinished()? {
+        let Some(p) = svc.settings.project(&t.repo) else {
+            continue;
+        };
+        let agent = svc.ticket_agent(p, &t)?;
+        // An agent that no longer resolves runs on no runtime.
+        if svc
+            .resolve_pinned(&agent, t.session_pin.as_deref())
+            .is_ok_and(|r| r.runtime == name)
+        {
+            busy.push(t.id);
+        }
+    }
+    Ok(busy)
 }
 
 async fn install_progress(State(web): State<Web>, Path(name): Path<String>) -> ApiResult<Value> {

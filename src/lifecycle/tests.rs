@@ -482,6 +482,34 @@ async fn failed_push_check_does_not_implement_from_scratch() {
     );
 }
 
+#[tokio::test]
+async fn a_merged_ticket_ends_even_when_its_label_cannot_be_removed() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    fake.forge.state().remove_label_error = Some("HTTP 403: Must have triage rights".into());
+    fake.forge.merge();
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::Done);
+    let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!((stored.state, stored.worktree), (State::Done, None));
+    assert!(!worktree.exists());
+}
+
+#[tokio::test]
+async fn a_blocked_ticket_is_blocked_once_when_its_label_cannot_be_removed() {
+    let fake = Fake::new("false").await;
+    fake.forge.state().remove_label_error = Some("HTTP 502: bad gateway".into());
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let comments = fake.forge.state().comments.clone();
+    let stopped = comments
+        .iter()
+        .filter(|(_, body)| body.starts_with("Amaru stopped working"))
+        .count();
+    assert_eq!(stopped, 1);
+}
+
 fn feedback(id: &str, author: &str) -> Feedback {
     Feedback {
         id: id.into(),
