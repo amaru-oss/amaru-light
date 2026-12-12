@@ -266,6 +266,76 @@ pub fn lookup(steps: &[Step], node: &str, field: &str) -> Option<Value> {
     outcome.outputs.get(field).cloned()
 }
 
+/// Whether an edge's condition holds: a predicate, a CEL expression, or
+/// neither (the default branch, handled by the caller).
+fn edge_holds(
+    edge: &super::model::Edge,
+    read: &impl Fn(&str, &str) -> Option<Value>,
+    steps: &[Step],
+) -> bool {
+    if let Some(w) = &edge.when {
+        return w.holds(read);
+    }
+    if let Some(expr) = &edge.cel {
+        return eval_cel(expr, steps);
+    }
+    false
+}
+
+fn is_cel_identifier(id: &str) -> bool {
+    let mut chars = id.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn step_to_cel_map(outcome: &Outcome) -> std::collections::HashMap<String, cel::Value> {
+    let mut map = std::collections::HashMap::<String, cel::Value>::new();
+    if let Ok(kind) = serde_json::to_value(outcome.kind)
+        && let Ok(v) = cel::to_value(&kind)
+    {
+        map.insert("outcome".into(), v);
+    }
+    for (k, v) in &outcome.outputs {
+        if let Ok(cv) = cel::to_value(v) {
+            map.insert(k.clone(), cv);
+        }
+    }
+    map
+}
+
+/// Evaluate a CEL expression against the step outputs. Each completed
+/// node's latest outputs are available under a `steps` map
+/// (`steps["node-id"].field`) and, when the node id is a valid CEL
+/// identifier, also as a direct variable (`node.field`).
+/// Evaluation errors are treated as false.
+fn eval_cel(expr: &str, steps: &[Step]) -> bool {
+    let Ok(program) = cel::Program::compile(expr) else {
+        return false;
+    };
+    let mut ctx = cel::Context::default();
+    let mut latest: std::collections::HashMap<&str, &Step> = std::collections::HashMap::new();
+    for step in steps.iter().filter(|s| s.status == StepStatus::Done) {
+        let entry = latest.entry(&step.node).or_insert(step);
+        if step.id > entry.id {
+            *entry = step;
+        }
+    }
+    let mut steps_map = std::collections::HashMap::<String, cel::Value>::new();
+    for step in latest.into_values() {
+        if let Some(outcome) = &step.outcome {
+            let map = step_to_cel_map(outcome);
+            steps_map.insert(step.node.clone(), map.clone().into());
+            if is_cel_identifier(&step.node) {
+                ctx.add_variable_from_value(&step.node, map);
+            }
+        }
+    }
+    ctx.add_variable_from_value("steps", steps_map);
+    matches!(program.execute(&ctx), Ok(cel::Value::Bool(true)))
+}
+
 impl Work<'_> {
     /// Whether a failed step gets another attempt; it is created if so.
     fn retry(&mut self, step: &Step, outcome: &Outcome) -> bool {
@@ -386,8 +456,8 @@ impl Work<'_> {
         let edges: Vec<_> = self.graph.outgoing(id).collect();
         let chosen = edges
             .iter()
-            .find(|e| e.when.as_ref().is_some_and(|w| w.holds(&read)))
-            .or_else(|| edges.iter().find(|e| e.when.is_none()))
+            .find(|e| edge_holds(e, &read, steps))
+            .or_else(|| edges.iter().find(|e| !super::validate::has_condition(e)))
             .map(|e| (e.id.clone(), e.to.clone()));
         let Some((edge, to)) = chosen else {
             self.finish(

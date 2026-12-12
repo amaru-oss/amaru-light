@@ -184,6 +184,83 @@ fn branches_meet_at_one_join_and_stay_off_the_pull_request() {
 }
 
 #[test]
+fn cel_conditions_are_valid_and_reject_bad_syntax() {
+    let g = graph(json!({
+        "start": "a",
+        "nodes": [agent("a"), {"id": "c", "name": "c", "kind": "condition"}, end("done"), end("other")],
+        "edges": [
+            edge("a", "c"),
+            {"id": "c1", "from": "c", "to": "done", "cel": "a.outcome == \"completed\""},
+            edge("c", "other")
+        ]
+    }));
+    assert_eq!(messages(&g), Vec::<String>::new());
+}
+
+#[test]
+fn rejects_invalid_cel_syntax() {
+    let g = graph(json!({
+        "start": "a",
+        "nodes": [agent("a"), {"id": "c", "name": "c", "kind": "condition"}, end("done"), end("other")],
+        "edges": [
+            edge("a", "c"),
+            {"id": "c1", "from": "c", "to": "done", "cel": "a.outcome =="},
+            edge("c", "other")
+        ]
+    }));
+    assert!(has(&g, "Invalid CEL expression"));
+}
+
+#[test]
+fn rejects_both_predicate_and_cel_on_same_edge() {
+    let g = graph(json!({
+        "start": "a",
+        "nodes": [agent("a"), {"id": "c", "name": "c", "kind": "condition"}, end("done"), end("other")],
+        "edges": [
+            edge("a", "c"),
+            {"id": "c1", "from": "c", "to": "done",
+             "when": {"test": {"path": "a.outcome", "op": "eq", "value": "completed"}},
+             "cel": "a.outcome == \"completed\""},
+            edge("c", "other")
+        ]
+    }));
+    assert!(has(&g, "not both"));
+}
+
+#[test]
+fn cel_counts_as_a_condition_branch() {
+    let g = graph(json!({
+        "start": "a",
+        "nodes": [agent("a"), {"id": "c", "name": "c", "kind": "condition"}, end("done")],
+        "edges": [
+            edge("a", "c"),
+            {"id": "c1", "from": "c", "to": "done", "cel": "a.outcome == \"completed\""}
+        ]
+    }));
+    assert!(has(&g, "exactly one default"));
+}
+
+#[test]
+fn cel_with_hyphenated_node_id_compiles() {
+    let g = graph(json!({
+        "start": "agent-1",
+        "nodes": [
+            agent("agent-1"),
+            {"id": "c", "name": "c", "kind": "condition"},
+            end("done"),
+            end("other")
+        ],
+        "edges": [
+            edge("agent-1", "c"),
+            {"id": "c1", "from": "c", "to": "done",
+             "cel": "steps[\"agent-1\"].outcome == \"completed\""},
+            edge("c", "other")
+        ]
+    }));
+    assert_eq!(messages(&g), Vec::<String>::new());
+}
+
+#[test]
 fn refuses_unknown_node_fields() {
     let mut node = agent("a");
     node["bogus"] = json!(1);
