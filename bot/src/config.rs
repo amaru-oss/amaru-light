@@ -116,6 +116,10 @@ pub fn check_mode(path: &Path) {
 
 /// A secret: from the environment variable `env_var`, else the key `key`,
 /// else the output of the command in `<key>_command`. Never printed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "amaru-bot is a synchronous CLI with no async runtime"
+)]
 pub fn secret(
     config: &Config,
     bot: Option<&str>,

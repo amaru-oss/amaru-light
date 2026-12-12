@@ -128,6 +128,8 @@ case "$*" in
   "api repos/bot/plain") echo '{"full_name":"bot/plain","fork":false}' ;;
   "api repos/bot/taken") echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
   "api repos/bot/down") echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
+  "api -X DELETE repos/org/app/issues/1/labels/gone") echo 'gh: Label does not exist (HTTP 404)' >&2; exit 1 ;;
+  "api -X DELETE repos/org/app/issues/2/labels/down") echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
   *) echo '{}' ;;
 esac
 "#;
@@ -139,6 +141,17 @@ fn forks(dir: &Path) -> GitHub {
     std::fs::set_permissions(&script, mode).unwrap();
     GitHub::new(script.to_string_lossy().into_owned())
         .with_fork_wait(Duration::from_millis(50), Duration::from_millis(10))
+}
+
+#[tokio::test]
+async fn reports_api_errors_but_not_a_missing_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = forks(dir.path());
+    gh.remove_label("org/app", 1, "gone").await.unwrap();
+    let error = gh.remove_label("org/app", 2, "down").await.unwrap_err();
+    assert!(format!("{error:#}").contains("HTTP 502"), "{error:#}");
+    let error = gh.can_push("bot/down").await.unwrap_err();
+    assert!(format!("{error:#}").contains("HTTP 502"), "{error:#}");
 }
 
 fn forked(fork: &str) -> Target {

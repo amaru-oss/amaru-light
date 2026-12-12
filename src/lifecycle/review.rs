@@ -122,7 +122,10 @@ async fn acknowledge(
             ));
             let payload = json!({ "feedback": item.id, "error": error });
             // Losing this event only loses the note; the ticket goes on.
-            let _ = svc.store.event(ticket.id, "REACTION_SKIPPED", &payload);
+            crate::scheduler::log_err(
+                svc.store.event(ticket.id, "REACTION_SKIPPED", &payload),
+                &format!("{}: cannot record REACTION_SKIPPED", ticket.reference()),
+            );
         }
     }
 }
@@ -154,8 +157,12 @@ pub(super) async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
         .remove_label(&ticket.repo, ticket.number, WORKING_LABEL)
         .await?;
     if let Some(worktree) = ticket.worktree.take() {
-        // A worktree that is already gone needs no cleanup.
-        let _ = svc.workspace.remove(&ticket.repo, &worktree).await;
+        // The ticket is let go either way: the sweep deletes a worktree
+        // no unfinished ticket uses.
+        crate::scheduler::log_err(
+            svc.workspace.remove(&ticket.repo, &worktree).await,
+            &format!("{}: cannot remove the worktree", ticket.reference()),
+        );
         svc.store.save(ticket)?;
     }
     Ok(())
@@ -263,6 +270,10 @@ impl Job<'_> {
     }
 
     /// Write PR review context (reviews and diff) for the addressing turn.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the blocking git diff moves to the async git helpers in #219"
+    )]
     pub(super) fn write_review_context(
         &mut self,
         pr: &PullRequest,

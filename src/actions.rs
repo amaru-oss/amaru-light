@@ -165,20 +165,22 @@ async fn claim_pr(
     if pr.merged {
         bail!("{repo}#{pr_number} is already merged");
     }
-    let Some(push_to) = push_target(svc, project, &pr).await else {
+    let Some(push_to) = push_target(svc, project, &pr).await? else {
         bail!(
             "{repo}#{pr_number} comes from {} and the daemon cannot push there",
             pr.head_repo
         );
     };
-    let title = svc
-        .source
-        .resolve(repo, pr_number)
-        .await
-        .ok()
-        .map(|r| r.title)
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| format!("PR #{pr_number}"));
+    // Only the title is missing without it: the ticket uses a stand-in.
+    let title = match svc.source.resolve(repo, pr_number).await {
+        Ok(r) => Some(r.title),
+        Err(e) => {
+            crate::scheduler::log(&format!("{repo}#{pr_number}: cannot read the title: {e:#}"));
+            None
+        }
+    }
+    .filter(|t| !t.is_empty())
+    .unwrap_or_else(|| format!("PR #{pr_number}"));
     let branch = format!("{}adopt-{pr_number}", project.branch_prefix);
     enqueue_adopted(svc, project, pr_number, title, branch, push_to, agent)
 }
@@ -187,18 +189,18 @@ async fn push_target(
     svc: &Services,
     project: &ProjectSettings,
     pr: &crate::forge::PullRequest,
-) -> Option<Option<String>> {
+) -> Result<Option<Option<String>>> {
     let push_repo = project.fork.as_deref().unwrap_or(&project.repo);
     if pr.head_repo.is_empty() || pr.head_repo.eq_ignore_ascii_case(push_repo) {
-        return Some(None);
+        return Ok(Some(None));
     }
-    if svc.forge.can_push(&pr.head_repo).await {
-        return Some(Some(pr.head_repo.clone()));
+    if svc.forge.can_push(&pr.head_repo).await? {
+        return Ok(Some(Some(pr.head_repo.clone())));
     }
-    if pr.maintainer_can_modify && svc.forge.can_push(&project.repo).await {
-        return Some(Some(pr.head_repo.clone()));
+    if pr.maintainer_can_modify && svc.forge.can_push(&project.repo).await? {
+        return Ok(Some(Some(pr.head_repo.clone())));
     }
-    None
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments, clippy::large_stack_frames)]
@@ -428,7 +430,7 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
 /// an agent profile whose runtime it defines.
 fn known_agent<'a>(svc: &Services, name: &'a str) -> Result<&'a str> {
     let name = name.trim();
-    if svc.knows_agent(name) {
+    if svc.knows_agent(name)? {
         return Ok(name);
     }
     let known: Vec<&str> = svc
@@ -501,9 +503,7 @@ pub fn retry(svc: &Services, id: i64) -> Result<Ticket> {
             Ok(ticket)
         }
         s if s.needs_slot() => {
-            if let Ok(mut retries) = svc.retries.lock() {
-                retries.insert(id);
-            }
+            crate::scheduler::lock(&svc.retries).insert(id);
             svc.store
                 .event(id, "RETRIED", &serde_json::json!({ "state": s }))?;
             svc.wake.notify_one();

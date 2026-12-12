@@ -601,7 +601,13 @@ async fn ensure_identity(mirror: &Path) -> Result<()> {
 /// Keep the agent's result file out of commits in every worktree.
 async fn exclude_amaru(mirror: &Path) -> Result<()> {
     let file = mirror.join(".git/info/exclude");
-    let current = tokio::fs::read_to_string(&file).await.unwrap_or_default();
+    // Only a missing file starts empty: one that cannot be read must not
+    // be overwritten with `.amaru/` alone.
+    let current = match tokio::fs::read_to_string(&file).await {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
+    };
     if !current.lines().any(|l| l.trim() == ".amaru/") {
         if let Some(dir) = file.parent() {
             tokio::fs::create_dir_all(dir).await?;

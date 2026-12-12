@@ -1,6 +1,6 @@
 //! Running tickets on the worker slots.
 
-use super::{Scheduler, lock, log};
+use super::{Scheduler, lock, log, log_err};
 use crate::{
     lifecycle::{Job, Services},
     ticket::Ticket,
@@ -18,8 +18,7 @@ impl Scheduler {
     pub(super) fn dispatch(self: &Arc<Self>) -> Result<()> {
         self.drain_retries();
         for ticket in self.svc().store.unfinished()? {
-            if !ticket.state.needs_slot() || self.is_running(ticket.id)? || self.resting(ticket.id)
-            {
+            if !ticket.state.needs_slot() || self.is_running(ticket.id) || self.resting(ticket.id) {
                 continue;
             }
             let svc = self.svc();
@@ -28,7 +27,7 @@ impl Scheduler {
                 continue;
             }
             let (stop, cancel) = watch::channel(false);
-            lock(&self.running)?.insert(
+            lock(&self.running).insert(
                 ticket.id,
                 super::RunSlot {
                     stop,
@@ -67,8 +66,18 @@ impl Scheduler {
     /// A job stops where the ticket starts or stops needing a slot (into or
     /// out of checks that run elsewhere): go on now, not at the next poll.
     fn hand_over(self: &Arc<Self>, ticket: &Ticket, worker: bool) {
-        let current = self.svc().store.get(ticket.id).ok().flatten();
-        let Some(ref t) = current else { return };
+        // On a failed read the next poll hands the ticket over instead.
+        let t = match self.svc().store.get(ticket.id) {
+            Ok(Some(t)) => t,
+            Ok(None) => return,
+            Err(e) => {
+                log(&format!(
+                    "{}: cannot read it to hand over: {e:#}",
+                    ticket.reference()
+                ));
+                return;
+            }
+        };
         if t.state.needs_slot() {
             if t.needs_worker() != worker
                 && let Err(e) = self.dispatch()
@@ -81,9 +90,7 @@ impl Scheduler {
     }
 
     fn done_with(&self, id: i64) {
-        if let Ok(mut running) = lock(&self.running) {
-            running.remove(&id);
-        }
+        lock(&self.running).remove(&id);
     }
 
     /// Wait for a worker slot, and tell the ticket's page why it waits.
@@ -102,10 +109,13 @@ impl Scheduler {
             holders.join(", ")
         ));
         // The event log is best effort.
-        let _ = self.svc().store.event(
-            ticket.id,
-            "WAITING_FOR_SLOT",
-            &json!({ "state": ticket.state, "busy": holders }),
+        log_err(
+            self.svc().store.event(
+                ticket.id,
+                "WAITING_FOR_SLOT",
+                &json!({ "state": ticket.state, "busy": holders }),
+            ),
+            &format!("{reference}: cannot record WAITING_FOR_SLOT"),
         );
         Arc::clone(&self.slots).acquire_owned().await
     }
@@ -113,10 +123,20 @@ impl Scheduler {
     /// The other running tickets that hold a slot, as `owner/name#N (state)`.
     fn slot_holders(&self, id: i64) -> Vec<String> {
         let ids: Vec<i64> = lock(&self.running)
-            .map(|r| r.keys().copied().filter(|i| *i != id).collect())
-            .unwrap_or_default();
+            .keys()
+            .copied()
+            .filter(|i| *i != id)
+            .collect();
+        // Only a log line names the holders: one that cannot be read is
+        // left out of it.
         ids.into_iter()
-            .filter_map(|i| self.svc().store.get(i).ok().flatten())
+            .filter_map(|i| match self.svc().store.get(i) {
+                Ok(t) => t,
+                Err(e) => {
+                    log(&format!("ticket {i}: cannot read it: {e:#}"));
+                    None
+                }
+            })
             .filter(Ticket::needs_worker)
             .map(|t| format!("{} ({})", t.reference(), t.state))
             .collect()
@@ -129,9 +149,7 @@ impl Scheduler {
         match Box::pin(self.drive(ticket, cancel, worker)).await {
             Ok(state) => {
                 log(&format!("{reference}: {state}"));
-                if let Ok(mut errors) = lock(&self.errors) {
-                    errors.remove(&id);
-                }
+                lock(&self.errors).remove(&id);
             }
             Err(e) => log(&format!("{reference}: {e:#}")),
         }
@@ -173,7 +191,7 @@ impl Scheduler {
                 .unwrap_or_else(|| job.into_ticket());
             let mut fresh = new_job(&svc, stored, None, None)?;
             Box::pin(fresh.fail(&error)).await?;
-            lock(&self.errors)?.remove(&id);
+            lock(&self.errors).remove(&id);
         }
         Err(error)
     }
@@ -183,7 +201,7 @@ impl Scheduler {
     /// are used up and the ticket should be blocked.
     fn count_error(&self, id: i64, error: &anyhow::Error) -> Result<Option<Duration>> {
         let (count, pause) = {
-            let mut errors = lock(&self.errors)?;
+            let mut errors = lock(&self.errors);
             let entry = errors.entry(id).or_default();
             entry.count += 1;
             let index = usize::try_from(entry.count - 1).unwrap_or(usize::MAX);
@@ -210,8 +228,8 @@ impl Scheduler {
     /// Whether the ticket rests after an error, and must not start yet.
     pub(super) fn resting(&self, id: i64) -> bool {
         lock(&self.errors)
-            .ok()
-            .and_then(|e| e.get(&id).and_then(|e| e.retry_at))
+            .get(&id)
+            .and_then(|e| e.retry_at)
             .is_some_and(|at| Instant::now() < at)
     }
 }

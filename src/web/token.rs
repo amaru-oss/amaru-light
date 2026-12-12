@@ -19,9 +19,12 @@ pub fn choose(state: &Path, addr: &SocketAddr, given: Option<String>) -> Result<
         return Ok(given);
     }
     let path = state.join(TOKEN_FILE);
-    if let Ok(kept) = std::fs::read_to_string(&path)
-        && !kept.trim().is_empty()
-    {
+    let kept = match std::fs::read_to_string(&path) {
+        Ok(kept) => kept,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+    };
+    if !kept.trim().is_empty() {
         log(&format!("web: the API token is in {}", path.display()));
         return Ok(Some(kept.trim().to_owned()));
     }

@@ -19,10 +19,17 @@ impl Scheduler {
             .iter()
             .flat_map(|p| self.agents_of(p, None))
             .collect();
-        for ticket in self.svc().store.unfinished().unwrap_or_default() {
-            if let Some(project) = settings.project(&ticket.repo) {
-                names.extend(self.agents_of(project, Some(&ticket)));
+        // Without the tickets, the projects' agents are still checked; the
+        // poll that follows reads the tickets again and reports the error.
+        match self.svc().store.unfinished() {
+            Ok(tickets) => {
+                for ticket in tickets {
+                    if let Some(project) = settings.project(&ticket.repo) {
+                        names.extend(self.agents_of(project, Some(&ticket)));
+                    }
+                }
             }
+            Err(e) => log(&format!("cannot read the unfinished tickets: {e:#}")),
         }
         for name in names {
             self.check_agent(&name).await;

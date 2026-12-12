@@ -95,13 +95,13 @@ fn view(web: &Web, p: &Profile) -> Result<Value, ApiError> {
     let mut v = serde_json::to_value(p).map_err(anyhow::Error::from)?;
     v["role_name"] = json!(role);
     v["account_name"] = json!(account);
-    v["used_by"] = json!(users(&web.svc, &p.key));
+    v["used_by"] = json!(users(&web.svc, &p.key)?);
     Ok(v)
 }
 
 /// The projects whose default agent is `key`, and the unfinished tickets
 /// that run on it.
-pub(super) fn users(svc: &Services, key: &str) -> Vec<String> {
+pub(super) fn users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
     let mut out: Vec<String> = svc
         .settings
         .projects
@@ -111,8 +111,7 @@ pub(super) fn users(svc: &Services, key: &str) -> Vec<String> {
         .collect();
     out.extend(
         svc.store
-            .unfinished()
-            .unwrap_or_default()
+            .unfinished()?
             .into_iter()
             .filter(|t| {
                 svc.settings
@@ -121,34 +120,29 @@ pub(super) fn users(svc: &Services, key: &str) -> Vec<String> {
             })
             .map(|t| format!("ticket #{}", t.id)),
     );
-    out.extend(workflow_users(svc, key));
-    out
+    out.extend(workflow_users(svc, key)?);
+    Ok(out)
 }
 
 /// The workflows with a version (published or draft, not archived) whose
 /// agent step names `key`: a run there would fail without it.
-fn workflow_users(svc: &Services, key: &str) -> Vec<String> {
+fn workflow_users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
-    for w in svc.store.workflows(None).unwrap_or_default() {
+    for w in svc.store.workflows(None)? {
         if w.archived {
             continue;
         }
-        let uses = svc
-            .store
-            .versions(&w.id)
-            .unwrap_or_default()
-            .iter()
-            .any(|v| {
-                v.graph
-                    .nodes
-                    .iter()
-                    .any(|n| matches!(&n.kind, NodeKind::Agent(step) if step.agent == key))
-            });
+        let uses = svc.store.versions(&w.id)?.iter().any(|v| {
+            v.graph
+                .nodes
+                .iter()
+                .any(|n| matches!(&n.kind, NodeKind::Agent(step) if step.agent == key))
+        });
         if uses {
             out.push(format!("workflow {}", w.name));
         }
     }
-    out
+    Ok(out)
 }
 
 async fn profiles(State(web): State<Web>) -> ApiResult<Vec<Value>> {
@@ -194,7 +188,7 @@ async fn update(
 /// Delete a profile no project or unfinished ticket uses.
 async fn remove(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Value> {
     let p = found(&web, &id)?;
-    let used = users(&web.svc, &p.key);
+    let used = users(&web.svc, &p.key)?;
     if !used.is_empty() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -212,10 +206,12 @@ async fn remove(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Val
 /// Every agent a project or ticket can choose: the profiles, then the
 /// runtimes with their default sign-in.
 pub(super) fn options(svc: &Services) -> Vec<Value> {
-    let mut out: Vec<Value> = svc
-        .store
-        .profiles()
-        .unwrap_or_default()
+    // A list without the profiles still offers the runtimes.
+    let profiles = svc.store.profiles().unwrap_or_else(|e| {
+        crate::scheduler::log(&format!("cannot read the agent profiles: {e:#}"));
+        Vec::new()
+    });
+    let mut out: Vec<Value> = profiles
         .iter()
         .filter(|p| svc.settings.daemon.agents.contains_key(&p.runtime))
         .map(|p| detail(svc, &p.key))
@@ -228,6 +224,17 @@ pub(super) fn options(svc: &Services) -> Vec<Value> {
             .map(|name| detail(svc, name)),
     );
     out
+}
+
+/// The name of an account, for a label. A failed read only loses the name.
+fn account_name(svc: &Services, id: &str) -> Option<String> {
+    match svc.store.account(id) {
+        Ok(a) => a.map(|a| a.name),
+        Err(e) => {
+            crate::scheduler::log(&format!("cannot read the account {id}: {e:#}"));
+            None
+        }
+    }
 }
 
 /// What an agent key stands for, for a select or a project card.
@@ -244,11 +251,7 @@ pub(super) fn detail(svc: &Services, key: &str) -> Value {
             "model": r.settings.model,
         });
     };
-    let account = p
-        .account
-        .as_ref()
-        .and_then(|id| svc.store.account(id).ok().flatten())
-        .map(|a| a.name);
+    let account = p.account.as_deref().and_then(|id| account_name(svc, id));
     json!({
         "key": key,
         "label": p.name,

@@ -117,16 +117,14 @@ impl Services {
 
     /// Whether `key` names a runtime of the daemon file, or a profile whose
     /// runtime the daemon file still defines.
-    pub fn knows_agent(&self, key: &str) -> bool {
+    pub fn knows_agent(&self, key: &str) -> Result<bool> {
         let runtimes = &self.settings.daemon.agents;
-        match AgentKey::parse(key) {
+        Ok(match AgentKey::parse(key) {
             AgentKey::Runtime(name) => runtimes.contains_key(name),
             AgentKey::Profile(id) => self
                 .store
-                .profile(id)
-                .ok()
-                .flatten()
+                .profile(id)?
                 .is_some_and(|p| runtimes.contains_key(&p.runtime)),
-        }
+        })
     }
 }

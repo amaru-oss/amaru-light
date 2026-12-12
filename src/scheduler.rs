@@ -44,6 +44,14 @@ pub fn log(message: &str) {
     eprintln!("{} {message}", now());
 }
 
+/// Log the failure of a step whose loss the caller can go on without,
+/// such as a note in the event log.
+pub(crate) fn log_err<T>(result: Result<T>, what: &str) {
+    if let Err(e) = result {
+        log(&format!("{what}: {e:#}"));
+    }
+}
+
 /// A ticket currently running on a worker slot.
 struct RunSlot {
     stop: watch::Sender<bool>,
@@ -88,10 +96,13 @@ fn rank(issue: &Issue, priority: &[String]) -> (usize, String, String) {
     (level, due, issue.created_at.clone())
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
+/// Lock a mutex, taking it back from a holder that panicked: these hold
+/// plain maps and lists that one update cannot leave half-changed, and
+/// failing every later lock would stop the scheduler for good.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
-        .map_err(|_| anyhow::anyhow!("scheduler lock poisoned"))
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Scheduler {
@@ -136,9 +147,7 @@ impl Scheduler {
 
     /// Signal the main loop to run `maintain()` for one ticket now.
     pub(super) fn queue_wake(&self, id: i64) {
-        if let Ok(mut ids) = lock(&self.wake_ids) {
-            ids.push(id);
-        }
+        lock(&self.wake_ids).push(id);
         self.svc().wake.notify_one();
     }
 
@@ -170,16 +179,20 @@ impl Scheduler {
 
     /// Process tickets that asked for immediate maintenance.
     async fn maintain_woken(self: &Arc<Self>) {
-        let mut ids = lock(&self.wake_ids)
-            .map(|mut ids| std::mem::take(&mut *ids))
-            .unwrap_or_default();
-        if let Ok(mut svc_ids) = self.svc().wake_ids.lock() {
-            ids.append(&mut *svc_ids);
-        }
+        let mut ids = std::mem::take(&mut *lock(&self.wake_ids));
+        ids.append(&mut lock(&self.svc().wake_ids));
         for id in ids {
-            if let Ok(Some(ticket)) = self.svc().store.get(id)
-                && let Err(e) = Box::pin(self.maintain(ticket)).await
-            {
+            // A failed read skips this wake only: the next poll updates
+            // every unfinished ticket again.
+            let ticket = match self.svc().store.get(id) {
+                Ok(Some(ticket)) => ticket,
+                Ok(None) => continue,
+                Err(e) => {
+                    log(&format!("ticket {id}: cannot read it after a wake: {e:#}"));
+                    continue;
+                }
+            };
+            if let Err(e) = Box::pin(self.maintain(ticket)).await {
                 log(&format!("ticket update failed: {e:#}"));
             }
         }
@@ -215,7 +228,7 @@ impl Scheduler {
     /// Delete the worktrees no unfinished ticket uses, build output and all.
     /// The first poll after a start also catches what older versions left.
     async fn sweep(&self) -> Result<()> {
-        let running = lock(&self.running)?.keys().copied().collect();
+        let running = lock(&self.running).keys().copied().collect();
         let options = crate::cleanup::Sweep {
             running,
             ..Default::default()
@@ -233,8 +246,8 @@ impl Scheduler {
         Ok(())
     }
 
-    fn is_running(&self, id: i64) -> Result<bool> {
-        Ok(lock(&self.running)?.contains_key(&id))
+    fn is_running(&self, id: i64) -> bool {
+        lock(&self.running).contains_key(&id)
     }
 
     fn drained(&self) -> Result<bool> {
@@ -250,32 +263,22 @@ impl Scheduler {
         }
         let svc = self.svc();
         let busy = svc.store.unfinished()?.iter().any(|t| t.state.needs_slot());
-        Ok(!busy && lock(&self.running)?.is_empty())
+        Ok(!busy && lock(&self.running).is_empty())
     }
 
     /// Clear the error backoff for a ticket so `dispatch()` picks it up
     /// immediately on the next poll.
-    pub fn clear_errors(&self, id: i64) -> Result<()> {
-        lock(&self.errors)?.remove(&id);
-        Ok(())
+    pub fn clear_errors(&self, id: i64) {
+        lock(&self.errors).remove(&id);
     }
 
     /// Pick up retry requests from the actions layer and clear the
     /// corresponding error backoff entries.
     fn drain_retries(&self) {
-        let ids: Vec<i64> = self
-            .svc()
-            .retries
-            .lock()
-            .ok()
-            .map(|mut set| set.drain().collect())
-            .unwrap_or_default();
-        if !ids.is_empty()
-            && let Ok(mut errors) = lock(&self.errors)
-        {
-            for id in ids {
-                errors.remove(&id);
-            }
+        let ids: Vec<i64> = lock(&self.svc().retries).drain().collect();
+        let mut errors = lock(&self.errors);
+        for id in ids {
+            errors.remove(&id);
         }
     }
 }

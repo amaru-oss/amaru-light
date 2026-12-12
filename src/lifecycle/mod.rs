@@ -74,9 +74,7 @@ impl fmt::Debug for Services {
 impl Services {
     /// Push a ticket id for immediate `maintain()` and wake the scheduler.
     pub fn queue_wake(&self, id: i64) {
-        if let Ok(mut ids) = self.wake_ids.lock() {
-            ids.push(id);
-        }
+        crate::scheduler::lock(&self.wake_ids).push(id);
         self.wake.notify_one();
     }
 
@@ -87,7 +85,7 @@ impl Services {
             .store
             .chosen_agent(&AgentScope::Project(project.repo.clone()))?;
         Ok(self
-            .defined(chosen)
+            .defined(chosen)?
             .unwrap_or_else(|| project.agent.clone()))
     }
 
@@ -95,13 +93,15 @@ impl Services {
     /// one whose session it has, else the project's default.
     pub fn ticket_agent(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<String> {
         let chosen = self.store.chosen_agent(&AgentScope::Ticket(ticket.id))?;
-        if let Some(agent) = self.defined(chosen) {
+        if let Some(agent) = self.defined(chosen)? {
             return Ok(agent);
         }
         if ticket.session_id.is_some() {
             // A session from before agents could change is the configured one's.
             let owner = ticket.session_agent.clone();
-            return Ok(self.defined(owner).unwrap_or_else(|| project.agent.clone()));
+            return Ok(self
+                .defined(owner)?
+                .unwrap_or_else(|| project.agent.clone()));
         }
         self.default_agent(project)
     }
@@ -119,8 +119,11 @@ impl Services {
 
     /// `name` when the daemon file still defines it, or the profile still
     /// exists: a choice stored before it was removed is ignored.
-    fn defined(&self, name: Option<String>) -> Option<String> {
-        name.filter(|n| self.knows_agent(n))
+    fn defined(&self, name: Option<String>) -> Result<Option<String>> {
+        Ok(match name {
+            Some(n) if self.knows_agent(&n)? => Some(n),
+            _ => None,
+        })
     }
 }
 
@@ -299,6 +302,14 @@ impl<'a> Job<'a> {
                     .run_event(self.ticket.id, (run, Some(step)), kind, payload)
             }
             None => self.svc.store.event(self.ticket.id, kind, payload),
+        }
+    }
+
+    /// Record an event whose loss only loses the note: a failure is
+    /// logged and the job goes on.
+    fn note_event(&self, kind: &str, payload: &serde_json::Value) {
+        if let Err(e) = self.event(kind, payload) {
+            self.log(&format!("cannot record the {kind} event: {e:#}"));
         }
     }
 
@@ -483,7 +494,10 @@ pub async fn try_label(svc: &Services, ticket: &mut Ticket, label: &str) -> bool
             ));
             let payload = json!({ "label": label, "error": error });
             // Losing this event only loses the note; the ticket goes on.
-            let _ = svc.store.event(ticket.id, "LABEL_SKIPPED", &payload);
+            crate::scheduler::log_err(
+                svc.store.event(ticket.id, "LABEL_SKIPPED", &payload),
+                &format!("{}: cannot record LABEL_SKIPPED", ticket.reference()),
+            );
             false
         }
     }

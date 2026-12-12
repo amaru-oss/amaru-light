@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     process::Stdio,
     sync::{
-        RwLock,
+        PoisonError, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -28,17 +28,17 @@ static SHARED_ENV: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new(
 
 /// Replace the variables every child process gets.
 pub fn share_env(vars: BTreeMap<String, String>) {
-    if let Ok(mut shared) = SHARED_ENV.write() {
-        *shared = vars;
-    }
+    // A writer that panicked cannot leave the map half-written: the
+    // whole map is replaced at once.
+    *SHARED_ENV.write().unwrap_or_else(PoisonError::into_inner) = vars;
 }
 
 /// A variable of the daemon's environment, else one set on the web page.
 /// Empty values count as unset.
 pub fn env_var(name: &str) -> Option<String> {
     let own = std::env::var(name).ok();
-    let shared = SHARED_ENV.read().ok();
-    pick(own, shared.as_ref().and_then(|s| s.get(name)))
+    let shared = SHARED_ENV.read().unwrap_or_else(PoisonError::into_inner);
+    pick(own, shared.get(name))
 }
 
 /// The daemon's own value when it has one, else the shared one.
@@ -52,14 +52,11 @@ fn pick(own: Option<String>, shared: Option<&String>) -> Option<String> {
 pub(crate) fn shared_env() -> BTreeMap<String, String> {
     SHARED_ENV
         .read()
-        .map(|shared| {
-            shared
-                .iter()
-                .filter(|(name, _)| std::env::var_os(name).is_none())
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        })
-        .unwrap_or_default()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(name, _)| std::env::var_os(name).is_none())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 /// Bytes of stderr kept for error messages.
