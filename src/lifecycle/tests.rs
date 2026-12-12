@@ -382,7 +382,7 @@ async fn existing_pr_blocks_without_mode_then_adopts_with_it() {
     let mut ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
     ticket.adopt_mode = Some(crate::ticket::AdoptMode::Takeover);
     unblock(&mut ticket);
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     // Driving again: try_adopt_existing sees the mode and adopts.
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.origin, Origin::Adopted);
@@ -2280,7 +2280,8 @@ async fn an_adopted_pull_request_gets_its_review_rounds() {
     assert_eq!(fake.forge.state().replies[0].0, "line-7");
     let worktree = ticket.worktree.clone().unwrap();
     assert!(file(&worktree, ".amaru/context/issue.md").is_empty());
-    assert!(file(&worktree, ".amaru/context/pr.md").contains("#100"));
+    let pr = ticket.pr_number.unwrap();
+    assert!(file(&worktree, ".amaru/context/pr.md").contains(&format!("#{pr}")));
     assert!(file(&worktree, ".amaru/context/pr-reviews.md").contains("please rename"));
     assert!(events_on(&fake, &ticket, "CONTEXT_SKIPPED").is_empty());
     assert!(events_on(&fake, &ticket, "GUARD_PASSED").contains(&"the pull request".to_owned()));
