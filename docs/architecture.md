@@ -176,6 +176,16 @@ one. Review rounds,
 rebases and CI fixes are in `src/lifecycle/review.rs`; directions from
 `amaru guide` in `src/lifecycle/guide.rs`.
 
+Every agent turn that works on the issue (implement, analyze, a review
+round, guidance, and each agent step of a workflow) first runs
+`prepare_agent_input` (`src/lifecycle/context.rs`). It fetches the issue,
+its comments, the issues it references and the pull request, screens the
+text with the prompt guard, and writes what passes to `.amaru/context/`. A
+rejected issue blocks the ticket; a rejected comment or referenced issue is
+left out, so that one comment cannot stop the work. A referenced issue or
+pull request that cannot be fetched is left out too, with a
+`CONTEXT_SKIPPED` event.
+
 ## Project workflows
 
 The engine owns the lifecycle, the project defines the workflow, and the

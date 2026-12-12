@@ -3,7 +3,7 @@
 
 use super::{Job, blocked};
 use crate::{
-    forge::{Feedback, FeedbackKind},
+    forge::{Feedback, FeedbackKind, Issue},
     guard::{Guard, Verdict, fingerprint},
     settings::{GuardInput, GuardOnError},
 };
@@ -104,23 +104,48 @@ impl Job<'_> {
         }
     }
 
-    /// Check the issue's title and body, as the agent would read them.
-    pub(super) async fn screen_issue(&mut self) -> Result<()> {
+    /// Check the issue's title and body, as the prompt gives them to the
+    /// agent and as `issue`, just fetched, reads in its context files.
+    pub(super) async fn screen_issue(&mut self, issue: &Issue) -> Result<()> {
         if !self.svc.settings.daemon.guard.checks(GuardInput::Issue) {
             return Ok(());
         }
         if !self.ticket.guard_allowed.is_empty() {
             // A human unblocked the ticket after the guard stopped it, maybe
             // after editing the issue: check what the issue says now.
-            let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
-            let issue = self.svc.source.issue(&repo, number).await?;
-            self.ticket.title = issue.title;
-            self.ticket.body = issue.body;
+            self.ticket.title.clone_from(&issue.title);
+            self.ticket.body.clone_from(&issue.body);
             self.save()?;
         }
         let text = format!("{}\n\n{}", self.ticket.title, self.ticket.body);
         self.screen_or_block(GuardInput::Issue, "the issue", &text)
+            .await?;
+        let now = format!("{}\n\n{}", issue.title, issue.body);
+        if now == text {
+            return Ok(());
+        }
+        self.screen_or_block(GuardInput::Issue, "the issue as it reads now", &now)
             .await
+    }
+
+    /// Keep the items whose text the guard lets through. A rejected item is
+    /// left out, and its `GUARD_REJECTED` event says so: one comment must not
+    /// stop the ticket for everyone else.
+    pub(super) async fn keep_passed<T>(
+        &self,
+        input: GuardInput,
+        items: Vec<T>,
+        what: impl Fn(&T) -> String,
+        text: impl Fn(&T) -> &str,
+    ) -> Result<Vec<T>> {
+        let mut kept = Vec::with_capacity(items.len());
+        for item in items {
+            let rejected = Box::pin(self.screen(input, &what(&item), text(&item))).await?;
+            if rejected.is_none() {
+                kept.push(item);
+            }
+        }
+        Ok(kept)
     }
 
     /// Keep the feedback the guard lets through. Each rejected item is

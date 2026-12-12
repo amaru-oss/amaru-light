@@ -1,12 +1,161 @@
 //! Pre-fetched issue and PR context written to `.amaru/context/` in the
 //! worktree so the agent has the full picture from its first turn, without
-//! tool calls to fetch it.
+//! tool calls to fetch it. Everything in it is third-party text, so it goes
+//! through the prompt guard before it is written.
 
-use crate::forge::{Feedback, FeedbackKind, Issue, IssueComment, PullRequest};
+use super::Job;
+use crate::{
+    forge::{Feedback, FeedbackKind, Issue, IssueComment, PullRequest},
+    settings::GuardInput,
+};
 use anyhow::{Context, Result};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 
 use super::profile::CONTEXT_DIR;
+
+/// An issue the ticket's issue mentions, with its comments.
+struct Referenced {
+    number: u64,
+    issue: Issue,
+    comments: Vec<IssueComment>,
+}
+
+impl Job<'_> {
+    /// Get the issue ready for an agent turn: fetch it with what it links
+    /// to, screen the text with the guard, and write what passes to
+    /// `.amaru/context/`, listing the files in `self.context_files`. Every
+    /// turn that works on the issue goes through here, in the classic
+    /// lifecycle and in workflow agent steps. A rejected issue stops the
+    /// ticket, as on every other path; a rejected comment or referenced
+    /// issue is left out, so that a third party cannot stop the work with a
+    /// comment. For Jira, whose body carries the comments, the ticket's body
+    /// is refreshed too.
+    pub(super) async fn prepare_agent_input(&mut self) -> Result<()> {
+        let worktree = self.worktree()?;
+        let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
+        let issue = self.svc.source.issue(&repo, number).await?;
+        if self.ticket.key.is_some() {
+            self.ticket.body.clone_from(&issue.body);
+        }
+        Box::pin(self.screen_issue(&issue)).await?;
+        let comments = self.svc.source.all_comments(&repo, number).await?;
+        let comments = Box::pin(self.keep_passed_comments("the issue", comments)).await?;
+        let refs = find_references(&issue.body, &comments, issue.number);
+        let referenced = Box::pin(self.referenced(&repo, &refs)).await?;
+        let pr = self.context_pr(&repo).await?;
+        let dir = ensure_dir(&worktree)?;
+        self.context_files.clear();
+        write_issue(&dir, &issue)?;
+        self.context_files.push("issue.md".into());
+        write_comments(&dir, &comments)?;
+        if !comments.is_empty() {
+            self.context_files.push("issue-comments.md".into());
+        }
+        self.write_referenced(&dir, &referenced)?;
+        if let Some(pr) = pr {
+            write_pr(&dir, &pr)?;
+            self.context_files.push("pr.md".into());
+        }
+        Ok(())
+    }
+
+    fn write_referenced(&mut self, dir: &Path, referenced: &[Referenced]) -> Result<()> {
+        // An issue left out this time must not stay from an earlier turn.
+        remove_referenced(dir)?;
+        for r in referenced {
+            write_referenced_issue(dir, r.number, &r.issue, &r.comments)?;
+            self.context_files
+                .push(format!("referenced-issues/{}.md", r.number));
+        }
+        Ok(())
+    }
+
+    async fn keep_passed_comments(
+        &self,
+        on: &str,
+        comments: Vec<IssueComment>,
+    ) -> Result<Vec<IssueComment>> {
+        let what = |c: &IssueComment| format!("comment {} by {} on {on}", c.id, c.author);
+        self.keep_passed(GuardInput::Issue, comments, what, |c| c.body.as_str())
+            .await
+    }
+
+    /// The issues mentioned as `#N`, each with its comments, that the guard
+    /// lets through. One that cannot be fetched is left out.
+    async fn referenced(&self, repo: &str, refs: &[u64]) -> Result<Vec<Referenced>> {
+        let mut found = Vec::with_capacity(refs.len());
+        for &number in refs {
+            if let Some(r) = Box::pin(self.one_referenced(repo, number)).await? {
+                found.push(r);
+            }
+        }
+        Ok(found)
+    }
+
+    async fn one_referenced(&self, repo: &str, number: u64) -> Result<Option<Referenced>> {
+        let what = format!("referenced issue #{number}");
+        let issue = match self.svc.source.issue(repo, number).await {
+            Ok(issue) => issue,
+            Err(e) => {
+                self.skip_context(&what, &e)?;
+                return Ok(None);
+            }
+        };
+        let text = format!("{}\n\n{}", issue.title, issue.body);
+        if Box::pin(self.screen(GuardInput::Issue, &what, &text))
+            .await?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let comments = match self.svc.source.all_comments(repo, number).await {
+            Ok(comments) => comments,
+            Err(e) => {
+                self.skip_context(&format!("the comments of {what}"), &e)?;
+                Vec::new()
+            }
+        };
+        let comments = Box::pin(self.keep_passed_comments(&what, comments)).await?;
+        Ok(Some(Referenced {
+            number,
+            issue,
+            comments,
+        }))
+    }
+
+    /// The ticket's pull request, when it has one that can be fetched.
+    async fn context_pr(&self, repo: &str) -> Result<Option<PullRequest>> {
+        let Some(number) = self.ticket.pr_number else {
+            return Ok(None);
+        };
+        match self.svc.forge.pr(repo, number).await {
+            Ok(pr) => Ok(Some(pr)),
+            Err(e) => {
+                self.skip_context(&format!("pull request #{number}"), &e)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Record that optional context was left out: the turn goes on without
+    /// it, and the agent can still fetch it itself.
+    pub(super) fn skip_context(&self, what: &str, e: &anyhow::Error) -> Result<()> {
+        let error = format!("{e:#}");
+        self.log(&format!("left {what} out of the agent's context: {error}"));
+        self.event("CONTEXT_SKIPPED", &json!({ "what": what, "error": error }))
+    }
+}
+
+/// Remove the referenced issues an earlier turn wrote.
+fn remove_referenced(dir: &Path) -> Result<()> {
+    let sub = dir.join("referenced-issues");
+    match std::fs::remove_dir_all(&sub) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("cannot remove {}", sub.display())),
+    }
+}
 
 /// Prepare the context directory and return its path.
 pub fn ensure_dir(worktree: &Path) -> Result<PathBuf> {

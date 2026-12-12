@@ -186,6 +186,9 @@ pub struct ForgeState {
     /// The error `remove_label` fails with, as for a bot without triage
     /// rights.
     pub remove_label_error: Option<String>,
+    /// Issues that do not exist: fetching them or their comments fails, as
+    /// GitHub answers 404.
+    pub missing: Vec<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -339,6 +342,10 @@ impl TicketSource for FakeForge {
             .collect())
     }
     async fn issue(&self, repo: &str, number: u64) -> Result<Issue> {
+        anyhow::ensure!(
+            !self.state().missing.contains(&number),
+            "Not Found (HTTP 404)"
+        );
         let refused = !self.state().pull_requests && self.is_pr(number);
         anyhow::ensure!(!refused, "{repo}#{number} is not an issue");
         let mut issue = self.lookup(number);
@@ -374,6 +381,7 @@ impl TicketSource for FakeForge {
     }
     async fn all_comments(&self, _: &str, number: u64) -> Result<Vec<IssueComment>> {
         let state = self.state();
+        anyhow::ensure!(!state.missing.contains(&number), "Not Found (HTTP 404)");
         let on = state.issue_comments.iter().filter(|(n, _)| *n == number);
         Ok(on.map(|(_, c)| c.clone()).collect())
     }

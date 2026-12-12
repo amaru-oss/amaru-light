@@ -256,8 +256,8 @@ impl Job<'_> {
         self.acknowledge(&feedback).await?;
         self.next_review_round()?;
         self.refresh().await?;
-        Box::pin(self.write_context()).await?;
-        self.write_review_context(pr, &feedback)?;
+        Box::pin(self.prepare_agent_input()).await?;
+        self.write_review_context(pr, &feedback).await?;
         let prompt = self.review_prompt(pr, &feedback)?;
         self.ticket.review = Some(ReviewRound {
             feedback,
@@ -269,11 +269,7 @@ impl Job<'_> {
     }
 
     /// Write PR review context (reviews and diff) for the addressing turn.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the blocking git diff moves to the async git helpers in #219"
-    )]
-    pub(super) fn write_review_context(
+    pub(super) async fn write_review_context(
         &mut self,
         pr: &PullRequest,
         feedback: &[Feedback],
@@ -291,18 +287,17 @@ impl Job<'_> {
             super::context::write_pr_reviews(&dir, feedback)?;
             self.context_files.push("pr-reviews.md".into());
         }
-        let base = self.base_ref().unwrap_or_default();
-        let range = format!("{base}..HEAD");
-        let diff = std::process::Command::new("git")
-            .args(["diff", &range])
-            .current_dir(&worktree)
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .unwrap_or_default();
-        if !diff.trim().is_empty() {
-            super::context::write_pr_diff(&dir, &diff)?;
-            self.context_files.push("pr-diff.md".into());
+        let Some(base) = self.ticket.base_ref() else {
+            self.log("the ticket has no base branch: the agent's context has no diff");
+            return Ok(());
+        };
+        match self.svc.workspace.diff(&worktree, &base).await {
+            Ok(diff) if !diff.trim().is_empty() => {
+                super::context::write_pr_diff(&dir, &diff)?;
+                self.context_files.push("pr-diff.md".into());
+            }
+            Ok(_) => {}
+            Err(e) => self.skip_context("the diff of the branch", &e)?,
         }
         Ok(())
     }
