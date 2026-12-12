@@ -205,6 +205,10 @@ export function describe(e: TicketEvent): EventView {
       return v('quiet', `Could not add the ${str(p.label)} label; going on without it`)
     case 'REACTION_SKIPPED':
       return v('quiet', `Could not react to ${str(p.feedback)}; going on without it`)
+    case 'CONTEXT_SKIPPED':
+      return v('quiet', `Left ${str(p.what)} out of the agent's context`, {
+        detail: str(p.error) || undefined,
+      })
     case 'GUARD_ALLOWED':
     case 'GUARD_PASSED':
     case 'GUARD_REJECTED':

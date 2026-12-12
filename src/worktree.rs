@@ -409,6 +409,11 @@ impl Workspace {
         Ok((log, stat))
     }
 
+    /// The change of the worktree's HEAD on top of `base_ref`.
+    pub async fn diff(&self, worktree: &Path, base_ref: &str) -> Result<String> {
+        git(worktree, &["diff", &format!("{base_ref}..HEAD")]).await
+    }
+
     /// Delete a ticket's worktree with everything in it, build output
     /// included, and make the clone forget it. The branch stays. A worktree
     /// that is already gone, or that git no longer knows, is not an error.

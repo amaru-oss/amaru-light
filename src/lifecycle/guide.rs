@@ -2,7 +2,7 @@
 //! receives in its own session, to get it past a point where it is stuck.
 
 use super::{Job, StepEnd, turn::Session, turn::as_refs};
-use crate::{db::Guidance, ticket::State};
+use crate::{db::Guidance, forge::Feedback, settings::GuardInput, ticket::State};
 use anyhow::Result;
 use serde_json::json;
 
@@ -110,20 +110,28 @@ impl Job<'_> {
         format!("{doing}{stopped}{rebase}")
     }
 
-    /// Write issue and PR context so the agent has the full picture.
+    /// Write issue and PR context so the agent has the full picture. Review
+    /// feedback the guard rejects is left out; unlike a review round, the
+    /// guidance turn does not act on it, so it gets no reply here.
     async fn prepare_guidance_context(&mut self) -> Result<()> {
         if self.ticket.pr_number.is_some() {
             self.refresh().await?;
         }
-        Box::pin(self.write_context()).await?;
-        if let Some(pr_number) = self.ticket.pr_number {
-            let repo = self.ticket.repo.clone();
-            if let Ok(pr) = self.svc.forge.pr(&repo, pr_number).await {
-                let feedback = self.svc.forge.feedback(&repo, &pr).await?;
-                self.write_review_context(&pr, &feedback)?;
-            }
-        }
-        Ok(())
+        Box::pin(self.prepare_agent_input()).await?;
+        let Some(pr_number) = self.ticket.pr_number else {
+            return Ok(());
+        };
+        let repo = self.ticket.repo.clone();
+        let pr = match self.svc.forge.pr(&repo, pr_number).await {
+            Ok(pr) => pr,
+            Err(e) => return self.skip_context(&format!("pull request #{pr_number}"), &e),
+        };
+        let feedback = self.svc.forge.feedback(&repo, &pr).await?;
+        let what = |f: &Feedback| format!("{:?} `{}` by {}", f.kind, f.id, f.author);
+        let feedback =
+            Box::pin(self.keep_passed(GuardInput::Review, feedback, what, |f| f.body.as_str()))
+                .await?;
+        self.write_review_context(&pr, &feedback).await
     }
 
     /// Resume the agent's session with the operator's guidance, then verify

@@ -244,6 +244,7 @@ impl Job<'_> {
             .map(|m| Duration::from_secs(u64::from(m) * 60));
         let agent = self.step_agent(t.node)?.context("the step has no agent")?;
         let mode = session(t.spec.session);
+        Box::pin(self.prepare_agent_input()).await?;
         let prompt = self.step_prompt(t)?;
         let prompt = self.with_guidance(prompt)?;
         let report = self.step_turn(&agent, &prompt, mode).await?;

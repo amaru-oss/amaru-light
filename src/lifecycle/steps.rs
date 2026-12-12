@@ -226,8 +226,7 @@ impl Job<'_> {
 
     pub(super) async fn implement(&mut self) -> Result<State> {
         let resumed = self.ticket.session_id.is_some() && self.ticket.summary.is_some();
-        Box::pin(self.write_context()).await?;
-        Box::pin(self.screen_issue()).await?;
+        Box::pin(self.prepare_agent_input()).await?;
         let mut vars = self.issue_vars();
         let tests = self.ticket.subject().tested_repo().is_some();
         let name = match (resumed, tests) {
@@ -259,62 +258,6 @@ impl Job<'_> {
             .await?;
         if ahead == 0 {
             return Err(blocked("the agent finished without committing any change"));
-        }
-        Ok(())
-    }
-
-    /// Write issue (and PR) context to `.amaru/context/` so the agent has
-    /// the full picture. Populates `self.context_files` with the paths of
-    /// the files it wrote. Also refreshes the ticket body for Jira issues
-    /// whose comments are part of the body.
-    pub(super) async fn write_context(&mut self) -> Result<()> {
-        let worktree = self.worktree()?;
-        let dir = super::context::ensure_dir(&worktree)?;
-        let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
-        let issue = self.svc.source.issue(&repo, number).await?;
-        if self.ticket.key.is_some() {
-            self.ticket.body.clone_from(&issue.body);
-        }
-        self.context_files.clear();
-        super::context::write_issue(&dir, &issue)?;
-        self.context_files.push("issue.md".into());
-        let comments = self.svc.source.all_comments(&repo, number).await?;
-        if !comments.is_empty() {
-            super::context::write_comments(&dir, &comments)?;
-            self.context_files.push("issue-comments.md".into());
-        }
-        self.write_referenced(&dir, &repo, &issue, &comments)
-            .await?;
-        if let Some(pr_number) = self.ticket.pr_number
-            && let Ok(pr) = self.svc.forge.pr(&repo, pr_number).await
-        {
-            super::context::write_pr(&dir, &pr)?;
-            self.context_files.push("pr.md".into());
-        }
-        Ok(())
-    }
-
-    async fn write_referenced(
-        &mut self,
-        dir: &std::path::Path,
-        repo: &str,
-        issue: &crate::forge::Issue,
-        comments: &[crate::forge::IssueComment],
-    ) -> Result<()> {
-        let refs = super::context::find_references(&issue.body, comments, issue.number);
-        for &ref_num in &refs {
-            let Ok(ref_issue) = self.svc.source.issue(repo, ref_num).await else {
-                continue;
-            };
-            let ref_comments = self
-                .svc
-                .source
-                .all_comments(repo, ref_num)
-                .await
-                .unwrap_or_default();
-            super::context::write_referenced_issue(dir, ref_num, &ref_issue, &ref_comments)?;
-            self.context_files
-                .push(format!("referenced-issues/{ref_num}.md"));
         }
         Ok(())
     }

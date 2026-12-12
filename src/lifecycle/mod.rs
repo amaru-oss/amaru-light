@@ -206,7 +206,7 @@ pub struct Job<'a> {
     step: Option<(i64, i64)>,
     /// A workflow step's own limit for one agent turn.
     timeout: Option<std::time::Duration>,
-    /// Files written to `.amaru/context/` by the last `write_context()`.
+    /// Files written to `.amaru/context/` by the last `prepare_agent_input()`.
     context_files: Vec<String>,
 }
 

@@ -62,6 +62,15 @@ it('describes the guard and sign-in events', () => {
   expect(describe(event('AGENT_RETRY', { notice: 'rate limited' })).text).toContain('rate limited')
 })
 
+it('describes context left out of a turn', () => {
+  const v = describe(event('CONTEXT_SKIPPED', { what: 'referenced issue #2', error: 'Not Found' }))
+  expect(v).toMatchObject({
+    tone: 'quiet',
+    text: "Left referenced issue #2 out of the agent's context",
+    detail: 'Not Found',
+  })
+})
+
 it('marks agent text for markdown rendering', () => {
   const v = describe(event('AGENT_TEXT', { text: '## Summary\n\nDone.' }))
   expect(v.tone).toBe('agent')

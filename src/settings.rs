@@ -338,7 +338,8 @@ impl Default for DaemonSettings {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum GuardInput {
-    /// The issue title and body; for Jira, the description and comments.
+    /// The issue title, body and comments, and the issues it references; for
+    /// Jira, the description and comments.
     Issue,
     /// Each review, review comment and failed CI check of the pull request.
     Review,
