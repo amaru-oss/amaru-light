@@ -45,6 +45,10 @@ pub fn supervise() -> Option<ExitCode> {
     })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "process 1 supervises the daemon before any async runtime starts"
+)]
 fn run() -> Result<u8, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find itself: {e}"))?;
     let child = Command::new(&exe)

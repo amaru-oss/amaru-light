@@ -469,16 +469,27 @@ async fn enrich_pr(web: &Web, repo: &str, number: u64, r: &mut crate::forge::Res
     if let Some(me) = me {
         r.external = !r.author.eq_ignore_ascii_case(&me);
     }
-    if r.external
-        && let Ok(pr) = web.svc.forge.pr(repo, number).await
-    {
-        r.maintainer_can_modify = pr.maintainer_can_modify;
+    // The details only fill in the preview; it shows without them.
+    if r.external {
+        match web.svc.forge.pr(repo, number).await {
+            Ok(pr) => r.maintainer_can_modify = pr.maintainer_can_modify,
+            Err(e) => crate::scheduler::log(&format!(
+                "{repo}#{number}: cannot read the pull request: {e:#}"
+            )),
+        }
     }
 }
 
 async fn enrich_issue(web: &Web, repo: &str, number: u64, r: &mut crate::forge::ResolvedRef) {
-    let Ok(prs) = web.svc.forge.prs_for_issue(repo, number).await else {
-        return;
+    // The details only fill in the preview; it shows without them.
+    let prs = match web.svc.forge.prs_for_issue(repo, number).await {
+        Ok(prs) => prs,
+        Err(e) => {
+            crate::scheduler::log(&format!(
+                "{repo}#{number}: cannot list its pull requests: {e:#}"
+            ));
+            return;
+        }
     };
     let open: Vec<_> = prs.into_iter().filter(|pr| pr.open).collect();
     r.existing_prs = open.iter().map(|pr| pr.number).collect();
@@ -490,14 +501,30 @@ async fn enrich_issue(web: &Web, repo: &str, number: u64, r: &mut crate::forge::
         .unwrap_or(repo);
     for pr in &open {
         let same = pr.head_repo.is_empty() || pr.head_repo.eq_ignore_ascii_case(push_repo);
-        let can = same
-            || web.svc.forge.can_push(&pr.head_repo).await
-            || (pr.maintainer_can_modify && web.svc.forge.can_push(repo).await);
+        let can = same || can_push_to(web, pr, repo).await;
         if can {
             r.can_adopt = true;
             return;
         }
     }
+}
+
+/// Whether the daemon can push to `pr`. The answer only decides whether the
+/// preview offers to adopt it: a failed check is logged and counts as no.
+async fn can_push_to(web: &Web, pr: &crate::forge::PullRequest, repo: &str) -> bool {
+    let forge = &web.svc.forge;
+    let checked = match forge.can_push(&pr.head_repo).await {
+        Ok(true) => Ok(true),
+        Ok(false) if pr.maintainer_can_modify => forge.can_push(repo).await,
+        other => other,
+    };
+    checked.unwrap_or_else(|e| {
+        crate::scheduler::log(&format!(
+            "{}: cannot check push access: {e:#}",
+            pr.head_repo
+        ));
+        false
+    })
 }
 
 async fn resolve(State(web): State<Web>, Query(q): Query<ResolveQuery>) -> Response {

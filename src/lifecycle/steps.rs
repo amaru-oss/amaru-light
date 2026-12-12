@@ -38,7 +38,7 @@ impl Job<'_> {
         self.ticket.reason = waiting_for(self.svc, self.project, &issue.blocked_by).await?;
         if let Some(reason) = &self.ticket.reason {
             self.log(reason);
-            let _ = self.event("WAITING", &serde_json::json!({ "reason": reason }));
+            self.note_event("WAITING", &serde_json::json!({ "reason": reason }));
             return Ok(State::Waiting);
         }
         self.choose_base(&issue.blocked_by)?;
@@ -59,20 +59,29 @@ impl Job<'_> {
     }
 
     async fn any_pr_for_issue(&self, number: u64) -> Option<crate::forge::PullRequest> {
-        self.svc
+        // An optional lookup: without it the ticket is implemented from
+        // scratch, as when no pull request exists.
+        match self
+            .svc
             .forge
             .prs_for_issue(&self.ticket.repo, number)
             .await
-            .ok()?
-            .into_iter()
-            .find(|pr| pr.open)
+        {
+            Ok(prs) => prs.into_iter().find(|pr| pr.open),
+            Err(e) => {
+                self.log(&format!(
+                    "cannot look for pull requests of the issue: {e:#}"
+                ));
+                None
+            }
+        }
     }
 
     async fn try_adopt_existing(&mut self, number: u64) -> Result<Option<State>> {
         let Some(pr) = self.any_pr_for_issue(number).await else {
             return Ok(None);
         };
-        if self.can_push_to_pr(&pr).await {
+        if self.can_push_to_pr(&pr).await? {
             return self.adopt_existing_pr(pr).await.map(Some);
         }
         self.log(&format!(
@@ -82,13 +91,13 @@ impl Job<'_> {
         Ok(None)
     }
 
-    async fn can_push_to_pr(&self, pr: &crate::forge::PullRequest) -> bool {
+    async fn can_push_to_pr(&self, pr: &crate::forge::PullRequest) -> Result<bool> {
         let push_repo = self.project.fork.as_deref().unwrap_or(&self.project.repo);
         if pr.head_repo.is_empty() || pr.head_repo.eq_ignore_ascii_case(push_repo) {
-            return true;
+            return Ok(true);
         }
-        self.svc.forge.can_push(&pr.head_repo).await
-            || (pr.maintainer_can_modify && self.svc.forge.can_push(&self.project.repo).await)
+        Ok(self.svc.forge.can_push(&pr.head_repo).await?
+            || (pr.maintainer_can_modify && self.svc.forge.can_push(&self.project.repo).await?))
     }
 
     async fn adopt_existing_pr(&mut self, pr: crate::forge::PullRequest) -> Result<State> {

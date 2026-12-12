@@ -1007,6 +1007,49 @@ async fn profiles_are_offered_as_agents_and_kept_while_used() {
     );
 }
 
+/// Rename a table behind the store's back, so that reading it fails.
+fn break_table(fake: &Fake, table: &str) {
+    let db = fake.svc.settings.state_dir().join("amaru.db");
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}_gone"))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_profile_is_kept_when_its_users_cannot_be_read() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let spec = r#"{"name":"Rev","role":"code-reviewer","runtime":"claude"}"#;
+    assert_eq!(send(&app, "/api/profiles", spec).await.0, StatusCode::OK);
+    break_table(&fake, "workflows");
+    let (status, body) = call(&app, delete("/api/profiles/rev")).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        body["error"].as_str().unwrap().contains("workflows"),
+        "{body}"
+    );
+    assert!(fake.svc.store.profile("rev").unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_chosen_profile_is_not_replaced_when_it_cannot_be_read() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let spec = r#"{"name":"Rev","role":"code-reviewer","runtime":"claude"}"#;
+    send(&app, "/api/profiles", spec).await;
+    let choose = r#"{"repo":"me/app","agent":"profile:rev"}"#;
+    assert_eq!(
+        send(&app, "/api/projects/agent", choose).await.0,
+        StatusCode::OK
+    );
+    let project = fake.svc.settings.project("me/app").unwrap();
+    assert_eq!(fake.svc.default_agent(project).unwrap(), "profile:rev");
+    break_table(&fake, "profiles");
+    let error = fake.svc.default_agent(project).unwrap_err();
+    assert!(format!("{error:#}").contains("profiles"), "{error:#}");
+}
+
 #[tokio::test]
 async fn retries_a_cancelled_ticket_via_the_api() {
     let fake = Fake::new("").await;

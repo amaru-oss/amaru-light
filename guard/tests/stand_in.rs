@@ -4,7 +4,7 @@
 //! other word 4, and it wraps a text in `[CLS]` (1) and `[SEP]` (2). The
 //! stand-in graph gives the logits `[6, max(input_ids)]`, so a window with
 //! `attack` leans to injection (p = 0.95) and any other to benign (0.12).
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)]
 
 use amaru_guard::{
     check,

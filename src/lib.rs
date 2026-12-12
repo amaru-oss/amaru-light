@@ -1,4 +1,7 @@
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    test,
+    allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)
+)]
 //! Amaru Light: a personal daemon that turns GitHub issues into pull requests
 //! by driving agent CLIs, then follows up on reviews.
 

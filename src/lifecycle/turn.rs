@@ -115,14 +115,18 @@ impl Job<'_> {
         }
         if let AgentEvent::ToolResult { output, id } = event {
             let extra = json!({ "output": output });
-            let _ = self
+            // The timeline only misses the tool's output; the turn goes on.
+            if let Err(e) = self
                 .svc
                 .store
-                .patch_tool_event(self.ticket.id, id.as_deref(), &extra);
+                .patch_tool_event(self.ticket.id, id.as_deref(), &extra)
+            {
+                self.log(&format!("cannot record the tool output: {e:#}"));
+            }
             return;
         }
         if let Some((kind, payload)) = event_payload(event) {
-            let _ = self.event(kind, &payload);
+            self.note_event(kind, &payload);
         }
     }
 
@@ -187,10 +191,10 @@ impl Job<'_> {
         if let Some(pos) = prompt.rfind("\n\n---\n\n") {
             let system = &prompt[..pos];
             let user = &prompt[pos + 7..];
-            let _ = self.event("SYSTEM_PROMPT", &json!({ "prompt": system }));
-            let _ = self.event("AGENT_PROMPT", &json!({ "prompt": user }));
+            self.note_event("SYSTEM_PROMPT", &json!({ "prompt": system }));
+            self.note_event("AGENT_PROMPT", &json!({ "prompt": user }));
         } else {
-            let _ = self.event("AGENT_PROMPT", &json!({ "prompt": prompt }));
+            self.note_event("AGENT_PROMPT", &json!({ "prompt": prompt }));
         }
     }
 

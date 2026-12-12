@@ -53,6 +53,10 @@ impl Runtime {
             .is_some_and(|name| name.starts_with("podman"))
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "amaru-bot is a synchronous CLI with no async runtime"
+    )]
     pub fn command(&self) -> Command {
         Command::new(&self.program)
     }

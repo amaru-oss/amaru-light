@@ -1,6 +1,11 @@
 //! install-amaru-bot.sh against a release laid out on disk (file:// URLs),
 //! the way `curl ... | sh` runs it.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::disallowed_methods
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

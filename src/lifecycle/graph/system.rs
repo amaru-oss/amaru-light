@@ -6,7 +6,7 @@
 
 use super::Exec;
 use crate::{
-    lifecycle::{Job, analyze::ANALYSIS_FILE, blocked},
+    lifecycle::{Job, analyze::read_analysis, blocked},
     settings::SelfReview,
     ticket::State,
     workflow::{
@@ -104,7 +104,7 @@ impl Job<'_> {
     /// Post what the agent steps found on the issue.
     async fn post_analysis(&mut self) -> Result<Exec> {
         let worktree = self.worktree()?;
-        let file = std::fs::read_to_string(worktree.join(ANALYSIS_FILE)).unwrap_or_default();
+        let file = read_analysis(&worktree)?;
         let text = if file.trim().is_empty() {
             self.ticket.summary.clone().unwrap_or_default()
         } else {

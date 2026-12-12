@@ -3,10 +3,19 @@
 
 use super::{Job, blocked, review::release, turn::Session, turn::as_refs};
 use crate::ticket::State;
-use anyhow::Result;
+use anyhow::{Context, Result};
+use std::path::Path;
 
 /// Where the agent writes its analysis, relative to the worktree.
 pub const ANALYSIS_FILE: &str = ".amaru/analysis.md";
+
+/// The analysis the agent wrote in `worktree`, empty when it wrote none.
+pub fn read_analysis(worktree: &Path) -> Result<String> {
+    match std::fs::read_to_string(worktree.join(ANALYSIS_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read.with_context(|| format!("cannot read {ANALYSIS_FILE}")),
+    }
+}
 
 impl Job<'_> {
     /// Run the analysis, comment with it on the issue, and finish.
@@ -26,7 +35,7 @@ impl Job<'_> {
         let agent = self.agent()?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         self.accept(report, State::Done).await?;
-        let analysis = std::fs::read_to_string(&file).unwrap_or_default();
+        let analysis = read_analysis(&worktree)?;
         if analysis.trim().is_empty() {
             return Err(blocked(format!(
                 "the agent finished without writing {ANALYSIS_FILE}"

@@ -240,8 +240,8 @@ impl std::error::Error for ForkError {}
 #[async_trait]
 pub trait Forge: Send + Sync {
     /// Whether the authenticated user can push to `repo`.
-    async fn can_push(&self, _repo: &str) -> bool {
-        true
+    async fn can_push(&self, _repo: &str) -> Result<bool> {
+        Ok(true)
     }
     /// Make sure the target's fork exists and is a fork of its upstream
     /// repository, creating it when it is missing. Does nothing without a

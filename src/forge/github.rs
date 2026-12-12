@@ -350,9 +350,12 @@ impl TicketSource for GitHub {
 
     async fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
         let path = format!("repos/{repo}/issues/{number}/labels/{}", encode(label));
-        // Removing a label that is not there is not an error for the daemon.
-        let _ = self.api(&["-X", "DELETE", &path]).await;
-        Ok(())
+        match self.api(&["-X", "DELETE", &path]).await {
+            Ok(_) => Ok(()),
+            // Removing a label that is not there is not an error for the daemon.
+            Err(e) if format!("{e:#}").contains("HTTP 404") => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     async fn all_comments(&self, repo: &str, number: u64) -> Result<Vec<IssueComment>> {
@@ -400,12 +403,9 @@ impl TicketSource for GitHub {
 
 #[async_trait]
 impl Forge for GitHub {
-    async fn can_push(&self, repo: &str) -> bool {
-        self.api(&[&format!("repos/{repo}")])
-            .await
-            .ok()
-            .and_then(|v| v["permissions"]["push"].as_bool())
-            .unwrap_or(false)
+    async fn can_push(&self, repo: &str) -> Result<bool> {
+        let v = self.api(&[&format!("repos/{repo}")]).await?;
+        Ok(v["permissions"]["push"].as_bool().unwrap_or(false))
     }
 
     async fn ensure_fork(&self, target: &Target) -> Result<()> {
@@ -518,13 +518,14 @@ impl Forge for GitHub {
             if references_issue(&body, issue_number) {
                 let number = item["number"].as_u64().unwrap_or(0);
                 if number > 0 {
-                    match self.api(&[&format!("repos/{repo}/pulls/{number}")]).await {
-                        Ok(raw) => {
-                            if let Ok(pr) = to_pr(&raw) {
-                                prs.push(pr);
-                            }
-                        }
-                        Err(_) => continue,
+                    let raw = self.api(&[&format!("repos/{repo}/pulls/{number}")]).await?;
+                    // A pull request GitHub describes oddly is left out;
+                    // the others can still be used.
+                    match to_pr(&raw) {
+                        Ok(pr) => prs.push(pr),
+                        Err(e) => crate::scheduler::log(&format!(
+                            "{repo}#{number}: cannot read the pull request: {e:#}"
+                        )),
                     }
                 }
             }

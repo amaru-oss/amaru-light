@@ -457,6 +457,31 @@ async fn unpushable_fork_pr_is_not_adopted() {
     assert_eq!(ticket.state, State::AwaitingReview);
 }
 
+#[tokio::test]
+async fn failed_push_check_does_not_implement_from_scratch() {
+    let fake = Fake::with_project("", "fork: bot/app\n").await;
+    fake.forge.state().can_push_error = Some("HTTP 502: bad gateway".into());
+    let ext = crate::forge::PullRequest {
+        number: 50,
+        url: "https://example.com/pr/50".into(),
+        open: true,
+        merged: false,
+        head_sha: "ext".into(),
+        head_ref: "fix".into(),
+        head_repo: "stranger/app".into(),
+        maintainer_can_modify: false,
+        mergeable: None,
+    };
+    fake.forge.state().external_prs.push((1, ext));
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    let error = job.drive().await.unwrap_err();
+    assert!(format!("{error:#}").contains("HTTP 502"), "{error:#}");
+    assert!(
+        fake.forge.state().heads.is_empty(),
+        "no pull request opened"
+    );
+}
+
 fn feedback(id: &str, author: &str) -> Feedback {
     Feedback {
         id: id.into(),

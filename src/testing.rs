@@ -14,7 +14,7 @@ use crate::{
     ticket::{Origin, Ticket},
     worktree::Workspace,
 };
-use anyhow::Result;
+use anyhow::{Result, bail};
 use async_trait::async_trait;
 use std::{
     path::{Path, PathBuf},
@@ -169,6 +169,8 @@ pub struct ForgeState {
     /// Repos the bot can push to. When empty, `can_push` uses the trait
     /// default (true for all).
     pub pushable_repos: Vec<String>,
+    /// The error `can_push` fails with, as when GitHub cannot be reached.
+    pub can_push_error: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -327,15 +329,18 @@ impl TicketSource for FakeForge {
 
 #[async_trait]
 impl Forge for FakeForge {
-    async fn can_push(&self, repo: &str) -> bool {
+    async fn can_push(&self, repo: &str) -> Result<bool> {
         let state = self.state();
-        if state.pushable_repos.is_empty() {
-            return true;
+        if let Some(error) = &state.can_push_error {
+            bail!("{error}");
         }
-        state
+        if state.pushable_repos.is_empty() {
+            return Ok(true);
+        }
+        Ok(state
             .pushable_repos
             .iter()
-            .any(|r| r.eq_ignore_ascii_case(repo))
+            .any(|r| r.eq_ignore_ascii_case(repo)))
     }
     async fn find_pr(&self, _: &Target, branch: &str) -> Result<Option<PullRequest>> {
         let index = self.state().prs.iter().position(|p| p.branch == branch);

@@ -17,13 +17,13 @@ fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
 async fn settle(scheduler: &Arc<Scheduler>) {
     scheduler.tick().await.unwrap();
     for _ in 0..200 {
-        if lock(&scheduler.running).unwrap().is_empty() {
+        if lock(&scheduler.running).is_empty() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(
-        lock(&scheduler.running).unwrap().is_empty(),
+        lock(&scheduler.running).is_empty(),
         "tickets did not settle"
     );
 }
@@ -422,7 +422,7 @@ async fn checks_that_run_elsewhere_free_the_worker_slot() {
     let max = fake.svc.settings.daemon.max_parallel;
     assert_eq!(free_slots_while_checking(&fake, &scheduler).await, max);
     let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
-    assert!(lock(&scheduler.running).unwrap().contains_key(&ticket.id));
+    assert!(lock(&scheduler.running).contains_key(&ticket.id));
     crate::actions::skip_checks(&fake.svc, ticket.id, "web")
         .await
         .unwrap();
@@ -478,7 +478,7 @@ async fn a_ticket_rests_after_an_error_and_recovers() {
     settle(&scheduler).await;
     // Still resting: the agent was not run again.
     assert_eq!(states(&fake), [(1, State::Implementing)]);
-    lock(&scheduler.errors).unwrap().clear();
+    lock(&scheduler.errors).clear();
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }

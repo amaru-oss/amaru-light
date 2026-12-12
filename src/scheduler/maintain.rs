@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 impl Scheduler {
     #[allow(clippy::too_many_lines)]
     pub(super) async fn maintain(&self, mut ticket: Ticket) -> Result<()> {
-        if self.is_running(ticket.id)? {
+        if self.is_running(ticket.id) {
             return self.forward_stop(&ticket);
         }
         if ticket.origin == crate::ticket::Origin::Adopted {
@@ -74,11 +74,11 @@ impl Scheduler {
             if reason != ticket.reason {
                 ticket.reason = reason;
                 if let Some(r) = &ticket.reason {
-                    let _ = self.svc().store.event(
+                    self.svc().store.event(
                         ticket.id,
                         "WAITING",
                         &serde_json::json!({ "reason": r }),
-                    );
+                    )?;
                 }
                 self.svc().store.save(&ticket)?;
             }
@@ -186,21 +186,18 @@ impl Scheduler {
         // Only guidance that arrived after the ticket was dispatched is new:
         // guidance that existed before is what woke the ticket, and the
         // already-running job handles it via `follow_guidance`.
-        let dispatched_at = lock(&self.running)?
+        let dispatched_at = lock(&self.running)
             .get(&ticket.id)
             .map(|s| s.dispatched_at.clone());
-        let guided = !early
-            && dispatched_at.as_ref().is_some_and(|at| {
-                self.svc()
-                    .store
-                    .has_guidance_since(ticket.id, at)
-                    .unwrap_or(false)
-            });
+        let guided = match dispatched_at {
+            Some(at) if !early => self.svc().store.has_guidance_since(ticket.id, &at)?,
+            _ => false,
+        };
         // Checks the operator skipped stop at once; an agent turn does not.
         let skipped =
             stored.state == State::Checking && self.svc().store.wants_check_skip(ticket.id)?;
         if (stored.state == State::Cancelled || guided || skipped)
-            && let Some(slot) = lock(&self.running)?.get(&ticket.id)
+            && let Some(slot) = lock(&self.running).get(&ticket.id)
         {
             // The job may have finished in the meantime; nothing to stop then.
             let _ = slot.stop.send(true);

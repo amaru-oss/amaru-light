@@ -167,10 +167,14 @@ fn users(web: &Web, name: &str) -> Value {
         .filter(|p| svc.default_agent(p).is_ok_and(|k| runs_here(&k)))
         .map(|p| p.repo.as_str())
         .collect();
+    // The page only misses the profile names; the runtime still shows.
     let profiles: Vec<String> = svc
         .store
         .profiles()
-        .unwrap_or_default()
+        .unwrap_or_else(|e| {
+            crate::scheduler::log(&format!("cannot read the agent profiles: {e:#}"));
+            Vec::new()
+        })
         .into_iter()
         .filter(|p| p.runtime == name)
         .map(|p| p.name)
@@ -179,11 +183,11 @@ fn users(web: &Web, name: &str) -> Value {
 }
 
 /// Unfinished tickets whose agent runs on `name`.
-fn busy_tickets(web: &Web, name: &str) -> Vec<i64> {
+fn busy_tickets(web: &Web, name: &str) -> anyhow::Result<Vec<i64>> {
     let svc = &web.svc;
-    svc.store
-        .unfinished()
-        .unwrap_or_default()
+    Ok(svc
+        .store
+        .unfinished()?
         .into_iter()
         .filter(|t| {
             svc.settings.project(&t.repo).is_some_and(|p| {
@@ -193,7 +197,7 @@ fn busy_tickets(web: &Web, name: &str) -> Vec<i64> {
             })
         })
         .map(|t| t.id)
-        .collect()
+        .collect())
 }
 
 async fn install_progress(State(web): State<Web>, Path(name): Path<String>) -> ApiResult<Value> {
@@ -230,7 +234,7 @@ fn start_failed(a: &AgentSettings, error: &anyhow::Error) -> ApiError {
 
 async fn start_uninstall(State(web): State<Web>, Path(name): Path<String>) -> ApiResult<Value> {
     let a = cli(&web, &name)?;
-    let busy = busy_tickets(&web, &name);
+    let busy = busy_tickets(&web, &name)?;
     if !busy.is_empty() {
         let ids: Vec<String> = busy.iter().map(|id| format!("#{id}")).collect();
         return Err(ApiError::new(

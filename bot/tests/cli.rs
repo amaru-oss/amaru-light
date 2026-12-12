@@ -1,6 +1,11 @@
 //! amaru-bot against a fake container runtime (tests/fake/podman), so the
 //! tests need neither Podman nor Docker.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::disallowed_methods
+)]
 
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;

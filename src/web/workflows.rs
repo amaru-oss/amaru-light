@@ -66,8 +66,15 @@ fn conflict(message: impl Into<String>) -> ApiError {
 }
 
 /// What keeps `graph` from running, with the agents the daemon knows.
-fn issues(svc: &Services, graph: &Graph) -> Vec<Issue> {
-    validate(graph, &|agent| svc.knows_agent(agent))
+fn issues(svc: &Services, graph: &Graph) -> anyhow::Result<Vec<Issue>> {
+    let failed = std::cell::RefCell::new(None);
+    let found = validate(graph, &|agent| {
+        svc.knows_agent(agent).unwrap_or_else(|e| {
+            failed.borrow_mut().get_or_insert(e);
+            true
+        })
+    });
+    failed.into_inner().map_or(Ok(found), Err)
 }
 
 fn found(web: &Web, id: &str) -> Result<Workflow, ApiError> {
@@ -148,7 +155,7 @@ async fn create(State(web): State<Web>, Json(body): Json<CreateBody>) -> ApiResu
     let graph = first_graph(&web, &body)?;
     let store = &web.svc.store;
     let flow = store.create_workflow(&repo, &spec, &graph)?;
-    let draft = store.save_draft(&flow.id, &graph, &issues(&web.svc, &graph), "")?;
+    let draft = store.save_draft(&flow.id, &graph, &issues(&web.svc, &graph)?, "")?;
     Ok(Json(
         json!({ "workflow": found(&web, &flow.id)?, "version": draft }),
     ))
@@ -163,7 +170,7 @@ struct GraphBody {
 }
 
 async fn check(State(web): State<Web>, Json(body): Json<GraphBody>) -> ApiResult<Value> {
-    let found = issues(&web.svc, &body.graph);
+    let found = issues(&web.svc, &body.graph)?;
     Ok(Json(json!({ "valid": found.is_empty(), "issues": found })))
 }
 
@@ -228,7 +235,7 @@ async fn save_draft(
     if flow.builtin {
         return Err(conflict("the built-in workflow cannot change: copy it"));
     }
-    let found_issues = issues(&web.svc, &body.graph);
+    let found_issues = issues(&web.svc, &body.graph)?;
     let note = body.note.trim();
     let draft = web
         .svc
@@ -243,7 +250,7 @@ async fn save_draft(
 async fn publish(State(web): State<Web>, Path((id, v)): Path<(String, i64)>) -> ApiResult<Version> {
     found(&web, &id)?;
     let draft = found_version(&web, &id, v)?;
-    let found_issues = issues(&web.svc, &draft.graph);
+    let found_issues = issues(&web.svc, &draft.graph)?;
     if let Some(first) = found_issues.first() {
         let more = found_issues.len() - 1;
         return Err(unprocessable(format!(
