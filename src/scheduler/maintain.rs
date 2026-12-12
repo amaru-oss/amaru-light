@@ -1,6 +1,6 @@
 //! Keeping unfinished tickets in step with GitHub and with the operator.
 
-use super::{Scheduler, has_label, lock, log, log_err};
+use super::{Scheduler, has_label, lock, log};
 use crate::{
     forge::IssueComment,
     lifecycle::{BLOCKED_LABEL, finish, poll_review, sync_run, unblock, waiting_for},
@@ -31,7 +31,7 @@ impl Scheduler {
             {
                 unblock(&mut ticket);
                 log(&format!("{} unblocked", ticket.reference()));
-                self.svc().store.save(&ticket)
+                self.svc().store.save(&mut ticket)
             }
             State::Blocked => self.clean_up(ticket).await,
             State::Waiting => self.wake(ticket, &issue.blocked_by).await,
@@ -73,24 +73,20 @@ impl Scheduler {
         if reason.is_some() {
             if reason != ticket.reason {
                 ticket.reason = reason;
-                if let Some(r) = &ticket.reason {
-                    let payload = serde_json::json!({ "reason": r });
-                    // Losing this event only loses the note; the ticket goes on.
-                    log_err(
-                        svc.store.event(ticket.id, "WAITING", &payload),
-                        &format!("{}: cannot record WAITING", ticket.reference()),
-                    );
-                }
-                self.svc().store.save(&ticket)?;
+                let waiting = serde_json::json!({ "reason": ticket.reason });
+                self.svc()
+                    .store
+                    .save_with_event(&mut ticket, None, "WAITING", &waiting)?;
             }
             return Ok(());
         }
         ticket.state = State::Queued;
         ticket.reason = None;
         log(&format!("{}: no longer waiting", ticket.reference()));
-        self.svc().store.save(&ticket)?;
         let payload = serde_json::json!({ "from": State::Waiting, "to": State::Queued });
-        self.svc().store.event(ticket.id, "STATE", &payload)
+        self.svc()
+            .store
+            .save_with_event(&mut ticket, None, "STATE", &payload)
     }
 
     /// Resume a blocked ticket that one of the project's reviewers answered
@@ -143,7 +139,7 @@ impl Scheduler {
         }
         ticket.state = State::Cancelled;
         log(&format!("{} was closed; cancelled", ticket.reference()));
-        self.svc().store.save(&ticket)?;
+        self.svc().store.save(&mut ticket)?;
         sync_run(&self.svc(), &ticket)
     }
 
@@ -163,9 +159,10 @@ impl Scheduler {
     fn take_guidance(&self, mut ticket: Ticket) -> Result<()> {
         ticket.state = State::Checking;
         log(&format!("{}: guidance for the agent", ticket.reference()));
-        self.svc().store.save(&ticket)?;
         let payload = serde_json::json!({ "from": State::AwaitingReview, "to": State::Checking });
-        self.svc().store.event(ticket.id, "STATE", &payload)?;
+        self.svc()
+            .store
+            .save_with_event(&mut ticket, None, "STATE", &payload)?;
         sync_run(&self.svc(), &ticket)
     }
 
@@ -224,7 +221,7 @@ impl Scheduler {
             >= keep;
         if let (true, Some(worktree)) = (expired, ticket.worktree.take()) {
             self.svc().workspace.remove(&ticket.repo, &worktree).await?;
-            self.svc().store.save(&ticket)?;
+            self.svc().store.save(&mut ticket)?;
             log(&format!(
                 "{}: removed the blocked worktree",
                 ticket.reference()

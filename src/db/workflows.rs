@@ -814,15 +814,7 @@ impl Store {
         kind: &str,
         payload: &Value,
     ) -> Result<()> {
-        let payload = json(payload)?;
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO events (ticket_id, at, kind, payload, run_id, step_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![ticket, now(), kind, payload, run, step],
-            )?;
-            Ok(())
-        })
+        self.with(|c| super::insert_event(c, ticket, Some((run, step)), kind, payload))
     }
 }
 

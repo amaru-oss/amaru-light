@@ -299,7 +299,7 @@ async fn unblocking_the_ticket_resumes_a_waiting_run() {
     assert_eq!(ticket.state, State::Blocked);
     assert!(ticket.reason.clone().unwrap().contains("Add the token"));
     unblock(&mut ticket);
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done);
     let run = last_run(&fake, &ticket);
@@ -339,7 +339,7 @@ async fn retries_then_takes_the_failed_edge_and_a_new_run_recovers() {
         .collect();
     assert_eq!(attempts, [(1, StepStatus::Failed), (2, StepStatus::Failed)]);
     unblock(&mut ticket);
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done);
     assert_eq!(runs(&fake, &ticket).len(), 2);

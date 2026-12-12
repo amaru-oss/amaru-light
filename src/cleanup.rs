@@ -3,6 +3,7 @@
 //! does it by hand.
 
 use crate::{
+    db::Conflict,
     lifecycle::Services,
     ticket::{State, Ticket},
     worktree::disk_usage,
@@ -93,12 +94,12 @@ pub async fn sweep(svc: &Services, options: &Sweep) -> Result<Vec<Removed>> {
 /// theirs up, and forget them.
 fn in_use(svc: &Services, options: &Sweep) -> Result<HashSet<String>> {
     let mut keep = HashSet::new();
-    for mut ticket in svc.store.unfinished()? {
+    for ticket in svc.store.unfinished()? {
         let running = options.running.contains(&ticket.id);
-        if options.blocked && ticket.state == State::Blocked && !running {
-            if !options.dry_run && ticket.worktree.take().is_some() {
-                svc.store.save(&ticket)?;
-            }
+        let forget = options.blocked && ticket.state == State::Blocked && !running;
+        if forget
+            && (options.dry_run || ticket.worktree.is_none() || forget_worktree(svc, &ticket)?)
+        {
             continue;
         }
         keep.extend(paths(svc, &ticket));
@@ -109,6 +110,18 @@ fn in_use(svc: &Services, options: &Sweep) -> Result<HashSet<String>> {
         }
     }
     Ok(keep)
+}
+
+/// Forget a blocked ticket's worktree; false when the ticket changed since
+/// it was read, as when a job just started on it: it keeps its worktree.
+fn forget_worktree(svc: &Services, ticket: &Ticket) -> Result<bool> {
+    let mut forgotten = ticket.clone();
+    forgotten.worktree = None;
+    match svc.store.save(&mut forgotten) {
+        Ok(()) => Ok(true),
+        Err(e) if e.is::<Conflict>() => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Whether a worktree on disk is still needed.
@@ -246,7 +259,7 @@ mod tests {
         std::fs::create_dir_all(gone.join("target/debug")).unwrap();
         std::fs::write(gone.join("target/debug/big"), vec![0u8; 4096]).unwrap();
         cancelled.state = State::Cancelled;
-        fake.svc.store.save(&cancelled).unwrap();
+        fake.svc.store.save(&mut cancelled).unwrap();
         // A worktree whose ticket was deleted from the database.
         let stray = fake.svc.workspace.path_of("me/app", "amaru/9-stray");
         std::fs::create_dir_all(&stray).unwrap();
@@ -276,10 +289,10 @@ mod tests {
         let mut stopping = worked(&fake, 2).await;
         blocked.state = State::Blocked;
         blocked.labels.push(BLOCKED_LABEL.into());
-        fake.svc.store.save(&blocked).unwrap();
+        fake.svc.store.save(&mut blocked).unwrap();
         // Cancelled while its job still runs.
         stopping.state = State::Cancelled;
-        fake.svc.store.save(&stopping).unwrap();
+        fake.svc.store.save(&mut stopping).unwrap();
         let running = Sweep {
             running: vec![stopping.id],
             ..Sweep::default()

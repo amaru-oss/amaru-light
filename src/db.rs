@@ -214,8 +214,66 @@ fn terminal_states() -> String {
         .join(",")
 }
 
-fn decode(data: &str) -> Result<Ticket> {
-    serde_json::from_str(data).context("corrupt ticket row")
+/// A ticket from its row's `data` and `version`.
+fn decode(data: &str, version: i64) -> Result<Ticket> {
+    let mut ticket: Ticket = serde_json::from_str(data).context("corrupt ticket row")?;
+    ticket.version = version;
+    Ok(ticket)
+}
+
+/// Someone else saved the ticket since this copy of it was read: an
+/// operator who cancelled it while a job held it, or a job that moved it on
+/// while an operator looked at it. Saving the copy would undo their change,
+/// so the save is refused; read the ticket again and decide anew.
+#[derive(Debug)]
+pub struct Conflict {
+    pub id: i64,
+}
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ticket {} changed since it was read; try again", self.id)
+    }
+}
+
+impl std::error::Error for Conflict {}
+
+/// Write the ticket's row if it is still at the version the ticket was
+/// read at, moving it to the next version.
+fn write_ticket(c: &Connection, ticket: &Ticket) -> Result<()> {
+    let data = serde_json::to_string(ticket)?;
+    let changed = c.execute(
+        "UPDATE tickets SET state = ?1, data = ?2, updated_at = ?3, version = version + 1
+         WHERE id = ?4 AND version = ?5",
+        params![
+            ticket.state.as_str(),
+            data,
+            now(),
+            ticket.id,
+            ticket.version
+        ],
+    )?;
+    if changed == 0 {
+        return Err(Conflict { id: ticket.id }.into());
+    }
+    Ok(())
+}
+
+fn insert_event(
+    c: &Connection,
+    ticket: i64,
+    run: Option<(i64, Option<i64>)>,
+    kind: &str,
+    payload: &Value,
+) -> Result<()> {
+    let payload = serde_json::to_string(payload)?;
+    let (run, step) = run.unzip();
+    c.execute(
+        "INSERT INTO events (ticket_id, at, kind, payload, run_id, step_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![ticket, now(), kind, payload, run, step.flatten()],
+    )?;
+    Ok(())
 }
 
 fn find_tool_event(
@@ -287,9 +345,9 @@ impl Store {
         let Some(id) = self.insert(repo, &Kind::GitHub, number)? else {
             return Ok(None);
         };
-        let ticket = Ticket::new(id, repo.into(), number, title.into(), origin);
-        self.save(&ticket)?;
-        self.event(id, "CLAIMED", &serde_json::json!({ "origin": origin }))?;
+        let mut ticket = Ticket::new(id, repo.into(), number, title.into(), origin);
+        let claimed = serde_json::json!({ "origin": origin });
+        self.save_with_event(&mut ticket, None, "CLAIMED", &claimed)?;
         Ok(Some(ticket))
     }
 
@@ -323,12 +381,8 @@ impl Store {
         ticket.pr_number = Some(pr.number);
         ticket.branch = Some(pr.branch.clone());
         ticket.base = Some(pr.base.clone());
-        self.save(&ticket)?;
-        self.event(
-            id,
-            "CLAIMED",
-            &serde_json::json!({ "origin": pr.origin, "pr": pr.number }),
-        )?;
+        let claimed = serde_json::json!({ "origin": pr.origin, "pr": pr.number });
+        self.save_with_event(&mut ticket, None, "CLAIMED", &claimed)?;
         Ok(Some(ticket))
     }
 
@@ -347,8 +401,8 @@ impl Store {
         let mut ticket = Ticket::new(id, repo.into(), issue.number, issue.title.clone(), origin);
         ticket.kind = kind.clone();
         ticket.key.clone_from(&issue.key);
-        self.save(&ticket)?;
-        self.event(id, "CLAIMED", &serde_json::json!({ "origin": origin }))?;
+        let claimed = serde_json::json!({ "origin": origin });
+        self.save_with_event(&mut ticket, None, "CLAIMED", &claimed)?;
         Ok(Some(ticket))
     }
 
@@ -365,7 +419,8 @@ impl Store {
         };
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE tickets SET kind = ?2, data = json_set(data, '$.kind', ?2)
+                "UPDATE tickets SET kind = ?2, data = json_set(data, '$.kind', ?2),
+                 version = version + 1
                  WHERE repo = ?1 COLLATE NOCASE AND kind IS NULL",
                 params![repo, kind.name()],
             )?)
@@ -385,25 +440,46 @@ impl Store {
         })
     }
 
-    pub fn save(&self, ticket: &Ticket) -> Result<()> {
-        let data = serde_json::to_string(ticket)?;
+    /// Save the ticket unless someone else saved it since it was read: then
+    /// fail with [`Conflict`] and leave the stored ticket as it is.
+    pub fn save(&self, ticket: &mut Ticket) -> Result<()> {
+        self.with(|c| write_ticket(c, ticket))?;
+        ticket.version += 1;
+        Ok(())
+    }
+
+    /// Save the ticket as [`Store::save`] does and record an event about
+    /// it, of its workflow run and step if `run` is given, in one
+    /// transaction: both are written or neither is.
+    pub fn save_with_event(
+        &self,
+        ticket: &mut Ticket,
+        run: Option<(i64, Option<i64>)>,
+        kind: &str,
+        payload: &Value,
+    ) -> Result<()> {
         self.with(|c| {
-            c.execute(
-                "UPDATE tickets SET state = ?1, data = ?2, updated_at = ?3 WHERE id = ?4",
-                params![ticket.state.as_str(), data, now(), ticket.id],
-            )?;
+            let tx = c.unchecked_transaction()?;
+            write_ticket(&tx, ticket)?;
+            insert_event(&tx, ticket.id, run, kind, payload)?;
+            tx.commit()?;
             Ok(())
-        })
+        })?;
+        ticket.version += 1;
+        Ok(())
     }
 
     pub fn get(&self, id: i64) -> Result<Option<Ticket>> {
-        let data: Option<String> = self.with(|c| {
-            Ok(
-                c.query_row("SELECT data FROM tickets WHERE id = ?1", [id], |r| r.get(0))
-                    .optional()?,
+        let row: Option<(String, i64)> = self.with(|c| {
+            Ok(c.query_row(
+                "SELECT data, version FROM tickets WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
+            .optional()?)
         })?;
-        data.as_deref().map(decode).transpose()
+        row.map(|(data, version)| decode(&data, version))
+            .transpose()
     }
 
     /// The unfinished ticket for an item of this kind, if there is one: a
@@ -412,18 +488,19 @@ impl Store {
     /// matches any kind, as every ticket did before kinds.
     pub fn open_ticket(&self, repo: &str, kind: &Kind, number: u64) -> Result<Option<Ticket>> {
         let sql = format!(
-            "SELECT data FROM tickets WHERE repo = ?1 COLLATE NOCASE
+            "SELECT data, version FROM tickets WHERE repo = ?1 COLLATE NOCASE
              AND (kind = ?2 OR kind IS NULL)
              AND number = ?3 AND state NOT IN ({}) ORDER BY id DESC LIMIT 1",
             terminal_states()
         );
-        let data: Option<String> = self.with(|c| {
-            Ok(
-                c.query_row(&sql, params![repo, kind.name(), number], |r| r.get(0))
-                    .optional()?,
-            )
+        let row: Option<(String, i64)> = self.with(|c| {
+            Ok(c.query_row(&sql, params![repo, kind.name(), number], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?)
         })?;
-        data.as_deref().map(decode).transpose()
+        row.map(|(data, version)| decode(&data, version))
+            .transpose()
     }
 
     /// Whether a ticket for the item reached DONE: its pull request merged.
@@ -440,18 +517,18 @@ impl Store {
     }
 
     fn query(&self, sql: &str, limit: i64) -> Result<Vec<Ticket>> {
-        let rows: Vec<String> = self.with(|c| {
+        let rows: Vec<(String, i64)> = self.with(|c| {
             let mut stmt = c.prepare(sql)?;
-            let rows = stmt.query_map([limit], |r| r.get(0))?;
+            let rows = stmt.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })?;
-        rows.iter().map(|d| decode(d)).collect()
+        rows.iter().map(|(d, v)| decode(d, *v)).collect()
     }
 
     /// Every ticket that is not finished, oldest first.
     pub fn unfinished(&self) -> Result<Vec<Ticket>> {
         let sql = format!(
-            "SELECT data FROM tickets WHERE state NOT IN ({}) ORDER BY id LIMIT ?1",
+            "SELECT data, version FROM tickets WHERE state NOT IN ({}) ORDER BY id LIMIT ?1",
             terminal_states()
         );
         self.query(&sql, i64::MAX)
@@ -469,20 +546,20 @@ impl Store {
 
     fn listed_where(&self, filter: &str, value: i64, limit: i64) -> Result<Vec<Listed>> {
         let sql = format!(
-            "SELECT data, created_at, updated_at FROM tickets WHERE {filter}
+            "SELECT data, version, created_at, updated_at FROM tickets WHERE {filter}
              ORDER BY id DESC LIMIT ?2"
         );
-        let rows: Vec<(String, String, String)> = self.with(|c| {
+        let rows: Vec<(String, i64, String, String)> = self.with(|c| {
             let mut stmt = c.prepare(&sql)?;
             let rows = stmt.query_map(params![value, limit], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })?;
         rows.into_iter()
-            .map(|(data, created_at, updated_at)| {
+            .map(|(data, version, created_at, updated_at)| {
                 Ok(Listed {
-                    ticket: decode(&data)?,
+                    ticket: decode(&data, version)?,
                     created_at,
                     updated_at,
                 })
@@ -492,18 +569,14 @@ impl Store {
 
     /// The most recent tickets, newest first.
     pub fn recent(&self, limit: i64) -> Result<Vec<Ticket>> {
-        self.query("SELECT data FROM tickets ORDER BY id DESC LIMIT ?1", limit)
+        self.query(
+            "SELECT data, version FROM tickets ORDER BY id DESC LIMIT ?1",
+            limit,
+        )
     }
 
     pub fn event(&self, ticket: i64, kind: &str, payload: &Value) -> Result<()> {
-        let payload = serde_json::to_string(payload)?;
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO events (ticket_id, at, kind, payload) VALUES (?1, ?2, ?3, ?4)",
-                params![ticket, now(), kind, payload],
-            )?;
-            Ok(())
-        })
+        self.with(|c| insert_event(c, ticket, None, kind, payload))
     }
 
     /// Merge `extra` into the `AGENT_TOOL` event that matches `tool_use_id`,
@@ -786,7 +859,7 @@ mod tests {
         assert!(!store.was_done("me/demo", &Kind::GitHub, 7).unwrap());
         let mut done = ticket;
         done.state = State::Done;
-        store.save(&done).unwrap();
+        store.save(&mut done).unwrap();
         assert!(store.was_done("ME/demo", &Kind::GitHub, 7).unwrap());
         assert!(!store.was_done("me/demo", &Kind::PullRequest, 7).unwrap());
         assert!(
@@ -905,7 +978,7 @@ mod tests {
         assert!(again.unwrap().is_none());
         ticket.kind = Kind::default();
         ticket.state = State::Done;
-        store.save(&ticket).unwrap();
+        store.save(&mut ticket).unwrap();
         assert!(store.was_done("me/app", &Kind::PullRequest, 4).unwrap());
     }
 
@@ -932,7 +1005,7 @@ mod tests {
         let done = store.claim_issue("me/tests", &lib, &issue, Origin::Manual);
         let mut done = done.unwrap().unwrap();
         done.state = State::Done;
-        store.save(&done).unwrap();
+        store.save(&mut done).unwrap();
         assert!(store.was_done("me/tests", &lib, 4).unwrap());
         let moved = Kind::External("org/new".into());
         assert!(!store.was_done("me/tests", &moved, 4).unwrap());
@@ -986,10 +1059,67 @@ mod tests {
         ticket.session_id = Some("abc".into());
         ticket.pr_number = Some(12);
         ticket.handled_feedback.push("review-1".into());
-        store.save(&ticket).unwrap();
+        store.save(&mut ticket).unwrap();
         assert_eq!(store.get(ticket.id).unwrap(), Some(ticket.clone()));
         assert_eq!(store.unfinished().unwrap(), vec![ticket.clone()]);
         assert_eq!(store.recent(5).unwrap().len(), 1);
+    }
+
+    fn event_kinds(store: &Store, ticket: i64) -> Vec<String> {
+        let events = store.events(ticket, 0).unwrap();
+        events.into_iter().map(|e| e.kind).collect()
+    }
+
+    #[test]
+    fn refuses_to_save_a_ticket_someone_saved_since_it_was_read() {
+        let (_dir, store) = store();
+        let mut job = store
+            .claim("me/demo", 1, "T", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        let mut operator = store.get(job.id).unwrap().unwrap();
+        operator.state = State::Cancelled;
+        store
+            .save_with_event(&mut operator, None, "CANCELLED", &json!({}))
+            .unwrap();
+        job.state = State::Implementing;
+        let error = store.save(&mut job).unwrap_err();
+        assert!(error.is::<Conflict>());
+        let error = store
+            .save_with_event(&mut job, None, "STATE", &json!({}))
+            .unwrap_err();
+        assert!(error.is::<Conflict>());
+        let stored = store.get(job.id).unwrap().unwrap();
+        assert_eq!(stored.state, State::Cancelled);
+        assert_eq!(event_kinds(&store, job.id), ["CLAIMED", "CANCELLED"]);
+        let mut fresh = stored;
+        fresh.state = State::Queued;
+        store.save(&mut fresh).unwrap();
+        store.save(&mut fresh).unwrap();
+        assert_eq!(store.get(job.id).unwrap(), Some(fresh));
+    }
+
+    #[test]
+    fn saves_a_ticket_stored_before_tickets_had_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        let ticket = Ticket::new(1, "me/demo".into(), 1, "T".into(), Origin::Manual);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO tickets (repo, number, state, data, created_at, updated_at)
+                 VALUES ('me/demo', 1, 'QUEUED', ?1, 'x', 'x')",
+                [serde_json::to_string(&ticket).unwrap()],
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let mut stored = store.get(1).unwrap().unwrap();
+        assert_eq!((stored.version, stored.title.as_str()), (0, "T"));
+        stored.state = State::Preparing;
+        store.save(&mut stored).unwrap();
+        assert_eq!(store.get(1).unwrap().unwrap().version, 1);
     }
 
     #[test]
@@ -1094,7 +1224,7 @@ mod tests {
         assert!(store.claim_pr(&adopt("Again".into())).unwrap().is_none());
         let mut done = ticket;
         done.state = State::Done;
-        store.save(&done).unwrap();
+        store.save(&mut done).unwrap();
         assert!(store.claim_pr(&adopt("Again".into())).unwrap().is_some());
     }
 

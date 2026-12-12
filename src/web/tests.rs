@@ -390,7 +390,7 @@ async fn refuses_to_delete_an_account_a_running_session_uses() {
         account: Some("work".into()),
         ..Default::default()
     }));
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     let (status, body) = call(&app, delete("/api/accounts/work")).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(
@@ -400,7 +400,7 @@ async fn refuses_to_delete_an_account_a_running_session_uses() {
             .contains(&format!("#{}", ticket.id))
     );
     ticket.state = crate::ticket::State::Cancelled;
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     let (status, _) = call(&app, delete("/api/accounts/work")).await;
     assert_eq!(status, StatusCode::OK);
 }
@@ -469,7 +469,7 @@ async fn lists_and_cleans_worktrees() {
     assert!(body["total_bytes"].as_u64().unwrap() >= 4096);
 
     ticket.state = crate::ticket::State::Blocked;
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     let (_, body) = call(&app, get("/api/worktrees")).await;
     assert_eq!(body["worktrees"][0]["usage"], "blocked");
     let (status, body) = call(&app, post("/api/worktrees/clean", "{}")).await;
@@ -565,7 +565,7 @@ fn seed(fake: &Fake, n: u64) {
         if number % 3 == 0 {
             ticket.state = crate::ticket::State::Done;
             ticket.branch = Some(format!("amaru/{number}-done"));
-            fake.svc.store.save(&ticket).unwrap();
+            fake.svc.store.save(&mut ticket).unwrap();
         }
     }
 }
@@ -1089,7 +1089,7 @@ async fn refuses_to_retry_a_done_ticket() {
     let app = router(Arc::clone(&fake.svc), None);
     let mut ticket = fake.claim(4).await;
     ticket.state = crate::ticket::State::Done;
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
     let (status, body) = call(&app, post(&format!("/api/tickets/{}/retry", ticket.id), "")).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body["error"].as_str().unwrap().contains("cannot retry"));

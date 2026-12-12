@@ -810,7 +810,7 @@ async fn poll_review_does_not_flap_on_the_same_feedback() {
     let mut ticket = open(&fake, 1).unwrap();
     ticket.handled_feedback.clear();
     ticket.addressing_feedback = vec!["line-7".into()];
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
 
     let events_before = fake.svc.store.events(ticket.id, 0).unwrap().len();
     settle(&scheduler).await;
@@ -839,7 +839,7 @@ async fn new_feedback_breaks_through_the_addressing_guard() {
     // Set up addressing_feedback as if a prior round didn't complete.
     let mut ticket = open(&fake, 1).unwrap();
     ticket.addressing_feedback = vec!["old-1".into()];
-    fake.svc.store.save(&ticket).unwrap();
+    fake.svc.store.save(&mut ticket).unwrap();
 
     // Add NEW feedback with a different id: this should trigger addressing.
     fake.forge.add_feedback(review_feedback("new-2"));

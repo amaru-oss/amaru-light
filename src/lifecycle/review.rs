@@ -144,9 +144,8 @@ pub async fn finish(svc: &Services, ticket: &mut Ticket) -> Result<()> {
         )?;
     }
     ticket.state = State::Done;
-    svc.store.save(ticket)?;
     svc.store
-        .event(ticket.id, "STATE", &json!({ "to": State::Done }))?;
+        .save_with_event(ticket, None, "STATE", &json!({ "to": State::Done }))?;
     release(svc, ticket).await
 }
 
@@ -190,9 +189,9 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     } else if !pr.open {
         ticket.reason = Some("the pull request was closed without merging".into());
         ticket.state = State::Cancelled;
-        svc.store.save(&ticket)?;
-        svc.store.event(
-            ticket.id,
+        svc.store.save_with_event(
+            &mut ticket,
+            None,
             "STATE",
             &json!({ "from": State::AwaitingReview, "to": State::Cancelled, "why": "pull request closed" }),
         )?;
@@ -211,12 +210,8 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
 
 fn start_addressing(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.state = State::AddressingReview;
-    svc.store.save(ticket)?;
-    svc.store.event(
-        ticket.id,
-        "STATE",
-        &json!({ "to": State::AddressingReview }),
-    )
+    let to = json!({ "to": State::AddressingReview });
+    svc.store.save_with_event(ticket, None, "STATE", &to)
 }
 
 impl Job<'_> {
