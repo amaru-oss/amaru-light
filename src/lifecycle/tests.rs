@@ -1060,7 +1060,7 @@ async fn rebases_onto_a_base_that_moved_before_the_first_push() {
     let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
     // Implement, then let main move before the publish step.
     while job.ticket().state != State::Publishing {
-        let next = Box::pin(job.step()).await.unwrap();
+        let next = Box::pin(job.step(false)).await.unwrap();
         job.transition(next).unwrap();
     }
     fake.upstream_commit("other.txt", "theirs\n").await;
@@ -1076,7 +1076,7 @@ async fn has_the_agent_resolve_conflicts_before_the_first_push() {
     let fake = Fake::new("").await;
     let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
     while job.ticket().state != State::Publishing {
-        let next = Box::pin(job.step()).await.unwrap();
+        let next = Box::pin(job.step(false)).await.unwrap();
         job.transition(next).unwrap();
     }
     fake.upstream_commit("feature.txt", "theirs\n").await;
@@ -1835,4 +1835,31 @@ async fn guidance_writes_context_files() {
     let worktree = ticket.worktree.clone().unwrap();
     assert!(!file(&worktree, ".amaru/context/issue.md").is_empty());
     assert!(file(&worktree, ".amaru/context/issue-comments.md").contains("The plan"));
+}
+
+#[tokio::test]
+async fn each_step_end_leads_to_its_classic_state() {
+    let fake = Fake::new("").await;
+    let job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    let table = [
+        (StepEnd::ChecksPassed, State::Publishing),
+        (StepEnd::ReviewPassed, State::Publishing),
+        (StepEnd::Changed, State::Checking),
+        (StepEnd::NeedsFix, State::Checking),
+        (StepEnd::Published(100), State::AwaitingReview),
+        (StepEnd::NoFeedback, State::AwaitingReview),
+    ];
+    for (end, state) in table {
+        assert_eq!(job.next_state(end), state, "{end:?}");
+    }
+}
+
+#[tokio::test]
+async fn passed_checks_lead_to_a_self_review_once() {
+    let review = "review: {reviewers: [me], self: same_agent}\n";
+    let fake = Fake::with_project("", review).await;
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    assert_eq!(job.next_state(StepEnd::ChecksPassed), State::SelfReview);
+    job.ticket.self_reviewed = true;
+    assert_eq!(job.next_state(StepEnd::ChecksPassed), State::Publishing);
 }

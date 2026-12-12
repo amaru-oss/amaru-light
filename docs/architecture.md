@@ -196,7 +196,9 @@ code.
   published, no feedback), never a next state. The built-in pipeline turns
   it into the ticket's next state (`Job::next_state`); system steps turn it
   into their outcome (`src/lifecycle/graph/system.rs`). The operator's
-  guidance goes through one function, `Job::guide`, in both.
+  guidance is one check and one turn (`src/lifecycle/guide.rs`): system
+  steps call them through `Job::guide`, the built-in pipeline in
+  `Job::drive`.
 - **Agent steps run under a contract.** The step's objective, scope,
   constraints, criteria, stop conditions and output fields go into the
   prompt, with what earlier steps reported and handed over. The agent

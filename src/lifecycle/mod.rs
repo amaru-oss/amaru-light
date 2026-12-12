@@ -373,7 +373,10 @@ impl<'a> Job<'a> {
             if let Err(e) = self.ensure_worktree().await {
                 return self.stop(e).await;
             }
-            match Box::pin(self.step()).await {
+            // Checked outside the step, so a store error here is never
+            // mistaken for a cancelled step.
+            let guided = self.wants_guidance_turn()?;
+            match Box::pin(self.step(guided)).await {
                 Ok(next) => self.transition(next)?,
                 Err(_) if self.is_cancelled() => return self.halt(),
                 Err(e) => self.stop(e).await?,
@@ -430,10 +433,11 @@ impl<'a> Job<'a> {
         Ok(())
     }
 
-    /// One step of the classic lifecycle: the operator's guidance first,
-    /// when there is some the agent can act on, else the state's own step.
-    async fn step(&mut self) -> Result<State> {
-        if let Some(end) = Box::pin(self.guide()).await? {
+    /// One step of the classic lifecycle, and the state it leads to: a
+    /// guidance turn when `guided`, else the state's own step.
+    async fn step(&mut self, guided: bool) -> Result<State> {
+        if guided {
+            let end = Box::pin(self.follow_guidance()).await?;
             return Ok(self.next_state(end));
         }
         let end = match self.ticket.state {

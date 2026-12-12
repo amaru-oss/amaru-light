@@ -186,7 +186,7 @@ impl Scheduler {
         let early = matches!(stored.state, State::Queued | State::Preparing);
         // Only guidance that arrived after the ticket was dispatched is new:
         // guidance that existed before is what woke the ticket, and the
-        // already-running job handles it via `follow_guidance`.
+        // already-running job gives it to the agent (`Job::guide`).
         let dispatched_at = lock(&self.running)
             .get(&ticket.id)
             .map(|s| s.dispatched_at.clone());
