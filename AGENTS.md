@@ -74,6 +74,68 @@ cd web && npm run format      # fix web formatting (Prettier)
     `default_guard_inputs` and `examples/` when you do.
 - When running tests from an agent session, unset `CLAUDE_CONFIG_DIR` and
   `CODEX_HOME` first so the tests cannot touch the session's agent settings.
+- A ticket's `number` is not always a GitHub issue number. In Jira
+  projects it is the number part of the key, in `tickets_from` projects it
+  is an issue in another repository, and in adopted tickets it is a pull
+  request. Never compare it with `pr_number`, and never pass it to a call
+  that only accepts one kind.
+- A change to the lifecycle must work on every path that reaches the same
+  code. Check each of these and say in the pull request which ones apply:
+  - workflow-driven tickets (`src/lifecycle/graph/`), not only the classic
+    lifecycle;
+  - Jira, `tickets_from` and adopted tickets, not only GitHub issues;
+  - tickets in a terminal state (`State::is_terminal`): DONE
+    normally means the pull request merged, so never push to its branch
+    or reopen it into review.
+- `Store::save` overwrites the whole ticket row. Change a ticket only from
+  the job that owns it. To change another ticket (a dependent, a parent),
+  skip it while it is running, or let its own job make the change.
+- Do not swallow errors. `unwrap_or(false)`, `unwrap_or_default()` and
+  `if let Ok(..)` on a store or forge result hide failures: propagate with
+  `?`, or log the error and say in a comment why going on is safe. An
+  optional fetch (extra context, a referenced issue) logs and continues
+  instead of failing the whole turn.
+- Run processes through `process::run` / `process::capture` (they have
+  timeouts and cancellation), and git through the existing async helpers.
+  Never call `std::process::Command` from async code.
+- Ask Git, not GitHub, about what was just pushed: GitHub updates a pull
+  request's head asynchronously, so use the worktree's `HEAD`. Never
+  force-push over commits that are not in the worktree, and after a
+  squash or rebase merge of a parent branch rebase with `--onto`.
+- Do not add `#[allow(clippy::...)]`. Fix the shape instead: split the
+  function, take a struct, or box a large field. If an allow is the only
+  way, say why in a comment and in the pull request.
+- Keep comments that are still true. When the change makes a doc comment,
+  `docs/architecture.md`, a prompt template or UI text wrong, fix it in the
+  same pull request: search for the old behaviour's wording.
+- Each GitHub or Jira call in a turn costs rate limit and time. Do not add
+  calls that run on every turn without saying how many in the pull request.
+
+## Tests
+
+- A regression test must fail without the fix. Drive the real path (for a
+  race, interleave the two sides; for a scheduler change, run the loop),
+  not a state written directly into the store.
+- Assert the outcome that matters, not just that the call returned: where
+  the commit ended up, that a collaborator's commit survives, that the
+  wake was sent.
+- Make test doubles behave like the real thing where it matters to the
+  change: a fake ticket source that rejects pull request numbers, a fake
+  merge that moves upstream `main`. When a fake accepts what the real one
+  refuses, the test hides the bug.
+- Keep test names, comments and data in step with what they check: a limit
+  test needs more rows than the limit.
+
+## Pull requests
+
+- The description must match the diff. Before you open or update a pull
+  request, read the diff and remove any claim it does not show. Do not
+  say an issue is fixed when only part of it is; say what is left.
+- Fill in "How it was tested" with the tests you added and what you ran.
+  An empty section is not acceptable.
+- List decisions a reviewer should check, and known limitations.
+- Keep the change to one thing. Work you find along the way goes in a new
+  issue, linked from the pull request.
 
 ## UI and Design Guidelines
 
