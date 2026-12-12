@@ -830,7 +830,7 @@ mod tests {
             title: "Fix a bug".into(),
             body: "Details".into(),
         });
-        fake.forge.state().ending = crate::testing::Ending::Closed;
+        fake.forge.close();
         let pr_url = "https://github.com/me/app/pull/100";
         assert!(claim(&fake.svc, pr_url, false, None).await.is_err());
     }

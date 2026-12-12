@@ -61,7 +61,11 @@ The crates follow the lint configuration of
 - `tests/amaru_cli.rs` runs the command line end to end.
 - `src/testing.rs` holds the shared test doubles: an in-memory forge, a
   scripted agent CLI and local Git remotes. The tests need no credentials
-  and no network.
+  and no network. The forge keeps GitHub's rules where they matter: its
+  `issue()` refuses pull request numbers, `merge().await` lands the latest
+  pull request on upstream `main` with a merge commit and closes the issues
+  its body closes, and `close()` and `set_mergeable()` act on one pull
+  request.
 - `examples/amaru.yaml`, `examples/daemon.yaml` and `examples/project.yaml`
   are loaded by the tests; a new setting needs an entry there.
 - `cargo test -p amaru-guard` runs a stand-in model through ONNX Runtime;

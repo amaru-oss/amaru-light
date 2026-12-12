@@ -104,8 +104,7 @@ async fn merging_the_pull_request_closes_the_issue_and_finishes_the_ticket() {
     let worktree = fake.svc.store.recent(1).unwrap()[0].worktree.clone();
     let worktree = worktree.unwrap();
     // "Closes #1" in the pull request closes the issue when it merges.
-    fake.forge.merge();
-    fake.forge.update_issue(1, |i| i.open = false);
+    fake.forge.merge().await;
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Done)]);
     assert!(!worktree.exists());
@@ -378,7 +377,7 @@ async fn tests_for_another_repository_outlive_its_closed_item() {
     fake.forge.update_issue(1, |i| i.open = false);
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
-    fake.forge.merge();
+    fake.forge.merge().await;
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Done)]);
 }
@@ -389,7 +388,7 @@ async fn tests_for_an_item_that_stays_open_are_written_once() {
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(&fake, Intake::Autonomous);
     settle(&scheduler).await;
-    fake.forge.merge();
+    fake.forge.merge().await;
     settle(&scheduler).await;
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Done)]);
@@ -609,7 +608,7 @@ async fn closing_the_pull_request_ends_the_ticket() {
         .worktree
         .clone()
         .unwrap();
-    fake.forge.state().ending = crate::testing::Ending::Closed;
+    fake.forge.close();
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Cancelled)]);
     let ticket = fake.svc.store.recent(1).unwrap()[0].clone();

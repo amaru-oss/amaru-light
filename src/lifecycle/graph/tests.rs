@@ -125,7 +125,7 @@ async fn the_default_workflow_runs_the_pipeline_to_the_merge() {
         ]
     );
     assert_eq!(steps(&fake, &run)[4].1, StepStatus::Waiting);
-    fake.forge.merge();
+    fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     sync_run(&fake.svc, &ticket).unwrap();
     assert_eq!(ticket.state, State::Done);
