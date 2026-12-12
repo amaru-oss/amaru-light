@@ -174,10 +174,12 @@ impl Job<'_> {
         if state != self.ticket.state {
             self.transition(state)?;
         }
-        if self
+        // A review wait does no work: any job marks it waiting at once, so
+        // that the next poll's feedback or guidance can end it.
+        let slot_mismatch = self
             .worker
-            .is_some_and(|held| held != self.ticket.needs_worker())
-        {
+            .is_some_and(|held| held != self.ticket.needs_worker());
+        if state.needs_slot() && slot_mismatch {
             return Ok(Flow::Stop);
         }
         if let Err(e) = self.ensure_worktree().await {
