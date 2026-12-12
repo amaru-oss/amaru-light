@@ -175,6 +175,17 @@ pub struct ResolvedRef {
     /// Whether repo maintainers can push to the PR's head branch.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub maintainer_can_modify: bool,
+    /// An unfinished ticket that already covers this issue or PR.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_ticket: Option<ExistingTicket>,
+}
+
+/// A ticket that already covers an issue or PR, surfaced in the resolve
+/// response so the dialog can warn the user before they submit.
+#[derive(Clone, Debug, Serialize)]
+pub struct ExistingTicket {
+    pub id: i64,
+    pub state: String,
 }
 
 #[async_trait]
@@ -262,6 +273,13 @@ pub trait Forge: Send + Sync {
     /// closing keyword (`Fixes #N`, `Closes #N`, …).
     async fn prs_for_issue(&self, repo: &str, issue_number: u64) -> Result<Vec<PullRequest>> {
         let _ = (repo, issue_number);
+        Ok(Vec::new())
+    }
+    /// Labels on a pull request. Used by `maintain_adopted` instead of
+    /// `TicketSource::issue`, which rejects PR numbers on plain GitHub
+    /// projects.
+    async fn pr_labels(&self, repo: &str, pr_number: u64) -> Result<Vec<String>> {
+        let _ = (repo, pr_number);
         Ok(Vec::new())
     }
 }

@@ -130,9 +130,20 @@ QUEUED -> PREPARING -> CHECKING -> AWAITING_REVIEW -> DONE
 ```
 
 Preparing fetches the PR's head via `refs/pull/N/head` into a bot-owned
-branch (`amaru/adopt-N`), never the PR's original `head_ref`, to avoid
-overwriting upstream branches. The Adopt workflow runs checks and review
-but not `implement` or `self_review`.
+branch (`amaru/adopt-N`). The Adopt workflow runs checks and review but
+not `implement` or `self_review`.
+
+Adoption has two modes (`AdoptMode`):
+
+| Mode | Branch | Push target | PR tracked |
+| --- | --- | --- | --- |
+| **Babysit** | `amaru/adopt-N` (local) | PR's `head_ref` on the contributor's fork | The adopted PR itself |
+| **Takeover** | `amaru/adopt-N` | Project fork or upstream | A new PR that supersedes the original |
+
+Babysit pushes to the PR's original head branch, so the existing pull
+request receives the work. It requires write access to the head
+repository. Takeover works on a bot-owned branch and opens its own pull
+request, referencing the original.
 
 ### Ticket origins
 

@@ -357,7 +357,7 @@ async fn a_fork_project_sees_an_external_pr_on_its_dependency() {
 }
 
 #[tokio::test]
-async fn manual_claim_adopts_an_existing_pr_for_the_issue() {
+async fn existing_pr_blocks_without_mode_then_adopts_with_it() {
     let fake = Fake::new("").await;
     fake.create_pr_ref(50).await;
     let ext = crate::forge::PullRequest {
@@ -372,10 +372,24 @@ async fn manual_claim_adopts_an_existing_pr_for_the_issue() {
         mergeable: None,
     };
     fake.forge.state().external_prs.push((1, ext));
+    // Claim without a mode: blocks asking the user to choose.
     let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.clone().unwrap();
+    assert!(reason.contains("choose babysit or takeover"), "{reason}");
+    assert!(reason.contains("--takeover"), "{reason}");
+    // Set the mode on the ticket, then unblock.
+    let mut ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    ticket.adopt_mode = Some(crate::ticket::AdoptMode::Takeover);
+    unblock(&mut ticket);
+    fake.svc.store.save(&ticket).unwrap();
+    // Driving again: try_adopt_existing sees the mode and adopts.
+    let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.origin, Origin::Adopted);
-    assert_eq!(ticket.branch.as_deref(), Some("amaru/adopt-50"));
+    assert_eq!(ticket.adopt_mode, Some(crate::ticket::AdoptMode::Takeover));
+    assert_eq!(ticket.state, State::AwaitingReview);
     assert!(ticket.pr_number.is_some());
+    assert_ne!(ticket.pr_number, Some(50), "takeover opens a new PR");
 }
 
 #[tokio::test]
@@ -412,32 +426,7 @@ async fn autonomous_claim_does_not_adopt_existing_prs() {
 }
 
 #[tokio::test]
-async fn auto_adopt_uses_bot_owned_branch_name() {
-    let fake = Fake::new("").await;
-    fake.create_pr_ref(50).await;
-    let ext = crate::forge::PullRequest {
-        number: 50,
-        url: "https://example.com/pr/50".into(),
-        open: true,
-        merged: false,
-        head_sha: "ext".into(),
-        head_ref: "main".into(),
-        head_repo: "me/app".into(),
-        maintainer_can_modify: false,
-        mergeable: None,
-    };
-    fake.forge.state().external_prs.push((1, ext));
-    let ticket = drive(&fake, fake.claim(1).await).await;
-    assert_eq!(ticket.origin, Origin::Adopted);
-    assert_eq!(
-        ticket.branch.as_deref(),
-        Some("amaru/adopt-50"),
-        "must not reuse the PR's head_ref"
-    );
-}
-
-#[tokio::test]
-async fn unpushable_fork_pr_is_not_adopted() {
+async fn existing_pr_from_fork_also_blocks_for_mode_choice() {
     let fake = Fake::with_project("", "fork: bot/app\n").await;
     fake.forge.state().pushable_repos = vec!["bot/app".into()];
     let ext = crate::forge::PullRequest {
@@ -453,12 +442,72 @@ async fn unpushable_fork_pr_is_not_adopted() {
     };
     fake.forge.state().external_prs.push((1, ext));
     let ticket = drive(&fake, fake.claim(1).await).await;
-    assert_ne!(ticket.origin, Origin::Adopted);
-    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.unwrap();
+    assert!(
+        reason.contains("choose babysit or takeover"),
+        "expected mode prompt, got: {reason}"
+    );
+}
+
+async fn claim_takeover(fake: &Fake) -> Ticket {
+    fake.create_pr_ref(100).await;
+    fake.forge.add_pr(crate::forge::NewPullRequest {
+        branch: "fix-bug".into(),
+        base: "main".into(),
+        title: "Fix a bug".into(),
+        body: "Details".into(),
+    });
+    let crate::actions::Claimed::Queued(ticket) = crate::actions::claim(
+        &fake.svc,
+        "https://github.com/me/app/pull/100",
+        crate::actions::ClaimOpts {
+            analyze: false,
+            agent: None,
+            adopt_mode: Some(crate::ticket::AdoptMode::Takeover),
+        },
+    )
+    .await
+    .unwrap() else {
+        unreachable!("a new PR is adopted")
+    };
+    ticket
 }
 
 #[tokio::test]
-async fn failed_push_check_does_not_implement_from_scratch() {
+async fn takeover_opens_a_new_pr_for_the_adopted_branch() {
+    let fake = Fake::new("").await;
+    let ticket = claim_takeover(&fake).await;
+    assert_eq!(ticket.origin, Origin::Adopted);
+    assert_eq!(ticket.branch.as_deref(), Some("amaru/adopt-100"));
+    assert!(ticket.head_ref.is_none(), "takeover must not set head_ref");
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let pr_number = ticket.pr_number.unwrap();
+    assert_ne!(pr_number, 100, "takeover opens a new PR");
+    assert!(fake.upstream_has("amaru/adopt-100").await);
+    let forge = fake.forge.state();
+    assert!(forge.prs.last().unwrap().body.contains("Supersedes"));
+}
+
+#[tokio::test]
+async fn takeover_reuses_its_pr_on_the_second_round() {
+    let fake = Fake::new("").await;
+    let ticket = claim_takeover(&fake).await;
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let first_pr = ticket.pr_number.unwrap();
+    let prs_after_first = fake.forge.state().prs.len();
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.pr_number.unwrap(), first_pr, "reuses the same PR");
+    assert_eq!(fake.forge.state().prs.len(), prs_after_first, "no new PR");
+}
+
+#[tokio::test]
+async fn existing_pr_with_failing_push_check_still_blocks_for_mode() {
     let fake = Fake::with_project("", "fork: bot/app\n").await;
     fake.forge.state().can_push_error = Some("HTTP 502: bad gateway".into());
     let ext = crate::forge::PullRequest {
@@ -473,13 +522,10 @@ async fn failed_push_check_does_not_implement_from_scratch() {
         mergeable: None,
     };
     fake.forge.state().external_prs.push((1, ext));
-    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
-    let error = job.drive().await.unwrap_err();
-    assert!(format!("{error:#}").contains("HTTP 502"), "{error:#}");
-    assert!(
-        fake.forge.state().heads.is_empty(),
-        "no pull request opened"
-    );
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.unwrap();
+    assert!(reason.contains("choose babysit or takeover"), "{reason}");
 }
 
 #[tokio::test]
@@ -488,7 +534,7 @@ async fn a_merged_ticket_ends_even_when_its_label_cannot_be_removed() {
     let ticket = drive(&fake, fake.claim(1).await).await;
     let worktree = ticket.worktree.clone().unwrap();
     fake.forge.state().remove_label_error = Some("HTTP 403: Must have triage rights".into());
-    fake.forge.merge();
+    fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::Done);
     let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
