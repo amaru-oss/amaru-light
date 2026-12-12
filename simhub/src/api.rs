@@ -68,6 +68,10 @@ async fn handle(
     let Some(login) = caller(&hub, &headers) else {
         return json_response(fail(StatusCode::UNAUTHORIZED, "Bad credentials"));
     };
+    let fault = hub.lock().fault(method.as_str(), uri.path());
+    if let Some(fault) = fault.as_ref().filter(|f| !f.after) {
+        return json_response(faulted(fault));
+    }
     let req = read(method, &uri, &body, login);
     let answer = match dispatch(&hub, &req).await {
         Ok(Some(answer)) => answer,
@@ -77,7 +81,13 @@ async fn handle(
         }
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     };
-    json_response(answer)
+    json_response(fault.as_ref().map_or(answer, faulted))
+}
+
+/// The answer of a request that `fault` makes fail.
+fn faulted(fault: &model::Fault) -> Answer {
+    let status = StatusCode::from_u16(fault.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    fail(status, status.canonical_reason().unwrap_or("Server Error"))
 }
 
 /// The login of the token in `Authorization`, when simhub knows it.

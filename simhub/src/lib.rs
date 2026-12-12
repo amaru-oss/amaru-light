@@ -17,7 +17,7 @@ mod api;
 mod git;
 mod model;
 
-pub use model::{CheckRun, Comment, Item, Pr};
+pub use model::{CheckRun, Comment, Fault, Item, Pr};
 
 use anyhow::{Context, Result, bail};
 use model::{Repo, State};
@@ -157,6 +157,71 @@ impl Simhub {
     /// Merge pull request `number` as a person with the merge button would.
     pub async fn merge(&self, repo: &str, number: u64) -> Result<()> {
         api::merge(&self.hub, repo, number).await
+    }
+
+    /// Add a comment to issue or pull request `number` as `user`; gives
+    /// back its id.
+    pub fn add_comment(&self, repo: &str, number: u64, user: &str, body: &str) -> Result<u64> {
+        let comment = Comment {
+            user: user.into(),
+            body: body.into(),
+            ..Comment::default()
+        };
+        self.add(repo, number, comment, |item| Some(&mut item.comments))
+    }
+
+    /// Submit a review of pull request `number`: `state` is `APPROVED`,
+    /// `CHANGES_REQUESTED` or `COMMENTED`. Gives back its id.
+    pub fn add_review(&self, repo: &str, number: u64, review: Comment) -> Result<u64> {
+        self.add(repo, number, review, |item| {
+            item.pr.as_mut().map(|pr| &mut pr.reviews)
+        })
+    }
+
+    /// Comment on a line of pull request `number` (`path` and `line` set).
+    /// Gives back its id.
+    pub fn add_line_comment(&self, repo: &str, number: u64, comment: Comment) -> Result<u64> {
+        self.add(repo, number, comment, |item| {
+            item.pr.as_mut().map(|pr| &mut pr.line_comments)
+        })
+    }
+
+    fn add(
+        &self,
+        repo: &str,
+        number: u64,
+        comment: Comment,
+        list: impl FnOnce(&mut Item) -> Option<&mut Vec<Comment>>,
+    ) -> Result<u64> {
+        let mut state = self.hub.lock();
+        let id = state.next_id();
+        let item = state.repo_mut(repo).and_then(|r| r.item_mut(number));
+        let list = item
+            .and_then(list)
+            .context("no such issue or pull request")?;
+        list.push(Comment { id, ..comment });
+        Ok(id)
+    }
+
+    /// Commit `files` on `branch` of `repo` as a person would, with a clone
+    /// and a push. Gives back the new commit.
+    pub async fn push(&self, repo: &str, branch: &str, files: &[(&str, &str)]) -> Result<String> {
+        let work = self
+            .hub
+            .remotes
+            .join(format!(".push-{}", repo.replace('/', "-")));
+        let bare = self.hub.path(repo);
+        git::push_files(&work, &bare, branch, files, "A change by someone").await
+    }
+
+    /// Make requests fail as `fault` says.
+    pub fn fail(&self, fault: Fault) {
+        self.hub.lock().faults.push(fault);
+    }
+
+    /// The reactions added so far: (node id, content).
+    pub fn reactions(&self) -> Vec<(String, String)> {
+        self.hub.lock().reactions.clone()
     }
 
     /// Every request so far, as `METHOD /path?query`.

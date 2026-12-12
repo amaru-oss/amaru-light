@@ -54,6 +54,23 @@ pub struct CheckRun {
     pub summary: String,
 }
 
+/// A request simhub answers with an error instead of its route, to see how
+/// the daemon copes with GitHub failing.
+#[derive(Clone, Debug)]
+pub struct Fault {
+    /// `GET`, `POST`, ...
+    pub method: String,
+    /// The path, without the query: `/repos/me/app/pulls`.
+    pub path: String,
+    /// The status to answer with, such as 502.
+    pub status: u16,
+    /// Do what the request asks first, then answer with the error, as when
+    /// GitHub's answer is lost on the way back.
+    pub after: bool,
+    /// How many matching requests fail; the next ones get their route.
+    pub times: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Repo {
     pub full_name: String,
@@ -104,6 +121,8 @@ pub struct State {
     pub unknown: Vec<String>,
     /// Reactions by the node id they were added to.
     pub reactions: Vec<(String, String)>,
+    /// Requests to fail, in the order they were added.
+    pub faults: Vec<Fault>,
 }
 
 impl State {
@@ -118,6 +137,16 @@ impl State {
     pub const fn next_id(&mut self) -> u64 {
         self.last_id += 1;
         self.last_id
+    }
+
+    /// The fault for this request, if one is armed; it is used up.
+    pub fn fault(&mut self, method: &str, path: &str) -> Option<Fault> {
+        let fault = self
+            .faults
+            .iter_mut()
+            .find(|f| f.times > 0 && f.method == method && f.path == path)?;
+        fault.times -= 1;
+        Some(fault.clone())
     }
 }
 
