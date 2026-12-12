@@ -872,7 +872,7 @@ async fn feedback_for_a_workflow_ticket_is_addressed_on_the_next_poll() {
     fake.forge.add_feedback(review_feedback("line-7"));
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert_eq!(ticket.handled_feedback, ["line-7"]);
     let replies = fake.forge.state().replies.clone();
     assert_eq!(replies, [("line-7".to_owned(), "renamed".to_owned())]);
@@ -885,7 +885,7 @@ async fn guidance_for_a_workflow_ticket_in_review_runs_a_turn_and_pushes() {
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(&fake, Intake::Autonomous);
     settle(&scheduler).await;
-    let ticket = fake.svc.store.open_ticket("me/app", 1).unwrap().unwrap();
+    let ticket = open(&fake, 1).unwrap();
     assert_eq!(ticket.state, State::AwaitingReview);
     let run = fake.svc.store.active_run(ticket.id).unwrap().unwrap();
     crate::actions::guide(&fake.svc, ticket.id, "Also add guided.txt", "web")
