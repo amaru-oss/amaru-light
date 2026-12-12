@@ -59,6 +59,29 @@ async fn claims_ready_issues_and_skips_the_rest() {
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }
 
+/// A ticket for org/lib#1 claimed before tickets had a kind: reloading the
+/// settings gives it the project's kind, and the intake does not claim
+/// org/lib#1 again.
+#[tokio::test]
+async fn reload_settles_tickets_claimed_before_kinds() {
+    let fake = Fake::with_project("", "tickets_from: org/lib\n").await;
+    fake.forge.update_issue(1, |_| {});
+    let ticket = fake.claim(1).await;
+    fake.svc.store.unsettle_kinds().unwrap();
+    let before = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!(before.kind, Kind::GitHub);
+    let live = crate::live::Live::new(Services::clone(&fake.svc));
+    let svc = live.reload().unwrap();
+    let settled = svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!(settled.kind, Kind::External("org/lib".into()));
+    assert_eq!(settled.reference(), "org/lib#1");
+    let scheduler = Scheduler::new(Arc::clone(&svc), Intake::Autonomous);
+    scheduler.claim_new().await.unwrap();
+    let unfinished = svc.store.unfinished().unwrap();
+    let ids: Vec<i64> = unfinished.iter().map(|t| t.id).collect();
+    assert_eq!(ids, [ticket.id]);
+}
+
 /// Pull request #100 was adopted before the project took its tickets from
 /// Jira (adopting is refused in Jira projects for now): APP-100 is another
 /// item, and the intake claims it.

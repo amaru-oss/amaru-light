@@ -304,7 +304,7 @@ impl Store {
             c.execute(
                 "INSERT INTO tickets (repo, number, kind, state, data, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, '{}', ?5, ?5)",
-                params![repo, number, kind.as_str(), State::Queued.as_str(), at],
+                params![repo, number, kind.name(), State::Queued.as_str(), at],
             )?;
             Ok(c.last_insert_rowid())
         })?;
@@ -355,15 +355,33 @@ impl Store {
     /// Give the tickets of `repo` claimed before tickets had a kind the
     /// kind of the project's issues. The migration could tell only adopted
     /// pull requests and Jira issues apart; the rest depend on the project
-    /// settings, which the database does not hold.
+    /// settings, which the database does not hold. A Jira issue has a key,
+    /// which the migration already found: a row left without one in a
+    /// project that moved to Jira was a GitHub issue.
     pub fn settle_kinds(&self, repo: &str, kind: &Kind) -> Result<usize> {
-        let value = serde_json::to_string(kind)?;
+        let kind = match kind {
+            Kind::Jira => Kind::GitHub,
+            other => other.clone(),
+        };
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE tickets SET kind = ?2, data = json_set(data, '$.kind', json(?3))
+                "UPDATE tickets SET kind = ?2, data = json_set(data, '$.kind', ?2)
                  WHERE repo = ?1 COLLATE NOCASE AND kind IS NULL",
-                params![repo, kind.as_str(), value],
+                params![repo, kind.name()],
             )?)
+        })
+    }
+
+    /// Make every ticket look claimed before tickets had a kind, as the
+    /// migration leaves the ones it cannot tell.
+    #[cfg(test)]
+    pub fn unsettle_kinds(&self) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE tickets SET kind = NULL, data = json_remove(data, '$.kind')",
+                [],
+            )?;
+            Ok(())
         })
     }
 
@@ -390,15 +408,18 @@ impl Store {
 
     /// The unfinished ticket for an item of this kind, if there is one: a
     /// pull request and an issue with the same number are different items.
+    /// A ticket whose kind is not settled yet (see [`Store::settle_kinds`])
+    /// matches any kind, as every ticket did before kinds.
     pub fn open_ticket(&self, repo: &str, kind: &Kind, number: u64) -> Result<Option<Ticket>> {
         let sql = format!(
-            "SELECT data FROM tickets WHERE repo = ?1 COLLATE NOCASE AND kind = ?2
+            "SELECT data FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND (kind = ?2 OR kind IS NULL)
              AND number = ?3 AND state NOT IN ({}) ORDER BY id DESC LIMIT 1",
             terminal_states()
         );
         let data: Option<String> = self.with(|c| {
             Ok(
-                c.query_row(&sql, params![repo, kind.as_str(), number], |r| r.get(0))
+                c.query_row(&sql, params![repo, kind.name(), number], |r| r.get(0))
                     .optional()?,
             )
         })?;
@@ -406,12 +427,13 @@ impl Store {
     }
 
     /// Whether a ticket for the item reached DONE: its pull request merged.
+    /// An unsettled ticket matches any kind, as in [`Store::open_ticket`].
     pub fn was_done(&self, repo: &str, kind: &Kind, number: u64) -> Result<bool> {
         self.with(|c| {
             Ok(c.query_row(
                 "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE
-                 AND kind = ?2 AND number = ?3 AND state = ?4)",
-                params![repo, kind.as_str(), number, State::Done.as_str()],
+                 AND (kind = ?2 OR kind IS NULL) AND number = ?3 AND state = ?4)",
+                params![repo, kind.name(), number, State::Done.as_str()],
                 |r| r.get(0),
             )?)
         })
@@ -863,6 +885,59 @@ mod tests {
             .collect()
     }
 
+    /// A ticket not settled yet still blocks a second claim of its number
+    /// and still tells it was done, as before kinds.
+    #[test]
+    fn unsettled_tickets_match_any_kind() {
+        let (_dir, store) = store();
+        let mut ticket = store
+            .claim("me/app", 4, "T", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        store.unsettle_kinds().unwrap();
+        let jira = Kind::Jira;
+        assert!(store.open_ticket("me/app", &jira, 4).unwrap().is_some());
+        let issue = crate::forge::Issue {
+            number: 4,
+            ..crate::forge::Issue::default()
+        };
+        let again = store.claim_issue("me/app", &jira, &issue, Origin::Manual);
+        assert!(again.unwrap().is_none());
+        ticket.kind = Kind::default();
+        ticket.state = State::Done;
+        store.save(&ticket).unwrap();
+        assert!(store.was_done("me/app", &Kind::PullRequest, 4).unwrap());
+    }
+
+    /// A project that moved from GitHub issues to Jira settles its old,
+    /// keyless tickets as GitHub issues; tests for another repository are
+    /// not done for the same number of a new one.
+    #[test]
+    fn settling_keeps_keyless_tickets_github_and_external_repos_apart() {
+        let (_dir, store) = store();
+        let old = store
+            .claim("me/app", 12, "T", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        store.unsettle_kinds().unwrap();
+        assert_eq!(store.settle_kinds("me/app", &Kind::Jira).unwrap(), 1);
+        let settled = store.get(old.id).unwrap().unwrap();
+        assert_eq!(settled.kind, Kind::GitHub);
+        assert_eq!(settled.reference(), "me/app#12");
+        let lib = Kind::External("org/lib".into());
+        let issue = crate::forge::Issue {
+            number: 4,
+            ..crate::forge::Issue::default()
+        };
+        let done = store.claim_issue("me/tests", &lib, &issue, Origin::Manual);
+        let mut done = done.unwrap().unwrap();
+        done.state = State::Done;
+        store.save(&done).unwrap();
+        assert!(store.was_done("me/tests", &lib, 4).unwrap());
+        let moved = Kind::External("org/new".into());
+        assert!(!store.was_done("me/tests", &moved, 4).unwrap());
+    }
+
     /// An adopted pull request, an issue that took over another pull
     /// request, a Jira issue, and two issues whose kind only the project
     /// settings tell.
@@ -891,7 +966,7 @@ mod tests {
         assert_eq!(store.settle_kinds("me/app", &Kind::GitHub).unwrap(), 2);
         assert_eq!(store.settle_kinds("me/app", &Kind::GitHub).unwrap(), 0);
         let github = (Some("github".to_owned()), Kind::GitHub);
-        let external = (Some("external".to_owned()), tests.clone());
+        let external = (Some("external:org/lib".to_owned()), tests.clone());
         let after = [pr, github.clone(), jira, external, github];
         assert_eq!(stored_kinds(&store), after);
         let open = |kind: &Kind, n| store.open_ticket("me/app", kind, n).unwrap().is_some();

@@ -161,7 +161,9 @@ request refers to it (`Closes`, `Fixes`, `Tests for` or `Part of`). The
 store keeps the kind in a column too: there is at most one unfinished
 ticket per repository, kind and number, so an adopted pull request and an
 issue with the same number are two tickets. An issue ticket that took over
-an existing pull request keeps the issue's number and kind.
+an existing pull request keeps the issue's number and kind. Tickets from
+before kinds get theirs when the settings load (`Store::settle_kinds`);
+until then they match any kind.
 
 An issue claimed for analysis (`intake.analyze_label` or `--analyze`) takes
 `PREPARING -> ANALYZING -> DONE`: the agent writes `.amaru/analysis.md`,
