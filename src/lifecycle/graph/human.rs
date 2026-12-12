@@ -153,9 +153,9 @@ pub async fn answer(svc: &Services, id: i64, response: &Value, by: &str) -> Resu
     resolve(svc, &run, &graph, &i, response)?;
     let mut ticket = svc.store.get(run.ticket_id)?.context("no such ticket")?;
     if ticket.state == State::Blocked {
-        svc.source
-            .remove_label(&ticket.repo, ticket.number, BLOCKED_LABEL)
-            .await?;
+        // The answer is saved already: a label left behind must not keep
+        // the ticket blocked.
+        crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
         unblock(&mut ticket);
         svc.store.save(&ticket)?;
         svc.store.event(

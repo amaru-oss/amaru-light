@@ -171,6 +171,9 @@ pub struct ForgeState {
     pub pushable_repos: Vec<String>,
     /// The error `can_push` fails with, as when GitHub cannot be reached.
     pub can_push_error: Option<String>,
+    /// The error `remove_label` fails with, as for a bot without triage
+    /// rights.
+    pub remove_label_error: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -307,9 +310,11 @@ impl TicketSource for FakeForge {
         Ok(())
     }
     async fn remove_label(&self, _: &str, number: u64, label: &str) -> Result<()> {
-        self.state()
-            .labels
-            .retain(|l| *l != (number, label.to_owned()));
+        let mut state = self.state();
+        if let Some(error) = &state.remove_label_error {
+            bail!("{error}");
+        }
+        state.labels.retain(|l| *l != (number, label.to_owned()));
         Ok(())
     }
     async fn all_comments(&self, _: &str, number: u64) -> Result<Vec<IssueComment>> {

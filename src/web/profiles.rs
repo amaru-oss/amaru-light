@@ -102,24 +102,19 @@ fn view(web: &Web, p: &Profile) -> Result<Value, ApiError> {
 /// The projects whose default agent is `key`, and the unfinished tickets
 /// that run on it.
 pub(super) fn users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
-    let mut out: Vec<String> = svc
-        .settings
-        .projects
-        .iter()
-        .filter(|p| svc.default_agent(p).is_ok_and(|k| k == key))
-        .map(|p| p.repo.clone())
-        .collect();
-    out.extend(
-        svc.store
-            .unfinished()?
-            .into_iter()
-            .filter(|t| {
-                svc.settings
-                    .project(&t.repo)
-                    .is_some_and(|p| svc.ticket_agent(p, t).is_ok_and(|k| k == key))
-            })
-            .map(|t| format!("ticket #{}", t.id)),
-    );
+    let mut out = Vec::new();
+    for p in &svc.settings.projects {
+        if svc.default_agent(p)? == key {
+            out.push(p.repo.clone());
+        }
+    }
+    for t in svc.store.unfinished()? {
+        if let Some(p) = svc.settings.project(&t.repo)
+            && svc.ticket_agent(p, &t)? == key
+        {
+            out.push(format!("ticket #{}", t.id));
+        }
+    }
     out.extend(workflow_users(svc, key)?);
     Ok(out)
 }

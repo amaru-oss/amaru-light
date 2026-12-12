@@ -58,27 +58,19 @@ impl Job<'_> {
         self.svc.source.comment(repo, number, &note).await
     }
 
-    async fn any_pr_for_issue(&self, number: u64) -> Option<crate::forge::PullRequest> {
-        // An optional lookup: without it the ticket is implemented from
-        // scratch, as when no pull request exists.
-        match self
+    /// An open pull request for the issue. A failed lookup fails the turn:
+    /// implementing from scratch could open a second pull request.
+    async fn any_pr_for_issue(&self, number: u64) -> Result<Option<crate::forge::PullRequest>> {
+        let prs = self
             .svc
             .forge
             .prs_for_issue(&self.ticket.repo, number)
-            .await
-        {
-            Ok(prs) => prs.into_iter().find(|pr| pr.open),
-            Err(e) => {
-                self.log(&format!(
-                    "cannot look for pull requests of the issue: {e:#}"
-                ));
-                None
-            }
-        }
+            .await?;
+        Ok(prs.into_iter().find(|pr| pr.open))
     }
 
     async fn try_adopt_existing(&mut self, number: u64) -> Result<Option<State>> {
-        let Some(pr) = self.any_pr_for_issue(number).await else {
+        let Some(pr) = self.any_pr_for_issue(number).await? else {
             return Ok(None);
         };
         if self.can_push_to_pr(&pr).await? {

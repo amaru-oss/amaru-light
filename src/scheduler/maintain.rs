@@ -1,6 +1,6 @@
 //! Keeping unfinished tickets in step with GitHub and with the operator.
 
-use super::{Scheduler, has_label, lock, log};
+use super::{Scheduler, has_label, lock, log, log_err};
 use crate::{
     forge::IssueComment,
     lifecycle::{BLOCKED_LABEL, finish, poll_review, sync_run, unblock, waiting_for},
@@ -69,16 +69,17 @@ impl Scheduler {
             .settings
             .project(&ticket.repo)
             .context("unknown project")?;
-        let reason = waiting_for(&self.svc(), project, blocked_by).await?;
+        let reason = waiting_for(&svc, project, blocked_by).await?;
         if reason.is_some() {
             if reason != ticket.reason {
                 ticket.reason = reason;
                 if let Some(r) = &ticket.reason {
-                    self.svc().store.event(
-                        ticket.id,
-                        "WAITING",
-                        &serde_json::json!({ "reason": r }),
-                    )?;
+                    let payload = serde_json::json!({ "reason": r });
+                    // Losing this event only loses the note; the ticket goes on.
+                    log_err(
+                        svc.store.event(ticket.id, "WAITING", &payload),
+                        &format!("{}: cannot record WAITING", ticket.reference()),
+                    );
                 }
                 self.svc().store.save(&ticket)?;
             }

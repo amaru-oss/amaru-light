@@ -87,7 +87,20 @@ impl Scheduler {
             _ => Origin::Autonomous,
         };
         for issue in issues {
-            if self.can_start(project, &issue).await?
+            // Skipping an issue that cannot be checked is safer than starting
+            // it (it may have a pull request already), and must not stop the
+            // other issues and projects of this poll.
+            let start = match self.can_start(project, &issue).await {
+                Ok(start) => start,
+                Err(e) => {
+                    log(&format!(
+                        "{}#{}: skipped this poll: {e:#}",
+                        project.repo, issue.number
+                    ));
+                    false
+                }
+            };
+            if start
                 && let Some(ticket) = self
                     .svc()
                     .store

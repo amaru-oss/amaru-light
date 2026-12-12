@@ -153,9 +153,8 @@ pub async fn finish(svc: &Services, ticket: &mut Ticket) -> Result<()> {
 /// Let go of a ticket whose work is over: the issue loses the working label
 /// and the worktree is deleted.
 pub(super) async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
-    svc.source
-        .remove_label(&ticket.repo, ticket.number, WORKING_LABEL)
-        .await?;
+    // The ticket's end is saved already; the worktree goes either way.
+    super::try_unlabel(svc, ticket, WORKING_LABEL).await;
     if let Some(worktree) = ticket.worktree.take() {
         // The ticket is let go either way: the sweep deletes a worktree
         // no unfinished ticket uses.

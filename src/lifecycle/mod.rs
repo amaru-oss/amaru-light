@@ -461,10 +461,27 @@ impl<'a> Job<'a> {
         };
         let body = format!("Amaru stopped working on this issue:\n\n> {reason}\n\n{next}{answer}");
         self.svc.source.comment(repo, number, &body).await?;
-        self.svc
-            .source
-            .remove_label(repo, number, WORKING_LABEL)
-            .await
+        // The ticket is saved as blocked already: failing here would count
+        // an error and block it a second time, with a second comment.
+        try_unlabel(self.svc, &self.ticket, WORKING_LABEL).await;
+        Ok(())
+    }
+}
+
+/// Take a label off the ticket's issue, after the ticket's new state is
+/// decided. A failure (a bot without triage rights, GitHub down) is logged:
+/// failing the job then would act on a ticket that has already moved on,
+/// and the label only tells people what Amaru is doing.
+pub async fn try_unlabel(svc: &Services, ticket: &Ticket, label: &str) {
+    if let Err(e) = svc
+        .source
+        .remove_label(&ticket.repo, ticket.number, label)
+        .await
+    {
+        crate::scheduler::log(&format!(
+            "{}: cannot remove the {label} label: {e:#}",
+            ticket.reference()
+        ));
     }
 }
 
