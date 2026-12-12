@@ -488,7 +488,7 @@ async fn a_merged_ticket_ends_even_when_its_label_cannot_be_removed() {
     let ticket = drive(&fake, fake.claim(1).await).await;
     let worktree = ticket.worktree.clone().unwrap();
     fake.forge.state().remove_label_error = Some("HTTP 403: Must have triage rights".into());
-    fake.forge.merge();
+    fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::Done);
     let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
