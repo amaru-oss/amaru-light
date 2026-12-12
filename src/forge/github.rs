@@ -1,17 +1,20 @@
 //! GitHub through the `gh` CLI, authenticated by the `GH_TOKEN` of the bot.
 
 use super::{
-    Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, PullRequest,
-    Reaction, RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes, body_dependencies,
+    CheckRun, Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest,
+    OpenPr, PrDetail, PrReview, PullRequest, Reaction, RefKind, ResolvedRef, ReviewSubmission,
+    Selector, Target, TicketSource, body_closes, body_dependencies,
 };
 use crate::process;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Talks to GitHub with `gh api`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct GitHub {
     program: String,
     timeout: Duration,
@@ -21,6 +24,25 @@ pub struct GitHub {
     fork_poll: Duration,
     /// Take pull requests as tickets too, not only issues.
     pull_requests: bool,
+    etags: Mutex<HashMap<String, String>>,
+}
+
+impl Clone for GitHub {
+    fn clone(&self) -> Self {
+        Self {
+            program: self.program.clone(),
+            timeout: self.timeout,
+            fork_wait: self.fork_wait,
+            fork_poll: self.fork_poll,
+            pull_requests: self.pull_requests,
+            etags: Mutex::new(
+                self.etags
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            ),
+        }
+    }
 }
 
 fn text(value: &Value) -> String {
@@ -42,6 +64,7 @@ fn to_issue(raw: &Value, pull_requests: bool) -> Option<Issue> {
         key: None,
         title: text(&raw["title"]),
         body: text(&raw["body"]),
+        author: text(&raw["user"]["login"]),
         labels: names(&raw["labels"], "name"),
         assignees: names(&raw["assignees"], "login"),
         milestone: raw["milestone"]["title"].as_str().map(str::to_owned),
@@ -50,6 +73,20 @@ fn to_issue(raw: &Value, pull_requests: bool) -> Option<Issue> {
         created_at: text(&raw["created_at"]),
         blocked_by: Vec::new(),
     })
+}
+
+fn to_open_pr(raw: &Value) -> OpenPr {
+    OpenPr {
+        number: raw["number"].as_u64().unwrap_or(0),
+        title: text(&raw["title"]),
+        author: text(&raw["user"]["login"]),
+        labels: names(&raw["labels"], "name"),
+        draft: raw["draft"].as_bool().unwrap_or(false),
+        head_sha: text(&raw["head"]["sha"]),
+        base_branch: text(&raw["base"]["ref"]),
+        created_at: text(&raw["created_at"]),
+        updated_at: text(&raw["updated_at"]),
+    }
 }
 
 fn to_pr(raw: &Value) -> Result<PullRequest> {
@@ -119,14 +156,45 @@ fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
+fn parse_response(raw: &str) -> (u16, &str, &str) {
+    let (headers, body) = raw.split_once("\n\n").unwrap_or((raw, ""));
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(200);
+    (status, headers, body)
+}
+
+fn extract_etag(headers: &str) -> Option<String> {
+    headers.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim()
+            .eq_ignore_ascii_case("etag")
+            .then(|| value.trim().to_owned())
+    })
+}
+
+fn conditional_args(args: &[&str], etag: &Option<String>) -> Vec<String> {
+    let mut full: Vec<String> = vec!["api".into(), "-i".into()];
+    full.extend(args.iter().map(|a| (*a).to_owned()));
+    if let Some(tag) = etag {
+        full.push("--header".into());
+        full.push(format!("If-None-Match: {tag}"));
+    }
+    full
+}
+
 impl GitHub {
-    pub const fn new(program: String) -> Self {
+    pub fn new(program: String) -> Self {
         Self {
             program,
             timeout: Duration::from_secs(120),
             fork_wait: Duration::from_secs(300),
             fork_poll: Duration::from_secs(5),
             pull_requests: false,
+            etags: Mutex::new(HashMap::new()),
         }
     }
 
@@ -209,6 +277,69 @@ impl GitHub {
             return Ok(Value::Null);
         }
         serde_json::from_str(&out).context("gh api returned invalid JSON")
+    }
+
+    fn cached_etag(&self, key: &str) -> Option<String> {
+        self.etags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .cloned()
+    }
+
+    fn store_etag(&self, key: String, etag: String) {
+        self.etags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, etag);
+    }
+
+    async fn run_gh(&self, args: &[String]) -> Result<(String, process::Output)> {
+        let spec = process::Spec {
+            program: self.program.clone(),
+            args: args.to_vec(),
+            cwd: std::env::temp_dir(),
+            timeout: self.timeout,
+            ..process::Spec::default()
+        };
+        let mut text = String::new();
+        let output = process::run(&spec, None, &mut |line| {
+            text.push_str(line);
+            text.push('\n');
+        })
+        .await?;
+        Ok((text, output))
+    }
+
+    /// Like [`api`], but sends a cached ETag as `If-None-Match` and returns
+    /// `None` on HTTP 304 (not modified). A `Some(value)` means the server
+    /// returned fresh data.
+    pub async fn api_conditional(&self, args: &[&str]) -> Result<Option<Value>> {
+        let cache_key: String = args.join("\0");
+        let etag = self.cached_etag(&cache_key);
+        let full = conditional_args(args, &etag);
+        let (text, output) = self.run_gh(&full).await?;
+        let (status, headers, body) = parse_response(&text);
+        if status == 304 {
+            return Ok(None);
+        }
+        if !output.success() {
+            bail!(
+                "{} api {} failed ({:?}): {}",
+                self.program,
+                args.join(" "),
+                output.exit,
+                output.stderr.trim()
+            );
+        }
+        let value = match body.trim() {
+            "" => Value::Null,
+            s => serde_json::from_str(s).context("gh api returned invalid JSON")?,
+        };
+        if let Some(new_etag) = extract_etag(headers) {
+            self.store_etag(cache_key, new_etag);
+        }
+        Ok(Some(value))
     }
 
     async fn list_issues(&self, repo: &str, filter: &[&str]) -> Result<Vec<Value>> {
@@ -516,6 +647,93 @@ impl Forge for GitHub {
             }
         }
         Ok(prs)
+    }
+
+    async fn open_prs(&self, repo: &str) -> Result<Option<Vec<OpenPr>>> {
+        let path = format!("repos/{repo}/pulls?state=open&per_page=100");
+        let value = self.api_conditional(&[&path]).await?;
+        let Some(list) = value else {
+            return Ok(None);
+        };
+        Ok(Some(items(&list).iter().map(to_open_pr).collect()))
+    }
+
+    async fn pr_detail(&self, repo: &str, number: u64) -> Result<PrDetail> {
+        let raw = self.api(&[&format!("repos/{repo}/pulls/{number}")]).await?;
+        Ok(PrDetail {
+            mergeable: raw["mergeable"].as_bool(),
+            additions: raw["additions"].as_u64().unwrap_or(0),
+            deletions: raw["deletions"].as_u64().unwrap_or(0),
+        })
+    }
+
+    async fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>> {
+        if sha.is_empty() {
+            return Ok(Vec::new());
+        }
+        let path = format!("repos/{repo}/commits/{sha}/check-runs?per_page=100");
+        let runs = self.api(&[&path]).await?;
+        Ok(items(&runs["check_runs"])
+            .iter()
+            .map(|r| CheckRun {
+                name: text(&r["name"]),
+                conclusion: r["conclusion"].as_str().map(str::to_owned),
+            })
+            .collect())
+    }
+
+    async fn pr_reviews(&self, repo: &str, number: u64) -> Result<Vec<PrReview>> {
+        let path = format!("repos/{repo}/pulls/{number}/reviews?per_page=100");
+        let list = self.api(&[&path]).await?;
+        Ok(items(&list)
+            .iter()
+            .map(|r| PrReview {
+                state: text(&r["state"]),
+                author: text(&r["user"]["login"]),
+            })
+            .collect())
+    }
+
+    async fn open_issues(&self, repo: &str) -> Result<Option<Vec<Issue>>> {
+        let path = format!("repos/{repo}/issues?state=open&per_page=100");
+        let value = self.api_conditional(&[&path]).await?;
+        let Some(list) = value else {
+            return Ok(None);
+        };
+        let issues = items(&list)
+            .iter()
+            .filter_map(|r| to_issue(r, false))
+            .collect();
+        Ok(Some(issues))
+    }
+
+    async fn submit_review(
+        &self,
+        repo: &str,
+        number: u64,
+        review: &ReviewSubmission,
+    ) -> Result<()> {
+        let path = format!("repos/{repo}/pulls/{number}/reviews");
+        let event_field = format!("event={}", review.event);
+        let body_field = format!("body={}", review.body);
+        if review.comments.is_empty() {
+            self.api(&[&path, "-f", &event_field, "-f", &body_field])
+                .await?;
+        } else {
+            let comments_json = serde_json::to_string(&review.comments)?;
+            let raw_field = format!("comments={comments_json}");
+            self.api(&[
+                &path,
+                "-f",
+                &event_field,
+                "-f",
+                &body_field,
+                "--raw-field",
+                &raw_field,
+            ])
+            .await?;
+        }
+        Ok(())
     }
 }
 
