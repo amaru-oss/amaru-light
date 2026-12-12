@@ -587,10 +587,7 @@ async fn an_adopted_ticket_runs_the_adopt_workflow_and_its_review() {
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert!(fake.prompts().is_empty(), "no implement turn");
-    assert!(
-        fake.upstream_has("fix-branch").await,
-        "babysit pushes to the PR's head branch"
-    );
+    assert!(fake.upstream_has("fix-branch").await);
     let run = last_run(&fake, &ticket);
     assert_eq!(run.workflow_id, crate::workflow::builtin::ADOPT_ID);
     assert_eq!(
@@ -600,8 +597,10 @@ async fn an_adopted_ticket_runs_the_adopt_workflow_and_its_review() {
     assert!(opened_none(&fake));
     let ticket = Box::pin(review_round(&fake, ticket)).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
-    assert_eq!(ticket.handled_feedback, ["line-7"]);
-    assert_eq!(ticket.pr_number, Some(50));
+    assert_eq!(
+        (ticket.handled_feedback.as_slice(), ticket.pr_number),
+        (&["line-7".to_owned()][..], Some(50))
+    );
     assert!(opened_none(&fake));
     assert_eq!(
         pushed(&fake, &ticket, "feature.txt")
