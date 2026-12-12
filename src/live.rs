@@ -9,6 +9,7 @@
 
 use crate::{
     forge::TicketSource, lifecycle::Services, process, scheduler::log, settings::Settings,
+    ticket::Kind,
 };
 use anyhow::{Result, anyhow};
 use std::sync::{Arc, RwLock};
@@ -58,6 +59,7 @@ impl Live {
 
     /// Rebuild the services from the daemon file's settings and what the
     /// database holds now, and share the secrets with child processes.
+    /// Tickets claimed before tickets had a kind take their project's.
     pub fn reload(&self) -> Result<Arc<Services>> {
         let now = self.current();
         process::share_env(now.store.secret_values()?);
@@ -69,6 +71,10 @@ impl Live {
             .compose(&stored);
         for problem in &settings.sources.problems {
             log(&format!("settings: {problem}"));
+        }
+        for project in &settings.projects {
+            let kind = Kind::issues_of(project);
+            now.store.settle_kinds(&project.repo, &kind)?;
         }
         let next = Arc::new(Services {
             source: (self.make_source)(&settings),

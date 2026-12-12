@@ -6,7 +6,7 @@ use crate::{
     forge::Issue,
     lifecycle::{BLOCKED_LABEL, Services, unblock},
     settings::ProjectSettings,
-    ticket::{Goal, Origin, State, Ticket},
+    ticket::{Goal, Kind, Origin, State, Ticket},
 };
 use anyhow::{Context, Result, bail};
 
@@ -79,8 +79,7 @@ pub async fn claim(
 ) -> Result<Claimed> {
     let r = resolve_ref(svc, reference)?;
     let agent = agent.map(|a| known_agent(svc, a)).transpose()?;
-    let repo = r.project.repo.clone();
-    if let Some(existing) = svc.store.open_ticket(&repo, r.number)? {
+    if let Some(existing) = claimed_already(svc, &r)? {
         return Ok(Claimed::Exists(existing));
     }
     if r.hint == RefHint::PullRequest {
@@ -98,6 +97,23 @@ pub async fn claim(
         IssueResult::NotFound(e) => Err(e),
     };
     wake_on_queued(svc, result)
+}
+
+/// The unfinished ticket for what the reference names: the pull request,
+/// the issue, or either when the reference does not tell.
+fn claimed_already(svc: &Services, r: &Ref<'_>) -> Result<Option<Ticket>> {
+    let issue = Kind::issues_of(r.project);
+    let kinds = match r.hint {
+        RefHint::PullRequest => vec![Kind::PullRequest],
+        RefHint::Issue => vec![issue],
+        RefHint::Ambiguous => vec![issue, Kind::PullRequest],
+    };
+    for kind in &kinds {
+        if let Some(existing) = svc.store.open_ticket(&r.project.repo, kind, r.number)? {
+            return Ok(Some(existing));
+        }
+    }
+    Ok(None)
 }
 
 fn wake_on_queued(svc: &Services, result: Result<Claimed>) -> Result<Claimed> {
@@ -123,7 +139,7 @@ async fn try_issue(
     let repo = &project.repo;
     match svc.source.issue(repo, number).await {
         Ok(issue) if !issue.open => IssueResult::Closed,
-        Ok(issue) => match enqueue(svc, repo, &issue, analyze, agent) {
+        Ok(issue) => match enqueue(svc, project, &issue, analyze, agent) {
             Ok(c) => IssueResult::Claimed(Box::new(c)),
             Err(e) => IssueResult::NotFound(e),
         },
@@ -155,7 +171,7 @@ async fn claim_pr(
              adopt is not yet supported (see #163)"
         );
     }
-    if let Some(existing) = svc.store.open_ticket(repo, pr_number)? {
+    if let Some(existing) = svc.store.open_ticket(repo, &Kind::PullRequest, pr_number)? {
         return Ok(Claimed::Exists(existing));
     }
     let pr = svc.forge.pr(repo, pr_number).await?;
@@ -231,7 +247,7 @@ fn enqueue_adopted(
         }
         None => Ok(Claimed::Exists(
             svc.store
-                .open_ticket(&project.repo, pr_number)?
+                .open_ticket(&project.repo, &Kind::PullRequest, pr_number)?
                 .context("ticket vanished")?,
         )),
     }
@@ -241,15 +257,16 @@ fn enqueue_adopted(
 #[allow(clippy::large_stack_frames)]
 fn enqueue(
     svc: &Services,
-    repo: &str,
+    project: &ProjectSettings,
     issue: &Issue,
     analyze: bool,
     agent: Option<&str>,
 ) -> Result<Claimed> {
-    match svc.store.claim_issue(repo, issue, Origin::Manual)? {
+    let (repo, kind) = (&project.repo, Kind::issues_of(project));
+    match svc.store.claim_issue(repo, &kind, issue, Origin::Manual)? {
         Some(ticket) => Ok(Claimed::Queued(setup(svc, ticket, analyze, agent)?)),
         None => {
-            let existing = svc.store.open_ticket(repo, issue.number)?;
+            let existing = svc.store.open_ticket(repo, &kind, issue.number)?;
             Ok(Claimed::Exists(existing.context("ticket vanished")?))
         }
     }
@@ -303,7 +320,7 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
     }
     if svc
         .store
-        .open_ticket(&ticket.repo, ticket.number)?
+        .open_ticket(&ticket.repo, &ticket.kind, ticket.number)?
         .is_some()
     {
         bail!("another ticket is already open for this issue");
@@ -515,7 +532,7 @@ pub fn retry(svc: &Services, id: i64) -> Result<Ticket> {
 pub async fn drop_pr(svc: &Services, repo: &str, pr_number: u64) -> Result<Ticket> {
     let ticket = svc
         .store
-        .open_ticket(repo, pr_number)?
+        .open_ticket(repo, &Kind::PullRequest, pr_number)?
         .with_context(|| format!("no active ticket for {repo}#{pr_number}"))?;
     if ticket.origin != Origin::Adopted {
         bail!("{repo}#{pr_number} was not adopted");
@@ -630,6 +647,34 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("claim APP-12 instead"));
+    }
+
+    /// Pull request #12, adopted before the project took its tickets from
+    /// Jira, is not APP-12, and stays the ticket `drop` finds.
+    #[tokio::test]
+    async fn claims_a_jira_key_numbered_like_an_adopted_pull_request() {
+        let fake = Fake::jira().await;
+        let adopt = crate::db::AdoptPr {
+            repo: "me/app".into(),
+            number: 12,
+            title: "Fix a bug".into(),
+            branch: "amaru/adopt-12".into(),
+            base: "main".into(),
+            origin: Origin::Adopted,
+        };
+        let adopted = fake.svc.store.claim_pr(&adopt).unwrap().unwrap();
+        fake.forge
+            .update_issue(12, |i| i.key = Some("APP-12".into()));
+        let Claimed::Queued(ticket) = claim(&fake.svc, "APP-12", false, None).await.unwrap() else {
+            unreachable!("APP-12 is not the adopted pull request")
+        };
+        assert_ne!(ticket.id, adopted.id);
+        assert_eq!(ticket.kind, Kind::Jira);
+        assert_eq!(ticket.reference(), "APP-12");
+        let dropped = drop_pr(&fake.svc, "me/app", 12).await.unwrap();
+        assert_eq!(dropped.id, adopted.id);
+        let still = fake.svc.store.get(ticket.id).unwrap().unwrap();
+        assert_eq!(still.state, State::Queued);
     }
 
     #[tokio::test]

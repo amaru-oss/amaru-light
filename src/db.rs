@@ -3,7 +3,7 @@
 //! Every state change is saved before the side effect that follows it, so a
 //! restarted daemon resumes each ticket from its last saved state.
 
-use crate::ticket::{Origin, State, Ticket};
+use crate::ticket::{Kind, Origin, State, Ticket};
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -275,7 +275,8 @@ impl Store {
         f(&conn)
     }
 
-    /// Queue an issue unless an unfinished ticket for it already exists.
+    /// Queue a GitHub issue of `repo` unless an unfinished ticket for it
+    /// already exists.
     pub fn claim(
         &self,
         repo: &str,
@@ -283,41 +284,42 @@ impl Store {
         title: &str,
         origin: Origin,
     ) -> Result<Option<Ticket>> {
-        if self.open_ticket(repo, number)?.is_some() {
+        let Some(id) = self.insert(repo, &Kind::GitHub, number)? else {
             return Ok(None);
-        }
-        let id = self.with(|c| {
-            let at = now();
-            c.execute(
-                "INSERT INTO tickets (repo, number, state, data, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, '{}', ?4, ?4)",
-                params![repo, number, State::Queued.as_str(), at],
-            )?;
-            Ok(c.last_insert_rowid())
-        })?;
+        };
         let ticket = Ticket::new(id, repo.into(), number, title.into(), origin);
         self.save(&ticket)?;
         self.event(id, "CLAIMED", &serde_json::json!({ "origin": origin }))?;
         Ok(Some(ticket))
     }
 
-    /// Queue a pull request for adoption: creates a ticket from a PR number,
-    /// setting its PR number and branch so the lifecycle checks out the
-    /// existing branch instead of creating one.
-    pub fn claim_pr(&self, pr: &AdoptPr) -> Result<Option<Ticket>> {
-        if self.open_ticket(&pr.repo, pr.number)?.is_some() {
+    /// Add the row of a new ticket, unless an unfinished ticket for the
+    /// same item exists; returns its id.
+    fn insert(&self, repo: &str, kind: &Kind, number: u64) -> Result<Option<i64>> {
+        if self.open_ticket(repo, kind, number)?.is_some() {
             return Ok(None);
         }
         let id = self.with(|c| {
             let at = now();
             c.execute(
-                "INSERT INTO tickets (repo, number, state, data, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, '{}', ?4, ?4)",
-                params![pr.repo, pr.number, State::Queued.as_str(), at],
+                "INSERT INTO tickets (repo, number, kind, state, data, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, '{}', ?5, ?5)",
+                params![repo, number, kind.as_str(), State::Queued.as_str(), at],
             )?;
             Ok(c.last_insert_rowid())
         })?;
+        Ok(Some(id))
+    }
+
+    /// Queue a pull request for adoption: creates a ticket from a PR number,
+    /// setting its PR number and branch so the lifecycle checks out the
+    /// existing branch instead of creating one.
+    pub fn claim_pr(&self, pr: &AdoptPr) -> Result<Option<Ticket>> {
+        let Some(id) = self.insert(&pr.repo, &Kind::PullRequest, pr.number)? else {
+            return Ok(None);
+        };
         let mut ticket = Ticket::new(id, pr.repo.clone(), pr.number, pr.title.clone(), pr.origin);
+        ticket.kind = Kind::PullRequest;
         ticket.pr_number = Some(pr.number);
         ticket.branch = Some(pr.branch.clone());
         ticket.base = Some(pr.base.clone());
@@ -330,21 +332,39 @@ impl Store {
         Ok(Some(ticket))
     }
 
-    /// Queue an issue as `claim` does, keeping its Jira key.
+    /// Queue an issue of the given kind, keeping its Jira key, unless an
+    /// unfinished ticket for it already exists.
     pub fn claim_issue(
         &self,
         repo: &str,
+        kind: &Kind,
         issue: &crate::forge::Issue,
         origin: Origin,
     ) -> Result<Option<Ticket>> {
-        let Some(mut ticket) = self.claim(repo, issue.number, &issue.title, origin)? else {
+        let Some(id) = self.insert(repo, kind, issue.number)? else {
             return Ok(None);
         };
-        if issue.key.is_some() {
-            ticket.key.clone_from(&issue.key);
-            self.save(&ticket)?;
-        }
+        let mut ticket = Ticket::new(id, repo.into(), issue.number, issue.title.clone(), origin);
+        ticket.kind = kind.clone();
+        ticket.key.clone_from(&issue.key);
+        self.save(&ticket)?;
+        self.event(id, "CLAIMED", &serde_json::json!({ "origin": origin }))?;
         Ok(Some(ticket))
+    }
+
+    /// Give the tickets of `repo` claimed before tickets had a kind the
+    /// kind of the project's issues. The migration could tell only adopted
+    /// pull requests and Jira issues apart; the rest depend on the project
+    /// settings, which the database does not hold.
+    pub fn settle_kinds(&self, repo: &str, kind: &Kind) -> Result<usize> {
+        let value = serde_json::to_string(kind)?;
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE tickets SET kind = ?2, data = json_set(data, '$.kind', json(?3))
+                 WHERE repo = ?1 COLLATE NOCASE AND kind IS NULL",
+                params![repo, kind.as_str(), value],
+            )?)
+        })
     }
 
     pub fn save(&self, ticket: &Ticket) -> Result<()> {
@@ -368,27 +388,30 @@ impl Store {
         data.as_deref().map(decode).transpose()
     }
 
-    /// The unfinished ticket for an issue, if there is one.
-    pub fn open_ticket(&self, repo: &str, number: u64) -> Result<Option<Ticket>> {
+    /// The unfinished ticket for an item of this kind, if there is one: a
+    /// pull request and an issue with the same number are different items.
+    pub fn open_ticket(&self, repo: &str, kind: &Kind, number: u64) -> Result<Option<Ticket>> {
         let sql = format!(
-            "SELECT data FROM tickets WHERE repo = ?1 COLLATE NOCASE AND number = ?2
-             AND state NOT IN ({}) ORDER BY id DESC LIMIT 1",
+            "SELECT data FROM tickets WHERE repo = ?1 COLLATE NOCASE AND kind = ?2
+             AND number = ?3 AND state NOT IN ({}) ORDER BY id DESC LIMIT 1",
             terminal_states()
         );
         let data: Option<String> = self.with(|c| {
-            Ok(c.query_row(&sql, params![repo, number], |r| r.get(0))
-                .optional()?)
+            Ok(
+                c.query_row(&sql, params![repo, kind.as_str(), number], |r| r.get(0))
+                    .optional()?,
+            )
         })?;
         data.as_deref().map(decode).transpose()
     }
 
-    /// Whether a ticket for the issue reached DONE: its pull request merged.
-    pub fn was_done(&self, repo: &str, number: u64) -> Result<bool> {
+    /// Whether a ticket for the item reached DONE: its pull request merged.
+    pub fn was_done(&self, repo: &str, kind: &Kind, number: u64) -> Result<bool> {
         self.with(|c| {
             Ok(c.query_row(
                 "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE
-                 AND number = ?2 AND state = ?3)",
-                params![repo, number, State::Done.as_str()],
+                 AND kind = ?2 AND number = ?3 AND state = ?4)",
+                params![repo, kind.as_str(), number, State::Done.as_str()],
                 |r| r.get(0),
             )?)
         })
@@ -738,11 +761,12 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(!store.was_done("me/demo", 7).unwrap());
+        assert!(!store.was_done("me/demo", &Kind::GitHub, 7).unwrap());
         let mut done = ticket;
         done.state = State::Done;
         store.save(&done).unwrap();
-        assert!(store.was_done("ME/demo", 7).unwrap());
+        assert!(store.was_done("ME/demo", &Kind::GitHub, 7).unwrap());
+        assert!(!store.was_done("me/demo", &Kind::PullRequest, 7).unwrap());
         assert!(
             store
                 .claim("me/demo", 7, "Again", Origin::Manual)
@@ -761,13 +785,119 @@ mod tests {
             ..crate::forge::Issue::default()
         };
         let ticket = store
-            .claim_issue("apache/camel", &issue, Origin::Manual)
+            .claim_issue("apache/camel", &Kind::Jira, &issue, Origin::Manual)
             .unwrap()
             .unwrap();
         let stored = store.get(ticket.id).unwrap().unwrap();
         assert_eq!(stored.key.as_deref(), Some("CAMEL-12"));
+        assert_eq!(stored.kind, Kind::Jira);
         assert_eq!(stored.reference(), "CAMEL-12");
         assert_eq!(stored.label(), "CAMEL-12");
+    }
+
+    #[test]
+    fn a_pull_request_and_an_issue_with_one_number_are_two_tickets() {
+        let (_dir, store) = store();
+        let pr = AdoptPr {
+            repo: "me/demo".into(),
+            number: 12,
+            title: "PR".into(),
+            branch: "amaru/adopt-12".into(),
+            base: "main".into(),
+            origin: Origin::Adopted,
+        };
+        let adopted = store.claim_pr(&pr).unwrap().unwrap();
+        let issue = crate::forge::Issue {
+            number: 12,
+            title: "Issue".into(),
+            ..crate::forge::Issue::default()
+        };
+        let jira = Kind::Jira;
+        let claimed = store.claim_issue("me/demo", &jira, &issue, Origin::Manual);
+        let claimed = claimed.unwrap().unwrap();
+        assert_ne!(adopted.id, claimed.id);
+        let found = |kind: &Kind| store.open_ticket("me/demo", kind, 12).unwrap().unwrap().id;
+        assert_eq!(found(&Kind::PullRequest), adopted.id);
+        assert_eq!(found(&Kind::Jira), claimed.id);
+        assert!(
+            store
+                .open_ticket("me/demo", &Kind::GitHub, 12)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// Write a database from before ticket kinds, with these tickets.
+    fn database_before_kinds(path: &Path, rows: &[(&str, u64, Value)]) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for (id, (repo, number, extra)) in (1..).zip(rows) {
+            let ticket = Ticket::new(id, (*repo).into(), *number, "T".into(), Origin::Manual);
+            let mut data = serde_json::to_value(ticket).unwrap();
+            let fields = data.as_object_mut().unwrap();
+            fields.remove("kind");
+            for (k, v) in extra.as_object().unwrap() {
+                fields.insert(k.clone(), v.clone());
+            }
+            conn.execute(
+                "INSERT INTO tickets (repo, number, state, data, created_at, updated_at)
+                 VALUES (?1, ?2, 'QUEUED', ?3, '', '')",
+                params![repo, number, data.to_string()],
+            )
+            .unwrap();
+        }
+    }
+
+    /// Each ticket's kind column, and the kind its data reads back as.
+    fn stored_kinds(store: &Store) -> Vec<(Option<String>, Kind)> {
+        let columns: Vec<(i64, Option<String>)> = store
+            .with(|c| {
+                let mut stmt = c.prepare("SELECT id, kind FROM tickets ORDER BY id")?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap();
+        columns
+            .into_iter()
+            .map(|(id, column)| (column, store.get(id).unwrap().unwrap().kind))
+            .collect()
+    }
+
+    /// An adopted pull request, an issue that took over another pull
+    /// request, a Jira issue, and two issues whose kind only the project
+    /// settings tell.
+    #[test]
+    fn migration_backfills_ticket_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("amaru.db");
+        database_before_kinds(
+            &path,
+            &[
+                ("me/app", 7, json!({"origin": "adopted", "pr_number": 7})),
+                ("me/app", 3, json!({"origin": "adopted", "pr_number": 9})),
+                ("me/jira", 5, json!({"origin": "manual", "key": "APP-5"})),
+                ("me/tests", 4, json!({"origin": "autonomous"})),
+                ("me/app", 8, json!({"origin": "manual", "key": null})),
+            ],
+        );
+        let store = Store::open(&path).unwrap();
+        let pr = (Some("pull_request".to_owned()), Kind::PullRequest);
+        let jira = (Some("jira".to_owned()), Kind::Jira);
+        let unknown = (None, Kind::GitHub);
+        let before = [&pr, &unknown, &jira, &unknown, &unknown].map(Clone::clone);
+        assert_eq!(stored_kinds(&store), before);
+        let tests = Kind::External("org/lib".into());
+        assert_eq!(store.settle_kinds("ME/tests", &tests).unwrap(), 1);
+        assert_eq!(store.settle_kinds("me/app", &Kind::GitHub).unwrap(), 2);
+        assert_eq!(store.settle_kinds("me/app", &Kind::GitHub).unwrap(), 0);
+        let github = (Some("github".to_owned()), Kind::GitHub);
+        let external = (Some("external".to_owned()), tests.clone());
+        let after = [pr, github.clone(), jira, external, github];
+        assert_eq!(stored_kinds(&store), after);
+        let open = |kind: &Kind, n| store.open_ticket("me/app", kind, n).unwrap().is_some();
+        assert!(open(&Kind::PullRequest, 7) && !open(&Kind::GitHub, 7));
+        assert!(open(&Kind::GitHub, 3) && open(&Kind::GitHub, 8));
+        assert!(store.open_ticket("me/tests", &tests, 4).unwrap().is_some());
     }
 
     #[test]

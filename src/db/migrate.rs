@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 /// Migration `n` (from 1) is `MIGRATIONS[n - 1]`. Never edit a migration
 /// that shipped: add another.
-const MIGRATIONS: &[&str] = &[WORKFLOWS, CONFIGURATION, SESSION_COSTS, CRON];
+const MIGRATIONS: &[&str] = &[WORKFLOWS, CONFIGURATION, SESSION_COSTS, CRON, TICKET_KINDS];
 
 /// Project workflows: definitions, versions, runs, steps and the people
 /// they wait for.
@@ -158,6 +158,20 @@ CREATE TABLE cron_logs (
     stderr TEXT
 );
 CREATE INDEX cron_logs_job ON cron_logs (job_id, started_at);
+";
+
+/// What each ticket's number names (`Kind`), in a column and in the
+/// ticket's data. An adopted pull request has its own number as
+/// `pr_number`, and a Jira issue has a key. The other tickets stay NULL
+/// until `Store::settle_kinds` gives them their project's kind.
+const TICKET_KINDS: &str = "
+ALTER TABLE tickets ADD COLUMN kind TEXT;
+UPDATE tickets SET kind = 'pull_request'
+    WHERE json_extract(data, '$.origin') = 'adopted'
+    AND json_extract(data, '$.pr_number') = number;
+UPDATE tickets SET kind = 'jira'
+    WHERE kind IS NULL AND json_extract(data, '$.key') IS NOT NULL;
+UPDATE tickets SET data = json_set(data, '$.kind', kind) WHERE kind IS NOT NULL;
 ";
 
 /// Bring the schema up to date.

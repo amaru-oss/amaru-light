@@ -6,7 +6,7 @@ use crate::{
     contract::Status,
     forge::{NewPullRequest, PullRequest, Target},
     settings::{GuardInput, SelfReview},
-    ticket::{Goal, State, slug},
+    ticket::{Goal, Kind, State, slug},
 };
 use anyhow::{Context, Result};
 
@@ -181,7 +181,11 @@ impl Job<'_> {
         self.ticket.base = Some(self.project.base_branch.clone());
         self.ticket.stacked_on = None;
         for &dependency in blocked_by {
-            let parent = self.svc.store.open_ticket(&self.ticket.repo, dependency)?;
+            let parent = self.svc.store.open_ticket(
+                &self.ticket.repo,
+                &Kind::issues_of(self.project),
+                dependency,
+            )?;
             if let Some(branch) = parent.and_then(|p| p.branch.filter(|_| p.pr_number.is_some())) {
                 self.ticket.base = Some(branch);
                 self.ticket.stacked_on = Some(dependency);
@@ -225,7 +229,8 @@ impl Job<'_> {
         Box::pin(self.write_context()).await?;
         Box::pin(self.screen_issue()).await?;
         let mut vars = self.issue_vars();
-        let name = match (resumed, self.project.tickets_from.is_some()) {
+        let tests = self.ticket.subject().tested_repo().is_some();
+        let name = match (resumed, tests) {
             (true, _) => "continue",
             (false, true) => "test",
             (false, false) => "implement",
@@ -626,17 +631,19 @@ impl Job<'_> {
     /// as Apache Camel require, and tests name the item they test.
     fn pr_title(&self) -> String {
         let t = &self.ticket;
-        if let Some(from) = &self.project.tickets_from {
-            return format!("Tests for {from}#{}: {}", t.number, t.title);
+        let subject = t.subject();
+        if subject.tested_repo().is_some() {
+            return format!("Tests for {}: {}", subject.short(), t.title);
         }
-        match &t.key {
-            Some(key) if !t.title.starts_with(key.as_str()) => format!("{key}: {}", t.title),
+        match subject.jira_key() {
+            Some(key) if !t.title.starts_with(key) => format!("{key}: {}", t.title),
             _ => t.title.clone(),
         }
     }
 
-    /// How the pull request names its issue: `#42`, `owner/name#42` in the
-    /// repository the tickets come from, or a link to Jira.
+    /// How the pull request names another issue of the project, such as
+    /// the one it stacks on: `#42`, `owner/name#42` in the repository the
+    /// tickets come from, or a link to Jira.
     fn issue_link(&self, number: u64) -> String {
         match (&self.project.jira, &self.project.tickets_from) {
             (Some(jira), _) => format!("[{}]({})", jira.key(number), jira.browse_url(number)),
@@ -647,14 +654,8 @@ impl Job<'_> {
 
     fn pr_body(&self, log: &str) -> String {
         let t = &self.ticket;
-        let jira = self.project.jira.is_some();
-        // Tests in another repository close nothing there.
-        let link = match (t.complete, jira) {
-            _ if self.project.tickets_from.is_some() => "Tests for",
-            (true, false) => "Closes",
-            (true, true) => "Fixes",
-            (false, _) => "Part of",
-        };
+        let subject = t.subject();
+        let link = subject.closing_word(t.complete);
         let stacked = t
             .stacked_on
             .map(|n| {
@@ -668,7 +669,7 @@ impl Job<'_> {
         let decisions = decisions(&t.assumptions);
         format!(
             "{link} {}{stacked}\n\n## Summary\n{summary}{decisions}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
-            self.issue_link(t.number),
+            subject.markdown(self.project.jira.as_ref()),
             self.verification(),
         )
     }
@@ -723,7 +724,9 @@ pub async fn waiting_for(
     blocked_by: &[u64],
 ) -> Result<Option<String>> {
     for &dependency in blocked_by {
-        let parent = svc.store.open_ticket(&project.repo, dependency)?;
+        let parent = svc
+            .store
+            .open_ticket(&project.repo, &Kind::issues_of(project), dependency)?;
         if parent
             .as_ref()
             .is_some_and(|p| p.branch.is_some() && p.pr_number.is_some())

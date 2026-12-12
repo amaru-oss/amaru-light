@@ -1,6 +1,10 @@
 //! Tickets and their lifecycle states.
 
-use crate::{contract::Reply, forge::Feedback};
+use crate::{
+    contract::Reply,
+    forge::Feedback,
+    settings::{JiraSettings, ProjectSettings},
+};
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf};
 
@@ -124,6 +128,147 @@ pub enum Origin {
     Adopted,
 }
 
+/// What a ticket's `number` names, fixed when the ticket is claimed. The
+/// store keeps it in its own column too: an unfinished ticket is unique per
+/// repository, kind and number.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// An issue of the project's own repository.
+    #[default]
+    #[serde(rename = "github")]
+    GitHub,
+    /// A Jira issue; the ticket's `key` holds its key.
+    Jira,
+    /// An issue or pull request of another repository, the project's
+    /// `tickets_from`, that the project writes tests for.
+    External(String),
+    /// A pull request of the project's repository, adopted.
+    PullRequest,
+}
+
+impl Kind {
+    /// The kind of the issues a project takes its tickets from.
+    pub fn issues_of(project: &ProjectSettings) -> Self {
+        match (&project.jira, &project.tickets_from) {
+            (Some(_), _) => Self::Jira,
+            (None, Some(from)) => Self::External(from.clone()),
+            (None, None) => Self::GitHub,
+        }
+    }
+
+    /// How the store's `kind` column names it.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::Jira => "jira",
+            Self::External(_) => "external",
+            Self::PullRequest => "pull_request",
+        }
+    }
+
+    /// Whether the item stays open after the ticket's pull request merges,
+    /// so that only a finished ticket tells it was done: the pull request
+    /// closes only a GitHub issue of its own repository.
+    pub const fn stays_open(&self) -> bool {
+        matches!(self, Self::Jira | Self::External(_))
+    }
+}
+
+/// What a ticket works on, with the identifier its tracker knows it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Subject {
+    Issue(IssueRef),
+    /// A pull request of the ticket's repository.
+    PullRequest(u64),
+}
+
+/// An issue, wherever it lives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IssueRef {
+    /// An issue of the ticket's repository.
+    GitHub(u64),
+    /// A Jira issue, by key.
+    Jira(String),
+    /// An issue or pull request of another GitHub repository.
+    External { repo: String, number: u64 },
+}
+
+impl Subject {
+    /// How logs and the page name it: `owner/name#42`, or the Jira key.
+    /// `repo` is the ticket's repository.
+    pub fn display(&self, repo: &str) -> String {
+        match self {
+            Self::Issue(IssueRef::GitHub(n)) | Self::PullRequest(n) => format!("{repo}#{n}"),
+            Self::Issue(IssueRef::Jira(key)) => key.clone(),
+            Self::Issue(IssueRef::External { repo, number }) => format!("{repo}#{number}"),
+        }
+    }
+
+    /// How prompts and pull requests name it from inside the ticket's
+    /// repository: `#42`, the Jira key, or `owner/name#42`.
+    pub fn short(&self) -> String {
+        match self {
+            Self::Issue(IssueRef::GitHub(n)) | Self::PullRequest(n) => format!("#{n}"),
+            Self::Issue(IssueRef::Jira(key)) => key.clone(),
+            Self::Issue(IssueRef::External { repo, number }) => format!("{repo}#{number}"),
+        }
+    }
+
+    /// Its web page. A Jira issue has one only with the project's Jira
+    /// settings.
+    pub fn link(&self, repo: &str, jira: Option<&JiraSettings>) -> Option<String> {
+        Some(match self {
+            Self::Issue(IssueRef::GitHub(n)) => format!("https://github.com/{repo}/issues/{n}"),
+            Self::PullRequest(n) => format!("https://github.com/{repo}/pull/{n}"),
+            Self::Issue(IssueRef::Jira(key)) => jira?.browse(key),
+            Self::Issue(IssueRef::External { repo, number }) => {
+                format!("https://github.com/{repo}/issues/{number}")
+            }
+        })
+    }
+
+    /// How a pull request body links it: [`Subject::short`], as a Markdown
+    /// link for Jira, whose keys GitHub does not link.
+    pub fn markdown(&self, jira: Option<&JiraSettings>) -> String {
+        match (self, jira) {
+            (Self::Issue(IssueRef::Jira(key)), Some(jira)) => {
+                format!("[{key}]({})", jira.browse(key))
+            }
+            _ => self.short(),
+        }
+    }
+
+    /// The Jira key: commit subjects and pull request titles start with it.
+    pub fn jira_key(&self) -> Option<&str> {
+        match self {
+            Self::Issue(IssueRef::Jira(key)) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// The repository whose issue or pull request the ticket writes tests
+    /// for, when the ticket's work is tests.
+    pub fn tested_repo(&self) -> Option<&str> {
+        match self {
+            Self::Issue(IssueRef::External { repo, .. }) => Some(repo),
+            _ => None,
+        }
+    }
+
+    /// The word a pull request body puts before the link. `Closes` closes
+    /// a GitHub issue of the same repository on merge; the others close
+    /// nothing.
+    pub const fn closing_word(&self, complete: bool) -> &'static str {
+        match (self, complete) {
+            (Self::Issue(IssueRef::External { .. }), _) => "Tests for",
+            (Self::Issue(IssueRef::GitHub(_)), true) => "Closes",
+            (Self::Issue(IssueRef::Jira(_)), true) => "Fixes",
+            _ => "Part of",
+        }
+    }
+}
+
 /// Where an agent session lives: see `Ticket::session_pin`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SessionPin {
@@ -148,13 +293,18 @@ pub struct PinnedResource {
     pub version: i64,
 }
 
-/// One issue being worked on: a GitHub issue of `repo`, or a Jira issue of
-/// the project that `repo` belongs to.
+/// One piece of work in `repo`: on an issue or an adopted pull request; see
+/// [`Ticket::subject`].
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Ticket {
     pub id: i64,
     pub repo: String,
+    /// The number of what `kind` says: a GitHub issue or pull request, the
+    /// number part of a Jira key, or an issue of another repository. Never
+    /// compare it with `pr_number` without the kind.
     pub number: u64,
+    #[serde(default)]
+    pub kind: Kind,
     /// The Jira key, such as `CAMEL-12345`, when the issue lives in Jira.
     #[serde(default)]
     pub key: Option<String>,
@@ -330,11 +480,25 @@ impl Ticket {
         })
     }
 
+    /// What the ticket works on.
+    pub fn subject(&self) -> Subject {
+        let n = self.number;
+        match &self.kind {
+            Kind::GitHub => Subject::Issue(IssueRef::GitHub(n)),
+            Kind::Jira => Subject::Issue(IssueRef::Jira(
+                self.key.clone().unwrap_or_else(|| n.to_string()),
+            )),
+            Kind::External(repo) => Subject::Issue(IssueRef::External {
+                repo: repo.clone(),
+                number: n,
+            }),
+            Kind::PullRequest => Subject::PullRequest(n),
+        }
+    }
+
     /// `owner/name#42` or the Jira key, for logs and comments.
     pub fn reference(&self) -> String {
-        self.key
-            .clone()
-            .unwrap_or_else(|| format!("{}#{}", self.repo, self.number))
+        self.subject().display(&self.repo)
     }
 
     /// What branch names and pull request titles start with: the issue
@@ -382,6 +546,104 @@ mod tests {
         t.stacked_on = Some(3);
         t.base = Some("amaru/3-x".into());
         assert_eq!(t.base_ref().as_deref(), Some("amaru/3-x"));
+    }
+
+    fn ticket(kind: Kind, key: Option<&str>) -> Ticket {
+        Ticket {
+            repo: "me/app".into(),
+            number: 12,
+            kind,
+            key: key.map(str::to_owned),
+            ..Ticket::default()
+        }
+    }
+
+    /// How a ticket's subject reads: in logs, in prompts, as a link, and
+    /// in a pull request body.
+    fn names(t: &Ticket) -> [String; 4] {
+        let jira: JiraSettings = serde_json::from_value(serde_json::json!({
+            "url": "https://jira.example.com/",
+            "project": "APP",
+        }))
+        .unwrap();
+        let s = t.subject();
+        let link = s.link(&t.repo, Some(&jira)).unwrap_or_default();
+        [t.reference(), s.short(), link, s.markdown(Some(&jira))]
+    }
+
+    #[test]
+    fn subjects_name_and_link_github_items() {
+        let issue = "https://github.com/me/app/issues/12";
+        let pr = "https://github.com/me/app/pull/12";
+        assert_eq!(
+            names(&ticket(Kind::GitHub, None)),
+            ["me/app#12", "#12", issue, "#12"]
+        );
+        assert_eq!(
+            names(&ticket(Kind::PullRequest, None)),
+            ["me/app#12", "#12", pr, "#12"]
+        );
+        let tests = ticket(Kind::External("org/lib".into()), None);
+        let lib = "https://github.com/org/lib/issues/12";
+        assert_eq!(
+            names(&tests),
+            ["org/lib#12", "org/lib#12", lib, "org/lib#12"]
+        );
+    }
+
+    #[test]
+    fn subjects_name_and_link_jira_issues() {
+        let browse = "https://jira.example.com/browse/APP-12";
+        let markdown = format!("[APP-12]({browse})");
+        let t = ticket(Kind::Jira, Some("APP-12"));
+        assert_eq!(names(&t), ["APP-12", "APP-12", browse, &markdown]);
+        let subject = t.subject();
+        assert_eq!(subject.link("me/app", None), None);
+        assert_eq!(subject.markdown(None), "APP-12");
+        assert_eq!(subject.jira_key(), Some("APP-12"));
+    }
+
+    #[test]
+    fn subjects_say_how_a_pull_request_refers_to_them() {
+        let github = ticket(Kind::GitHub, None).subject();
+        let jira = ticket(Kind::Jira, Some("APP-12")).subject();
+        let tests = ticket(Kind::External("org/lib".into()), None).subject();
+        let pr = ticket(Kind::PullRequest, None).subject();
+        assert_eq!(github.closing_word(true), "Closes");
+        assert_eq!(github.closing_word(false), "Part of");
+        assert_eq!(jira.closing_word(true), "Fixes");
+        assert_eq!(tests.closing_word(true), "Tests for");
+        assert_eq!(pr.closing_word(true), "Part of");
+        assert_eq!(tests.tested_repo(), Some("org/lib"));
+        assert_eq!(github.tested_repo(), None);
+        assert!(Kind::Jira.stays_open() && Kind::External("org/lib".into()).stays_open());
+        assert!(!Kind::GitHub.stays_open() && !Kind::PullRequest.stays_open());
+    }
+
+    #[test]
+    fn kinds_round_trip_and_default_for_old_tickets() {
+        for kind in [
+            Kind::GitHub,
+            Kind::Jira,
+            Kind::External("org/lib".into()),
+            Kind::PullRequest,
+        ] {
+            let json = serde_json::to_value(&kind).unwrap();
+            assert_eq!(serde_json::from_value::<Kind>(json).unwrap(), kind);
+        }
+        assert_eq!(serde_json::to_value(Kind::GitHub).unwrap(), "github");
+        assert_eq!(
+            serde_json::to_value(Kind::PullRequest).unwrap(),
+            "pull_request"
+        );
+        let old: Ticket = serde_json::from_str(
+            r#"{"id":1,"repo":"me/app","number":3,"title":"t","origin":"manual","state":"QUEUED",
+                "reason":null,"branch":null,"base":null,"stacked_on":null,"worktree":null,
+                "session_id":null,"pr_number":null,"fix_rounds":0,"review_rounds":0,
+                "handled_feedback":[],"blocked_at":null}"#,
+        )
+        .unwrap();
+        assert_eq!(old.kind, Kind::GitHub);
     }
 
     #[test]

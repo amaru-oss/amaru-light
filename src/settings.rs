@@ -631,11 +631,12 @@ impl JiraSettings {
     }
 
     pub fn browse_url(&self, number: u64) -> String {
-        format!(
-            "{}/browse/{}",
-            self.url.trim_end_matches('/'),
-            self.key(number)
-        )
+        self.browse(&self.key(number))
+    }
+
+    /// The web page of the issue with this key.
+    pub fn browse(&self, key: &str) -> String {
+        format!("{}/browse/{key}", self.url.trim_end_matches('/'))
     }
 
     /// The issue number of a key of this project, `CAMEL-12345` or its
@@ -720,14 +721,6 @@ impl ProjectSettings {
         match &self.jira {
             Some(jira) => jira.key(number),
             None => format!("{}#{number}", self.tickets_repo()),
-        }
-    }
-
-    /// The issue's web page.
-    pub fn issue_url(&self, number: u64) -> String {
-        match &self.jira {
-            Some(jira) => jira.browse_url(number),
-            None => format!("https://github.com/{}/issues/{number}", self.tickets_repo()),
         }
     }
 }
@@ -1102,7 +1095,6 @@ mod tests {
         let project = &settings.projects[0];
         assert_eq!(project.tickets_repo(), "org/lib");
         assert_eq!(project.issue_name(4), "org/lib#4");
-        assert_eq!(project.issue_url(4), "https://github.com/org/lib/issues/4");
         assert_eq!(settings.tests_for("Org/Lib").unwrap().repo, "org/lib-tests");
         assert!(settings.tests_for("org/lib-tests").is_none());
         assert!(load(DAEMON, &tests.replace("org/lib\n", "lib\n")).is_err());
@@ -1119,7 +1111,7 @@ mod tests {
         assert!(config.comment);
         assert_eq!(project.issue_name(12_345), "CAMEL-12345");
         assert_eq!(
-            project.issue_url(7),
+            config.browse_url(7),
             "https://issues.apache.org/jira/browse/CAMEL-7"
         );
         for text in [

@@ -454,7 +454,8 @@ impl<'a> Job<'a> {
         } else {
             format!("Run `amaru unblock {}` to let it continue.", self.ticket.id)
         };
-        let answer = if self.project.jira.is_none() && !self.project.review.reviewers.is_empty() {
+        let jira = self.ticket.subject().jira_key().is_some();
+        let answer = if !jira && !self.project.review.reviewers.is_empty() {
             " Or answer here: a comment from one of the project's reviewers resumes it, with the comment as directions for the agent."
         } else {
             ""

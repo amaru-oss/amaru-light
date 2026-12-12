@@ -150,6 +150,19 @@ When a manually claimed issue already has an open PR that the daemon can
 push to, the ticket auto-adopts it and switches to the Adopt workflow.
 Autonomous and milestone pickups do not auto-adopt.
 
+### What a ticket works on
+
+A ticket's `number` names what its `kind` says (`Kind` in
+`src/ticket.rs`): a GitHub issue of the project, a Jira issue (with its key
+in `key`), an issue or pull request of the `tickets_from` repository, or an
+adopted pull request. `Ticket::subject()` turns the two into a `Subject`,
+which names the item in logs and prompts, links it, and says how the pull
+request refers to it (`Closes`, `Fixes`, `Tests for` or `Part of`). The
+store keeps the kind in a column too: there is at most one unfinished
+ticket per repository, kind and number, so an adopted pull request and an
+issue with the same number are two tickets. An issue ticket that took over
+an existing pull request keeps the issue's number and kind.
+
 An issue claimed for analysis (`intake.analyze_label` or `--analyze`) takes
 `PREPARING -> ANALYZING -> DONE`: the agent writes `.amaru/analysis.md`,
 the daemon posts it on the issue, and nothing is pushed
