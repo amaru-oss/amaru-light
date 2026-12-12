@@ -1,6 +1,6 @@
 ---
 name: implement-feature-tests
-description: Choose and write the right tests for an Amaru Light change — Rust unit tests next to the code, lifecycle and workflow-run tests with the scripted agent CLI, in-memory forge and local Git remotes (src/testing.rs), web API tests, CLI end-to-end tests (tests/amaru_cli.rs), and Vitest tests for web logic — so they prove behaviour, not implementation. Use when adding tests for a feature or fix, or when deciding what coverage a change needs. Not for debugging an existing failure (use debug-issue).
+description: Choose and write the right tests for an Amaru Light change — Rust unit tests next to the code, lifecycle and workflow-run tests with the scripted agent CLI, in-memory forge and local Git remotes (src/testing.rs), web API tests, CLI end-to-end tests (tests/amaru_cli.rs), `amaru serve` scenarios against simhub (tests/serve.rs), and Vitest tests for web logic — so they prove behaviour, not implementation. Use when adding tests for a feature or fix, or when deciding what coverage a change needs. Not for debugging an existing failure (use debug-issue).
 ---
 
 # Implement feature tests
@@ -21,6 +21,7 @@ network.
 | Agent drivers | the driver file | recorded stream lines, a fake CLI script |
 | Web API | `src/web/tests.rs`, `src/web/tests/<area>.rs` | the router with test services |
 | CLI | `tests/amaru_cli.rs` | the built binary |
+| `amaru serve` end to end | `tests/serve.rs` (`make itest`) | simhub (stand-in GitHub on real Git repositories), simhub-agent (scripted agent CLI, `scenario.json`), the real `gh`, `check_invariants` |
 | Web logic | `web/src/lib/*.test.ts` | Vitest |
 | Prompt guard | `guard/tests/` | stand-in model; `--ignored` for the real one |
 
@@ -34,6 +35,11 @@ need entries there.
 2. For each, pick the **lowest layer** that can observe it. Use the
    lifecycle tests only for behaviour that spans steps or needs the forge
    and agent.
+   Then, when the change alters what the bot does on GitHub or with the
+   agent (intake, a lifecycle or review step, recovery, a driver), also add
+   a scenario to `tests/serve.rs` that shows it from the user's side: play
+   the people through simhub, script the agent, and end with
+   `check_invariants` (CONTRIBUTING.md, "Testing a change").
 3. Name the test as the behaviour, in a sentence
    (`a_handover_goes_only_to_a_declared_step_with_its_context`).
 4. Arrange with the existing helpers (`graph/tests.rs` has `agent`,
@@ -61,7 +67,7 @@ need entries there.
 
 - Each new test fails when the change is reverted (check at least one by
   hand).
-- `make check` / `make web-check` pass ([validation.md](../_reference/validation.md)).
+- `make check` / `make web-check` pass, and `make itest` when a scenario changed ([validation.md](../_reference/validation.md)).
 
 ## Deliverables
 

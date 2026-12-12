@@ -37,11 +37,13 @@ Run these before pushing. They match what CI runs.
 
 ```sh
 make check        # cargo fmt --all -- --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace
+make itest        # amaru serve end to end against simhub: tests/serve.rs
 make web-check    # cd web && npm ci && npm run typecheck && npm run lint && npm run format:check && npm test && npm run build
 ```
 
-When you only change Rust code, `make check` is enough. When you only change
-files in `web/`, `make web-check` is enough. Run both if you change both.
+When you only change Rust code, `make check` and `make itest` are enough.
+When you only change files in `web/`, `make web-check` is enough. Run all
+three if you change both.
 
 Run `make image-check` too when you change the `Containerfile`, `packaging/`
 or anything the image copies.
@@ -126,6 +128,12 @@ cd web && npm run format      # fix web formatting (Prettier)
   refuses, the test hides the bug.
 - Keep test names, comments and data in step with what they check: a limit
   test needs more rows than the limit.
+- A change to what the bot does on GitHub or with the agent (intake, a
+  lifecycle or review step, recovery from a failure or restart, a driver)
+  needs an end-to-end scenario in `tests/serve.rs` besides its unit tests:
+  play the people through simhub, script the agent, assert what they see,
+  and end with `check_invariants`. A bug fix in those areas gets one when
+  the bug reproduces there. See CONTRIBUTING.md, "Testing a change".
 
 ## Pull requests
 
