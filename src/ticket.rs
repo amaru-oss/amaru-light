@@ -404,10 +404,14 @@ pub struct Ticket {
     /// Fingerprints of texts a human let through after the guard stopped them.
     #[serde(default)]
     pub guard_allowed: Vec<String>,
+    /// Fingerprints of texts the guard passed, so that an unchanged comment
+    /// is not checked again on every turn. The most recent ones only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guard_passed: Vec<String>,
     /// The review round under way: the feedback being addressed and the
     /// agent's replies, kept until the change is pushed and answered.
     #[serde(default)]
-    pub review: Option<ReviewRound>,
+    pub review: Option<Box<ReviewRound>>,
     /// The commit the branch had on `origin` when the agent last got it to
     /// change, while the daemon has not pushed since. A branch the agent
     /// rewrote, as by a rebase, replaces the one on `origin` only while
@@ -491,6 +495,12 @@ impl Ticket {
             origin,
             ..Self::default()
         }
+    }
+
+    /// Whether `number` is the pull request itself, as when a pull request
+    /// was adopted by its number, rather than an issue.
+    pub fn number_is_pr(&self) -> bool {
+        self.origin == Origin::Adopted && self.pr_number == Some(self.number)
     }
 
     /// The git ref the ticket branch starts from and is compared with.

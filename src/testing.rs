@@ -4,8 +4,8 @@
 use crate::{
     db::Store,
     forge::{
-        Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, PullRequest, Reaction,
-        RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes,
+        Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, NotAnIssue, PullRequest,
+        Reaction, RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes,
     },
     lifecycle::Services,
     process,
@@ -346,8 +346,9 @@ impl TicketSource for FakeForge {
             !self.state().missing.contains(&number),
             "Not Found (HTTP 404)"
         );
-        let refused = !self.state().pull_requests && self.is_pr(number);
-        anyhow::ensure!(!refused, "{repo}#{number} is not an issue");
+        if !self.state().pull_requests && self.is_pr(number) {
+            return Err(NotAnIssue(format!("{repo}#{number}")).into());
+        }
         let mut issue = self.lookup(number);
         let labels = self.state().labels.clone();
         issue.labels.extend(

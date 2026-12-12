@@ -5,7 +5,7 @@
 
 use super::Job;
 use crate::{
-    forge::{Feedback, FeedbackKind, Issue, IssueComment, PullRequest},
+    forge::{Feedback, FeedbackKind, Issue, IssueComment, NotAnIssue, PullRequest},
     settings::GuardInput,
 };
 use anyhow::{Context, Result};
@@ -27,42 +27,56 @@ impl Job<'_> {
     /// `.amaru/context/`, listing the files in `self.context_files`. Every
     /// turn that works on the issue goes through here, in the classic
     /// lifecycle and in workflow agent steps. A rejected issue stops the
-    /// ticket, as on every other path; a rejected comment or referenced
-    /// issue is left out, so that a third party cannot stop the work with a
-    /// comment. For Jira, whose body carries the comments, the ticket's body
-    /// is refreshed too.
+    /// ticket, as on every other path. A comment or referenced issue that
+    /// is rejected, or that the guard cannot check, is left out, so that a
+    /// third party cannot stop the work with a comment on GitHub. A Jira
+    /// issue's body carries its comments, so there a rejected comment is
+    /// part of the issue and stops the ticket.
     pub(super) async fn prepare_agent_input(&mut self) -> Result<()> {
+        let pr = self.context_pr().await?;
+        Box::pin(self.prepare_input(pr.as_ref())).await
+    }
+
+    /// [`Self::prepare_agent_input`] with the ticket's pull request, which
+    /// the caller already fetched, or `None` when it has none.
+    pub(super) async fn prepare_input(&mut self, pr: Option<&PullRequest>) -> Result<()> {
         let worktree = self.worktree()?;
+        if self.ticket.number_is_pr() {
+            // There is no issue: the agent works from the pull request and
+            // its feedback, which the review round or guidance writes.
+            let text = format!("{}\n\n{}", self.ticket.title, self.ticket.body);
+            self.screen_or_block(GuardInput::Review, "the pull request", &text)
+                .await?;
+            let dir = fresh_dir(&worktree)?;
+            self.context_files.clear();
+            return self.write_context_pr(&dir, pr);
+        }
         let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
         let issue = self.svc.source.issue(&repo, number).await?;
-        if self.ticket.key.is_some() {
-            self.ticket.body.clone_from(&issue.body);
-        }
         Box::pin(self.screen_issue(&issue)).await?;
         let comments = self.svc.source.all_comments(&repo, number).await?;
         let comments = Box::pin(self.keep_passed_comments("the issue", comments)).await?;
         let refs = find_references(&issue.body, &comments, issue.number);
         let referenced = Box::pin(self.referenced(&repo, &refs)).await?;
-        let pr = self.context_pr(&repo).await?;
-        let dir = ensure_dir(&worktree)?;
+        let dir = fresh_dir(&worktree)?;
         self.context_files.clear();
-        write_issue(&dir, &issue)?;
-        self.context_files.push("issue.md".into());
-        write_comments(&dir, &comments)?;
-        if !comments.is_empty() {
-            self.context_files.push("issue-comments.md".into());
-        }
-        self.write_referenced(&dir, &referenced)?;
-        if let Some(pr) = pr {
-            write_pr(&dir, &pr)?;
-            self.context_files.push("pr.md".into());
-        }
-        Ok(())
+        self.write_issue_context(&dir, &issue, &comments, &referenced)?;
+        self.write_context_pr(&dir, pr)
     }
 
-    fn write_referenced(&mut self, dir: &Path, referenced: &[Referenced]) -> Result<()> {
-        // An issue left out this time must not stay from an earlier turn.
-        remove_referenced(dir)?;
+    fn write_issue_context(
+        &mut self,
+        dir: &Path,
+        issue: &Issue,
+        comments: &[IssueComment],
+        referenced: &[Referenced],
+    ) -> Result<()> {
+        write_issue(dir, issue)?;
+        self.context_files.push("issue.md".into());
+        if !comments.is_empty() {
+            write_comments(dir, comments)?;
+            self.context_files.push("issue-comments.md".into());
+        }
         for r in referenced {
             write_referenced_issue(dir, r.number, &r.issue, &r.comments)?;
             self.context_files
@@ -71,8 +85,16 @@ impl Job<'_> {
         Ok(())
     }
 
+    fn write_context_pr(&mut self, dir: &Path, pr: Option<&PullRequest>) -> Result<()> {
+        if let Some(pr) = pr {
+            write_pr(dir, pr)?;
+            self.context_files.push("pr.md".into());
+        }
+        Ok(())
+    }
+
     async fn keep_passed_comments(
-        &self,
+        &mut self,
         on: &str,
         comments: Vec<IssueComment>,
     ) -> Result<Vec<IssueComment>> {
@@ -83,7 +105,7 @@ impl Job<'_> {
 
     /// The issues mentioned as `#N`, each with its comments, that the guard
     /// lets through. One that cannot be fetched is left out.
-    async fn referenced(&self, repo: &str, refs: &[u64]) -> Result<Vec<Referenced>> {
+    async fn referenced(&mut self, repo: &str, refs: &[u64]) -> Result<Vec<Referenced>> {
         let mut found = Vec::with_capacity(refs.len());
         for &number in refs {
             if let Some(r) = Box::pin(self.one_referenced(repo, number)).await? {
@@ -93,20 +115,13 @@ impl Job<'_> {
         Ok(found)
     }
 
-    async fn one_referenced(&self, repo: &str, number: u64) -> Result<Option<Referenced>> {
+    async fn one_referenced(&mut self, repo: &str, number: u64) -> Result<Option<Referenced>> {
         let what = format!("referenced issue #{number}");
-        let issue = match self.svc.source.issue(repo, number).await {
-            Ok(issue) => issue,
-            Err(e) => {
-                self.skip_context(&what, &e)?;
-                return Ok(None);
-            }
+        let Some(issue) = self.fetch_referenced(repo, number, &what).await? else {
+            return Ok(None);
         };
         let text = format!("{}\n\n{}", issue.title, issue.body);
-        if Box::pin(self.screen(GuardInput::Issue, &what, &text))
-            .await?
-            .is_some()
-        {
+        if !Box::pin(self.passes_optional(GuardInput::Issue, &what, &text)).await? {
             return Ok(None);
         }
         let comments = match self.svc.source.all_comments(repo, number).await {
@@ -124,12 +139,31 @@ impl Job<'_> {
         }))
     }
 
+    /// The referenced issue, unless it cannot be fetched or is a pull
+    /// request.
+    async fn fetch_referenced(&self, repo: &str, number: u64, what: &str) -> Result<Option<Issue>> {
+        match self.svc.source.issue(repo, number).await {
+            Ok(issue) => Ok(Some(issue)),
+            Err(e) if e.downcast_ref::<NotAnIssue>().is_some() => {
+                // Nothing went wrong: a pull request is just not an issue.
+                self.log(&format!(
+                    "#{number} is a pull request: left out of the context"
+                ));
+                Ok(None)
+            }
+            Err(e) => {
+                self.skip_context(what, &e)?;
+                Ok(None)
+            }
+        }
+    }
+
     /// The ticket's pull request, when it has one that can be fetched.
-    async fn context_pr(&self, repo: &str) -> Result<Option<PullRequest>> {
+    async fn context_pr(&self) -> Result<Option<PullRequest>> {
         let Some(number) = self.ticket.pr_number else {
             return Ok(None);
         };
-        match self.svc.forge.pr(repo, number).await {
+        match self.svc.forge.pr(&self.ticket.repo, number).await {
             Ok(pr) => Ok(Some(pr)),
             Err(e) => {
                 self.skip_context(&format!("pull request #{number}"), &e)?;
@@ -147,14 +181,27 @@ impl Job<'_> {
     }
 }
 
-/// Remove the referenced issues an earlier turn wrote.
-fn remove_referenced(dir: &Path) -> Result<()> {
-    let sub = dir.join("referenced-issues");
-    match std::fs::remove_dir_all(&sub) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("cannot remove {}", sub.display())),
+/// Prepare the context directory with nothing an earlier turn wrote in
+/// it, as a file left out this time must not stay readable; only its
+/// `.gitignore` stays. Return its path.
+fn fresh_dir(worktree: &Path) -> Result<PathBuf> {
+    let dir = ensure_dir(worktree)?;
+    let entries =
+        std::fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name() == ".gitignore" {
+            continue;
+        }
+        let path = entry.path();
+        let removed = if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        removed.with_context(|| format!("cannot remove {}", path.display()))?;
     }
+    Ok(dir)
 }
 
 /// Prepare the context directory and return its path.
@@ -318,23 +365,20 @@ pub fn write_pr_reviews(dir: &Path, feedback: &[Feedback]) -> Result<()> {
     std::fs::write(dir.join("pr-reviews.md"), content).context("cannot write pr-reviews.md")
 }
 
-const MAX_DIFF_BYTES: usize = 50_000;
+/// The most of a diff the agent's context gets.
+pub(super) const MAX_DIFF_BYTES: usize = 50_000;
 
-pub fn write_pr_diff(dir: &Path, diff: &str) -> Result<()> {
+/// Write `diff`, the start of a diff of `total` bytes.
+pub fn write_pr_diff(dir: &Path, diff: &str, total: usize) -> Result<()> {
     if diff.trim().is_empty() {
-        let _ = std::fs::remove_file(dir.join("pr-diff.md"));
         return Ok(());
     }
-    let body = if diff.len() > MAX_DIFF_BYTES {
-        let end = (0..=MAX_DIFF_BYTES)
+    let body = if total > diff.len() || diff.len() > MAX_DIFF_BYTES {
+        let end = (0..=MAX_DIFF_BYTES.min(diff.len()))
             .rev()
             .find(|i| diff.is_char_boundary(*i))
             .unwrap_or(0);
-        format!(
-            "{}...\n\n(truncated, {} bytes total)\n",
-            &diff[..end],
-            diff.len()
-        )
+        format!("{}...\n\n(truncated, {total} bytes total)\n", &diff[..end])
     } else {
         diff.to_owned()
     };
@@ -469,7 +513,7 @@ mod tests {
     fn truncates_large_diffs() {
         let dir = tempfile::tempdir().unwrap();
         let big = "x".repeat(MAX_DIFF_BYTES + 1000);
-        write_pr_diff(dir.path(), &big).unwrap();
+        write_pr_diff(dir.path(), &big, big.len()).unwrap();
         let content = std::fs::read_to_string(dir.path().join("pr-diff.md")).unwrap();
         assert!(content.contains("truncated"));
         assert!(content.len() < MAX_DIFF_BYTES + 500);
