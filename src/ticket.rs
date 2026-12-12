@@ -130,13 +130,12 @@ pub enum Origin {
 
 /// What a ticket's `number` names, fixed when the ticket is claimed. The
 /// store keeps it in its own column too: an unfinished ticket is unique per
-/// repository, kind and number.
+/// repository, kind and number. Both hold it as [`Kind::name`].
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String", into = "String")]
 pub enum Kind {
     /// An issue of the project's own repository.
     #[default]
-    #[serde(rename = "github")]
     GitHub,
     /// A Jira issue; the ticket's `key` holds its key.
     Jira,
@@ -157,13 +156,15 @@ impl Kind {
         }
     }
 
-    /// How the store's `kind` column names it.
-    pub const fn as_str(&self) -> &'static str {
+    /// How the store names it: `github`, `jira`, `pull_request`, or
+    /// `external:owner/name` in lower case, so that the issues of another
+    /// `tickets_from` repository are other items.
+    pub fn name(&self) -> String {
         match self {
-            Self::GitHub => "github",
-            Self::Jira => "jira",
-            Self::External(_) => "external",
-            Self::PullRequest => "pull_request",
+            Self::GitHub => "github".into(),
+            Self::Jira => "jira".into(),
+            Self::External(repo) => format!("external:{}", repo.to_lowercase()),
+            Self::PullRequest => "pull_request".into(),
         }
     }
 
@@ -172,6 +173,28 @@ impl Kind {
     /// closes only a GitHub issue of its own repository.
     pub const fn stays_open(&self) -> bool {
         matches!(self, Self::Jira | Self::External(_))
+    }
+}
+
+impl From<Kind> for String {
+    fn from(kind: Kind) -> Self {
+        kind.name()
+    }
+}
+
+impl TryFrom<String> for Kind {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        match name.as_str() {
+            "github" => Ok(Self::GitHub),
+            "jira" => Ok(Self::Jira),
+            "pull_request" => Ok(Self::PullRequest),
+            _ => match name.strip_prefix("external:") {
+                Some(repo) if !repo.is_empty() => Ok(Self::External(repo.to_owned())),
+                _ => Err(format!("unknown ticket kind {name:?}")),
+            },
+        }
     }
 }
 
@@ -484,10 +507,11 @@ impl Ticket {
     pub fn subject(&self) -> Subject {
         let n = self.number;
         match &self.kind {
+            Kind::Jira => match &self.key {
+                Some(key) => Subject::Issue(IssueRef::Jira(key.clone())),
+                None => Subject::Issue(IssueRef::GitHub(n)),
+            },
             Kind::GitHub => Subject::Issue(IssueRef::GitHub(n)),
-            Kind::Jira => Subject::Issue(IssueRef::Jira(
-                self.key.clone().unwrap_or_else(|| n.to_string()),
-            )),
             Kind::External(repo) => Subject::Issue(IssueRef::External {
                 repo: repo.clone(),
                 number: n,
@@ -620,6 +644,14 @@ mod tests {
         assert!(!Kind::GitHub.stays_open() && !Kind::PullRequest.stays_open());
     }
 
+    /// A Jira issue has a key: without one, the number is a GitHub issue's.
+    #[test]
+    fn a_jira_ticket_without_a_key_is_a_github_issue() {
+        let keyless = ticket(Kind::Jira, None);
+        assert_eq!(keyless.subject(), Subject::Issue(IssueRef::GitHub(12)));
+        assert_eq!(keyless.reference(), "me/app#12");
+    }
+
     #[test]
     fn kinds_round_trip_and_default_for_old_tickets() {
         for kind in [
@@ -632,6 +664,10 @@ mod tests {
             assert_eq!(serde_json::from_value::<Kind>(json).unwrap(), kind);
         }
         assert_eq!(serde_json::to_value(Kind::GitHub).unwrap(), "github");
+        let tests = Kind::External("Org/Lib".into());
+        assert_eq!(serde_json::to_value(tests).unwrap(), "external:org/lib");
+        assert!(serde_json::from_value::<Kind>("external:".into()).is_err());
+        assert!(serde_json::from_value::<Kind>("gitlab".into()).is_err());
         assert_eq!(
             serde_json::to_value(Kind::PullRequest).unwrap(),
             "pull_request"

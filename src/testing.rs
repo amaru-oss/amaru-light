@@ -666,11 +666,7 @@ impl Fake {
     /// Claim an issue of `me/app`, of the kind the project's issues are.
     pub async fn claim(&self, number: u64) -> Ticket {
         let project = self.svc.settings.project("me/app").unwrap();
-        let issue = Issue {
-            number,
-            title: "Add a feature".into(),
-            ..Issue::default()
-        };
+        let issue = self.forge.lookup(number);
         let kind = crate::ticket::Kind::issues_of(project);
         self.svc
             .store
