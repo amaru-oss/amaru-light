@@ -574,6 +574,76 @@ async fn a_cancel_during_an_agent_turn_is_not_undone_by_the_job() {
     assert!(fake.forge.state().prs.is_empty());
 }
 
+/// Wait until `done`, yielding to the job meanwhile.
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "never {what}");
+        tokio::task::yield_now().await;
+    }
+}
+
+fn stored_state(fake: &Fake, id: i64) -> State {
+    fake.svc.store.get(id).unwrap().unwrap().state
+}
+
+#[tokio::test]
+async fn a_cancel_after_the_pull_request_opened_keeps_it_on_the_ticket() {
+    let fake = Fake::new("").await;
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    fake.forge.state().open_pr_gate = Some(gate.clone());
+    let ticket = fake.claim(1).await;
+    let id = ticket.id;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    let operator = async {
+        until("opened a PR", || !fake.forge.state().prs.is_empty()).await;
+        crate::actions::cancel(&fake.svc, id).unwrap();
+        gate.add_permits(1);
+    };
+    let (driven, ()) = tokio::join!(Box::pin(job.drive()), operator);
+    driven.unwrap();
+    let stored = fake.svc.store.get(id).unwrap().unwrap();
+    assert_eq!(stored.state, State::Cancelled);
+    assert_eq!(stored.pr_number, Some(100));
+    assert_eq!(stored.session_id.as_deref(), Some("sess-1"));
+    let forge = fake.forge.state();
+    let opened = forge
+        .comments
+        .iter()
+        .filter(|(_, c)| c.starts_with("Amaru opened"));
+    assert_eq!(opened.count(), 0);
+    assert!(!forge.labels.contains(&(1, WORKING_LABEL.to_owned())));
+}
+
+#[tokio::test]
+async fn a_stop_for_checks_already_skipped_does_not_cancel() {
+    let fake = Fake::with_project("", "review: {reviewers: [me], self: same_agent}\n").await;
+    let ticket = fake.claim(1).await;
+    let id = ticket.id;
+    let (stop, cancel) = tokio::sync::watch::channel(false);
+    let mut job = Job::new(&fake.svc, ticket, Some(cancel)).unwrap();
+    let operator = async {
+        until("implemented", || {
+            stored_state(&fake, id) == State::Implementing
+        })
+        .await;
+        crate::actions::skip_checks(&fake.svc, id, "op")
+            .await
+            .unwrap();
+        // The scheduler saw the skip and stopped the job, but the job had
+        // already used it up and gone on.
+        until("reviewed", || stored_state(&fake, id) == State::SelfReview).await;
+        stop.send(true).unwrap();
+    };
+    let (driven, ()) = tokio::join!(Box::pin(job.drive()), operator);
+    driven.unwrap();
+    let stored = fake.svc.store.get(id).unwrap().unwrap();
+    assert_ne!(stored.state, State::Cancelled);
+    assert!(stored.state.needs_slot() || stored.state == State::AwaitingReview);
+    assert!(has_event(&fake, &stored, "INTERRUPTED"));
+    assert!(!has_event(&fake, &stored, "CANCELLED"));
+}
+
 #[tokio::test]
 async fn a_silent_agent_is_stopped_and_retried_in_its_session() {
     let fake = Fake::with_project("", "idle_timeout: 1s\n").await;

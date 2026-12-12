@@ -377,6 +377,32 @@ async fn cancelling_the_ticket_cancels_its_run() {
 }
 
 #[tokio::test]
+async fn a_cancel_while_a_workflow_step_runs_lets_go_of_the_issue() {
+    let fake = Fake::new("").await;
+    let id = publish(&fake, &line());
+    map(&fake, "", &id);
+    let ticket = fake.claim(1).await;
+    let ticket_id = ticket.id;
+    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    let operator = async {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while fake.svc.store.get(ticket_id).unwrap().unwrap().state != State::Implementing {
+            assert!(std::time::Instant::now() < deadline, "never implemented");
+            tokio::task::yield_now().await;
+        }
+        actions::cancel(&fake.svc, ticket_id).unwrap();
+    };
+    let (driven, ()) = tokio::join!(Box::pin(job.drive()), operator);
+    driven.unwrap();
+    let stored = fake.svc.store.get(ticket_id).unwrap().unwrap();
+    assert_eq!(stored.state, State::Cancelled);
+    assert_eq!(last_run(&fake, &stored).status, RunStatus::Cancelled);
+    assert!(stored.worktree.is_none());
+    let working = (1, crate::lifecycle::WORKING_LABEL.to_owned());
+    assert!(!fake.forge.state().labels.contains(&working));
+}
+
+#[tokio::test]
 async fn a_restarted_daemon_runs_an_interrupted_step_again() {
     let fake = Fake::new("").await;
     let ticket = run_flow(&fake, &approve_then_b()).await;

@@ -147,7 +147,7 @@ impl Job<'_> {
         }
         loop {
             if self.is_cancelled() {
-                return self.halt();
+                return Box::pin(self.halt()).await;
             }
             let Some(current) = self.svc.store.run(run.id)? else {
                 return Ok(());
@@ -257,7 +257,7 @@ impl Job<'_> {
             }
             Err(e) if e.is::<Cancelled>() || self.is_cancelled() => {
                 store.move_step(step.id, StepStatus::Running, StepStatus::Pending)?;
-                self.halt()?;
+                Box::pin(self.halt()).await?;
                 Ok(Flow::Stop)
             }
             Err(e) => self.after_error(run, graph, step, e),
@@ -395,8 +395,7 @@ impl Job<'_> {
                 release(self.svc, &mut self.ticket).await
             }
             RunStatus::Cancelled if !self.ticket.state.is_terminal() => {
-                self.transition(State::Cancelled)?;
-                release(self.svc, &mut self.ticket).await
+                Box::pin(self.end_cancelled()).await
             }
             RunStatus::Failed => {
                 let why = run
