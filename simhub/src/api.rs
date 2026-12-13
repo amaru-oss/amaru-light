@@ -177,6 +177,8 @@ async fn dispatch(hub: &Hub, req: &Req) -> Result<Option<Answer>> {
         ["user"] if get => (StatusCode::OK, json!({ "login": req.login })),
         ["graphql"] if post => graphql(hub, req),
         ["search", "issues"] if get => search(hub, req),
+        // Newer `gh` releases look for event subscriptions; there are none.
+        ["event-subscriptions"] if get => (StatusCode::OK, json!([])),
         ["repos", owner, name, rest @ ..] => {
             let repo = format!("{owner}/{name}");
             if hub.lock().repo(&repo).is_none() {
