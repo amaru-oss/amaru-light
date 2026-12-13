@@ -121,9 +121,11 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Not skipped, not taken, every dependency already has a pull request
-    /// this issue can stack on, and no existing pull request already
-    /// references this issue.
+    /// Not skipped, not taken, and every dependency already has a pull
+    /// request this issue can stack on. An issue that has a pull request of
+    /// its own is claimed too: its ticket asks a person whether to babysit or
+    /// take over that pull request (`Job::try_adopt_existing`), instead of
+    /// the issue being passed over without a word.
     async fn can_start(&self, project: &ProjectSettings, issue: &Issue) -> Result<bool> {
         let svc = self.svc();
         if !issue.open
@@ -135,10 +137,6 @@ impl Scheduler {
             return Ok(false);
         }
         if skip_by_label_or_history(project, issue, &svc.store)? {
-            return Ok(false);
-        }
-        let existing = svc.forge.prs_for_issue(&project.repo, issue.number).await?;
-        if existing.iter().any(|pr| pr.open) {
             return Ok(false);
         }
         for dependency in &issue.blocked_by {

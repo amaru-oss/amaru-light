@@ -384,9 +384,19 @@ pub struct Ticket {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_pin: Option<Box<SessionPin>>,
     pub pr_number: Option<u64>,
-    /// How an adopted PR is handled. Set only when `origin` is `Adopted`.
+    /// How an adopted PR is handled: chosen by a person when they claim,
+    /// or when the ticket asks them to (`awaiting_mode`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopt_mode: Option<AdoptMode>,
+    /// The pull request a person must choose babysit or takeover for
+    /// before the ticket can go on. The ticket is blocked meanwhile, and
+    /// claiming it again with a mode settles the choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_mode: Option<u64>,
+    /// The pull request a takeover continues, which its own pull request
+    /// supersedes. `pr_number` names the new pull request once it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<u64>,
     pub fix_rounds: u32,
     pub review_rounds: u32,
     /// Feedback handled so far: review and comment ids.

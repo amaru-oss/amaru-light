@@ -389,6 +389,9 @@ impl Store {
         ticket.adopt_mode = Some(pr.adopt_mode);
         ticket.head_ref.clone_from(&pr.head_ref);
         ticket.push_to.clone_from(&pr.push_to);
+        if pr.adopt_mode == crate::ticket::AdoptMode::Takeover {
+            ticket.supersedes = Some(pr.number);
+        }
         let claimed = serde_json::json!({ "origin": pr.origin, "pr": pr.number, "adopt_mode": pr.adopt_mode });
         self.save_with_event(&mut ticket, None, "CLAIMED", &claimed)?;
         Ok(Some(ticket))

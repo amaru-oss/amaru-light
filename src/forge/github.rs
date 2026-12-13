@@ -78,6 +78,7 @@ fn feedback(id: String, kind: FeedbackKind, raw: &Value) -> Feedback {
         path: raw["path"].as_str().map(str::to_owned),
         line: raw["line"].as_u64(),
         node_id: raw["node_id"].as_str().map(str::to_owned),
+        on_pr: None,
     }
 }
 
@@ -635,6 +636,7 @@ impl GitHub {
                 path: None,
                 line: None,
                 node_id: None,
+                on_pr: None,
             })
             .collect())
     }

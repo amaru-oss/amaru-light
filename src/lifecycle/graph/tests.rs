@@ -442,6 +442,7 @@ fn feedback(id: &str) -> crate::forge::Feedback {
         path: Some("feature.txt".into()),
         line: Some(1),
         node_id: Some(format!("node-{id}")),
+        on_pr: None,
     }
 }
 

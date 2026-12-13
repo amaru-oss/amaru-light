@@ -25,12 +25,14 @@ impl Job<'_> {
         if !issue.open {
             return Ok(State::Cancelled);
         }
-        if self.ticket.origin == crate::ticket::Origin::Manual
+        self.choose_goal(&issue.labels);
+        // An analysis changes no code, so a pull request does not stand in
+        // its way; any other claim, manual or autonomous, adopts it.
+        if self.ticket.goal != Goal::Analyze
             && let Some(state) = self.try_adopt_existing(number).await?
         {
             return Ok(state);
         }
-        self.choose_goal(&issue.labels);
         self.ticket.title = issue.title;
         self.ticket.body = issue.body;
         self.ticket.key = issue.key;
@@ -69,36 +71,84 @@ impl Job<'_> {
         Ok(prs.into_iter().find(|pr| pr.open))
     }
 
+    /// Adopt an open pull request that already addresses the issue, the way
+    /// a person chose. The daemon never picks the mode itself: without one,
+    /// or when babysitting needs a push access the daemon lacks, the ticket
+    /// stops and asks.
     async fn try_adopt_existing(&mut self, number: u64) -> Result<Option<State>> {
         let Some(pr) = self.any_pr_for_issue(number).await? else {
             return Ok(None);
         };
+        let reference = self.ticket.reference();
         let Some(mode) = self.ticket.adopt_mode else {
-            return Err(blocked(format!(
-                "PR #{} addresses this issue — choose babysit or takeover \
-                 via the web page or `amaru claim {repo}#{n} --babysit` / `--takeover`",
-                pr.number,
-                repo = self.ticket.repo,
-                n = pr.number,
-            )));
+            return Err(self.ask_for_mode(
+                &pr,
+                format!(
+                    "PR #{n} addresses this issue — choose babysit or takeover on the web \
+                     page, or with `amaru claim {reference} --babysit` / `--takeover`. \
+                     Babysit pushes to its branch; takeover continues it in a new pull request",
+                    n = pr.number,
+                ),
+            ));
         };
-        self.adopt_existing_pr(pr, mode).await.map(Some)
+        let push_to = match mode {
+            crate::ticket::AdoptMode::Takeover => None,
+            crate::ticket::AdoptMode::Babysit => self.babysit_target(&pr).await?,
+        };
+        self.adopt_existing_pr(pr, mode, push_to).await.map(Some)
+    }
+
+    /// Where babysitting `pr` pushes, or a stop that asks a person again
+    /// when the daemon cannot push to its branch.
+    async fn babysit_target(&mut self, pr: &PullRequest) -> Result<Option<String>> {
+        if let Some(push_to) = crate::actions::push_target(self.svc, self.project, pr).await? {
+            return Ok(push_to);
+        }
+        let reason = format!(
+            "cannot babysit PR #{n}: the daemon cannot push to {repo}. Choose takeover with \
+             `amaru claim {reference} --takeover`, or give it write access there and choose \
+             babysit again",
+            n = pr.number,
+            repo = pr.head_repo,
+            reference = self.ticket.reference(),
+        );
+        Err(self.ask_for_mode(pr, reason))
+    }
+
+    /// Stop until a person chooses how to adopt `pr`: claiming the ticket
+    /// again with a mode settles it (`actions::claim`).
+    fn ask_for_mode(&mut self, pr: &PullRequest, reason: String) -> anyhow::Error {
+        self.ticket.adopt_mode = None;
+        self.ticket.awaiting_mode = Some(pr.number);
+        blocked(reason)
     }
 
     async fn adopt_existing_pr(
         &mut self,
-        pr: crate::forge::PullRequest,
+        pr: PullRequest,
         mode: crate::ticket::AdoptMode,
+        push_to: Option<String>,
     ) -> Result<State> {
-        self.log(&format!("adopting existing PR #{}", pr.number));
+        self.log(&format!("adopting existing PR #{} ({mode:?})", pr.number));
         self.ticket.origin = crate::ticket::Origin::Adopted;
         self.ticket.adopt_mode = Some(mode);
+        self.ticket.awaiting_mode = None;
         self.ticket.pr_number = Some(pr.number);
         let branch = format!("{}adopt-{}", self.project.branch_prefix, pr.number);
         self.ticket.branch = Some(branch);
         self.ticket.base = Some(self.project.base_branch.clone());
-        if mode == crate::ticket::AdoptMode::Babysit && !pr.head_ref.is_empty() {
-            self.ticket.head_ref = Some(pr.head_ref.clone());
+        match mode {
+            crate::ticket::AdoptMode::Babysit => {
+                self.ticket.head_ref = Some(pr.head_ref.clone()).filter(|r| !r.is_empty());
+                self.ticket.push_to = push_to;
+            }
+            crate::ticket::AdoptMode::Takeover => {
+                self.ticket.supersedes = Some(pr.number);
+                // `prs_for_issue` finds only pull requests that close the
+                // issue: the work taken over claims to complete it, until an
+                // agent turn reports otherwise.
+                self.ticket.complete = true;
+            }
         }
         self.save()?;
         self.start_adopt_workflow()?;
@@ -117,6 +167,7 @@ impl Job<'_> {
         if !pr.open {
             return Ok(State::Cancelled);
         }
+        self.require_adopt_mode()?;
         let babysit = self.ticket.adopt_mode == Some(crate::ticket::AdoptMode::Babysit);
         if babysit && self.ticket.head_ref.is_none() && !pr.head_ref.is_empty() {
             self.ticket.head_ref = Some(pr.head_ref.clone());
@@ -124,6 +175,21 @@ impl Job<'_> {
         }
         self.start_adopt_workflow()?;
         Ok(State::Preparing)
+    }
+
+    /// An adopted ticket from before babysit and takeover existed has no
+    /// mode, and guessing one could push to someone else's branch or open a
+    /// second pull request: a person decides.
+    fn require_adopt_mode(&self) -> Result<()> {
+        if self.ticket.origin != crate::ticket::Origin::Adopted || self.ticket.adopt_mode.is_some()
+        {
+            return Ok(());
+        }
+        Err(blocked(format!(
+            "{} was adopted before Amaru asked how to adopt a pull request. Cancel this \
+             ticket and claim it again with `--babysit` or `--takeover`",
+            self.ticket.reference()
+        )))
     }
 
     fn start_adopt_workflow(&self) -> Result<()> {
@@ -204,14 +270,7 @@ impl Job<'_> {
         self.svc.workspace.sync(&target).await?;
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
         let path = if self.ticket.origin == crate::ticket::Origin::Adopted {
-            let pr_number = self
-                .ticket
-                .pr_number
-                .context("adopted ticket has no pr_number")?;
-            self.svc
-                .workspace
-                .adopt(&target, &branch, pr_number)
-                .await?
+            self.adopt_worktree(&target, &branch).await?
         } else {
             self.svc
                 .workspace
@@ -224,6 +283,33 @@ impl Job<'_> {
         } else {
             State::Implementing
         })
+    }
+
+    /// A worktree on the adopted pull request's head. The files it changes
+    /// already belong to the change: the agent is not asked whether to keep
+    /// its author's work.
+    async fn adopt_worktree(
+        &mut self,
+        target: &Target,
+        branch: &str,
+    ) -> Result<std::path::PathBuf> {
+        let pr_number = self
+            .ticket
+            .pr_number
+            .context("adopted ticket has no pr_number")?;
+        let worktree = self.svc.workspace.adopt(target, branch, pr_number).await?;
+        let changed = self
+            .svc
+            .workspace
+            .changed(&worktree, &self.base_ref()?)
+            .await?;
+        let files = &mut self.ticket.scope.files;
+        for file in changed {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        Ok(worktree)
     }
 
     pub(super) async fn implement(&mut self) -> Result<State> {
@@ -493,11 +579,14 @@ impl Job<'_> {
         if Box::pin(self.ready_to_push()).await? {
             return Ok(StepEnd::Changed);
         }
+        self.require_adopt_mode()?;
         let target = self.target();
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
         self.ensure_remotes().await?;
         let remote_ref = self.remote_branch()?;
-        self.push_branch(&target, &remote_ref).await?;
+        if let Err(e) = self.push_branch(&target, &remote_ref).await {
+            return Err(self.lost_push_access().await?.unwrap_or(e));
+        }
         self.ticket.rebase_turns = 0;
         self.ticket.scope.turns = 0;
         let is_babysit = self.ticket.adopt_mode == Some(crate::ticket::AdoptMode::Babysit);
@@ -532,6 +621,30 @@ impl Job<'_> {
             self.svc.source.comment(repo, number, &note).await?;
         }
         Ok(StepEnd::Published(pr.number))
+    }
+
+    /// After a failed push, the reason to stop when babysitting a pull
+    /// request the daemon can no longer push to: retrying would fail the
+    /// same way, and only a person can give the access back or choose a
+    /// takeover. None for any other failure.
+    async fn lost_push_access(&self) -> Result<Option<anyhow::Error>> {
+        let babysit = self.ticket.adopt_mode == Some(crate::ticket::AdoptMode::Babysit);
+        let Some(pr_number) = self.ticket.pr_number.filter(|_| babysit) else {
+            return Ok(None);
+        };
+        let pr = self.svc.forge.pr(&self.ticket.repo, pr_number).await?;
+        if crate::actions::push_target(self.svc, self.project, &pr)
+            .await?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        Ok(Some(blocked(format!(
+            "Amaru can no longer push to {repo}, the branch of PR #{pr_number}. Give it write \
+             access there again and unblock this ticket, or cancel it and claim the pull \
+             request with `--takeover`",
+            repo = pr.head_repo,
+        ))))
     }
 
     /// Put the branch in order for the push: history repaired, leftovers
@@ -611,12 +724,18 @@ impl Job<'_> {
     fn pr_body(&self, log: &str) -> String {
         let t = &self.ticket;
         let subject = t.subject();
-        let is_takeover = t.adopt_mode == Some(crate::ticket::AdoptMode::Takeover);
-        let link = if is_takeover {
+        // A takeover of a pull request supersedes it; one that came from an
+        // issue closes the issue as usual, and names the pull request too.
+        let link = if t.number_is_pr() {
             "Supersedes"
         } else {
             subject.closing_word(t.complete)
         };
+        let supersedes = t
+            .supersedes
+            .filter(|_| !t.number_is_pr())
+            .map(|n| format!("\n\nSupersedes #{n}."))
+            .unwrap_or_default();
         let stacked = t
             .stacked_on
             .map(|n| {
@@ -629,7 +748,7 @@ impl Job<'_> {
         let summary = t.summary.clone().unwrap_or_default();
         let decisions = decisions(&t.assumptions);
         format!(
-            "{link} {}{stacked}\n\n## Summary\n{summary}{decisions}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
+            "{link} {}{supersedes}{stacked}\n\n## Summary\n{summary}{decisions}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
             subject.markdown(self.project.jira.as_ref()),
             self.verification(),
         )
