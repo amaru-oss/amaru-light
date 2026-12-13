@@ -209,8 +209,11 @@ export function describe(e: TicketEvent): EventView {
       return v('quiet', `Left ${str(p.what)} out of the agent's context`, {
         detail: str(p.error) || undefined,
       })
+    case 'GUARD_PASSED': {
+      const what = str(p.what) || str(p.input) || 'text'
+      return v('quiet', `${GUARD_WHAT[e.kind]}: ${what}`)
+    }
     case 'GUARD_ALLOWED':
-    case 'GUARD_PASSED':
     case 'GUARD_REJECTED':
     case 'GUARD_ERROR': {
       const what = str(p.what) || str(p.input) || 'text'

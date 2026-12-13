@@ -62,6 +62,16 @@ it('describes the guard and sign-in events', () => {
   expect(describe(event('AGENT_RETRY', { notice: 'rate limited' })).text).toContain('rate limited')
 })
 
+it('keeps GUARD_PASSED quiet so the verbose switch hides it', () => {
+  expect(describe(event('GUARD_PASSED', { what: 'issue body' }))).toMatchObject({
+    tone: 'quiet',
+    text: 'Passed the guard: issue body',
+  })
+  // The other guard events stay loud enough to show by default.
+  expect(describe(event('GUARD_ALLOWED', { what: 'issue body' })).tone).toBe('guard')
+  expect(describe(event('GUARD_ERROR', { what: 'issue body', error: 'oom' })).tone).toBe('bad')
+})
+
 it('describes context left out of a turn', () => {
   const v = describe(event('CONTEXT_SKIPPED', { what: 'referenced issue #2', error: 'Not Found' }))
   expect(v).toMatchObject({
