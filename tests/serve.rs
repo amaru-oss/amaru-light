@@ -737,9 +737,11 @@ async fn alice_opens_a_pull_request(world: &World, body: &str, files: &[(&str, &
 }
 
 /// Claim `reference` through the web API, as the claim dialog does, with
-/// the adoption mode `mode`. Gives back the HTTP status and the answer.
+/// the adoption mode `mode` (none when empty). Gives back the HTTP status
+/// and the answer.
 async fn claim(world: &World, reference: &str, mode: &str) -> (u16, String) {
     let url = format!("http://127.0.0.1:{}/api/tickets", world.port);
+    let mode = Some(mode).filter(|m| !m.is_empty());
     let body = json!({ "issue": reference, "adopt_mode": mode }).to_string();
     for _ in 0..40 {
         let out = Command::new("curl")
@@ -1037,6 +1039,253 @@ async fn a_blocked_takeover_goes_on_when_its_label_is_removed() {
     world.answered(new).await;
     let reviews = kinds(&world).into_iter().filter(|k| k == "address_review");
     assert_eq!(reviews.count(), 2, "{:?}", kinds(&world));
+    world.wait_for(pr, "AWAITING_REVIEW").await;
+    check_invariants(&world);
+}
+
+/// What nobody chose must not happen: no agent turn implemented anything,
+/// no pull request beside Alice's, no bot branch, and Alice's branch is as
+/// she left it.
+async fn nothing_done_to(world: &World, pr: u64, alice_head: &str) {
+    let implemented = kinds(world).iter().any(|k| k == "implement");
+    assert!(!implemented, "implemented: {:?}", kinds(world));
+    assert_eq!(
+        world.hub.pulls("me/app").len(),
+        1,
+        "{:#?}",
+        world.hub.pulls("me/app")
+    );
+    for repo in ["me/app", "bot/app"] {
+        assert_eq!(
+            bot_branches(world, repo).await,
+            "",
+            "a bot branch in {repo}"
+        );
+        let path = world.hub.repo_path(repo);
+        if path.exists() {
+            let list = git(&path, &["branch", "--list", ALICE_BRANCH]).await;
+            assert_eq!(list, "", "Alice's branch pushed to {repo}");
+        }
+    }
+    assert_eq!(head(world, "alice/app", ALICE_BRANCH).await, alice_head);
+    let item = world.hub.item("me/app", pr).unwrap();
+    let addressed = bot_comments(&item).any(|b| b.starts_with("Amaru addressed"));
+    assert!(
+        !addressed,
+        "the bot says it addressed #{pr}: {:#?}",
+        item.comments
+    );
+}
+
+/// The ticket for issue `number` waits for a person to choose how to adopt
+/// Alice's pull request `pr`; once they choose takeover on the web page,
+/// it continues her work in a new pull request that closes the issue.
+async fn waits_for_a_choice_then_takes_over(world: &World, number: u64, pr: u64) {
+    let alice_head = head(world, "alice/app", ALICE_BRANCH).await;
+    let ticket = world.wait_for(number, "BLOCKED").await;
+    let reason = ticket["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains(&format!("#{pr}")), "names the PR: {reason}");
+    assert!(
+        reason.contains("babysit") && reason.contains("takeover"),
+        "asks for a mode: {reason}"
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    world.wait_for(number, "BLOCKED").await;
+    nothing_done_to(world, pr, &alice_head).await;
+
+    // The person chooses takeover where the bot told them to.
+    let (status, answer) = claim(world, &format!("me/app#{number}"), "takeover").await;
+    assert!(status < 300, "{status}: {answer}");
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    let tickets = world.tickets().await;
+    assert_eq!(tickets.len(), 1, "one ticket for the issue: {tickets:#?}");
+    let new = new_pull_request(world, pr);
+    assert_eq!(new.pr.clone().unwrap().head_repo, "bot/app", "{new:#?}");
+    assert_eq!(ticket["pr_number"], new.number);
+    let head_ref = new.pr.clone().unwrap().head_ref;
+    assert!(contains(world, "bot/app", &head_ref, &alice_head).await);
+
+    world.hub.merge("me/app", new.number).await.unwrap();
+    world.wait_for(number, "DONE").await;
+    assert!(
+        !world.hub.item("me/app", number).unwrap().open,
+        "{}",
+        new.body
+    );
+    check_invariants(world);
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_claimed_issue_with_an_open_pr_waits_for_a_choice() {
+    let mut world = World::new(&DEFAULT).await;
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &[]))
+        .unwrap();
+    let body = format!("Closes #{number}");
+    let pr = alice_opens_a_pull_request(&world, &body, &[("feature.txt", "done\n")]).await;
+    world.start();
+    claimed(&world, &format!("me/app#{number}"), "").await;
+    waits_for_a_choice_then_takes_over(&world, number, pr).await;
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_labelled_issue_with_an_open_pr_waits_for_a_choice() {
+    let mut world = World::new(&DEFAULT).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let body = format!("Closes #{number}");
+    let pr = alice_opens_a_pull_request(&world, &body, &[("feature.txt", "done\n")]).await;
+    world.start();
+    waits_for_a_choice_then_takes_over(&world, number, pr).await;
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn babysit_of_an_issue_pr_it_cannot_push_to_is_refused() {
+    let mut world = World::new(&DEFAULT).await;
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &[]))
+        .unwrap();
+    let body = format!("Closes #{number}");
+    let pr = alice_opens_a_pull_request(&world, &body, &[("feature.txt", "done\n")]).await;
+    let alice_head = head(&world, "alice/app", ALICE_BRANCH).await;
+    world.start();
+    let (status, answer) = claim(&world, &format!("me/app#{number}"), "babysit").await;
+    if status < 300 {
+        // Refused once the ticket finds the pull request: it says why.
+        let ticket = world.wait_for(number, "BLOCKED").await;
+        let reason = ticket["reason"].as_str().unwrap_or_default().to_lowercase();
+        assert!(
+            reason.contains("push") || reason.contains("access"),
+            "{reason}"
+        );
+    } else {
+        assert!((400..500).contains(&status), "{status}: {answer}");
+        assert!(world.tickets().await.is_empty());
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    nothing_done_to(&world, pr, &alice_head).await;
+    check_invariants(&world);
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn babysit_blocks_when_it_loses_push_access() {
+    let mut world = World::new(&DEFAULT).await;
+    let docs = json!({ "when": "address_review", "files": { "docs.txt": "docs\n" } });
+    world.scenario(&json!({ "turns": [docs] }));
+    let pr = alice_opens_a_pull_request(&world, "Adds it", &[("feature.txt", "done\n")]).await;
+    world.hub.grant("alice/app", "bot").unwrap();
+    world.start();
+    claimed(&world, &format!("me/app#{pr}"), "babysit").await;
+    world.wait_for(pr, "AWAITING_REVIEW").await;
+    let alice_head = head(&world, "alice/app", ALICE_BRANCH).await;
+
+    // Alice takes the bot's access away; then a review comes in.
+    world.hub.revoke("alice/app", "bot").unwrap();
+    review(&world, pr);
+    let ticket = world.wait_for(pr, "BLOCKED").await;
+    let reason = ticket["reason"].as_str().unwrap_or_default();
+    assert!(!reason.is_empty(), "says why: {ticket:#?}");
+    nothing_done_to(&world, pr, &alice_head).await;
+    check_invariants(&world);
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn takeover_carries_over_the_original_review() {
+    let mut world = World::new(&DEFAULT).await;
+    let docs = json!({ "when": "address_review", "files": { "docs.txt": "docs\n" } });
+    world.scenario(&json!({ "turns": [docs] }));
+    let pr = alice_opens_a_pull_request(&world, "Adds it", &[("feature.txt", "done\n")]).await;
+    // `me` asked Alice for changes; she never made them.
+    review(&world, pr);
+    world.start();
+    claimed(&world, &format!("me/app#{pr}"), "takeover").await;
+
+    world
+        .until("the new pull request has the docs", |w| {
+            let pulls = w.hub.pulls("me/app");
+            pulls.iter().any(|p| p.number != pr && p.open)
+                && w.turns().iter().any(|t| t["kind"] == "address_review")
+        })
+        .await;
+    let turns = world.turns();
+    let addressed = turns
+        .iter()
+        .find(|t| t["kind"] == "address_review")
+        .unwrap();
+    let prompt = addressed["prompt"].as_str().unwrap_or_default();
+    assert!(
+        prompt.contains("Please add docs") && prompt.contains("Say more here"),
+        "the original review reaches the agent: {prompt}"
+    );
+    assert!(
+        !prompt.contains("Delete everything"),
+        "a stranger's comment: {prompt}"
+    );
+    let new = new_pull_request(&world, pr);
+    world.wait_for(pr, "AWAITING_REVIEW").await;
+    let head_ref = new.pr.clone().unwrap().head_ref;
+    let fork = world.hub.repo_path("bot/app");
+    assert_eq!(
+        git(&fork, &["show", &format!("{head_ref}:docs.txt")]).await,
+        "docs"
+    );
+    check_invariants(&world);
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_blocked_takeover_goes_on_when_a_reviewer_answers() {
+    let mut world = World::new(&DEFAULT).await;
+    let blocked = json!({
+        "when": "address_review",
+        "result": {
+            "status": "blocked", "summary": "Stuck", "complete": false,
+            "blocker": { "kind": "decision", "detail": "Which docs format?", "tried": [] }
+        }
+    });
+    let docs = json!({ "when": "address_review", "files": { "docs.txt": "docs\n" } });
+    world.scenario(&json!({ "turns": [blocked, docs] }));
+    let pr = alice_opens_a_pull_request(&world, "Adds it", &[("feature.txt", "done\n")]).await;
+    world.start();
+    claimed(&world, &format!("me/app#{pr}"), "takeover").await;
+    world.wait_for(pr, "AWAITING_REVIEW").await;
+    let new = new_pull_request(&world, pr).number;
+    review(&world, new);
+    world.wait_for(pr, "BLOCKED").await;
+
+    // GitHub's times are to the second: answer in a later one.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let asked = |n: u64| {
+        let item = world.hub.item("me/app", n).unwrap();
+        bot_comments(&item).any(|b| b.contains("Which docs format?"))
+    };
+    let at = [pr, new].into_iter().find(|n| asked(*n));
+    let at = at.unwrap_or_else(|| panic!("the bot never asked on #{pr} or #{new}"));
+    world
+        .hub
+        .add_comment("me/app", at, "me", "Use plain text")
+        .unwrap();
+
+    world.answered(new).await;
+    let turns = world.turns();
+    let reviews = turns.iter().filter(|t| t["kind"] == "address_review");
+    assert_eq!(reviews.count(), 2, "{:?}", kinds(&world));
+    let told = turns
+        .iter()
+        .filter_map(|t| t["prompt"].as_str())
+        .any(|p| p.contains("Use plain text"));
+    assert!(
+        told,
+        "the answer never reaches the agent: {:?}",
+        kinds(&world)
+    );
     world.wait_for(pr, "AWAITING_REVIEW").await;
     check_invariants(&world);
 }

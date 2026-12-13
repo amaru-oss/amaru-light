@@ -17,6 +17,8 @@ pub struct Comment {
     pub line: Option<u64>,
     /// For a reply to a line comment: the comment it answers.
     pub in_reply_to: Option<u64>,
+    /// When it was written, RFC 3339; simhub sets it when it is added.
+    pub created_at: String,
 }
 
 /// What makes an issue a pull request.
@@ -237,9 +239,37 @@ pub fn comment_json(comment: &Comment, prefix: &str) -> Value {
         "path": comment.path,
         "line": comment.line,
         "in_reply_to_id": comment.in_reply_to,
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
+        "created_at": written(comment),
+        "updated_at": written(comment),
     })
+}
+
+fn written(comment: &Comment) -> &str {
+    if comment.created_at.is_empty() {
+        "2026-01-01T00:00:00Z"
+    } else {
+        &comment.created_at
+    }
+}
+
+/// The time now, as GitHub writes it: RFC 3339 in UTC, to the second.
+pub fn now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    let (hour, minute, second) = (rest / 3600, rest % 3600 / 60, rest % 60);
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 /// The issue numbers a pull request body closes in its own repository:
