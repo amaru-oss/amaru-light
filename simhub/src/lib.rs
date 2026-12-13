@@ -233,13 +233,12 @@ impl Simhub {
         api::clone_fork(&self.hub, upstream, &format!("{owner}/{name}")).await
     }
 
-    /// As `user`, push `files` to a new branch `head_ref` of `head_repo`,
-    /// started from its `main`, and open a pull request from it on `repo`.
-    /// Gives back its number.
+    /// As the author of `pull`, push `files` to a new branch `head_ref` of
+    /// `head_repo`, started from its `main`, and open a pull request from it
+    /// on `repo`. Gives back its number.
     pub async fn open_pull(
         &self,
         repo: &str,
-        user: &str,
         head: (&str, &str),
         pull: Item,
         files: &[(&str, &str)],
@@ -250,14 +249,13 @@ impl Simhub {
             .remotes
             .join(format!(".pull-{}", head_repo.replace('/', "-")));
         let bare = self.hub.path(head_repo);
-        let message = format!("{user}: {}", pull.title);
-        git::push_new_branch(&work, &bare, "main", head_ref, files, &message).await?;
+        let message = format!("{}: {}", pull.user, pull.title);
+        git::push_new_branch(&work, &bare, head_ref, files, &message).await?;
         let mut state = self.hub.lock();
         let r = state.repo_mut(repo).context("no such repository")?;
         let number = r.next_number();
         r.items.push(Item {
             number,
-            user: user.into(),
             open: true,
             pr: Some(Pr {
                 head_repo: head_repo.into(),
