@@ -142,8 +142,27 @@ Adoption has two modes (`AdoptMode`):
 
 Babysit pushes to the PR's original head branch, so the existing pull
 request receives the work. It requires write access to the head
-repository. Takeover works on a bot-owned branch and opens its own pull
-request, referencing the original.
+repository: without it, babysit is refused when a pull request is claimed,
+and a ticket that would babysit an issue's pull request blocks and asks
+again. A push that fails because the access is gone blocks the ticket too,
+instead of retrying.
+
+Takeover works on a bot-owned branch and opens its own pull request. Its
+body supersedes the original (`Ticket::supersedes`); a takeover that came
+from an issue also closes the issue, as the pull request it continues
+claimed to. While the original stays open, its unresolved review is
+carried over to the new pull request, and the answers go back to the
+original, where the review was left.
+
+The daemon never chooses a mode itself. A ticket whose issue already has
+an open pull request, claimed by a person or picked up by label or
+milestone, blocks and names the pull request (`Ticket::awaiting_mode`).
+Claiming it again with a mode, from the claim dialog or with
+`amaru claim … --babysit` / `--takeover`, settles the choice and lets it go
+on. A ticket adopted before modes existed blocks with a reason rather than
+guessing one. The files the adopted pull request already changes count as
+part of the change, so the agent is not asked whether to keep its author's
+work.
 
 ### Ticket origins
 
@@ -157,9 +176,11 @@ A ticket enters the queue through one of four origins (`Origin` in
 | `Autonomous` | Picked up by label (`intake.label`) |
 | `Adopted` | An existing pull request the daemon takes over |
 
-When a manually claimed issue already has an open PR that the daemon can
-push to, the ticket auto-adopts it and switches to the Adopt workflow.
-Autonomous and milestone pickups do not auto-adopt.
+When an issue already has an open PR that closes it, its ticket adopts
+that PR in the mode a person chose and switches to the Adopt workflow;
+without a choice, it blocks and asks (see above). This holds for every
+origin, so a labelled issue with a pull request is not passed over in
+silence. Analysis tickets change no code and ignore the pull request.
 
 ### What a ticket works on
 

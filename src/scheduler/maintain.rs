@@ -32,6 +32,9 @@ impl Scheduler {
         issue: &crate::forge::Issue,
     ) -> Result<()> {
         match ticket.state {
+            // Only a choice of mode lets it go on (`actions::claim`): going
+            // on without one would only ask again.
+            State::Blocked if ticket.awaiting_mode.is_some() => self.clean_up(ticket.clone()).await,
             State::Blocked if self.answered(ticket).await? => Ok(()),
             State::Blocked
                 if ticket.labels.iter().any(|l| l == BLOCKED_LABEL)
@@ -55,17 +58,21 @@ impl Scheduler {
     }
 
     async fn maintain_adopted(&self, mut ticket: Ticket) -> Result<()> {
-        let pr_number = ticket.pr_number.unwrap_or(ticket.number);
+        let pr_number = match ticket.pr_number {
+            Some(n) => n,
+            None if ticket.number_is_pr() => ticket.number,
+            None => anyhow::bail!("{}: adopted without a pull request", ticket.reference()),
+        };
         let pr = self.svc().forge.pr(&ticket.repo, pr_number).await?;
         if !pr.open {
             return self.closed(ticket).await;
         }
+        let label_removed = ticket.state == State::Blocked
+            && ticket.labels.iter().any(|l| l == BLOCKED_LABEL)
+            && !self.still_labelled(&ticket, BLOCKED_LABEL).await?;
         match ticket.state {
             State::Blocked if self.answered(&ticket).await? => Ok(()),
-            State::Blocked
-                if ticket.labels.iter().any(|l| l == BLOCKED_LABEL)
-                    && !self.pr_has_label(&ticket, pr_number, BLOCKED_LABEL).await =>
-            {
+            State::Blocked if label_removed => {
                 unblock(&mut ticket);
                 log(&format!("{} unblocked", ticket.reference()));
                 self.svc().store.save(&mut ticket)
@@ -80,14 +87,18 @@ impl Scheduler {
         }
     }
 
-    async fn pr_has_label(&self, ticket: &Ticket, pr_number: u64, label: &str) -> bool {
-        self.svc()
-            .forge
-            .pr_labels(&ticket.repo, pr_number)
-            .await
-            .unwrap_or_default()
-            .iter()
-            .any(|l| l.eq_ignore_ascii_case(label))
+    /// Whether `label` is still on the item the ticket labels: its own
+    /// number, as `try_label` writes it, whichever pull request the ticket
+    /// tracks now. A pull request's labels come from the forge, since the
+    /// ticket source only reads issues.
+    async fn still_labelled(&self, ticket: &Ticket, label: &str) -> Result<bool> {
+        let svc = self.svc();
+        let labels = if ticket.number_is_pr() {
+            svc.forge.pr_labels(&ticket.repo, ticket.number).await?
+        } else {
+            svc.source.issue(&ticket.repo, ticket.number).await?.labels
+        };
+        Ok(labels.iter().any(|l| l.eq_ignore_ascii_case(label)))
     }
 
     /// Queue a waiting ticket again once what it waits for is there.

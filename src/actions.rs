@@ -81,21 +81,29 @@ pub struct ClaimOpts<'a> {
 ///
 /// `adopt_mode` selects babysit or takeover when the reference is a PR.
 /// When `None` and the reference is a PR, the claim is refused: the
-/// caller must ask the user to choose.
-#[allow(clippy::too_many_lines)]
+/// caller must ask the user to choose. Claiming a ticket that waits for
+/// that choice (`Ticket::awaiting_mode`) with a mode settles it.
 pub async fn claim(svc: &Services, reference: &str, opts: ClaimOpts<'_>) -> Result<Claimed> {
     let r = resolve_ref(svc, reference)?;
-    let agent = opts.agent.map(|a| known_agent(svc, a)).transpose()?;
-    if let Some(existing) = claimed_already(svc, &r)? {
-        return Ok(Claimed::Exists(existing));
+    if let Some(agent) = opts.agent {
+        known_agent(svc, agent)?;
     }
+    if let Some(existing) = claimed_already(svc, &r)? {
+        return Box::pin(claimed_again(svc, existing, opts.adopt_mode)).await;
+    }
+    Box::pin(claim_new(svc, &r, &opts)).await
+}
+
+/// Claim what nothing claimed yet: the pull request, or the issue.
+async fn claim_new(svc: &Services, r: &Ref<'_>, opts: &ClaimOpts<'_>) -> Result<Claimed> {
+    let agent = opts.agent.map(|a| known_agent(svc, a)).transpose()?;
     if r.hint == RefHint::PullRequest {
         let pr_result = claim_pr(svc, r.project, r.number, agent, opts.adopt_mode).await;
         if !is_not_found(&pr_result) {
             return wake_on_queued(svc, pr_result);
         }
     }
-    let result = match try_issue(svc, r.project, r.number, &opts, agent).await {
+    let result = match try_issue(svc, r.project, r.number, opts, agent).await {
         IssueResult::Claimed(c) => Ok(*c),
         IssueResult::Closed => bail!("{} is closed", r.project.issue_name(r.number)),
         IssueResult::NotFound(_) if r.hint != RefHint::PullRequest => {
@@ -121,6 +129,27 @@ fn claimed_already(svc: &Services, r: &Ref<'_>) -> Result<Option<Ticket>> {
         }
     }
     Ok(None)
+}
+
+/// A claim of something that already has a ticket. With a mode, it settles
+/// how a blocked ticket adopts the pull request it asked about, and lets it
+/// go on. Only a ticket that asked (`awaiting_mode`) changes: one already
+/// adopted keeps its mode.
+async fn claimed_again(
+    svc: &Services,
+    mut ticket: Ticket,
+    mode: Option<AdoptMode>,
+) -> Result<Claimed> {
+    let Some(mode) = mode.filter(|_| ticket.awaiting_mode.is_some()) else {
+        return Ok(Claimed::Exists(ticket));
+    };
+    if ticket.state != State::Blocked {
+        return Ok(Claimed::Exists(ticket));
+    }
+    ticket.adopt_mode = Some(mode);
+    ticket.awaiting_mode = None;
+    let ticket = reopen(svc, ticket).await?;
+    Ok(Claimed::Queued(ticket))
 }
 
 fn wake_on_queued(svc: &Services, result: Result<Claimed>) -> Result<Claimed> {
@@ -237,7 +266,10 @@ async fn resolve_title(svc: &Services, repo: &str, pr_number: u64) -> String {
     .unwrap_or_else(|| format!("PR #{pr_number}"))
 }
 
-async fn push_target(
+/// Where babysitting `pr` pushes: `Some(None)` to the project's own push
+/// repository, `Some(Some(repo))` to the contributor's repository, and
+/// `None` when the daemon cannot push to the pull request's branch.
+pub(crate) async fn push_target(
     svc: &Services,
     project: &ProjectSettings,
     pr: &crate::forge::PullRequest,

@@ -95,6 +95,7 @@ async fn replies_in_line_threads_and_encodes_labels() {
         path: None,
         line: None,
         node_id: Some("PRRC_3".into()),
+        on_pr: None,
     };
     gh.reply("org/app", 30, &line, "done").await.unwrap();
     gh.react(&line, Reaction::Eyes).await.unwrap();

@@ -695,14 +695,34 @@ fn external_pr(number: u64) -> crate::forge::PullRequest {
 }
 
 #[tokio::test]
-async fn skips_an_issue_that_already_has_an_external_pull_request() {
+async fn asks_how_to_adopt_the_pull_request_of_a_claimed_issue() {
     let fake = Fake::new("").await;
     fake.forge.update_issue(1, |_| {});
     fake.forge.update_issue(2, |_| {});
     fake.forge.state().external_prs.push((1, external_pr(50)));
     let scheduler = scheduler(&fake, Intake::Autonomous);
     settle(&scheduler).await;
-    assert_eq!(states(&fake), [(2, State::AwaitingReview)]);
+    assert_eq!(
+        states(&fake),
+        [(1, State::Blocked), (2, State::AwaitingReview)]
+    );
+    let asked = fake.svc.store.unfinished().unwrap();
+    let asked = asked.iter().find(|t| t.number == 1).unwrap();
+    assert_eq!(asked.awaiting_mode, Some(50));
+    // It says how to choose, and only a choice lets it go on: more polls
+    // neither unblock it nor ask again.
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake)[0], (1, State::Blocked));
+    let comments = fake.forge.state().comments.clone();
+    let stopped: Vec<&String> = comments
+        .iter()
+        .filter(|(n, c)| *n == 1 && c.starts_with("Amaru stopped"))
+        .map(|(_, c)| c)
+        .collect();
+    assert_eq!(stopped.len(), 1, "{comments:#?}");
+    assert!(stopped[0].contains("--takeover"), "{}", stopped[0]);
+    assert!(!stopped[0].contains("Remove the"), "{}", stopped[0]);
 }
 
 #[tokio::test]
@@ -791,6 +811,7 @@ fn review_feedback(id: &str) -> Feedback {
         path: Some("feature.txt".into()),
         line: Some(1),
         node_id: None,
+        on_pr: None,
     }
 }
 

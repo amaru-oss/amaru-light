@@ -31,14 +31,19 @@ export interface ResolvedRef {
   closes?: number[]
   /** Open PR numbers that reference this issue with a closing keyword. */
   existing_prs?: number[]
-  /** Whether the daemon can adopt at least one of existing_prs. */
+  /** Whether the daemon can push to at least one of existing_prs, so it can babysit it. */
   can_adopt?: boolean
   /** True when the PR author is not the account the daemon pushes as. */
   external?: boolean
   /** Whether repo maintainers can push to the PR's head branch. */
   maintainer_can_modify?: boolean
   /** An unfinished ticket that already covers this issue or PR. */
-  existing_ticket?: { id: number; state: string }
+  existing_ticket?: {
+    id: number
+    state: string
+    /** The PR the ticket waits for a person to choose babysit or takeover for. */
+    awaiting_mode?: number
+  }
 }
 export type FeedbackKind = 'review' | 'line_comment' | 'comment' | 'failed_check' | 'conflict'
 
@@ -82,6 +87,8 @@ export interface Ticket {
   session_agent: string | null
   pr_number: number | null
   adopt_mode: AdoptMode | null
+  awaiting_mode?: number | null
+  supersedes?: number | null
   fix_rounds: number
   review_rounds: number
   blocked_at: string | null

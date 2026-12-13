@@ -319,6 +319,14 @@ const resolveResponses: Record<string, ResolvedRef> = {
     existing_prs: [250],
     can_adopt: true,
   },
+  [`${REPO}#202`]: {
+    kind: 'issue',
+    title: 'Document the webhook retry policy',
+    author: 'octocat',
+    open: true,
+    existing_prs: [251],
+    existing_ticket: { id: 7, state: 'BLOCKED', awaiting_mode: 251 },
+  },
   [`${REPO}#260`]: {
     kind: 'pull_request',
     title: 'Fix flaky test in CI',

@@ -27,6 +27,11 @@ const SCREENS: Screen[] = [
     setup: (page) => openClaimDialog(page, 'acme/widgets#201'),
   },
   {
+    name: 'claim-awaiting-mode',
+    path: '/',
+    setup: (page) => openClaimDialog(page, 'acme/widgets#202'),
+  },
+  {
     name: 'claim-external',
     path: '/',
     setup: (page) => openClaimDialog(page, 'acme/widgets#260'),

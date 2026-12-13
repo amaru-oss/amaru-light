@@ -67,10 +67,12 @@ export function ClaimDialog({
 
   const isPr = resolved?.kind === 'pull_request'
   const isExternal = isPr && resolved.external
-  const hasExistingPr = !isPr && resolved?.can_adopt && (resolved.existing_prs?.length ?? 0) > 0
+  const hasExistingPr = !isPr && (resolved?.existing_prs?.length ?? 0) > 0
   const showAdoptMode = isPr || hasExistingPr
-
-  const canBabysit = isPr ? resolved.maintainer_can_modify || !isExternal : hasExistingPr
+  // Babysit pushes to the pull request's own branch, so it needs access there.
+  const canBabysit = isPr ? resolved.maintainer_can_modify || !isExternal : !!resolved?.can_adopt
+  // A ticket that waits for a person to choose a mode takes the choice here.
+  const awaitingMode = resolved?.existing_ticket?.awaiting_mode
 
   const form = useForm({
     defaultValues: { issue: '', agent: '', analyze: false, adopt_mode: '' as '' | AdoptMode },
@@ -262,7 +264,7 @@ export function ClaimDialog({
                     </button>
                   </span>
                 ))}
-                . Choose an adoption mode below, or claim the issue to implement from scratch.
+                . Choose how to adopt it below.
               </p>
             </div>
           ) : null}
@@ -292,7 +294,23 @@ export function ClaimDialog({
               </p>
             </div>
           ) : null}
-          {resolved?.existing_ticket ? (
+          {resolved?.existing_ticket && awaitingMode ? (
+            <div className="flex gap-2.5 rounded-md border border-info/40 bg-info/5 p-3 text-body-sm">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-info" />
+              <p>
+                <Link
+                  to="/tickets/$id"
+                  params={{ id: resolved.existing_ticket.id }}
+                  className="font-medium underline underline-offset-2"
+                  onClick={() => handleOpenChange(false)}
+                >
+                  Ticket {resolved.existing_ticket.id}
+                </Link>{' '}
+                waits for you to choose how to adopt PR #{awaitingMode}. Choosing goes on with it.
+              </p>
+            </div>
+          ) : null}
+          {resolved?.existing_ticket && !awaitingMode ? (
             <div className="flex gap-2.5 rounded-md border border-warning/40 bg-warning/5 p-3 text-body-sm">
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
               <p>
@@ -391,7 +409,7 @@ export function ClaimDialog({
               {([canSubmit, submitting, adoptMode]) => {
                 const needsResolve = !resolved && !resolving
                 const needsAdoptMode = showAdoptMode && !adoptMode
-                const duplicate = !!resolved?.existing_ticket
+                const duplicate = !!resolved?.existing_ticket && !awaitingMode
                 const blocked =
                   !canSubmit ||
                   submitting ||
@@ -402,7 +420,7 @@ export function ClaimDialog({
                 return (
                   <Button type="submit" variant="primary" disabled={blocked}>
                     {submitting ? <LoaderCircle className="animate-spin" /> : null}
-                    {isPr ? 'Adopt' : 'Claim'}
+                    {awaitingMode ? 'Choose' : isPr ? 'Adopt' : 'Claim'}
                   </Button>
                 )
               }}

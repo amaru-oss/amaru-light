@@ -111,6 +111,11 @@ pub struct Feedback {
     /// GitHub's global id of the review or comment, used to react to it.
     #[serde(default)]
     pub node_id: Option<String>,
+    /// The pull request it was left on, when that is not the one the ticket
+    /// tracks: a takeover carries over the review its original pull request
+    /// still waits on, and answers it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_pr: Option<u64>,
 }
 
 /// The emoji the daemon puts on feedback it picks up.
@@ -166,7 +171,8 @@ pub struct ResolvedRef {
     /// Open PR numbers that reference this issue with a closing keyword.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub existing_prs: Vec<u64>,
-    /// Whether the daemon can adopt at least one of `existing_prs`.
+    /// Whether the daemon can push to at least one of `existing_prs`, so
+    /// it can babysit it; any of them can be taken over.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub can_adopt: bool,
     /// True when the PR author is not the account the daemon pushes as.
@@ -186,6 +192,10 @@ pub struct ResolvedRef {
 pub struct ExistingTicket {
     pub id: i64,
     pub state: String,
+    /// The pull request the ticket waits for a person to choose babysit or
+    /// takeover for: claiming with a mode settles it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awaiting_mode: Option<u64>,
 }
 
 #[async_trait]
@@ -289,10 +299,10 @@ pub trait Forge: Send + Sync {
     }
     /// Labels on a pull request. Used by `maintain_adopted` instead of
     /// `TicketSource::issue`, which rejects PR numbers on plain GitHub
-    /// projects.
+    /// projects. A forge that cannot tell fails: no labels would read as a
+    /// person removing `amaru:blocked`, and unblock the ticket.
     async fn pr_labels(&self, repo: &str, pr_number: u64) -> Result<Vec<String>> {
-        let _ = (repo, pr_number);
-        Ok(Vec::new())
+        anyhow::bail!("this forge cannot read the labels of {repo}#{pr_number}")
     }
 }
 

@@ -76,6 +76,7 @@ fn conflict(ticket: &Ticket, pr: &PullRequest) -> Option<Feedback> {
         path: None,
         line: None,
         node_id: None,
+        on_pr: None,
     })
 }
 
@@ -87,8 +88,34 @@ async fn pending(
 ) -> Result<Vec<Feedback>> {
     let mut all = svc.forge.feedback(&ticket.repo, pr).await?;
     all.extend(conflict(ticket, pr));
+    all.extend(carried_over(svc, ticket, pr).await?);
     let bot = svc.settings.daemon.bot_login.as_deref();
     Ok(actionable(project, bot, ticket, all))
+}
+
+/// The review a takeover's original pull request still waits on: what
+/// people asked of it is asked of the new one. Only while the original is
+/// open, and only reviews and comments: its checks and conflicts were about
+/// a branch the takeover replaced. Costs five GitHub calls per poll (the
+/// pull request, its reviews, line comments, comments and checks) until the
+/// original closes.
+async fn carried_over(svc: &Services, ticket: &Ticket, pr: &PullRequest) -> Result<Vec<Feedback>> {
+    let Some(original) = ticket.supersedes.filter(|n| *n != pr.number) else {
+        return Ok(Vec::new());
+    };
+    let old = svc.forge.pr(&ticket.repo, original).await?;
+    if !old.open {
+        return Ok(Vec::new());
+    }
+    let feedback = svc.forge.feedback(&ticket.repo, &old).await?;
+    Ok(feedback
+        .into_iter()
+        .filter(|f| !matches!(f.kind, FeedbackKind::FailedCheck | FeedbackKind::Conflict))
+        .map(|f| Feedback {
+            on_pr: Some(original),
+            ..f
+        })
+        .collect())
 }
 
 /// React to feedback the agent will act on, so the reviewer sees it is being
@@ -396,7 +423,8 @@ impl Job<'_> {
         let repo = &self.ticket.repo;
         for item in &round.feedback {
             if let Some(reply) = round.replies.iter().find(|r| r.thread_id == item.id) {
-                self.svc.forge.reply(repo, pr, item, &reply.body).await?;
+                let on = item.on_pr.unwrap_or(pr);
+                self.svc.forge.reply(repo, on, item, &reply.body).await?;
             }
         }
         let summary = self.ticket.summary.clone().unwrap_or_default();

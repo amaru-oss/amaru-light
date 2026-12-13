@@ -467,15 +467,26 @@ async fn enrich(web: &Web, repo: &str, number: u64, r: &mut crate::forge::Resolv
     if r.kind == RefKind::Issue {
         enrich_issue(web, repo, number, r).await;
     }
+    let Some(project) = web.svc.settings.project(repo) else {
+        return;
+    };
     let kind = match r.kind {
         RefKind::PullRequest => crate::ticket::Kind::PullRequest,
-        RefKind::Issue => crate::ticket::Kind::GitHub,
+        RefKind::Issue => crate::ticket::Kind::issues_of(project),
     };
-    if let Ok(Some(t)) = web.svc.store.open_ticket(repo, &kind, number) {
-        r.existing_ticket = Some(crate::forge::ExistingTicket {
-            id: t.id,
-            state: t.state.as_str().to_owned(),
-        });
+    match web.svc.store.open_ticket(repo, &kind, number) {
+        Ok(Some(t)) => {
+            r.existing_ticket = Some(crate::forge::ExistingTicket {
+                id: t.id,
+                state: t.state.as_str().to_owned(),
+                awaiting_mode: t.awaiting_mode,
+            });
+        }
+        Ok(None) => {}
+        // The dialog only loses its warning; claiming still finds the ticket.
+        Err(e) => crate::scheduler::log(&format!(
+            "{repo}#{number}: cannot look up its ticket: {e:#}"
+        )),
     }
 }
 

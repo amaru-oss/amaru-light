@@ -545,18 +545,28 @@ impl<'a> Job<'a> {
         let labelled = try_label(self.svc, &mut self.ticket, BLOCKED_LABEL).await;
         self.transition(State::Blocked)?;
         let (repo, number) = (&self.ticket.repo, self.ticket.number);
-        let next = if labelled {
+        // A ticket that waits for a choice of mode says how to choose in
+        // its reason; unblocking it any other way would only ask again.
+        let choosing = self.ticket.awaiting_mode.is_some();
+        let next = if choosing {
+            String::new()
+        } else if labelled {
             format!("Remove the `{BLOCKED_LABEL}` label to let it continue.")
         } else {
             format!("Run `amaru unblock {}` to let it continue.", self.ticket.id)
         };
-        let answer = if self.project.jira.is_none() && !self.project.review.reviewers.is_empty() {
+        let answer = if choosing {
+            ""
+        } else if self.project.jira.is_none() && !self.project.review.reviewers.is_empty() {
             " Or answer here: a comment from one of the project's reviewers resumes it, with the comment as directions for the agent."
         } else {
             ""
         };
         let body = format!("Amaru stopped working on this issue:\n\n> {reason}\n\n{next}{answer}");
-        self.svc.source.comment(repo, number, &body).await?;
+        self.svc
+            .source
+            .comment(repo, number, body.trim_end())
+            .await?;
         // The ticket is saved as blocked already: failing here would count
         // an error and block it a second time, with a second comment.
         try_unlabel(self.svc, &self.ticket, WORKING_LABEL).await;

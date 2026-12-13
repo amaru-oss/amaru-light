@@ -356,59 +356,78 @@ async fn a_fork_project_sees_an_external_pr_on_its_dependency() {
     assert!(ticket.stacked_on.is_none());
 }
 
+/// PR #50, from a branch of `me/app`, closes issue #1.
+fn pr_50_for_issue_1(fake: &Fake) {
+    let ext = crate::forge::PullRequest {
+        number: 50,
+        url: "https://example.com/pr/50".into(),
+        open: true,
+        merged: false,
+        head_sha: "ext".into(),
+        head_ref: "fix-branch".into(),
+        head_repo: "me/app".into(),
+        maintainer_can_modify: false,
+        mergeable: None,
+    };
+    fake.forge.state().external_prs.push((1, ext));
+}
+
+/// Claim issue #1 as a person does, with `adopt_mode`.
+async fn claim_with(
+    fake: &Fake,
+    adopt_mode: Option<crate::ticket::AdoptMode>,
+) -> crate::actions::Claimed {
+    let opts = crate::actions::ClaimOpts {
+        analyze: false,
+        agent: None,
+        adopt_mode,
+    };
+    crate::actions::claim(&fake.svc, "me/app#1", opts)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn existing_pr_blocks_without_mode_then_adopts_with_it() {
     let fake = Fake::new("").await;
     fake.create_pr_ref(50).await;
-    let ext = crate::forge::PullRequest {
-        number: 50,
-        url: "https://example.com/pr/50".into(),
-        open: true,
-        merged: false,
-        head_sha: "ext".into(),
-        head_ref: "fix-branch".into(),
-        head_repo: "me/app".into(),
-        maintainer_can_modify: false,
-        mergeable: None,
-    };
-    fake.forge.state().external_prs.push((1, ext));
+    pr_50_for_issue_1(&fake);
     // Claim without a mode: blocks asking the user to choose.
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.awaiting_mode, Some(50));
     let reason = ticket.reason.clone().unwrap();
     assert!(reason.contains("choose babysit or takeover"), "{reason}");
-    assert!(reason.contains("--takeover"), "{reason}");
-    // Set the mode on the ticket, then unblock.
-    let mut ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
-    ticket.adopt_mode = Some(crate::ticket::AdoptMode::Takeover);
-    unblock(&mut ticket);
-    fake.svc.store.save(&mut ticket).unwrap();
-    // Driving again: try_adopt_existing sees the mode and adopts.
+    assert!(
+        reason.contains("amaru claim me/app#1 --babysit"),
+        "{reason}"
+    );
+    // Claiming it again without a mode changes nothing.
+    let again = claim_with(&fake, None).await;
+    assert!(matches!(again, crate::actions::Claimed::Exists(_)));
+    // The person chooses takeover, as the reason says: the ticket goes on.
+    let chosen = claim_with(&fake, Some(crate::ticket::AdoptMode::Takeover)).await;
+    let crate::actions::Claimed::Queued(ticket) = chosen else {
+        unreachable!("choosing a mode lets the ticket go on")
+    };
+    assert_eq!(ticket.awaiting_mode, None);
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.origin, Origin::Adopted);
     assert_eq!(ticket.adopt_mode, Some(crate::ticket::AdoptMode::Takeover));
     assert_eq!(ticket.state, State::AwaitingReview);
-    assert!(ticket.pr_number.is_some());
+    assert_eq!(ticket.supersedes, Some(50));
     assert_ne!(ticket.pr_number, Some(50), "takeover opens a new PR");
+    let body = fake.forge.state().prs.last().unwrap().body.clone();
+    assert!(body.starts_with("Closes #1"), "{body}");
+    assert!(body.contains("Supersedes #50."), "{body}");
 }
 
 #[tokio::test]
-async fn autonomous_claim_does_not_adopt_existing_prs() {
+async fn autonomous_claim_asks_how_to_adopt_an_existing_pr() {
     let fake = Fake::new("").await;
     fake.forge
         .update_issue(1, |i| i.labels = vec!["amaru".into()]);
-    let ext = crate::forge::PullRequest {
-        number: 50,
-        url: "https://example.com/pr/50".into(),
-        open: true,
-        merged: false,
-        head_sha: "ext".into(),
-        head_ref: "fix-branch".into(),
-        head_repo: "me/app".into(),
-        maintainer_can_modify: false,
-        mergeable: None,
-    };
-    fake.forge.state().external_prs.push((1, ext));
+    pr_50_for_issue_1(&fake);
     let ticket = fake
         .svc
         .store
@@ -421,8 +440,11 @@ async fn autonomous_claim_does_not_adopt_existing_prs() {
         .unwrap()
         .unwrap();
     let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
     assert_ne!(ticket.origin, Origin::Adopted);
-    assert_eq!(ticket.pr_number, Some(100));
+    assert_eq!(ticket.awaiting_mode, Some(50));
+    assert_eq!(ticket.pr_number, None, "no pull request of its own");
+    assert!(fake.prompts().is_empty(), "nothing implemented");
 }
 
 #[tokio::test]
@@ -565,6 +587,7 @@ fn feedback(id: &str, author: &str) -> Feedback {
         path: Some("feature.txt".into()),
         line: Some(1),
         node_id: Some(format!("node-{id}")),
+        on_pr: None,
     }
 }
 
@@ -1072,6 +1095,7 @@ fn rebase_review() -> Feedback {
         path: None,
         line: None,
         node_id: Some("node-review-5".into()),
+        on_pr: None,
     }
 }
 
