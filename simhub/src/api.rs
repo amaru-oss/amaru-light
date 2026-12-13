@@ -224,6 +224,9 @@ fn issues(hub: &Hub, req: &Req, repo: &str, rest: &[&str], number: Option<u64>) 
         ([_, "dependencies", "blocked_by"], Some(_)) if get => (StatusCode::OK, json!([])),
         ([_, "comments"], Some(n)) if get => list_comments(hub, repo, n),
         ([_, "comments"], Some(n)) if post => add_comment(hub, req, repo, n),
+        ([_, "labels"], Some(n)) if get => with_item(hub, repo, n, |r, i| {
+            (StatusCode::OK, model::issue_json(r, i)["labels"].clone())
+        }),
         ([_, "labels"], Some(n)) if post => add_labels(hub, req, repo, n),
         ([_, "labels", label], Some(n)) if req.method == Method::DELETE => {
             remove_label(hub, req, repo, n, label)
@@ -400,7 +403,7 @@ fn existing_fork(state: &State, upstream: &str, owner: &str) -> Option<String> {
         .map(|r| r.full_name.clone())
 }
 
-async fn clone_fork(hub: &Hub, upstream: &str, full_name: &str) -> Result<String> {
+pub(crate) async fn clone_fork(hub: &Hub, upstream: &str, full_name: &str) -> Result<String> {
     let dest = hub.path(full_name);
     std::fs::create_dir_all(dest.parent().context("fork path has no parent")?)?;
     let source = hub.path(upstream).to_string_lossy().into_owned();

@@ -219,6 +219,68 @@ impl Simhub {
         git::push_files(&work, &bare, branch, files, "A change by someone").await
     }
 
+    /// Fork `upstream` for `owner`, as the fork button does. Gives back the
+    /// fork's `owner/name`.
+    pub async fn fork(&self, upstream: &str, owner: &str) -> Result<String> {
+        let name = upstream.split('/').nth(1).context("no repository name")?;
+        api::clone_fork(&self.hub, upstream, &format!("{owner}/{name}")).await
+    }
+
+    /// As `user`, push `files` to a new branch `head_ref` of `head_repo`,
+    /// started from its `main`, and open a pull request from it on `repo`.
+    /// Gives back its number.
+    pub async fn open_pull(
+        &self,
+        repo: &str,
+        user: &str,
+        head: (&str, &str),
+        pull: Item,
+        files: &[(&str, &str)],
+    ) -> Result<u64> {
+        let (head_repo, head_ref) = head;
+        let work = self
+            .hub
+            .remotes
+            .join(format!(".pull-{}", head_repo.replace('/', "-")));
+        let bare = self.hub.path(head_repo);
+        let message = format!("{user}: {}", pull.title);
+        git::push_new_branch(&work, &bare, "main", head_ref, files, &message).await?;
+        let mut state = self.hub.lock();
+        let r = state.repo_mut(repo).context("no such repository")?;
+        let number = r.next_number();
+        r.items.push(Item {
+            number,
+            user: user.into(),
+            open: true,
+            pr: Some(Pr {
+                head_repo: head_repo.into(),
+                head_ref: head_ref.into(),
+                base: "main".into(),
+                ..Pr::default()
+            }),
+            ..pull
+        });
+        Ok(number)
+    }
+
+    /// Close issue or pull request `number` without merging it.
+    pub fn close(&self, repo: &str, number: u64) -> Result<()> {
+        let mut state = self.hub.lock();
+        let item = state.repo_mut(repo).and_then(|r| r.item_mut(number));
+        item.context("no such issue or pull request")?.open = false;
+        Ok(())
+    }
+
+    /// Remove `label` from issue or pull request `number`, as a person does.
+    pub fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
+        let mut state = self.hub.lock();
+        let item = state.repo_mut(repo).and_then(|r| r.item_mut(number));
+        item.context("no such issue or pull request")?
+            .labels
+            .retain(|l| l != label);
+        Ok(())
+    }
+
     /// Make requests fail as `fault` says.
     pub fn fail(&self, fault: Fault) {
         self.hub.lock().faults.push(fault);
