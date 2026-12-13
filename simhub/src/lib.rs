@@ -204,7 +204,14 @@ impl Simhub {
         let list = item
             .and_then(list)
             .context("no such issue or pull request")?;
-        list.push(Comment { id, ..comment });
+        let created_at = Some(comment.created_at.clone())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(model::now);
+        list.push(Comment {
+            id,
+            created_at,
+            ..comment
+        });
         Ok(id)
     }
 
@@ -268,6 +275,26 @@ impl Simhub {
         let mut state = self.hub.lock();
         let item = state.repo_mut(repo).and_then(|r| r.item_mut(number));
         item.context("no such issue or pull request")?.open = false;
+        Ok(())
+    }
+
+    /// Take `login`'s write access to `repo` away: the API says so, and Git
+    /// refuses its pushes, as GitHub does once a permission is gone.
+    pub fn revoke(&self, repo: &str, login: &str) -> Result<()> {
+        {
+            let mut state = self.hub.lock();
+            let r = state.repo_mut(repo).context("no such repository")?;
+            r.writers.retain(|w| !w.eq_ignore_ascii_case(login));
+        }
+        let hook = self.hub.path(repo).join("hooks/pre-receive");
+        std::fs::create_dir_all(hook.parent().context("hook path has no parent")?)?;
+        let script = format!(
+            "#!/bin/sh\necho \"Permission to {repo}.git denied to {login}.\" >&2\nexit 1\n"
+        );
+        std::fs::write(&hook, script)?;
+        let mut mode = std::fs::metadata(&hook)?.permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
+        std::fs::set_permissions(&hook, mode)?;
         Ok(())
     }
 

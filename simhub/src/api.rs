@@ -315,6 +315,7 @@ fn add_comment(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
         id,
         user: req.login.clone(),
         body: req.field("body"),
+        created_at: model::now(),
         ..Comment::default()
     };
     let value = model::comment_json(&comment, "IC");
@@ -603,6 +604,7 @@ fn reply(hub: &Hub, req: &Req, repo: &str, number: u64, to: &str) -> Answer {
         user: req.login.clone(),
         body: req.field("body"),
         in_reply_to: Some(original.id),
+        created_at: model::now(),
         ..original
     };
     let value = model::comment_json(&comment, "PRRC");
