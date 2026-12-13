@@ -130,19 +130,18 @@ pub async fn push_files(
     commit_and_push(work, branch, files, message).await
 }
 
-/// Start `branch` from `from` in the bare repository `bare` with a commit of
+/// Start `branch` from `main` in the bare repository `bare` with a commit of
 /// `files`, as a person pushing a new branch from a clone in `work`.
 pub async fn push_new_branch(
     work: &Path,
     bare: &Path,
-    from: &str,
     branch: &str,
     files: &[(&str, &str)],
     message: &str,
 ) -> Result<String> {
     let parent = work.parent().context("scratch path has no parent")?;
     let (source, dest) = (bare.to_string_lossy(), work.to_string_lossy());
-    git(parent, &["clone", "-q", "-b", from, &source, &dest]).await?;
+    git(parent, &["clone", "-q", "-b", "main", &source, &dest]).await?;
     git(work, &["checkout", "-qb", branch]).await?;
     commit_and_push(work, branch, files, message).await
 }
