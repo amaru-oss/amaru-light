@@ -24,6 +24,7 @@ pub enum Signal {
     Conflicting,
     Labeled,
     Draft,
+    NewComments,
     // -- Issue signals --
     IssueOpened,
     IssueClosed,

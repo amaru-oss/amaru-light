@@ -68,6 +68,7 @@ pub const fn signal_name(signal: &Signal) -> &'static str {
         Signal::Conflicting => "CONFLICTING",
         Signal::Labeled => "LABELED",
         Signal::Draft => "DRAFT",
+        Signal::NewComments => "NEW_COMMENTS",
         Signal::IssueOpened => "ISSUE_OPENED",
         Signal::IssueClosed => "ISSUE_CLOSED",
         Signal::IssueLabeled => "ISSUE_LABELED",
@@ -196,6 +197,7 @@ fn is_known_signal(name: &str) -> bool {
             | "CONFLICTING"
             | "LABELED"
             | "DRAFT"
+            | "NEW_COMMENTS"
             | "ISSUE_OPENED"
             | "ISSUE_CLOSED"
             | "ISSUE_LABELED"
@@ -333,6 +335,7 @@ mod tests {
             Signal::Conflicting,
             Signal::Labeled,
             Signal::Draft,
+            Signal::NewComments,
             Signal::IssueOpened,
             Signal::IssueClosed,
             Signal::IssueLabeled,

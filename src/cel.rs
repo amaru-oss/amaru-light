@@ -208,6 +208,7 @@ mod tests {
             additions: 100,
             deletions: 20,
             created_at: "2020-01-01T00:00:00Z".into(),
+            updated_at: "2020-01-02T00:00:00Z".into(),
         }
     }
 

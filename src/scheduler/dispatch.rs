@@ -43,7 +43,7 @@ impl Scheduler {
             let ctx = dispatch::assemble_context(self.cache(), &event.repo, event);
             let mut t = ticket.clone();
             t.reason = Some(format!("dispatch:{workflow}"));
-            store.save(&t)?;
+            store.save(&mut t)?;
             store.event(
                 ticket.id,
                 "DISPATCHED",
@@ -85,7 +85,7 @@ impl Scheduler {
         };
         ticket.state = State::Cancelled;
         ticket.reason = Some(format!("{kind} by {signal} on #{}", event.number));
-        self.svc().store.save(&ticket)?;
+        self.svc().store.save(&mut ticket)?;
         let event_name = if action == QueueAction::Cancel {
             "CANCELLED_BY_SIGNAL"
         } else {
