@@ -330,6 +330,7 @@ impl Job<'_> {
         vars.push(("step".into(), t.node.name.clone()));
         vars.extend(contract_vars(&t.spec.contract));
         vars.push(("before".into(), self.before(t)?));
+        vars.extend(self.prior_outputs(t)?);
         vars.push(("handover".into(), self.handed_over(t)?));
         vars.push(("answers".into(), self.answers(t)?));
         Ok(self.svc.prompts.render_step(
@@ -360,6 +361,35 @@ impl Job<'_> {
             return Ok("Nothing yet: this is the first step of the run.".into());
         }
         Ok(lines.join("\n"))
+    }
+
+    /// The named outputs of the run's earlier agent steps, as template
+    /// variables `<node_id>.<field>`, so a later step's contract can
+    /// reference a prior output directly (e.g. `{{analyze.plan}}`).
+    fn prior_outputs(&self, t: &Task<'_>) -> Result<Vec<(String, String)>> {
+        let mut vars = Vec::new();
+        for s in self.svc.store.steps(t.run.id)? {
+            if s.status != StepStatus::Done || s.id == t.step.id {
+                continue;
+            }
+            let Some(node) = t.graph.node(&s.node) else {
+                continue;
+            };
+            let NodeKind::Agent(_) = node.kind else {
+                continue;
+            };
+            let Some(outcome) = s.outcome else {
+                continue;
+            };
+            for (key, val) in &outcome.outputs {
+                let value = match val {
+                    Value::String(v) => v.clone(),
+                    other => other.to_string(),
+                };
+                vars.push((format!("{}.{key}", s.node), value));
+            }
+        }
+        Ok(vars)
     }
 
     /// The context of the step that handed its work to this one.
