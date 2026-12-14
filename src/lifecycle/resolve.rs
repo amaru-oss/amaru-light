@@ -6,8 +6,8 @@
 
 use super::Services;
 use crate::{
-    agents::{AgentKey, Profile, Role, account_dir, account_variable},
-    settings::AgentSettings,
+    agents::{AgentKey, DEFAULT_ACCOUNT_PREFIX, Profile, Role, account_dir, account_variable},
+    settings::{AgentSettings, ProjectSettings},
     ticket::SessionPin,
 };
 use anyhow::{Context, Result, bail};
@@ -20,6 +20,14 @@ pub struct Resolved {
     pub runtime: String,
     pub profile: Option<Profile>,
     pub role: Option<Role>,
+    /// The account it signs in with: a stored account's id, or the
+    /// runtime's default sign-in, `default:<runtime>`.
+    pub account: String,
+}
+
+/// The account id of a runtime's own sign-in.
+pub fn default_account(runtime: &str) -> String {
+    format!("{DEFAULT_ACCOUNT_PREFIX}{runtime}")
 }
 
 impl Resolved {
@@ -43,6 +51,7 @@ impl Services {
                 runtime: name.to_owned(),
                 profile: None,
                 role: None,
+                account: default_account(name),
             }),
             AgentKey::Profile(id) => self.resolve_profile(id),
         }
@@ -64,6 +73,10 @@ impl Services {
         Ok(Resolved {
             settings,
             runtime: profile.runtime.clone(),
+            account: pin
+                .account
+                .clone()
+                .unwrap_or_else(|| default_account(&profile.runtime)),
             profile: Some(profile),
             role,
         })
@@ -77,6 +90,10 @@ impl Services {
         if let Some(pin) = pin.filter(|_| resolved.profile.is_some()) {
             resolved.settings = self.pinned_settings(pin)?;
             resolved.runtime.clone_from(&pin.runtime);
+            resolved.account = pin
+                .account
+                .clone()
+                .unwrap_or_else(|| default_account(&pin.runtime));
         }
         Ok(resolved)
     }
@@ -113,6 +130,60 @@ impl Services {
             dir.display().to_string(),
         );
         Ok(())
+    }
+
+    /// Why `account` may not run on `project`, or `None` when it may: an
+    /// account limited to projects runs only on those; one open to any
+    /// project runs anywhere but on a project that takes only its own.
+    pub fn account_refusal(
+        &self,
+        project: &ProjectSettings,
+        account: &str,
+    ) -> Result<Option<String>> {
+        let allowed = self.store.account_projects(account)?;
+        let ok = if allowed.is_empty() {
+            !project.own_accounts_only
+        } else {
+            allowed
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(&project.repo))
+        };
+        if ok {
+            return Ok(None);
+        }
+        let name = self.account_name(account)?;
+        Ok(Some(if allowed.is_empty() {
+            format!(
+                "{} takes only accounts limited to it, and {name} is open to any project",
+                project.repo
+            )
+        } else {
+            format!(
+                "{name} is only for {}, not {}",
+                allowed.join(", "),
+                project.repo
+            )
+        }))
+    }
+
+    /// Refuse `key` on `project` when its account may not run there.
+    pub fn check_agent_account(&self, project: &ProjectSettings, key: &str) -> Result<()> {
+        let account = self.resolve(key)?.account;
+        match self.account_refusal(project, &account)? {
+            Some(why) => bail!("agent {key} cannot run on {}: {why}", project.repo),
+            None => Ok(()),
+        }
+    }
+
+    /// What the page calls an account.
+    fn account_name(&self, id: &str) -> Result<String> {
+        if let Some(runtime) = id.strip_prefix(DEFAULT_ACCOUNT_PREFIX) {
+            return Ok(format!("{runtime} (default sign-in)"));
+        }
+        Ok(self
+            .store
+            .account(id)?
+            .map_or_else(|| id.to_owned(), |a| a.name))
     }
 
     /// Whether `key` names a runtime of the daemon file, or a profile whose

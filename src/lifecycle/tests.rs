@@ -1702,6 +1702,54 @@ async fn a_profile_runs_its_runtime_with_its_model_and_account() {
 }
 
 #[tokio::test]
+async fn an_account_for_another_project_never_runs_a_turn() {
+    let fake = Fake::new("").await;
+    let (_, profile) = work_profile(&fake);
+    let store = &fake.svc.store;
+    store
+        .set_account_projects("work", &["me/other".into()])
+        .unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert!(fake.turns().is_empty(), "no turn on a refused account");
+    let events = store.events(ticket.id, 0).unwrap();
+    let refused = events
+        .iter()
+        .find(|e| e.kind == "ACCOUNT_NOT_ALLOWED")
+        .unwrap();
+    assert_eq!(refused.payload["account"], "work");
+    assert_eq!(refused.payload["repo"], "me/app");
+    // Choosing it again for the project is refused at once.
+    let again = crate::actions::choose_default_agent(&fake.svc, "me/app", Some(&profile.key));
+    assert!(format!("{:#}", again.unwrap_err()).contains("only for me/other"));
+}
+
+#[tokio::test]
+async fn a_project_of_its_own_accounts_refuses_open_ones() {
+    let fake = Fake::new("").await;
+    let (_, profile) = work_profile(&fake);
+    let mut project = fake.svc.settings.project("me/app").unwrap().clone();
+    project.own_accounts_only = true;
+    let svc = &fake.svc;
+    // The runtime's default sign-in and an open account are refused...
+    assert!(
+        svc.account_refusal(&project, "default:claude")
+            .unwrap()
+            .is_some()
+    );
+    assert!(svc.check_agent_account(&project, &profile.key).is_err());
+    // ...an account limited to the project is not, nor anywhere else.
+    svc.store
+        .set_account_projects("work", &["ME/App".into()])
+        .unwrap();
+    assert!(svc.check_agent_account(&project, &profile.key).is_ok());
+    project.own_accounts_only = false;
+    assert!(svc.check_agent_account(&project, "claude").is_ok());
+    svc.store.set_account_projects("work", &[]).unwrap();
+    assert!(svc.check_agent_account(&project, &profile.key).is_ok());
+}
+
+#[tokio::test]
 async fn runtime_names_still_work_without_profiles() {
     let fake = Fake::new("").await;
     let ticket = drive(&fake, fake.claim(1).await).await;

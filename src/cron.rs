@@ -175,11 +175,15 @@ fn resolve_agent(svc: &Services, repo: &str) -> Result<Agent, Output> {
     let name = svc
         .default_agent(project)
         .unwrap_or_else(|_| project.agent.clone());
-    let settings = svc
-        .settings
-        .agent(&name)
-        .map_err(|_| fail(format!("agent '{name}' is not defined")))?;
-    Ok(Agent::new(settings.clone()))
+    // A profile as much as a runtime: its model and its account's sign-in.
+    let resolved = svc
+        .resolve(&name)
+        .map_err(|e| fail(format!("agent '{name}': {e:#}")))?;
+    match svc.account_refusal(project, &resolved.account) {
+        Ok(None) => Ok(Agent::new(resolved.settings)),
+        Ok(Some(why)) => Err(fail(format!("agent '{name}' cannot run on {repo}: {why}"))),
+        Err(e) => Err(fail(format!("{e:#}"))),
+    }
 }
 
 /// Run an agent turn and return the captured output.

@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     configure::{self, RuntimeSpec},
-    settings::{Policy, ProjectSettings, span_text},
+    settings::{Policy, ProjectSettings, SelfReview, span_text},
 };
 use axum::{
     Json, Router,
@@ -116,6 +116,7 @@ async fn create_project(
     State(web): State<Web>,
     Json(project): Json<ProjectSettings>,
 ) -> ApiResult<ProjectSettings> {
+    check_accounts(&web, &project)?;
     configure::save_project(&web.svc, &project, true).map_err(|e| ApiError::rejected(&e))?;
     applied(web)?;
     Ok(Json(project))
@@ -133,9 +134,29 @@ async fn update_project(
             format!("the settings are for {}, not {repo}", project.repo),
         ));
     }
+    check_accounts(&web, &project)?;
     configure::save_project(&web.svc, &project, false).map_err(|e| ApiError::rejected(&e))?;
     applied(web)?;
     Ok(Json(project))
+}
+
+/// Refuse a fallback or reviewer agent whose account may not run on the
+/// project.
+fn check_accounts(web: &Web, project: &ProjectSettings) -> Result<(), ApiError> {
+    let reviewer = project
+        .review
+        .reviewer_agent
+        .as_deref()
+        .filter(|_| project.review.self_review == SelfReview::OtherAgent);
+    for key in std::iter::once(project.agent.as_str()).chain(reviewer) {
+        // An agent that is not known is the settings check's to refuse.
+        if web.svc.knows_agent(key)? {
+            web.svc
+                .check_agent_account(project, key)
+                .map_err(|e| ApiError::rejected(&e))?;
+        }
+    }
+    Ok(())
 }
 
 async fn delete_project(

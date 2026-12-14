@@ -525,6 +525,7 @@ pub fn choose_agent(svc: &Services, id: i64, agent: &str, by: &str) -> Result<Ti
         .settings
         .project(&ticket.repo)
         .with_context(|| format!("{} is not a configured project", ticket.repo))?;
+    svc.check_agent_account(project, agent)?;
     let from = svc.ticket_agent(project, &ticket)?;
     svc.store
         .choose_agent(&AgentScope::Ticket(id), Some(agent))?;
@@ -543,6 +544,9 @@ pub fn choose_default_agent(svc: &Services, repo: &str, agent: Option<&str>) -> 
         .settings
         .project(repo.trim())
         .with_context(|| format!("{repo} is not a configured project"))?;
+    if let Some(a) = &agent {
+        svc.check_agent_account(project, a)?;
+    }
     let scope = AgentScope::Project(project.repo.clone());
     svc.store
         .choose_agent(&scope, agent.filter(|a| *a != project.agent))?;
