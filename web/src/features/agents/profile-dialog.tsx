@@ -25,12 +25,22 @@ import { toast } from '@/components/ui/toast'
 import {
   accountsQuery,
   infoQuery,
+  mcpServersQuery,
   resourcesQuery,
   runtimesQuery,
   useSaveProfile,
 } from '@/lib/api/queries'
-import type { Profile, ProfileResource, ProfileSpec, Resource, Role } from '@/lib/api/types'
+import type {
+  McpServer,
+  Profile,
+  ProfileMcpServer,
+  ProfileResource,
+  ProfileSpec,
+  Resource,
+  Role,
+} from '@/lib/api/types'
 import { extraResources, kindLabel, roleResourceOn, setRoleResource } from '@/lib/agents'
+import { roleServerOn, setRoleServer } from '@/lib/mcp'
 import { Field } from './field'
 
 const DEFAULT = '__default'
@@ -39,10 +49,18 @@ const MODEL = /^[A-Za-z0-9._:/[\]-]*$/
 
 function initial(role: Role, profile?: Profile): ProfileSpec {
   if (profile) {
-    const { name, role: r, runtime, model, account, resources } = profile
-    return { name, role: r, runtime, model, account, resources }
+    const { name, role: r, runtime, model, account, resources, mcp_servers } = profile
+    return { name, role: r, runtime, model, account, resources, mcp_servers }
   }
-  return { name: '', role: role.id, runtime: '', model: null, account: null, resources: [] }
+  return {
+    name: '',
+    role: role.id,
+    runtime: '',
+    model: null,
+    account: null,
+    resources: [],
+    mcp_servers: [],
+  }
 }
 
 /** Check the fields the daemon checks too, to say what is wrong before sending. */
@@ -107,7 +125,134 @@ function ExtraRow({
   )
 }
 
-/** Create or edit a profile of `role`: runtime, model, account and resources. */
+/** A server the profile adds, for every project or one. */
+function ExtraServerRow({
+  link,
+  servers,
+  projects,
+  onChange,
+  onRemove,
+}: {
+  link: ProfileMcpServer
+  servers: McpServer[]
+  projects: string[]
+  onChange: (link: ProfileMcpServer) => void
+  onRemove: () => void
+}) {
+  return (
+    <div className="flex gap-2">
+      <Select value={link.server} onValueChange={(v) => onChange({ ...link, server: v })}>
+        <SelectTrigger aria-label="Extra MCP server" className="flex-1">
+          <SelectValue placeholder="MCP server" />
+        </SelectTrigger>
+        <SelectContent>
+          {servers.map((s) => (
+            <SelectItem key={s.id} value={s.id}>
+              {s.name} · {s.transport === 'http' ? 'HTTP' : 'stdio'}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Select
+        value={link.project ?? ALL}
+        onValueChange={(v) => onChange({ ...link, project: v === ALL ? null : v })}
+      >
+        <SelectTrigger aria-label="MCP server applies to" className="w-44">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>All projects</SelectItem>
+          {projects.map((p) => (
+            <SelectItem key={p} value={p.toLowerCase()}>
+              {p}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Button size="icon" variant="ghost" aria-label="Remove MCP server" onClick={onRemove}>
+        <X />
+      </Button>
+    </div>
+  )
+}
+
+/** The role's servers, each switchable off, and the ones the profile adds. */
+function ProfileMcpServers({
+  role,
+  links,
+  projects,
+  onChange,
+}: {
+  role: Role
+  links: ProfileMcpServer[]
+  projects: string[]
+  onChange: (links: ProfileMcpServer[]) => void
+}) {
+  const servers = useQuery(mcpServersQuery).data ?? []
+  const ofRole = servers.filter((s) => role.mcp_servers.includes(s.id))
+  const offs = links.filter((l) => !l.active)
+  const extras = links.filter((l) => l.active)
+  const others = servers.filter((s) => !role.mcp_servers.includes(s.id))
+  return (
+    <>
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-1 text-label">MCP servers of the role</legend>
+        {ofRole.length ? (
+          ofRole.map((s) => (
+            <label
+              key={s.id}
+              className="flex items-center gap-3 rounded-md border border-border p-2.5"
+            >
+              <span className="flex-1 text-body-sm">{s.name}</span>
+              {s.enabled ? null : <Badge tone="muted">Disabled</Badge>}
+              <Badge tone="neutral">{s.transport === 'http' ? 'HTTP' : 'stdio'}</Badge>
+              <Switch
+                checked={roleServerOn(links, s.id)}
+                aria-label={`Use ${s.name}`}
+                onCheckedChange={(on) => onChange(setRoleServer(links, s.id, on))}
+              />
+            </label>
+          ))
+        ) : (
+          <p className="text-label font-normal text-muted-foreground">
+            The role links no MCP server.
+          </p>
+        )}
+      </fieldset>
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-1 text-label">Extra MCP servers</legend>
+        {extras.map((link, i) => (
+          <ExtraServerRow
+            key={i}
+            link={link}
+            servers={servers}
+            projects={projects}
+            onChange={(next) => onChange([...offs, ...extras.map((l, j) => (j === i ? next : l))])}
+            onRemove={() => onChange([...offs, ...extras.filter((_, j) => j !== i)])}
+          />
+        ))}
+        <div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!servers.length}
+            onClick={() =>
+              onChange([
+                ...links,
+                { server: (others[0] ?? servers[0])?.id ?? '', project: null, active: true },
+              ])
+            }
+          >
+            <Plus />
+            Add an MCP server
+          </Button>
+        </div>
+      </fieldset>
+    </>
+  )
+}
+
+/** Create or edit a profile of `role`: runtime, model, account, resources and MCP servers. */
 export function ProfileDialog({
   role,
   profile,
@@ -147,6 +292,7 @@ export function ProfileDialog({
         name: spec.name.trim(),
         model: spec.model?.trim() || null,
         resources: spec.resources.filter((l) => l.resource),
+        mcp_servers: spec.mcp_servers.filter((l) => l.server),
       })
       toast.success(profile ? `Saved ${saved.name}` : `Created ${saved.name}`, saved.key)
       onOpenChange(false)
@@ -157,7 +303,7 @@ export function ProfileDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
+      <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{profile ? `Edit ${profile.name}` : 'New agent profile'}</DialogTitle>
           <DialogDescription>
@@ -294,6 +440,12 @@ export function ProfileDialog({
               </Button>
             </div>
           </fieldset>
+          <ProfileMcpServers
+            role={role}
+            links={spec.mcp_servers}
+            projects={projects}
+            onChange={(mcp_servers) => set({ mcp_servers })}
+          />
           {refused ? (
             <p role="alert" className="text-label text-destructive">
               {refused}

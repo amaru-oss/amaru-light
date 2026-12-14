@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
+  BookMarked,
   BookOpen,
   Bot,
   ClipboardCheck,
@@ -9,6 +10,7 @@ import {
   ListChecks,
   LoaderCircle,
   Pencil,
+  Plug,
   Plus,
   Save,
   ScrollText,
@@ -36,12 +38,14 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
 import {
+  mcpServersQuery,
   profilesQuery,
   resourcesQuery,
   roleQuery,
   useDeleteProfile,
   useDeleteRole,
   useSaveRole,
+  useSetRoleMcpServers,
 } from '@/lib/api/queries'
 import type {
   CommandAccess,
@@ -58,6 +62,9 @@ import { ListEditor } from './list-editor'
 import { RoleResources } from './role-resources'
 import { cn } from '@/lib/utils'
 import { ProfileDialog } from './profile-dialog'
+import { McpCatalogDialog } from './mcp-catalog-dialog'
+import { McpServerDialog } from './mcp-server-dialog'
+import { RoleMcpServers } from './role-mcp-servers'
 
 /** A tab's panel: heading, then its fields in one readable column. */
 function Panel({
@@ -214,6 +221,7 @@ const TABS: { value: RoleTab; label: string; icon: LucideIcon }[] = [
   { value: 'skills', label: 'Skills', icon: Sparkles },
   { value: 'playbooks', label: 'Playbooks', icon: ListChecks },
   { value: 'knowledge', label: 'Knowledge', icon: BookOpen },
+  { value: 'mcp', label: 'MCP servers', icon: Plug },
   { value: 'permissions', label: 'Permissions', icon: ShieldCheck },
   { value: 'evaluation', label: 'Evaluation', icon: ClipboardCheck },
   { value: 'profiles', label: 'Profiles', icon: Bot },
@@ -388,6 +396,60 @@ function KindPanel({ kind, resources, linked, onLinked }: { kind: ResourceKind }
   )
 }
 
+/** The MCP servers the role links; adding one here links it at once. */
+function McpPanel({
+  role,
+  linked,
+  onLinked,
+}: {
+  role: Role
+  linked: string[]
+  onLinked: (ids: string[]) => void
+}) {
+  const servers = useQuery(mcpServersQuery)
+  const [dialog, setDialog] = useState<'catalog' | 'custom' | null>(null)
+  return (
+    <Panel
+      wide
+      title="MCP servers"
+      description="Tool servers this role's profiles get through the Model Context Protocol, on every project. A profile can add one or switch one off per project. Agents get the change from their next turn on."
+      action={
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => setDialog('catalog')}>
+            <BookMarked />
+            Add from catalog
+          </Button>
+          <Button asChild variant="outline">
+            <Link to="/agents/mcp">
+              <Plug />
+              Manage MCP servers
+            </Link>
+          </Button>
+        </div>
+      }
+    >
+      {servers.isPending ? (
+        <Skeleton className="h-32" />
+      ) : !servers.data ? (
+        <ErrorState error={servers.error} retry={() => void servers.refetch()} />
+      ) : (
+        <RoleMcpServers servers={servers.data} linked={linked} onChange={onLinked} />
+      )}
+      {dialog === 'catalog' ? (
+        <McpCatalogDialog
+          open
+          role={role.id}
+          onOpenChange={(o) => setDialog(o ? 'catalog' : null)}
+          onCustom={() => setDialog('custom')}
+        />
+      ) : null}
+      {dialog === 'custom' ? (
+        <McpServerDialog open role={role.id} onOpenChange={(o) => setDialog(o ? 'custom' : null)} />
+      ) : null}
+    </Panel>
+  )
+}
+
 function PermissionsPanel({ spec, set }: { spec: RoleSpec; set: Set }) {
   return (
     <Panel
@@ -487,7 +549,18 @@ function RoleEditor({
   const resources = useQuery(resourcesQuery()).data ?? []
   const profiles = (useQuery(profilesQuery).data ?? []).filter((p) => p.role === role.id)
   const save = useSaveRole(role.id)
+  const saveMcp = useSetRoleMcpServers(role.id)
   const remove = useDeleteRole(role.id)
+  const [mcpLinked, setMcpLinked] = useState(() => [...role.mcp_servers])
+  // A server added from this page is linked by the server itself: take it in.
+  const [seenMcp, setSeenMcp] = useState(role.mcp_servers)
+  if (seenMcp !== role.mcp_servers) {
+    setSeenMcp(role.mcp_servers)
+    setMcpLinked((l) => [
+      ...new Set([...l, ...role.mcp_servers.filter((id) => !seenMcp.includes(id))]),
+    ])
+  }
+  const mcpDirty = mcpLinked.toSorted().join() !== role.mcp_servers.toSorted().join()
   const [spec, setSpec] = useState(() => roleSpec(role))
   const [linked, setLinked] = useState(() => [...role.resources])
   const links: Links = { resources, linked, onLinked: setLinked }
@@ -497,7 +570,8 @@ function RoleEditor({
   const [refused, setRefused] = useState<string | null>(null)
   const dirty =
     JSON.stringify(clean(spec)) !== JSON.stringify(roleSpec(role)) ||
-    linked.toSorted().join() !== role.resources.toSorted().join()
+    linked.toSorted().join() !== role.resources.toSorted().join() ||
+    mcpDirty
   const set = (patch: Partial<RoleSpec>) => {
     setRefused(null)
     setSpec((s) => ({ ...s, ...patch }))
@@ -511,9 +585,18 @@ function RoleEditor({
     save.mutate(
       { spec: clean(spec), resources: linked },
       {
-        onSuccess: (r) => {
+        onSuccess: async (r) => {
           setSpec(roleSpec(r))
           setLinked([...r.resources])
+          if (mcpDirty) {
+            try {
+              const saved = await saveMcp.mutateAsync(mcpLinked)
+              setMcpLinked([...saved.mcp_servers])
+            } catch (e) {
+              setRefused(`The role is saved, but not its MCP servers: ${errorText(e)}`)
+              return
+            }
+          }
           toast.success(
             'Role saved',
             'Running tickets keep the version they started with; new tickets get this one.',
@@ -559,7 +642,7 @@ function RoleEditor({
             )}
             <Button
               variant="primary"
-              disabled={!dirty || Boolean(nameError) || save.isPending}
+              disabled={!dirty || Boolean(nameError) || save.isPending || saveMcp.isPending}
               onClick={onSave}
             >
               {save.isPending ? <LoaderCircle className="animate-spin" /> : <Save />}
@@ -585,6 +668,9 @@ function RoleEditor({
               {TAB_KIND[value] && linkedOf(TAB_KIND[value]) ? (
                 <Badge tone="muted">{linkedOf(TAB_KIND[value])}</Badge>
               ) : null}
+              {value === 'mcp' && mcpLinked.length ? (
+                <Badge tone="muted">{mcpLinked.length}</Badge>
+              ) : null}
               {value === 'profiles' && profiles.length ? (
                 <Badge tone="muted">{profiles.length}</Badge>
               ) : null}
@@ -605,6 +691,9 @@ function RoleEditor({
         </TabsContent>
         <TabsContent value="knowledge">
           <KindPanel kind="knowledge" {...links} />
+        </TabsContent>
+        <TabsContent value="mcp">
+          <McpPanel role={role} linked={mcpLinked} onLinked={setMcpLinked} />
         </TabsContent>
         <TabsContent value="permissions">
           <PermissionsPanel spec={spec} set={set} />

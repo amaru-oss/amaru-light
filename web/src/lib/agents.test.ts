@@ -103,13 +103,14 @@ describe('knowledge sources', () => {
 })
 
 describe('isRoleTab', () => {
-  it('accepts the eight sections of a role page only', () => {
+  it('accepts the nine sections of a role page only', () => {
     expect(ROLE_TABS).toEqual([
       'overview',
       'instructions',
       'skills',
       'playbooks',
       'knowledge',
+      'mcp',
       'permissions',
       'evaluation',
       'profiles',
