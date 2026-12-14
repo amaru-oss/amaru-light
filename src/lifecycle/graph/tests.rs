@@ -515,6 +515,8 @@ async fn the_default_workflow_addresses_review_feedback_and_publishes_again() {
     assert_eq!(ticket.handled_feedback, ["line-7"]);
     let replies = fake.forge.state().replies.clone();
     assert_eq!(replies, [("line-7".to_owned(), "renamed".to_owned())]);
+    // The workflow path resolves the answered thread, like the default path.
+    assert_eq!(fake.forge.state().resolved_threads, ["PRRT-line-7"]);
     assert_ne!(branch_head(&fake, &branch).await, first);
     let last = fake.forge.state().comments.last().unwrap().1.clone();
     assert!(last.starts_with("Amaru addressed the latest feedback"));

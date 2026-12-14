@@ -90,7 +90,7 @@ fn line_feedback(thread_id: Option<&str>, c: &Value) -> Feedback {
     Feedback {
         id: format!("line-{}", c["databaseId"]),
         kind: FeedbackKind::LineComment,
-        author: text(&c["author"]["login"]),
+        author: gql_author(&c["author"]),
         body: text(&c["body"]),
         path: c["path"].as_str().map(str::to_owned),
         line: c["line"].as_u64(),
@@ -98,6 +98,42 @@ fn line_feedback(thread_id: Option<&str>, c: &Value) -> Feedback {
         thread_node_id: thread_id.map(str::to_owned),
         on_pr: None,
     }
+}
+
+/// An author login as the REST API spells it. GraphQL names a bot `name`
+/// where REST writes `name[bot]`, so append the suffix for a `Bot`: that
+/// keeps reviewer matching (`review.reviewers`) and `bot_login` consistent
+/// now that line comments come from GraphQL while reviews still come from REST.
+fn gql_author(author: &Value) -> String {
+    let login = text(&author["login"]);
+    if !login.is_empty() && author["__typename"] == "Bot" {
+        format!("{login}[bot]")
+    } else {
+        login
+    }
+}
+
+/// The `reviewThreads` query. Values go through GraphQL variables rather than
+/// being spliced into the text; `state` and `__typename` let the daemon skip
+/// the viewer's unsubmitted comments and restore a bot's `[bot]` suffix.
+const REVIEW_THREADS_QUERY: &str = "query=query($owner: String!, $name: String!, $number: Int!) \
+    { repository(owner: $owner, name: $name) { pullRequest(number: $number) \
+    { reviewThreads(first: 100) { nodes { id isResolved comments(first: 100) \
+    { nodes { databaseId id body path line state author { __typename login } } } } } } } }";
+
+/// The actionable feedback of one review thread: nothing when it is already
+/// resolved, otherwise its comments, skipping the viewer's unsubmitted
+/// (`PENDING`) ones, which REST never returned.
+fn thread_feedback(thread: &Value) -> Vec<Feedback> {
+    if thread["isResolved"] == true {
+        return Vec::new();
+    }
+    let thread_id = thread["id"].as_str();
+    items(&thread["comments"]["nodes"])
+        .iter()
+        .filter(|c| c["state"] != "PENDING")
+        .map(|c| line_feedback(thread_id, c))
+        .collect()
 }
 
 /// Accept `repo` as the fork `fork` only when GitHub says it is a fork of
@@ -506,11 +542,16 @@ impl Forge for GitHub {
     }
 
     async fn resolve_thread(&self, thread_node_id: &str) -> Result<()> {
-        let query = format!(
-            "query=mutation {{ resolveReviewThread(input: {{threadId: \"{thread_node_id}\"}}) \
-             {{ thread {{ id isResolved }} }} }}"
-        );
-        self.api(&["graphql", "-f", &query]).await?;
+        let query = "query=mutation($threadId: ID!) \
+            { resolveReviewThread(input: {threadId: $threadId}) { thread { id isResolved } } }";
+        self.api(&[
+            "graphql",
+            "-f",
+            query,
+            "-f",
+            &format!("threadId={thread_node_id}"),
+        ])
+        .await?;
         Ok(())
     }
 
@@ -636,25 +677,21 @@ impl GitHub {
     /// the largest pull requests.
     async fn review_threads(&self, repo: &str, pr: u64) -> Result<Vec<Feedback>> {
         let (owner, name) = repo.split_once('/').context("repo is not owner/name")?;
-        let query = format!(
-            "query=query {{ repository(owner: \"{owner}\", name: \"{name}\") \
-             {{ pullRequest(number: {pr}) {{ reviewThreads(first: 100) {{ nodes \
-             {{ id isResolved comments(first: 100) {{ nodes \
-             {{ databaseId id body path line author {{ login }} }} }} }} }} }} }} }}"
-        );
-        let value = self.api(&["graphql", "-f", &query]).await?;
+        let value = self
+            .api(&[
+                "graphql",
+                "-f",
+                REVIEW_THREADS_QUERY,
+                "-f",
+                &format!("owner={owner}"),
+                "-f",
+                &format!("name={name}"),
+                "-F",
+                &format!("number={pr}"),
+            ])
+            .await?;
         let threads = &value["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"];
-        let mut found = Vec::new();
-        for thread in items(threads) {
-            if thread["isResolved"] == true {
-                continue;
-            }
-            let thread_id = thread["id"].as_str();
-            for c in items(&thread["comments"]["nodes"]) {
-                found.push(line_feedback(thread_id, c));
-            }
-        }
-        Ok(found)
+        Ok(items(threads).iter().flat_map(thread_feedback).collect())
     }
 
     async fn failed_checks(&self, repo: &str, sha: &str) -> Result<Vec<Feedback>> {
