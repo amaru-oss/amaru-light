@@ -119,16 +119,16 @@ dir=$(dirname "$0")
 echo "$*" >> "$dir/calls.log"
 fork='{"full_name":"%s","fork":true,"parent":{"full_name":"org/app"},"source":{"full_name":"org/app"}}'
 case "$*" in
-  "api user") echo '{"login":"bot"}' ;;
+  *" user") echo '{"login":"bot"}' ;;
   "api -X POST repos/org/app/forks"*"organization=org-bot") touch "$dir/created-org"; printf "$fork" org-bot/app ;;
   "api -X POST repos/org/app/forks -f name=app"*) touch "$dir/created-bot"; printf "$fork" bot/app ;;
   "api -X POST repos/org/app/forks -f name=taken") printf "$fork" bot/app ;;
-  "api repos/bot/app") [ -f "$dir/created-bot" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }; printf "$fork" bot/app ;;
-  "api repos/org-bot/app") [ -f "$dir/created-org" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }; printf "$fork" org-bot/app ;;
-  "api repos/bot/other") echo '{"full_name":"bot/other","fork":true,"parent":{"full_name":"else/app"}}' ;;
-  "api repos/bot/plain") echo '{"full_name":"bot/plain","fork":false}' ;;
-  "api repos/bot/taken") echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
-  "api repos/bot/down") echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
+  "api"*"repos/bot/app") [ -f "$dir/created-bot" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }; printf "$fork" bot/app ;;
+  "api"*"repos/org-bot/app") [ -f "$dir/created-org" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }; printf "$fork" org-bot/app ;;
+  "api"*"repos/bot/other") echo '{"full_name":"bot/other","fork":true,"parent":{"full_name":"else/app"}}' ;;
+  "api"*"repos/bot/plain") echo '{"full_name":"bot/plain","fork":false}' ;;
+  "api"*"repos/bot/taken") echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  "api"*"repos/bot/down") echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
   "api -X DELETE repos/org/app/issues/1/labels/gone") echo 'gh: Label does not exist (HTTP 404)' >&2; exit 1 ;;
   "api -X DELETE repos/org/app/issues/2/labels/down") echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
   *) echo '{}' ;;
@@ -242,4 +242,112 @@ async fn finds_open_prs_for_an_issue_including_forks() {
     // No results for an issue nobody references.
     let none = gh.prs_for_issue("me/app", 99).await.unwrap();
     assert!(none.is_empty());
+}
+
+/// A fake `gh` for ETag caching: `repos/o/r` returns 200 with an ETag on
+/// the first call and 304 when the ETag is sent back via `If-None-Match`
+/// (the 304 branch exits 1 and prints to stderr, as the real CLI does);
+/// `repos/o/bad` always returns 200 with an ETag but an undecodable body.
+const ETAG: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+echo "$*" >> "$dir/calls.log"
+case "$*" in
+  *"--include"*"repos/o/r"*"If-None-Match"*)
+    printf 'HTTP/2.0 304 Not Modified\nETag: W/"abc123"\n\n'
+    echo 'gh: HTTP 304' >&2
+    exit 1
+    ;;
+  *"--include"*"repos/o/r"*)
+    printf 'HTTP/2.0 200 OK\nETag: W/"abc123"\n\n{"id":1}\n'
+    ;;
+  *"--include"*"repos/o/bad"*)
+    printf 'HTTP/2.0 200 OK\nETag: W/"bad"\n\nnot json\n'
+    ;;
+  *) echo '{}' ;;
+esac
+"#;
+
+fn etag_gh(dir: &Path) -> GitHub {
+    let script = dir.join("gh");
+    std::fs::write(&script, ETAG).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&script, mode).unwrap();
+    GitHub::new(script.to_string_lossy().into_owned())
+}
+
+#[tokio::test]
+async fn get_caches_etag_and_returns_cached_body_on_304() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = etag_gh(dir.path());
+
+    let first = gh.get(&["repos/o/r"]).await.unwrap();
+    assert_eq!(first, serde_json::json!({"id": 1}));
+
+    let second = gh.get(&["repos/o/r"]).await.unwrap();
+    assert_eq!(second, serde_json::json!({"id": 1}));
+
+    let log = calls(dir.path());
+    assert!(
+        !log.lines()
+            .next()
+            .unwrap_or_default()
+            .contains("If-None-Match")
+    );
+    assert!(log.contains(r#"--header If-None-Match: W/"abc123""#));
+}
+
+#[tokio::test]
+async fn get_does_not_cache_the_etag_when_the_body_fails_to_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = etag_gh(dir.path());
+
+    // A 200 with an ETag but an undecodable body must fail without caching
+    // the ETag, so the retry sends a fresh request rather than a conditional
+    // one and never returns a false `Ok` for data the caller never received.
+    assert!(gh.get(&["repos/o/bad"]).await.is_err());
+    assert!(gh.get(&["repos/o/bad"]).await.is_err());
+
+    let log = calls(dir.path());
+    assert!(!log.contains("If-None-Match"), "{log}");
+}
+
+#[test]
+fn split_response_falls_back_on_non_http_output() {
+    let (body, etag) = split_response("{\"id\":1}\n");
+    assert_eq!(body, "{\"id\":1}\n");
+    assert_eq!(etag, None);
+}
+
+#[test]
+fn split_response_extracts_etag_from_http_output() {
+    let raw = "HTTP/2.0 200 OK\nETag: W/\"abc\"\n\n{\"id\":1}\n";
+    let (body, etag) = split_response(raw);
+    assert_eq!(body.trim(), "{\"id\":1}");
+    assert_eq!(etag.as_deref(), Some("W/\"abc\""));
+}
+
+#[test]
+fn split_response_detects_304_body() {
+    let raw = "HTTP/2.0 304 Not Modified\nETag: W/\"abc\"\n\n";
+    let (body, etag) = split_response(raw);
+    assert!(body.trim().is_empty());
+    assert_eq!(etag.as_deref(), Some("W/\"abc\""));
+}
+
+#[test]
+fn extract_etag_finds_header() {
+    let headers = "HTTP/2.0 200 OK\nContent-Type: application/json\nETag: W/\"abc123\"";
+    assert_eq!(extract_etag(headers).as_deref(), Some("W/\"abc123\""));
+}
+
+#[test]
+fn extract_etag_is_case_insensitive() {
+    let headers = "HTTP/2.0 200 OK\netag: \"plain\"";
+    assert_eq!(extract_etag(headers).as_deref(), Some("\"plain\""));
+}
+
+#[test]
+fn extract_etag_returns_none_without_header() {
+    let headers = "HTTP/2.0 200 OK\nContent-Type: application/json";
+    assert_eq!(extract_etag(headers), None);
 }
