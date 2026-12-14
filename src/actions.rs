@@ -14,9 +14,9 @@ use anyhow::{Context, Result, bail};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Claimed {
     /// A new ticket was queued.
-    Queued(Ticket),
+    Queued(Box<Ticket>),
     /// The issue already has an unfinished ticket.
-    Exists(Ticket),
+    Exists(Box<Ticket>),
 }
 
 /// Resolved reference: the project and number, with a hint about whether
@@ -141,15 +141,15 @@ async fn claimed_again(
     mode: Option<AdoptMode>,
 ) -> Result<Claimed> {
     let Some(mode) = mode.filter(|_| ticket.awaiting_mode.is_some()) else {
-        return Ok(Claimed::Exists(ticket));
+        return Ok(Claimed::Exists(Box::new(ticket)));
     };
     if ticket.state != State::Blocked {
-        return Ok(Claimed::Exists(ticket));
+        return Ok(Claimed::Exists(Box::new(ticket)));
     }
     ticket.adopt_mode = Some(mode);
     ticket.awaiting_mode = None;
     let ticket = reopen(svc, ticket).await?;
-    Ok(Claimed::Queued(ticket))
+    Ok(Claimed::Queued(Box::new(ticket)))
 }
 
 fn wake_on_queued(svc: &Services, result: Result<Claimed>) -> Result<Claimed> {
@@ -209,7 +209,7 @@ async fn claim_pr(
         );
     }
     if let Some(existing) = svc.store.open_ticket(repo, &Kind::PullRequest, pr_number)? {
-        return Ok(Claimed::Exists(existing));
+        return Ok(Claimed::Exists(Box::new(existing)));
     }
     let pr = svc.forge.pr(repo, pr_number).await?;
     if !pr.open {
@@ -296,7 +296,6 @@ pub(crate) const fn on_push_repo(head_repo: &str, push_repo: &str) -> bool {
     head_repo.is_empty() || head_repo.eq_ignore_ascii_case(push_repo)
 }
 
-#[allow(clippy::large_stack_frames)]
 fn enqueue_adopted(
     svc: &Services,
     adopt: &crate::db::AdoptPr,
@@ -306,16 +305,15 @@ fn enqueue_adopted(
     let number = adopt.number;
     match svc.store.claim_pr(adopt)? {
         Some(t) => Ok(Claimed::Queued(setup(svc, t, false, agent)?)),
-        None => Ok(Claimed::Exists(
+        None => Ok(Claimed::Exists(Box::new(
             svc.store
                 .open_ticket(repo, &Kind::PullRequest, number)?
                 .context("ticket vanished")?,
-        )),
+        ))),
     }
 }
 
 /// Queue the fetched issue, unless a ticket for it appeared meanwhile.
-#[allow(clippy::large_stack_frames)]
 fn enqueue(
     svc: &Services,
     project: &ProjectSettings,
@@ -334,13 +332,22 @@ fn enqueue(
         }
         None => {
             let existing = svc.store.open_ticket(repo, &kind, issue.number)?;
-            Ok(Claimed::Exists(existing.context("ticket vanished")?))
+            Ok(Claimed::Exists(Box::new(
+                existing.context("ticket vanished")?,
+            )))
         }
     }
 }
 
-/// Give a newly claimed ticket its goal and the agent chosen for it.
-fn setup(svc: &Services, mut ticket: Ticket, analyze: bool, agent: Option<&str>) -> Result<Ticket> {
+/// Give a newly claimed ticket its goal and the agent chosen for it. Returns
+/// the ticket boxed, so the claim paths that build a `Claimed` keep their
+/// stack frames under the `large_stack_frames` threshold.
+fn setup(
+    svc: &Services,
+    mut ticket: Ticket,
+    analyze: bool,
+    agent: Option<&str>,
+) -> Result<Box<Ticket>> {
     if analyze {
         ticket.goal = Goal::Analyze;
         svc.store.save(&mut ticket)?;
@@ -351,7 +358,7 @@ fn setup(svc: &Services, mut ticket: Ticket, analyze: bool, agent: Option<&str>)
         let details = serde_json::json!({ "agent": agent });
         svc.store.event(ticket.id, "AGENT_CHOSEN", &details)?;
     }
-    Ok(ticket)
+    Ok(Box::new(ticket))
 }
 
 /// Let a blocked ticket continue from the step where it stopped.
