@@ -1703,6 +1703,92 @@ async fn a_profile_runs_its_runtime_with_its_model_and_account() {
 }
 
 #[tokio::test]
+async fn a_profile_gives_its_agent_exactly_its_mcp_servers() {
+    use crate::mcp::{McpServerSpec, McpTransport, ProfileMcpServer};
+    let fake = Fake::new("").await;
+    let (mut spec, profile) = work_profile(&fake);
+    let store = &fake.svc.store;
+    let stdio = |name: &str| McpServerSpec {
+        name: name.into(),
+        command: "npx".into(),
+        args: vec![format!("@example/{name}")],
+        ..McpServerSpec::default()
+    };
+    let role = "senior-software-engineer".to_owned();
+    store
+        .create_mcp_server(&stdio("Fetch"), None, &[role.clone()])
+        .unwrap();
+    store
+        .create_mcp_server(&stdio("Unlinked"), None, &[])
+        .unwrap();
+    let locked = McpServerSpec {
+        name: "Locked".into(),
+        transport: McpTransport::Http,
+        url: "https://mcp.example.test/mcp".into(),
+        headers: [(
+            "Authorization".into(),
+            "Bearer ${AMARU_NEVER_SET_TOKEN}".into(),
+        )]
+        .into(),
+        ..McpServerSpec::default()
+    };
+    store.create_mcp_server(&locked, None, &[role]).unwrap();
+    let off = McpServerSpec {
+        enabled: false,
+        ..stdio("Off")
+    };
+    let off = store.create_mcp_server(&off, None, &[]).unwrap();
+    // The profile adds a disabled server: it still never reaches the agent.
+    spec.mcp_servers = vec![ProfileMcpServer {
+        server: off.id,
+        project: None,
+        active: true,
+    }];
+    store.update_profile(&profile.id, &spec).unwrap();
+
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(fake.turns()[0].contains("--mcp-config .amaru/mcp.json --strict-mcp-config"));
+    let config: serde_json::Value = serde_json::from_str(&fake.mcp_config(0).unwrap()).unwrap();
+    let servers = config["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["fetch"]);
+    let events = store.events(ticket.id, 0).unwrap();
+    let failed = events
+        .iter()
+        .find(|e| e.kind == "MCP_SERVER_FAILED")
+        .unwrap();
+    assert_eq!(failed.payload["server"], "locked");
+    assert!(
+        failed.payload["reason"]
+            .as_str()
+            .unwrap()
+            .contains("AMARU_NEVER_SET_TOKEN")
+    );
+    assert!(
+        events.iter().any(
+            |e| e.kind == "MCP_SERVERS" && e.payload["servers"] == serde_json::json!(["fetch"])
+        )
+    );
+    let worktree = fake
+        .svc
+        .workspace
+        .path_of("me/app", ticket.branch.as_deref().unwrap());
+    assert!(
+        !worktree.join(".amaru/mcp.json").exists(),
+        "removed after the turn"
+    );
+}
+
+#[tokio::test]
+async fn a_runtime_without_a_profile_keeps_its_own_mcp_servers() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(!fake.turns()[0].contains("--mcp-config"));
+    assert!(fake.mcp_config(0).is_none());
+}
+
+#[tokio::test]
 async fn an_account_for_another_project_never_runs_a_turn() {
     let fake = Fake::new("").await;
     let (_, profile) = work_profile(&fake);

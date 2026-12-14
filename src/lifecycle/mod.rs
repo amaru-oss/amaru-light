@@ -6,6 +6,7 @@ pub(crate) mod context;
 mod graph;
 mod guide;
 mod history;
+mod mcp;
 mod opinion;
 mod profile;
 mod resolve;

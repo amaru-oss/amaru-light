@@ -1,6 +1,7 @@
 //! Claude Code: `claude -p --output-format stream-json`.
 
 use super::{AgentEvent, Driver, Turn, TurnResult};
+use crate::mcp::{McpArgs, McpLaunch};
 use crate::settings::AgentSettings;
 use serde_json::Value;
 
@@ -90,6 +91,23 @@ fn finish(message: &Value, result: &mut TurnResult) -> AgentEvent {
     AgentEvent::Finished
 }
 
+/// The MCP servers that did not connect, from the `init` message.
+fn mcp_failures(init: &Value) -> Vec<AgentEvent> {
+    let Some(servers) = init["mcp_servers"].as_array() else {
+        return Vec::new();
+    };
+    servers
+        .iter()
+        .filter(|s| s["status"] != "connected" && s["status"] != "pending")
+        .filter_map(|s| {
+            Some(AgentEvent::McpFailed {
+                server: s["name"].as_str()?.to_owned(),
+                status: s["status"].as_str().unwrap_or("unknown").to_owned(),
+            })
+        })
+        .collect()
+}
+
 impl Driver for Claude {
     fn args(&self, turn: &Turn<'_>, settings: &AgentSettings) -> Vec<String> {
         let mut args: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose"]
@@ -101,8 +119,13 @@ impl Driver for Claude {
         if let Some(session) = turn.session {
             args.extend(["--resume".into(), session.to_owned()]);
         }
+        args.extend(super::mcp_args(self, turn));
         args.extend(settings.args.iter().cloned());
         args
+    }
+
+    fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
+        super::mcp::claude(servers)
     }
 
     fn parse(&self, line: &str, result: &mut TurnResult) -> Vec<AgentEvent> {
@@ -115,7 +138,9 @@ impl Driver for Claude {
                     return Vec::new();
                 };
                 result.session_id = Some(id.to_owned());
-                vec![AgentEvent::Session(id.to_owned())]
+                let mut events = vec![AgentEvent::Session(id.to_owned())];
+                events.extend(mcp_failures(&message));
+                events
             }
             Some("assistant") => assistant_events(&message),
             Some("user") => user_events(&message),
@@ -154,6 +179,7 @@ mod tests {
             &Turn {
                 prompt: "x",
                 session: None,
+                mcp: None,
             },
             &settings(),
         );
@@ -167,6 +193,7 @@ mod tests {
             &Turn {
                 prompt: "x",
                 session: Some("abc"),
+                mcp: None,
             },
             &settings(),
         );
@@ -206,6 +233,23 @@ mod tests {
         assert_eq!(result.output_tokens, Some(50));
         assert_eq!(result.cache_tokens, Some(30));
         assert_eq!(result.duration_ms, Some(12345));
+    }
+
+    #[test]
+    fn reports_mcp_servers_that_did_not_connect() {
+        let (events, _) = parse_lines(&[
+            r#"{"type":"system","subtype":"init","session_id":"s1","mcp_servers":[{"name":"github","status":"failed"},{"name":"fetch","status":"connected"},{"name":"slow","status":"pending"}]}"#,
+        ]);
+        assert_eq!(
+            events,
+            [
+                AgentEvent::Session("s1".into()),
+                AgentEvent::McpFailed {
+                    server: "github".into(),
+                    status: "failed".into()
+                }
+            ]
+        );
     }
 
     #[test]

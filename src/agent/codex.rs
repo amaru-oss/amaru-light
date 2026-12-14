@@ -1,6 +1,7 @@
 //! Codex: `codex exec --json`, resumed with `codex exec resume <id>`.
 
 use super::{AgentEvent, Driver, Turn, TurnResult};
+use crate::mcp::{McpArgs, McpLaunch};
 use crate::settings::AgentSettings;
 use serde_json::Value;
 
@@ -39,6 +40,7 @@ impl Driver for Codex {
         if let Some(model) = &settings.model {
             args.extend(["--model".into(), model.clone()]);
         }
+        args.extend(super::mcp_args(self, turn));
         args.extend(settings.args.iter().cloned());
         if let Some(session) = turn.session {
             args.extend(["resume".into(), session.to_owned()]);
@@ -46,6 +48,10 @@ impl Driver for Codex {
         // Read the prompt from stdin.
         args.push("-".into());
         args
+    }
+
+    fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
+        super::mcp::codex(servers)
     }
 
     fn parse(&self, line: &str, result: &mut TurnResult) -> Vec<AgentEvent> {
@@ -92,6 +98,7 @@ mod tests {
             &Turn {
                 prompt: "x",
                 session: Some("t1"),
+                mcp: None,
             },
             &settings,
         );

@@ -379,6 +379,9 @@ pub struct McpLaunch {
 pub struct McpArgs {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// Files to write under the worktree before the turn, and remove after:
+    /// path and content.
+    pub files: Vec<(String, String)>,
     /// Servers the CLI cannot take, with the reason.
     pub skipped: Vec<(String, String)>,
 }

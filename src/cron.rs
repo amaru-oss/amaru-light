@@ -191,6 +191,7 @@ async fn exec_agent(job: &CronJob, agent: Agent, prompt: &str, cwd: &PathBuf) ->
     let turn = Turn {
         prompt,
         session: None,
+        mcp: None,
     };
     let place = Workplace {
         cwd,
