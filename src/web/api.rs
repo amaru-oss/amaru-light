@@ -499,7 +499,11 @@ async fn enrich_pr(web: &Web, repo: &str, number: u64, r: &mut crate::forge::Res
         .clone()
         .or(gh_login(web).await);
     if let Some(me) = me {
-        r.external = !r.author.eq_ignore_ascii_case(&me);
+        // Only positive evidence either way: when the login is unknown both
+        // stay false, so the dialog keeps the selector and its takeover escape.
+        let same = r.author.eq_ignore_ascii_case(&me);
+        r.external = !same;
+        r.own = same;
     }
     // The details only fill in the preview; it shows without them.
     if r.external {
@@ -531,14 +535,28 @@ async fn enrich_issue(web: &Web, repo: &str, number: u64, r: &mut crate::forge::
         .project(repo)
         .and_then(|p| p.fork.as_deref())
         .unwrap_or(repo);
+    (r.own, r.external) = classify_existing_prs(&open, push_repo);
     for pr in &open {
-        let same = pr.head_repo.is_empty() || pr.head_repo.eq_ignore_ascii_case(push_repo);
-        let can = same || can_push_to(web, pr, repo).await;
-        if can {
+        if crate::actions::on_push_repo(&pr.head_repo, push_repo)
+            || can_push_to(web, pr, repo).await
+        {
             r.can_adopt = true;
-            return;
+            break;
         }
     }
+}
+
+/// Classify an issue's existing open pull requests for the claim dialog, as
+/// `(own, external)`. `own` is true when there is at least one and all live on
+/// the daemon's own repository, so babysit is implicit and the selector is
+/// hidden. `external` is true when at least one lives on a fork, so adopting it
+/// is a real babysit-or-takeover choice and the selector is shown.
+fn classify_existing_prs(open: &[crate::forge::PullRequest], push_repo: &str) -> (bool, bool) {
+    let external = open
+        .iter()
+        .any(|pr| !crate::actions::on_push_repo(&pr.head_repo, push_repo));
+    let own = !open.is_empty() && !external;
+    (own, external)
 }
 
 /// Whether the daemon can push to `pr`. The answer only decides whether the
@@ -597,4 +615,43 @@ async fn default_agent(
         .project(&body.repo)
         .map(|p| project(&web.svc, p));
     Ok(Json(json!({ "agent": now, "project": project })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_existing_prs;
+    use crate::forge::PullRequest;
+
+    fn pr(head_repo: &str) -> PullRequest {
+        PullRequest {
+            number: 1,
+            url: String::new(),
+            open: true,
+            merged: false,
+            head_sha: String::new(),
+            head_ref: String::new(),
+            head_repo: head_repo.to_owned(),
+            maintainer_can_modify: false,
+            mergeable: None,
+        }
+    }
+
+    #[test]
+    fn classifies_an_issues_existing_pull_requests() {
+        let push = "me/app";
+        // All on the daemon's own repository (an empty head repo included):
+        // own work, so babysit is implicit and the selector hides.
+        assert_eq!(
+            classify_existing_prs(&[pr("me/app"), pr("")], push),
+            (true, false)
+        );
+        assert_eq!(classify_existing_prs(&[pr("ME/App")], push), (true, false));
+        // A fork among them: external, a real babysit-or-takeover choice.
+        assert_eq!(
+            classify_existing_prs(&[pr("me/app"), pr("contributor/app")], push),
+            (false, true)
+        );
+        // No existing pull requests: neither own nor external.
+        assert_eq!(classify_existing_prs(&[], push), (false, false));
+    }
 }

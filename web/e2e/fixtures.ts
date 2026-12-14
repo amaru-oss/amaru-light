@@ -304,13 +304,26 @@ const resolveResponses: Record<string, ResolvedRef> = {
     author: 'octocat',
     open: true,
   },
+  // The daemon's own pull request: own work, so the selector is hidden.
   [`${REPO}#210`]: {
     kind: 'pull_request',
     title: 'Retry failed webhook deliveries',
+    author: 'acme-bot',
+    open: true,
+    own: true,
+  },
+  // An issue whose own pull request is on the daemon's repository: the selector
+  // is hidden and the notice says the daemon will continue it.
+  [`${REPO}#211`]: {
+    kind: 'issue',
+    title: 'Back off webhook retries exponentially',
     author: 'octocat',
     open: true,
-    external: false,
+    existing_prs: [252],
+    can_adopt: true,
+    own: true,
   },
+  // An issue whose existing pull request is external (a fork): a real choice.
   [`${REPO}#201`]: {
     kind: 'issue',
     title: 'Add rate limiting to the webhook endpoint',
@@ -318,6 +331,7 @@ const resolveResponses: Record<string, ResolvedRef> = {
     open: true,
     existing_prs: [250],
     can_adopt: true,
+    external: true,
   },
   [`${REPO}#202`]: {
     kind: 'issue',
@@ -325,8 +339,11 @@ const resolveResponses: Record<string, ResolvedRef> = {
     author: 'octocat',
     open: true,
     existing_prs: [251],
+    can_adopt: true,
+    external: true,
     existing_ticket: { id: 7, state: 'BLOCKED', awaiting_mode: 251 },
   },
+  // An external pull request whose author forbids maintainer edits: takeover only.
   [`${REPO}#260`]: {
     kind: 'pull_request',
     title: 'Fix flaky test in CI',
@@ -334,6 +351,15 @@ const resolveResponses: Record<string, ResolvedRef> = {
     open: true,
     external: true,
     maintainer_can_modify: false,
+  },
+  // An external pull request whose author allows maintainer edits: babysit too.
+  [`${REPO}#261`]: {
+    kind: 'pull_request',
+    title: 'Speed up the webhook signature check',
+    author: 'contributor',
+    open: true,
+    external: true,
+    maintainer_can_modify: true,
   },
 }
 

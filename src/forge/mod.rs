@@ -175,9 +175,21 @@ pub struct ResolvedRef {
     /// it can babysit it; any of them can be taken over.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub can_adopt: bool,
-    /// True when the PR author is not the account the daemon pushes as.
+    /// True on positive evidence that adopting is *not* the daemon's own work,
+    /// so the babysit-or-takeover choice is real: for a pull request, its author
+    /// is known to differ from the account the daemon pushes as; for an issue,
+    /// at least one of its existing pull requests lives outside the daemon's own
+    /// repository. Drives the info box, not whether to hide the selector.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub external: bool,
+    /// True on positive evidence that adopting *is* the daemon's own work, so
+    /// babysit is implicit and the selector is hidden: for a pull request, its
+    /// author is known to match the daemon's account; for an issue, it has
+    /// existing pull requests and all of them are on the daemon's own
+    /// repository. Stays false when ownership cannot be determined, so the
+    /// dialog keeps the selector (and the takeover escape) in that case.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
     /// Whether repo maintainers can push to the PR's head branch.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub maintainer_can_modify: bool,
