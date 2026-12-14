@@ -24,13 +24,15 @@ Everything is **Observed** unless tagged.
 | `/projects/$owner/$name/` | `routes/projects_.$owner.$name.index.tsx` | `ProjectOverview` | none |
 | `/projects/$owner/$name/tasks` | `routes/projects_.$owner.$name.tasks.tsx` | `ProjectTasksTab` | Ticket search, with `repo` fixed to `owner/name` |
 | `/projects/$owner/$name/settings` | `routes/projects_.$owner.$name.settings.tsx` | `ProjectSettingsTab` | none |
-| `/agents` | `routes/agents.tsx` | `AgentsLayout` (tabs Roles · Runtimes · Accounts · Resources) | none |
+| `/agents` | `routes/agents.tsx` | `AgentsLayout` (tabs Roles · Runtimes · Accounts · Resources · MCP servers) | none |
 | `/agents/` | `routes/agents.index.tsx` | `RolesPage` | none |
-| `/agents/roles/$id` | `routes/agents.roles.$id.tsx` | `RolePage` | `tab`: `instructions`, `skills`, `playbooks`, `knowledge`, `permissions`, `evaluation`, `profiles`; anything else shows Overview |
+| `/agents/roles/$id` | `routes/agents.roles.$id.tsx` | `RolePage` | `tab`: `instructions`, `skills`, `playbooks`, `knowledge`, `mcp`, `permissions`, `evaluation`, `profiles`; anything else shows Overview |
 | `/agents/runtimes` | `routes/agents.runtimes.tsx` | `RuntimesPage` | none |
 | `/agents/accounts` | `routes/agents.accounts.tsx` | `AccountsPage` | none |
 | `/agents/resources/` | `routes/agents.resources.index.tsx` | `ResourcesPage` | `kind`: `skill`, `instructions`, `playbook`, `knowledge`; `q`: name search |
 | `/agents/resources/$id` | `routes/agents.resources.$id.tsx` | `ResourcePage` | none |
+| `/agents/mcp/` | `routes/agents.mcp.index.tsx` | `McpServersPage` | `q`: name search |
+| `/agents/mcp/$id` | `routes/agents.mcp.$id.tsx` | `McpServerPage` | none |
 | `/disk` | `routes/disk.tsx` | `DiskPage` | none |
 | `/settings` | `routes/settings.tsx` | `SettingsPage` | none |
 | `/setup` | `routes/setup.tsx` | `SetupPage`, drawn over the app shell | none; the page goes there once per visit while `info.setup_needed` |

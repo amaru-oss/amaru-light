@@ -13,9 +13,10 @@ which workflows it supports. It is built from the routes
 | **Ticket** | `/tickets/$id` | What happened on this ticket, and what can I do? | `features/tickets` |
 | **Projects** | `/projects` | Which repositories does the daemon serve, and how? | `features/projects` |
 | **Project** | `/projects/$owner/$name` (Overview, Tasks, Settings) | How is this one repository doing? | `features/projects` |
-| **Agents** | `/agents` (Roles), `/agents/runtimes`, `/agents/accounts`, `/agents/resources` | Who does the work, on what, signed in as whom, with which know-how? | `features/agents` |
+| **Agents** | `/agents` (Roles), `/agents/runtimes`, `/agents/accounts`, `/agents/resources`, `/agents/mcp` | Who does the work, on what, signed in as whom, with which know-how and tools? | `features/agents` |
 | **Role** | `/agents/roles/$id` | What is this role responsible for, and which profiles run it? | `features/agents` |
 | **Resource** | `/agents/resources/$id` | What does this skill, playbook or knowledge base say, and who uses it? | `features/agents` |
+| **MCP server** | `/agents/mcp/$id` | How does an agent reach this tool server, does it answer, and which roles use it? | `features/agents` |
 | **Disk** | `/disk` | How much space do worktrees take, and what can go? | `features/disk` |
 | **Settings** | `/settings` | Theme, token, shortcuts and the daemon file | `features/settings` |
 
@@ -39,12 +40,14 @@ App shell
 ├── Agents                        /agents (layout with tabs)
 │   ├── Roles                     (index)
 │   │   └── Role                  /agents/roles/$id?tab= (own header; sections Overview, Instructions,
-│   │                             Skills, Playbooks, Knowledge bases, Capabilities and permissions,
+│   │                             Skills, Playbooks, Knowledge bases, MCP servers, Capabilities and permissions,
 │   │                             Evaluation criteria, Agent profiles)
 │   ├── Runtimes                  /runtimes
 │   ├── Accounts                  /accounts
-│   └── Resources                 /resources?kind=
-│       └── Resource              /agents/resources/$id (own header, no tabs)
+│   ├── Resources                 /resources?kind=
+│   │   └── Resource              /agents/resources/$id (own header, no tabs)
+│   └── MCP servers               /mcp?q=
+│       └── MCP server            /agents/mcp/$id (own header, no tabs)
 ├── Disk                          /disk
 ├── Settings                      /settings
 ├── Claim dialog                  (from the header, palette and empty Tickets page)
@@ -108,6 +111,10 @@ runtimes, which stay in the daemon file:
   are seeded and cannot be deleted.
 - **Resource:** a skill, agent instructions, playbook or knowledge base.
   Versioned; linked to roles; reused by many.
+- **MCP server:** a tool server an agent reaches through the Model Context
+  Protocol (stdio or HTTP), from the catalog or custom. Linked to roles;
+  a profile switches one off or adds one per project. Values name secrets
+  as `${NAME}`.
 - **Agent profile:** a role on a runtime with a model and an account, plus
   per-profile resource switches and extras (all projects or one). Its key
   is `profile:<id>`.
@@ -170,6 +177,7 @@ runs.
 | Define who works | Create a role → link resources → create a profile (runtime, model, account) → choose it on a project | Agents: Roles, Role page |
 | Keep agents working | Install, update or uninstall a runtime, with a diagnosis on failure; add accounts and sign them in | Agents: Runtimes, Accounts |
 | Manage know-how | Create and edit resources; every content change is a version with a note | Agents: Resources, Resource page |
+| Give agents tools | Add an MCP server from the catalog (secrets, roles) or paste an install line → **Test** → link it to roles | Agents: MCP servers, MCP server page, Role page |
 | Free disk space | Review worktrees → clean, with a preview and the option to include blocked ones | Disk page |
 | Set up the page | Enter or forget the token; choose a theme; learn shortcuts | Settings page, token gate |
 
