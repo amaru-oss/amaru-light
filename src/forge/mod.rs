@@ -111,6 +111,11 @@ pub struct Feedback {
     /// GitHub's global id of the review or comment, used to react to it.
     #[serde(default)]
     pub node_id: Option<String>,
+    /// The `PRRT_...` review-thread node id, set for `LineComment` items so
+    /// the thread can be resolved once the feedback is addressed. `None` for
+    /// every other kind.
+    #[serde(default)]
+    pub thread_node_id: Option<String>,
     /// The pull request it was left on, when that is not the one the ticket
     /// tracks: a takeover carries over the review its original pull request
     /// still waits on, and answers it there.
@@ -300,6 +305,11 @@ pub trait Forge: Send + Sync {
     async fn feedback(&self, repo: &str, pr: &PullRequest) -> Result<Vec<Feedback>>;
     /// Answer feedback: in its thread for line comments, otherwise on the PR.
     async fn reply(&self, repo: &str, pr: u64, to: &Feedback, body: &str) -> Result<()>;
+    /// Resolve a review thread once its feedback is addressed. The default
+    /// does nothing, for forges with no review threads.
+    async fn resolve_thread(&self, _thread_node_id: &str) -> Result<()> {
+        Ok(())
+    }
     /// Put an emoji on a review or comment. Reacting twice with the same
     /// emoji leaves one reaction.
     async fn react(&self, to: &Feedback, reaction: Reaction) -> Result<()>;

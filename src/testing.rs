@@ -155,6 +155,8 @@ pub struct ForgeState {
     pub pr_states: Vec<PrState>,
     pub feedback: Vec<Feedback>,
     pub replies: Vec<(String, String)>,
+    /// Thread node ids resolved, in order.
+    pub resolved_threads: Vec<String>,
     /// Feedback ids reacted to, in order.
     pub reactions: Vec<String>,
     /// Like `GitHub::with_pull_requests`: `issue()` takes pull request
@@ -482,6 +484,10 @@ impl Forge for FakeForge {
     }
     async fn reply(&self, _: &str, _: u64, to: &Feedback, body: &str) -> Result<()> {
         self.state().replies.push((to.id.clone(), body.into()));
+        Ok(())
+    }
+    async fn resolve_thread(&self, thread_node_id: &str) -> Result<()> {
+        self.state().resolved_threads.push(thread_node_id.into());
         Ok(())
     }
     async fn react(&self, to: &Feedback, _: Reaction) -> Result<()> {

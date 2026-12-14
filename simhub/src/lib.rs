@@ -316,6 +316,11 @@ impl Simhub {
         self.hub.lock().reactions.clone()
     }
 
+    /// The review-thread node ids resolved so far, in order.
+    pub fn resolved_threads(&self) -> Vec<String> {
+        self.hub.lock().resolved_threads.clone()
+    }
+
     /// The base URL of the Jira stand-in, for a project's `jira.url`.
     pub fn jira_url(&self) -> String {
         format!("http://{}/jira", self.addr)

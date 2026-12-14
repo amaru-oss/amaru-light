@@ -811,6 +811,7 @@ fn review_feedback(id: &str) -> Feedback {
         path: Some("feature.txt".into()),
         line: Some(1),
         node_id: None,
+        thread_node_id: None,
         on_pr: None,
     }
 }
