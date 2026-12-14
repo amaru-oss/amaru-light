@@ -408,6 +408,9 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
     ticket.reason = None;
     ticket.state = next;
     ticket.fix_rounds = 0;
+    // A fresh review round must not be suppressed by a stale guard from
+    // before the ticket reached its terminal state.
+    ticket.addressing_feedback.clear();
     let reopened = serde_json::json!({ "to": next, "by": by });
     svc.store
         .save_with_event(ticket, None, "REOPENED", &reopened)
@@ -439,10 +442,25 @@ pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Tick
         &serde_json::json!({ "by": by, "text": text, "state": ticket.state }),
     )?;
     if ticket.state == State::Blocked {
+        // `reopen` -> `unblock` clears the guard on this path.
         return reopen(svc, ticket).await;
     }
+    clear_review_guard(svc, &mut ticket)?;
     svc.queue_wake(id);
     Ok(ticket)
+}
+
+/// Clear the addressing guard on a ticket waiting for review, so the guidance
+/// turn's new round is not suppressed on the next poll. Such a ticket is idle
+/// (no job owns it), so the save is safe; a ticket in any other live state is
+/// driven by its own job, which clears the guard when it answers the round,
+/// and a save here would bump the row under that job and make it give way.
+fn clear_review_guard(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    if ticket.state == State::AwaitingReview && !ticket.addressing_feedback.is_empty() {
+        ticket.addressing_feedback.clear();
+        svc.store.save(ticket)?;
+    }
+    Ok(())
 }
 
 /// Skip the ticket's checks once: the next time they would run, the ticket
