@@ -51,6 +51,8 @@ pub(super) struct ListQuery {
     sort: Option<String>,
     /// `asc` or `desc`.
     dir: Option<String>,
+    /// Only tickets that wait for a person's answer.
+    waiting: bool,
 }
 
 const fn bad(message: String) -> ApiError {
@@ -114,6 +116,7 @@ fn ticket_query(q: &ListQuery) -> Result<TicketQuery, ApiError> {
         )?,
         goal: one_of("goal", q.goal.as_ref(), &["implement", "analyze"])?,
         q: given(q.q.as_ref()),
+        waiting: q.waiting,
         sort,
         ascending,
     })
@@ -172,11 +175,17 @@ struct CountQuery {
     repo: Option<String>,
 }
 
-/// Tickets by state, all of them, and the unfinished ones by agent.
+/// Tickets by state, all of them, the unfinished ones by agent and those
+/// that wait for a person's answer.
 async fn counts(State(web): State<Web>, Query(q): Query<CountQuery>) -> ApiResult<Value> {
     let repo = given(q.repo.as_ref());
     let by_state = web.svc.store.state_counts(repo.as_deref())?;
     let total: i64 = by_state.values().sum();
+    let waiting = web.svc.store.count_tickets(&TicketQuery {
+        repo: repo.clone(),
+        waiting: true,
+        ..TicketQuery::default()
+    })?;
     let mut by_agent: BTreeMap<String, i64> = BTreeMap::new();
     for ticket in web.svc.store.unfinished()? {
         let other = repo
@@ -187,7 +196,7 @@ async fn counts(State(web): State<Web>, Query(q): Query<CountQuery>) -> ApiResul
         }
     }
     Ok(Json(
-        json!({ "by_state": by_state, "total": total, "by_agent": by_agent }),
+        json!({ "by_state": by_state, "total": total, "by_agent": by_agent, "waiting": waiting }),
     ))
 }
 

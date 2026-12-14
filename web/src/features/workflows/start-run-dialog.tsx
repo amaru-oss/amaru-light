@@ -33,7 +33,7 @@ export function StartRunDialog({
   onOpenChange: (open: boolean) => void
   workflow?: string
 }) {
-  const { project, owner, name } = useProject()
+  const { project } = useProject()
   const navigate = useNavigate()
   const flows = useQuery(workflowsQuery(project.repo))
   const start = useStartRun()
@@ -51,8 +51,8 @@ export function StartRunDialog({
       toast.success(`Started run ${run.id}`, `#${run.number} ${run.title}`)
       onOpenChange(false)
       void navigate({
-        to: '/projects/$owner/$name/runs/$runId',
-        params: { owner, name, runId: run.id },
+        to: '/tickets/$id/runs/$runId',
+        params: { id: run.ticket_id, runId: run.id },
       })
     } catch (error) {
       setRefused(errorText(error))

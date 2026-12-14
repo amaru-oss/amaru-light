@@ -30,6 +30,7 @@ export function ticketSearch(search: Record<string, unknown>): TicketFilters {
     agent: text(search.agent),
     origin: pick(search.origin, ORIGINS),
     goal: pick(search.goal, GOALS),
+    waiting: search.waiting === true || search.waiting === 'true' ? true : undefined,
     page: count(search.page),
     per_page: PAGE_SIZES.find((n) => n === perPage),
     sort: pick(search.sort, SORT_KEYS),

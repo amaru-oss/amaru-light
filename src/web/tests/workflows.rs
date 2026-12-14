@@ -163,6 +163,12 @@ async fn answers_what_a_run_asks_of_people() {
     assert_eq!(status, StatusCode::CREATED, "{run}");
     let (_, open) = call(&app, get("/api/interventions?repo=me/app")).await;
     assert_eq!(open[0]["kind"], "approval");
+    let waiting = || get("/api/tickets?page=1&waiting=true");
+    let (_, list) = call(&app, waiting()).await;
+    assert_eq!(list["total"], 1, "{list}");
+    assert_eq!(list["tickets"][0]["number"], 6);
+    let (_, counts) = call(&app, get("/api/tickets/counts?repo=me/app")).await;
+    assert_eq!(counts["waiting"], 1);
     let answer = format!("/api/interventions/{}/answer", open[0]["id"]);
     let (status, body) = call(&app, post(&answer, "{}")).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -172,6 +178,7 @@ async fn answers_what_a_run_asks_of_people() {
     assert_eq!(body["status"], "answered");
     let again = post(&answer, r#"{"approved":true}"#);
     assert_eq!(call(&app, again).await.0, StatusCode::CONFLICT);
+    assert_eq!(call(&app, waiting()).await.1["total"], 0);
     let run = fake.svc.store.run(run["id"].as_i64().unwrap()).unwrap();
     assert_eq!(
         run.unwrap().status,

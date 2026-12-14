@@ -6,7 +6,7 @@ import { useShell } from '@/components/app/shell-context'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { infoQuery, ticketPageQuery } from '@/lib/api/queries'
+import { infoQuery, ticketCountsQuery, ticketPageQuery } from '@/lib/api/queries'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZES, ticketParams, type TicketFilters } from '@/lib/tickets'
 import { FILTER_KEYS, TicketFilterBar } from './ticket-filters'
 import { TicketsTable } from './tickets-table'
@@ -43,6 +43,7 @@ export function TicketList({
 }) {
   const { openClaim } = useShell()
   const { data: info } = useQuery(infoQuery)
+  const { data: counts } = useQuery(ticketCountsQuery(fixedRepo ? filters.repo : undefined))
   const page = useQuery({
     ...ticketPageQuery(ticketParams(filters, info?.states)),
     // The state filter needs the daemon's states; wait for them.
@@ -57,6 +58,7 @@ export function TicketList({
         filters={filters}
         info={info}
         fixedRepo={fixedRepo}
+        waiting={counts?.waiting}
         onChange={(next) => onFilters({ ...next, page: undefined })}
       />
       {!data && page.isError ? (

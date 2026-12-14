@@ -529,6 +529,8 @@ export interface TicketCounts {
   by_state: Partial<Record<TicketState, number>>
   total: number
   by_agent: Record<string, number>
+  /** Tickets whose workflow run waits for a person's answer. */
+  waiting: number
 }
 
 /** An event of one of a project's tickets. */

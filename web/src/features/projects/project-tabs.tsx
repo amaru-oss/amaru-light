@@ -35,7 +35,7 @@ type Tab = (typeof TABS)[number]['value']
 
 /** The tab the address names: /projects/owner/name/<tab>; a run is a workflow's. */
 function tabOf(pathname: string): Tab {
-  const segment = pathname.split('/')[4] === 'runs' ? 'workflows' : pathname.split('/')[4]
+  const segment = pathname.split('/')[4]
   return TABS.find((t) => t.value === segment)?.value ?? 'overview'
 }
 

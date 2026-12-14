@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { ArrowUp, ChevronRight, History, LoaderCircle, RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Markdown } from '@/components/app/markdown'
@@ -64,7 +65,16 @@ export function Detail({
   )
 }
 
-export function EventRow({ event, view }: { event: TicketEvent; view: EventView }) {
+export function EventRow({
+  event,
+  view,
+  ticket,
+}: {
+  event: TicketEvent
+  view: EventView
+  /** The ticket's id: with it, a run's start links to the run. */
+  ticket?: number
+}) {
   const v = view
   return (
     <li className="relative grid grid-cols-[4.5rem_1fr] gap-3 py-2 pr-4 sm:grid-cols-[5rem_1fr]">
@@ -93,6 +103,15 @@ export function EventRow({ event, view }: { event: TicketEvent; view: EventView 
               {v.text}
             </span>
           )
+        ) : null}
+        {ticket && event.kind === 'RUN_STARTED' && event.run_id ? (
+          <Link
+            to="/tickets/$id/runs/$runId"
+            params={{ id: ticket, runId: event.run_id }}
+            className="ml-2 text-label text-primary hover:underline"
+          >
+            Open run {event.run_id}
+          </Link>
         ) : null}
         {v.detail ? <Detail text={v.detail} fold={v.fold} markdown={v.markdownDetail} /> : null}
       </div>
@@ -260,7 +279,7 @@ export function Timeline({ id }: { id: number }) {
             <ol ref={listRef}>
               <li ref={topSentinelRef} aria-hidden="true" />
               {reversed.map(({ event, view }) => (
-                <EventRow key={event.id} event={event} view={view} />
+                <EventRow key={event.id} event={event} view={view} ticket={id} />
               ))}
               {hasMore ? (
                 olderError ? (
