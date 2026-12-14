@@ -18,18 +18,23 @@ export function Confirm({
   cancel = 'Keep it',
   destructive = false,
   onConfirm,
+  open,
+  onOpenChange,
 }: {
-  trigger: ReactNode
+  /** What opens it; leave it out and drive `open` instead, as from a menu. */
+  trigger?: ReactNode
   title: string
   description: ReactNode
   confirm: string
   cancel?: string
   destructive?: boolean
   onConfirm: () => void
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
   return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger>
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      {trigger ? <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger> : null}
       <AlertDialogContent>
         <div className="flex flex-col gap-2">
           <AlertDialogTitle>{title}</AlertDialogTitle>

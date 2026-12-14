@@ -29,6 +29,8 @@ pub struct TicketQuery {
     /// Text found in the reference, title, branch or reason; a number
     /// matches the ticket id or the issue number.
     pub q: Option<String>,
+    /// Only tickets whose workflow run has a request open for a person.
+    pub waiting: bool,
     pub sort: SortBy,
     pub ascending: bool,
 }
@@ -74,6 +76,26 @@ fn search(text: &str, args: &mut Vec<Sql>) -> String {
     format!("({})", alternatives.join(" OR "))
 }
 
+/// The open requests for a person of the ticket in `tickets`.
+const OPEN_REQUESTS: &str = "SELECT 1 FROM interventions i
+    JOIN workflow_runs r ON r.id = i.run_id
+    WHERE r.ticket_id = tickets.id AND i.status = 'open'";
+
+/// The clauses of the origin and goal filters, on the ticket's JSON.
+fn facets(query: &TicketQuery, clauses: &mut Vec<String>, args: &mut Vec<Sql>) {
+    if let Some(origin) = &query.origin {
+        let p = bind(args, Sql::Text(origin.clone()));
+        clauses.push(format!("json_extract(data, '$.origin') = {p}"));
+    }
+    if let Some(goal) = &query.goal {
+        // Tickets from before goals existed implement their issue.
+        let p = bind(args, Sql::Text(goal.clone()));
+        clauses.push(format!(
+            "coalesce(json_extract(data, '$.goal'), 'implement') = {p}"
+        ));
+    }
+}
+
 /// The WHERE clause of `query` and the values it binds.
 fn filter(query: &TicketQuery) -> (String, Vec<Sql>) {
     let mut args = Vec::new();
@@ -90,19 +112,12 @@ fn filter(query: &TicketQuery) -> (String, Vec<Sql>) {
             .collect();
         clauses.push(format!("state IN ({})", marks.join(", ")));
     }
-    if let Some(origin) = &query.origin {
-        let p = bind(&mut args, Sql::Text(origin.clone()));
-        clauses.push(format!("json_extract(data, '$.origin') = {p}"));
-    }
-    if let Some(goal) = &query.goal {
-        // Tickets from before goals existed implement their issue.
-        let p = bind(&mut args, Sql::Text(goal.clone()));
-        clauses.push(format!(
-            "coalesce(json_extract(data, '$.goal'), 'implement') = {p}"
-        ));
-    }
+    facets(query, &mut clauses, &mut args);
     if let Some(text) = query.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         clauses.push(search(text, &mut args));
+    }
+    if query.waiting {
+        clauses.push(format!("EXISTS ({OPEN_REQUESTS})"));
     }
     (clauses.join(" AND "), args)
 }

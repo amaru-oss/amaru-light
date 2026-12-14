@@ -1,8 +1,17 @@
-import { Check, LoaderCircle, RotateCcw, X } from 'lucide-react'
+import {
+  Check,
+  LoaderCircle,
+  MessageCircleQuestionMark,
+  OctagonAlert,
+  RotateCcw,
+  TextCursorInput,
+  UserCheck,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
 import { useState } from 'react'
 import { Markdown } from '@/components/app/markdown'
 import { errorText } from '@/components/app/page'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -17,12 +26,21 @@ import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { useAnswer, useRetryStep } from '@/lib/api/workflow-queries'
 import type { Field, Intervention } from '@/lib/api/workflow-types'
+import { relative, stamp } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
-export const ASKS: Record<Intervention['kind'], string> = {
-  approval: 'Approval',
-  input: 'Input',
-  question: 'Questions',
-  unblock: 'Stopped',
+const KIND: Record<Intervention['kind'], { icon: LucideIcon; label: string; tone: string }> = {
+  approval: { icon: UserCheck, label: 'Approval', tone: 'text-primary' },
+  input: { icon: TextCursorInput, label: 'Input', tone: 'text-info' },
+  question: { icon: MessageCircleQuestionMark, label: 'Question', tone: 'text-warning' },
+  unblock: { icon: OctagonAlert, label: 'Blocked', tone: 'text-destructive' },
+}
+
+/** The card's title: the step's name, and what it does. */
+function titleOf(kind: Intervention['kind'], name: string): string {
+  if (kind === 'question') return `${name} asks`
+  if (kind === 'unblock') return `${name} stopped`
+  return name
 }
 
 const text = (v: unknown) => (typeof v === 'string' ? v : '')
@@ -96,8 +114,8 @@ function FieldInput({
   )
 }
 
-/** What a person is asked, and the form to answer it. */
-export function InterventionForm({ request: i }: { request: Intervention }) {
+/** What a person is asked, and the form to answer it. `name` is the step's name. */
+export function InterventionForm({ request: i, name }: { request: Intervention; name?: string }) {
   const answer = useAnswer()
   const retry = useRetryStep(i.run_id)
   const [comment, setComment] = useState('')
@@ -125,28 +143,40 @@ export function InterventionForm({ request: i }: { request: Intervention }) {
     }
   }
 
+  const kind = KIND[i.kind]
+  const Icon = kind.icon
   const missing = fields.some(
     (f) => f.required && f.type !== 'boolean' && !text(values[f.name]).trim(),
   )
 
   return (
     <section
-      aria-label="Waiting for you"
-      className="flex flex-col gap-3 rounded-lg border border-warning/40 bg-warning/10 p-4"
+      aria-label={`Waiting for you: ${titleOf(i.kind, name ?? i.node)}`}
+      className="flex flex-col gap-3 rounded-md border border-border bg-card p-4"
     >
       <div className="flex items-center gap-2">
-        <Badge tone="warning">{ASKS[i.kind]}</Badge>
-        <span className="text-label text-muted-foreground">waiting for you</span>
+        <Icon className={cn('size-4', kind.tone)} aria-hidden="true" />
+        <span className={cn('text-caption font-semibold tracking-wide uppercase', kind.tone)}>
+          {kind.label}
+        </span>
+        <span className="ml-auto text-label text-muted-foreground" title={stamp(i.created_at)}>
+          {relative(i.created_at)}
+        </span>
       </div>
-      {text(i.request.prompt) ? <Markdown>{text(i.request.prompt)}</Markdown> : null}
+      <h3 className="text-control font-semibold">{titleOf(i.kind, name ?? i.node)}</h3>
+      {text(i.request.prompt) ? (
+        <Markdown className="text-body-sm text-muted-foreground">{text(i.request.prompt)}</Markdown>
+      ) : null}
       {text(i.request.summary) ? (
-        <Markdown className="text-muted-foreground">{text(i.request.summary)}</Markdown>
+        <Markdown className="text-body-sm text-muted-foreground">
+          {text(i.request.summary)}
+        </Markdown>
       ) : null}
       {i.kind === 'unblock' && text(i.request.reason) ? (
-        <Markdown className="text-destructive">{text(i.request.reason)}</Markdown>
+        <Markdown className="text-body-sm text-muted-foreground">{text(i.request.reason)}</Markdown>
       ) : null}
       {i.kind === 'question' ? (
-        <ol className="flex list-decimal flex-col gap-1 pl-5 text-body-sm">
+        <ol className="flex list-decimal flex-col gap-1 pl-5 text-body-sm text-muted-foreground">
           {list(i.request.questions).map((q, n) => (
             <li key={n}>{text(q)}</li>
           ))}
@@ -165,11 +195,12 @@ export function InterventionForm({ request: i }: { request: Intervention }) {
       {i.kind === 'approval' || i.kind === 'question' ? (
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`answer-${i.id}`}>
-            {i.kind === 'question' ? 'Your answer' : 'Comment'}
+            {i.kind === 'question' ? 'Answer' : 'Comment (optional)'}
           </Label>
           <Textarea
             id={`answer-${i.id}`}
             rows={3}
+            placeholder="Tell the agent what to do next…"
             value={comment}
             onChange={(e) => setComment(e.target.value)}
           />
@@ -225,13 +256,13 @@ export function InterventionForm({ request: i }: { request: Intervention }) {
             onClick={() => void send({ answer: comment.trim() })}
           >
             <Check />
-            Send answer
+            Answer
           </Button>
         ) : null}
         {i.kind === 'unblock' ? (
           <Button size="sm" variant="primary" disabled={busy} onClick={() => void again()}>
             <RotateCcw />
-            Run the step again
+            Run again
           </Button>
         ) : null}
       </div>

@@ -31,17 +31,20 @@ export function NewWorkflowDialog({
   open,
   onOpenChange,
   workflows,
+  from = 'default',
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   workflows: Workflow[]
+  /** The workflow to copy, chosen to start with. */
+  from?: string
 }) {
   const { project, owner, name } = useProject()
   const navigate = useNavigate()
   const create = useCreateWorkflow()
   const [refused, setRefused] = useState<string | null>(null)
   const form = useForm({
-    defaultValues: { name: '', description: '', from: 'default' },
+    defaultValues: { name: '', description: '', from },
     onSubmit: async ({ value, formApi }) => {
       try {
         const { workflow } = await create.mutateAsync({

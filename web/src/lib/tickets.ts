@@ -163,6 +163,8 @@ export interface TicketFilters {
   agent?: string
   origin?: Ticket['origin']
   goal?: Ticket['goal']
+  /** Only tickets whose workflow run waits for your answer. */
+  waiting?: boolean
   page?: number
   per_page?: number
   sort?: SortKey
@@ -194,6 +196,7 @@ export function ticketParams(f: TicketFilters, states?: StateInfo[]): string {
     const value = f[key]?.trim()
     if (value) params.set(key, value)
   }
+  if (f.waiting) params.set('waiting', 'true')
   return params.toString()
 }
 

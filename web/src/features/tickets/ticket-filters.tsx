@@ -1,4 +1,4 @@
-import { Search, X } from 'lucide-react'
+import { Hand, Search, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils'
 const ALL = '__all'
 
 /** The filters, apart from the page and the order. */
-export const FILTER_KEYS = ['q', 'group', 'repo', 'agent', 'origin', 'goal'] as const
+export const FILTER_KEYS = ['q', 'group', 'repo', 'agent', 'origin', 'goal', 'waiting'] as const
 
 function FacetSelect({
   label,
@@ -57,12 +57,15 @@ export function TicketFilterBar({
   info,
   onChange,
   fixedRepo = false,
+  waiting = 0,
 }: {
   filters: TicketFilters
   info: Info | undefined
   onChange: (next: TicketFilters) => void
   /** The list belongs to one project: no project filter. */
   fixedRepo?: boolean
+  /** How many tickets wait for your answer: the filter shows while any do or it is on. */
+  waiting?: number
 }) {
   const set = <K extends keyof TicketFilters>(key: K, value: TicketFilters[K]) =>
     onChange({ ...filters, [key]: value || undefined })
@@ -87,6 +90,16 @@ export function TicketFilterBar({
         />
       </div>
       <div className="flex flex-wrap gap-2">
+        {waiting || filters.waiting ? (
+          <Button
+            variant={filters.waiting ? 'primary' : 'outline'}
+            aria-pressed={filters.waiting === true}
+            onClick={() => set('waiting', !filters.waiting)}
+          >
+            <Hand />
+            Waiting for you{waiting ? ` · ${waiting}` : ''}
+          </Button>
+        ) : null}
         <FacetSelect
           label="State"
           value={filters.group}

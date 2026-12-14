@@ -156,6 +156,13 @@ group('ticket pages', () => {
       expect.objectContaining({ page: undefined, per_page: undefined }),
     )
   })
+  it('keeps the waiting filter in the address and asks the daemon for it', () => {
+    expect(ticketSearch({ waiting: 'true' }).waiting).toBe(true)
+    expect(ticketSearch({ waiting: true }).waiting).toBe(true)
+    expect(ticketSearch({ waiting: 'yes' }).waiting).toBeUndefined()
+    expect(new URLSearchParams(ticketParams({ waiting: true })).get('waiting')).toBe('true')
+    expect(new URLSearchParams(ticketParams({})).has('waiting')).toBe(false)
+  })
   it('says which rows a page shows', () => {
     expect(rangeText(2, 25, 112)).toBe('Showing 26–50 of 112')
     expect(rangeText(5, 25, 112)).toBe('Showing 101–112 of 112')

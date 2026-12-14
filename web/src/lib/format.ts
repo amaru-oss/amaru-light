@@ -80,3 +80,16 @@ export function linkParts(text: string): TextPart[] {
       .filter((p) => p.text)
   )
 }
+
+/** The time between two instants, or until now, as `duration` writes it. */
+export function elapsed(from: string | null | undefined, to?: string | null): string {
+  if (!from) return ''
+  const end = to ? Date.parse(to) : Date.now()
+  return duration(Math.max(0, Math.round((end - Date.parse(from)) / 1000)))
+}
+
+/** Hours and minutes of an instant, in local time: "10:45". */
+export function hm(iso: string | null | undefined): string {
+  if (!iso) return ''
+  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+}

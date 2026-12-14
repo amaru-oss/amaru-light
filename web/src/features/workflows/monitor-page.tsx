@@ -1,125 +1,134 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRightLeft, Ban, ExternalLink, Hand } from 'lucide-react'
+import { Ban, SearchX } from 'lucide-react'
 import { useMemo } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
 import { Markdown } from '@/components/app/markdown'
 import { Confirm } from '@/components/app/confirm-button'
-import { ErrorState, errorText } from '@/components/app/page'
-import { Badge } from '@/components/ui/badge'
+import { EmptyState, ErrorState, PageHeader, errorText } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/components/ui/toast'
-import { useProject } from '@/features/projects/project-context'
+import { ApiError } from '@/lib/api/client'
 import { runQuery, useCancelRun } from '@/lib/api/workflow-queries'
 import type { Intervention, RunDetail, StepRun } from '@/lib/api/workflow-types'
-import { relative, stamp } from '@/lib/format'
+import { elapsed, hm, relative, stamp } from '@/lib/format'
 import { isActiveRun, latestSteps, toFlow } from '@/lib/workflows'
-import { ASKS } from './intervention-form'
-import { RunStatusBadge } from './run-status'
-import { StepDrawer } from './step-drawer'
+import { RunStatusBadge, StepStatusBadge } from './run-status'
+import { StepDrawer, type StepTab } from './step-drawer'
 import { WorkflowCanvas, styleEdges } from './workflow-canvas'
 
-function duration(from: string, to: string | null): string {
-  const ms = (to ? Date.parse(to) : Date.now()) - Date.parse(from)
-  const min = Math.floor(ms / 60_000)
-  if (min < 1) return 'under a minute'
-  if (min < 60) return `${min} min`
-  return `${Math.floor(min / 60)} h ${min % 60} min`
+const ASKING: Record<Intervention['kind'], string> = {
+  approval: 'an approval',
+  input: 'input',
+  question: 'an answer',
+  unblock: 'you to unblock it',
 }
 
-function Waiting({
-  open,
+/** Where the run is: what it waits for, or the steps it is on, and how far it got. */
+function StatusStrip({
+  detail,
   names,
+  open,
   onOpen,
 }: {
-  open: Intervention[]
+  detail: RunDetail
   names: Map<string, string>
+  open: Intervention[]
   onOpen: (node: string) => void
 }) {
-  if (open.length === 0) return null
+  const { run, graph, steps } = detail
+  const latest = [...latestSteps(steps).values()]
+  const done = latest.filter((s) => s.status === 'done').length
+  const going = latest.filter((s) => s.status === 'running' || s.status === 'waiting')
+  const name = (id: string) => names.get(id) ?? id
+  const live = isActiveRun(run.status)
+  const first = open[0]
   return (
-    <section
-      aria-label="Waiting for you"
-      className="flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning/10 p-4"
-    >
-      <p className="flex items-center gap-2 text-control text-warning">
-        <Hand className="size-4" aria-hidden="true" />
-        The run waits for you
-      </p>
-      <ul className="flex flex-col gap-1">
-        {open.map((i) => (
-          <li key={i.id} className="flex flex-wrap items-center gap-2 text-body-sm">
-            <Badge tone="warning">{ASKS[i.kind]}</Badge>
-            <span>{names.get(i.node) ?? i.node}</span>
-            <Button size="sm" variant="link" onClick={() => onOpen(i.node)}>
-              Answer
-            </Button>
-          </li>
-        ))}
-      </ul>
-    </section>
+    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-2.5">
+      <RunStatusBadge status={run.status} />
+      <span className="min-w-0 flex-1 text-body-sm">
+        {first ? (
+          <>
+            Waiting for {ASKING[first.kind]}:{' '}
+            <button type="button" className="hover:underline" onClick={() => onOpen(first.node)}>
+              {name(first.node)}
+            </button>{' '}
+            · since {hm(first.created_at)}
+          </>
+        ) : going.length ? (
+          `Now: ${going.map((s) => name(s.node)).join(', ')} · ${done} of ${graph.nodes.length} steps done`
+        ) : (
+          `${done} of ${graph.nodes.length} steps done`
+        )}
+      </span>
+      <span className="text-label text-muted-foreground" title={stamp(run.updated_at)}>
+        Updated {relative(run.updated_at)}
+      </span>
+      {live ? (
+        <span className="flex items-center gap-1.5 text-label text-muted-foreground">
+          <span className="size-2 rounded-full bg-success" aria-hidden="true" />
+          Live
+        </span>
+      ) : null}
+    </div>
   )
 }
 
-/** Steps that handed their work on, oldest first. */
-function Handovers({
-  steps,
-  names,
-  onOpen,
-}: {
-  steps: StepRun[]
-  names: Map<string, string>
-  onOpen: (node: string) => void
-}) {
-  const handed = steps.filter((s) => s.outcome?.handover)
-  if (handed.length === 0) return null
+/** Every attempt of every step, in order; a row opens its step. */
+function StepsCard({ steps, onOpen }: { steps: StepRun[]; onOpen: (node: string) => void }) {
+  if (steps.length === 0) return null
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Handovers</CardTitle>
+        <CardTitle>Steps</CardTitle>
+        <CardDescription>
+          Every attempt, in order. Select one to see what the agent did.
+        </CardDescription>
       </CardHeader>
-      <CardContent>
-        <ol className="flex flex-col gap-3">
-          {handed.map((s) => {
-            const h = s.outcome!.handover!
-            return (
-              <li key={s.id} className="flex flex-col gap-1 border-l-2 border-info/50 pl-3">
-                <p className="flex flex-wrap items-center gap-2 text-body-sm">
-                  <button type="button" className="hover:underline" onClick={() => onOpen(s.node)}>
-                    {names.get(s.node) ?? s.node}
-                  </button>
-                  <ArrowRightLeft className="size-3.5 text-info" aria-hidden="true" />
-                  <button type="button" className="hover:underline" onClick={() => onOpen(h.to)}>
-                    {names.get(h.to) ?? h.to}
-                  </button>
-                  <span className="text-label text-muted-foreground" title={stamp(s.finished_at)}>
-                    {relative(s.finished_at)}
-                  </span>
-                </p>
-                {h.reason ? <Markdown>{h.reason}</Markdown> : null}
-                {h.context ? (
-                  <Markdown className="text-muted-foreground">{h.context}</Markdown>
-                ) : null}
-              </li>
-            )
-          })}
-        </ol>
-      </CardContent>
+      <ol className="flex flex-col">
+        {steps.map((s) => (
+          <li key={s.id} className="border-t border-border first:border-t-0">
+            <button
+              type="button"
+              onClick={() => onOpen(s.node)}
+              className="flex w-full flex-wrap items-center gap-3 px-5 py-2.5 text-left text-body-sm hover:bg-secondary"
+            >
+              <span className="w-32 truncate font-mono text-code text-muted-foreground">
+                {s.node} #{s.attempt}
+              </span>
+              <StepStatusBadge state={s.status} />
+              <span className="min-w-0 flex-1 truncate font-mono text-code">{s.agent ?? ''}</span>
+              <span className="text-muted-foreground">{elapsed(s.started_at, s.finished_at)}</span>
+              <span className="w-12 text-right text-muted-foreground" title={stamp(s.started_at)}>
+                {hm(s.started_at)}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ol>
     </Card>
   )
 }
 
+/** Where the monitor is: the chosen step and its drawer tab, as the URL holds them. */
+export interface MonitorView {
+  node?: string
+  tab?: StepTab
+}
+
 function Monitor({
   detail,
-  node,
-  onNode,
+  view,
+  onView,
 }: {
   detail: RunDetail
-  node?: string
-  onNode: (node: string | undefined) => void
+  view: MonitorView
+  onView: (view: MonitorView) => void
 }) {
+  const { node, tab } = view
+  const onNode = (next: string | undefined) => onView({ node: next })
   const { run, graph, steps, interventions } = detail
   const live = isActiveRun(run.status)
   const flow = useMemo(() => toFlow(graph, [], steps), [graph, steps])
@@ -130,7 +139,7 @@ function Monitor({
 
   return (
     <div className="flex flex-col gap-4">
-      <Waiting open={open} names={names} onOpen={onNode} />
+      <StatusStrip detail={detail} names={names} open={open} onOpen={onNode} />
       <div className="relative h-[calc(100dvh-22rem)] min-h-[24rem] overflow-hidden rounded-xl border border-border">
         <ReactFlowProvider>
           <WorkflowCanvas
@@ -143,7 +152,7 @@ function Monitor({
           />
         </ReactFlowProvider>
       </div>
-      <Handovers steps={steps} names={names} onOpen={onNode} />
+      <StepsCard steps={steps} onOpen={onNode} />
       {chosen ? (
         <StepDrawer
           key={chosen.id}
@@ -152,6 +161,14 @@ function Monitor({
           step={latest.get(chosen.id)}
           open={open.find((i) => i.node === chosen.id)}
           live={live}
+          chain={steps.filter(
+            (s) =>
+              s.outcome?.handover && (s.node === chosen.id || s.outcome.handover.to === chosen.id),
+          )}
+          names={names}
+          tab={tab}
+          onTab={(next) => onView({ node: chosen.id, tab: next })}
+          onOpen={onNode}
           onClose={() => onNode(undefined)}
         />
       ) : null}
@@ -159,23 +176,54 @@ function Monitor({
   )
 }
 
-/** One run of a workflow, live while it runs. */
+/** One run of a workflow on its ticket, live while it runs. */
 export function MonitorPage({
+  ticket,
   id,
-  node,
-  onNode,
+  view,
+  onView,
 }: {
+  ticket: number
   id: number
-  node?: string
-  onNode: (node: string | undefined) => void
+  view: MonitorView
+  onView: (view: MonitorView) => void
 }) {
-  const { owner, name } = useProject()
   const detail = useQuery(runQuery(id))
   const cancel = useCancelRun(id)
+  const crumbs = [
+    { label: 'Tickets', to: '/' },
+    { label: `Ticket ${ticket}`, to: `/tickets/${ticket}` },
+    { label: `Run #${id}` },
+  ]
 
-  if (detail.isError) return <ErrorState error={detail.error} retry={() => void detail.refetch()} />
+  if (detail.isError) {
+    const missing = detail.error instanceof ApiError && detail.error.status === 404
+    return (
+      <>
+        <PageHeader title={`Run ${id}`} crumbs={crumbs} />
+        {missing ? (
+          <EmptyState icon={SearchX} title={`There is no run ${id}`} />
+        ) : (
+          <ErrorState error={detail.error} retry={() => void detail.refetch()} />
+        )}
+      </>
+    )
+  }
   if (!detail.data) return <Skeleton className="h-[32rem]" />
   const { run } = detail.data
+  if (run.ticket_id !== ticket) {
+    return (
+      <>
+        <PageHeader title={`Run ${id}`} crumbs={crumbs} />
+        <EmptyState icon={SearchX} title={`Run ${id} is not a run of ticket ${ticket}`}>
+          <Link to="/tickets/$id/runs/$runId" params={{ id: run.ticket_id, runId: run.id }}>
+            Open it on ticket {run.ticket_id}
+          </Link>
+        </EmptyState>
+      </>
+    )
+  }
+  const [owner = '', name = ''] = run.repo.split('/')
 
   const stop = async () => {
     try {
@@ -187,25 +235,12 @@ export function MonitorPage({
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/projects/$owner/$name/workflows"
-              params={{ owner, name }}
-              className="text-label text-muted-foreground hover:text-foreground hover:underline"
-            >
-              Runs
-            </Link>
-            <span className="text-label text-muted-foreground">/</span>
-            <h2 className="truncate text-subheading">
-              #{run.number} {run.title}
-            </h2>
-            <RunStatusBadge status={run.status} />
-          </div>
-          <p className="text-label text-muted-foreground">
-            Run {run.id} ·{' '}
+    <>
+      <PageHeader
+        title={`Run #${run.id} · ${run.title || `#${run.number}`}`}
+        crumbs={crumbs}
+        description={
+          <span className="flex flex-wrap items-center gap-x-1">
             <Link
               to="/projects/$owner/$name/workflows/$id"
               params={{ owner, name, id: run.workflow_id }}
@@ -213,20 +248,15 @@ export function MonitorPage({
               className="hover:text-foreground hover:underline"
             >
               {run.workflow_name} v{run.version}
-            </Link>{' '}
-            · started <span title={stamp(run.started_at)}>{relative(run.started_at)}</span> ·{' '}
-            {duration(run.started_at, run.finished_at)}
-          </p>
-          {run.error ? <Markdown className="text-destructive">{run.error}</Markdown> : null}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" asChild>
-            <Link to="/tickets/$id" params={{ id: run.ticket_id }}>
-              <ExternalLink />
-              Ticket
             </Link>
-          </Button>
-          {isActiveRun(run.status) ? (
+            <span title={stamp(run.started_at)}>
+              (pinned) · {run.repo}#{run.number} · started {hm(run.started_at)} ·{' '}
+              {elapsed(run.started_at, run.finished_at)}
+            </span>
+          </span>
+        }
+        actions={
+          isActiveRun(run.status) ? (
             <Confirm
               trigger={
                 <Button size="sm" variant="destructive" disabled={cancel.isPending}>
@@ -240,10 +270,11 @@ export function MonitorPage({
               destructive
               onConfirm={() => void stop()}
             />
-          ) : null}
-        </div>
-      </div>
-      <Monitor detail={detail.data} node={node} onNode={onNode} />
-    </div>
+          ) : null
+        }
+      />
+      {run.error ? <Markdown className="text-destructive">{run.error}</Markdown> : null}
+      <Monitor detail={detail.data} view={view} onView={onView} />
+    </>
   )
 }

@@ -31,10 +31,9 @@ export const wfKeys = {
   workflow: (id: string) => ['workflows', id] as const,
   mappings: (repo: string) => ['workflows', 'mappings', repo] as const,
   runs: ['runs'] as const,
-  runList: (params: string) => ['runs', 'list', params] as const,
+  ticketRuns: (ticket: number) => ['runs', 'ticket', ticket] as const,
   run: (id: number) => ['runs', id] as const,
   step: (run: number, step: number) => ['runs', run, 'steps', step] as const,
-  interventions: (repo: string) => ['interventions', repo] as const,
 }
 
 const isActive = (run: Run | undefined) => run?.status === 'running' || run?.status === 'suspended'
@@ -57,26 +56,21 @@ export const mappingsQuery = (repo: string) =>
     queryFn: () => api.get<Mapping[]>(`/api/projects/workflows?repo=${enc(repo)}`),
   })
 
-export const runsQuery = (params: {
-  repo: string
-  active?: boolean
-  page?: number
-  perPage?: number
-}) => {
-  const perPage = params.perPage ?? 20
-  const search = new URLSearchParams({
-    repo: params.repo,
-    limit: String(perPage),
-    offset: String(((params.page ?? 1) - 1) * perPage),
-  })
-  if (params.active !== undefined) search.set('active', String(params.active))
-  const qs = search.toString()
-  return queryOptions({
-    queryKey: wfKeys.runList(qs),
-    queryFn: () => api.get<RunList>(`/api/runs?${qs}`),
+/** A project's runs that are going, to count them by workflow. */
+export const activeRunsQuery = (repo: string) =>
+  queryOptions({
+    queryKey: [...wfKeys.runs, 'active', repo] as const,
+    queryFn: () => api.get<RunList>(`/api/runs?repo=${enc(repo)}&active=true&limit=200`),
     refetchInterval: POLL.list,
   })
-}
+
+/** A ticket's runs, newest first. */
+export const ticketRunsQuery = (ticket: number) =>
+  queryOptions({
+    queryKey: wfKeys.ticketRuns(ticket),
+    queryFn: () => api.get<Run[]>(`/api/tickets/${ticket}/runs`),
+    refetchInterval: POLL.list,
+  })
 
 export const runQuery = (id: number) =>
   queryOptions({
@@ -90,13 +84,6 @@ export const stepQuery = (run: number, step: number, live: boolean) =>
     queryKey: wfKeys.step(run, step),
     queryFn: () => api.get<StepDetail>(`/api/runs/${run}/steps/${step}`),
     refetchInterval: live ? POLL.stream : false,
-  })
-
-export const interventionsQuery = (repo: string) =>
-  queryOptions({
-    queryKey: wfKeys.interventions(repo),
-    queryFn: () => api.get<Intervention[]>(`/api/interventions?repo=${enc(repo)}&open=true`),
-    refetchInterval: POLL.list,
   })
 
 /** The server's checks of a graph, as JSON without the positions. */

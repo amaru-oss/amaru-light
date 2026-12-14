@@ -327,13 +327,9 @@ export function NodeDrawer({
       open
       onClose={onClose}
       icon={KIND_ICON[node.kind]}
+      kicker={KIND_LABEL[node.kind]}
       title={node.name || node.id}
-      description={
-        <>
-          {KIND_LABEL[node.kind]} · <span className="font-mono">{node.id}</span>
-          {start ? ' · starts here' : ''}
-        </>
-      }
+      description={`${node.id}${start ? ' · starts here' : ''}`}
       footer={
         readOnly ? null : (
           <>

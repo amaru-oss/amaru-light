@@ -10,6 +10,7 @@ export function Drawer({
   open,
   onClose,
   icon: Icon,
+  kicker,
   title,
   description,
   footer,
@@ -18,6 +19,8 @@ export function Drawer({
   open: boolean
   onClose: () => void
   icon: LucideIcon
+  /** What is open, in small capitals above the title: "Agent step · visit 1". */
+  kicker: string
   title: ReactNode
   description: ReactNode
   footer?: ReactNode
@@ -37,16 +40,15 @@ export function Drawer({
           ;(e.currentTarget as HTMLElement | null)?.focus()
         }}
       >
-        <div className="flex items-start gap-3 border-b border-border px-5 py-4 pr-12">
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-secondary-foreground">
-            <Icon className="size-4" aria-hidden="true" />
-          </span>
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <SheetTitle className="truncate text-subheading">{title}</SheetTitle>
-            <SheetDescription className="text-label text-muted-foreground">
-              {description}
-            </SheetDescription>
-          </div>
+        <div className="flex flex-col gap-1 border-b border-border px-5 py-4 pr-12">
+          <p className="flex items-center gap-2 text-caption font-semibold tracking-wide text-muted-foreground uppercase">
+            <Icon className="size-3.5" aria-hidden="true" />
+            {kicker}
+          </p>
+          <SheetTitle className="truncate text-subheading">{title}</SheetTitle>
+          <SheetDescription className="font-mono text-label text-muted-foreground">
+            {description}
+          </SheetDescription>
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
           {children}

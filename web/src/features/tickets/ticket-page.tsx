@@ -18,6 +18,7 @@ import { StateBadge } from '@/components/app/state-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { relative, stamp } from '@/lib/format'
 import { stateLabel } from '@/lib/tickets'
+import { TicketRunCard } from '@/features/workflows/ticket-run-card'
 import { FeedbackPanel } from './feedback-panel'
 import { GuideForm } from './guide-form'
 import { PendingPanel } from './pending-panel'
@@ -145,6 +146,7 @@ export function TicketPage({ id }: { id: number }) {
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="flex min-w-0 flex-col gap-6">
+          <TicketRunCard ticket={t.id} />
           <PendingPanel id={t.id} />
           <FeedbackPanel ticket={t} />
           <Timeline id={t.id} />

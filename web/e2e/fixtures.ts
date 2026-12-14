@@ -18,7 +18,7 @@ import type {
   TicketState,
   Worktrees,
 } from '@/lib/api/types'
-import type { RunList } from '@/lib/api/workflow-types'
+import type { Mapping, Run, RunDetail, Workflow } from '@/lib/api/workflow-types'
 import { TICKET_STATES } from '@/lib/api/types'
 
 /** The clock of every screenshot; the dates below are shortly before it. */
@@ -217,6 +217,7 @@ const counts: TicketCounts = {
   by_state: { IMPLEMENTING: 1, AWAITING_REVIEW: 1, BLOCKED: 1, QUEUED: 1, DONE: 1 },
   total: tickets.length,
   by_agent: { claude: 4 },
+  waiting: 1,
 }
 
 const page: TicketPage = { tickets, total: tickets.length, page: 1, per_page: 50 }
@@ -278,7 +279,117 @@ const activity: ProjectEvents = {
   next_before: null,
 }
 
-const runs: RunList = { runs: [], total: 0 }
+const workflows: Workflow[] = [
+  {
+    id: 'default',
+    repo: '',
+    name: 'Default',
+    description: 'The built-in pipeline: implement, checks, self review, publish, review.',
+    builtin: true,
+    archived: false,
+    published: 1,
+    draft: null,
+    created_at: at(60 * 24 * 30),
+    updated_at: at(60 * 24 * 30),
+  },
+  {
+    id: 'review-then-ship',
+    repo: REPO,
+    name: 'Review then ship',
+    description: 'Architect plans, implementer builds, a reviewer approves before publishing.',
+    builtin: false,
+    archived: false,
+    published: 3,
+    draft: 4,
+    created_at: at(60 * 24 * 10),
+    updated_at: at(120),
+  },
+]
+
+const mappings: Mapping[] = [{ label: 'needs-review', workflow_id: 'review-then-ship' }]
+
+// Ticket 1 runs a workflow that waits for an approval.
+const run: Run = {
+  id: 7,
+  ticket_id: 1,
+  repo: REPO,
+  number: 101,
+  title: 'Add a dark mode toggle to the settings page',
+  workflow_id: 'review-then-ship',
+  workflow_name: 'Review then ship',
+  version: 3,
+  status: 'suspended',
+  error: null,
+  started_at: at(40),
+  updated_at: at(12),
+  finished_at: null,
+}
+
+const step = (id: number, node: string, status: 'done' | 'waiting', minutesAgo: number) => ({
+  id,
+  run_id: run.id,
+  node,
+  visit: 1,
+  attempt: 1,
+  status,
+  outcome: null,
+  from_step: null,
+  agent: null,
+  created_at: at(minutesAgo),
+  started_at: at(minutesAgo),
+  finished_at: status === 'done' ? at(minutesAgo - 10) : null,
+})
+
+const planStep = {
+  ...step(1, 'plan', 'done', 40),
+  agent: 'profile:architect',
+  outcome: {
+    kind: 'completed' as const,
+    summary:
+      'A **Theme** setting in Settings › Appearance: light, dark or system, kept per browser.',
+    outputs: { files_touched: 3, breaking: false },
+    artifacts: [{ kind: 'document', path: '.amaru/plan.md', description: 'The plan' }],
+    assumptions: ['The theme follows the system until it is chosen'],
+    files: [],
+    questions: [{ text: 'Should the choice sync across devices?', essential: false }],
+    handover: null,
+    error: null,
+  },
+}
+
+const runDetail: RunDetail = {
+  run,
+  graph: {
+    start: 'plan',
+    nodes: [
+      { id: 'plan', name: 'Plan', kind: 'agent' },
+      { id: 'approve', name: 'Approve plan', kind: 'human', request: 'approval' },
+    ],
+    edges: [{ id: 'e1', from: 'plan', to: 'approve' }],
+  },
+  steps: [planStep, step(2, 'approve', 'waiting', 12)],
+  interventions: [
+    {
+      id: 3,
+      run_id: run.id,
+      step_id: 2,
+      ticket_id: 1,
+      repo: REPO,
+      number: 101,
+      node: 'approve',
+      kind: 'approval',
+      request: {
+        prompt:
+          'The plan is ready: a toggle in Settings › Appearance, stored per browser. Approve it to start implementing, or reject it with a comment.',
+      },
+      status: 'open',
+      response: null,
+      responded_by: null,
+      created_at: at(12),
+      responded_at: null,
+    },
+  ],
+}
 
 const worktrees: Worktrees = {
   worktrees: [
@@ -372,15 +483,21 @@ export const ANSWERS: Record<string, Answer> = {
   '/api/tickets': page,
   '/api/tickets/counts': counts,
   '/api/projects/events': activity,
-  '/api/runs': runs,
+  [`/api/runs/${run.id}`]: runDetail,
+  [`/api/runs/${run.id}/steps/1`]: {
+    step: planStep,
+    attempts: [planStep],
+    events: [],
+    interventions: [],
+  },
   '/api/worktrees': worktrees,
   '/api/resolve': (url: URL) => {
     const ref = url.searchParams.get('ref') ?? ''
     return resolveResponses[ref] ?? { kind: 'issue', title: ref, author: '', open: true }
   },
-  '/api/interventions': [],
-  '/api/workflows': [],
-  '/api/projects/workflows': [],
+  '/api/workflows': workflows,
+  '/api/runs': { runs: [run], total: 1 },
+  '/api/projects/workflows': mappings,
   // Each ticket; its events only on the first fetch (limit without after),
   // polling fetches return an empty page.
   ...Object.fromEntries(
@@ -395,6 +512,7 @@ export const ANSWERS: Record<string, Answer> = {
         },
       ],
       [`/api/costs/tickets/${t.id}`, costs],
+      [`/api/tickets/${t.id}/runs`, t.id === run.ticket_id ? [run] : []],
     ]),
   ),
 }

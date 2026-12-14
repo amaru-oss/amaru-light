@@ -207,12 +207,9 @@ export function EdgeDrawer({
       open
       onClose={onClose}
       icon={Cable}
+      kicker="Connection"
       title={`${source?.name ?? edge.from} → ${target?.name ?? edge.to}`}
-      description={
-        <>
-          Connection · <span className="font-mono">{edge.id}</span>
-        </>
-      }
+      description={edge.id}
       footer={
         readOnly ? null : (
           <Button size="sm" variant="destructive" className="ml-auto" onClick={onDelete}>

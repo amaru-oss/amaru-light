@@ -11,6 +11,9 @@ const SCREENS: Screen[] = [
   { name: 'ticket', path: '/#/tickets/1' },
   { name: 'projects', path: '/#/projects' },
   { name: 'project', path: '/#/projects/acme/widgets' },
+  { name: 'workflows', path: '/#/projects/acme/widgets/workflows' },
+  { name: 'run', path: '/#/tickets/1/runs/7' },
+  { name: 'run-step', path: '/#/tickets/1/runs/7?node=plan' },
   {
     name: 'claim-issue',
     path: '/',
