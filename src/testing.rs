@@ -198,6 +198,10 @@ pub struct ForgeState {
     /// permit, so a test can act between the pull request and what the
     /// job does next.
     pub open_pr_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    /// Mergeability to return from successive `pr()` reads, consumed from the
+    /// front; once empty, `pr()` falls back to the stored state. It lets a
+    /// test reproduce GitHub returning `mergeable: null` on a later read.
+    pub mergeable_reads: Vec<Option<bool>>,
 }
 
 #[derive(Debug, Default)]
@@ -480,7 +484,15 @@ impl Forge for FakeForge {
         {
             return Ok(pr.clone());
         }
-        Ok(self.pr_for(usize::try_from(number - 100)?))
+        let mut pr = self.pr_for(usize::try_from(number - 100)?);
+        let next = {
+            let mut state = self.state();
+            (!state.mergeable_reads.is_empty()).then(|| state.mergeable_reads.remove(0))
+        };
+        if let Some(mergeable) = next {
+            pr.mergeable = mergeable;
+        }
+        Ok(pr)
     }
     async fn feedback(&self, _: &str, _: &PullRequest) -> Result<Vec<Feedback>> {
         Ok(self.state().feedback.clone())

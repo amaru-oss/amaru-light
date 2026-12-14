@@ -816,45 +816,121 @@ fn review_feedback(id: &str) -> Feedback {
     }
 }
 
+/// GitHub reports `mergeable: null` while it recomputes mergeability, so the
+/// poll and the addressing turn can read the same pull request differently.
+/// A conflict the poll recorded must still be addressed when the next read is
+/// null, instead of flapping back to AwaitingReview without running the agent.
 #[tokio::test]
-async fn poll_review_does_not_flap_on_the_same_feedback() {
+async fn a_conflict_survives_a_null_mergeable_read() {
     let fake = Fake::new("").await;
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(&fake, Intake::Autonomous);
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 
-    // Add feedback and let the scheduler address it. The first cycle
-    // addresses the feedback and brings the ticket back to AwaitingReview.
-    fake.forge.add_feedback(review_feedback("line-7"));
+    // The poll reads Some(false) (a conflict); address_review re-reads and
+    // gets null while GitHub recomputes.
+    fake.forge.state().mergeable_reads = vec![Some(false), None];
+    settle(&scheduler).await;
+
+    let ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(
+        ticket.handled_feedback.contains(&"conflict-abc".to_owned()),
+        "the conflict should have been addressed, not skipped: {:?}",
+        ticket.handled_feedback
+    );
+    assert!(ticket.addressing_feedback.is_empty());
+}
+
+/// A shrinking pending set is a signal the human resolved something: the
+/// ticket re-attempts the remaining feedback instead of waiting on the subset
+/// of the guard forever.
+#[tokio::test]
+async fn a_resolved_item_lets_the_remaining_feedback_through() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
-    let ticket = open(&fake, 1).unwrap();
-    assert!(ticket.handled_feedback.contains(&"line-7".to_owned()));
-    assert!(ticket.addressing_feedback.is_empty());
 
-    // Same feedback id is now handled, so it won't trigger again. Add a
-    // persistent feedback item (never handled because the agent won't see
-    // it via screened_feedback in the guard-filtered or empty case).
-    // Simulate by clearing handled_feedback but keeping addressing_feedback.
+    // The last round left two ids on the guard; line-8 is now resolved, so
+    // only line-7 is still pending — a subset of the guard.
+    let mut ticket = open(&fake, 1).unwrap();
+    ticket.addressing_feedback = vec!["line-7".into(), "line-8".into()];
+    fake.svc.store.save(&mut ticket).unwrap();
+    fake.forge.add_feedback(review_feedback("line-7"));
+
+    settle(&scheduler).await;
+    let ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(
+        ticket.handled_feedback.contains(&"line-7".to_owned()),
+        "the remaining feedback should have been addressed, not skipped"
+    );
+}
+
+/// When the same feedback stays open after a round, the ticket cannot make
+/// progress on its own: it blocks for a human, naming the stuck ids and
+/// emitting REVIEW_STALLED. `unblock` clears the guard, so it is the way back.
+#[tokio::test]
+async fn the_same_feedback_twice_blocks_the_ticket() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+
+    // The guard already holds the only pending id, as a round that did not
+    // resolve it would leave it: the next poll finds nothing new.
     let mut ticket = open(&fake, 1).unwrap();
     ticket.handled_feedback.clear();
     ticket.addressing_feedback = vec!["line-7".into()];
     fake.svc.store.save(&mut ticket).unwrap();
+    fake.forge.add_feedback(review_feedback("line-7"));
 
-    let events_before = fake.svc.store.events(ticket.id, 0).unwrap().len();
-    settle(&scheduler).await;
-    settle(&scheduler).await;
     settle(&scheduler).await;
 
-    // The ticket should stay in AwaitingReview: poll_review skips the
-    // transition because the feedback IDs haven't changed.
-    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
-    let events_after = fake.svc.store.events(ticket.id, 0).unwrap().len();
-    let new_events = events_after - events_before;
+    let ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.blocked_from, Some(State::AwaitingReview));
     assert!(
-        new_events < 3,
-        "expected no flapping state events, got {new_events} new events"
+        ticket
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("line-7"),
+        "the reason should name the stuck feedback: {:?}",
+        ticket.reason
+    );
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    assert!(
+        events.iter().any(|e| e.kind == "REVIEW_STALLED"),
+        "a REVIEW_STALLED event should be emitted"
+    );
+}
+
+/// Guidance on a ticket waiting for review clears the addressing guard, so a
+/// fresh round is not suppressed by a stale guard from before the guidance.
+#[tokio::test]
+async fn guidance_clears_the_addressing_guard() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    let mut ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+
+    ticket.addressing_feedback = vec!["line-7".into()];
+    fake.svc.store.save(&mut ticket).unwrap();
+
+    crate::actions::guide(&fake.svc, ticket.id, "take another look", "op")
+        .await
+        .unwrap();
+    let after = open(&fake, 1).unwrap();
+    assert!(
+        after.addressing_feedback.is_empty(),
+        "guide should clear the addressing guard"
     );
 }
 

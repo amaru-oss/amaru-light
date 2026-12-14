@@ -251,7 +251,7 @@ async fn a_failed_thread_resolve_does_not_stop_the_round() {
 }
 
 #[tokio::test]
-async fn poll_review_skips_already_seen_feedback() {
+async fn poll_review_blocks_on_already_seen_feedback() {
     let fake = Fake::new("").await;
     let ticket = drive(&fake, fake.claim(1).await).await;
     fake.forge.add_feedback(feedback("line-7", "me"));
@@ -267,11 +267,40 @@ async fn poll_review_skips_already_seen_feedback() {
     ticket.state = State::AwaitingReview;
     fake.svc.store.save(&mut ticket).unwrap();
 
-    // Second poll with the same feedback: should NOT transition again.
+    // Second poll with the same feedback: the ticket cannot make progress on
+    // it, so it blocks for a human instead of flapping forever.
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.blocked_from, Some(State::AwaitingReview));
+    assert!(
+        ticket
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("line-7")
+    );
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    assert!(events.iter().any(|e| e.kind == "REVIEW_STALLED"));
+}
 
-    // Add new feedback: should transition again.
+/// New feedback that arrives while an id is still on the guard breaks through:
+/// the pending set differs from the guard, so the ticket re-addresses.
+#[tokio::test]
+async fn poll_review_readdresses_when_feedback_changes() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+
+    let mut ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert_eq!(ticket.addressing_feedback, ["line-7"]);
+
+    // The round did not complete: back to AwaitingReview with the guard set.
+    ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    ticket.state = State::AwaitingReview;
+    fake.svc.store.save(&mut ticket).unwrap();
+
+    // New feedback changes the pending set, so it addresses again.
     fake.forge.add_feedback(feedback("line-99", "me"));
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::AddressingReview);
