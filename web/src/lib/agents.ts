@@ -211,3 +211,30 @@ export function filterLinked(
       (a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.name.localeCompare(b.name),
     )
 }
+
+/** Where an agent's account may run, for the page: matches the daemon. */
+export interface ProjectScope {
+  repo: string
+  /** The project takes only accounts limited to it. */
+  ownAccountsOnly?: boolean
+}
+
+/**
+ * Whether an account limited to `projects` (empty: any project) may run on
+ * the project, or why not.
+ */
+export function accountRefusal(projects: string[] | undefined, scope: ProjectScope): string | null {
+  const list = projects ?? []
+  if (list.length === 0)
+    return scope.ownAccountsOnly ? 'open to any project · this project takes only its own' : null
+  const repo = scope.repo.toLowerCase()
+  if (list.some((r) => r.toLowerCase() === repo)) return null
+  return `Only ${list.join(', ')} · not allowed on this project`
+}
+
+/** A short label of where an account may run. */
+export function scopeLabel(projects: string[] | undefined): string {
+  const list = projects ?? []
+  if (list.length === 0) return 'any project'
+  return list.length === 1 ? `only ${list[0]}` : `only ${list.length} projects`
+}

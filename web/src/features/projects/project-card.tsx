@@ -55,6 +55,7 @@ function AgentChoice({ project: p, options }: { project: Project; options: Agent
   return (
     <AgentSelect
       options={options}
+      project={{ repo: p.repo, ownAccountsOnly: p.own_accounts_only }}
       value={p.agent}
       label={`Fallback agent of ${p.repo}`}
       disabled={choose.isPending}

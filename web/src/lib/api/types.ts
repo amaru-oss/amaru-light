@@ -183,6 +183,8 @@ export interface ProjectSettings {
   agent: string
   step_timeout: string
   idle_timeout: string
+  /** Refuse accounts open to any project and default sign-ins. */
+  own_accounts_only?: boolean
   checks: CheckSettings[]
   max_fix_rounds: number
   review: {
@@ -238,6 +240,8 @@ export interface Project {
   /** What `agent` stands for: its role, runtime, model and account. */
   agent_detail: AgentOption
   configured_agent: string
+  /** Takes only accounts limited to it. */
+  own_accounts_only: boolean
   labels: string[]
   analyze_label: string | null
   assignee: string | null
@@ -370,6 +374,8 @@ export interface Account {
   logout_command: string | null
   login: LoginView | null
   used_by: string[]
+  /** Projects it may run on; empty: any project. */
+  projects: string[]
   created_at: string | null
   /** Set instead of the rest when no runtime of its driver is defined. */
   error?: string
@@ -479,6 +485,8 @@ export interface AgentOption {
   runtime?: string
   model?: string | null
   account?: string | null
+  /** Projects its account may run on; empty: any project. */
+  projects?: string[]
 }
 
 export interface Deleted {

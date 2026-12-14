@@ -29,8 +29,16 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from '@/components/ui/toast'
-import { accountStatusQuery, keys, loginQuery, useCreateAccount, useLogin } from '@/lib/api/queries'
+import {
+  accountStatusQuery,
+  infoQuery,
+  keys,
+  loginQuery,
+  useCreateAccount,
+  useLogin,
+} from '@/lib/api/queries'
 import type { Account, Runtime, SignInMethod } from '@/lib/api/types'
+import { ProjectScopePicker, scopeReady } from './project-scope-picker'
 import { Session } from './session'
 
 export function CodeInput({ id }: { id: string }) {
@@ -301,6 +309,8 @@ export function AccountWizard({
   const [runtime, setRuntime] = useState(first?.name ?? '')
   const [name, setName] = useState('')
   const [method, setMethod] = useState<SignInMethod>('browser')
+  const [scope, setScope] = useState<string[] | null>(null)
+  const repos = (useQuery(infoQuery).data?.projects ?? []).map((p) => p.repo)
   const [account, setAccount] = useState<Account | null>(null)
   const create = useCreateAccount()
   const login = useLogin(account?.id ?? '')
@@ -313,7 +323,12 @@ export function AccountWizard({
   const createAndSignIn = async () => {
     if (!picked) return
     try {
-      const made = await create.mutateAsync({ name: name.trim(), driver: picked.driver, method })
+      const made = await create.mutateAsync({
+        name: name.trim(),
+        driver: picked.driver,
+        method,
+        projects: scope ?? [],
+      })
       setAccount(made)
       setStep(2)
       if (method === 'browser' && made.login_command) {
@@ -351,7 +366,11 @@ export function AccountWizard({
               onRuntime={setRuntime}
               onName={setName}
             />
-          ) : step === 1 ? (
+          ) : null}
+          {step === 0 && repos.length ? (
+            <ProjectScopePicker repos={repos} value={scope} onChange={setScope} />
+          ) : null}
+          {step === 0 ? null : step === 1 ? (
             <MethodStep method={method} onMethod={setMethod} />
           ) : account ? (
             <SignInStep
@@ -380,7 +399,7 @@ export function AccountWizard({
           {step === 0 ? (
             <Button
               variant="primary"
-              disabled={!picked?.installed || !name.trim()}
+              disabled={!picked?.installed || !name.trim() || !scopeReady(scope)}
               onClick={() => setStep(1)}
             >
               <ArrowRight />

@@ -356,7 +356,7 @@ function refreshAgents(client: QueryClient) {
 export function useCreateAccount() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: (body: { name: string; driver: string; method: string }) =>
+    mutationFn: (body: { name: string; driver: string; method: string; projects?: string[] }) =>
       api.post<Account>('/api/accounts', body),
     onSuccess: () => refreshAgents(client),
   })
@@ -366,6 +366,16 @@ export function useRenameAccount(id: string) {
   const client = useQueryClient()
   return useMutation({
     mutationFn: (name: string) => api.patch<Account>(accountPath(id), { name }),
+    onSuccess: () => refreshAgents(client),
+  })
+}
+
+/** Limit an account to projects; none opens it to any. */
+export function useAccountProjects(id: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (projects: string[]) =>
+      api.put<Account>(`${accountPath(id)}/projects`, { projects }),
     onSuccess: () => refreshAgents(client),
   })
 }

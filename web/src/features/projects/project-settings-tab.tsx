@@ -7,6 +7,7 @@ import {
   Funnel,
   GitBranch,
   Inbox,
+  KeyRound,
   ListChecks,
   LoaderCircle,
   MessageSquare,
@@ -36,6 +37,7 @@ import { ProjectSettingsSections } from './project-card'
 import { useProject } from './project-context'
 import { Section } from './section'
 import {
+  AccountsFields,
   AgentFields,
   ChecksFields,
   IntakeFields,
@@ -81,6 +83,13 @@ const AREAS: {
       'Runs workflow steps that name no agent, tickets with no workflow mapping, and cron agent jobs. A step with its own agent ignores it.',
   },
   {
+    key: 'accounts',
+    title: 'Accounts',
+    icon: KeyRound,
+    description: () =>
+      "The provider accounts this project's agents may sign in with. Checked every time an agent starts.",
+  },
+  {
     key: 'checks',
     title: 'Checks',
     icon: ListChecks,
@@ -119,6 +128,8 @@ function fields(area: SectionKey, props: FieldsProps, options: AgentOption[]): R
       return <IntakeFields {...props} />
     case 'agent':
       return <AgentFields {...props} options={options} />
+    case 'accounts':
+      return <AccountsFields {...props} />
     case 'checks':
       return <ChecksFields {...props} />
     case 'review':
