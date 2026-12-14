@@ -1166,3 +1166,5 @@ mod cron;
 mod workflows;
 
 mod config;
+
+mod mcp;
