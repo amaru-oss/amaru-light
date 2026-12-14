@@ -663,9 +663,9 @@ fn graphql(hub: &Hub, req: &Req) -> Answer {
     if query.contains("addReaction") {
         add_reaction(hub, req, &query)
     } else if query.contains("reviewThreads") {
-        review_threads(hub, &query)
+        review_threads(hub, req)
     } else if query.contains("resolveReviewThread") {
-        resolve_review_thread(hub, &query)
+        resolve_review_thread(hub, req)
     } else {
         hub.lock().unknown.push(format!("POST /graphql {query}"));
         (
@@ -701,26 +701,20 @@ fn add_reaction(hub: &Hub, req: &Req, query: &str) -> Answer {
     )
 }
 
-/// The text between `start` and the next `end`, or empty when it is missing.
-fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
-    text.split_once(start)
-        .and_then(|(_, rest)| rest.split_once(end))
-        .map_or("", |(found, _)| found)
-}
-
 /// Answer a `reviewThreads` query: the pull request's line comments grouped
 /// into threads, each with its `PRRT_` node id. A thread already resolved is
-/// marked so, as GitHub does, so the daemon leaves it out.
-fn review_threads(hub: &Hub, query: &str) -> Answer {
+/// marked so, as GitHub does, so the daemon leaves it out. The owner, name
+/// and number come through GraphQL variables, as the daemon sends them.
+fn review_threads(hub: &Hub, req: &Req) -> Answer {
+    let vars = &req.body["variables"];
     let repo = format!(
         "{}/{}",
-        between(query, "owner: \"", "\""),
-        between(query, "name: \"", "\"")
+        vars["owner"].as_str().unwrap_or_default(),
+        vars["name"].as_str().unwrap_or_default()
     );
-    let number = between(query, "pullRequest(number: ", ")")
-        .trim()
-        .parse::<u64>()
-        .ok();
+    let number = vars["number"]
+        .as_u64()
+        .or_else(|| vars["number"].as_str().and_then(|n| n.parse().ok()));
     let state = hub.lock();
     let pr = number
         .and_then(|n| state.repo(&repo).and_then(|r| r.item(n)))
@@ -760,23 +754,37 @@ fn thread_nodes(pr: &Pr, resolved: &[String]) -> Vec<Value> {
 }
 
 /// A line comment as the `reviewThreads` query returns it: `databaseId` is
-/// the REST id, `id` the `PRRC_` node id.
+/// the REST id, `id` the `PRRC_` node id. GraphQL names a bot without the
+/// `[bot]` suffix REST uses and reports it as `__typename: "Bot"`, so a user
+/// stored as `name[bot]` is split back into that shape; `state` defaults to
+/// `SUBMITTED` unless the test marks the comment `PENDING`.
 fn thread_comment_json(c: &Comment) -> Value {
+    let (login, typename) = match c.user.strip_suffix("[bot]") {
+        Some(name) => (name, "Bot"),
+        None => (c.user.as_str(), "User"),
+    };
     json!({
         "databaseId": c.id,
         "id": format!("PRRC_{}", c.id),
         "body": c.body,
         "path": c.path,
         "line": c.line,
-        "author": { "login": c.user },
+        "state": c.state.as_deref().unwrap_or("SUBMITTED"),
+        "author": { "__typename": typename, "login": login },
     })
 }
 
-/// Record a `resolveReviewThread` mutation and answer as GitHub does.
-fn resolve_review_thread(hub: &Hub, query: &str) -> Answer {
-    let thread_id = between(query, "threadId: \"", "\"").to_owned();
+/// Record a `resolveReviewThread` mutation and answer as GitHub does. The
+/// thread id comes through a GraphQL variable, as the daemon sends it.
+fn resolve_review_thread(hub: &Hub, req: &Req) -> Answer {
+    let thread_id = req.body["variables"]["threadId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     if thread_id.is_empty() {
-        hub.lock().unknown.push(format!("POST /graphql {query}"));
+        hub.lock()
+            .unknown
+            .push(format!("POST /graphql {}", req.field("query")));
         return (
             StatusCode::OK,
             json!({ "errors": [{ "message": "resolveReviewThread without a threadId" }] }),
