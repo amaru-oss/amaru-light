@@ -70814,7 +70814,7 @@
                                   "content": "features/agents/mcp-link-roles-dialog.tsx"
                                 },
                                 "yu6sc": {
-                                  "content": "Opened from “Link to roles” on #/agents/mcp/$id. Lists every role (GET /api/roles) with its current link; filter client-side. Footer counts the pending changes. Save links → PUT /api/mcp-servers/$id/roles {roles:[…]} in one transaction; toast “Linked to 3 roles”. The role pages show the same links on their MCP servers tab. Linking a disabled server is allowed (it reaches no agent until enabled). Running tickets keep the servers their session started with."
+                                  "content": "Opened from “Link to roles” on #/agents/mcp/$id. Lists every role (GET /api/roles) with its current link; filter client-side. Footer counts the pending changes. Save links → PUT /api/mcp-servers/$id/roles {roles:[…]} in one transaction; toast “Linked to 3 roles”. The role pages show the same links on their MCP servers tab. Linking a disabled server is allowed (it reaches no agent until enabled). Each turn takes the servers as they are when it starts, also in a running ticket."
                                 }
                               }
                             }
@@ -117632,7 +117632,7 @@
                                       "content": "Delete Internal docs?"
                                     },
                                     "bPiw5": {
-                                      "content": "The server is removed. Its secrets stay in Settings → Secrets. Running tickets keep the servers their session started with."
+                                      "content": "The server is removed. Its secrets stay in Settings → Secrets. Turns that start after this no longer get it."
                                     },
                                     "U7FpkE": {
                                       "content": "Delete server"
