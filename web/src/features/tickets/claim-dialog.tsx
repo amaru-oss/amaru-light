@@ -20,6 +20,7 @@ import { toast } from '@/components/ui/toast'
 import { errorText } from '@/components/app/page'
 import { infoQuery, resolveRef, useClaim } from '@/lib/api/queries'
 import type { AdoptMode, ResolvedRef } from '@/lib/api/types'
+import { adoptChoice } from '@/lib/claim'
 import { stateLabel } from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
 
@@ -68,7 +69,10 @@ export function ClaimDialog({
   const isPr = resolved?.kind === 'pull_request'
   const isExternal = isPr && resolved.external
   const hasExistingPr = !isPr && (resolved?.existing_prs?.length ?? 0) > 0
-  const showAdoptMode = isPr || hasExistingPr
+  // Own work offers no choice: hide the selector and babysit implicitly. When
+  // ownership is unknown, `own` is false, so the selector stays as an escape.
+  const adopt = adoptChoice({ isPr, hasExistingPr, own: !!resolved?.own })
+  const showAdoptMode = adopt.show
   // Babysit pushes to the pull request's own branch, so it needs access there.
   const canBabysit = isPr ? resolved.maintainer_can_modify || !isExternal : !!resolved?.can_adopt
   // A ticket that waits for a person to choose a mode takes the choice here.
@@ -82,7 +86,7 @@ export function ClaimDialog({
           issue: value.issue.trim(),
           agent: value.agent,
           analyze: value.analyze,
-          adopt_mode: value.adopt_mode || undefined,
+          adopt_mode: value.adopt_mode || (adopt.implicitBabysit ? 'babysit' : undefined),
         })
         const t = result.ticket
         if (result.outcome === 'queued') {
@@ -264,7 +268,10 @@ export function ClaimDialog({
                     </button>
                   </span>
                 ))}
-                . Choose how to adopt it below.
+                .{' '}
+                {showAdoptMode
+                  ? 'Choose how to adopt it below.'
+                  : `Amaru will continue ${resolved.existing_prs.length === 1 ? 'it' : 'one of them'}.`}
               </p>
             </div>
           ) : null}
@@ -306,7 +313,9 @@ export function ClaimDialog({
                 >
                   Ticket {resolved.existing_ticket.id}
                 </Link>{' '}
-                waits for you to choose how to adopt PR #{awaitingMode}. Choosing goes on with it.
+                {showAdoptMode
+                  ? `waits for you to choose how to adopt PR #${awaitingMode}. Choosing goes on with it.`
+                  : `waits for a mode for PR #${awaitingMode}. Submitting continues it.`}
               </p>
             </div>
           ) : null}
@@ -420,7 +429,13 @@ export function ClaimDialog({
                 return (
                   <Button type="submit" variant="primary" disabled={blocked}>
                     {submitting ? <LoaderCircle className="animate-spin" /> : null}
-                    {awaitingMode ? 'Choose' : isPr ? 'Adopt' : 'Claim'}
+                    {awaitingMode
+                      ? showAdoptMode
+                        ? 'Choose'
+                        : 'Continue'
+                      : isPr
+                        ? 'Adopt'
+                        : 'Claim'}
                   </Button>
                 )
               }}

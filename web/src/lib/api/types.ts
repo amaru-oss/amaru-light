@@ -33,8 +33,20 @@ export interface ResolvedRef {
   existing_prs?: number[]
   /** Whether the daemon can push to at least one of existing_prs, so it can babysit it. */
   can_adopt?: boolean
-  /** True when the PR author is not the account the daemon pushes as. */
+  /**
+   * True on positive evidence that adopting is not the daemon's own work, so the
+   * babysit-or-takeover choice is real: a PR authored by another account, or an
+   * issue whose existing pull requests live outside the daemon's own repository.
+   * Drives the info box, not whether the selector is hidden.
+   */
   external?: boolean
+  /**
+   * True on positive evidence that adopting is the daemon's own work, so babysit
+   * is implicit and the selector is hidden: a PR authored by the daemon's own
+   * account, or an issue whose existing pull requests are all on the daemon's own
+   * repository. Stays false when ownership is unknown, keeping the selector.
+   */
+  own?: boolean
   /** Whether repo maintainers can push to the PR's head branch. */
   maintainer_can_modify?: boolean
   /** An unfinished ticket that already covers this issue or PR. */

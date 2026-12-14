@@ -154,13 +154,18 @@ claimed to. While the original stays open, its unresolved review is
 carried over to the new pull request, and the answers go back to the
 original, where the review was left.
 
-The daemon never chooses a mode itself. A ticket whose issue already has
-an open pull request, claimed by a person or picked up by label or
-milestone, blocks and names the pull request (`Ticket::awaiting_mode`).
-Claiming it again with a mode, from the claim dialog or with
-`amaru claim … --babysit` / `--takeover`, settles the choice and lets it go
-on. A ticket adopted before modes existed blocks with a reason rather than
-guessing one. The files the adopted pull request already changes count as
+The daemon never chooses a mode for external work itself. A ticket whose
+issue already has an open pull request from someone else, claimed by a
+person or picked up by label or milestone, blocks and names the pull
+request (`Ticket::awaiting_mode`). Claiming it again with a mode, from the
+claim dialog or with `amaru claim … --babysit` / `--takeover`, settles the
+choice and lets it go on. The claim dialog is the exception for the
+daemon's own work — a pull request it authored, or an issue whose open
+pull requests are all on its own repository: it hides the choice and
+babysits implicitly, since the daemon can always push to its own branch.
+Ownership is decided on positive evidence, so when it cannot be determined
+the dialog keeps the selector and its takeover escape. A ticket adopted
+before modes existed blocks with a reason rather than guessing one. The files the adopted pull request already changes count as
 part of the change, so the agent is not asked whether to keep its author's
 work.
 

@@ -275,7 +275,7 @@ pub(crate) async fn push_target(
     pr: &crate::forge::PullRequest,
 ) -> Result<Option<Option<String>>> {
     let push_repo = project.fork.as_deref().unwrap_or(&project.repo);
-    if pr.head_repo.is_empty() || pr.head_repo.eq_ignore_ascii_case(push_repo) {
+    if on_push_repo(&pr.head_repo, push_repo) {
         return Ok(Some(None));
     }
     if svc.forge.can_push(&pr.head_repo).await? {
@@ -285,6 +285,15 @@ pub(crate) async fn push_target(
         return Ok(Some(Some(pr.head_repo.clone())));
     }
     Ok(None)
+}
+
+/// Whether `head_repo` names the daemon's own push repository rather than a
+/// fork, so a pull request on it is the daemon's own work and babysit pushes to
+/// the daemon's own repository (`push_target` returns `Some(None)`). An empty
+/// `head_repo` is GitHub returning `head.repo: null`: a branch on the repository
+/// itself, or a pull request whose fork was deleted — both treated the same way.
+pub(crate) const fn on_push_repo(head_repo: &str, push_repo: &str) -> bool {
+    head_repo.is_empty() || head_repo.eq_ignore_ascii_case(push_repo)
 }
 
 #[allow(clippy::large_stack_frames)]
@@ -613,6 +622,18 @@ mod tests {
             agent,
             adopt_mode,
         }
+    }
+
+    #[test]
+    fn on_push_repo_matches_the_daemons_own_repository() {
+        // A branch on the daemon's own repository: its own work.
+        assert!(on_push_repo("me/app", "me/app"));
+        assert!(on_push_repo("ME/App", "me/app"));
+        // An empty head repository (GitHub `head.repo: null`), including a
+        // pull request whose fork was deleted: treated as the daemon's own.
+        assert!(on_push_repo("", "me/app"));
+        // A fork: an external contribution.
+        assert!(!on_push_repo("contributor/app", "me/app"));
     }
 
     #[tokio::test]
