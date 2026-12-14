@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     CRON,
     TICKET_KINDS,
     TICKET_VERSION,
+    ACCOUNT_PROJECTS,
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -185,6 +186,17 @@ UPDATE tickets SET data = json_set(data, '$.kind', kind) WHERE kind IS NOT NULL;
 /// copy read at an older version is refused (see `Store::save`).
 const TICKET_VERSION: &str = "
 ALTER TABLE tickets ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+";
+
+/// The projects an account may run on. An account without rows may run on
+/// any project, unless the project takes only its own accounts. `account`
+/// is a stored account's id or a runtime's `default:<runtime>`.
+const ACCOUNT_PROJECTS: &str = "
+CREATE TABLE account_projects (
+    account TEXT NOT NULL,
+    repo TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (account, repo)
+);
 ";
 
 /// Bring the schema up to date.
