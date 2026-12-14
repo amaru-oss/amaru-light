@@ -36,7 +36,8 @@ signed-in runtime exist.
 
 Roles, resources, profiles, accounts, workflows and their label mappings
 are not file settings. They live in the store and are edited on the web
-page.
+page. Which projects an account may run on is stored with it
+(`account_projects`); a project's `own_accounts_only` is a project setting.
 
 Without `-c` or `AMARU_CONFIG`, the daemon reads `./amaru.yaml` when it
 exists and otherwise starts empty. `AMARU_STATE_DIR` and `AMARU_LISTEN`

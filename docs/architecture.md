@@ -297,6 +297,16 @@ project's Workflows tab, and a live monitor for each run.
 - Worktrees separate changes but are not a sandbox: the agent and the checks
   run with the daemon user's permissions. Run the daemon in a container or a
   VM.
+- Provider accounts can be kept apart per project. An account, or a
+  runtime's default sign-in (`default:<runtime>`), may be limited to
+  projects (table `account_projects`; none: any project), and a project may
+  set `own_accounts_only` to refuse accounts open to any project. Every
+  agent turn checks this before it starts (`Job::allowed` in
+  `src/lifecycle/turn.rs`, `Services::account_refusal`): a refused account
+  blocks the ticket with the event `ACCOUNT_NOT_ALLOWED` and nothing runs.
+  Cron agent jobs check it too. Saving a project's fallback or reviewer
+  agent, a ticket's agent, a project workflow whose step names an agent,
+  and an account's projects are refused when they would break the rule.
 
 ## Modules
 
