@@ -167,6 +167,7 @@ fn project(svc: &Services, p: &ProjectSettings) -> Value {
         "agent_detail": super::profiles::detail(svc, &agent),
         "agent": agent,
         "configured_agent": p.agent,
+        "own_accounts_only": p.own_accounts_only,
         "labels": p.intake.labels,
         "analyze_label": p.intake.analyze_label,
         "assignee": p.intake.assignee,

@@ -21,7 +21,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,6 +31,7 @@ pub(super) fn routes() -> Router<Web> {
     Router::new()
         .route("/api/accounts", get(accounts).post(create))
         .route("/api/accounts/{id}", get(one).patch(rename).delete(remove))
+        .route("/api/accounts/{id}/projects", put(set_projects))
         .route("/api/accounts/{id}/status", get(status))
         .route("/api/accounts/{id}/login", get(progress).post(start))
         .route("/api/accounts/{id}/login/input", post(input))
@@ -113,6 +114,7 @@ fn view(web: &Web, id: &str) -> Result<Value, ApiError> {
         "logout_command": command_line(&a, &a.logout_args()),
         "login": web.logins.get(id),
         "used_by": profiles,
+        "projects": web.svc.store.account_projects(id)?,
         "created_at": account.as_ref().map(|acc| acc.created_at.clone()),
     }))
 }
@@ -139,13 +141,108 @@ async fn one(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Value>
     Ok(Json(view(&web, &id)?))
 }
 
-async fn create(State(web): State<Web>, Json(spec): Json<AccountSpec>) -> ApiResult<Value> {
-    let name = clean_name(&spec.name)?;
-    let account = web
-        .svc
-        .store
-        .create_account(&AccountSpec { name, ..spec })?;
+/// A new account, and the projects it may run on (none: any project).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateBody {
+    name: String,
+    driver: crate::settings::DriverKind,
+    #[serde(default)]
+    method: crate::agents::SignInMethod,
+    #[serde(default)]
+    projects: Vec<String>,
+}
+
+async fn create(State(web): State<Web>, Json(body): Json<CreateBody>) -> ApiResult<Value> {
+    let name = clean_name(&body.name)?;
+    let projects = known_projects(&web, &body.projects)?;
+    let account = web.svc.store.create_account(&AccountSpec {
+        name,
+        driver: body.driver,
+        method: body.method,
+    })?;
+    web.svc.store.set_account_projects(&account.id, &projects)?;
     Ok(Json(view(&web, &account.id)?))
+}
+
+/// `repos` as the daemon names its projects; an unknown one is refused.
+fn known_projects(web: &Web, repos: &[String]) -> Result<Vec<String>, ApiError> {
+    repos
+        .iter()
+        .map(|r| {
+            web.svc
+                .settings
+                .project(r.trim())
+                .map(|p| p.repo.clone())
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        format!("{r} is not a configured project"),
+                    )
+                })
+        })
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectsBody {
+    projects: Vec<String>,
+}
+
+/// Limit an account, a runtime's default sign-in included, to projects;
+/// none opens it to any. Refused while a project's fallback or reviewer
+/// agent signs in with it and would lose it.
+async fn set_projects(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    Json(body): Json<ProjectsBody>,
+) -> ApiResult<Value> {
+    resolve(&web, &id)?;
+    let projects = known_projects(&web, &body.projects)?;
+    let lost: Vec<String> = needed_by(&web, &id)?
+        .into_iter()
+        .filter(|(p, _)| {
+            if projects.is_empty() {
+                p.own_accounts_only
+            } else {
+                !projects.iter().any(|r| r.eq_ignore_ascii_case(&p.repo))
+            }
+        })
+        .map(|(p, why)| format!("{} ({why})", p.repo))
+        .collect();
+    if !lost.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!(
+                "these projects sign in with this account: {}; change their agent first",
+                lost.join(", ")
+            ),
+        ));
+    }
+    web.svc.store.set_account_projects(&id, &projects)?;
+    Ok(Json(view(&web, &id)?))
+}
+
+/// The projects whose fallback or reviewer agent signs in with account `id`.
+fn needed_by<'a>(
+    web: &'a Web,
+    id: &str,
+) -> Result<Vec<(&'a crate::settings::ProjectSettings, &'static str)>, ApiError> {
+    let svc = &web.svc;
+    let account_of = |key: &str| svc.resolve(key).map(|r| r.account).ok();
+    let mut found = Vec::new();
+    for p in &svc.settings.projects {
+        let fallback = svc.default_agent(p).unwrap_or_else(|_| p.agent.clone());
+        if account_of(&fallback).as_deref() == Some(id) {
+            found.push((p, "fallback agent"));
+        } else if let Some(r) = p.review.reviewer_agent.as_deref()
+            && account_of(r).as_deref() == Some(id)
+        {
+            found.push((p, "reviewer"));
+        }
+    }
+    Ok(found)
 }
 
 fn clean_name(name: &str) -> Result<String, ApiError> {
