@@ -78,6 +78,24 @@ fn feedback(id: String, kind: FeedbackKind, raw: &Value) -> Feedback {
         path: raw["path"].as_str().map(str::to_owned),
         line: raw["line"].as_u64(),
         node_id: raw["node_id"].as_str().map(str::to_owned),
+        thread_node_id: None,
+        on_pr: None,
+    }
+}
+
+/// A line comment from the `reviewThreads` GraphQL query, tagged with its
+/// `PRRT_` thread node id. `databaseId` is the REST id used to reply; `id` is
+/// the `PRRC_` node id used to react.
+fn line_feedback(thread_id: Option<&str>, c: &Value) -> Feedback {
+    Feedback {
+        id: format!("line-{}", c["databaseId"]),
+        kind: FeedbackKind::LineComment,
+        author: text(&c["author"]["login"]),
+        body: text(&c["body"]),
+        path: c["path"].as_str().map(str::to_owned),
+        line: c["line"].as_u64(),
+        node_id: c["id"].as_str().map(str::to_owned),
+        thread_node_id: thread_id.map(str::to_owned),
         on_pr: None,
     }
 }
@@ -460,16 +478,7 @@ impl Forge for GitHub {
     async fn feedback(&self, repo: &str, pr: &PullRequest) -> Result<Vec<Feedback>> {
         let n = pr.number;
         let mut found = self.reviews(repo, n).await?;
-        for c in self
-            .list(&format!("repos/{repo}/pulls/{n}/comments"))
-            .await?
-        {
-            found.push(feedback(
-                format!("line-{}", c["id"]),
-                FeedbackKind::LineComment,
-                &c,
-            ));
-        }
+        found.extend(self.review_threads(repo, n).await?);
         for c in self
             .list(&format!("repos/{repo}/issues/{n}/comments"))
             .await?
@@ -493,6 +502,15 @@ impl Forge for GitHub {
             let path = format!("repos/{repo}/issues/{pr}/comments");
             self.api(&[&path, "-f", &body]).await?;
         }
+        Ok(())
+    }
+
+    async fn resolve_thread(&self, thread_node_id: &str) -> Result<()> {
+        let query = format!(
+            "query=mutation {{ resolveReviewThread(input: {{threadId: \"{thread_node_id}\"}}) \
+             {{ thread {{ id isResolved }} }} }}"
+        );
+        self.api(&["graphql", "-f", &query]).await?;
         Ok(())
     }
 
@@ -611,6 +629,34 @@ impl GitHub {
             .collect())
     }
 
+    /// Unresolved line-comment threads, read through GraphQL so one round
+    /// trip gives both the comment data and the `PRRT_` thread node id that
+    /// `resolveReviewThread` needs. Already-resolved threads are left out:
+    /// they are not open feedback. `reviewThreads(first: 100)` covers all but
+    /// the largest pull requests.
+    async fn review_threads(&self, repo: &str, pr: u64) -> Result<Vec<Feedback>> {
+        let (owner, name) = repo.split_once('/').context("repo is not owner/name")?;
+        let query = format!(
+            "query=query {{ repository(owner: \"{owner}\", name: \"{name}\") \
+             {{ pullRequest(number: {pr}) {{ reviewThreads(first: 100) {{ nodes \
+             {{ id isResolved comments(first: 100) {{ nodes \
+             {{ databaseId id body path line author {{ login }} }} }} }} }} }} }} }}"
+        );
+        let value = self.api(&["graphql", "-f", &query]).await?;
+        let threads = &value["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"];
+        let mut found = Vec::new();
+        for thread in items(threads) {
+            if thread["isResolved"] == true {
+                continue;
+            }
+            let thread_id = thread["id"].as_str();
+            for c in items(&thread["comments"]["nodes"]) {
+                found.push(line_feedback(thread_id, c));
+            }
+        }
+        Ok(found)
+    }
+
     async fn failed_checks(&self, repo: &str, sha: &str) -> Result<Vec<Feedback>> {
         if sha.is_empty() {
             return Ok(Vec::new());
@@ -636,6 +682,7 @@ impl GitHub {
                 path: None,
                 line: None,
                 node_id: None,
+                thread_node_id: None,
                 on_pr: None,
             })
             .collect())

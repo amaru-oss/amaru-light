@@ -656,18 +656,35 @@ fn search(hub: &Hub, req: &Req) -> Answer {
     })
 }
 
-/// Only the `addReaction` mutation, the one GraphQL call Amaru makes.
+/// The GraphQL calls Amaru makes: `addReaction`, the `reviewThreads` query
+/// and the `resolveReviewThread` mutation.
 fn graphql(hub: &Hub, req: &Req) -> Answer {
     let query = req.field("query");
+    if query.contains("addReaction") {
+        add_reaction(hub, req, &query)
+    } else if query.contains("reviewThreads") {
+        review_threads(hub, &query)
+    } else if query.contains("resolveReviewThread") {
+        resolve_review_thread(hub, &query)
+    } else {
+        hub.lock().unknown.push(format!("POST /graphql {query}"));
+        (
+            StatusCode::OK,
+            json!({ "errors": [{ "message": "simhub does not know this query" }] }),
+        )
+    }
+}
+
+fn add_reaction(hub: &Hub, req: &Req, query: &str) -> Answer {
     let subject = req.body["variables"]["id"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    if !query.contains("addReaction") || subject.is_empty() {
+    if subject.is_empty() {
         hub.lock().unknown.push(format!("POST /graphql {query}"));
         return (
             StatusCode::OK,
-            json!({ "errors": [{ "message": "simhub only knows addReaction" }] }),
+            json!({ "errors": [{ "message": "addReaction without an id" }] }),
         );
     }
     let content = query
@@ -681,6 +698,96 @@ fn graphql(hub: &Hub, req: &Req) -> Answer {
     (
         StatusCode::OK,
         json!({ "data": { "addReaction": { "reaction": { "content": content } } } }),
+    )
+}
+
+/// The text between `start` and the next `end`, or empty when it is missing.
+fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+    text.split_once(start)
+        .and_then(|(_, rest)| rest.split_once(end))
+        .map_or("", |(found, _)| found)
+}
+
+/// Answer a `reviewThreads` query: the pull request's line comments grouped
+/// into threads, each with its `PRRT_` node id. A thread already resolved is
+/// marked so, as GitHub does, so the daemon leaves it out.
+fn review_threads(hub: &Hub, query: &str) -> Answer {
+    let repo = format!(
+        "{}/{}",
+        between(query, "owner: \"", "\""),
+        between(query, "name: \"", "\"")
+    );
+    let number = between(query, "pullRequest(number: ", ")")
+        .trim()
+        .parse::<u64>()
+        .ok();
+    let state = hub.lock();
+    let pr = number
+        .and_then(|n| state.repo(&repo).and_then(|r| r.item(n)))
+        .and_then(|i| i.pr.clone());
+    let pull = pr.map(
+        |pr| json!({ "reviewThreads": { "nodes": thread_nodes(&pr, &state.resolved_threads) } }),
+    );
+    (
+        StatusCode::OK,
+        json!({ "data": { "repository": { "pullRequest": pull } } }),
+    )
+}
+
+/// The pull request's line comments as review threads: a root comment (no
+/// `in_reply_to`), its replies, and whether the thread is resolved.
+fn thread_nodes(pr: &Pr, resolved: &[String]) -> Vec<Value> {
+    pr.line_comments
+        .iter()
+        .filter(|c| c.in_reply_to.is_none())
+        .map(|root| {
+            let thread_id = format!("PRRT_{}", root.id);
+            let comments: Vec<Value> = std::iter::once(root)
+                .chain(
+                    pr.line_comments
+                        .iter()
+                        .filter(|c| c.in_reply_to == Some(root.id)),
+                )
+                .map(thread_comment_json)
+                .collect();
+            json!({
+                "id": thread_id.clone(),
+                "isResolved": resolved.contains(&thread_id),
+                "comments": { "nodes": comments },
+            })
+        })
+        .collect()
+}
+
+/// A line comment as the `reviewThreads` query returns it: `databaseId` is
+/// the REST id, `id` the `PRRC_` node id.
+fn thread_comment_json(c: &Comment) -> Value {
+    json!({
+        "databaseId": c.id,
+        "id": format!("PRRC_{}", c.id),
+        "body": c.body,
+        "path": c.path,
+        "line": c.line,
+        "author": { "login": c.user },
+    })
+}
+
+/// Record a `resolveReviewThread` mutation and answer as GitHub does.
+fn resolve_review_thread(hub: &Hub, query: &str) -> Answer {
+    let thread_id = between(query, "threadId: \"", "\"").to_owned();
+    if thread_id.is_empty() {
+        hub.lock().unknown.push(format!("POST /graphql {query}"));
+        return (
+            StatusCode::OK,
+            json!({ "errors": [{ "message": "resolveReviewThread without a threadId" }] }),
+        );
+    }
+    hub.lock().resolved_threads.push(thread_id.clone());
+    (
+        StatusCode::OK,
+        json!({ "data": { "resolveReviewThread": {
+            "thread": { "id": thread_id, "isResolved": true },
+        } } }),
     )
 }
 

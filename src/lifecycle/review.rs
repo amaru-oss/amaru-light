@@ -76,6 +76,7 @@ fn conflict(ticket: &Ticket, pr: &PullRequest) -> Option<Feedback> {
         path: None,
         line: None,
         node_id: None,
+        thread_node_id: None,
         on_pr: None,
     })
 }
@@ -420,13 +421,8 @@ impl Job<'_> {
             .extend(round.feedback.iter().map(|f| f.id.clone()));
         self.ticket.addressing_feedback.clear();
         self.save()?;
+        self.post_replies(pr, &round).await?;
         let repo = &self.ticket.repo;
-        for item in &round.feedback {
-            if let Some(reply) = round.replies.iter().find(|r| r.thread_id == item.id) {
-                let on = item.on_pr.unwrap_or(pr);
-                self.svc.forge.reply(repo, on, item, &reply.body).await?;
-            }
-        }
         let summary = self.ticket.summary.clone().unwrap_or_default();
         let skipped = if self.ticket.checks_skipped_by.is_some() {
             "\n\nThe person who runs Amaru skipped the project checks for this change."
@@ -436,5 +432,28 @@ impl Job<'_> {
         let decisions = super::steps::decisions(&round.assumptions);
         let note = format!("Amaru addressed the latest feedback:\n\n{summary}{decisions}{skipped}");
         self.svc.source.comment(repo, pr, &note).await
+    }
+
+    /// Reply to each item the agent addressed, and resolve its review thread.
+    /// Resolving happens only for a line comment the agent confirmed it
+    /// handled, and is best-effort: a failure is logged but does not stop the
+    /// ticket. An item with no matching reply is left untouched: the agent did
+    /// not handle it, so its thread stays open.
+    async fn post_replies(&self, pr: u64, round: &ReviewRound) -> Result<()> {
+        let repo = &self.ticket.repo;
+        for item in &round.feedback {
+            let Some(reply) = round.replies.iter().find(|r| r.thread_id == item.id) else {
+                continue;
+            };
+            let on = item.on_pr.unwrap_or(pr);
+            self.svc.forge.reply(repo, on, item, &reply.body).await?;
+            if item.kind == FeedbackKind::LineComment
+                && let Some(thread_id) = &item.thread_node_id
+                && let Err(e) = self.svc.forge.resolve_thread(thread_id).await
+            {
+                self.log(&format!("cannot resolve thread {}: {e:#}", item.id));
+            }
+        }
+        Ok(())
     }
 }

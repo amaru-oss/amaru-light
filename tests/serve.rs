@@ -516,6 +516,12 @@ fn check_answers(world: &World, pr: u64, review: u64, on_line: u64) {
         bot_comments(&item).any(|b| b == review_reply),
         "{comments:#?}"
     );
+    // The line-comment thread is resolved once its feedback is answered.
+    let resolved = world.hub.resolved_threads();
+    assert!(
+        resolved.contains(&format!("PRRT_{on_line}")),
+        "line-comment thread not resolved: {resolved:?}"
+    );
 }
 
 #[tokio::test]

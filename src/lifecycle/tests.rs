@@ -222,6 +222,9 @@ async fn addresses_review_feedback_from_allowed_reviewers_only() {
     assert_eq!(ticket.handled_feedback, ["line-7"]);
     let replies = fake.forge.state().replies.clone();
     assert_eq!(replies, [("line-7".to_owned(), "renamed".to_owned())]);
+    // The thread the agent answered is resolved; the stranger's is not.
+    let resolved = fake.forge.state().resolved_threads.clone();
+    assert_eq!(resolved, ["PRRT-line-7".to_owned()]);
     assert!(!fake.prompts().last().unwrap().contains("stranger"));
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::AwaitingReview);
@@ -587,6 +590,7 @@ fn feedback(id: &str, author: &str) -> Feedback {
         path: Some("feature.txt".into()),
         line: Some(1),
         node_id: Some(format!("node-{id}")),
+        thread_node_id: Some(format!("PRRT-{id}")),
         on_pr: None,
     }
 }
@@ -1095,6 +1099,7 @@ fn rebase_review() -> Feedback {
         path: None,
         line: None,
         node_id: Some("node-review-5".into()),
+        thread_node_id: None,
         on_pr: None,
     }
 }
