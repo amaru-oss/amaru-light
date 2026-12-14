@@ -14,11 +14,12 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 /// The tables whose ids `unique_id` may pick from.
 #[derive(Clone, Copy)]
-enum Table {
+pub(super) enum Table {
     Roles,
     Resources,
     Profiles,
     Accounts,
+    McpServers,
 }
 
 impl Table {
@@ -28,12 +29,13 @@ impl Table {
             Self::Resources => "resources",
             Self::Profiles => "profiles",
             Self::Accounts => "accounts",
+            Self::McpServers => "mcp_servers",
         }
     }
 }
 
 /// `base`, or `base-2`, `base-3`... whichever is free.
-fn unique_id(c: &Connection, table: Table, base: &str) -> Result<String> {
+pub(super) fn unique_id(c: &Connection, table: Table, base: &str) -> Result<String> {
     let sql = format!("SELECT 1 FROM {} WHERE id = ?1", table.name());
     for n in 1..1000 {
         let id = if n == 1 {
@@ -49,7 +51,7 @@ fn unique_id(c: &Connection, table: Table, base: &str) -> Result<String> {
     bail!("no free id for {base}")
 }
 
-fn json<T: serde::Serialize>(value: &T) -> Result<String> {
+pub(super) fn json<T: serde::Serialize>(value: &T) -> Result<String> {
     Ok(serde_json::to_string(value)?)
 }
 
@@ -65,20 +67,20 @@ fn enum_from<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
         .with_context(|| format!("corrupt value {text}"))
 }
 
-fn names(c: &Connection, sql: &str, id: &str) -> Result<Vec<String>> {
+pub(super) fn names(c: &Connection, sql: &str, id: &str) -> Result<Vec<String>> {
     let mut stmt = c.prepare(sql)?;
     let rows = stmt.query_map([id], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn ids(c: &Connection, sql: &str) -> Result<Vec<String>> {
+pub(super) fn ids(c: &Connection, sql: &str) -> Result<Vec<String>> {
     let mut stmt = c.prepare(sql)?;
     let rows = stmt.query_map([], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Fail when a statement changed nothing because the id is unknown.
-fn found(changed: usize, what: &str, id: &str) -> Result<()> {
+pub(super) fn found(changed: usize, what: &str, id: &str) -> Result<()> {
     if changed == 0 {
         bail!("no {what} {id}");
     }
@@ -134,11 +136,17 @@ impl Store {
                 "SELECT resource_id FROM role_resources WHERE role_id = ?1 ORDER BY resource_id",
                 &id,
             )?;
+            let mcp_servers = names(
+                c,
+                "SELECT server_id FROM role_mcp_servers WHERE role_id = ?1 ORDER BY server_id",
+                &id,
+            )?;
             Ok(Some(Role {
                 spec: serde_json::from_str(&data).context("corrupt role row")?,
                 id,
                 builtin,
                 resources,
+                mcp_servers,
                 created_at,
                 updated_at,
             }))
@@ -221,6 +229,7 @@ impl Store {
                 )));
             }
             c.execute("DELETE FROM role_resources WHERE role_id = ?1", [id])?;
+            c.execute("DELETE FROM role_mcp_servers WHERE role_id = ?1", [id])?;
             c.execute("DELETE FROM roles WHERE id = ?1", [id])?;
             Ok(())
         })
@@ -233,7 +242,7 @@ fn role_row(r: &Row<'_>) -> rusqlite::Result<RoleRow> {
     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
 }
 
-fn exists(c: &Connection, table: Table, id: &str) -> Result<()> {
+pub(super) fn exists(c: &Connection, table: Table, id: &str) -> Result<()> {
     let sql = format!("SELECT 1 FROM {} WHERE id = ?1", table.name());
     let hit: Option<i64> = c.query_row(&sql, [id], |r| r.get(0)).optional()?;
     let what = match table {
@@ -241,6 +250,7 @@ fn exists(c: &Connection, table: Table, id: &str) -> Result<()> {
         Table::Resources => "resource",
         Table::Profiles => "profile",
         Table::Accounts => "account",
+        Table::McpServers => "MCP server",
     };
     found(usize::from(hit.is_some()), what, id)
 }
@@ -448,6 +458,7 @@ impl Store {
                             model: r.get(4)?,
                             account: r.get(5)?,
                             resources: Vec::new(),
+                            mcp_servers: Vec::new(),
                             created_at: r.get(6)?,
                             updated_at: r.get(7)?,
                         })
@@ -458,6 +469,7 @@ impl Store {
                 return Ok(None);
             };
             profile.resources = profile_resources(c, id)?;
+            profile.mcp_servers = super::mcp::profile_servers(c, id)?;
             Ok(Some(profile))
         })
     }
@@ -506,6 +518,10 @@ impl Store {
     pub fn delete_profile(&self, id: &str) -> Result<()> {
         self.with(|c| {
             c.execute("DELETE FROM profile_resources WHERE profile_id = ?1", [id])?;
+            c.execute(
+                "DELETE FROM profile_mcp_servers WHERE profile_id = ?1",
+                [id],
+            )?;
             let changed = c.execute("DELETE FROM profiles WHERE id = ?1", [id])?;
             found(changed, "profile", id)
         })
@@ -553,7 +569,7 @@ fn save_profile_links(c: &Connection, id: &str, spec: &ProfileSpec) -> Result<()
             params![id, r.resource, r.project.as_deref().unwrap_or(""), r.active],
         )?;
     }
-    Ok(())
+    super::mcp::save_profile_servers(c, id, &spec.mcp_servers)
 }
 
 // Accounts.

@@ -14,6 +14,7 @@ mod agents;
 mod config;
 pub mod costs;
 mod cron;
+mod mcp;
 mod migrate;
 mod page;
 mod workflows;

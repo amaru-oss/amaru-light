@@ -73,7 +73,7 @@ impl Default for Curl {
 }
 
 /// A double-quoted value of a curl config file.
-fn quoted(value: &str) -> String {
+pub(crate) fn quoted(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for c in value.chars() {

@@ -23,6 +23,7 @@ pub mod install;
 pub mod lifecycle;
 pub mod live;
 pub mod login;
+pub mod mcp;
 pub mod process;
 pub mod prompts;
 pub mod scheduler;

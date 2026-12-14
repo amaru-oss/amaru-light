@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     TICKET_KINDS,
     TICKET_VERSION,
     ACCOUNT_PROJECTS,
+    MCP_SERVERS,
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -196,6 +197,32 @@ CREATE TABLE account_projects (
     account TEXT NOT NULL,
     repo TEXT NOT NULL COLLATE NOCASE,
     PRIMARY KEY (account, repo)
+);
+";
+
+/// MCP servers, the roles that make them available, and the profiles that
+/// add one or switch a role's off, for every project (`''`) or one.
+const MCP_SERVERS: &str = "
+CREATE TABLE mcp_servers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    catalog TEXT,
+    data TEXT NOT NULL,
+    last_test TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE role_mcp_servers (
+    role_id TEXT NOT NULL REFERENCES roles (id),
+    server_id TEXT NOT NULL REFERENCES mcp_servers (id),
+    PRIMARY KEY (role_id, server_id)
+);
+CREATE TABLE profile_mcp_servers (
+    profile_id TEXT NOT NULL REFERENCES profiles (id),
+    server_id TEXT NOT NULL REFERENCES mcp_servers (id),
+    project TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+    active INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (profile_id, server_id, project)
 );
 ";
 

@@ -1671,6 +1671,7 @@ fn work_profile(fake: &Fake) -> (crate::agents::ProfileSpec, crate::agents::Prof
         model: Some("opus".into()),
         account: Some("work".into()),
         resources: vec![],
+        mcp_servers: vec![],
     };
     let profile = store.create_profile(&spec).unwrap();
     crate::actions::choose_default_agent(&fake.svc, "me/app", Some(&profile.key)).unwrap();
