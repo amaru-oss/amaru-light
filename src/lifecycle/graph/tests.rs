@@ -197,6 +197,29 @@ async fn a_condition_branches_on_checked_outputs() {
 }
 
 #[tokio::test]
+async fn a_prior_step_output_fills_a_later_contract_template() {
+    let fake = Fake::new("").await;
+    let flow = json!({
+        "start": "a",
+        "nodes": [
+            agent("a", &json!({"outputs": [{"name": "plan", "type": "text", "required": true}]})),
+            agent("b", &json!({"contract": {"objective": "Implement this plan: {{a.plan}}"}})),
+            end("done", "success")
+        ],
+        "edges": [edge("a", "b"), edge("b", "done")]
+    });
+    fake.step_results(&[
+        r#"{"contract":2,"outcome":"completed","summary":"Planned","outputs":{"plan":"first do X, then Y"}}"#,
+        r#"{"contract":2,"outcome":"completed","summary":"Built it"}"#,
+    ]);
+    let ticket = run_flow(&fake, &flow).await;
+    assert_eq!(ticket.state, State::Done);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("Implement this plan: first do X, then Y"));
+}
+
+#[tokio::test]
 async fn an_output_still_missing_after_the_challenges_fails_the_step() {
     let fake = Fake::new("").await;
     let flow = json!({

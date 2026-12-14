@@ -296,7 +296,9 @@ code.
   `Job::drive`.
 - **Agent steps run under a contract.** The step's objective, scope,
   constraints, criteria, stop conditions and output fields go into the
-  prompt, with what earlier steps reported and handed over. The agent
+  prompt, with what earlier steps reported and handed over. A contract can
+  also reference an earlier agent step's named output by field, written
+  `{{node_id.field}}` (for example `{{analyze.plan}}`). The agent
   plans, implements, tests and fixes on its own, then writes a result with
   `"contract": 2` (`src/contract.rs`). The engine checks the outputs and
   any handover target against the step, and asks again
