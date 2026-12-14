@@ -434,7 +434,7 @@ async fn existing_pr_blocks_without_mode_then_adopts_with_it() {
         unreachable!("choosing a mode lets the ticket go on")
     };
     assert_eq!(ticket.awaiting_mode, None);
-    let ticket = drive(&fake, ticket).await;
+    let ticket = drive(&fake, *ticket).await;
     assert_eq!(ticket.origin, Origin::Adopted);
     assert_eq!(ticket.adopt_mode, Some(crate::ticket::AdoptMode::Takeover));
     assert_eq!(ticket.state, State::AwaitingReview);
@@ -516,7 +516,7 @@ async fn claim_takeover(fake: &Fake) -> Ticket {
     .unwrap() else {
         unreachable!("a new PR is adopted")
     };
-    ticket
+    *ticket
 }
 
 #[tokio::test]
@@ -2313,7 +2313,7 @@ async fn adopt_pr_on(fake: &Fake) -> Ticket {
     .unwrap() else {
         unreachable!("a new PR is adopted")
     };
-    t
+    *t
 }
 
 #[tokio::test]
