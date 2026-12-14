@@ -45,7 +45,7 @@ function usedBy(r: Runtime): string {
 }
 
 /** Refresh the runtimes when an install or uninstall ends: the CLI may have moved. */
-function useRefreshWhenDone(running: boolean | undefined) {
+export function useRefreshWhenDone(running: boolean | undefined) {
   const client = useQueryClient()
   const was = useRef(running)
   useEffect(() => {

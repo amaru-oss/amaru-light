@@ -153,6 +153,21 @@ async fn cancels_a_run_once() {
     assert_eq!(call(&app, post(&cancel, "")).await.0, StatusCode::CONFLICT);
 }
 
+/// How many tickets, and runs of the gate workflow, wait for a person.
+async fn assert_waiting(app: &Router, n: u64) {
+    let (_, list) = call(app, get("/api/tickets?page=1&waiting=true")).await;
+    assert_eq!(list["total"], n, "{list}");
+    let (_, counts) = call(app, get("/api/tickets/counts?repo=me/app")).await;
+    assert_eq!(counts["waiting"], n);
+    let (_, runs) = call(app, get("/api/runs?workflow=gate&waiting=true")).await;
+    assert_eq!(runs["total"], n, "{runs}");
+    if n > 0 {
+        assert_eq!(list["tickets"][0]["number"], 6);
+        assert_eq!(runs["runs"][0]["waiting"], true);
+        assert!(runs["runs"][0]["current"].is_string());
+    }
+}
+
 #[tokio::test]
 async fn answers_what_a_run_asks_of_people() {
     let (fake, app) = app().await;
@@ -163,12 +178,7 @@ async fn answers_what_a_run_asks_of_people() {
     assert_eq!(status, StatusCode::CREATED, "{run}");
     let (_, open) = call(&app, get("/api/interventions?repo=me/app")).await;
     assert_eq!(open[0]["kind"], "approval");
-    let waiting = || get("/api/tickets?page=1&waiting=true");
-    let (_, list) = call(&app, waiting()).await;
-    assert_eq!(list["total"], 1, "{list}");
-    assert_eq!(list["tickets"][0]["number"], 6);
-    let (_, counts) = call(&app, get("/api/tickets/counts?repo=me/app")).await;
-    assert_eq!(counts["waiting"], 1);
+    assert_waiting(&app, 1).await;
     let answer = format!("/api/interventions/{}/answer", open[0]["id"]);
     let (status, body) = call(&app, post(&answer, "{}")).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -178,7 +188,7 @@ async fn answers_what_a_run_asks_of_people() {
     assert_eq!(body["status"], "answered");
     let again = post(&answer, r#"{"approved":true}"#);
     assert_eq!(call(&app, again).await.0, StatusCode::CONFLICT);
-    assert_eq!(call(&app, waiting()).await.1["total"], 0);
+    assert_waiting(&app, 0).await;
     let run = fake.svc.store.run(run["id"].as_i64().unwrap()).unwrap();
     assert_eq!(
         run.unwrap().status,

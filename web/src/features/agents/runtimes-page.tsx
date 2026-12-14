@@ -9,11 +9,12 @@ import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/components/ui/toast'
 import { runtimesQuery } from '@/lib/api/queries'
-import { RuntimeDialog } from '@/features/setup/dialogs'
 import { useDeleteRuntime, useSaveRuntime } from '@/lib/api/config-queries'
 import type { AvailableRuntime, Runtime } from '@/lib/api/types'
 import { UNATTENDED } from '@/lib/setup'
+import { AccountWizard } from './account-wizard'
 import { RuntimeCard } from './runtime-card'
+import { RuntimeWizard } from './runtime-wizard'
 
 function Available({ runtime: r }: { runtime: AvailableRuntime }) {
   const add = useSaveRuntime()
@@ -104,6 +105,7 @@ function Owner({ runtime: r }: { runtime: Runtime }) {
 export function RuntimesPage() {
   const runtimes = useQuery(runtimesQuery)
   const [adding, setAdding] = useState(false)
+  const [account, setAccount] = useState<string | null>(null)
   if (runtimes.isPending) {
     return (
       <div className="flex flex-col gap-4">
@@ -123,7 +125,24 @@ export function RuntimesPage() {
           <Plus />
           Add runtime
         </Button>
-        {adding ? <RuntimeDialog open onOpenChange={setAdding} /> : null}
+        {adding ? (
+          <RuntimeWizard
+            open
+            onOpenChange={setAdding}
+            onAddAccount={(name) => {
+              setAdding(false)
+              setAccount(name)
+            }}
+          />
+        ) : null}
+        {account ? (
+          <AccountWizard
+            open
+            onOpenChange={(o) => setAccount(o ? account : null)}
+            runtimes={configured}
+            runtime={account}
+          />
+        ) : null}
         <Button
           variant="outline"
           disabled={runtimes.isFetching}

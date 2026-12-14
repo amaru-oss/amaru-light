@@ -263,11 +263,8 @@ function Editor({ version, readOnly, selected, onSelect, onDirty, renderActions 
   const edge = edgeId ? edges.find((e) => e.id === edgeId)?.data?.edge : undefined
 
   return (
-    <div className="flex flex-col gap-4">
-      <div
-        ref={box}
-        className="relative h-[calc(100dvh-20rem)] min-h-[28rem] overflow-hidden rounded-xl border border-border"
-      >
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div ref={box} className="relative min-h-[28rem] flex-1 overflow-hidden">
         <WorkflowCanvas
           label={`Workflow ${version.workflow_id}, version ${version.version}`}
           nodes={shownNodes}
@@ -294,12 +291,10 @@ function Editor({ version, readOnly, selected, onSelect, onDirty, renderActions 
               <Palette onAdd={add} />
             </Panel>
           )}
-          <Panel position="top-right" className="flex gap-2">
-            {renderActions(graph, issues.length)}
-          </Panel>
+          {renderActions(graph, issues.length)}
         </WorkflowCanvas>
       </div>
-      <div className="rounded-xl border border-border bg-card p-4">
+      <div className="max-h-48 shrink-0 overflow-y-auto border-t border-border bg-card px-4 py-3">
         <ProblemList
           issues={issues}
           onPick={(i) => {

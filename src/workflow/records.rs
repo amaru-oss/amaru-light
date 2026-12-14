@@ -94,6 +94,10 @@ pub struct Run {
     pub started_at: String,
     pub updated_at: String,
     pub finished_at: Option<String>,
+    /// The node of its latest step, if it has one.
+    pub current: Option<String>,
+    /// Whether a request of the run waits for a person.
+    pub waiting: bool,
 }
 
 /// A step of a run as stored.

@@ -16,6 +16,7 @@ async fn creates_lists_and_deletes_cron_jobs() {
     assert_eq!(job["type"], "shell");
     assert_eq!(job["enabled"], true);
     assert_eq!(job["config"]["command"], "amaru clean");
+    assert!(job["next_run"].as_str().unwrap().contains("T03:00:00"));
     let id = job["id"].as_i64().unwrap();
 
     let (status, list) = call(&app, get("/api/cron")).await;

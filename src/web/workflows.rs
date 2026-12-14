@@ -307,6 +307,8 @@ struct RunsQuery {
     repo: Option<String>,
     workflow: Option<String>,
     active: Option<bool>,
+    #[serde(default)]
+    waiting: bool,
     limit: Option<i64>,
     offset: Option<i64>,
 }
@@ -317,6 +319,7 @@ async fn runs(State(web): State<Web>, Query(q): Query<RunsQuery>) -> ApiResult<V
         workflow: q.workflow.filter(|w| !w.is_empty()),
         ticket: None,
         active: q.active,
+        waiting: q.waiting,
         limit: q.limit.unwrap_or(50).clamp(1, MAX_RUNS),
         offset: q.offset.unwrap_or(0).max(0),
     };

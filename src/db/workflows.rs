@@ -440,7 +440,9 @@ impl Store {
 
 const RUN: &str = "SELECT r.id, r.ticket_id, t.repo, t.number, json_extract(t.data, '$.title'),
        r.workflow_id, w.name, r.version, r.status, r.error, r.started_at, r.updated_at,
-       r.finished_at
+       r.finished_at,
+       (SELECT s.node_id FROM step_runs s WHERE s.run_id = r.id ORDER BY s.id DESC LIMIT 1),
+       EXISTS (SELECT 1 FROM interventions i WHERE i.run_id = r.id AND i.status = 'open')
   FROM workflow_runs r JOIN tickets t ON t.id = r.ticket_id JOIN workflows w ON w.id = r.workflow_id";
 
 type RunRow = (Run, String);
@@ -461,6 +463,8 @@ fn run_row(r: &Row<'_>) -> rusqlite::Result<RunRow> {
             started_at: r.get(10)?,
             updated_at: r.get(11)?,
             finished_at: r.get(12)?,
+            current: r.get(13)?,
+            waiting: r.get(14)?,
         },
         r.get(8)?,
     ))
@@ -478,6 +482,8 @@ pub struct RunQuery {
     pub workflow: Option<String>,
     pub ticket: Option<i64>,
     pub active: Option<bool>,
+    /// Only runs with an open request for a person.
+    pub waiting: bool,
     pub limit: i64,
     pub offset: i64,
 }
@@ -542,10 +548,14 @@ impl Store {
     pub fn runs(&self, q: &RunQuery) -> Result<(Vec<Run>, i64)> {
         let filter = "(?1 IS NULL OR t.repo = ?1 COLLATE NOCASE)
             AND (?2 IS NULL OR r.workflow_id = ?2) AND (?3 IS NULL OR r.ticket_id = ?3)
-            AND (?4 IS NULL OR (r.status IN ('running', 'suspended')) = ?4)";
+            AND (?4 IS NULL OR (r.status IN ('running', 'suspended')) = ?4)
+            AND (?5 = 0 OR EXISTS (SELECT 1 FROM interventions i
+                 WHERE i.run_id = r.id AND i.status = 'open'))";
         let (rows, total) = self.with(|c| {
-            let p = params![q.repo, q.workflow, q.ticket, q.active, q.limit, q.offset];
-            let sql = format!("{RUN} WHERE {filter} ORDER BY r.id DESC LIMIT ?5 OFFSET ?6");
+            let p = params![
+                q.repo, q.workflow, q.ticket, q.active, q.waiting, q.limit, q.offset
+            ];
+            let sql = format!("{RUN} WHERE {filter} ORDER BY r.id DESC LIMIT ?6 OFFSET ?7");
             let mut stmt = c.prepare(&sql)?;
             let rows = stmt
                 .query_map(p, run_row)?
@@ -556,7 +566,7 @@ impl Store {
             );
             let total = c.query_row(
                 &count,
-                params![q.repo, q.workflow, q.ticket, q.active],
+                params![q.repo, q.workflow, q.ticket, q.active, q.waiting],
                 |r| r.get(0),
             )?;
             Ok((rows, total))

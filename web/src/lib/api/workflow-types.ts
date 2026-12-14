@@ -176,6 +176,10 @@ export interface Run {
   started_at: string
   updated_at: string
   finished_at: string | null
+  /** The node of its latest step. */
+  current: string | null
+  /** Whether a request of the run waits for a person. */
+  waiting: boolean
 }
 
 export interface RunList {

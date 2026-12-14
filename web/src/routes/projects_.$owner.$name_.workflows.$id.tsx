@@ -1,12 +1,14 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { DesignerPage } from '@/features/workflows/designer-page'
+import { EditorLayout } from '@/features/workflows/editor-layout'
 
 interface DesignerSearch {
   v?: number
   node?: string
 }
 
-export const Route = createFileRoute('/projects_/$owner/$name/workflows/$id')({
+export const Route = createFileRoute('/projects_/$owner/$name_/workflows/$id')({
+  staticData: { fullScreen: true },
   validateSearch: (search: Record<string, unknown>): DesignerSearch => {
     const v = Number(search.v)
     return {
@@ -18,16 +20,18 @@ export const Route = createFileRoute('/projects_/$owner/$name/workflows/$id')({
 })
 
 function DesignerRoute() {
-  const { id } = Route.useParams()
+  const { owner, name, id } = Route.useParams()
   const search = Route.useSearch()
   const navigate = useNavigate({ from: '/projects/$owner/$name/workflows/$id' })
   return (
-    <DesignerPage
-      key={id}
-      id={id}
-      version={search.v}
-      node={search.node}
-      onSearch={(next) => void navigate({ search: next, replace: true })}
-    />
+    <EditorLayout owner={owner} name={name} id={id} tab="design">
+      <DesignerPage
+        key={id}
+        id={id}
+        version={search.v}
+        node={search.node}
+        onSearch={(next) => void navigate({ search: next, replace: true })}
+      />
+    </EditorLayout>
   )
 }

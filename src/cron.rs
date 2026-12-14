@@ -261,6 +261,38 @@ fn is_due(schedule: &str, now: &chrono::DateTime<chrono::Utc>) -> bool {
         .all(|(field, value)| matches_field(field, *value))
 }
 
+/// The first minute after `from` when `schedule` is due, looking a year and
+/// a day ahead; `None` for an expression that is not due in that time.
+pub fn next_run(
+    schedule: &str,
+    from: &chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    use chrono::{Datelike, Duration, Timelike};
+    let fields: Vec<&str> = schedule.split_whitespace().collect();
+    let [minute, hour, day, month, weekday] = fields.as_slice() else {
+        return None;
+    };
+    let start = from.with_second(0)?.with_nanosecond(0)? + Duration::minutes(1);
+    let mut date = start.date_naive();
+    for _ in 0..367 {
+        let day_due = matches_field(day, date.day())
+            && matches_field(month, date.month())
+            && matches_field(weekday, date.weekday().num_days_from_sunday());
+        if day_due {
+            for h in (0..24).filter(|h| matches_field(hour, *h)) {
+                for m in (0..60).filter(|m| matches_field(minute, *m)) {
+                    let at = date.and_hms_opt(h, m, 0)?.and_utc();
+                    if at >= start {
+                        return Some(at);
+                    }
+                }
+            }
+        }
+        date = date.succ_opt()?;
+    }
+    None
+}
+
 /// Whether one cron field matches a value.
 fn matches_field(field: &str, value: u32) -> bool {
     if field == "*" {
@@ -301,6 +333,27 @@ mod tests {
         chrono::Utc
             .with_ymd_and_hms(year, month, day, hour, minute, 0)
             .unwrap()
+    }
+
+    #[test]
+    fn finds_the_next_run() {
+        let next = |s: &str, at| next_run(s, &at).map(|d| d.to_rfc3339());
+        let at = utc(2026, 1, 1, 3, 0);
+        assert_eq!(
+            next("0 3 * * *", at),
+            Some("2026-01-02T03:00:00+00:00".into())
+        );
+        assert_eq!(
+            next("*/15 * * * *", at),
+            Some("2026-01-01T03:15:00+00:00".into())
+        );
+        // 2026-01-01 is a Thursday: the next Monday is the 5th.
+        assert_eq!(
+            next("0 9 * * 1", at),
+            Some("2026-01-05T09:00:00+00:00".into())
+        );
+        assert_eq!(next("0 0 30 2 *", at), None);
+        assert_eq!(next("not a schedule", at), None);
     }
 
     #[test]

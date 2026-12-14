@@ -101,7 +101,13 @@ function WorkflowRow({
           </Badge>
         ))}
       </div>
-      <span className="w-20 shrink-0 text-label text-muted-foreground">{running} running</span>
+      <Link
+        to="/projects/$owner/$name/workflows/$id/runs"
+        params={{ owner, name, id: flow.id }}
+        className="w-20 shrink-0 text-label text-muted-foreground hover:text-foreground hover:underline"
+      >
+        {running} running
+      </Link>
       <span
         className="w-16 shrink-0 text-label text-muted-foreground"
         title={flow.builtin ? undefined : stamp(flow.updated_at)}

@@ -23,6 +23,8 @@ pub struct CronJob {
     pub created_at: String,
     pub updated_at: String,
     pub last_run: Option<CronLogSummary>,
+    /// When it runs next, filled in by the API; `None` when paused.
+    pub next_run: Option<String>,
 }
 
 /// The outcome of the most recent run of a job.
@@ -103,6 +105,7 @@ fn build_job(c: &Connection, id: i64, r: RawJob) -> Result<CronJob> {
         created_at: r.created_at,
         updated_at: r.updated_at,
         last_run: last_run(c, id)?,
+        next_run: None,
     })
 }
 

@@ -64,6 +64,29 @@ export const activeRunsQuery = (repo: string) =>
     refetchInterval: POLL.list,
   })
 
+export type RunFilter = 'active' | 'waiting' | 'finished' | 'all'
+
+const RUN_FILTER: Record<RunFilter, string> = {
+  active: '&active=true',
+  waiting: '&waiting=true',
+  finished: '&active=false',
+  all: '',
+}
+
+export const RUNS_PAGE = 25
+
+/** One workflow's runs in a project, newest first, a page at a time. */
+export const workflowRunsQuery = (repo: string, workflow: string, filter: RunFilter, page = 1) =>
+  queryOptions({
+    queryKey: [...wfKeys.runs, 'workflow', repo, workflow, filter, page] as const,
+    queryFn: () =>
+      api.get<RunList>(
+        `/api/runs?repo=${enc(repo)}&workflow=${enc(workflow)}${RUN_FILTER[filter]}` +
+          `&limit=${RUNS_PAGE}&offset=${(page - 1) * RUNS_PAGE}`,
+      ),
+    refetchInterval: POLL.list,
+  })
+
 /** A ticket's runs, newest first. */
 export const ticketRunsQuery = (ticket: number) =>
   queryOptions({

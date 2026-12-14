@@ -1,12 +1,11 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Link, useBlocker, useNavigate } from '@tanstack/react-router'
+import { useBlocker, useNavigate } from '@tanstack/react-router'
 import { Copy, FileWarning, PencilLine, Rocket, Save } from 'lucide-react'
 import { useState } from 'react'
 import { Confirm } from '@/components/app/confirm-button'
 import { EmptyState, ErrorState, errorText } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
 import {
   Select,
   SelectContent,
@@ -25,6 +24,7 @@ import {
 } from '@/lib/api/workflow-queries'
 import type { Workflow, WorkflowVersion } from '@/lib/api/workflow-types'
 import { Designer } from './designer'
+import { EditorActions } from './editor-layout'
 
 export interface DesignerSearch {
   v?: number
@@ -108,7 +108,6 @@ export function DesignerPage({
   node?: string
   onSearch: (next: DesignerSearch) => void
 }) {
-  const { owner, name } = useProject()
   const detail = useQuery({ ...workflowQuery(id), placeholderData: keepPreviousData })
   const save = useSaveDraft(id)
   const publish = usePublish(id)
@@ -122,15 +121,11 @@ export function DesignerPage({
   })
 
   if (detail.isError) return <ErrorState error={detail.error} retry={() => void detail.refetch()} />
-  if (!detail.data) return <Skeleton className="h-[32rem]" />
+  if (!detail.data) return <Skeleton className="m-6 flex-1" />
   const { workflow: flow, versions } = detail.data
   const version = chosenVersion(versions, flow, asked)
   if (!version) {
-    return (
-      <Card>
-        <EmptyState icon={FileWarning} title="This workflow has no versions" />
-      </Card>
-    )
+    return <EmptyState icon={FileWarning} title="This workflow has no versions" />
   }
   const published = version.published_at !== null
   const readOnly = flow.builtin || (published && !editing)
@@ -165,52 +160,36 @@ export function DesignerPage({
     }
   }
 
+  const versionActions = (
+    <>
+      {dirty ? <Badge tone="muted">Unsaved changes</Badge> : null}
+      <VersionSelect
+        versions={versions}
+        current={version.version}
+        onChange={(v) => {
+          setEditing(false)
+          onSearch({ v })
+        }}
+      />
+      {flow.builtin ? <CopyButton flow={flow} /> : null}
+      {!flow.builtin && readOnly ? (
+        flow.draft && flow.draft !== version.version ? (
+          <Button size="sm" onClick={() => onSearch({ v: flow.draft ?? undefined })}>
+            <PencilLine />
+            Open the draft
+          </Button>
+        ) : (
+          <Button size="sm" onClick={() => setEditing(true)}>
+            <PencilLine />
+            Edit as a new draft
+          </Button>
+        )
+      ) : null}
+    </>
+  )
+
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Link
-            to="/projects/$owner/$name/workflows"
-            params={{ owner, name }}
-            className="text-label text-muted-foreground hover:text-foreground hover:underline"
-          >
-            Workflows
-          </Link>
-          <span className="text-label text-muted-foreground">/</span>
-          <h2 className="truncate text-subheading">{flow.name}</h2>
-          {flow.builtin ? <Badge tone="neutral">Built-in</Badge> : null}
-          {published ? (
-            <Badge tone="success">Published</Badge>
-          ) : (
-            <Badge tone="warning">Draft</Badge>
-          )}
-          {dirty ? <Badge tone="muted">Unsaved changes</Badge> : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <VersionSelect
-            versions={versions}
-            current={version.version}
-            onChange={(v) => {
-              setEditing(false)
-              onSearch({ v })
-            }}
-          />
-          {flow.builtin ? <CopyButton flow={flow} /> : null}
-          {!flow.builtin && readOnly ? (
-            flow.draft && flow.draft !== version.version ? (
-              <Button size="sm" onClick={() => onSearch({ v: flow.draft ?? undefined })}>
-                <PencilLine />
-                Open the draft
-              </Button>
-            ) : (
-              <Button size="sm" onClick={() => setEditing(true)}>
-                <PencilLine />
-                Edit as a new draft
-              </Button>
-            )
-          ) : null}
-        </div>
-      </div>
+    <>
       <Designer
         key={`${version.workflow_id}-${version.version}`}
         version={version}
@@ -218,38 +197,41 @@ export function DesignerPage({
         selected={node}
         onSelect={(next) => onSearch({ v: asked, node: next })}
         onDirty={setDirty}
-        renderActions={(graph, problems) =>
-          readOnly ? null : (
-            <>
-              <Button
-                size="sm"
-                onClick={() => void saveDraft(graph)}
-                disabled={save.isPending || (!dirty && !editing)}
-              >
-                <Save />
-                Save draft
-              </Button>
-              <Confirm
-                trigger={
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={problems > 0 || publish.isPending || (published && !dirty)}
-                  >
-                    <Rocket />
-                    Publish
-                  </Button>
-                }
-                title="Publish this version?"
-                description="It freezes: new runs use it, runs already going keep the version they started with."
-                confirm="Publish"
-                cancel="Not yet"
-                onConfirm={() => void publishDraft(graph)}
-              />
-            </>
-          )
-        }
+        renderActions={(graph, problems) => (
+          <EditorActions>
+            {versionActions}
+            {readOnly ? null : (
+              <>
+                <Button
+                  size="sm"
+                  onClick={() => void saveDraft(graph)}
+                  disabled={save.isPending || (!dirty && !editing)}
+                >
+                  <Save />
+                  Save draft
+                </Button>
+                <Confirm
+                  trigger={
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={problems > 0 || publish.isPending || (published && !dirty)}
+                    >
+                      <Rocket />
+                      Publish
+                    </Button>
+                  }
+                  title="Publish this version?"
+                  description="It freezes: new runs use it, runs already going keep the version they started with."
+                  confirm="Publish"
+                  cancel="Not yet"
+                  onConfirm={() => void publishDraft(graph)}
+                />
+              </>
+            )}
+          </EditorActions>
+        )}
       />
-    </div>
+    </>
   )
 }
