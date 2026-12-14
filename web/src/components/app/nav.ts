@@ -14,6 +14,8 @@ export interface NavItem {
   label: string
   icon: LucideIcon
   description: string
+  /** Shown at the foot of the sidebar, apart from the pages. */
+  foot?: boolean
 }
 
 export const NAV: NavItem[] = [
@@ -33,5 +35,11 @@ export const NAV: NavItem[] = [
   { to: '/costs', label: 'Costs', icon: DollarSign, description: 'Agent session costs' },
   { to: '/cron', label: 'Cron', icon: Calendar, description: 'Periodic tasks on a schedule' },
   { to: '/disk', label: 'Disk', icon: HardDrive, description: 'Worktrees and free space' },
-  { to: '/settings', label: 'Settings', icon: Settings, description: 'Theme, token and daemon' },
+  {
+    to: '/settings',
+    label: 'Settings',
+    icon: Settings,
+    description: 'Theme, token and daemon',
+    foot: true,
+  },
 ]

@@ -56,7 +56,7 @@ function AgentChoice({ project: p, options }: { project: Project; options: Agent
     <AgentSelect
       options={options}
       value={p.agent}
-      label={`Default agent of ${p.repo}`}
+      label={`Fallback agent of ${p.repo}`}
       disabled={choose.isPending}
       onChange={(agent) =>
         choose.mutate(
@@ -282,8 +282,8 @@ function Workspace({ project: p }: { project: Project }) {
   )
 }
 
-/** A project in the list: where its tickets come from, how they are doing, and its default agent. */
-export function ProjectRow({ project: p, options }: { project: Project; options: AgentOption[] }) {
+/** A project in the list: where its tickets come from and how they are doing. */
+export function ProjectRow({ project: p }: { project: Project }) {
   const [owner = '', name = ''] = p.repo.split('/')
   const source = p.settings.jira
     ? `Jira ${p.settings.jira.project}`
@@ -299,13 +299,6 @@ export function ProjectRow({ project: p, options }: { project: Project; options:
           {source ? <Badge tone="info">{source}</Badge> : null}
         </span>
         <ProjectStatus repo={p.repo} />
-      </div>
-      <div className="flex min-w-0 flex-col gap-1 md:w-80">
-        <span className="text-label">Default agent</span>
-        <AgentChoice project={p} options={options} />
-        <span className="truncate text-label font-normal text-muted-foreground">
-          {optionSummary(p.agent_detail)}
-        </span>
         <SignInWarning project={p} />
       </div>
       <Link

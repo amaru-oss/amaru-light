@@ -72,12 +72,23 @@ fn validate(spec: &CronJobSpec) -> Result<(), ApiError> {
     }
 }
 
+/// The job with when it runs next, if it is enabled.
+fn scheduled(mut job: CronJob) -> CronJob {
+    job.next_run = job
+        .enabled
+        .then(|| crate::cron::next_run(&job.schedule, &chrono::Utc::now()))
+        .flatten()
+        .map(|at| at.to_rfc3339());
+    job
+}
+
 async fn list(State(web): State<Web>) -> ApiResult<Vec<CronJob>> {
-    Ok(Json(web.svc.store.cron_jobs()?))
+    let jobs = web.svc.store.cron_jobs()?;
+    Ok(Json(jobs.into_iter().map(scheduled).collect()))
 }
 
 async fn show(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<CronJob> {
-    Ok(Json(found(&web, id)?))
+    Ok(Json(scheduled(found(&web, id)?)))
 }
 
 async fn create(
@@ -90,7 +101,7 @@ async fn create(
         .store
         .create_cron_job(&spec)
         .map_err(|e| ApiError::rejected(&e))?;
-    Ok((StatusCode::CREATED, Json(job)))
+    Ok((StatusCode::CREATED, Json(scheduled(job))))
 }
 
 async fn update(
@@ -103,7 +114,7 @@ async fn update(
     web.svc
         .store
         .update_cron_job(id, &spec)
-        .map(Json)
+        .map(|job| Json(scheduled(job)))
         .map_err(|e| ApiError::rejected(&e))
 }
 

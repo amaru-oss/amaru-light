@@ -1,4 +1,3 @@
-import { useNavigate } from '@tanstack/react-router'
 import { KeyRound, LoaderCircle, Plus } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { errorText } from '@/components/app/page'
@@ -22,19 +21,16 @@ import {
 } from '@/components/ui/select'
 import { toast } from '@/components/ui/toast'
 import { Field } from '@/features/agents/field'
-import { useSaveProject, useSaveRuntime, useSetSecret } from '@/lib/api/config-queries'
-import type { AgentOption, Driver } from '@/lib/api/types'
+import { useSaveRuntime, useSetSecret } from '@/lib/api/config-queries'
+import type { Driver } from '@/lib/api/types'
 import {
   emptyRuntime,
   isRuntimeName,
   isSecretName,
-  projectOf,
-  projectProblem,
   runtimeOf,
   UNATTENDED,
   type RuntimeForm,
 } from '@/lib/setup'
-import { emptyProject, ProjectFields } from './project-form'
 
 /** A dialog with a form: its submit button shows progress and the daemon's refusal. */
 function FormDialog({
@@ -93,59 +89,7 @@ function FormDialog({
   )
 }
 
-/** Add a project from the web page; then open it. */
-export function AddProjectDialog({
-  open,
-  onOpenChange,
-  options,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  options: AgentOption[]
-}) {
-  const save = useSaveProject()
-  const navigate = useNavigate()
-  const [form, setForm] = useState(() => emptyProject(options[0]?.key ?? ''))
-  const [error, setError] = useState<string | null>(null)
-  const submit = () => {
-    const problem = projectProblem(form)
-    if (problem) return setError(problem)
-    save.mutate(projectOf(form), {
-      onSuccess: (p) => {
-        toast.success(`Added ${p.repo}`)
-        onOpenChange(false)
-        setForm(emptyProject(options[0]?.key ?? ''))
-        const [owner = '', name = ''] = p.repo.split('/')
-        void navigate({ to: '/projects/$owner/$name', params: { owner, name } })
-      },
-      onError: (e) => setError(errorText(e)),
-    })
-  }
-  return (
-    <FormDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title="Add project"
-      description="A repository Amaru takes issues from. It applies at once, without a restart."
-      submit="Add project"
-      icon={<Plus />}
-      busy={save.isPending}
-      error={error}
-      onSubmit={submit}
-    >
-      <ProjectFields
-        value={form}
-        options={options}
-        onChange={(next) => {
-          setError(null)
-          setForm(next)
-        }}
-      />
-    </FormDialog>
-  )
-}
-
-const DRIVERS: { value: Driver; label: string }[] = [
+export const DRIVERS: { value: Driver; label: string }[] = [
   { value: 'claude', label: 'Claude Code' },
   { value: 'codex', label: 'Codex' },
   { value: 'opencode', label: 'OpenCode' },

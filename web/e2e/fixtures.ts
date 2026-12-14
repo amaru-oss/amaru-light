@@ -4,6 +4,11 @@
 
 import type {
   AgentOption,
+  Account,
+  CronJob,
+  CronLog,
+  Runtime,
+  Runtimes,
   Info,
   Pending,
   Project,
@@ -18,7 +23,7 @@ import type {
   TicketState,
   Worktrees,
 } from '@/lib/api/types'
-import type { Mapping, Run, RunDetail, Workflow } from '@/lib/api/workflow-types'
+import type { Mapping, Run, RunDetail, Workflow, WorkflowDetail } from '@/lib/api/workflow-types'
 import { TICKET_STATES } from '@/lib/api/types'
 
 /** The clock of every screenshot; the dates below are shortly before it. */
@@ -82,7 +87,7 @@ const project: Project = {
     },
     workspace: { keep_blocked: '7d' },
   },
-  source: 'file',
+  source: 'web',
 }
 
 const TERMINAL: TicketState[] = ['DONE', 'CANCELLED']
@@ -323,6 +328,8 @@ const run: Run = {
   started_at: at(40),
   updated_at: at(12),
   finished_at: null,
+  current: 'approve',
+  waiting: true,
 }
 
 const step = (id: number, node: string, status: 'done' | 'waiting', minutesAgo: number) => ({
@@ -451,6 +458,192 @@ const resolveResponses: Record<string, ResolvedRef> = {
 /** A fixed answer, or one computed from the request URL. */
 export type Answer = unknown | ((url: URL) => unknown)
 
+// The "Review then ship" workflow open in the designer: the run's graph as its draft.
+const workflowDetail: WorkflowDetail = {
+  workflow: workflows[1]!,
+  versions: [3, 4].map((version) => ({
+    workflow_id: 'review-then-ship',
+    version,
+    graph: runDetail.graph,
+    issues: [],
+    note: '',
+    created_at: at(60 * 24 * 3),
+    updated_at: at(version === 4 ? 2 : 60 * 24 * 3),
+    published_at: version === 3 ? at(60 * 24 * 3) : null,
+  })),
+  mappings: [{ repo: REPO, label: 'needs-review' }],
+}
+
+const finishedRun: Run = {
+  ...run,
+  id: 5,
+  ticket_id: 2,
+  number: 102,
+  title: 'Speed up the search index rebuild',
+  status: 'succeeded',
+  started_at: at(60 * 26),
+  updated_at: at(60 * 24),
+  finished_at: at(60 * 24),
+  current: 'publish',
+  waiting: false,
+}
+
+const cronJobs: CronJob[] = [
+  {
+    id: 1,
+    name: 'nightly-clean',
+    schedule: '0 3 * * *',
+    type: 'shell',
+    config: { command: 'amaru clean --older-than 14d', repo: REPO, timeout: 1800 },
+    enabled: true,
+    created_at: at(60 * 24 * 40),
+    updated_at: at(60 * 48),
+    last_run: { started_at: at(60 * 6), finished_at: at(60 * 6 - 1), exit_code: 0 },
+    next_run: new Date(NOW.getTime() + 17 * 3_600_000).toISOString(),
+  },
+  {
+    id: 2,
+    name: 'triage-open-issues',
+    schedule: '0 9 * * 1-5',
+    type: 'session',
+    config: { prompt: 'Review all open issues and suggest priorities.', repo: REPO },
+    enabled: true,
+    created_at: at(60 * 24 * 20),
+    updated_at: at(60 * 24 * 20),
+    last_run: { started_at: at(1), finished_at: null, exit_code: null },
+    next_run: new Date(NOW.getTime() + 23 * 3_600_000).toISOString(),
+  },
+  {
+    id: 3,
+    name: 'backup-state-db',
+    schedule: '30 2 * * *',
+    type: 'shell',
+    config: { command: 'sqlite3 state.db .dump > backup.sql' },
+    enabled: false,
+    created_at: at(60 * 24 * 60),
+    updated_at: at(60 * 24 * 5),
+    last_run: null,
+    next_run: null,
+  },
+]
+
+const cronLogs: CronLog[] = [
+  {
+    id: 12,
+    job_id: 1,
+    started_at: at(60 * 6),
+    finished_at: at(60 * 6 - 1),
+    exit_code: 0,
+    stdout:
+      'Pruning worktrees older than 14 days…\nremoved amaru/88 (merged 19 d ago)\nremoved amaru/91 (closed 15 d ago)\nfreed 1.2 GB',
+    stderr: '',
+  },
+  {
+    id: 11,
+    job_id: 1,
+    started_at: at(60 * 30),
+    finished_at: at(60 * 30 - 1),
+    exit_code: 0,
+    stdout: 'Nothing to prune.',
+    stderr: '',
+  },
+  {
+    id: 10,
+    job_id: 1,
+    started_at: at(60 * 54),
+    finished_at: at(60 * 54),
+    exit_code: 1,
+    stdout: '',
+    stderr: 'error: cannot lock worktree amaru/91: it is in use',
+  },
+]
+
+const runtime = (
+  over: Partial<Runtime> & Pick<Runtime, 'name' | 'driver' | 'provider'>,
+): Runtime => ({
+  command: over.name,
+  path: null,
+  installed: false,
+  version: null,
+  install_command: null,
+  uninstall_command: null,
+  install: null,
+  diagnosis: null,
+  install_notice: null,
+  used_by: { projects: [], profiles: [] },
+  config: { args: [], env_names: [], setup: [], instructions: null },
+  ...over,
+})
+
+const runtimes: Runtimes = {
+  configured: [
+    runtime({
+      name: 'claude',
+      driver: 'claude',
+      provider: 'Anthropic',
+      installed: true,
+      version: '2.1.4',
+      path: '/usr/local/bin/claude',
+      used_by: { projects: [REPO], profiles: [] },
+    }),
+  ],
+  available: [
+    {
+      ...runtime({
+        name: 'codex',
+        driver: 'codex',
+        provider: 'OpenAI',
+        installed: true,
+        version: '0.48.0',
+        path: '/usr/local/bin/codex',
+      }),
+      package: null,
+      snippet: 'codex:\n  driver: codex',
+    },
+    {
+      ...runtime({
+        name: 'opencode',
+        driver: 'opencode',
+        provider: 'sst',
+        install_command: 'npm i -g opencode-ai',
+      }),
+      package: 'opencode-ai',
+      snippet: 'opencode:\n  driver: opencode',
+    },
+  ],
+}
+
+const signingIn = {
+  running: true,
+  output: 'Opening https://claude.ai/oauth/authorize?code=…\nPaste code here if prompted >',
+  exit: null,
+  started_at: NOW.toISOString(),
+}
+
+const accounts: Account[] = [
+  {
+    id: 'claude-work',
+    name: 'Claude Work',
+    builtin: false,
+    driver: 'claude',
+    provider: 'Anthropic',
+    method: 'browser',
+    runtime: 'claude',
+    variable: 'CLAUDE_CONFIG_DIR',
+    login_command: 'claude auth login',
+    key_login_command: null,
+    logout_command: null,
+    login: signingIn,
+    used_by: [],
+    created_at: NOW.toISOString(),
+  },
+]
+
+/** The daemon's answers to POST requests that change nothing, by path. */
+export const READS: Record<string, unknown> = {
+  '/api/workflows/validate': { valid: true, issues: [] },
+}
+
 /** The daemon's answers to GET requests, by path. */
 export const ANSWERS: Record<string, Answer> = {
   '/api/info': info,
@@ -470,7 +663,21 @@ export const ANSWERS: Record<string, Answer> = {
     return resolveResponses[ref] ?? { kind: 'issue', title: ref, author: '', open: true }
   },
   '/api/workflows': workflows,
-  '/api/runs': { runs: [run], total: 1 },
+  '/api/runs': (url: URL) => {
+    if (url.searchParams.get('waiting') === 'true' || url.searchParams.get('active') === 'true')
+      return { runs: [run], total: 1 }
+    if (url.searchParams.get('active') === 'false') return { runs: [finishedRun], total: 1 }
+    return { runs: [run, finishedRun], total: 2 }
+  },
+  '/api/workflows/review-then-ship': workflowDetail,
+  '/api/cron': cronJobs,
+  '/api/runtimes': runtimes,
+  '/api/secrets': { secrets: [], suggested: [{ name: 'JIRA_TOKEN', in_env: false }] },
+  '/api/accounts': accounts,
+  '/api/accounts/claude-work/login': signingIn,
+  '/api/accounts/claude-work/status': { signed_in: false, detail: 'not signed in' },
+  ...Object.fromEntries(cronJobs.map((j) => [`/api/cron/${j.id}`, j])),
+  '/api/cron/1/logs': cronLogs,
   '/api/projects/workflows': mappings,
   // Each ticket; its events only on the first fetch (limit without after),
   // polling fetches return an empty page.

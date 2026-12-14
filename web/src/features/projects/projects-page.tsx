@@ -6,26 +6,11 @@ import { Pagination } from '@/components/app/pagination'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { infoQuery } from '@/lib/api/queries'
-import {
-  PROJECT_PAGE_SIZES,
-  filterProjects,
-  pageOf,
-  projectAgents,
-  type ProjectSearch,
-} from '@/lib/projects'
-import { AddProjectDialog } from '@/features/setup/dialogs'
+import { PROJECT_PAGE_SIZES, filterProjects, pageOf, type ProjectSearch } from '@/lib/projects'
 import { ProjectRow } from './project-card'
-
-const ALL = '__all__'
+import { ProjectWizard } from './project-wizard'
 
 export function ProjectsPage({
   search,
@@ -38,7 +23,6 @@ export function ProjectsPage({
   const perPage = search.per_page ?? PROJECT_PAGE_SIZES[0]
   const all = info.data?.projects ?? []
   const options = info.data?.agent_options ?? []
-  const agents = projectAgents(all, options)
   const matches = filterProjects(all, search)
   const { items, page } = pageOf(matches, search.page ?? 1, perPage)
   const filtered = Boolean(search.q || search.agent)
@@ -47,7 +31,7 @@ export function ProjectsPage({
     <>
       <PageHeader
         title="Projects"
-        description="How each project's tickets are doing and the agent new tickets start with. Open a project for its settings."
+        description="The repositories the daemon serves, where their tickets come from and how they are doing. Open a project for its tickets and every setting."
         actions={
           <Button variant="primary" disabled={!options.length} onClick={() => setAdding(true)}>
             <Plus />
@@ -55,7 +39,14 @@ export function ProjectsPage({
           </Button>
         }
       />
-      {adding ? <AddProjectDialog open onOpenChange={setAdding} options={options} /> : null}
+      {adding ? (
+        <ProjectWizard
+          open
+          onOpenChange={setAdding}
+          options={options}
+          bot={info.data?.bot_login ?? null}
+        />
+      ) : null}
       {info.isPending ? (
         <Skeleton className="h-96" />
       ) : !info.data ? (
@@ -81,32 +72,12 @@ export function ProjectsPage({
                 onChange={(e) => onSearch({ ...search, q: e.target.value, page: undefined }, true)}
               />
             </div>
-            {agents.length > 1 ? (
-              <Select
-                value={search.agent ?? ALL}
-                onValueChange={(v) =>
-                  onSearch({ ...search, agent: v === ALL ? undefined : v, page: undefined })
-                }
-              >
-                <SelectTrigger className="w-full sm:w-56" aria-label="Filter projects by agent">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ALL}>All agents</SelectItem>
-                  {agents.map((a) => (
-                    <SelectItem key={a.key} value={a.key}>
-                      {a.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : null}
           </div>
           <Card className="overflow-hidden p-0">
             {items.length ? (
               <ul aria-label="Projects">
                 {items.map((p) => (
-                  <ProjectRow key={p.repo} project={p} options={options} />
+                  <ProjectRow key={p.repo} project={p} />
                 ))}
               </ul>
             ) : (

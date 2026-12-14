@@ -3,7 +3,7 @@
 // answer fails the screenshot, so add one when a page needs new data.
 
 import { expect, test, type Page } from '@playwright/test'
-import { ANSWERS, NOW } from './fixtures'
+import { ANSWERS, READS, NOW } from './fixtures'
 
 /** The screens to capture, as hash addresses. Add a screen a change adds or alters. */
 const SCREENS: Screen[] = [
@@ -12,6 +12,31 @@ const SCREENS: Screen[] = [
   { name: 'projects', path: '/#/projects' },
   { name: 'project', path: '/#/projects/acme/widgets' },
   { name: 'workflows', path: '/#/projects/acme/widgets/workflows' },
+  { name: 'project-settings', path: '/#/projects/acme/widgets/settings' },
+  {
+    name: 'project-wizard',
+    path: '/#/projects',
+    setup: (page) => page.getByRole('button', { name: 'Add project' }).click(),
+  },
+  { name: 'designer', path: '/#/projects/acme/widgets/workflows/review-then-ship' },
+  { name: 'workflow-runs', path: '/#/projects/acme/widgets/workflows/review-then-ship/runs' },
+  { name: 'cron', path: '/#/cron' },
+  { name: 'cron-job', path: '/#/cron/1' },
+  {
+    name: 'account-wizard',
+    path: '/#/agents/accounts',
+    setup: (page) => page.getByRole('button', { name: 'Add account' }).click(),
+  },
+  {
+    name: 'account-sign-in',
+    path: '/#/agents/accounts',
+    setup: (page) => page.getByRole('button', { name: 'Continue sign-in' }).click(),
+  },
+  {
+    name: 'runtime-wizard',
+    path: '/#/agents/runtimes',
+    setup: (page) => page.getByRole('button', { name: 'Add runtime' }).first().click(),
+  },
   { name: 'run', path: '/#/tickets/1/runs/7' },
   { name: 'run-step', path: '/#/tickets/1/runs/7?node=plan' },
   {
@@ -65,6 +90,10 @@ async function mockApi(page: Page): Promise<Set<string>> {
   const missing = new Set<string>()
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url())
+    // Checks that only read, sent as POST for their body.
+    if (route.request().method() === 'POST' && url.pathname in READS) {
+      return route.fulfill({ json: READS[url.pathname] })
+    }
     if (route.request().method() !== 'GET') {
       missing.add(`${route.request().method()} ${url.pathname}`)
       return route.fulfill({ status: 405, json: { error: 'Not in a screenshot.' } })

@@ -7,7 +7,7 @@ import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { accountsQuery, runtimesQuery } from '@/lib/api/queries'
 import type { Account } from '@/lib/api/types'
-import { AccountDialog } from './account-dialog'
+import { AccountWizard } from './account-wizard'
 import { AccountRow } from './account-row'
 
 export function AccountsPage() {
@@ -49,7 +49,7 @@ export function AccountsPage() {
       <div className="flex justify-end">
         <Button variant="primary" onClick={() => setOpen(true)} disabled={!configured.length}>
           <Plus />
-          New account
+          Add account
         </Button>
       </div>
       {!stored ? (
@@ -72,7 +72,7 @@ export function AccountsPage() {
           {a.error}
         </Callout>
       ))}
-      <AccountDialog open={open} onOpenChange={setOpen} runtimes={configured} />
+      {open ? <AccountWizard open onOpenChange={setOpen} runtimes={configured} /> : null}
     </div>
   )
 }

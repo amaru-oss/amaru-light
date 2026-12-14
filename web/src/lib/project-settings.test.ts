@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest'
+import {
+  changedSections,
+  cleaned,
+  isSpan,
+  newProject,
+  settingsProblem,
+  sourceOf,
+  withSource,
+} from './project-settings'
+
+const base = () => ({ ...newProject('claude'), repo: 'acme/web-app' })
+
+describe('project settings', () => {
+  it('starts with the defaults the daemon fills in', () => {
+    const p = base()
+    expect(settingsProblem(p)).toBeNull()
+    expect(sourceOf(p)).toBe('repo')
+    expect(p.intake.skip_labels).toEqual(['amaru:hold', 'needs-human'])
+  })
+
+  it('switches the source and keeps what the other one held', () => {
+    const jira = withSource(base(), 'jira', { jira: null, tickets_from: null })
+    expect(sourceOf(jira)).toBe('jira')
+    expect(jira.jira?.token_env).toBe('JIRA_TOKEN')
+    const filled = { ...jira, jira: { ...jira.jira!, url: 'https://x.io', project: 'WEB' } }
+    const other = withSource(filled, 'other', { jira: filled.jira, tickets_from: null })
+    expect(other.jira).toBeNull()
+    expect(other.tickets_from).toBe('')
+    const back = withSource(other, 'jira', { jira: filled.jira, tickets_from: '' })
+    expect(back.jira?.project).toBe('WEB')
+  })
+
+  it('refuses what the daemon refuses', () => {
+    const p = base()
+    expect(settingsProblem({ ...p, repo: 'nope' })).toMatch(/owner\/name/)
+    expect(settingsProblem({ ...p, tickets_from: 'acme/web-app' })).toMatch(/another/)
+    expect(settingsProblem({ ...p, intake: { ...p.intake, labels: [] } })).toMatch(/label/)
+    const jira = {
+      ...p,
+      intake: { ...p.intake, labels: [] },
+      jira: {
+        ...withSource(p, 'jira', { jira: null, tickets_from: null }).jira!,
+        url: 'ftp://x',
+        project: 'WEB',
+      },
+    }
+    expect(settingsProblem(jira)).toMatch(/http/)
+    // A Jira project needs no label.
+    expect(settingsProblem({ ...jira, jira: { ...jira.jira, url: 'https://x.io' } })).toBeNull()
+    expect(settingsProblem({ ...p, review: { ...p.review, self: 'other_agent' } })).toMatch(
+      /review/,
+    )
+    expect(settingsProblem({ ...p, step_timeout: '1h30m' })).toMatch(/duration/)
+  })
+
+  it('reads durations as the daemon does', () => {
+    expect(['0', '45m', '2h', '7d', '30s'].every(isSpan)).toBe(true)
+    expect(['', '1h30m', 'm', '5 m'].some(isSpan)).toBe(false)
+  })
+
+  it('sends empty optional text as null', () => {
+    const p = { ...base(), fork: ' ', intake: { ...base().intake, assignee: '' } }
+    const c = cleaned(p)
+    expect(c.fork).toBeNull()
+    expect(c.intake.assignee).toBeNull()
+  })
+
+  it('names the sections that changed', () => {
+    const p = base()
+    expect(changedSections(p, p)).toEqual([])
+    const next = { ...p, base_branch: 'dev', review: { ...p.review, respond: false } }
+    expect(changedSections(p, next)).toEqual(['repository', 'review'])
+  })
+})

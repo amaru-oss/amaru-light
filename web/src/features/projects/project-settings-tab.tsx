@@ -1,106 +1,311 @@
-import { useNavigate } from '@tanstack/react-router'
-import { Check, LoaderCircle, Settings2, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useBlocker, useNavigate } from '@tanstack/react-router'
+import {
+  Bot,
+  Check,
+  CircleDot,
+  FolderGit2,
+  Funnel,
+  GitBranch,
+  Inbox,
+  ListChecks,
+  LoaderCircle,
+  MessageSquare,
+  Settings2,
+  Trash2,
+  TriangleAlert,
+} from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Confirm } from '@/components/app/confirm-button'
 import { errorText } from '@/components/app/page'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
 import { FileBadge } from '@/features/settings/config-cards'
-import { formOf, ProjectFields } from '@/features/setup/project-form'
 import { useDeleteProject, useSaveProject } from '@/lib/api/config-queries'
-import type { Project } from '@/lib/api/types'
-import { projectOf, projectProblem, type ProjectForm } from '@/lib/setup'
+import type { AgentOption, Project, ProjectSettings } from '@/lib/api/types'
+import { changedSections, cleaned, settingsProblem, type SectionKey } from '@/lib/project-settings'
+import { cn } from '@/lib/utils'
 import { ProjectSettingsSections } from './project-card'
 import { useProject } from './project-context'
 import { Section } from './section'
+import {
+  AgentFields,
+  ChecksFields,
+  IntakeFields,
+  RepositoryFields,
+  ReviewFields,
+  SourceFields,
+  WorkspaceFields,
+  type FieldsProps,
+} from './settings-fields'
 
-/** The form's fields over the rest of the project's settings, which stay as they are. */
-function merged(p: Project, form: ProjectForm) {
-  const next = projectOf(form)
-  return {
-    ...p.settings,
-    ...next,
-    intake: {
-      ...p.settings.intake,
-      labels: next.intake?.labels ?? [],
-      assignee: next.intake?.assignee ?? null,
-    },
-    checks: next.checks ?? [],
+type Area = SectionKey | 'danger'
+
+const AREAS: {
+  key: Area
+  title: string
+  icon: typeof Bot
+  description: (repo: string) => string
+}[] = [
+  {
+    key: 'repository',
+    title: 'Repository',
+    icon: GitBranch,
+    description: () => 'Where branches go and pull requests open.',
+  },
+  {
+    key: 'source',
+    title: 'Ticket source',
+    icon: Inbox,
+    description: (repo) =>
+      `Where this project's issues come from. Pull requests always open on ${repo}.`,
+  },
+  {
+    key: 'intake',
+    title: 'Intake',
+    icon: Funnel,
+    description: () => 'Which open issues Amaru claims, and in what order.',
+  },
+  {
+    key: 'agent',
+    title: 'Fallback agent',
+    icon: Bot,
+    description: () =>
+      'Runs workflow steps that name no agent, tickets with no workflow mapping, and cron agent jobs. A step with its own agent ignores it.',
+  },
+  {
+    key: 'checks',
+    title: 'Checks',
+    icon: ListChecks,
+    description: () => 'Run in the worktree after each step; a failure goes back to the agent.',
+  },
+  {
+    key: 'review',
+    title: 'Review',
+    icon: MessageSquare,
+    description: () => 'Before and after the pull request opens.',
+  },
+  {
+    key: 'workspace',
+    title: 'Workspace',
+    icon: FolderGit2,
+    description: () => 'Worktrees of tickets that end blocked.',
+  },
+  {
+    key: 'danger',
+    title: 'Danger zone',
+    icon: TriangleAlert,
+    description: () =>
+      'Amaru stops taking issues. Tickets, workflows and label mappings stay for when you add it again. Refused while a ticket is unfinished.',
+  },
+]
+
+const TITLE = Object.fromEntries(AREAS.map((a) => [a.key, a.title])) as Record<Area, string>
+
+function fields(area: SectionKey, props: FieldsProps, options: AgentOption[]): ReactNode {
+  switch (area) {
+    case 'repository':
+      return <RepositoryFields {...props} fixedRepo />
+    case 'source':
+      return <SourceFields {...props} />
+    case 'intake':
+      return <IntakeFields {...props} />
+    case 'agent':
+      return <AgentFields {...props} options={options} />
+    case 'checks':
+      return <ChecksFields {...props} />
+    case 'review':
+      return <ReviewFields {...props} options={options} />
+    case 'workspace':
+      return <WorkspaceFields {...props} />
   }
 }
 
-function Editor({ project: p }: { project: Project }) {
-  const { info } = useProject()
+/** Which card is in view, for the section nav. */
+function useInView(ids: string[]): string | undefined {
+  const [seen, setSeen] = useState<string>()
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return undefined
+    const watch = new IntersectionObserver(
+      (entries) => {
+        const top = entries
+          .filter((e) => e.isIntersecting)
+          .toSorted((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0]
+        if (top) setSeen(top.target.id)
+      },
+      { rootMargin: '0px 0px -70% 0px' },
+    )
+    for (const id of ids) {
+      const el = document.getElementById(id)
+      if (el) watch.observe(el)
+    }
+    return () => watch.disconnect()
+  }, [ids])
+  return seen
+}
+
+const areaId = (a: Area) => `settings-${a}`
+const IDS = AREAS.map((a) => areaId(a.key))
+
+function SectionNav() {
+  const seen = useInView(IDS) ?? IDS[0]
+  return (
+    <nav
+      aria-label="Settings sections"
+      className="sticky top-4 hidden w-50 shrink-0 self-start lg:block"
+    >
+      <ul className="flex flex-col gap-0.5">
+        {AREAS.map(({ key, title, icon: Icon }) => (
+          <li key={key}>
+            <a
+              href={`#${areaId(key)}`}
+              aria-current={seen === areaId(key) ? 'true' : undefined}
+              onClick={(e) => {
+                e.preventDefault()
+                document.getElementById(areaId(key))?.scrollIntoView({ behavior: 'smooth' })
+              }}
+              className={cn(
+                'flex items-center gap-2 rounded-md px-2.5 py-1.5 text-body-sm text-muted-foreground hover:bg-secondary',
+                seen === areaId(key) && 'bg-secondary font-medium text-foreground',
+              )}
+            >
+              <Icon className="size-3.5" aria-hidden="true" />
+              {title}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  )
+}
+
+function Editor({ project: p, options }: { project: Project; options: AgentOption[] }) {
   const save = useSaveProject(p.repo)
   const remove = useDeleteProject(p.repo)
   const navigate = useNavigate()
-  const [form, setForm] = useState<ProjectForm | null>(null)
+  const [draft, setDraft] = useState<ProjectSettings | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const value = form ?? formOf(p.settings)
+  const value = draft ?? p.settings
+  const changed = draft ? changedSections(p.settings, draft) : []
+  const dirty = changed.length > 0
+  const blocker = useBlocker({
+    shouldBlockFn: () => dirty,
+    enableBeforeUnload: () => dirty,
+    withResolver: true,
+  })
+  const props: FieldsProps = {
+    value,
+    onChange: (next) => {
+      setError(null)
+      setDraft(next)
+    },
+  }
   const submit = () => {
-    const problem = projectProblem(value)
+    const next = cleaned(value)
+    const problem = settingsProblem(next)
     if (problem) return setError(problem)
-    save.mutate(merged(p, value), {
+    save.mutate(next, {
       onSuccess: () => {
         toast.success('Saved; the next ticket uses it')
-        setForm(null)
+        setDraft(null)
       },
       onError: (e) => setError(errorText(e)),
     })
   }
   return (
-    <div className="flex flex-col gap-4">
-      <ProjectFields
-        fixedRepo
-        value={value}
-        options={info.agent_options}
-        onChange={(next) => {
-          setError(null)
-          setForm(next)
-        }}
-      />
-      {error ? (
-        <p role="alert" className="text-label text-destructive">
-          {error}
-        </p>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
-        <Confirm
-          title={`Remove ${p.repo}?`}
-          description="Amaru stops taking its issues. Its tickets, workflows and label mappings stay for when you add it again. Refused while a ticket is unfinished."
-          confirm="Remove project"
-          destructive
-          onConfirm={() =>
-            remove.mutate(undefined, {
-              onSuccess: () => {
-                toast.success(`Removed ${p.repo}`)
-                void navigate({ to: '/projects' })
-              },
-              onError: (e) => toast.error(`Could not remove ${p.repo}`, errorText(e)),
-            })
-          }
-          trigger={
-            <Button variant="destructive" disabled={remove.isPending}>
-              <Trash2 />
-              Remove project
+    <div className="flex gap-6">
+      <SectionNav />
+      <div className="flex min-w-0 flex-1 flex-col gap-4">
+        {AREAS.map(({ key, title, icon, description }) => (
+          <Section
+            key={key}
+            icon={icon}
+            title={title}
+            description={description(p.repo)}
+            className="scroll-mt-4"
+            id={areaId(key)}
+          >
+            {key === 'danger' ? (
+              <Confirm
+                title={`Remove ${p.repo}?`}
+                description="Amaru stops taking its issues. Its tickets, workflows and label mappings stay for when you add it again. Refused while a ticket is unfinished."
+                confirm="Remove project"
+                destructive
+                onConfirm={() =>
+                  remove.mutate(undefined, {
+                    onSuccess: () => {
+                      toast.success(`Removed ${p.repo}`)
+                      setDraft(null)
+                      void navigate({ to: '/projects' })
+                    },
+                    onError: (e) => toast.error(`Could not remove ${p.repo}`, errorText(e)),
+                  })
+                }
+                trigger={
+                  <Button variant="destructive" disabled={remove.isPending}>
+                    <Trash2 />
+                    Remove project
+                  </Button>
+                }
+              />
+            ) : (
+              fields(key, props, options)
+            )}
+          </Section>
+        ))}
+        {dirty || error ? (
+          <section
+            aria-label="Unsaved changes"
+            className="sticky bottom-4 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-4 py-3 shadow-lg"
+          >
+            <CircleDot className="size-3.5 text-warning" aria-hidden="true" />
+            <span className="min-w-0 flex-1 text-body-sm">
+              {error ? (
+                <span role="alert" className="text-destructive">
+                  {error}
+                </span>
+              ) : (
+                `${changed.length} unsaved ${changed.length === 1 ? 'change' : 'changes'} · ${changed.map((c) => TITLE[c]).join(', ')}`
+              )}
+            </span>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setDraft(null)
+                setError(null)
+              }}
+            >
+              Discard
             </Button>
-          }
-        />
-        {form ? (
-          <Button className="ml-auto" onClick={() => setForm(null)}>
-            Discard
-          </Button>
+            <Button variant="primary" disabled={!dirty || save.isPending} onClick={submit}>
+              {save.isPending ? <LoaderCircle className="animate-spin" /> : <Check />}
+              Save
+            </Button>
+          </section>
         ) : null}
-        <Button
-          variant="primary"
-          className={form ? undefined : 'ml-auto'}
-          disabled={!form || save.isPending}
-          onClick={submit}
-        >
-          {save.isPending ? <LoaderCircle className="animate-spin" /> : <Check />}
-          Save
-        </Button>
       </div>
+      <AlertDialog open={blocker.status === 'blocked'}>
+        <AlertDialogContent>
+          <AlertDialogTitle>Leave without saving?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {changed.length} unsaved {changed.length === 1 ? 'change' : 'changes'} to {p.repo} will
+            be lost.
+          </AlertDialogDescription>
+          <div className="flex justify-end gap-2">
+            <AlertDialogCancel onClick={() => blocker.reset?.()}>Stay</AlertDialogCancel>
+            <AlertDialogAction destructive onClick={() => blocker.proceed?.()}>
+              Leave
+            </AlertDialogAction>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
@@ -108,35 +313,20 @@ function Editor({ project: p }: { project: Project }) {
 /** A project's settings: editable when set on the web page, read only when the file declares it. */
 export function ProjectSettingsTab() {
   const { project, info } = useProject()
-  const web = project.source === 'web'
+  if (project.source === 'web')
+    return <Editor key={project.repo} project={project} options={info.agent_options} />
   return (
-    <div className="flex flex-col gap-6">
-      {web ? (
-        <Section
-          icon={Settings2}
-          title="Settings"
-          description="Set on the web page. Changes apply to the next ticket; running ones keep what they started with."
-        >
-          <Editor key={project.repo} project={project} />
-        </Section>
-      ) : null}
-      <Section
-        icon={Settings2}
-        title={web ? 'Every setting' : 'Project file'}
-        description={
-          web ? (
-            'Every setting, defaults included, with its key.'
-          ) : (
-            <span className="flex flex-wrap items-center gap-2">
-              <FileBadge />
-              Declared in the daemon file. Change it there, then send the daemon SIGHUP or restart
-              it.
-            </span>
-          )
-        }
-      >
-        <ProjectSettingsSections project={project} options={info.agent_options} />
-      </Section>
-    </div>
+    <Section
+      icon={Settings2}
+      title="Project file"
+      description={
+        <span className="flex flex-wrap items-center gap-2">
+          <FileBadge />
+          Declared in the daemon file. Change it there, then send the daemon SIGHUP or restart it.
+        </span>
+      }
+    >
+      <ProjectSettingsSections project={project} options={info.agent_options} />
+    </Section>
   )
 }

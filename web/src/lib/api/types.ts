@@ -723,6 +723,8 @@ export interface CronJob {
   created_at: string
   updated_at: string
   last_run: CronLogSummary | null
+  /** When it runs next; null when paused. */
+  next_run: string | null
 }
 
 export interface CronLog {

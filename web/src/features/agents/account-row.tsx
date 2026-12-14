@@ -1,5 +1,4 @@
-import { useForm } from '@tanstack/react-form'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import {
   CircleCheck,
   CircleHelp,
@@ -10,10 +9,9 @@ import {
   LogOut,
   Pencil,
   RefreshCw,
-  Send,
   Trash2,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { Confirm } from '@/components/app/confirm-button'
 import { Callout, errorText } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
@@ -23,15 +21,14 @@ import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
 import {
   accountStatusQuery,
-  keys,
   loginQuery,
   useDeleteAccount,
   useLogin,
   useLogout,
   useRenameAccount,
 } from '@/lib/api/queries'
-import type { Account } from '@/lib/api/types'
-import { Session } from './session'
+import type { Account, SignInMethod } from '@/lib/api/types'
+import { SignInDialog, useRefreshWhenDone } from './account-wizard'
 
 function StatusBadge({ account, installed }: { account: Account; installed: boolean }) {
   const status = useQuery(accountStatusQuery(account.id, installed))
@@ -68,101 +65,6 @@ function StatusBadge({ account, installed }: { account: Account; installed: bool
   )
 }
 
-export function CodeInput({ id }: { id: string }) {
-  const login = useLogin(id)
-  const [text, setText] = useState('')
-  return (
-    <form
-      className="flex gap-2"
-      onSubmit={(e) => {
-        e.preventDefault()
-        login.mutate(
-          { path: '/input', body: { text } },
-          {
-            onSuccess: () => setText(''),
-            onError: (err) => toast.error('Could not send the input', errorText(err)),
-          },
-        )
-      }}
-    >
-      <Input
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder="Paste the code here if the CLI asks for one"
-        aria-label="Input for the sign-in"
-        autoComplete="off"
-        className="font-mono"
-      />
-      <Button type="submit" disabled={login.isPending || !text}>
-        <Send />
-        Send
-      </Button>
-    </form>
-  )
-}
-
-function KeyForm({ account, onClose }: { account: Account; onClose: () => void }) {
-  const login = useLogin(account.id)
-  const form = useForm({
-    defaultValues: { key: '' },
-    onSubmit: async ({ value, formApi }) => {
-      formApi.reset()
-      onClose()
-      try {
-        await login.mutateAsync({ path: '', body: { key: value.key.trim() } })
-      } catch (err) {
-        toast.error('Could not sign in with the key', errorText(err))
-      }
-    },
-  })
-  return (
-    <form
-      className="flex flex-col gap-2 rounded-md border border-border p-3"
-      onSubmit={(e) => {
-        e.preventDefault()
-        void form.handleSubmit()
-      }}
-    >
-      <p className="text-label font-normal text-muted-foreground">
-        Runs <code className="text-code">{account.key_login_command}</code> with the key on its
-        input. Amaru does not store the key, log it or show it again.
-      </p>
-      <form.Field
-        name="key"
-        validators={{ onSubmit: ({ value }) => (value.trim() ? undefined : 'Enter the key.') }}
-      >
-        {(field) => (
-          <div className="flex flex-col gap-1">
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Input
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="API key"
-                aria-label={`API key for ${account.name}`}
-                value={field.state.value}
-                onChange={(e) => field.handleChange(e.target.value)}
-                aria-invalid={field.state.meta.errors.length > 0}
-              />
-              <div className="flex gap-2">
-                <Button type="submit" variant="primary">
-                  Sign in with key
-                </Button>
-                <Button variant="ghost" onClick={onClose}>
-                  Close
-                </Button>
-              </div>
-            </div>
-            <p role="alert" className="text-label text-destructive">
-              {field.state.meta.errors.join(' ')}
-            </p>
-          </div>
-        )}
-      </form.Field>
-    </form>
-  )
-}
-
 function RenameForm({ account, onClose }: { account: Account; onClose: () => void }) {
   const rename = useRenameAccount(account.id)
   const [name, setName] = useState(account.name)
@@ -193,19 +95,6 @@ function RenameForm({ account, onClose }: { account: Account; onClose: () => voi
   )
 }
 
-/** Re-check the account and the page when a sign-in ends. */
-function useRefreshWhenDone(id: string, running: boolean | undefined) {
-  const client = useQueryClient()
-  const was = useRef(running)
-  useEffect(() => {
-    if (was.current && !running) {
-      void client.invalidateQueries({ queryKey: keys.accountStatus(id) })
-      void client.invalidateQueries({ queryKey: keys.info })
-    }
-    was.current = running
-  }, [running, id, client])
-}
-
 function detail(a: Account): string {
   const how = a.builtin
     ? "The CLI's own sign-in"
@@ -224,7 +113,7 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
   const logout = useLogout(a.id)
   const remove = useDeleteAccount(a.id)
   const status = useQuery(accountStatusQuery(a.id, installed))
-  const [keyOpen, setKeyOpen] = useState(false)
+  const [signIn, setSignIn] = useState<SignInMethod | null>(null)
   const [renaming, setRenaming] = useState(false)
   useRefreshWhenDone(a.id, view?.running)
   const signedIn = status.data?.signed_in === true
@@ -240,7 +129,14 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
             <h3 className="flex flex-wrap items-center gap-2 text-control">
               {a.name}
               <Badge tone="muted">{a.provider}</Badge>
-              <StatusBadge account={a} installed={installed} />
+              {view?.running ? (
+                <Badge tone="info">
+                  <LoaderCircle className="animate-spin" aria-hidden="true" />
+                  signing in…
+                </Badge>
+              ) : (
+                <StatusBadge account={a} installed={installed} />
+              )}
             </h3>
           )}
           <p className="text-label font-normal break-words text-muted-foreground">{detail(a)}</p>
@@ -259,9 +155,9 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
             <Button
               size="sm"
               variant="ghost"
-              aria-expanded={keyOpen}
+              aria-haspopup="dialog"
               disabled={!installed || busy}
-              onClick={() => setKeyOpen((o) => !o)}
+              onClick={() => setSignIn('api_key')}
             >
               <KeyRound />
               API key
@@ -271,16 +167,19 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
             <Button
               size="sm"
               variant={signedIn ? 'outline' : 'primary'}
-              disabled={!installed || busy}
-              onClick={() =>
-                login.mutate(
-                  { path: '' },
-                  { onError: (e) => toast.error('Could not start the sign-in', errorText(e)) },
-                )
-              }
+              aria-haspopup="dialog"
+              disabled={!installed || login.isPending}
+              onClick={() => {
+                setSignIn('browser')
+                if (!view?.running)
+                  login.mutate(
+                    { path: '' },
+                    { onError: (e) => toast.error('Could not start the sign-in', errorText(e)) },
+                  )
+              }}
             >
               <LogIn />
-              {signedIn ? 'Sign in again' : 'Sign in'}
+              {view?.running ? 'Continue sign-in' : signedIn ? 'Sign in again' : 'Sign in'}
             </Button>
           ) : null}
           {signedIn && (a.logout_command || !a.builtin) ? (
@@ -344,16 +243,12 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
           {a.runtime} is not installed: install it on the Runtimes tab to sign in.
         </Callout>
       ) : null}
-      {keyOpen ? <KeyForm account={a} onClose={() => setKeyOpen(false)} /> : null}
-      {view ? (
-        <Session
-          title="Signing in"
-          view={view}
-          stopping={login.isPending}
-          onStop={() => login.mutate({ path: '/cancel' })}
-        >
-          {view.running ? <CodeInput id={a.id} /> : null}
-        </Session>
+      {signIn ? (
+        <SignInDialog
+          account={a}
+          mode={signIn}
+          onOpenChange={(open) => (open ? null : setSignIn(null))}
+        />
       ) : null}
     </Card>
   )

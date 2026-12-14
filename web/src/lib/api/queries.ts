@@ -515,10 +515,18 @@ export const cronJobsQuery = queryOptions({
   refetchInterval: POLL.list,
 })
 
+export const cronJobQuery = (id: number) =>
+  queryOptions({
+    queryKey: [...keys.cronJobs, id] as const,
+    queryFn: () => api.get<CronJob>(`/api/cron/${id}`),
+    refetchInterval: POLL.list,
+  })
+
 export const cronLogsQuery = (id: number) =>
   queryOptions({
     queryKey: keys.cronLogs(id),
     queryFn: () => api.get<CronLog[]>(`/api/cron/${id}/logs`),
+    refetchInterval: POLL.list,
   })
 
 export function useCreateCronJob() {

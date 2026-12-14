@@ -1,5 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
-import { createRootRoute, Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
+import {
+  createRootRoute,
+  Link,
+  Outlet,
+  useMatches,
+  useNavigate,
+  useRouterState,
+} from '@tanstack/react-router'
 import { MapPinOff } from 'lucide-react'
 import { useEffect } from 'react'
 import { AppShell } from '@/components/app/app-shell'
@@ -23,6 +30,13 @@ function NotFound() {
   )
 }
 
+declare module '@tanstack/react-router' {
+  interface StaticDataRouteOption {
+    /** The page fills the window, without the app shell. */
+    fullScreen?: boolean
+  }
+}
+
 /** Lead a daemon that was never set up to the setup, once per visit. */
 let ledToSetup = false
 function SetupRedirect() {
@@ -44,9 +58,10 @@ function Root() {
     // oxlint-disable-next-line no-underscore-dangle
     select: (s) => s.matches.some((m) => m._notFound || m.status === 'notFound'),
   })
+  const fullScreen = useMatches({ select: (m) => m.some((x) => x.staticData.fullScreen) })
   return (
     <TokenGate>
-      {notFound ? (
+      {notFound || fullScreen ? (
         <Outlet />
       ) : (
         <AppShell>

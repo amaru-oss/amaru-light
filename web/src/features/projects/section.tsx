@@ -8,7 +8,9 @@ export function Section({
   description,
   children,
   className,
+  id,
 }: {
+  id?: string
   icon: typeof Bot
   title: string
   description?: ReactNode
@@ -16,7 +18,7 @@ export function Section({
   className?: string
 }) {
   return (
-    <Card className={className}>
+    <Card className={className} id={id}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Icon className="size-5 text-primary" aria-hidden="true" />
