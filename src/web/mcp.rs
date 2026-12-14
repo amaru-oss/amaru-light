@@ -231,14 +231,7 @@ async fn add_entry(
 ) -> ApiResult<Value> {
     let entry = catalog::entry(&key).ok_or_else(|| not_found("catalog entry", &key))?;
     let given = |n: &str| setup.secrets.get(n).is_some_and(|v| !v.trim().is_empty());
-    for name in setup.secrets.keys() {
-        if !entry.secrets.iter().any(|s| s.name == name) {
-            return Err(unprocessable(format!(
-                "{} takes no secret {name}",
-                entry.name
-            )));
-        }
-    }
+    check_secret_names(&entry, &setup.secrets)?;
     let has = |n: &str| given(n) || process::env_var(n).is_some();
     if let Some(s) = entry.secrets.iter().find(|s| s.required && !has(s.name)) {
         return Err(unprocessable(format!(
@@ -260,6 +253,23 @@ async fn add_entry(
     Ok(Json(view(&web, s)?))
 }
 
-fn unprocessable(message: String) -> ApiError {
+/// Refuse a secret the entry does not read.
+fn check_secret_names(
+    entry: &catalog::CatalogEntry,
+    secrets: &BTreeMap<String, String>,
+) -> Result<(), ApiError> {
+    match secrets
+        .keys()
+        .find(|n| !entry.secrets.iter().any(|s| s.name == n.as_str()))
+    {
+        Some(name) => Err(unprocessable(format!(
+            "{} takes no secret {name}",
+            entry.name
+        ))),
+        None => Ok(()),
+    }
+}
+
+const fn unprocessable(message: String) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
 }

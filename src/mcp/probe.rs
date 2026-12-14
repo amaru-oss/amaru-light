@@ -124,12 +124,13 @@ fn tool_names(answer: &Value) -> Result<Vec<String>> {
         .collect())
 }
 
-async fn stdio(filled: &Filled, cwd: &Path) -> Result<Vec<String>> {
+/// The server's process, with the three messages on its stdin.
+fn stdio_spec(filled: &Filled, cwd: &Path) -> Spec {
     let input = [initialize(), initialized(), tools_list()]
         .iter()
         .map(|m| format!("{m}\n"))
         .collect::<String>();
-    let spec = Spec {
+    Spec {
         program: filled.command.clone(),
         args: filled.args.clone(),
         env: filled.env.clone(),
@@ -137,7 +138,11 @@ async fn stdio(filled: &Filled, cwd: &Path) -> Result<Vec<String>> {
         stdin: Some(input),
         timeout: TIMEOUT,
         idle: None,
-    };
+    }
+}
+
+async fn stdio(filled: &Filled, cwd: &Path) -> Result<Vec<String>> {
+    let spec = stdio_spec(filled, cwd);
     // A server keeps running after its answers: stop it once it gave them.
     let (stop, cancel) = tokio::sync::watch::channel(false);
     let mut answer = None;

@@ -202,6 +202,14 @@ fn link_roles(c: &Connection, server: &str, roles: &[String]) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn role_servers(c: &Connection, id: &str) -> Result<Vec<String>> {
+    names(
+        c,
+        "SELECT server_id FROM role_mcp_servers WHERE role_id = ?1 ORDER BY server_id",
+        id,
+    )
+}
+
 pub(super) fn profile_servers(c: &Connection, id: &str) -> Result<Vec<ProfileMcpServer>> {
     let mut stmt = c.prepare(
         "SELECT server_id, project, active FROM profile_mcp_servers

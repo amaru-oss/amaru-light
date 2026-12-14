@@ -25,8 +25,13 @@ async fn creates_links_and_deletes_a_server() {
     assert_eq!(body["id"], "fetch");
     assert_eq!(body["roles"], json!(["qa-engineer"]));
     assert_eq!(body["used_by"], json!(["role QA Engineer"]));
+    relink_and_delete(&app).await;
+}
 
-    // Linked from the role's side, the server's list follows.
+/// Unlink `fetch` from the role's side, link it from the server's, and
+/// delete it once no role uses it.
+async fn relink_and_delete(app: &axum::Router) {
+    let app = app.clone();
     let link = json!({ "servers": [] });
     let (status, role) = call(
         &app,
@@ -136,6 +141,16 @@ async fn adds_a_catalog_entry_with_its_secret_and_roles() {
     // A catalog server keeps its address.
     let mut moved = body.clone();
     moved["url"] = json!("https://elsewhere.example.test/mcp");
+    let (status, _) = call(
+        &app,
+        put("/api/mcp-servers/context7", &spec_of(&moved).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// The spec fields of a server view, as the page sends them back.
+fn spec_of(view: &serde_json::Value) -> serde_json::Value {
     let fields = [
         "name",
         "description",
@@ -150,14 +165,9 @@ async fn adds_a_catalog_entry_with_its_secret_and_roles() {
     ];
     let spec: serde_json::Map<_, _> = fields
         .iter()
-        .map(|f| ((*f).to_owned(), moved[*f].clone()))
+        .map(|f| ((*f).to_owned(), view[*f].clone()))
         .collect();
-    let (status, _) = call(
-        &app,
-        put("/api/mcp-servers/context7", &json!(spec).to_string()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    json!(spec)
 }
 
 #[tokio::test]

@@ -32,21 +32,7 @@ impl Job<'_> {
         let ids = active_servers(&role.mcp_servers, &profile.mcp_servers, &self.project.repo);
         let mut launches = Vec::new();
         for id in ids {
-            let Some(server) = self.svc.store.mcp_server(&id)? else {
-                continue;
-            };
-            if !server.spec.enabled {
-                continue;
-            }
-            let missing = server.spec.missing(&|n| process::env_var(n).is_some());
-            if let Some(name) = missing.first() {
-                self.mcp_failed(&id, &format!("the secret {name} is not set"));
-                continue;
-            }
-            launches.push(McpLaunch {
-                key: id,
-                spec: server.spec,
-            });
+            launches.extend(self.usable_server(id)?);
         }
         for (key, why) in agent.mcp(&launches).skipped {
             self.mcp_failed(&key, &why);
@@ -60,6 +46,26 @@ impl Job<'_> {
             );
         }
         Ok(Some(launches))
+    }
+
+    /// The server `id` as a turn starts it; `None` when it is gone,
+    /// disabled, or names a secret that is not set (an event says so).
+    fn usable_server(&self, id: String) -> Result<Option<McpLaunch>> {
+        let Some(server) = self.svc.store.mcp_server(&id)? else {
+            return Ok(None);
+        };
+        if !server.spec.enabled {
+            return Ok(None);
+        }
+        let missing = server.spec.missing(&|n| process::env_var(n).is_some());
+        if let Some(name) = missing.first() {
+            self.mcp_failed(&id, &format!("the secret {name} is not set"));
+            return Ok(None);
+        }
+        Ok(Some(McpLaunch {
+            key: id,
+            spec: server.spec,
+        }))
     }
 
     fn mcp_failed(&self, server: &str, reason: &str) {

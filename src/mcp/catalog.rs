@@ -28,7 +28,7 @@ pub struct CatalogEntry {
     /// The command line or URL, as the page shows it.
     pub address: &'static str,
     pub docs_url: &'static str,
-    pub secrets: Vec<CatalogSecret>,
+    pub secrets: &'static [CatalogSecret],
 }
 
 fn http(url: &str, headers: &[(&str, &str)]) -> McpServerSpec {
@@ -60,53 +60,55 @@ const GITHUB_URL: &str = "https://api.githubcopilot.com/mcp/";
 
 /// The entries, in the order the page shows them.
 pub fn entries() -> Vec<CatalogEntry> {
-    vec![
-        CatalogEntry {
-            key: "context7",
-            name: "Context7",
-            description: "Current documentation and code examples for libraries and frameworks.",
-            transport: McpTransport::Http,
-            address: CONTEXT7_URL,
-            docs_url: "https://github.com/upstash/context7",
-            secrets: vec![CatalogSecret {
-                name: "CONTEXT7_API_KEY",
-                required: false,
-                help: "Raises the rate limit; from context7.com/dashboard.",
-            }],
-        },
-        CatalogEntry {
-            key: "github",
-            name: "GitHub",
-            description: "Issues, pull requests, code search and Actions through GitHub's remote server.",
-            transport: McpTransport::Http,
-            address: GITHUB_URL,
-            docs_url: "https://github.com/github/github-mcp-server",
-            secrets: vec![CatalogSecret {
-                name: "GH_TOKEN",
-                required: true,
-                help: "A GitHub token with the scopes the agent needs.",
-            }],
-        },
-        CatalogEntry {
-            key: "playwright",
-            name: "Playwright",
-            description: "Drives a browser: open pages, click, fill forms and read what is shown.",
-            transport: McpTransport::Stdio,
-            address: "npx -y @playwright/mcp@latest",
-            docs_url: "https://github.com/microsoft/playwright-mcp",
-            secrets: vec![],
-        },
-        CatalogEntry {
-            key: "fetch",
-            name: "Fetch",
-            description: "Fetches a web page and returns it as Markdown.",
-            transport: McpTransport::Stdio,
-            address: "uvx mcp-server-fetch",
-            docs_url: "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
-            secrets: vec![],
-        },
-    ]
+    ENTRIES.to_vec()
 }
+
+const ENTRIES: [CatalogEntry; 4] = [
+    CatalogEntry {
+        key: "context7",
+        name: "Context7",
+        description: "Current documentation and code examples for libraries and frameworks.",
+        transport: McpTransport::Http,
+        address: CONTEXT7_URL,
+        docs_url: "https://github.com/upstash/context7",
+        secrets: &[CatalogSecret {
+            name: "CONTEXT7_API_KEY",
+            required: false,
+            help: "Raises the rate limit; from context7.com/dashboard.",
+        }],
+    },
+    CatalogEntry {
+        key: "github",
+        name: "GitHub",
+        description: "Issues, pull requests, code search and Actions through GitHub's remote server.",
+        transport: McpTransport::Http,
+        address: GITHUB_URL,
+        docs_url: "https://github.com/github/github-mcp-server",
+        secrets: &[CatalogSecret {
+            name: "GH_TOKEN",
+            required: true,
+            help: "A GitHub token with the scopes the agent needs.",
+        }],
+    },
+    CatalogEntry {
+        key: "playwright",
+        name: "Playwright",
+        description: "Drives a browser: open pages, click, fill forms and read what is shown.",
+        transport: McpTransport::Stdio,
+        address: "npx -y @playwright/mcp@latest",
+        docs_url: "https://github.com/microsoft/playwright-mcp",
+        secrets: &[],
+    },
+    CatalogEntry {
+        key: "fetch",
+        name: "Fetch",
+        description: "Fetches a web page and returns it as Markdown.",
+        transport: McpTransport::Stdio,
+        address: "uvx mcp-server-fetch",
+        docs_url: "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+        secrets: &[],
+    },
+];
 
 /// The entry with `key`.
 pub fn entry(key: &str) -> Option<CatalogEntry> {

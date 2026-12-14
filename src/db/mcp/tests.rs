@@ -132,7 +132,7 @@ fn deleting_a_role_drops_its_links() {
         })
         .unwrap();
     let s = store
-        .create_mcp_server(&spec("Fetch"), None, &[role.id.clone()])
+        .create_mcp_server(&spec("Fetch"), None, std::slice::from_ref(&role.id))
         .unwrap();
     store.delete_role(&role.id).unwrap();
     assert!(store.mcp_server_users(&s.id).unwrap().is_empty());

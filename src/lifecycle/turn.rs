@@ -93,12 +93,11 @@ impl Job<'_> {
 
     async fn run_agent(
         &self,
-        agent: &str,
+        agent_name: &str,
         prompt: &str,
         session: Option<&str>,
     ) -> Result<TurnResult> {
-        let agent_name = agent;
-        let agent = Agent::new(self.allowed(agent, session)?);
+        let agent = Agent::new(self.allowed(agent_name, session)?);
         let mcp = self.mcp_servers(agent_name, &agent, session)?;
         let cwd = self.worktree()?;
         let place = Workplace {

@@ -136,11 +136,7 @@ impl Store {
                 "SELECT resource_id FROM role_resources WHERE role_id = ?1 ORDER BY resource_id",
                 &id,
             )?;
-            let mcp_servers = names(
-                c,
-                "SELECT server_id FROM role_mcp_servers WHERE role_id = ?1 ORDER BY server_id",
-                &id,
-            )?;
+            let mcp_servers = super::mcp::role_servers(c, &id)?;
             Ok(Some(Role {
                 spec: serde_json::from_str(&data).context("corrupt role row")?,
                 id,
@@ -447,22 +443,7 @@ impl Store {
                     "SELECT id, name, role_id, runtime, model, account_id, created_at, updated_at
                      FROM profiles WHERE id = ?1",
                     [id],
-                    |r| {
-                        let id: String = r.get(0)?;
-                        Ok(Profile {
-                            key: profile_key(&id),
-                            id,
-                            name: r.get(1)?,
-                            role: r.get(2)?,
-                            runtime: r.get(3)?,
-                            model: r.get(4)?,
-                            account: r.get(5)?,
-                            resources: Vec::new(),
-                            mcp_servers: Vec::new(),
-                            created_at: r.get(6)?,
-                            updated_at: r.get(7)?,
-                        })
-                    },
+                    profile_row,
                 )
                 .optional()?;
             let Some(mut profile) = row else {
@@ -537,6 +518,24 @@ impl Store {
             )
         })
     }
+}
+
+/// A profile's row, without its links.
+fn profile_row(r: &Row<'_>) -> rusqlite::Result<Profile> {
+    let id: String = r.get(0)?;
+    Ok(Profile {
+        key: profile_key(&id),
+        id,
+        name: r.get(1)?,
+        role: r.get(2)?,
+        runtime: r.get(3)?,
+        model: r.get(4)?,
+        account: r.get(5)?,
+        resources: Vec::new(),
+        mcp_servers: Vec::new(),
+        created_at: r.get(6)?,
+        updated_at: r.get(7)?,
+    })
 }
 
 fn profile_resources(c: &Connection, id: &str) -> Result<Vec<ProfileResource>> {

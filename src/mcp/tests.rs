@@ -157,7 +157,7 @@ fn every_catalog_entry_is_valid() {
     for entry in catalog::entries() {
         let spec = catalog::spec(&entry, &|_| true);
         assert!(catalog::same_address(&entry, &spec), "{}", entry.key);
-        spec.clean()
-            .unwrap_or_else(|e| panic!("{}: {e:#}", entry.key));
+        let cleaned = spec.clean();
+        assert!(cleaned.is_ok(), "{}: {:?}", entry.key, cleaned.err());
     }
 }
