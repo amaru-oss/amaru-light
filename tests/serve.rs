@@ -481,9 +481,13 @@ async fn addresses_a_review_and_ignores_strangers() {
 async fn reads_a_follow_up_added_to_an_answered_thread() {
     let mut world = World::new(&DEFAULT).await;
     // The first round stalls so the follow-up lands before it is answered; the
-    // second round makes its own change so the branch is pushed again.
-    let first = json!({ "when": "address_review", "stall": 5, "files": { "docs.txt": "docs\n" } });
-    let second = json!({ "when": "address_review", "files": { "more.txt": "more\n" } });
+    // second round makes its own change so the branch is pushed again. Each
+    // round gets its own summary, as real rounds do, so their conclusion
+    // comments differ.
+    let first = json!({ "when": "address_review", "stall": 5,
+        "summary": "Added docs", "files": { "docs.txt": "docs\n" } });
+    let second = json!({ "when": "address_review",
+        "summary": "Renamed the file", "files": { "more.txt": "more\n" } });
     world.scenario(&json!({ "turns": [first, second] }));
     let (number, ticket) = world.issue_to_pull_request().await;
     let pr = opened_from_the_fork(&world, number, &ticket).await;
