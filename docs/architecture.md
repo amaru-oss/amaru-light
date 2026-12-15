@@ -298,6 +298,40 @@ file, or finds the guard's config file edited, `Live::reload` drops the
 model and checks run the command, which reads the new settings, until the
 next start loads the model again.
 
+## Signals and dispatch
+
+The poll is still the only clock (no webhooks), but each cycle now turns
+what changed into events. The scheduler keeps an in-memory snapshot of the
+open pull requests and issues it watches (`src/scheduler/cache.rs`) and
+diffs it against the previous one (`src/signal.rs`) to derive `SignalEvent`s:
+pull-request signals (`OPENED`, `CLOSED`, `MERGED`, `PUSHED`, `CI_FAILED`,
+`CI_GREEN`, `CHANGES_REQUESTED`, `APPROVED`, `CONFLICTING`, `DRAFT`,
+`LABELED`, `NEW_COMMENTS`) and issue signals (`ISSUE_OPENED`,
+`ISSUE_CLOSED`, `ISSUE_LABELED`). Only projects with dispatch rules, or with
+a ticket already following a pull request, pay these per-poll calls
+(`src/scheduler/poll.rs`); the rest cost nothing.
+
+- **Comments wake a review.** `NEW_COMMENTS` fires when a pull request's
+  `updated_at` advances without its head moving. The aggregate review state
+  is one value, so a second `CHANGES_REQUESTED` on an already
+  changes-requested pull request, or a lone line comment, raises no state
+  signal; `NEW_COMMENTS` is what wakes the tracking ticket to pick the
+  feedback up. `review_tick` (`src/scheduler/maintain.rs`) polls a tracked
+  ticket when a signal is pending for it, and always for a stacked ticket,
+  so a parent merging still retargets the child.
+- **A close is confirmed, not inferred.** A pull request that drops out of
+  a scoped page is not treated as closed; `detect_disappeared`
+  (`src/scheduler/poll.rs`) asks the forge for its real state before
+  emitting `CLOSED` or `MERGED`.
+- **Dispatch.** Signals go to a broadcast channel. `handle_signal`
+  (`src/scheduler/dispatch.rs`) first wakes the ticket tracking the pull
+  request (recording a pending signal, and interrupting a running agent on
+  `MERGED` or a close), then matches the project's dispatch rules — each a
+  signal and a CEL `when` over the event — and creates a workflow ticket
+  when one fires. An issue signal makes a ticket of the project's issue
+  kind; an untracked pull-request signal creates nothing, leaving adoption
+  to a person.
+
 ## Project workflows
 
 The engine owns the lifecycle, the project defines the workflow, and the
@@ -359,7 +393,9 @@ project's Workflows tab, and a live monitor for each run.
 
 ## Runtime and safety
 
-- One process; polling (60 seconds by default), no webhooks.
+- One process; polling (60 seconds by default), no webhooks. Each poll
+  diffs its cache into signals that wake tickets and drive dispatch (see
+  [Signals and dispatch](#signals-and-dispatch)).
 - Each state transition is stored before its side effect, and side effects
   are idempotent, so a restart resumes where it stopped. Check results are
   saved per commit, so a restart does not run again the checks that passed.
