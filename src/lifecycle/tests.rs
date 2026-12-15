@@ -2379,3 +2379,87 @@ async fn a_referenced_pull_request_is_left_out_quietly() {
     assert!(!file(&worktree, ".amaru/context/referenced-issues/2.md").is_empty());
     assert!(events_on(&fake, &ticket, "CONTEXT_SKIPPED").is_empty());
 }
+
+/// Feedback that disappears between the poll and the round (resolved, or
+/// deleted) ends the round with nothing to do, and the guard goes with it:
+/// the same feedback coming back later is addressed, not taken for a stall.
+#[tokio::test]
+async fn feedback_gone_before_the_round_clears_the_guard() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.addressing_feedback, ["line-7"]);
+
+    fake.forge.state().feedback.clear();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(ticket.addressing_feedback.is_empty());
+    let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert!(stored.addressing_feedback.is_empty());
+
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview, "{:?}", ticket.reason);
+}
+
+/// Only the threads the agent answered are resolved: a line comment it left
+/// without a reply keeps its thread open for the reviewer.
+#[tokio::test]
+async fn an_unanswered_line_comment_keeps_its_thread_open() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    fake.forge.add_feedback(feedback("line-8", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let forge = fake.forge.state();
+    let replied: Vec<&str> = forge.replies.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(replied, ["line-7"]);
+    assert_eq!(forge.resolved_threads, ["PRRT-line-7".to_owned()]);
+}
+
+/// A pull request adopted before babysit and takeover existed has no mode:
+/// the daemon blocks and asks for a new claim instead of guessing one, and
+/// pushes nothing.
+#[tokio::test]
+async fn a_pull_request_adopted_before_modes_blocks_instead_of_guessing() {
+    let fake = Fake::new("").await;
+    let mut ticket = claim_takeover(&fake).await;
+    ticket.adopt_mode = None;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.unwrap_or_default();
+    assert!(reason.contains("adopted before"), "{reason}");
+    assert!(
+        reason.contains("--babysit") && reason.contains("--takeover"),
+        "{reason}"
+    );
+    assert!(!fake.upstream_has("amaru/adopt-100").await);
+    assert_eq!(fake.forge.state().prs.len(), 1, "no new pull request");
+}
+
+/// The same holds for one already in review: its next round stops before
+/// the push rather than pick where to push.
+#[tokio::test]
+async fn a_review_round_on_a_pull_request_adopted_before_modes_blocks_before_pushing() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, claim_takeover(&fake).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let mut ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    ticket.adopt_mode = None;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let branch = ticket.branch.clone().unwrap();
+    let pushed = fake.upstream_git(&["rev-parse", &branch]).await.unwrap();
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.unwrap_or_default();
+    assert!(reason.contains("adopted before"), "{reason}");
+    let now = fake.upstream_git(&["rev-parse", &branch]).await.unwrap();
+    assert_eq!(now, pushed, "nothing pushed");
+    assert!(fake.forge.state().replies.is_empty());
+}

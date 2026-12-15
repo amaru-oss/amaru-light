@@ -1043,3 +1043,185 @@ async fn cancelling_a_running_ticket_stops_its_job_cancelled() {
     assert!(events.iter().any(to), "no cancel recorded by the job");
     assert!(fake.forge.state().prs.is_empty());
 }
+
+/// Leave `line-7` open on the guard of `ticket`, as a round that did not
+/// resolve it would: the next poll finds nothing new and stalls.
+fn leave_feedback_open(fake: &Fake, mut ticket: crate::ticket::Ticket) {
+    ticket.handled_feedback.clear();
+    ticket.addressing_feedback = vec!["line-7".into()];
+    fake.svc.store.save(&mut ticket).unwrap();
+    fake.forge.add_feedback(review_feedback("line-7"));
+}
+
+/// Take the blocked label off item `number`, as a person does to resume it.
+fn remove_blocked_label(fake: &Fake, number: u64) {
+    fake.forge
+        .state()
+        .labels
+        .retain(|(n, l)| !(*n == number && l == BLOCKED_LABEL));
+}
+
+/// Item `number` carries the blocked label and one stop comment naming
+/// `what`, with the hint to remove the label.
+fn assert_stopped_on(fake: &Fake, number: u64, what: &str) {
+    let forge = fake.forge.state();
+    assert!(forge.labels.contains(&(number, BLOCKED_LABEL.to_owned())));
+    let stopped: Vec<&String> = forge
+        .comments
+        .iter()
+        .filter(|(n, c)| *n == number && c.starts_with("Amaru stopped"))
+        .map(|(_, c)| c)
+        .collect();
+    assert_eq!(stopped.len(), 1, "{:#?}", forge.comments);
+    assert!(stopped[0].contains(what), "{}", stopped[0]);
+    assert!(stopped[0].contains("Remove the"), "{}", stopped[0]);
+}
+
+/// A stalled review blocks like any other stop: label, comment and reason.
+/// Removing the label brings the ticket back to review with the guard
+/// cleared, so the next poll addresses the same feedback again.
+#[tokio::test]
+async fn a_stalled_review_resumes_when_the_blocked_label_is_removed() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    leave_feedback_open(&fake, open(&fake, 1).unwrap());
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
+    assert_stopped_on(&fake, 1, "line-7");
+
+    remove_blocked_label(&fake, 1);
+    settle(&scheduler).await;
+    let ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(ticket.addressing_feedback.is_empty());
+    assert_eq!(ticket.reason, None);
+
+    settle(&scheduler).await;
+    let ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.handled_feedback, ["line-7"]);
+    let replies = fake.forge.state().replies.clone();
+    assert_eq!(replies, [("line-7".to_owned(), "renamed".to_owned())]);
+}
+
+/// A workflow-driven ticket stalls on the maintain path, outside its run:
+/// the run stays active with its review wait open, and once the label is
+/// removed the next poll ends that wait and the run addresses the feedback.
+#[tokio::test]
+async fn a_stalled_workflow_ticket_resumes_its_run() {
+    let fake = Fake::new("").await;
+    default_workflow(&fake);
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    let ticket = open(&fake, 1).unwrap();
+    let run = fake.svc.store.active_run(ticket.id).unwrap().unwrap();
+    leave_feedback_open(&fake, ticket);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
+    let ticket = open(&fake, 1).unwrap();
+    let active = fake.svc.store.active_run(ticket.id).unwrap();
+    assert_eq!(active.map(|r| r.id), Some(run.id), "the run must not end");
+    let steps = fake.svc.store.steps(run.id).unwrap();
+    let waiting = steps.last().unwrap();
+    assert_eq!(waiting.node, "await_review");
+    assert_eq!(waiting.status, crate::workflow::plan::StepStatus::Waiting);
+
+    remove_blocked_label(&fake, 1);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.handled_feedback, ["line-7"]);
+    let steps = fake.svc.store.steps(run.id).unwrap();
+    let nodes: Vec<&str> = steps.iter().map(|s| s.node.as_str()).collect();
+    assert!(nodes.contains(&"address_review"), "{nodes:?}");
+    assert_eq!(nodes.last(), Some(&"await_review"), "{nodes:?}");
+}
+
+/// Take over pull request #100 and run the ticket to review.
+async fn taken_over(fake: &Fake, scheduler: &Arc<Scheduler>) -> crate::ticket::Ticket {
+    fake.create_pr_ref(100).await;
+    fake.forge.add_pr(crate::forge::NewPullRequest {
+        branch: "fix-bug".into(),
+        base: "main".into(),
+        title: "Fix a bug".into(),
+        body: "Details".into(),
+    });
+    let opts = crate::actions::ClaimOpts {
+        analyze: false,
+        agent: None,
+        adopt_mode: Some(crate::ticket::AdoptMode::Takeover),
+    };
+    let crate::actions::Claimed::Queued(ticket) =
+        crate::actions::claim(&fake.svc, "me/app#100", opts)
+            .await
+            .unwrap()
+    else {
+        unreachable!("a new pull request is adopted")
+    };
+    settle(scheduler).await;
+    let ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    ticket
+}
+
+/// An adopted pull request stalls through `maintain_adopted`: the blocked
+/// label goes on the adopted pull request itself, and removing it resumes.
+#[tokio::test]
+async fn a_stalled_adopted_pull_request_resumes_when_its_label_is_removed() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    let ticket = taken_over(&fake, &scheduler).await;
+    let id = ticket.id;
+    leave_feedback_open(&fake, ticket);
+    settle(&scheduler).await;
+    let ticket = fake.svc.store.get(id).unwrap().unwrap();
+    assert_eq!(ticket.state, State::Blocked);
+    assert!(
+        fake.forge
+            .state()
+            .labels
+            .contains(&(100, BLOCKED_LABEL.to_owned()))
+    );
+
+    remove_blocked_label(&fake, 100);
+    settle(&scheduler).await;
+    let ticket = fake.svc.store.get(id).unwrap().unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(ticket.addressing_feedback.is_empty());
+}
+
+/// A failed read of the adopted pull request's labels is an error, not a
+/// removed label: the ticket stays blocked until the read works again.
+#[tokio::test]
+async fn a_failed_label_read_does_not_unblock_an_adopted_pull_request() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    let ticket = taken_over(&fake, &scheduler).await;
+    let id = ticket.id;
+    leave_feedback_open(&fake, ticket);
+    settle(&scheduler).await;
+    assert_eq!(
+        fake.svc.store.get(id).unwrap().unwrap().state,
+        State::Blocked
+    );
+
+    // The label is gone, but the daemon cannot see that while reads fail.
+    remove_blocked_label(&fake, 100);
+    fake.forge.state().pr_labels_error = Some("HTTP 502: bad gateway".into());
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let ticket = fake.svc.store.get(id).unwrap().unwrap();
+    assert_eq!(ticket.state, State::Blocked);
+    assert!(ticket.reason.unwrap_or_default().contains("line-7"));
+
+    fake.forge.state().pr_labels_error = None;
+    settle(&scheduler).await;
+    assert_eq!(
+        fake.svc.store.get(id).unwrap().unwrap().state,
+        State::AwaitingReview
+    );
+}
