@@ -200,6 +200,10 @@ pub fn pr_json(repo: &Repo, item: &Item, head_sha: &str, mergeable: Option<bool>
         "merged_at": if pr.merged { json!("2026-01-01T00:00:00Z") } else { Value::Null },
         "mergeable": mergeable,
         "maintainer_can_modify": false,
+        "created_at": "2026-01-01T00:00:00Z",
+        // Bumps with the latest comment or review, as GitHub's does: a poller
+        // uses it to tell when a pull request needs a fresh look at reviews.
+        "updated_at": latest_activity(item),
         "head": {
             "ref": pr.head_ref,
             "sha": head_sha,
@@ -208,6 +212,24 @@ pub fn pr_json(repo: &Repo, item: &Item, head_sha: &str, mergeable: Option<bool>
         },
         "base": { "ref": pr.base, "repo": { "full_name": repo.full_name } },
     })
+}
+
+/// The most recent write to a pull request: the latest of its creation and
+/// any comment, review or line comment on it.
+fn latest_activity(item: &Item) -> String {
+    let mut latest = "2026-01-01T00:00:00Z".to_owned();
+    let mut seen = |comment: &Comment| {
+        let at = written(comment);
+        if at > latest.as_str() {
+            latest = at.to_owned();
+        }
+    };
+    item.comments.iter().for_each(&mut seen);
+    if let Some(pr) = item.pr.as_ref() {
+        pr.reviews.iter().for_each(&mut seen);
+        pr.line_comments.iter().for_each(&mut seen);
+    }
+    latest
 }
 
 pub fn repo_json(state: &State, repo: &Repo, login: &str) -> Value {
