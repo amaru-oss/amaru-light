@@ -118,16 +118,18 @@ fn gql_author(author: &Value) -> String {
 /// the viewer's unsubmitted comments and restore a bot's `[bot]` suffix.
 const REVIEW_THREADS_QUERY: &str = "query=query($owner: String!, $name: String!, $number: Int!) \
     { repository(owner: $owner, name: $name) { pullRequest(number: $number) \
-    { reviewThreads(first: 100) { nodes { id isResolved comments(first: 100) \
+    { reviewThreads(first: 100) { nodes { id comments(first: 100) \
     { nodes { databaseId id body path line state author { __typename login } } } } } } } }";
 
-/// The actionable feedback of one review thread: nothing when it is already
-/// resolved, otherwise its comments, skipping the viewer's unsubmitted
-/// (`PENDING`) ones, which REST never returned.
+/// The feedback of one review thread: every comment, skipping only the
+/// viewer's unsubmitted (`PENDING`) ones, which REST never returned.
+///
+/// Resolved threads are kept, not dropped: a reviewer may add a follow-up to
+/// a thread while the agent works, and that comment can land before the
+/// thread is resolved. `handled_feedback` (keyed on each comment's id) drops
+/// the ones already answered, exactly as it did when the list came from REST,
+/// so resolving a thread only signals that its feedback was addressed.
 fn thread_feedback(thread: &Value) -> Vec<Feedback> {
-    if thread["isResolved"] == true {
-        return Vec::new();
-    }
     let thread_id = thread["id"].as_str();
     items(&thread["comments"]["nodes"])
         .iter()
@@ -670,11 +672,11 @@ impl GitHub {
             .collect())
     }
 
-    /// Unresolved line-comment threads, read through GraphQL so one round
-    /// trip gives both the comment data and the `PRRT_` thread node id that
-    /// `resolveReviewThread` needs. Already-resolved threads are left out:
-    /// they are not open feedback. `reviewThreads(first: 100)` covers all but
-    /// the largest pull requests.
+    /// Line-comment threads, read through GraphQL so one round trip gives both
+    /// the comment data and the `PRRT_` thread node id that
+    /// `resolveReviewThread` needs. `handled_feedback` drops comments already
+    /// answered, so resolved threads need not be filtered here.
+    /// `reviewThreads(first: 100)` covers all but the largest pull requests.
     async fn review_threads(&self, repo: &str, pr: u64) -> Result<Vec<Feedback>> {
         let (owner, name) = repo.split_once('/').context("repo is not owner/name")?;
         let value = self
