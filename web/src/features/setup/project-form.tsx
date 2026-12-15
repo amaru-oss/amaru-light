@@ -6,20 +6,8 @@ import { Input, Textarea } from '@/components/ui/input'
 import { AgentSelect } from '@/features/agent-select'
 import { Field } from '@/features/agents/field'
 import { useRepoLookup } from '@/lib/api/config-queries'
-import type { AgentOption, ProjectSettings } from '@/lib/api/types'
+import type { AgentOption } from '@/lib/api/types'
 import { isRepo, type ProjectForm } from '@/lib/setup'
-
-/** The form of a project the daemon file does not declare. */
-export function formOf(p: ProjectSettings): ProjectForm {
-  return {
-    repo: p.repo,
-    base_branch: p.base_branch,
-    agent: p.agent,
-    labels: p.intake.labels.join(', '),
-    assignee: p.intake.assignee ?? '',
-    checks: p.checks.map((c) => c.run).join('\n'),
-  }
-}
 
 export const emptyProject = (agent: string): ProjectForm => ({
   repo: '',
