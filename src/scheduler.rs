@@ -84,6 +84,10 @@ pub struct Scheduler {
     cache: RepoCache,
     /// Broadcast channel for signals detected between poll cycles.
     signal_tx: broadcast::Sender<SignalEvent>,
+    /// False until the first poll finishes. Signals live only in memory, so
+    /// a restart loses them: the first poll resyncs reviewing tickets from
+    /// the forge once, and afterwards the signal bus drives them.
+    started: AtomicBool,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -138,6 +142,7 @@ impl Scheduler {
             wake_ids: Mutex::default(),
             cache: RepoCache::new(),
             signal_tx,
+            started: AtomicBool::new(false),
         }
     }
 
@@ -176,12 +181,24 @@ impl Scheduler {
         self.svc().wake.notify_one();
     }
 
+    /// Whether the first poll has finished: before it, signals cannot be
+    /// trusted (the cache was empty, so every PR looked new).
+    pub(super) fn started(&self) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    /// Stop a running job at once, outside `forward_stop`'s guidance rules:
+    /// used when a signal makes the current work pointless (the pull request
+    /// closed or merged).
+    pub(super) fn interrupt(&self, id: i64) {
+        if let Some(slot) = lock(&self.running).get(&id) {
+            let _ = slot.stop.send(true);
+        }
+    }
+
     /// Poll until `stop` is set, or until a milestone drain has nothing left.
     pub async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) -> Result<()> {
-        let dispatch_handle = self.start_dispatch_loop();
-        let result = self.run_loop(&mut stop).await;
-        dispatch_handle.abort();
-        result
+        self.run_loop(&mut stop).await
     }
 
     async fn run_loop(self: &Arc<Self>, stop: &mut watch::Receiver<bool>) -> Result<()> {
@@ -249,18 +266,48 @@ impl Scheduler {
     async fn poll(self: &Arc<Self>) -> Result<()> {
         self.check_agents().await;
         self.claim_new().await?;
+        // Polling is the sole producer of signals: subscribe before it so the
+        // signals it emits are processed in order, within this same cycle.
+        let mut signals = self.subscribe();
         if let Err(e) = self.poll_issues().await {
             log(&format!("issue polling failed: {e:#}"));
         }
         if let Err(e) = self.poll_prs().await {
             log(&format!("PR polling failed: {e:#}"));
         }
+        self.drain_signals(&mut signals);
         for ticket in self.svc().store.unfinished()? {
             if let Err(e) = Box::pin(self.maintain(ticket)).await {
                 log(&format!("ticket update failed: {e:#}"));
             }
         }
+        // The first poll has resynced reviewing tickets from the forge; from
+        // now on the signal bus drives them.
+        self.started.store(true, Ordering::SeqCst);
         self.dispatch()
+    }
+
+    /// Handle every signal the poll just emitted, in order. Dispatch rules
+    /// and waking existing tickets run here rather than in a background task,
+    /// so a signal's effect lands in the same cycle that detected it.
+    fn drain_signals(self: &Arc<Self>, signals: &mut broadcast::Receiver<SignalEvent>) {
+        loop {
+            match signals.try_recv() {
+                Ok(event) => {
+                    if let Err(e) = self.handle_signal(&event) {
+                        log(&format!("dispatch: {e:#}"));
+                    }
+                }
+                Err(broadcast::error::TryRecvError::Lagged(n)) => {
+                    log(&format!("dispatch: skipped {n} signals"));
+                }
+                Err(
+                    broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed,
+                ) => {
+                    break;
+                }
+            }
+        }
     }
 
     /// Delete the worktrees no unfinished ticket uses, build output and all.

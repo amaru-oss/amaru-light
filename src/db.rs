@@ -494,6 +494,42 @@ impl Store {
             .transpose()
     }
 
+    /// Record the latest signal a ticket has yet to act on. Written to its
+    /// own column, independently of the ticket's data and version, so it
+    /// never conflicts with a running job that is saving the ticket.
+    pub fn set_pending_signal(&self, id: i64, signal: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE tickets SET pending_signal = ?1 WHERE id = ?2",
+                params![signal, id],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Read and clear a ticket's pending signal.
+    pub fn take_pending_signal(&self, id: i64) -> Result<Option<String>> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let signal: Option<String> = tx
+                .query_row(
+                    "SELECT pending_signal FROM tickets WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            if signal.is_some() {
+                tx.execute(
+                    "UPDATE tickets SET pending_signal = NULL WHERE id = ?1",
+                    [id],
+                )?;
+            }
+            tx.commit()?;
+            Ok(signal)
+        })
+    }
+
     /// The unfinished ticket for an item of this kind, if there is one: a
     /// pull request and an issue with the same number are different items.
     /// A ticket whose kind is not settled yet (see [`Store::settle_kinds`])

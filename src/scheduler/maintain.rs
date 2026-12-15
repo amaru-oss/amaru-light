@@ -49,12 +49,38 @@ impl Scheduler {
             State::AwaitingReview if self.has_guidance(ticket)? => {
                 self.take_guidance(ticket.clone())
             }
-            State::AwaitingReview => {
-                let t = poll_review(&self.svc(), ticket.clone()).await?;
-                sync_run(&self.svc(), &t)
-            }
+            State::AwaitingReview => self.review_tick(ticket.clone()).await,
             _ => Ok(()),
         }
+    }
+
+    /// Keep a reviewing ticket in step with its pull request. The signal bus
+    /// records a pending signal when the pull request changes, so a stable one
+    /// that the poll already tracks needs no forge call. Poll the pull request
+    /// directly when a signal is pending, when the first poll has not run yet
+    /// (signals are lost on a restart), or when the poll does not track it (so
+    /// no signal would ever fire for it).
+    async fn review_tick(&self, ticket: Ticket) -> Result<()> {
+        let pending = self.svc().store.take_pending_signal(ticket.id)?.is_some();
+        if self.started() && !pending && self.pr_tracked(&ticket) {
+            return Ok(());
+        }
+        let t = poll_review(&self.svc(), ticket).await?;
+        sync_run(&self.svc(), &t)
+    }
+
+    /// Whether the ticket's pull request is in the poll cache, so poll_prs
+    /// will emit a signal on any change to it.
+    fn pr_tracked(&self, ticket: &Ticket) -> bool {
+        let number = ticket
+            .pr_number
+            .or_else(|| ticket.number_is_pr().then_some(ticket.number));
+        number.is_some_and(|pr| {
+            self.cache()
+                .prs(&ticket.repo)
+                .iter()
+                .any(|p| p.number == pr)
+        })
     }
 
     async fn maintain_adopted(&self, mut ticket: Ticket) -> Result<()> {
@@ -79,10 +105,7 @@ impl Scheduler {
             }
             State::Blocked => self.clean_up(ticket).await,
             State::AwaitingReview if self.has_guidance(&ticket)? => self.take_guidance(ticket),
-            State::AwaitingReview => {
-                let ticket = poll_review(&self.svc(), ticket).await?;
-                sync_run(&self.svc(), &ticket)
-            }
+            State::AwaitingReview => self.review_tick(ticket).await,
             _ => Ok(()),
         }
     }

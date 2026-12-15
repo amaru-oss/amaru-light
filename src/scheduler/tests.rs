@@ -1227,6 +1227,72 @@ async fn a_failed_label_read_does_not_unblock_an_adopted_pull_request() {
     );
 }
 
+fn pr_signal(repo: &str, number: u64, signal: crate::signal::Signal) -> crate::signal::SignalEvent {
+    crate::signal::SignalEvent {
+        signal,
+        repo: repo.to_owned(),
+        number,
+        timestamp: crate::db::now(),
+        context: crate::signal::SignalContext::Pr(crate::scheduler::cache::PrState {
+            number,
+            ..Default::default()
+        }),
+    }
+}
+
+#[tokio::test]
+async fn a_pr_signal_wakes_the_tracking_ticket_without_dispatching() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let mut ticket = fake.claim(1).await;
+    ticket.state = State::AwaitingReview;
+    ticket.pr_number = Some(7);
+    fake.svc.store.save(&mut ticket).unwrap();
+    let id = ticket.id;
+    let before = fake.svc.store.unfinished().unwrap().len();
+
+    let event = pr_signal(&ticket.repo, 7, crate::signal::Signal::ChangesRequested);
+    scheduler.handle_signal(&event).unwrap();
+
+    // The signal is recorded for the ticket and no new ticket is created.
+    assert_eq!(
+        fake.svc.store.take_pending_signal(id).unwrap().as_deref(),
+        Some("CHANGES_REQUESTED")
+    );
+    assert_eq!(fake.svc.store.unfinished().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn a_merged_pull_request_interrupts_the_running_agent() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let mut ticket = fake.claim(1).await;
+    ticket.state = State::AddressingReview;
+    ticket.pr_number = Some(7);
+    fake.svc.store.save(&mut ticket).unwrap();
+    let id = ticket.id;
+
+    let (stop, cancel) = watch::channel(false);
+    lock(&scheduler.running).insert(
+        id,
+        RunSlot {
+            stop,
+            dispatched_at: crate::db::now(),
+            in_guidance: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        },
+    );
+
+    scheduler
+        .handle_signal(&pr_signal(&ticket.repo, 7, crate::signal::Signal::Merged))
+        .unwrap();
+
+    assert!(*cancel.borrow(), "the running agent was not interrupted");
+    assert_eq!(
+        fake.svc.store.take_pending_signal(id).unwrap().as_deref(),
+        Some("MERGED")
+    );
+}
+
 #[tokio::test]
 async fn guidance_during_a_guidance_turn_does_not_interrupt_it() {
     let fake = Fake::new("").await;
