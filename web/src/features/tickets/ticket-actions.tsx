@@ -32,7 +32,7 @@ function AgentSwitch({ ticket }: { ticket: Ticket }) {
           options={options}
           project={{
             repo: ticket.repo,
-            ownAccountsOnly: info?.projects.find((p) => p.repo === ticket.repo)?.own_accounts_only,
+            ownAccountsOnly: projectOf(info?.projects, ticket.repo)?.own_accounts_only,
           }}
           value={ticket.agent}
           label="Agent for this ticket"

@@ -13,13 +13,15 @@ import {
 } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toast'
 import { infoQuery, useAccountProjects } from '@/lib/api/queries'
+import { goneRepos } from '@/lib/agents'
 import type { Account } from '@/lib/api/types'
 import { ProjectScopePicker, scopeReady } from './project-scope-picker'
 
 /**
  * Where profiles signed in with an account may run. The daemon refuses a
  * change that takes the account from a project whose fallback or reviewer
- * agent signs in with it, and says which.
+ * agent signs in with it, and says which. A project removed since stays in
+ * the list, marked, until it is unticked.
  */
 export function AccountProjectsDialog({
   account: a,
@@ -30,6 +32,8 @@ export function AccountProjectsDialog({
 }) {
   const repos = (useQuery(infoQuery).data?.projects ?? []).map((p) => p.repo)
   const [scope, setScope] = useState<string[] | null>(a.projects?.length ? a.projects : null)
+  // Projects removed since keep their row, so they can be unticked.
+  const gone = goneRepos(a.projects, repos)
   const save = useAccountProjects(a.id)
   return (
     <Dialog open onOpenChange={onOpenChange}>
@@ -40,6 +44,7 @@ export function AccountProjectsDialog({
         </DialogHeader>
         <ProjectScopePicker
           repos={repos}
+          gone={gone}
           value={scope}
           disabled={save.isPending}
           onChange={(next) => {

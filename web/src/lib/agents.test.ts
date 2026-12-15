@@ -3,6 +3,8 @@ import type { AgentOption, ProfileResource, Resource } from './api/types'
 import {
   accountRefusal,
   cleanList,
+  firstAllowed,
+  goneRepos,
   diagnosisTitle,
   emptyRole,
   extraResources,
@@ -195,5 +197,26 @@ describe('scopeLabel', () => {
     expect(scopeLabel([])).toBe('any project')
     expect(scopeLabel(['acme/x'])).toBe('only acme/x')
     expect(scopeLabel(['a/b', 'c/d'])).toBe('only 2 projects')
+  })
+})
+
+describe('goneRepos', () => {
+  it('names the repos of a list that are no longer configured, in any case', () => {
+    expect(goneRepos(['acme/x', 'ACME/Web'], ['acme/web'])).toEqual(['acme/x'])
+    expect(goneRepos(undefined, ['acme/web'])).toEqual([])
+  })
+})
+
+const scoped = (key: string, projects: string[]) => ({ key, projects }) as unknown as AgentOption
+
+describe('firstAllowed', () => {
+  it('skips an agent whose account is limited to other projects', () => {
+    const options = [scoped('profile:work', ['acme/x']), scoped('claude', [])]
+    expect(firstAllowed(options, { repo: '' })?.key).toBe('claude')
+  })
+  it('falls back to the first when none may run', () => {
+    const options = [scoped('profile:work', ['acme/x'])]
+    expect(firstAllowed(options, { repo: '' })?.key).toBe('profile:work')
+    expect(firstAllowed([], { repo: '' })).toBeUndefined()
   })
 })

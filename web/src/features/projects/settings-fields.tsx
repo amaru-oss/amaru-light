@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Ban, CircleCheck, GitFork, Globe, Lock, Plus, Ticket, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { GitHubMark } from '@/components/app/app-shell'
+import { Callout, errorText } from '@/components/app/page'
 import { ChoiceTile } from '@/components/app/stepper'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -15,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { AgentSelect } from '@/features/agent-select'
 import { Field } from '@/features/agents/field'
@@ -769,12 +771,18 @@ export function AccountsFields({ value: p, onChange, disabled }: FieldsProps) {
       <SwitchRow
         id="settings-own-accounts"
         label="Only accounts assigned to this project"
-        hint="Accounts open to any project, and runtimes' default sign-in, are refused here."
+        hint="Accounts open to any project, default sign-ins included, are refused here."
         checked={Boolean(p.own_accounts_only)}
         disabled={disabled}
         onChange={(own_accounts_only) => onChange({ ...p, own_accounts_only })}
       />
-      {list.length ? (
+      {accounts.isPending ? (
+        <Skeleton className="h-24" />
+      ) : accounts.isError ? (
+        <Callout tone="warning" title="Could not load the accounts">
+          {errorText(accounts.error)}
+        </Callout>
+      ) : list.length ? (
         <ul aria-label="Accounts" className="flex flex-col rounded-md border">
           {list.map((a) => {
             const why = accountRefusal(a.projects, scope)

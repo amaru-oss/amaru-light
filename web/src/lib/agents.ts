@@ -238,3 +238,14 @@ export function scopeLabel(projects: string[] | undefined): string {
   if (list.length === 0) return 'any project'
   return list.length === 1 ? `only ${list[0]}` : `only ${list.length} projects`
 }
+
+/** The repos of `projects` that are not among the configured `repos`. */
+export function goneRepos(projects: string[] | undefined, repos: string[]): string[] {
+  const known = new Set(repos.map((r) => r.toLowerCase()))
+  return (projects ?? []).filter((r) => !known.has(r.toLowerCase()))
+}
+
+/** The first of `options` whose account may run on the project, else the first. */
+export function firstAllowed(options: AgentOption[], scope: ProjectScope): AgentOption | undefined {
+  return options.find((o) => !accountRefusal(o.projects, scope)) ?? options[0]
+}
