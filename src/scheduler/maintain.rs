@@ -42,7 +42,12 @@ impl Scheduler {
             {
                 unblock(ticket);
                 log(&format!("{} unblocked", ticket.reference()));
-                self.svc().store.save(ticket)
+                self.svc().store.save(ticket)?;
+                // A person cleared the block: removing the label raises no
+                // pull-request signal, so queue a review re-poll for the next
+                // tick even when the poll already tracks the pull request,
+                // and the stalled feedback is addressed again.
+                self.svc().store.set_pending_signal(ticket.id, "UNBLOCKED")
             }
             State::Blocked => self.clean_up(ticket.clone()).await,
             State::Waiting => self.wake(ticket.clone(), &issue.blocked_by).await,

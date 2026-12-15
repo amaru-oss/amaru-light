@@ -1127,7 +1127,7 @@ async fn a_stalled_workflow_ticket_resumes_its_run() {
     assert_eq!(active.map(|r| r.id), Some(run.id), "the run must not end");
     let steps = fake.svc.store.steps(run.id).unwrap();
     let waiting = steps.last().unwrap();
-    assert_eq!(waiting.node, "await_review");
+    assert_eq!(waiting.node, "wait_for_signal");
     assert_eq!(waiting.status, crate::workflow::plan::StepStatus::Waiting);
 
     remove_blocked_label(&fake, 1);
@@ -1139,7 +1139,7 @@ async fn a_stalled_workflow_ticket_resumes_its_run() {
     let steps = fake.svc.store.steps(run.id).unwrap();
     let nodes: Vec<&str> = steps.iter().map(|s| s.node.as_str()).collect();
     assert!(nodes.contains(&"address_review"), "{nodes:?}");
-    assert_eq!(nodes.last(), Some(&"await_review"), "{nodes:?}");
+    assert_eq!(nodes.last(), Some(&"wait_for_signal"), "{nodes:?}");
 }
 
 /// Take over pull request #100 and run the ticket to review.
