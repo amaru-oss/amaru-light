@@ -305,12 +305,14 @@ agent owns the implementation.
 
 A workflow is a graph of steps (`src/workflow/model.rs`): agent steps,
 human steps (an approval or a form), system steps that wrap the built-in
-pipeline's work (run checks, self review, publish, await and address the
-review, post an analysis), conditions, parallel splits and joins, and ends.
-Connections follow an outcome: `completed`, `failed`, `blocked`,
-`needs_input` or `handover`. A condition's connections carry predicates
-over earlier steps' outputs (`src/workflow/predicate.rs`), data and never
-code.
+pipeline's work (run checks, self review, publish, wait for a review signal
+and address the review, post an analysis), conditions, parallel splits and
+joins, and ends. Connections follow an outcome: `completed`, `failed`,
+`blocked`, `needs_input` or `handover`. A condition's connections carry a
+CEL expression over earlier steps' outputs (e.g.
+`wait_for_signal.signal == "MERGED"`), evaluated by `src/cel.rs`; a graph
+saved before CEL stored a predicate object (`src/workflow/predicate.rs`),
+converted on load.
 
 - **Versions.** Edits make a draft; publishing checks it
   (`src/workflow/validate.rs`) and freezes it. A run pins the version it
