@@ -392,6 +392,31 @@ async fn fixes_a_failing_check_in_the_same_session() {
     check_invariants(&world);
 }
 
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_refused_account_blocks_the_ticket_before_any_turn() {
+    // The project takes only accounts limited to it: the runtime's default
+    // sign-in is open to any project.
+    let setup = Setup {
+        project: "own_accounts_only: true\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.start();
+    let ticket = world.wait_for(number, "BLOCKED").await;
+    let reason = ticket["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("open to any project"), "{reason}");
+    // It stays there: the agent never got a prompt, and no branch or pull
+    // request was made.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    world.wait_for(number, "BLOCKED").await;
+    assert!(world.turns().is_empty(), "{:#?}", world.turns());
+    assert!(world.hub.pulls("me/app").is_empty());
+    check_invariants(&world);
+}
+
 /// What must hold after any scenario: simhub knew every call, no head has
 /// two open pull requests, and the bot never posted the same comment twice
 /// on one issue or pull request.

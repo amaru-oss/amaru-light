@@ -339,6 +339,40 @@ mod tests {
             .unwrap()
     }
 
+    #[tokio::test]
+    async fn an_agent_job_runs_the_projects_profile_on_its_account_only() {
+        use crate::agents::{AccountSpec, ProfileSpec, SignInMethod};
+        let fake = crate::testing::Fake::new("").await;
+        let svc = &fake.svc;
+        let account = AccountSpec {
+            name: "Work".into(),
+            driver: crate::settings::DriverKind::Claude,
+            method: SignInMethod::Browser,
+        };
+        svc.store.create_account(&account).unwrap();
+        let profile = svc
+            .store
+            .create_profile(&ProfileSpec {
+                name: "Engineer".into(),
+                role: "senior-software-engineer".into(),
+                runtime: "claude".into(),
+                model: None,
+                account: Some("work".into()),
+                resources: vec![],
+            })
+            .unwrap();
+        crate::actions::choose_default_agent(svc, "me/app", Some(&profile.key)).unwrap();
+        // A profile resolves as much as a runtime does.
+        assert!(resolve_agent(svc, "me/app").is_ok());
+        // Its account, limited to another project, does not run here.
+        svc.store
+            .set_account_projects("work", &["me/other".into()])
+            .unwrap();
+        let (code, _, why) = resolve_agent(svc, "me/app").unwrap_err();
+        assert_eq!(code, 1);
+        assert!(why.contains("only for me/other"), "{why}");
+    }
+
     #[test]
     fn finds_the_next_run() {
         let next = |s: &str, at| next_run(s, &at).map(|d| d.to_rfc3339());
