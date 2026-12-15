@@ -175,11 +175,15 @@ fn resolve_agent(svc: &Services, repo: &str) -> Result<Agent, Output> {
     let name = svc
         .default_agent(project)
         .unwrap_or_else(|_| project.agent.clone());
-    let settings = svc
-        .settings
-        .agent(&name)
-        .map_err(|_| fail(format!("agent '{name}' is not defined")))?;
-    Ok(Agent::new(settings.clone()))
+    // A profile as much as a runtime: its model and its account's sign-in.
+    let resolved = svc
+        .resolve(&name)
+        .map_err(|e| fail(format!("agent '{name}': {e:#}")))?;
+    match svc.account_refusal(project, &resolved.account) {
+        Ok(None) => Ok(Agent::new(resolved.settings)),
+        Ok(Some(why)) => Err(fail(format!("agent '{name}' cannot run on {repo}: {why}"))),
+        Err(e) => Err(fail(format!("{e:#}"))),
+    }
 }
 
 /// Run an agent turn and return the captured output.
@@ -333,6 +337,40 @@ mod tests {
         chrono::Utc
             .with_ymd_and_hms(year, month, day, hour, minute, 0)
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_agent_job_runs_the_projects_profile_on_its_account_only() {
+        use crate::agents::{AccountSpec, ProfileSpec, SignInMethod};
+        let fake = crate::testing::Fake::new("").await;
+        let svc = &fake.svc;
+        let account = AccountSpec {
+            name: "Work".into(),
+            driver: crate::settings::DriverKind::Claude,
+            method: SignInMethod::Browser,
+        };
+        svc.store.create_account(&account).unwrap();
+        let profile = svc
+            .store
+            .create_profile(&ProfileSpec {
+                name: "Engineer".into(),
+                role: "senior-software-engineer".into(),
+                runtime: "claude".into(),
+                model: None,
+                account: Some("work".into()),
+                resources: vec![],
+            })
+            .unwrap();
+        crate::actions::choose_default_agent(svc, "me/app", Some(&profile.key)).unwrap();
+        // A profile resolves as much as a runtime does.
+        assert!(resolve_agent(svc, "me/app").is_ok());
+        // Its account, limited to another project, does not run here.
+        svc.store
+            .set_account_projects("work", &["me/other".into()])
+            .unwrap();
+        let (code, _, why) = resolve_agent(svc, "me/app").unwrap_err();
+        assert_eq!(code, 1);
+        assert!(why.contains("only for me/other"), "{why}");
     }
 
     #[test]

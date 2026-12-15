@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
 import { Field } from '@/features/agents/field'
 import { useRepoLookup, useSaveProject } from '@/lib/api/config-queries'
+import { firstAllowed } from '@/lib/agents'
 import type { AgentOption, ProjectSettings } from '@/lib/api/types'
 import { cleaned, newProject, settingsProblem, sourceOf } from '@/lib/project-settings'
 import { isRepo } from '@/lib/setup'
@@ -137,7 +138,9 @@ export function ProjectWizard({
   const save = useSaveProject()
   const navigate = useNavigate()
   const [step, setStep] = useState(0)
-  const [p, setP] = useState(() => newProject(options[0]?.key ?? ''))
+  // A new project is in no account's list yet: start with an agent whose
+  // account is open to any project.
+  const [p, setP] = useState(() => newProject(firstAllowed(options, { repo: '' })?.key ?? ''))
   const [error, setError] = useState<string | null>(null)
   const props: FieldsProps = {
     value: p,

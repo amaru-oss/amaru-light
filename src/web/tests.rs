@@ -375,6 +375,169 @@ async fn adds_renames_and_deletes_accounts() {
 }
 
 #[tokio::test]
+async fn limits_an_account_to_projects() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let body = r#"{"name":"Claude Work","driver":"claude","projects":["ME/APP"]}"#;
+    let (status, work) = send(&app, "/api/accounts", body).await;
+    assert_eq!(
+        (status, &work["projects"]),
+        (StatusCode::OK, &json!(["me/app"]))
+    );
+    let unknown = r#"{"name":"X","driver":"claude","projects":["no/such"]}"#;
+    assert_eq!(
+        send(&app, "/api/accounts", unknown).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let open = put(
+        "/api/accounts/default:claude/projects",
+        r#"{"projects":[]}"#,
+    );
+    let (status, builtin) = call(&app, open).await;
+    assert_eq!((status, &builtin["projects"]), (StatusCode::OK, &json!([])));
+    let (_, info) = call(&app, get("/api/info")).await;
+    let claude = info["agent_options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["key"] == "claude")
+        .unwrap()
+        .clone();
+    assert_eq!(claude["projects"], json!([]));
+    assert_eq!(info["projects"][0]["own_accounts_only"], false);
+}
+
+#[tokio::test]
+async fn refuses_to_take_an_account_from_a_project_that_needs_it() {
+    let fake = Fake::with_project("", "own_accounts_only: true\n").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let work = r#"{"name":"Work","driver":"claude","projects":["me/app"]}"#;
+    send(&app, "/api/accounts", work).await;
+    let profile = r#"{"name":"Eng","role":"code-reviewer","runtime":"claude","account":"work"}"#;
+    send(&app, "/api/profiles", profile).await;
+    // The runtime's own sign-in is open to any project: refused here.
+    let claude = r#"{"repo":"me/app","agent":"claude"}"#;
+    assert_eq!(
+        send(&app, "/api/projects/agent", claude).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let eng = r#"{"repo":"me/app","agent":"profile:eng"}"#;
+    assert_eq!(
+        send(&app, "/api/projects/agent", eng).await.0,
+        StatusCode::OK
+    );
+    // Opening it to any project would take it from me/app, whose fallback
+    // agent signs in with it.
+    let (status, body) = call(
+        &app,
+        put("/api/accounts/work/projects", r#"{"projects":[]}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        body.to_string().contains("me/app (fallback agent)"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn keeps_a_removed_project_in_an_accounts_list_until_taken_out() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    send(
+        &app,
+        "/api/accounts",
+        r#"{"name":"Work","driver":"claude"}"#,
+    )
+    .await;
+    // gone/app was a project once: its place in the list stays.
+    let gone = vec!["gone/app".to_owned(), "me/app".to_owned()];
+    fake.svc.store.set_account_projects("work", &gone).unwrap();
+    let both = r#"{"projects":["gone/app","me/app"]}"#;
+    let (status, body) = call(&app, put("/api/accounts/work/projects", both)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["projects"], json!(["gone/app", "me/app"]));
+    // A project that is neither configured nor in the list is still refused.
+    let unknown = r#"{"projects":["no/such"]}"#;
+    let (status, _) = call(&app, put("/api/accounts/work/projects", unknown)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let mine = r#"{"projects":["me/app"]}"#;
+    let (_, body) = call(&app, put("/api/accounts/work/projects", mine)).await;
+    assert_eq!(body["projects"], json!(["me/app"]));
+}
+
+#[tokio::test]
+async fn refuses_to_take_an_account_from_a_projects_fallback_agent_when_another_is_chosen() {
+    let fake = Fake::with_project("", "").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    send(
+        &app,
+        "/api/runtimes",
+        r#"{"name":"codex","driver":"codex"}"#,
+    )
+    .await;
+    let web = r#"{"repo":"me/web","agent":"codex","intake":{"labels":["amaru"]}}"#;
+    assert_eq!(send(&app, "/api/projects", web).await.0, StatusCode::OK);
+    let codex = r#"{"repo":"me/app","agent":"codex"}"#;
+    assert_eq!(
+        send(&app, "/api/projects/agent", codex).await.0,
+        StatusCode::OK
+    );
+    // me/app's tickets get codex, but its fallback agent is still claude,
+    // which older sessions use and every save of me/app checks.
+    let (status, body) = call(
+        &app,
+        put(
+            "/api/accounts/default:claude/projects",
+            r#"{"projects":["me/web"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("me/app (fallback agent)"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_reviewer_that_never_reviews_does_not_need_its_account() {
+    let project = "own_accounts_only: true\nreview:\n  reviewer_agent: profile:eng\n";
+    let fake = Fake::with_project("", project).await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let work = r#"{"name":"Work","driver":"claude","projects":["me/app"]}"#;
+    send(&app, "/api/accounts", work).await;
+    let profile = r#"{"name":"Eng","role":"code-reviewer","runtime":"claude","account":"work"}"#;
+    send(&app, "/api/profiles", profile).await;
+    // Self review is off: the reviewer agent never runs, so opening the
+    // account takes nothing from me/app.
+    let (status, body) = call(
+        &app,
+        put("/api/accounts/work/projects", r#"{"projects":[]}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn refuses_to_claim_with_an_agent_the_project_refuses() {
+    let fake = Fake::with_project("", "own_accounts_only: true\n").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let claim = r#"{"issue":"me/app#4","agent":"claude"}"#;
+    let (status, body) = call(&app, post("/api/tickets", claim)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("open to any project"),
+        "{body}"
+    );
+    let (_, list) = call(&app, get("/api/tickets")).await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn refuses_to_delete_an_account_a_running_session_uses() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);

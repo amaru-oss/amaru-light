@@ -612,6 +612,33 @@ impl Store {
         self.account(id)?.context("the account was not saved")
     }
 
+    /// The projects account `id` may run on; empty: any project.
+    pub fn account_projects(&self, id: &str) -> Result<Vec<String>> {
+        self.with(|c| {
+            names(
+                c,
+                "SELECT repo FROM account_projects WHERE account = ?1 ORDER BY repo",
+                id,
+            )
+        })
+    }
+
+    /// Limit account `id` to `repos`; none lets it run on any project.
+    pub fn set_account_projects(&self, id: &str, repos: &[String]) -> Result<()> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute("DELETE FROM account_projects WHERE account = ?1", [id])?;
+            for repo in repos {
+                tx.execute(
+                    "INSERT OR IGNORE INTO account_projects (account, repo) VALUES (?1, ?2)",
+                    params![id, repo],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
     /// Delete an account that no profile uses.
     pub fn delete_account(&self, id: &str) -> Result<()> {
         self.with(|c| {
@@ -623,6 +650,7 @@ impl Store {
                 )));
             }
             let changed = c.execute("DELETE FROM accounts WHERE id = ?1", [id])?;
+            c.execute("DELETE FROM account_projects WHERE account = ?1", [id])?;
             found(changed, "account", id)
         })
     }

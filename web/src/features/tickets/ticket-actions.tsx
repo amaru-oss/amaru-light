@@ -30,6 +30,10 @@ function AgentSwitch({ ticket }: { ticket: Ticket }) {
       <div className="w-52">
         <AgentSelect
           options={options}
+          project={{
+            repo: ticket.repo,
+            ownAccountsOnly: projectOf(info?.projects, ticket.repo)?.own_accounts_only,
+          }}
           value={ticket.agent}
           label="Agent for this ticket"
           disabled={choose.isPending}

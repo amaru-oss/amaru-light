@@ -374,14 +374,31 @@ export function ClaimDialog({
               {(field) => (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="claim-agent">Agent</Label>
-                  <AgentSelect
-                    id="claim-agent"
-                    options={options}
-                    value={field.state.value}
-                    onChange={field.handleChange}
-                    label="Agent for the claimed work"
-                    defaultLabel="Project default"
-                  />
+                  <form.Subscribe selector={(s) => s.values.issue}>
+                    {(issue) => {
+                      // Agents the project refuses are disabled once the
+                      // reference names it; the daemon refuses them anyway.
+                      const repo = parseRef(issue.trim())?.repo
+                      const project = repo
+                        ? info?.projects.find((p) => p.repo.toLowerCase() === repo.toLowerCase())
+                        : undefined
+                      return (
+                        <AgentSelect
+                          id="claim-agent"
+                          options={options}
+                          value={field.state.value}
+                          onChange={field.handleChange}
+                          label="Agent for the claimed work"
+                          defaultLabel="Project default"
+                          project={
+                            project
+                              ? { repo: project.repo, ownAccountsOnly: project.own_accounts_only }
+                              : undefined
+                          }
+                        />
+                      )
+                    }}
+                  </form.Subscribe>
                 </div>
               )}
             </form.Field>

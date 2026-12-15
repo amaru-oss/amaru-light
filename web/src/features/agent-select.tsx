@@ -8,7 +8,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import type { AgentOption } from '@/lib/api/types'
-import { groupOptions, optionSummary } from '@/lib/agents'
+import { accountRefusal, groupOptions, optionSummary, type ProjectScope } from '@/lib/agents'
 
 /** Radix Select needs a non-empty value; this one stands for "none chosen". */
 export const DEFAULT_AGENT = '__default'
@@ -27,6 +27,7 @@ export function AgentSelect({
   disabled,
   className,
   id,
+  project,
 }: {
   options: AgentOption[]
   value: string
@@ -36,7 +37,10 @@ export function AgentSelect({
   disabled?: boolean
   className?: string
   id?: string
+  /** Disable agents whose account may not run on this project. */
+  project?: ProjectScope
 }) {
+  const refusal = (o: AgentOption) => (project ? accountRefusal(o.projects, project) : null)
   const { profiles, runtimes } = groupOptions(options)
   const known = options.some((o) => o.key === value)
   return (
@@ -54,24 +58,36 @@ export function AgentSelect({
         {profiles.length ? (
           <SelectGroup>
             <SelectLabel>Profiles</SelectLabel>
-            {profiles.map((o) => (
-              <SelectItem key={o.key} value={o.key} description={optionSummary(o)}>
-                {o.label}
-              </SelectItem>
-            ))}
+            {profiles.map((o) => {
+              const why = refusal(o)
+              return (
+                <SelectItem
+                  key={o.key}
+                  value={o.key}
+                  disabled={Boolean(why) && o.key !== value}
+                  description={why ?? optionSummary(o)}
+                >
+                  {o.label}
+                </SelectItem>
+              )
+            })}
           </SelectGroup>
         ) : null}
         <SelectGroup>
           {profiles.length ? <SelectLabel>Runtimes</SelectLabel> : null}
-          {runtimes.map((o) => (
-            <SelectItem
-              key={o.key}
-              value={o.key}
-              description={profiles.length ? optionSummary(o) : undefined}
-            >
-              {o.label}
-            </SelectItem>
-          ))}
+          {runtimes.map((o) => {
+            const why = refusal(o)
+            return (
+              <SelectItem
+                key={o.key}
+                value={o.key}
+                disabled={Boolean(why) && o.key !== value}
+                description={why ?? (profiles.length ? optionSummary(o) : undefined)}
+              >
+                {o.label}
+              </SelectItem>
+            )
+          })}
         </SelectGroup>
       </SelectContent>
     </Select>

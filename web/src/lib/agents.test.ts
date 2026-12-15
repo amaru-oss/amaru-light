@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentOption, ProfileResource, Resource } from './api/types'
 import {
+  accountRefusal,
   cleanList,
+  firstAllowed,
+  goneRepos,
   diagnosisTitle,
   emptyRole,
   extraResources,
@@ -10,6 +13,7 @@ import {
   isResourceKind,
   isRoleTab,
   kindPlural,
+  scopeLabel,
   ROLE_TABS,
   TAB_KIND,
   filterLinked,
@@ -169,5 +173,50 @@ describe('filterLinked', () => {
     expect(filterLinked(pool, linked, { name: '', kind: 'knowledge' }).map((r) => r.id)).toEqual([
       'adr',
     ])
+  })
+})
+
+describe('accountRefusal', () => {
+  const project = { repo: 'acme/web' }
+  it('lets an account open to any project run on a project that allows it', () => {
+    expect(accountRefusal([], project)).toBeNull()
+    expect(accountRefusal(undefined, project)).toBeNull()
+  })
+  it('refuses an open account on a project that takes only its own', () => {
+    expect(accountRefusal([], { ...project, ownAccountsOnly: true })).toMatch(/only its own/)
+  })
+  it('lets a limited account run only on its projects, in any case', () => {
+    expect(accountRefusal(['ACME/Web'], project)).toBeNull()
+    expect(accountRefusal(['acme/web'], { ...project, ownAccountsOnly: true })).toBeNull()
+    expect(accountRefusal(['acme/x'], project)).toBe('Only acme/x · not allowed on this project')
+  })
+})
+
+describe('scopeLabel', () => {
+  it('names where an account may run', () => {
+    expect(scopeLabel([])).toBe('any project')
+    expect(scopeLabel(['acme/x'])).toBe('only acme/x')
+    expect(scopeLabel(['a/b', 'c/d'])).toBe('only 2 projects')
+  })
+})
+
+describe('goneRepos', () => {
+  it('names the repos of a list that are no longer configured, in any case', () => {
+    expect(goneRepos(['acme/x', 'ACME/Web'], ['acme/web'])).toEqual(['acme/x'])
+    expect(goneRepos(undefined, ['acme/web'])).toEqual([])
+  })
+})
+
+const scoped = (key: string, projects: string[]) => ({ key, projects }) as unknown as AgentOption
+
+describe('firstAllowed', () => {
+  it('skips an agent whose account is limited to other projects', () => {
+    const options = [scoped('profile:work', ['acme/x']), scoped('claude', [])]
+    expect(firstAllowed(options, { repo: '' })?.key).toBe('claude')
+  })
+  it('falls back to the first when none may run', () => {
+    const options = [scoped('profile:work', ['acme/x'])]
+    expect(firstAllowed(options, { repo: '' })?.key).toBe('profile:work')
+    expect(firstAllowed([], { repo: '' })).toBeUndefined()
   })
 })

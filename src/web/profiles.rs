@@ -244,6 +244,7 @@ pub(super) fn detail(svc: &Services, key: &str) -> Value {
             "kind": "runtime",
             "runtime": r.runtime,
             "model": r.settings.model,
+            "projects": scope(svc, &r.account),
         });
     };
     let account = p.account.as_deref().and_then(|id| account_name(svc, id));
@@ -255,5 +256,15 @@ pub(super) fn detail(svc: &Services, key: &str) -> Value {
         "runtime": r.runtime,
         "model": r.settings.model,
         "account": account,
+        "projects": scope(svc, &r.account),
+    })
+}
+
+/// The projects an agent's account may run on; empty: any. A failed read
+/// offers it everywhere, and the daemon still refuses it when a turn starts.
+fn scope(svc: &Services, account: &str) -> Vec<String> {
+    svc.store.account_projects(account).unwrap_or_else(|e| {
+        crate::scheduler::log(&format!("cannot read the projects of {account}: {e:#}"));
+        Vec::new()
     })
 }

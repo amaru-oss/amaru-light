@@ -7,6 +7,7 @@ use crate::{
     login,
     process::Exit,
     process::tail,
+    settings::AgentSettings,
     ticket::Goal,
 };
 use anyhow::Result;
@@ -71,6 +72,21 @@ fn one_line(text: &str, limit: usize) -> String {
 }
 
 impl Job<'_> {
+    /// The settings `agent` runs with, once its account may run on this
+    /// project. A refused account blocks the ticket before anything runs.
+    fn allowed(&self, agent: &str, session: Option<&str>) -> Result<AgentSettings> {
+        let resolved = self.resolved(agent, session)?;
+        if let Some(why) = self.svc.account_refusal(self.project, &resolved.account)? {
+            self.event(
+                "ACCOUNT_NOT_ALLOWED",
+                &json!({ "agent": agent, "account": resolved.account,
+                         "repo": self.project.repo, "reason": why }),
+            )?;
+            return Err(blocked(format!("agent {agent} cannot run here: {why}")));
+        }
+        Ok(resolved.settings)
+    }
+
     async fn run_agent(
         &self,
         agent: &str,
@@ -78,7 +94,7 @@ impl Job<'_> {
         session: Option<&str>,
     ) -> Result<TurnResult> {
         let agent_name = agent;
-        let agent = Agent::new(self.resolved(agent, session)?.settings);
+        let agent = Agent::new(self.allowed(agent, session)?);
         let cwd = self.worktree()?;
         let place = Workplace {
             cwd: &cwd,

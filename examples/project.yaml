@@ -12,6 +12,7 @@ intake:
 
 agent: claude
 step_timeout: 45m
+# own_accounts_only: true  # run only on accounts limited to this project
 
 checks:
   - name: check

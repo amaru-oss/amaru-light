@@ -13,7 +13,7 @@ use crate::{
     lifecycle::{self, Services},
     workflow::{
         builtin::default_graph,
-        model::Graph,
+        model::{Graph, NodeKind},
         records::{
             Intervention, InterventionKind, Mapping, Run, StepRun, Version, Workflow, WorkflowSpec,
         },
@@ -75,6 +75,24 @@ fn issues(svc: &Services, graph: &Graph) -> anyhow::Result<Vec<Issue>> {
         })
     });
     failed.into_inner().map_or(Ok(found), Err)
+}
+
+/// Why a project's workflow cannot run one of its agent steps: the agent's
+/// account may not run on the project. A shared workflow (`repo` empty) is
+/// checked when each turn starts instead.
+fn account_issue(svc: &Services, repo: &str, graph: &Graph) -> anyhow::Result<Option<String>> {
+    let Some(project) = svc.settings.project(repo).filter(|_| !repo.is_empty()) else {
+        return Ok(None);
+    };
+    for node in &graph.nodes {
+        if let NodeKind::Agent(step) = &node.kind
+            && !step.agent.is_empty()
+            && let Err(e) = svc.check_agent_account(project, &step.agent)
+        {
+            return Ok(Some(format!("step “{}”: {e:#}", node.name)));
+        }
+    }
+    Ok(None)
 }
 
 fn found(web: &Web, id: &str) -> Result<Workflow, ApiError> {
@@ -248,7 +266,7 @@ async fn save_draft(
 /// Freeze a version for new runs, after checking it again: an agent it
 /// names may be gone since the draft was saved.
 async fn publish(State(web): State<Web>, Path((id, v)): Path<(String, i64)>) -> ApiResult<Version> {
-    found(&web, &id)?;
+    let flow = found(&web, &id)?;
     let draft = found_version(&web, &id, v)?;
     let found_issues = issues(&web.svc, &draft.graph)?;
     if let Some(first) = found_issues.first() {
@@ -261,6 +279,11 @@ async fn publish(State(web): State<Web>, Path((id, v)): Path<(String, i64)>) -> 
             } else {
                 String::new()
             }
+        )));
+    }
+    if let Some(why) = account_issue(&web.svc, &flow.repo, &draft.graph)? {
+        return Err(unprocessable(format!(
+            "fix the workflow before publishing it: {why}"
         )));
     }
     web.svc

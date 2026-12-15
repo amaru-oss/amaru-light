@@ -117,6 +117,17 @@ impl Services {
         Ok(with_reviewer(project, self.default_agent(project)?))
     }
 
+    /// The agents whose account `project` needs: those new work gets, and
+    /// `project.agent`, which tickets with a session from before agents
+    /// could change fall back to.
+    pub fn account_agents(&self, project: &ProjectSettings) -> Result<Vec<String>> {
+        let mut names = self.project_agents(project)?;
+        if !names.contains(&project.agent) {
+            names.push(project.agent.clone());
+        }
+        Ok(names)
+    }
+
     /// The agents `ticket` needs: its own and its project's independent reviewer.
     pub fn ticket_agents(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<Vec<String>> {
         Ok(with_reviewer(project, self.ticket_agent(project, ticket)?))
@@ -132,7 +143,8 @@ impl Services {
     }
 }
 
-fn with_reviewer(project: &ProjectSettings, agent: String) -> Vec<String> {
+/// `agent` and, when the project reviews with another agent, its reviewer.
+pub(crate) fn with_reviewer(project: &ProjectSettings, agent: String) -> Vec<String> {
     let mut names = vec![agent];
     if project.review.self_review == SelfReview::OtherAgent
         && let Some(reviewer) = &project.review.reviewer_agent

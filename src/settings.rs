@@ -700,6 +700,11 @@ pub struct ProjectSettings {
     /// Stop an agent turn that prints nothing for this long; `0` never does.
     #[serde(default = "default_idle_timeout")]
     pub idle_timeout: Span,
+    /// Run only on accounts limited to this project: an account open to any
+    /// project, and a runtime's default sign-in unless limited here, are
+    /// refused.
+    #[serde(default)]
+    pub own_accounts_only: bool,
     #[serde(default)]
     pub checks: Vec<CheckSettings>,
     #[serde(default = "default_fix_rounds")]

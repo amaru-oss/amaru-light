@@ -3,8 +3,11 @@ import {
   CircleCheck,
   CircleHelp,
   CircleX,
+  FolderLock,
+  Globe,
   KeyRound,
   LoaderCircle,
+  Lock,
   LogIn,
   LogOut,
   Pencil,
@@ -28,6 +31,8 @@ import {
   useRenameAccount,
 } from '@/lib/api/queries'
 import type { Account, SignInMethod } from '@/lib/api/types'
+import { scopeLabel } from '@/lib/agents'
+import { AccountProjectsDialog } from './account-projects-dialog'
 import { SignInDialog, useRefreshWhenDone } from './account-wizard'
 
 function StatusBadge({ account, installed }: { account: Account; installed: boolean }) {
@@ -103,7 +108,10 @@ function detail(a: Account): string {
       : 'Browser sign-in'
   const where = a.variable ? ` · ${a.variable}=…/accounts/${a.id}` : ''
   const users = a.used_by.length ? ` · used by ${a.used_by.join(', ')}` : ''
-  return `${how} · ${a.runtime}${where}${users}`
+  // The badge says how many; the projects themselves are read here, where
+  // keyboard and touch users see them too.
+  const only = a.projects?.length ? ` · only for ${a.projects.join(', ')}` : ''
+  return `${how} · ${a.runtime}${where}${only}${users}`
 }
 
 /** One account: its sign-in status and its sign-in, sign-out and management. */
@@ -115,6 +123,8 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
   const status = useQuery(accountStatusQuery(a.id, installed))
   const [signIn, setSignIn] = useState<SignInMethod | null>(null)
   const [renaming, setRenaming] = useState(false)
+  const [scoping, setScoping] = useState(false)
+  const limited = (a.projects ?? []).length > 0
   useRefreshWhenDone(a.id, view?.running)
   const signedIn = status.data?.signed_in === true
   const busy = login.isPending || view?.running === true
@@ -137,6 +147,10 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
               ) : (
                 <StatusBadge account={a} installed={installed} />
               )}
+              <Badge tone="neutral" title={limited ? a.projects.join(', ') : undefined}>
+                {limited ? <Lock aria-hidden /> : <Globe aria-hidden />}
+                {scopeLabel(a.projects)}
+              </Badge>
             </h3>
           )}
           <p className="text-label font-normal break-words text-muted-foreground">{detail(a)}</p>
@@ -210,6 +224,10 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
               }
             />
           ) : null}
+          <Button size="sm" variant="ghost" aria-haspopup="dialog" onClick={() => setScoping(true)}>
+            <FolderLock />
+            Projects
+          </Button>
           {!a.builtin ? (
             <>
               <Button size="sm" variant="ghost" onClick={() => setRenaming(true)}>
@@ -242,6 +260,9 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
         <Callout tone="info">
           {a.runtime} is not installed: install it on the Runtimes tab to sign in.
         </Callout>
+      ) : null}
+      {scoping ? (
+        <AccountProjectsDialog account={a} onOpenChange={(open) => setScoping(open)} />
       ) : null}
       {signIn ? (
         <SignInDialog

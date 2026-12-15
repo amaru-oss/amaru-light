@@ -34,6 +34,11 @@ const SCREENS: Screen[] = [
     setup: (page) => page.getByRole('button', { name: 'Continue sign-in' }).click(),
   },
   {
+    name: 'account-projects',
+    path: '/#/agents/accounts',
+    setup: (page) => page.getByRole('button', { name: 'Projects' }).first().click(),
+  },
+  {
     name: 'runtime-wizard',
     path: '/#/agents/runtimes',
     setup: (page) => page.getByRole('button', { name: 'Add runtime' }).first().click(),
