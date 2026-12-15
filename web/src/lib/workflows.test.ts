@@ -9,12 +9,8 @@ import {
   latestSteps,
   newNode,
   nextEdgeOn,
-  parseValue,
-  predicateRows,
   quickIssues,
-  rowsPredicate,
   toFlow,
-  valueText,
 } from './workflows'
 
 const graph: Graph = {
@@ -120,15 +116,6 @@ describe('editing', () => {
 })
 
 describe('conditions', () => {
-  it('edits flat predicates as rows and back', () => {
-    const one = { test: { path: 'a.passed', op: 'eq' as const, value: true } }
-    expect(predicateRows(one)).toEqual({ mode: 'all', tests: [one.test] })
-    const any = { any: [one, one] }
-    expect(rowsPredicate(predicateRows(any)!)).toEqual(any)
-    expect(rowsPredicate({ mode: 'all', tests: [] })).toBeNull()
-    expect(predicateRows({ not: one })).toBeNull()
-  })
-
   it('lists what conditions may read', () => {
     const g: Graph = {
       ...graph,
@@ -150,13 +137,6 @@ describe('conditions', () => {
       'gate.outcome',
       'gate.approved',
     ])
-  })
-
-  it('types the values it reads', () => {
-    expect(parseValue('true', 'eq')).toBe(true)
-    expect(parseValue('3', 'gt')).toBe(3)
-    expect(parseValue('a, 2', 'in')).toEqual(['a', 2])
-    expect(valueText(['a', 2])).toBe('a, 2')
   })
 })
 

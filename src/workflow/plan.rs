@@ -266,6 +266,35 @@ pub fn lookup(steps: &[Step], node: &str, field: &str) -> Option<Value> {
     outcome.outputs.get(field).cloned()
 }
 
+/// The CEL context for an edge condition: for each node with a completed
+/// run, its latest outputs plus `outcome` (the kind of its end), keyed by
+/// node id. So `wait_for_signal.signal` reads that node's `signal` output.
+pub fn edge_outputs(steps: &[Step]) -> std::collections::HashMap<String, Value> {
+    let mut latest: std::collections::HashMap<&str, &Step> = std::collections::HashMap::new();
+    for step in steps.iter().filter(|s| s.status == StepStatus::Done) {
+        latest
+            .entry(&step.node)
+            .and_modify(|best| {
+                if step.id > best.id {
+                    *best = step;
+                }
+            })
+            .or_insert(step);
+    }
+    let mut context = std::collections::HashMap::new();
+    for (node, step) in latest {
+        let Some(outcome) = step.outcome.as_ref() else {
+            continue;
+        };
+        let mut fields = outcome.outputs.clone();
+        if let Ok(kind) = serde_json::to_value(outcome.kind) {
+            fields.entry("outcome".to_owned()).or_insert(kind);
+        }
+        context.insert(node.to_owned(), Value::Object(fields));
+    }
+    context
+}
+
 impl Work<'_> {
     /// Whether a failed step gets another attempt; it is created if so.
     fn retry(&mut self, step: &Step, outcome: &Outcome) -> bool {
@@ -381,12 +410,11 @@ impl Work<'_> {
     }
 
     fn branch(&mut self, id: &str, visit: u32) {
-        let steps = &self.steps;
-        let read = |n: &str, f: &str| lookup(steps, n, f);
+        let outputs = edge_outputs(&self.steps);
         let edges: Vec<_> = self.graph.outgoing(id).collect();
         let chosen = edges
             .iter()
-            .find(|e| e.when.as_ref().is_some_and(|w| w.holds(&read)))
+            .find(|e| e.holds(&outputs))
             .or_else(|| edges.iter().find(|e| e.when.is_none()))
             .map(|e| (e.id.clone(), e.to.clone()));
         let Some((edge, to)) = chosen else {

@@ -140,18 +140,35 @@ fn a_loop_is_fine_with_a_visit_limit() {
 }
 
 #[test]
-fn conditions_need_one_default_and_known_values() {
+fn conditions_need_one_default_branch() {
     let g = graph(json!({
         "start": "a",
         "nodes": [agent("a"), {"id": "c", "name": "c", "kind": "condition"}, end("done")],
         "edges": [
             edge("a", "c"),
-            {"id": "c1", "from": "c", "to": "done", "when": {"test": {"path": "a.verdict", "op": "eq", "value": 1}}}
+            {"id": "c1", "from": "c", "to": "done", "when": "a.verdict == 1"}
         ]
     }));
     let all = messages(&g);
     assert!(all.iter().any(|m| m.contains("exactly one default")));
-    assert!(all.iter().any(|m| m.contains("Nothing reports a.verdict")));
+}
+
+#[test]
+fn conditions_reject_unparseable_cel() {
+    let g = graph(json!({
+        "start": "a",
+        "nodes": [agent("a"), {"id": "c", "name": "c", "kind": "condition"}, end("done")],
+        "edges": [
+            edge("a", "c"),
+            edge("c", "done"),
+            {"id": "bad", "from": "c", "to": "done", "when": "a.verdict ==== 1"}
+        ]
+    }));
+    let all = messages(&g);
+    assert!(
+        all.iter().any(|m| m.contains("does not parse")),
+        "expected a parse error, got {all:?}"
+    );
 }
 
 fn fork_graph(branch: &Value) -> Graph {

@@ -7,13 +7,10 @@ import type {
   Graph,
   Issue,
   NodeKind,
-  Op,
-  Predicate,
   RunStatus,
   StepRun,
   StepStatus,
   SystemAction,
-  Test,
   WorkflowEdge,
   WorkflowNode,
 } from './api/workflow-types'
@@ -339,35 +336,6 @@ export function quickIssues(graph: Graph): Issue[] {
   return issues
 }
 
-/** A condition as the editor shows it: tests joined by all or any. */
-export interface TestRows {
-  mode: 'all' | 'any'
-  tests: Test[]
-}
-
-/** The rows of a predicate, or null when it nests deeper than the editor shows. */
-export function predicateRows(when: Predicate | null | undefined): TestRows | null {
-  if (!when) return { mode: 'all', tests: [] }
-  if ('test' in when) return { mode: 'all', tests: [when.test] }
-  if ('all' in when || 'any' in when) {
-    const mode = 'all' in when ? 'all' : 'any'
-    const list = 'all' in when ? when.all : when.any
-    const tests = list.map((p) => ('test' in p ? p.test : null))
-    return tests.every((t) => t !== null) ? { mode, tests: tests as Test[] } : null
-  }
-  return null
-}
-
-/** Rows back as a predicate; no tests is no condition: the default branch. */
-export function rowsPredicate({ mode, tests }: TestRows): Predicate | null {
-  if (tests.length === 0) return null
-  const [first] = tests
-  if (tests.length === 1 && first) return { test: first }
-  return mode === 'all'
-    ? { all: tests.map((test) => ({ test })) }
-    : { any: tests.map((test) => ({ test })) }
-}
-
 /** What a condition may read: each step's outcome and declared outputs. */
 export function conditionPaths(graph: Pick<Graph, 'nodes'>): string[] {
   const paths: string[] = []
@@ -383,19 +351,4 @@ export function conditionPaths(graph: Pick<Graph, 'nodes'>): string[] {
     if (n.kind === 'system' && n.action === 'await_review') paths.push(`${n.id}.result`)
   }
   return paths
-}
-
-/** A typed value from what the editor's box says. */
-export function parseValue(text: string, op: Op): unknown {
-  if (op === 'in') return text.split(',').map((t) => parseValue(t.trim(), 'eq'))
-  const t = text.trim()
-  if (t === 'true' || t === 'false') return t === 'true'
-  if (t !== '' && !Number.isNaN(Number(t))) return Number(t)
-  return t
-}
-
-export function valueText(value: unknown): string {
-  if (Array.isArray(value)) return value.map(valueText).join(', ')
-  if (value === null || value === undefined) return ''
-  return String(value)
 }

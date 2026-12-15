@@ -6,7 +6,9 @@
 //! which node runs next.
 
 use super::predicate::Predicate;
+use crate::cel::{self, CompiledExpr, ExprScope};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// A workflow definition at one version.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -21,6 +23,17 @@ pub struct Graph {
 impl Graph {
     pub fn node(&self, id: &str) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == id)
+    }
+
+    /// Compile every edge's `when` expression, failing on the first that
+    /// does not parse. Called when a graph is loaded or validated so a bad
+    /// condition is caught before a run reaches it.
+    pub fn compile_edges(&mut self) -> Result<(), String> {
+        for (i, edge) in self.edges.iter_mut().enumerate() {
+            edge.compile()
+                .map_err(|e| format!("edge {} ({}): {e}", i + 1, edge.id))?;
+        }
+        Ok(())
     }
 
     /// The edges that leave a node, in the order they were drawn.
@@ -313,8 +326,60 @@ pub struct Edge {
     pub from: String,
     pub to: String,
     pub on: EdgeOn,
-    /// On the edges of a condition node: when the edge is taken. The one
-    /// edge without it is the default.
-    pub when: Option<Predicate>,
+    /// On the edges of a condition node: a CEL expression read against the
+    /// completed steps' outputs (e.g. `wait_for_signal.signal == "MERGED"`).
+    /// The one edge without it is the default. A graph saved before CEL
+    /// stored a `Predicate` object here; it is read and converted on load.
+    #[serde(default, deserialize_with = "de_when")]
+    pub when: Option<String>,
+    /// The parsed `when`, populated by [`Edge::compile`]; never serialized.
+    #[serde(skip)]
+    pub compiled_when: Option<CompiledExpr>,
     pub label: String,
+}
+
+/// Read `when` as a CEL string, or convert a legacy `Predicate` object to
+/// one, so graphs stored before the CEL migration still load.
+fn de_when<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some(s),
+        Some(other) => Some(
+            serde_json::from_value::<Predicate>(other)
+                .map(|p| p.to_cel())
+                .map_err(serde::de::Error::custom)?,
+        ),
+    })
+}
+
+impl Edge {
+    /// Compile the `when` expression into [`Self::compiled_when`].
+    pub fn compile(&mut self) -> Result<(), String> {
+        if let Some(src) = &self.when {
+            self.compiled_when =
+                Some(cel::compile(src, ExprScope::Workflow).map_err(|e| e.to_string())?);
+        }
+        Ok(())
+    }
+
+    /// Whether this edge's condition holds against the completed steps'
+    /// outputs. An edge with no condition is the default and never "holds"
+    /// here (the planner falls back to it). A missing output or an eval
+    /// error means the edge is not taken.
+    pub fn holds(&self, outputs: &HashMap<String, serde_json::Value>) -> bool {
+        let Some(src) = self.when.as_deref() else {
+            return false;
+        };
+        match &self.compiled_when {
+            Some(expr) => cel::evaluate_edge(expr, outputs).unwrap_or(false),
+            None => match cel::compile(src, ExprScope::Workflow) {
+                Ok(expr) => cel::evaluate_edge(&expr, outputs).unwrap_or(false),
+                Err(_) => false,
+            },
+        }
+    }
 }

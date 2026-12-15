@@ -10,7 +10,6 @@ export type SystemAction =
   'run_checks' | 'self_review' | 'publish' | 'await_review' | 'address_review' | 'post_analysis'
 export type JoinPolicy = 'all' | 'any'
 export type TerminalResult = 'success' | 'failure' | 'cancelled'
-export type Op = 'eq' | 'ne' | 'gt' | 'lt' | 'in' | 'exists'
 
 export interface Position {
   x: number
@@ -36,15 +35,6 @@ export interface Contract {
   stop: string[]
   handover: string[]
 }
-
-export interface Test {
-  path: string
-  op: Op
-  value?: unknown
-}
-
-export type Predicate =
-  { all: Predicate[] } | { any: Predicate[] } | { not: Predicate } | { test: Test }
 
 interface NodeBase {
   id: string
@@ -103,7 +93,8 @@ export interface WorkflowEdge {
   from: string
   to: string
   on?: EdgeOn
-  when?: Predicate | null
+  /** A CEL expression over earlier steps' outputs, e.g. `checks.passed`. */
+  when?: string | null
   label?: string
 }
 

@@ -1,14 +1,10 @@
 //! The workflow a new database starts with: the daemon's own pipeline,
 //! drawn as a graph so a project can copy it and change it.
 
-use super::{
-    model::{
-        AgentStep, Contract, Edge, EdgeOn, Graph, Node, NodeKind, Position, SystemAction,
-        SystemStep, TerminalResult, TerminalStep,
-    },
-    predicate::{Op, Predicate, Test},
+use super::model::{
+    AgentStep, Contract, Edge, EdgeOn, Graph, Node, NodeKind, Position, SystemAction, SystemStep,
+    TerminalResult, TerminalStep,
 };
-use serde_json::json;
 
 pub const DEFAULT_ID: &str = "default";
 pub const DEFAULT_NAME: &str = "Default";
@@ -28,23 +24,20 @@ const fn system(action: SystemAction, max_visits: Option<u32>) -> NodeKind {
     NodeKind::System(SystemStep { action, max_visits })
 }
 
-fn edge(from: &str, to: &str, when: Option<Predicate>) -> Edge {
+fn edge(from: &str, to: &str, when: Option<String>) -> Edge {
     Edge {
         id: format!("{from}-{to}"),
         from: from.into(),
         to: to.into(),
         on: EdgeOn::Completed,
         when,
+        compiled_when: None,
         label: String::new(),
     }
 }
 
-fn review_is(value: &str) -> Option<Predicate> {
-    Some(Predicate::Test(Test {
-        path: "await_review.result".into(),
-        op: Op::Eq,
-        value: json!(value),
-    }))
+fn review_is(value: &str) -> Option<String> {
+    Some(format!("await_review.result == \"{value}\""))
 }
 
 fn implement() -> NodeKind {

@@ -69,6 +69,50 @@ impl Predicate {
             Self::Test(t) => vec![t],
         }
     }
+
+    /// Render as a CEL expression, to migrate graphs stored before CEL.
+    /// CEL is stricter than the loose matching here (case-sensitive, no
+    /// number/string coercion), which is why built-in graphs are rewritten
+    /// in CEL directly rather than relying on this conversion.
+    pub fn to_cel(&self) -> String {
+        match self {
+            Self::All(ps) => join(ps, "&&", "true"),
+            Self::Any(ps) => join(ps, "||", "false"),
+            Self::Not(p) => format!("!({})", p.to_cel()),
+            Self::Test(t) => t.to_cel(),
+        }
+    }
+}
+
+fn join(ps: &[Predicate], op: &str, empty: &str) -> String {
+    if ps.is_empty() {
+        return empty.to_owned();
+    }
+    ps.iter()
+        .map(|p| format!("({})", p.to_cel()))
+        .collect::<Vec<_>>()
+        .join(&format!(" {op} "))
+}
+
+impl Test {
+    fn to_cel(&self) -> String {
+        let path = &self.path;
+        let value = cel_literal(&self.value);
+        match self.op {
+            Op::Eq => format!("{path} == {value}"),
+            Op::Ne => format!("{path} != {value}"),
+            Op::Gt => format!("{path} > {value}"),
+            Op::Lt => format!("{path} < {value}"),
+            Op::In => format!("{path} in {value}"),
+            Op::Exists => format!("has({path})"),
+        }
+    }
+}
+
+/// A JSON value as a CEL literal. JSON's scalar, list and object syntax is
+/// valid CEL, so its serialization serves directly.
+fn cel_literal(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
 }
 
 fn compare(op: Op, actual: Option<&Value>, expected: &Value) -> bool {

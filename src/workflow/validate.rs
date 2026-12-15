@@ -411,22 +411,10 @@ fn forks(graph: &Graph) -> Vec<Issue> {
     issues
 }
 
-/// What a condition may read from a node.
-fn readable(node: &Node) -> Vec<String> {
-    let mut out = vec!["outcome".to_owned()];
-    match &node.kind {
-        NodeKind::Agent(a) => out.extend(a.outputs.iter().map(|f| f.name.clone())),
-        NodeKind::Human(h) => {
-            out.push("approved".into());
-            out.extend(h.fields.iter().map(|f| f.name.clone()));
-        }
-        NodeKind::System(s) => out.extend(s.action.outputs().iter().map(|&o| o.to_owned())),
-        _ => {}
-    }
-    out
-}
-
-/// A condition has one default branch and reads values that exist.
+/// A condition has one default branch, and every other branch's CEL parses.
+/// CEL reads node outputs dynamically, so unlike the old predicate check
+/// this cannot tell whether a referenced output exists; a typo there only
+/// shows at run time, where a missing value makes the branch not apply.
 fn conditions(graph: &Graph) -> Vec<Issue> {
     let mut issues = Vec::new();
     for node in graph
@@ -442,15 +430,13 @@ fn conditions(graph: &Graph) -> Vec<Issue> {
             ));
         }
         for e in out {
-            for t in e.when.iter().flat_map(|w| w.tests()) {
-                let known = t.target().is_some_and(|(n, f)| {
-                    graph
-                        .node(n)
-                        .is_some_and(|n| readable(n).iter().any(|r| r == f))
-                });
-                if !known {
-                    issues.push(Issue::edge(&e.id, format!("Nothing reports {}.", t.path)));
-                }
+            if let Some(src) = &e.when
+                && let Err(err) = crate::cel::compile(src, crate::cel::ExprScope::Workflow)
+            {
+                issues.push(Issue::edge(
+                    &e.id,
+                    format!("Condition does not parse: {err}"),
+                ));
             }
         }
     }
