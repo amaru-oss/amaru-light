@@ -399,6 +399,13 @@ impl GuardSettings {
     pub fn checks(&self, input: GuardInput) -> bool {
         self.enabled && self.inputs.contains(&input)
     }
+
+    /// Whether the daemon runs the guard in its own process: the built-in
+    /// `amaru-guard`, whose classifier is linked into the daemon. A custom
+    /// command is spawned for each check instead.
+    pub fn in_process(&self) -> bool {
+        self.enabled && self.command == default_guard_command()
+    }
 }
 
 impl Default for GuardSettings {
