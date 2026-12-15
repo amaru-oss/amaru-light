@@ -125,11 +125,15 @@ any state -> BLOCKED (reason posted on the issue) | CANCELLED (issue closed)
 
 In `ADDRESSING_REVIEW` the agent acts on new feedback, the branch is pushed,
 and each addressed item is answered. A line comment it answers also has its
-review thread resolved (`Forge::resolve_thread`), best-effort: a failure is
-logged, not fatal. Resolved threads are no longer read, so a reviewer who
-wants to keep a conversation going — including on a thread Amaru resolved
-after explaining why the feedback does not apply — unresolves it first; the
-next poll then treats it as new feedback.
+review thread resolved (`Forge::resolve_thread`), as a signal that the
+feedback was handled. Resolving is best-effort: GitHub only lets the author
+of a pull request, or an account with write access to its repository, resolve
+a thread, so for a babysat pull request or a carried-over review on a
+contributor's fork the call is refused and only logged, and the thread stays
+open. Resolved threads are still read: a reply added to a thread — a reviewer
+following up while the agent works, or continuing after an answer — is picked
+up on the next poll, and `handled_feedback` keeps already-answered comments
+from being addressed twice.
 
 An adopted PR (`Origin::Adopted`) skips implementation:
 

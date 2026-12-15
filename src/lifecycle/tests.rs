@@ -231,6 +231,26 @@ async fn addresses_review_feedback_from_allowed_reviewers_only() {
 }
 
 #[tokio::test]
+async fn a_failed_thread_resolve_does_not_stop_the_round() {
+    // GitHub refuses to resolve a thread the bot may not touch (babysit, a
+    // carried-over review on a fork). The reply still goes out and the ticket
+    // reaches review, best-effort.
+    let fake = Fake::new("").await;
+    fake.forge.state().resolve_thread_error = Some("Resource not accessible".into());
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.handled_feedback, ["line-7"]);
+    let replies = fake.forge.state().replies.clone();
+    assert_eq!(replies, [("line-7".to_owned(), "renamed".to_owned())]);
+    // The resolve was attempted but recorded nothing: it failed and was logged.
+    assert!(fake.forge.state().resolved_threads.is_empty());
+}
+
+#[tokio::test]
 async fn poll_review_skips_already_seen_feedback() {
     let fake = Fake::new("").await;
     let ticket = drive(&fake, fake.claim(1).await).await;

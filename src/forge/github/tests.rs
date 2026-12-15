@@ -77,11 +77,11 @@ async fn collects_feedback_and_failed_checks() {
     let pr = gh.find_pr(&target, "amaru/1-x").await.unwrap().unwrap();
     assert!(calls(dir.path()).contains("head=bot:amaru/1-x"));
     let found = gh.feedback("org/app", &pr).await.unwrap();
-    // The resolved thread (PRRT_9) and the viewer's unsubmitted comment
-    // (PRRT_5, state PENDING) are left out: only the open line comment and
-    // the review and check feedback remain.
+    // The viewer's unsubmitted comment (PRRT_5, state PENDING) is left out.
+    // The resolved thread (PRRT_9) is kept: a follow-up can land in an
+    // answered thread, so `handled_feedback` drops duplicates instead.
     let ids: Vec<&str> = found.iter().map(|f| f.id.as_str()).collect();
-    assert_eq!(ids, ["review-2", "line-3", "check-7-abc"]);
+    assert_eq!(ids, ["review-2", "line-3", "line-9", "check-7-abc"]);
     assert_eq!(found[0].node_id.as_deref(), Some("PRR_2"));
     assert_eq!(found[1].path.as_deref(), Some("a.rs"));
     assert_eq!(found[1].node_id.as_deref(), Some("PRRC_3"));
@@ -89,7 +89,7 @@ async fn collects_feedback_and_failed_checks() {
     // GraphQL names a bot without the `[bot]` suffix REST uses; it is
     // restored so the author matches reviewers and the REST feedback.
     assert_eq!(found[1].author, "coderabbitai[bot]");
-    assert!(found[2].body.contains("2 failed"));
+    assert!(found[3].body.contains("2 failed"));
     // The line comments come from GraphQL (through variables), not REST.
     let log = calls(dir.path());
     assert!(log.contains("reviewThreads"));

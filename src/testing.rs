@@ -157,6 +157,9 @@ pub struct ForgeState {
     pub replies: Vec<(String, String)>,
     /// Thread node ids resolved, in order.
     pub resolved_threads: Vec<String>,
+    /// When set, `resolve_thread` fails with it, as GitHub does when the bot
+    /// may not resolve a thread.
+    pub resolve_thread_error: Option<String>,
     /// Feedback ids reacted to, in order.
     pub reactions: Vec<String>,
     /// Like `GitHub::with_pull_requests`: `issue()` takes pull request
@@ -487,7 +490,11 @@ impl Forge for FakeForge {
         Ok(())
     }
     async fn resolve_thread(&self, thread_node_id: &str) -> Result<()> {
-        self.state().resolved_threads.push(thread_node_id.into());
+        let mut state = self.state();
+        if let Some(error) = &state.resolve_thread_error {
+            bail!("{error}");
+        }
+        state.resolved_threads.push(thread_node_id.into());
         Ok(())
     }
     async fn react(&self, to: &Feedback, _: Reaction) -> Result<()> {

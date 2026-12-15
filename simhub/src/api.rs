@@ -790,6 +790,17 @@ fn resolve_review_thread(hub: &Hub, req: &Req) -> Answer {
             json!({ "errors": [{ "message": "resolveReviewThread without a threadId" }] }),
         );
     }
+    // GitHub lets you resolve a thread only if you opened the pull request or
+    // can push to its repository. Refuse otherwise, so the daemon's
+    // best-effort failure path (babysit, carried-over reviews on a fork) is
+    // exercised instead of silently succeeding.
+    if !may_resolve(&hub.lock(), &req.login, &thread_id) {
+        return (
+            StatusCode::OK,
+            json!({ "errors": [{ "type": "FORBIDDEN", "message":
+                "You must be the pull request author or have write access to resolve this thread." }] }),
+        );
+    }
     hub.lock().resolved_threads.push(thread_id.clone());
     (
         StatusCode::OK,
@@ -797,6 +808,31 @@ fn resolve_review_thread(hub: &Hub, req: &Req) -> Answer {
             "thread": { "id": thread_id, "isResolved": true },
         } } }),
     )
+}
+
+/// Whether `login` may resolve the thread `PRRT_<id>`: the pull request that
+/// holds its root line comment was opened by `login`, or `login` can push to
+/// the repository the pull request is on.
+fn may_resolve(state: &State, login: &str, thread_id: &str) -> bool {
+    let Some(root_id) = thread_id
+        .strip_prefix("PRRT_")
+        .and_then(|n| n.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    for repo in state.repos.values() {
+        for item in &repo.items {
+            let holds = item.pr.as_ref().is_some_and(|pr| {
+                pr.line_comments
+                    .iter()
+                    .any(|c| c.id == root_id && c.in_reply_to.is_none())
+            });
+            if holds {
+                return item.user.eq_ignore_ascii_case(login) || repo.can_push(login);
+            }
+        }
+    }
+    false
 }
 
 /// Merge a pull request into its base and close the issues its body closes.
