@@ -1499,6 +1499,30 @@ async fn asks_another_agent_before_giving_up_on_a_check() {
     );
 }
 
+#[tokio::test]
+async fn a_second_opinion_skips_an_agent_the_project_refuses() {
+    let fake = Fake::new("test -f second.txt").await;
+    // The other runtime's sign-in belongs to another project.
+    fake.svc
+        .store
+        .set_account_projects("default:other", &["me/elsewhere".into()])
+        .unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    // The person sees the failing check, not a refused account.
+    let reason = ticket.reason.unwrap();
+    assert!(
+        reason.contains("still fails after 3 fix rounds"),
+        "{reason}"
+    );
+    assert!(reason.contains("test -f second.txt"), "{reason}");
+    assert!(ticket.second_opinion.is_none());
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    assert!(!events.iter().any(|e| e.kind == "SECOND_OPINION"));
+    assert!(!events.iter().any(|e| e.kind == "ACCOUNT_NOT_ALLOWED"));
+    assert!(fake.turns().iter().all(|t| !t.starts_with("other ")));
+}
+
 /// A project with a `build` and a `tests` check that log each run to `log`.
 async fn logged_checks(log: &Path, tests: &str) -> Fake {
     let checks = format!(

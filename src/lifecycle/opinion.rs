@@ -9,7 +9,8 @@ use serde_json::json;
 impl Job<'_> {
     /// The agent that gives the second opinion: the project's reviewer
     /// agent when it is another one, else the first other agent that is
-    /// signed in. None when the ticket had one already, or there is none.
+    /// signed in. An agent whose account may not run on the project is
+    /// skipped. None when the ticket had one already, or there is none.
     fn second_agent(&self) -> Result<Option<String>> {
         if self.ticket.second_opinion.is_some() {
             return Ok(None);
@@ -17,10 +18,16 @@ impl Job<'_> {
         let own = self.agent()?;
         let agents = &self.svc.settings.daemon.agents;
         let reviewer = self.project.review.reviewer_agent.iter();
-        let found = reviewer
-            .chain(agents.keys())
-            .find(|a| **a != own && agents.contains_key(*a) && self.svc.sign_ins.ready(a));
-        Ok(found.cloned())
+        for a in reviewer.chain(agents.keys()) {
+            if *a == own || !agents.contains_key(a) || !self.svc.sign_ins.ready(a) {
+                continue;
+            }
+            let account = self.svc.resolve(a)?.account;
+            if self.svc.account_refusal(self.project, &account)?.is_none() {
+                return Ok(Some(a.clone()));
+            }
+        }
+        Ok(None)
     }
 
     fn second_opinion_prompt(&self, failure: &checks::Failure) -> String {
