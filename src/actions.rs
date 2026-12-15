@@ -1046,4 +1046,40 @@ mod tests {
             "expected push-access error, got: {msg}"
         );
     }
+
+    #[tokio::test]
+    async fn guidance_on_a_cancelled_ticket_reopens_it_without_the_guard() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let mut cancelled = ticket.clone();
+        cancelled.state = State::Cancelled;
+        cancelled.pr_number = Some(100);
+        cancelled.addressing_feedback = vec!["line-7".into()];
+        fake.svc.store.save(&mut cancelled).unwrap();
+        let t = guide(&fake.svc, ticket.id, "take another look", "op")
+            .await
+            .unwrap();
+        assert_eq!(t.state, State::AddressingReview);
+        let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+        assert!(stored.addressing_feedback.is_empty());
+    }
+
+    /// A ticket in a review round is driven by its job: guidance must not
+    /// save it (and bump its version under the job) to clear the guard.
+    #[tokio::test]
+    async fn guidance_during_a_review_round_leaves_the_guard_to_the_job() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let mut checking = ticket.clone();
+        checking.state = State::Checking;
+        checking.addressing_feedback = vec!["line-7".into()];
+        fake.svc.store.save(&mut checking).unwrap();
+        let before = fake.svc.store.get(ticket.id).unwrap().unwrap();
+        guide(&fake.svc, ticket.id, "also rename it", "op")
+            .await
+            .unwrap();
+        let after = fake.svc.store.get(ticket.id).unwrap().unwrap();
+        assert_eq!(after.version, before.version);
+        assert_eq!(after.addressing_feedback, ["line-7"]);
+    }
 }

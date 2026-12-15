@@ -202,6 +202,8 @@ pub struct ForgeState {
     /// front; once empty, `pr()` falls back to the stored state. It lets a
     /// test reproduce GitHub returning `mergeable: null` on a later read.
     pub mergeable_reads: Vec<Option<bool>>,
+    /// The error `pr_labels` fails with, as when GitHub cannot be reached.
+    pub pr_labels_error: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -529,6 +531,9 @@ impl Forge for FakeForge {
     }
     async fn pr_labels(&self, _: &str, pr_number: u64) -> Result<Vec<String>> {
         let state = self.state();
+        if let Some(error) = &state.pr_labels_error {
+            bail!("{error}");
+        }
         Ok(state
             .labels
             .iter()
@@ -671,6 +676,12 @@ impl Fake {
 
     pub async fn with_project(check: &str, extra: &str) -> Self {
         Self::build(check, extra, "guard: {enabled: false}\n").await
+    }
+
+    /// The daemon pushes as `login` (`bot_login`).
+    pub async fn with_bot_login(login: &str) -> Self {
+        let daemon = format!("guard: {{enabled: false}}\nbot_login: {login}\n");
+        Self::build("", "", &daemon).await
     }
 
     /// The prompt guard is on, with the given inputs. Its fake rejects any

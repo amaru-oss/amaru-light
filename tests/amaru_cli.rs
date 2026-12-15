@@ -102,3 +102,26 @@ fn cleans_worktrees_no_ticket_uses() {
     assert!(ok && text.contains("deleted 1 worktree(s)"), "{text}");
     assert!(!old.exists());
 }
+
+#[test]
+fn claim_takes_one_adoption_mode() {
+    let dir = setup();
+    let (ok, text) = amaru(dir.path(), &["claim", "--help"]);
+    assert!(
+        ok && text.contains("--babysit") && text.contains("--takeover"),
+        "{text}"
+    );
+    let (ok, text) = amaru(
+        dir.path(),
+        &["claim", "me/app#1", "--babysit", "--takeover"],
+    );
+    assert!(!ok && text.contains("cannot be used with"), "{text}");
+    // Either mode alone parses: the claim then fails on the reference.
+    for mode in ["--babysit", "--takeover"] {
+        let (ok, text) = amaru(dir.path(), &["claim", "other/repo#1", mode]);
+        assert!(
+            !ok && text.contains("not a configured project"),
+            "{mode}: {text}"
+        );
+    }
+}
