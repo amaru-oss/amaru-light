@@ -56,6 +56,11 @@ const SCREENS: Screen[] = [
     setup: (page) => openClaimDialog(page, 'acme/widgets#210'),
   },
   {
+    name: 'claim-adopt-issue',
+    path: '/',
+    setup: (page) => openClaimDialog(page, 'acme/widgets#211'),
+  },
+  {
     name: 'claim-existing-pr',
     path: '/',
     setup: (page) => openClaimDialog(page, 'acme/widgets#201'),
@@ -69,6 +74,11 @@ const SCREENS: Screen[] = [
     name: 'claim-external',
     path: '/',
     setup: (page) => openClaimDialog(page, 'acme/widgets#260'),
+  },
+  {
+    name: 'claim-external-edits',
+    path: '/',
+    setup: (page) => openClaimDialog(page, 'acme/widgets#261'),
   },
 ]
 

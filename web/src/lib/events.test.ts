@@ -171,3 +171,10 @@ it('names the profile, its runtime and the resource versions a turn used', () =>
   expect(v.text).toBe('Profile Rev (role code-reviewer) on claude · opus · default sign-in')
   expect(v.detail).toBe('Resources: review v2 (skill)')
 })
+
+it('names the feedback a stalled review is stuck on', () => {
+  const v = describe(event('REVIEW_STALLED', { feedback: ['line-7', 'conflict-abc'] }))
+  expect(v).toMatchObject({ tone: 'bad', kind: 'review stalled' })
+  expect(v.text).toContain('line-7, conflict-abc')
+  expect(v.code).toBeUndefined()
+})

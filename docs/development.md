@@ -31,10 +31,24 @@ launcher from `packaging/`, `packaging/INSTALL.md` and `README.md`.
 
 ### The prompt guard
 
-`cargo build -p amaru-guard` downloads a prebuilt ONNX Runtime for the
-target. Where the build cannot download it, build with
+The guard's classifier is linked into the daemon as well as built as the
+`amaru-guard` binary, so building either `amaru` or `amaru-guard` downloads
+a prebuilt ONNX Runtime for the target (the default `download-binaries`
+feature of both crates). Where the build cannot download it, build with
 `--no-default-features --features load-dynamic` and point `ORT_DYLIB_PATH`
-at a `libonnxruntime.so` 1.20 at run time.
+at a `libonnxruntime.so` 1.20 at run time:
+
+```sh
+cargo build -p amaru-light --no-default-features --features load-dynamic
+cargo build -p amaru-guard --no-default-features --features load-dynamic
+# Tests: both crates at once, with the features of each.
+cargo test -p amaru-light -p amaru-guard --no-default-features \
+  --features amaru-light/load-dynamic,amaru-guard/load-dynamic
+```
+
+Tests that need a model use the guard crate's stand-in
+(`amaru_guard::stand_in`, feature `stand-in`): a tiny ONNX graph and
+tokenizer that run in the real ONNX Runtime without the model download.
 
 ## Check a change
 

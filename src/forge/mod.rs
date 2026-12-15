@@ -111,6 +111,11 @@ pub struct Feedback {
     /// GitHub's global id of the review or comment, used to react to it.
     #[serde(default)]
     pub node_id: Option<String>,
+    /// The `PRRT_...` review-thread node id, set for `LineComment` items so
+    /// the thread can be resolved once the feedback is addressed. `None` for
+    /// every other kind.
+    #[serde(default)]
+    pub thread_node_id: Option<String>,
     /// The pull request it was left on, when that is not the one the ticket
     /// tracks: a takeover carries over the review its original pull request
     /// still waits on, and answers it there.
@@ -175,9 +180,21 @@ pub struct ResolvedRef {
     /// it can babysit it; any of them can be taken over.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub can_adopt: bool,
-    /// True when the PR author is not the account the daemon pushes as.
+    /// True on positive evidence that adopting is *not* the daemon's own work,
+    /// so the babysit-or-takeover choice is real: for a pull request, its author
+    /// is known to differ from the account the daemon pushes as; for an issue,
+    /// at least one of its existing pull requests lives outside the daemon's own
+    /// repository. Drives the info box, not whether to hide the selector.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub external: bool,
+    /// True on positive evidence that adopting *is* the daemon's own work, so
+    /// babysit is implicit and the selector is hidden: for a pull request, its
+    /// author is known to match the daemon's account; for an issue, it has
+    /// existing pull requests and all of them are on the daemon's own
+    /// repository. Stays false when ownership cannot be determined, so the
+    /// dialog keeps the selector (and the takeover escape) in that case.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
     /// Whether repo maintainers can push to the PR's head branch.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub maintainer_can_modify: bool,
@@ -288,6 +305,11 @@ pub trait Forge: Send + Sync {
     async fn feedback(&self, repo: &str, pr: &PullRequest) -> Result<Vec<Feedback>>;
     /// Answer feedback: in its thread for line comments, otherwise on the PR.
     async fn reply(&self, repo: &str, pr: u64, to: &Feedback, body: &str) -> Result<()>;
+    /// Resolve a review thread once its feedback is addressed. The default
+    /// does nothing, for forges with no review threads.
+    async fn resolve_thread(&self, _thread_node_id: &str) -> Result<()> {
+        Ok(())
+    }
     /// Put an emoji on a review or comment. Reacting twice with the same
     /// emoji leaves one reaction.
     async fn react(&self, to: &Feedback, reaction: Reaction) -> Result<()>;

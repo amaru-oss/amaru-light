@@ -656,18 +656,35 @@ fn search(hub: &Hub, req: &Req) -> Answer {
     })
 }
 
-/// Only the `addReaction` mutation, the one GraphQL call Amaru makes.
+/// The GraphQL calls Amaru makes: `addReaction`, the `reviewThreads` query
+/// and the `resolveReviewThread` mutation.
 fn graphql(hub: &Hub, req: &Req) -> Answer {
     let query = req.field("query");
+    if query.contains("addReaction") {
+        add_reaction(hub, req, &query)
+    } else if query.contains("reviewThreads") {
+        review_threads(hub, req)
+    } else if query.contains("resolveReviewThread") {
+        resolve_review_thread(hub, req)
+    } else {
+        hub.lock().unknown.push(format!("POST /graphql {query}"));
+        (
+            StatusCode::OK,
+            json!({ "errors": [{ "message": "simhub does not know this query" }] }),
+        )
+    }
+}
+
+fn add_reaction(hub: &Hub, req: &Req, query: &str) -> Answer {
     let subject = req.body["variables"]["id"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    if !query.contains("addReaction") || subject.is_empty() {
+    if subject.is_empty() {
         hub.lock().unknown.push(format!("POST /graphql {query}"));
         return (
             StatusCode::OK,
-            json!({ "errors": [{ "message": "simhub only knows addReaction" }] }),
+            json!({ "errors": [{ "message": "addReaction without an id" }] }),
         );
     }
     let content = query
@@ -682,6 +699,140 @@ fn graphql(hub: &Hub, req: &Req) -> Answer {
         StatusCode::OK,
         json!({ "data": { "addReaction": { "reaction": { "content": content } } } }),
     )
+}
+
+/// Answer a `reviewThreads` query: the pull request's line comments grouped
+/// into threads, each with its `PRRT_` node id and whether it is resolved,
+/// as GitHub reports it; the daemon reads resolved threads too. The owner, name
+/// and number come through GraphQL variables, as the daemon sends them.
+fn review_threads(hub: &Hub, req: &Req) -> Answer {
+    let vars = &req.body["variables"];
+    let repo = format!(
+        "{}/{}",
+        vars["owner"].as_str().unwrap_or_default(),
+        vars["name"].as_str().unwrap_or_default()
+    );
+    let number = vars["number"]
+        .as_u64()
+        .or_else(|| vars["number"].as_str().and_then(|n| n.parse().ok()));
+    let state = hub.lock();
+    let pr = number
+        .and_then(|n| state.repo(&repo).and_then(|r| r.item(n)))
+        .and_then(|i| i.pr.clone());
+    let pull = pr.map(
+        |pr| json!({ "reviewThreads": { "nodes": thread_nodes(&pr, &state.resolved_threads) } }),
+    );
+    (
+        StatusCode::OK,
+        json!({ "data": { "repository": { "pullRequest": pull } } }),
+    )
+}
+
+/// The pull request's line comments as review threads: a root comment (no
+/// `in_reply_to`), its replies, and whether the thread is resolved.
+fn thread_nodes(pr: &Pr, resolved: &[String]) -> Vec<Value> {
+    pr.line_comments
+        .iter()
+        .filter(|c| c.in_reply_to.is_none())
+        .map(|root| {
+            let thread_id = format!("PRRT_{}", root.id);
+            let comments: Vec<Value> = std::iter::once(root)
+                .chain(
+                    pr.line_comments
+                        .iter()
+                        .filter(|c| c.in_reply_to == Some(root.id)),
+                )
+                .map(thread_comment_json)
+                .collect();
+            json!({
+                "id": thread_id.clone(),
+                "isResolved": resolved.contains(&thread_id),
+                "comments": { "nodes": comments },
+            })
+        })
+        .collect()
+}
+
+/// A line comment as the `reviewThreads` query returns it: `databaseId` is
+/// the REST id, `id` the `PRRC_` node id. GraphQL names a bot without the
+/// `[bot]` suffix REST uses and reports it as `__typename: "Bot"`, so a user
+/// stored as `name[bot]` is split back into that shape; `state` defaults to
+/// `SUBMITTED` unless the test marks the comment `PENDING`.
+fn thread_comment_json(c: &Comment) -> Value {
+    let (login, typename) = match c.user.strip_suffix("[bot]") {
+        Some(name) => (name, "Bot"),
+        None => (c.user.as_str(), "User"),
+    };
+    json!({
+        "databaseId": c.id,
+        "id": format!("PRRC_{}", c.id),
+        "body": c.body,
+        "path": c.path,
+        "line": c.line,
+        "state": c.state.as_deref().unwrap_or("SUBMITTED"),
+        "author": { "__typename": typename, "login": login },
+    })
+}
+
+/// Record a `resolveReviewThread` mutation and answer as GitHub does. The
+/// thread id comes through a GraphQL variable, as the daemon sends it.
+fn resolve_review_thread(hub: &Hub, req: &Req) -> Answer {
+    let thread_id = req.body["variables"]["threadId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if thread_id.is_empty() {
+        hub.lock()
+            .unknown
+            .push(format!("POST /graphql {}", req.field("query")));
+        return (
+            StatusCode::OK,
+            json!({ "errors": [{ "message": "resolveReviewThread without a threadId" }] }),
+        );
+    }
+    // GitHub lets you resolve a thread only if you opened the pull request or
+    // can push to its repository. Refuse otherwise, so the daemon's
+    // best-effort failure path (babysit, carried-over reviews on a fork) is
+    // exercised instead of silently succeeding.
+    if !may_resolve(&hub.lock(), &req.login, &thread_id) {
+        return (
+            StatusCode::OK,
+            json!({ "errors": [{ "type": "FORBIDDEN", "message":
+                "You must be the pull request author or have write access to resolve this thread." }] }),
+        );
+    }
+    hub.lock().resolved_threads.push(thread_id.clone());
+    (
+        StatusCode::OK,
+        json!({ "data": { "resolveReviewThread": {
+            "thread": { "id": thread_id, "isResolved": true },
+        } } }),
+    )
+}
+
+/// Whether `login` may resolve the thread `PRRT_<id>`: the pull request that
+/// holds its root line comment was opened by `login`, or `login` can push to
+/// the repository the pull request is on.
+fn may_resolve(state: &State, login: &str, thread_id: &str) -> bool {
+    let Some(root_id) = thread_id
+        .strip_prefix("PRRT_")
+        .and_then(|n| n.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    for repo in state.repos.values() {
+        for item in &repo.items {
+            let holds = item.pr.as_ref().is_some_and(|pr| {
+                pr.line_comments
+                    .iter()
+                    .any(|c| c.id == root_id && c.in_reply_to.is_none())
+            });
+            if holds {
+                return item.user.eq_ignore_ascii_case(login) || repo.can_push(login);
+            }
+        }
+    }
+    false
 }
 
 /// Merge a pull request into its base and close the issues its body closes.

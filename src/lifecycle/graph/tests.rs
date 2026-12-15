@@ -197,6 +197,83 @@ async fn a_condition_branches_on_checked_outputs() {
 }
 
 #[tokio::test]
+async fn a_prior_step_output_fills_a_later_contract_template() {
+    let fake = Fake::new("").await;
+    let flow = json!({
+        "start": "a",
+        "nodes": [
+            agent("a", &json!({"outputs": [{"name": "plan", "type": "text", "required": true}]})),
+            agent("b", &json!({"contract": {"objective": "Implement this plan: {{a.plan}}"}})),
+            end("done", "success")
+        ],
+        "edges": [edge("a", "b"), edge("b", "done")]
+    });
+    fake.step_results(&[
+        r#"{"contract":2,"outcome":"completed","summary":"Planned","outputs":{"plan":"first do X, then Y"}}"#,
+        r#"{"contract":2,"outcome":"completed","summary":"Built it"}"#,
+    ]);
+    let ticket = run_flow(&fake, &flow).await;
+    assert_eq!(ticket.state, State::Done);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("Implement this plan: first do X, then Y"));
+}
+
+#[tokio::test]
+async fn a_looped_step_fills_a_later_contract_with_its_latest_output() {
+    let fake = Fake::new("").await;
+    let a = json!({"max_visits": 2, "outputs": [
+        {"name": "plan", "type": "text", "required": true},
+        {"name": "verdict", "type": "choice", "options": ["ok", "redo"], "required": true}]});
+    let flow = json!({
+        "start": "a",
+        "nodes": [
+            agent("a", &a),
+            {"id": "check", "name": "Check", "kind": "condition"},
+            agent("b", &json!({"contract": {"objective": "Implement this plan: {{a.plan}}"}})),
+            end("done", "success")
+        ],
+        "edges": [edge("a", "check"), edge("check", "b"), edge("b", "done"),
+                  {"id": "redo", "from": "check", "to": "a",
+                   "when": {"test": {"path": "a.verdict", "op": "eq", "value": "redo"}}}]
+    });
+    fake.step_results(&[
+        r#"{"contract":2,"outcome":"completed","summary":"Planned","outputs":{"plan":"first plan","verdict":"redo"}}"#,
+        r#"{"contract":2,"outcome":"completed","summary":"Replanned","outputs":{"plan":"second plan","verdict":"ok"}}"#,
+        r#"{"contract":2,"outcome":"completed","summary":"Built it"}"#,
+    ]);
+    let ticket = run_flow(&fake, &flow).await;
+    assert_eq!(ticket.state, State::Done);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[2].contains("Implement this plan: second plan"));
+    assert!(!prompts[2].contains("first plan"));
+}
+
+#[tokio::test]
+async fn an_unfilled_output_placeholder_stays_in_the_prompt() {
+    let fake = Fake::new("").await;
+    let flow = json!({
+        "start": "a",
+        "nodes": [
+            agent("a", &json!({})),
+            agent("b", &json!({"contract": {"objective": "Implement: {{missing.plan}}"}})),
+            end("done", "success")
+        ],
+        "edges": [edge("a", "b"), edge("b", "done")]
+    });
+    fake.step_results(&[
+        r#"{"contract":2,"outcome":"completed","summary":"Looked"}"#,
+        r#"{"contract":2,"outcome":"completed","summary":"Built it"}"#,
+    ]);
+    let ticket = run_flow(&fake, &flow).await;
+    assert_eq!(ticket.state, State::Done);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("Implement: {{missing.plan}}"));
+}
+
+#[tokio::test]
 async fn an_output_still_missing_after_the_challenges_fails_the_step() {
     let fake = Fake::new("").await;
     let flow = json!({
@@ -442,6 +519,7 @@ fn feedback(id: &str) -> crate::forge::Feedback {
         path: Some("feature.txt".into()),
         line: Some(1),
         node_id: Some(format!("node-{id}")),
+        thread_node_id: Some(format!("PRRT-{id}")),
         on_pr: None,
     }
 }
@@ -514,6 +592,8 @@ async fn the_default_workflow_addresses_review_feedback_and_publishes_again() {
     assert_eq!(ticket.handled_feedback, ["line-7"]);
     let replies = fake.forge.state().replies.clone();
     assert_eq!(replies, [("line-7".to_owned(), "renamed".to_owned())]);
+    // The workflow path resolves the answered thread, like the default path.
+    assert_eq!(fake.forge.state().resolved_threads, ["PRRT-line-7"]);
     assert_ne!(branch_head(&fake, &branch).await, first);
     let last = fake.forge.state().comments.last().unwrap().1.clone();
     assert!(last.starts_with("Amaru addressed the latest feedback"));

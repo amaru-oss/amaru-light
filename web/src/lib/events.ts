@@ -120,6 +120,13 @@ export function describe(e: TicketEvent): EventView {
       return v('bad', `Agent ${str(p.agent)} is not signed in`, { detail: str(p.detail) })
     case 'CHECKS_SKIPPED':
       return v('quiet', 'Skipped the checks, as the operator asked')
+    case 'REVIEW_STALLED': {
+      const ids = Array.isArray(p.feedback) ? p.feedback.map(str) : []
+      return v(
+        'bad',
+        `The same review feedback is still open after the last round${ids.length ? `: ${ids.join(', ')}` : ''}`,
+      )
+    }
     case 'WAITING':
       return v('state', str(p.reason), { markdown: true })
     case 'AGENT_TEXT':
