@@ -186,7 +186,7 @@ function MethodStep({
   )
 }
 
-function KeyStep({ account }: { account: Account }) {
+function KeyStep({ account, onSent }: { account: Account; onSent: () => void }) {
   const login = useLogin(account.id)
   const [key, setKey] = useState('')
   return (
@@ -197,7 +197,10 @@ function KeyStep({ account }: { account: Account }) {
         login.mutate(
           { path: '', body: { key: key.trim() } },
           {
-            onSuccess: () => setKey(''),
+            onSuccess: () => {
+              setKey('')
+              onSent()
+            },
             onError: (err) => toast.error('Could not sign in with the key', errorText(err)),
           },
         )
@@ -228,14 +231,30 @@ function KeyStep({ account }: { account: Account }) {
   )
 }
 
+/** Whether the sign-in is over and worked. With a key, only once a key was
+ *  sent from this step: a signed-in account opened for a new key keeps the
+ *  key field until the new one is in. */
+function signInDone(
+  signedIn: boolean | null | undefined,
+  running: boolean | undefined,
+  mode: SignInMethod,
+  sent: boolean,
+) {
+  return signedIn === true && !running && (mode !== 'api_key' || sent)
+}
+
 /** The last step: the sign-in running, then whether it worked. */
 function SignInStep({
   account,
   mode = account.method ?? 'browser',
+  sent,
+  onSent,
   later = 'Close this and sign it in later from its row if you need to.',
 }: {
   account: Account
   mode?: SignInMethod
+  sent: boolean
+  onSent: () => void
   later?: string
 }) {
   const view = useQuery(loginQuery(account.id, account.login)).data
@@ -248,7 +267,7 @@ function SignInStep({
       { onError: (e) => toast.error('Could not start the sign-in', errorText(e)) },
     )
 
-  if (status.data?.signed_in === true && !view?.running) {
+  if (signInDone(status.data?.signed_in, view?.running, mode, sent)) {
     return (
       <div className="flex flex-col items-center gap-1.5 rounded-md bg-secondary p-4 text-center">
         <CircleCheck className="size-7 text-success" aria-hidden="true" />
@@ -261,7 +280,12 @@ function SignInStep({
   }
   return (
     <div className="flex flex-col gap-3">
-      {mode === 'api_key' && !view?.running ? <KeyStep account={account} /> : null}
+      {mode === 'api_key' && !view?.running && status.data?.signed_in === true ? (
+        <p className="text-body-sm text-muted-foreground">
+          {account.name} is signed in. A new key replaces the one it uses.
+        </p>
+      ) : null}
+      {mode === 'api_key' && !view?.running ? <KeyStep account={account} onSent={onSent} /> : null}
       {view ? (
         <Session
           title={mode === 'api_key' ? 'Signing in with the key' : 'Signing in'}
@@ -302,12 +326,14 @@ export function AccountWizard({
   const [name, setName] = useState('')
   const [method, setMethod] = useState<SignInMethod>('browser')
   const [account, setAccount] = useState<Account | null>(null)
+  const [sent, setSent] = useState(false)
   const create = useCreateAccount()
   const login = useLogin(account?.id ?? '')
-  const signedIn = useQuery({
+  const status = useQuery({
     ...accountStatusQuery(account?.id ?? '', false),
     enabled: false,
   }).data?.signed_in
+  const signedIn = signInDone(status, false, method, sent)
   const picked = runtimes.find((r) => r.name === runtime)
 
   const createAndSignIn = async () => {
@@ -317,8 +343,9 @@ export function AccountWizard({
       setAccount(made)
       setStep(2)
       if (method === 'browser' && made.login_command) {
+        // `login` was made before `made` existed: name the account here.
         login.mutate(
-          { path: '' },
+          { account: made.id, path: '' },
           { onError: (e) => toast.error('Could not start the sign-in', errorText(e)) },
         )
       }
@@ -356,6 +383,9 @@ export function AccountWizard({
           ) : account ? (
             <SignInStep
               account={account}
+              mode={method}
+              sent={sent}
+              onSent={() => setSent(true)}
               later="The account is saved. Close this and sign it in later from its row if you need to."
             />
           ) : null}
@@ -423,7 +453,8 @@ export function SignInDialog({
   const view = useQuery(loginQuery(account.id, account.login)).data
   const signedIn = useQuery({ ...accountStatusQuery(account.id, false), enabled: false }).data
     ?.signed_in
-  const done = signedIn === true && !view?.running
+  const [sent, setSent] = useState(false)
+  const done = signInDone(signedIn, view?.running, mode, sent)
   return (
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto">
@@ -436,6 +467,8 @@ export function SignInDialog({
         <SignInStep
           account={account}
           mode={mode}
+          sent={sent}
+          onSent={() => setSent(true)}
           later="Closing stops nothing: a running sign-in goes on, and its row shows “signing in…” with Continue sign-in."
         />
         <DialogFooter className="sm:justify-between">
