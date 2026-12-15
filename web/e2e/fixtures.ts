@@ -91,6 +91,15 @@ const project: Project = {
   source: 'web',
 }
 
+/** A project the daemon file declares: its settings are read-only here. */
+const FILE_REPO = 'acme/gadgets'
+const fileProject: Project = {
+  ...project,
+  repo: FILE_REPO,
+  settings: { ...project.settings, repo: FILE_REPO },
+  source: 'file',
+}
+
 const TERMINAL: TicketState[] = ['DONE', 'CANCELLED']
 const QUIET: TicketState[] = ['QUEUED', 'WAITING', 'AWAITING_REVIEW', 'BLOCKED', ...TERMINAL]
 
@@ -99,7 +108,7 @@ const info: Info = {
   poll_interval_seconds: 60,
   max_parallel: 2,
   bot_login: 'amaru-bot',
-  projects: [project],
+  projects: [project, fileProject],
   agents: { claude: { ready: true, detail: 'signed in', checked_at: at(5) } },
   agent_names: ['claude'],
   agent_options: [agent],
@@ -137,7 +146,7 @@ const info: Info = {
   },
   sources: {
     file: 'amaru.yaml',
-    projects: [REPO],
+    projects: [FILE_REPO],
     runtimes: ['claude'],
     policy: [],
     overridden: [],

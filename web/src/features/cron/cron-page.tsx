@@ -93,7 +93,7 @@ function JobRow({ job }: { job: CronJob }) {
             variant="ghost"
             size="icon-sm"
             onClick={now.run}
-            disabled={now.busy || !job.enabled}
+            disabled={now.busy}
             aria-label={`Run ${job.name} now`}
           >
             <RefreshCw />

@@ -325,12 +325,25 @@ export function useDefaultAgent() {
   })
 }
 
+/** Start, feed or stop an account's sign-in. `account` in the call wins over
+ *  `id`, for an account made in the same event handler, before the render
+ *  that would give the hook its id. */
 export function useLogin(id: string) {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: ({ path, body }: { path: '' | '/input' | '/cancel'; body?: unknown }) =>
-      api.post<LoginView>(`${accountPath(id)}/login${path}`, body),
-    onSuccess: (view) => client.setQueryData(keys.login(id), view),
+    mutationFn: async ({
+      account = id,
+      path,
+      body,
+    }: {
+      account?: string
+      path: '' | '/input' | '/cancel'
+      body?: unknown
+    }) => ({
+      account,
+      view: await api.post<LoginView>(`${accountPath(account)}/login${path}`, body),
+    }),
+    onSuccess: ({ account, view }) => client.setQueryData(keys.login(account), view),
   })
 }
 

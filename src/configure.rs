@@ -8,6 +8,7 @@
 
 use crate::{
     agents::InUse,
+    db::AgentScope,
     lifecycle::Services,
     scheduler::log,
     settings::{AgentSettings, DriverKind, Policy, ProjectSettings},
@@ -187,6 +188,10 @@ pub fn delete_runtime(svc: &Services, name: &str) -> Result<()> {
 
 /// Create or change a project set on the web page. `create` refuses a
 /// repository that is already a project; otherwise it must be one.
+///
+/// A change of the project's `agent` also drops the agent chosen for the
+/// project (`/api/projects/agent`, `amaru default-agent`): that choice wins
+/// over `agent`, so keeping it would make the change do nothing.
 pub fn save_project(svc: &Services, project: &ProjectSettings, create: bool) -> Result<()> {
     let settings = &svc.settings;
     let repo = &project.repo;
@@ -198,16 +203,20 @@ pub fn save_project(svc: &Services, project: &ProjectSettings, create: bool) -> 
     let stored = svc
         .store
         .projects()?
-        .iter()
-        .any(|p| p.repo.eq_ignore_ascii_case(repo));
-    if create && (stored || settings.project(repo).is_some()) {
+        .into_iter()
+        .find(|p| p.repo.eq_ignore_ascii_case(repo));
+    if create && (stored.is_some() || settings.project(repo).is_some()) {
         bail!(InUse(format!("{repo} is already a project")));
     }
-    if !create && !stored {
+    if !create && stored.is_none() {
         bail!("{repo} was not set up on the web page");
     }
     settings.validate_project(project)?;
     svc.store.save_project(project)?;
+    if stored.is_some_and(|before| before.agent != project.agent) {
+        svc.store
+            .choose_agent(&AgentScope::Project(repo.clone()), None)?;
+    }
     log(&format!("settings: project {repo} saved from the web page"));
     Ok(())
 }

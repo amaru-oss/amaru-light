@@ -60,11 +60,14 @@ export const secretsQuery = queryOptions({
 })
 
 /** A stored change can alter anything the page shows about the daemon. */
-function refreshConfig(client: QueryClient) {
-  for (const key of [keys.info, keys.runtimes, keys.accounts, keys.profiles, configKeys.setup]) {
+/** Refetch what a settings change touches. Resolves once `/api/info` has
+ *  refetched, so a mutation that returns it ends with the page up to date. */
+function refreshConfig(client: QueryClient): Promise<void> {
+  for (const key of [keys.runtimes, keys.accounts, keys.profiles, configKeys.setup]) {
     void client.invalidateQueries({ queryKey: key })
   }
   void client.invalidateQueries({ queryKey: configKeys.checks })
+  return client.invalidateQueries({ queryKey: keys.info })
 }
 
 export function useCompleteSetup() {
@@ -122,7 +125,7 @@ export function useSavePolicy() {
     mutationFn: (policy: Policy) => api.put<PolicyView>('/api/settings/policy', policy),
     onSuccess: (view) => {
       client.setQueryData(configKeys.policy, view)
-      refreshConfig(client)
+      void refreshConfig(client)
     },
   })
 }
@@ -134,7 +137,7 @@ export function useSetSecret() {
       api.put<{ name: string }>(`/api/secrets/${enc(name)}`, { value }),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: configKeys.secrets })
-      refreshConfig(client)
+      void refreshConfig(client)
     },
   })
 }
@@ -145,7 +148,7 @@ export function useDeleteSecret() {
     mutationFn: (name: string) => api.delete<Deleted>(`/api/secrets/${enc(name)}`),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: configKeys.secrets })
-      refreshConfig(client)
+      void refreshConfig(client)
     },
   })
 }

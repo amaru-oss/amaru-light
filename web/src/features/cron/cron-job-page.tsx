@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/components/ui/toast'
+import { ApiError } from '@/lib/api/client'
 import { cronJobQuery, cronLogsQuery, useDeleteCronJob } from '@/lib/api/queries'
 import type { CronJob, CronLog } from '@/lib/api/types'
 import { elapsed, relative } from '@/lib/format'
@@ -149,7 +150,11 @@ function Runs({ job, run, onRun }: { job: CronJob; run?: number; onRun: (id: num
   else if (!shown)
     body = (
       <EmptyState icon={History} title="Not run yet">
-        {job.next_run ? `It runs next ${nextRunText(job.next_run)}.` : 'It is paused.'}
+        {job.next_run
+          ? `It runs next ${nextRunText(job.next_run)}.`
+          : job.enabled
+            ? 'Its schedule never comes round; run it by hand.'
+            : 'It is paused; run it by hand.'}
       </EmptyState>
     )
   else
@@ -212,7 +217,7 @@ function Actions({ job }: { job: CronJob }) {
     })
   return (
     <div className="flex flex-wrap gap-2">
-      <Button onClick={now.run} disabled={now.busy || !job.enabled}>
+      <Button onClick={now.run} disabled={now.busy}>
         <Play />
         Run now
       </Button>
@@ -254,19 +259,24 @@ export function CronJobPage({
 }) {
   const job = useQuery(cronJobQuery(id))
   if (job.isError && !job.data) {
+    const missing = job.error instanceof ApiError && job.error.status === 404
     return (
       <>
         <PageHeader
           title="Cron job"
           crumbs={[{ label: 'Cron', to: '/cron' }, { label: `#${id}` }]}
         />
-        <Card>
-          <EmptyState icon={CalendarX} title="This cron job does not exist">
-            <Link to="/cron" className="text-primary hover:underline">
-              Back to Cron
-            </Link>
-          </EmptyState>
-        </Card>
+        {missing ? (
+          <Card>
+            <EmptyState icon={CalendarX} title="This cron job does not exist">
+              <Link to="/cron" className="text-primary hover:underline">
+                Back to Cron
+              </Link>
+            </EmptyState>
+          </Card>
+        ) : (
+          <ErrorState error={job.error} retry={() => void job.refetch()} />
+        )}
       </>
     )
   }

@@ -54,15 +54,23 @@ function days(field: string): string {
   return `on ${names.join(', ')}`
 }
 
+/** The N of `*\/N` when the runs it gives are N apart all round: the daemon
+ *  runs at the multiples of N, so `*\/90` minutes is minute 0 only and `*\/7`
+ *  leaves a gap of 4 at the top of the hour. */
+function evenStep(field: string, size: number): string | null {
+  const step = /^\*\/(\d+)$/.exec(field)?.[1]
+  return step && size % Number(step) === 0 ? step : null
+}
+
 /** The time part: "at 03:00", "every 15 minutes", "every hour at :30". */
 function time(minute: string, hour: string): string | null {
   if (plain(minute) && plain(hour)) return `at ${pad(hour)}:${pad(minute)}`
   if (minute === '*' && hour === '*') return 'every minute'
-  const step = /^\*\/(\d+)$/.exec(minute)
-  if (step && hour === '*') return `every ${step[1]} minutes`
+  const step = evenStep(minute, 60)
+  if (step && hour === '*') return `every ${step} minutes`
   if (plain(minute) && hour === '*') return `every hour at :${pad(minute)}`
-  const hstep = /^\*\/(\d+)$/.exec(hour)
-  if (plain(minute) && hstep) return `every ${hstep[1]} hours at :${pad(minute)}`
+  const hstep = evenStep(hour, 24)
+  if (plain(minute) && hstep) return `every ${hstep} hours at :${pad(minute)}`
   return null
 }
 

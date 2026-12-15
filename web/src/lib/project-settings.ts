@@ -77,6 +77,8 @@ export function settingsProblem(p: ProjectSettings): string | null {
   if (!isRepo(p.repo)) return 'The repository is owner/name.'
   if (!p.base_branch.trim()) return 'Give a base branch.'
   if (p.fork !== null && !isRepo(p.fork)) return 'The fork is owner/name, or empty.'
+  if (p.fork !== null && p.fork.toLowerCase() === p.repo.trim().toLowerCase())
+    return 'The fork is another repository than this one.'
   if (!p.agent) return 'Choose an agent.'
   if (p.tickets_from !== null) {
     if (!isRepo(p.tickets_from)) return 'The ticket repository is owner/name.'
