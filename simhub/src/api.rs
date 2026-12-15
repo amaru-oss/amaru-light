@@ -702,8 +702,8 @@ fn add_reaction(hub: &Hub, req: &Req, query: &str) -> Answer {
 }
 
 /// Answer a `reviewThreads` query: the pull request's line comments grouped
-/// into threads, each with its `PRRT_` node id. A thread already resolved is
-/// marked so, as GitHub does, so the daemon leaves it out. The owner, name
+/// into threads, each with its `PRRT_` node id and whether it is resolved,
+/// as GitHub reports it; the daemon reads resolved threads too. The owner, name
 /// and number come through GraphQL variables, as the daemon sends them.
 fn review_threads(hub: &Hub, req: &Req) -> Answer {
     let vars = &req.body["variables"];

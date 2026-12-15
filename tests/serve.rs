@@ -509,6 +509,10 @@ async fn reads_a_follow_up_added_to_an_answered_thread() {
         .any(|p| p.contains("Also rename the file"));
     assert!(reached, "the follow-up reached the agent");
     world.wait_for(number, "AWAITING_REVIEW").await;
+    // The premise: the first round resolved the thread the follow-up is in,
+    // so the test still covers reading a resolved thread.
+    let threads = world.hub.resolved_threads();
+    assert!(threads.contains(&format!("PRRT_{on_line}")), "{threads:?}");
     check_invariants(&world);
 }
 
