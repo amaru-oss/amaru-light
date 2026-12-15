@@ -200,7 +200,7 @@ export function SourceFields({
     ...new Set([
       ...(secrets?.secrets.map((s) => s.name) ?? []),
       ...(secrets?.suggested.map((s) => s.name) ?? []),
-      ...(p.jira ? [p.jira.token_env] : []),
+      ...(p.jira?.token_env ? [p.jira.token_env] : []),
     ]),
   ]
   const isSet = (name: string) =>
@@ -300,6 +300,7 @@ export function SourceFields({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
+                  <SelectItem value={NO_SECRET}>No token</SelectItem>
                   {names.map((n) => (
                     <SelectItem key={n} value={n}>
                       {n} · {isSet(n) ? 'set' : 'not set'}
