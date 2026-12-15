@@ -83,6 +83,42 @@ async fn add_project(app: &axum::Router) {
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
+/// The agent new tickets of `me/web` get, as the page shows it.
+async fn web_agent(app: &axum::Router) -> String {
+    let (_, info) = call(app, get("/api/info")).await;
+    let web = info["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["repo"] == "me/web")
+        .unwrap();
+    web["agent"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_new_project_agent_replaces_the_one_chosen_for_it() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let runtime = json!({"name": "codex", "driver": "codex"});
+    let (status, body) = call(&app, post("/api/runtimes", &runtime.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    add_project(&app).await;
+    let choose = json!({"repo": "me/web", "agent": "claude"});
+    let (status, body) = call(&app, post("/api/projects/agent", &choose.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(web_agent(&app).await, "claude");
+    // Saving other settings keeps the choice.
+    let same = json!({"repo": "me/web", "agent": "codex", "intake": {"labels": ["amaru", "more"]}});
+    let (status, body) = call(&app, put("/api/projects/me/web", &same.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(web_agent(&app).await, "claude");
+    // A new agent replaces it.
+    let other = json!({"repo": "me/web", "agent": "other", "intake": {"labels": ["amaru"]}});
+    let (status, body) = call(&app, put("/api/projects/me/web", &other.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(web_agent(&app).await, "other");
+}
+
 #[tokio::test]
 async fn rejects_invalid_projects() {
     let fake = Fake::new("").await;

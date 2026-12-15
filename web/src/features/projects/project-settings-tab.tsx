@@ -109,7 +109,12 @@ const AREAS: {
 
 const TITLE = Object.fromEntries(AREAS.map((a) => [a.key, a.title])) as Record<Area, string>
 
-function fields(area: SectionKey, props: FieldsProps, options: AgentOption[]): ReactNode {
+function fields(
+  area: SectionKey,
+  props: FieldsProps,
+  options: AgentOption[],
+  project: Project,
+): ReactNode {
   switch (area) {
     case 'repository':
       return <RepositoryFields {...props} fixedRepo />
@@ -118,7 +123,13 @@ function fields(area: SectionKey, props: FieldsProps, options: AgentOption[]): R
     case 'intake':
       return <IntakeFields {...props} />
     case 'agent':
-      return <AgentFields {...props} options={options} />
+      return (
+        <AgentFields
+          {...props}
+          options={options}
+          chosen={project.agent !== project.settings.agent ? project.agent : undefined}
+        />
+      )
     case 'checks':
       return <ChecksFields {...props} />
     case 'review':
@@ -256,7 +267,7 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
                 }
               />
             ) : (
-              fields(key, props, options)
+              fields(key, props, options, p)
             )}
           </Section>
         ))}

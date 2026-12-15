@@ -20,6 +20,7 @@ import { Field } from '@/features/agents/field'
 import { secretsQuery } from '@/lib/api/config-queries'
 import type { AgentOption, ProjectSettings, Reaction, SelfReview } from '@/lib/api/types'
 import { withSource, type Source } from '@/lib/project-settings'
+import { optionLabel } from '@/lib/agents'
 import { items } from '@/lib/setup'
 
 export interface FieldsProps {
@@ -435,13 +436,23 @@ export function AgentFields({
   disabled,
   options,
   withTimeouts = true,
-}: FieldsProps & { options: AgentOption[]; withTimeouts?: boolean }) {
+  chosen,
+}: FieldsProps & {
+  options: AgentOption[]
+  withTimeouts?: boolean
+  /** The agent chosen for the project over its fallback agent, if any. */
+  chosen?: string
+}) {
   return (
     <div className="flex flex-col gap-4">
       <Field
         id="settings-agent"
         label="Fallback agent"
-        hint="For steps that name no agent, tickets without a workflow and cron jobs."
+        hint={
+          chosen && chosen !== p.agent
+            ? `New tickets get ${optionLabel(options, chosen)}, chosen for this project. Saving another agent here replaces that choice.`
+            : 'For steps that name no agent, tickets without a workflow and cron jobs.'
+        }
       >
         <AgentSelect
           id="settings-agent"
