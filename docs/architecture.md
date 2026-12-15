@@ -70,7 +70,7 @@ lifecycle, one ticket at a time.
 | Lifecycle | One ticket's steps, its session and review rounds | `src/lifecycle/` |
 | Workflows | Versioned step graphs per project, and the runs that follow them | `src/workflow/`, `src/lifecycle/graph.rs`, `src/db/workflows.rs` |
 | Ticket source | List, claim, comment on and label issues; dependencies | GitHub through `gh`, Jira through its REST API and `curl` (`src/forge/`) |
-| Forge | Push branches, open pull requests, read reviews and checks, reply | GitHub through `gh` (`src/forge/github.rs`) |
+| Forge | Push branches, open pull requests, read reviews and checks, reply and resolve review threads | GitHub through `gh` (`src/forge/github.rs`) |
 | Agent drivers | Start and resume sessions, stream events, cancel | Claude Code, Codex, IBM Bob and OpenCode (`src/agent/`) |
 | Workspace | Mirror clone, one worktree per ticket, retention | Git worktrees (`src/worktree.rs`, `src/cleanup.rs`) |
 | Checks | The project's commands, with timeouts | `sh -c` (`src/checks.rs`) |
@@ -153,6 +153,19 @@ QUEUED -> WAITING (a dependency has no pull request yet) -> QUEUED
 any state -> BLOCKED (reason posted on the issue) | CANCELLED (issue closed)
 ```
 
+In `ADDRESSING_REVIEW` the agent acts on new feedback, the branch is pushed,
+and each addressed item is answered. A line comment it answers also has its
+review thread resolved (`Forge::resolve_thread`), as a signal that the
+feedback was handled. Resolving is best-effort: GitHub only lets the author
+of a pull request, or an account with write access to its repository, resolve
+a thread. Where the bot's account may not (a babysat pull request or a
+carried-over review, when it cannot push to the upstream repository), the
+call is refused and only logged, and the thread stays open. Resolved threads
+are still read: a reply added to a thread — a reviewer following up while the
+agent works, or continuing after an answer — is picked up on the next poll,
+and `handled_feedback` keeps already-answered comments from being addressed
+twice.
+
 An adopted PR (`Origin::Adopted`) skips implementation:
 
 ```text
@@ -184,13 +197,18 @@ claimed to. While the original stays open, its unresolved review is
 carried over to the new pull request, and the answers go back to the
 original, where the review was left.
 
-The daemon never chooses a mode itself. A ticket whose issue already has
-an open pull request, claimed by a person or picked up by label or
-milestone, blocks and names the pull request (`Ticket::awaiting_mode`).
-Claiming it again with a mode, from the claim dialog or with
-`amaru claim … --babysit` / `--takeover`, settles the choice and lets it go
-on. A ticket adopted before modes existed blocks with a reason rather than
-guessing one. The files the adopted pull request already changes count as
+The daemon never chooses a mode for external work itself. A ticket whose
+issue already has an open pull request from someone else, claimed by a
+person or picked up by label or milestone, blocks and names the pull
+request (`Ticket::awaiting_mode`). Claiming it again with a mode, from the
+claim dialog or with `amaru claim … --babysit` / `--takeover`, settles the
+choice and lets it go on. The claim dialog is the exception for the
+daemon's own work — a pull request it authored, or an issue whose open
+pull requests are all on its own repository: it hides the choice and
+babysits implicitly, since the daemon can always push to its own branch.
+Ownership is decided on positive evidence, so when it cannot be determined
+the dialog keeps the selector and its takeover escape. A ticket adopted
+before modes existed blocks with a reason rather than guessing one. The files the adopted pull request already changes count as
 part of the change, so the agent is not asked whether to keep its author's
 work.
 
@@ -253,6 +271,22 @@ left out quietly. Text the guard passed once is not checked again: the
 ticket keeps its fingerprints. A ticket that adopted a pull request by its
 number has no issue: its context is the pull request and its feedback.
 
+The built-in guard (the `amaru-guard` crate) is linked into the daemon: its
+ONNX classifier is loaded once at startup (`prepare_guard` in
+`src/bin/amaru.rs`, kept in `Services.classifier`) and reused in memory for
+every check, so no check spawns a subprocess or reloads the model. The
+model stays resident for the daemon's life, a few hundred MB for the
+default model: count it when sizing a container. A check runs on a
+blocking thread, bounded by `guard.timeout` like the command; one that takes
+longer is a guard error, so `guard.on_error` applies. A guard configured
+with a custom command still runs that command for each check, and the
+command is the fallback when the model cannot load at startup. The model is
+loaded only at startup: when a reload (SIGHUP or a change on the web page)
+switches `guard.command` to a custom one, points `guard.config` at another
+file, or finds the guard's config file edited, `Live::reload` drops the
+model and checks run the command, which reads the new settings, until the
+next start loads the model again.
+
 ## Project workflows
 
 The engine owns the lifecycle, the project defines the workflow, and the
@@ -293,7 +327,10 @@ code.
   `Job::drive`.
 - **Agent steps run under a contract.** The step's objective, scope,
   constraints, criteria, stop conditions and output fields go into the
-  prompt, with what earlier steps reported and handed over. The agent
+  prompt, with what earlier steps reported and handed over. A contract can
+  also reference an earlier agent step's named output by field, written
+  `{{node_id.field}}` (for example `{{analyze.plan}}`), taking the latest
+  run of that step when it ran more than once. The agent
   plans, implements, tests and fixes on its own, then writes a result with
   `"contract": 2` (`src/contract.rs`). The engine checks the outputs and
   any handover target against the step, and asks again
@@ -336,9 +373,12 @@ project's Workflows tab, and a live monitor for each run.
   blocks the ticket with the event `ACCOUNT_NOT_ALLOWED` and nothing runs.
   Cron agent jobs check it too, and a second opinion skips an agent the
   project refuses. Saving a project's fallback or reviewer agent (the
-  agent chosen for the project included), a ticket's agent, a claim's
-  agent, a project workflow whose step names an agent, and an account's
-  projects are refused when they would break the rule. A project removed
+  agent chosen for the project included, unless the same save changes the
+  fallback agent and so drops it), a ticket's agent, a claim's agent, a
+  project workflow whose step names an agent, and an account's projects
+  are refused when they would break the rule; an account's projects are
+  checked against the same agents a project save checks
+  (`Services::account_agents`). A project removed
   since keeps its place in an account's list until someone takes it out.
   Limitation: a default sign-in is keyed by runtime name, not by the login
   the CLI keeps. Two runtimes of the same driver share that login unless

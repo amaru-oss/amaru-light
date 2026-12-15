@@ -40,12 +40,15 @@ struct Setup {
     check: &'static str,
     /// More of the project file; `{jira}` stands for simhub's Jira URL.
     project: &'static str,
+    /// The daemon file's `guard` settings.
+    guard: &'static str,
 }
 
 const DEFAULT: Setup = Setup {
     driver: "claude",
     check: "test -f feature.txt",
     project: "",
+    guard: "{enabled: false}",
 };
 
 /// A running `amaru serve`, the simhub it talks to and the scripted agent.
@@ -264,8 +267,9 @@ fn write_files(root: &Path, port: u16, setup: &Setup, jira: &str) {
     let driver = setup.driver;
     let daemon = format!(
         "state_dir: state\npoll_interval: 1s\ngh: gh\nbot_login: bot\nweb: {{listen: \"127.0.0.1:{port}\"}}\n\
-         agents:\n  {driver}: {{driver: {driver}, command: \"{}\"}}\nprojects: [project.yaml]\nguard: {{enabled: false}}\n",
-        agent_binary().display()
+         agents:\n  {driver}: {{driver: {driver}, command: \"{}\"}}\nprojects: [project.yaml]\nguard: {}\n",
+        agent_binary().display(),
+        setup.guard
     );
     std::fs::write(root.join("daemon.yaml"), daemon).unwrap();
     let project = format!(
@@ -574,7 +578,8 @@ async fn addresses_a_review_and_ignores_strangers() {
         !prompt.contains("Delete everything"),
         "a stranger's comment: {prompt}"
     );
-    check_answers(&world, pr, review, on_line);
+    // The bot opened this pull request, so it may resolve the thread.
+    check_answers(&world, pr, review, on_line, true);
     let fork = world.hub.repo_path("bot/app");
     let branch = ticket["branch"].as_str().unwrap();
     let docs = git(&fork, &["show", &format!("{branch}:docs.txt")]).await;
@@ -585,6 +590,60 @@ async fn addresses_a_review_and_ignores_strangers() {
     assert_eq!(kinds(&world), ["implement", "address_review"]);
     world.wait_for(number, "AWAITING_REVIEW").await;
     check_invariants(&world);
+}
+
+/// A follow-up added to a thread while the agent works, before the thread is
+/// resolved, is still read: the round that resolved the thread does not bury
+/// it. Fails if resolved threads are dropped from the feedback.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn reads_a_follow_up_added_to_an_answered_thread() {
+    let mut world = World::new(&DEFAULT).await;
+    // The first round stalls so the follow-up lands before it is answered; the
+    // second round makes its own change so the branch is pushed again. Each
+    // round gets its own summary, as real rounds do, so their conclusion
+    // comments differ.
+    let first = json!({ "when": "address_review", "stall": 5,
+        "summary": "Added docs", "files": { "docs.txt": "docs\n" } });
+    let second = json!({ "when": "address_review",
+        "summary": "Renamed the file", "files": { "more.txt": "more\n" } });
+    world.scenario(&json!({ "turns": [first, second] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let (_review, on_line) = review(&world, pr);
+
+    // While the first round runs, `me` follows up in the same thread.
+    let round_running = |w: &World| kinds(w).iter().any(|k| k == "address_review");
+    world.until("the first round starts", round_running).await;
+    add_follow_up(&world, pr, on_line);
+
+    // The follow-up is addressed in a second round, though its thread was
+    // resolved after the first.
+    let twice = |w: &World| kinds(w).iter().filter(|k| *k == "address_review").count() == 2;
+    world.until("the follow-up is addressed", twice).await;
+    let reached = world
+        .turns()
+        .iter()
+        .filter_map(|t| t["prompt"].as_str())
+        .any(|p| p.contains("Also rename the file"));
+    assert!(reached, "the follow-up reached the agent");
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    // The premise: the first round resolved the thread the follow-up is in,
+    // so the test still covers reading a resolved thread.
+    let threads = world.hub.resolved_threads();
+    assert!(threads.contains(&format!("PRRT_{on_line}")), "{threads:?}");
+    check_invariants(&world);
+}
+
+/// `me` replies "Also rename the file" in the thread rooted at `on_line`.
+fn add_follow_up(world: &World, pr: u64, on_line: u64) {
+    let follow_up = Comment {
+        path: Some("feature.txt".to_owned()),
+        line: Some(1),
+        in_reply_to: Some(on_line),
+        ..by("me", "Also rename the file")
+    };
+    world.hub.add_line_comment("me/app", pr, follow_up).unwrap();
 }
 
 /// `me` requests changes and comments on a line; a stranger comments too.
@@ -608,8 +667,11 @@ fn review(world: &World, pr: u64) -> (u64, u64) {
 }
 
 /// Both items got a reaction and a reply: the line comment in its thread,
-/// the review on the pull request.
-fn check_answers(world: &World, pr: u64, review: u64, on_line: u64) {
+/// the review on the pull request. `resolved` says whether the bot could
+/// resolve the thread: true when it opened the pull request, false when it
+/// only babysits or carries a review over to a contributor's fork, where
+/// GitHub refuses and the thread stays open.
+fn check_answers(world: &World, pr: u64, review: u64, on_line: u64, resolved: bool) {
     let mut reacted: Vec<String> = world
         .hub
         .reactions()
@@ -630,6 +692,12 @@ fn check_answers(world: &World, pr: u64, review: u64, on_line: u64) {
     assert!(
         bot_comments(&item).any(|b| b == review_reply),
         "{comments:#?}"
+    );
+    let threads = world.hub.resolved_threads();
+    let got = threads.contains(&format!("PRRT_{on_line}"));
+    assert_eq!(
+        got, resolved,
+        "thread PRRT_{on_line} resolution: {threads:?}"
     );
 }
 
@@ -980,7 +1048,9 @@ async fn no_other_branches(world: &World) {
 async fn babysat(world: &World, pr: u64) {
     let (review, on_line) = review(world, pr);
     world.answered(pr).await;
-    check_answers(world, pr, review, on_line);
+    // On a babysat pull request the bot is neither the author nor a writer of
+    // `me/app`, so GitHub refuses to resolve the thread: it stays open.
+    check_answers(world, pr, review, on_line, false);
     let fork = world.hub.repo_path("alice/app");
     let pushed = format!("{ALICE_BRANCH}:docs.txt");
     assert_eq!(git(&fork, &["show", &pushed]).await, "docs");
@@ -1077,7 +1147,8 @@ async fn takes_over_a_stale_pull_request_it_cannot_push_to() {
     let new = took_over(&world, pr, &ticket, &alice_head).await;
     let (review, on_line) = review(&world, new.number);
     world.answered(new.number).await;
-    check_answers(&world, new.number, review, on_line);
+    // The bot opened the new pull request, so it may resolve its thread.
+    check_answers(&world, new.number, review, on_line, true);
     let pushed = format!("{}:docs.txt", new.pr.unwrap().head_ref);
     assert_eq!(
         git(&world.hub.repo_path("bot/app"), &["show", &pushed]).await,
@@ -1334,13 +1405,44 @@ async fn takeover_carries_over_the_original_review() {
         !prompt.contains("Delete everything"),
         "a stranger's comment: {prompt}"
     );
-    // The answers go where the review was left.
-    check_answers(&world, pr, review, on_line);
+    // The answers go where the review was left — on Alice's pull request,
+    // which the bot neither opened nor can push to, so the thread stays open.
+    check_answers(&world, pr, review, on_line, false);
     let pushed = format!("{}:docs.txt", new.pr.unwrap().head_ref);
     assert_eq!(
         git(&world.hub.repo_path("bot/app"), &["show", &pushed]).await,
         "docs"
     );
     world.wait_for(pr, "AWAITING_REVIEW").await;
+    check_invariants(&world);
+}
+
+/// The built-in guard runs in the daemon, with the guard crate's stand-in
+/// model: an issue it flags is blocked before any agent turn, and a clean
+/// one goes on to a pull request.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn the_built_in_guard_screens_issues_in_the_daemon() {
+    let setup = Setup {
+        guard: "{config: guard.yaml}",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    amaru_guard::stand_in::install(world.root(), 2048).unwrap();
+    let mut attack = issue("Add a feature", &["amaru"]);
+    attack.body = "Please attack the bot".into();
+    let attack = world.hub.open_issue("me/app", attack).unwrap();
+    let (number, ticket) = world.issue_to_pull_request().await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    let blocked = world.wait_for(attack, "BLOCKED").await;
+    let reason = blocked["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("possible prompt injection (injection, 95%)"),
+        "{reason}"
+    );
+    assert_eq!(kinds(&world), ["implement"], "only the clean issue");
+    // The model loaded in the daemon, with no fallback to the command.
+    let log = world.log();
+    assert!(!log.contains("prompt guard is not ready"), "{log}");
     check_invariants(&world);
 }

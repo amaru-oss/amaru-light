@@ -212,13 +212,25 @@ pub fn save_project(svc: &Services, project: &ProjectSettings, create: bool) -> 
         bail!("{repo} was not set up on the web page");
     }
     settings.validate_project(project)?;
+    let replaces = replaces_chosen_agent(svc, project)?;
     svc.store.save_project(project)?;
-    if stored.is_some_and(|before| before.agent != project.agent) {
+    if replaces {
         svc.store
             .choose_agent(&AgentScope::Project(repo.clone()), None)?;
     }
     log(&format!("settings: project {repo} saved from the web page"));
     Ok(())
+}
+
+/// Whether saving `project` drops the agent chosen for it: the save changes
+/// the `agent` of a project stored from the web page.
+pub fn replaces_chosen_agent(svc: &Services, project: &ProjectSettings) -> Result<bool> {
+    Ok(svc
+        .store
+        .projects()?
+        .into_iter()
+        .find(|p| p.repo.eq_ignore_ascii_case(&project.repo))
+        .is_some_and(|before| before.agent != project.agent))
 }
 
 /// Delete a project set on the web page that has no unfinished ticket. Its

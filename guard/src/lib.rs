@@ -5,6 +5,8 @@
 pub mod classify;
 pub mod config;
 pub mod download;
+#[cfg(feature = "stand-in")]
+pub mod stand_in;
 
 use anyhow::Result;
 use serde::Serialize;

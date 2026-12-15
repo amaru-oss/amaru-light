@@ -231,8 +231,10 @@ async fn set_projects(
     Ok(Json(view(&web, &id)?))
 }
 
-/// The projects whose fallback or reviewer agent signs in with account `id`.
-/// An agent the daemon no longer knows needs no account.
+/// The projects whose fallback or reviewer agent signs in with account `id`:
+/// the agents `check_accounts` checks on a save, so that limiting an account
+/// never leaves a project that cannot be saved. An agent the daemon no
+/// longer knows needs no account.
 fn needed_by<'a>(
     web: &'a Web,
     id: &str,
@@ -240,9 +242,14 @@ fn needed_by<'a>(
     let svc = &web.svc;
     let mut found = Vec::new();
     for p in &svc.settings.projects {
-        for (i, key) in svc.project_agents(p)?.iter().enumerate() {
+        for (i, key) in svc.account_agents(p)?.iter().enumerate() {
             if svc.knows_agent(key)? && svc.resolve(key)?.account == id {
-                found.push((p, if i == 0 { "fallback agent" } else { "reviewer" }));
+                let role = if i == 0 || *key == p.agent {
+                    "fallback agent"
+                } else {
+                    "reviewer"
+                };
+                found.push((p, role));
                 break;
             }
         }

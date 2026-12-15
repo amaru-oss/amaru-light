@@ -59,15 +59,24 @@ fn describe(feedback: &[Feedback]) -> String {
 /// The pull request conflicts with its base: feedback that asks for a rebase.
 /// Its id names the head commit, so a branch that conflicts again after a
 /// rebase is new feedback.
+///
+/// GitHub returns `mergeable: null` while it recomputes mergeability, so
+/// `poll_review` and `address_review` can read the same pull request
+/// differently. Once a poll has recorded the conflict (its id is in
+/// `addressing_feedback`), honour it through that window: a null read on the
+/// same head commit does not undo the addressing round the poll started.
 fn conflict(ticket: &Ticket, pr: &PullRequest) -> Option<Feedback> {
-    if pr.mergeable != Some(false) {
+    let id = format!("conflict-{}", pr.head_sha);
+    let conflicts = pr.mergeable == Some(false)
+        || (pr.mergeable.is_none() && ticket.addressing_feedback.contains(&id));
+    if !conflicts {
         return None;
     }
     let base = ticket
         .base_ref()
         .unwrap_or_else(|| "the base branch".into());
     Some(Feedback {
-        id: format!("conflict-{}", pr.head_sha),
+        id,
         kind: FeedbackKind::Conflict,
         author: "amaru".into(),
         body: format!(
@@ -76,6 +85,7 @@ fn conflict(ticket: &Ticket, pr: &PullRequest) -> Option<Feedback> {
         path: None,
         line: None,
         node_id: None,
+        thread_node_id: None,
         on_pr: None,
     })
 }
@@ -193,14 +203,21 @@ pub(super) async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     Ok(())
 }
 
-/// Whether new feedback appeared since the last addressing attempt.
+/// Whether the pending feedback differs from the last addressing attempt.
+/// True when any id appeared or disappeared since: a resolved item shrinks
+/// the set and is a signal that the human acted, so the ticket re-attempts
+/// instead of waiting on a subset forever.
 fn has_new_feedback(ticket: &Ticket, feedback: &[Feedback]) -> bool {
     if ticket.addressing_feedback.is_empty() {
         return true;
     }
-    feedback
+    let pending: std::collections::HashSet<&str> = feedback.iter().map(|f| f.id.as_str()).collect();
+    let addressing: std::collections::HashSet<&str> = ticket
+        .addressing_feedback
         .iter()
-        .any(|f| !ticket.addressing_feedback.contains(&f.id))
+        .map(String::as_str)
+        .collect();
+    pending != addressing
 }
 
 /// Check a ticket waiting for review: merged, closed, or new feedback.
@@ -214,25 +231,61 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     if pr.merged {
         finish(svc, &mut ticket).await?;
     } else if !pr.open {
-        ticket.reason = Some("the pull request was closed without merging".into());
-        ticket.state = State::Cancelled;
-        svc.store.save_with_event(
-            &mut ticket,
-            None,
-            "STATE",
-            &json!({ "from": State::AwaitingReview, "to": State::Cancelled, "why": "pull request closed" }),
-        )?;
-        release(svc, &mut ticket).await?;
+        cancel_closed(svc, &mut ticket).await?;
     } else {
         let feedback = pending(svc, project, &ticket, &pr).await?;
-        if feedback.is_empty() || !has_new_feedback(&ticket, &feedback) {
+        if feedback.is_empty() {
             return Ok(ticket);
         }
-        acknowledge(svc, project, &mut ticket, &feedback).await;
-        ticket.addressing_feedback = feedback.iter().map(|f| f.id.clone()).collect();
-        start_addressing(svc, &mut ticket)?;
+        if has_new_feedback(&ticket, &feedback) {
+            acknowledge(svc, project, &mut ticket, &feedback).await;
+            ticket.addressing_feedback = feedback.iter().map(|f| f.id.clone()).collect();
+            start_addressing(svc, &mut ticket)?;
+        } else {
+            // The same feedback is still open and the agent made no headway
+            // on the last round: a human has to step in. `unblock` clears the
+            // guard and resets the round count, so it is the way back.
+            stall(svc, project, &mut ticket, &feedback).await?;
+        }
     }
     Ok(ticket)
+}
+
+/// The pull request was closed without merging: cancel the ticket and let go.
+async fn cancel_closed(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    ticket.reason = Some("the pull request was closed without merging".into());
+    ticket.state = State::Cancelled;
+    svc.store.save_with_event(
+        ticket,
+        None,
+        "STATE",
+        &json!({ "from": State::AwaitingReview, "to": State::Cancelled, "why": "pull request closed" }),
+    )?;
+    release(svc, ticket).await
+}
+
+/// Block a ticket stuck on the same review feedback, naming the stuck ids in
+/// the event and the reason so the operator sees what to resolve.
+async fn stall(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &mut Ticket,
+    feedback: &[Feedback],
+) -> Result<()> {
+    let ids: Vec<&str> = feedback.iter().map(|f| f.id.as_str()).collect();
+    crate::scheduler::log(&format!(
+        "{}: review stalled on {}",
+        ticket.reference(),
+        ids.join(", ")
+    ));
+    svc.store
+        .event(ticket.id, "REVIEW_STALLED", &json!({ "feedback": ids }))?;
+    let reason = format!(
+        "the review feedback is still open after the last round and cannot be \
+         addressed automatically: {}",
+        ids.join(", ")
+    );
+    super::block(svc, project, ticket, &reason, None).await
 }
 
 fn start_addressing(svc: &Services, ticket: &mut Ticket) -> Result<()> {
@@ -256,6 +309,10 @@ impl Job<'_> {
         let feedback = Box::pin(self.screened_feedback(&pr)).await?;
         if feedback.is_empty() {
             self.ticket.review = None;
+            // The feedback disappeared between the poll and here: clear the
+            // guard so the next poll starts fresh instead of skipping it.
+            self.ticket.addressing_feedback.clear();
+            self.save()?;
             return Ok(StepEnd::NoFeedback);
         }
         let prompt = self.start_round(&pr, feedback).await?;
@@ -420,13 +477,8 @@ impl Job<'_> {
             .extend(round.feedback.iter().map(|f| f.id.clone()));
         self.ticket.addressing_feedback.clear();
         self.save()?;
+        self.post_replies(pr, &round).await?;
         let repo = &self.ticket.repo;
-        for item in &round.feedback {
-            if let Some(reply) = round.replies.iter().find(|r| r.thread_id == item.id) {
-                let on = item.on_pr.unwrap_or(pr);
-                self.svc.forge.reply(repo, on, item, &reply.body).await?;
-            }
-        }
         let summary = self.ticket.summary.clone().unwrap_or_default();
         let skipped = if self.ticket.checks_skipped_by.is_some() {
             "\n\nThe person who runs Amaru skipped the project checks for this change."
@@ -436,5 +488,28 @@ impl Job<'_> {
         let decisions = super::steps::decisions(&round.assumptions);
         let note = format!("Amaru addressed the latest feedback:\n\n{summary}{decisions}{skipped}");
         self.svc.source.comment(repo, pr, &note).await
+    }
+
+    /// Reply to each item the agent addressed, and resolve its review thread.
+    /// Resolving happens only for a line comment the agent confirmed it
+    /// handled, and is best-effort: a failure is logged but does not stop the
+    /// ticket. An item with no matching reply is left untouched: the agent did
+    /// not handle it, so its thread stays open.
+    async fn post_replies(&self, pr: u64, round: &ReviewRound) -> Result<()> {
+        let repo = &self.ticket.repo;
+        for item in &round.feedback {
+            let Some(reply) = round.replies.iter().find(|r| r.thread_id == item.id) else {
+                continue;
+            };
+            let on = item.on_pr.unwrap_or(pr);
+            self.svc.forge.reply(repo, on, item, &reply.body).await?;
+            if item.kind == FeedbackKind::LineComment
+                && let Some(thread_id) = &item.thread_node_id
+                && let Err(e) = self.svc.forge.resolve_thread(thread_id).await
+            {
+                self.log(&format!("cannot resolve thread {}: {e:#}", item.id));
+            }
+        }
+        Ok(())
     }
 }

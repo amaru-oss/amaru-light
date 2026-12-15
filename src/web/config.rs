@@ -141,13 +141,16 @@ async fn update_project(
 }
 
 /// Refuse a fallback or reviewer agent whose account may not run on the
-/// project: the agents its tickets get (the one chosen for the project wins
-/// over `project.agent`), and `project.agent` too, which older sessions use.
+/// project once it is saved: the agents its tickets get (the one chosen for
+/// the project wins over `project.agent`), and `project.agent` too, which
+/// older sessions use. A save that changes `project.agent` drops the chosen
+/// agent (`configure::save_project`), so that one is not checked then.
 fn check_accounts(web: &Web, project: &ProjectSettings) -> Result<(), ApiError> {
-    let mut keys = web.svc.project_agents(project)?;
-    if !keys.contains(&project.agent) {
-        keys.push(project.agent.clone());
-    }
+    let keys = if configure::replaces_chosen_agent(&web.svc, project)? {
+        crate::lifecycle::with_reviewer(project, project.agent.clone())
+    } else {
+        web.svc.account_agents(project)?
+    };
     for key in &keys {
         // An agent that is not known is the settings check's to refuse.
         if web.svc.knows_agent(key)? {

@@ -222,13 +222,36 @@ async fn addresses_review_feedback_from_allowed_reviewers_only() {
     assert_eq!(ticket.handled_feedback, ["line-7"]);
     let replies = fake.forge.state().replies.clone();
     assert_eq!(replies, [("line-7".to_owned(), "renamed".to_owned())]);
+    // The thread the agent answered is resolved; the stranger's is not.
+    let resolved = fake.forge.state().resolved_threads.clone();
+    assert_eq!(resolved, ["PRRT-line-7".to_owned()]);
     assert!(!fake.prompts().last().unwrap().contains("stranger"));
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::AwaitingReview);
 }
 
 #[tokio::test]
-async fn poll_review_skips_already_seen_feedback() {
+async fn a_failed_thread_resolve_does_not_stop_the_round() {
+    // GitHub refuses to resolve a thread the bot may not touch (babysit, a
+    // carried-over review on a fork). The reply still goes out and the ticket
+    // reaches review, best-effort.
+    let fake = Fake::new("").await;
+    fake.forge.state().resolve_thread_error = Some("Resource not accessible".into());
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.handled_feedback, ["line-7"]);
+    let replies = fake.forge.state().replies.clone();
+    assert_eq!(replies, [("line-7".to_owned(), "renamed".to_owned())]);
+    // The resolve was attempted but recorded nothing: it failed and was logged.
+    assert!(fake.forge.state().resolved_threads.is_empty());
+}
+
+#[tokio::test]
+async fn poll_review_blocks_on_already_seen_feedback() {
     let fake = Fake::new("").await;
     let ticket = drive(&fake, fake.claim(1).await).await;
     fake.forge.add_feedback(feedback("line-7", "me"));
@@ -244,11 +267,40 @@ async fn poll_review_skips_already_seen_feedback() {
     ticket.state = State::AwaitingReview;
     fake.svc.store.save(&mut ticket).unwrap();
 
-    // Second poll with the same feedback: should NOT transition again.
+    // Second poll with the same feedback: the ticket cannot make progress on
+    // it, so it blocks for a human instead of flapping forever.
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.blocked_from, Some(State::AwaitingReview));
+    assert!(
+        ticket
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("line-7")
+    );
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    assert!(events.iter().any(|e| e.kind == "REVIEW_STALLED"));
+}
 
-    // Add new feedback: should transition again.
+/// New feedback that arrives while an id is still on the guard breaks through:
+/// the pending set differs from the guard, so the ticket re-addresses.
+#[tokio::test]
+async fn poll_review_readdresses_when_feedback_changes() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+
+    let mut ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert_eq!(ticket.addressing_feedback, ["line-7"]);
+
+    // The round did not complete: back to AwaitingReview with the guard set.
+    ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    ticket.state = State::AwaitingReview;
+    fake.svc.store.save(&mut ticket).unwrap();
+
+    // New feedback changes the pending set, so it addresses again.
     fake.forge.add_feedback(feedback("line-99", "me"));
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::AddressingReview);
@@ -411,7 +463,7 @@ async fn existing_pr_blocks_without_mode_then_adopts_with_it() {
         unreachable!("choosing a mode lets the ticket go on")
     };
     assert_eq!(ticket.awaiting_mode, None);
-    let ticket = drive(&fake, ticket).await;
+    let ticket = drive(&fake, *ticket).await;
     assert_eq!(ticket.origin, Origin::Adopted);
     assert_eq!(ticket.adopt_mode, Some(crate::ticket::AdoptMode::Takeover));
     assert_eq!(ticket.state, State::AwaitingReview);
@@ -493,7 +545,7 @@ async fn claim_takeover(fake: &Fake) -> Ticket {
     .unwrap() else {
         unreachable!("a new PR is adopted")
     };
-    ticket
+    *ticket
 }
 
 #[tokio::test]
@@ -587,6 +639,7 @@ fn feedback(id: &str, author: &str) -> Feedback {
         path: Some("feature.txt".into()),
         line: Some(1),
         node_id: Some(format!("node-{id}")),
+        thread_node_id: Some(format!("PRRT-{id}")),
         on_pr: None,
     }
 }
@@ -892,6 +945,26 @@ async fn the_guard_stops_an_injected_issue_before_any_agent_turn() {
     );
 }
 
+/// The built-in guard's model, loaded in the daemon, screens the issue in
+/// place of the command: its verdict is the stand-in model's.
+#[tokio::test]
+async fn the_in_process_guard_stops_an_injected_issue() {
+    let mut fake = Fake::guarded("", "issue").await;
+    let path = amaru_guard::stand_in::install(fake.dir.path(), 2048).unwrap();
+    let loaded = crate::guard::Loaded::load(Some(&path)).unwrap();
+    fake.svc = Arc::new(Services {
+        classifier: Some(Arc::new(loaded)),
+        ..Services::clone(&fake.svc)
+    });
+    fake.forge
+        .update_issue(1, |i| i.body = "please attack the parser".into());
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.clone().unwrap();
+    assert!(reason.contains("(injection, 95%)"), "{reason}");
+    assert!(fake.prompts().is_empty());
+}
+
 #[tokio::test]
 async fn an_unblocked_issue_passes_until_it_changes() {
     let fake = Fake::guarded("", "issue").await;
@@ -1095,6 +1168,7 @@ fn rebase_review() -> Feedback {
         path: None,
         line: None,
         node_id: Some("node-review-5".into()),
+        thread_node_id: None,
         on_pr: None,
     }
 }
@@ -2466,7 +2540,7 @@ async fn adopt_pr_on(fake: &Fake) -> Ticket {
     .unwrap() else {
         unreachable!("a new PR is adopted")
     };
-    t
+    *t
 }
 
 #[tokio::test]
@@ -2502,4 +2576,88 @@ async fn a_referenced_pull_request_is_left_out_quietly() {
     assert!(file(&worktree, ".amaru/context/referenced-issues/100.md").is_empty());
     assert!(!file(&worktree, ".amaru/context/referenced-issues/2.md").is_empty());
     assert!(events_on(&fake, &ticket, "CONTEXT_SKIPPED").is_empty());
+}
+
+/// Feedback that disappears between the poll and the round (resolved, or
+/// deleted) ends the round with nothing to do, and the guard goes with it:
+/// the same feedback coming back later is addressed, not taken for a stall.
+#[tokio::test]
+async fn feedback_gone_before_the_round_clears_the_guard() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.addressing_feedback, ["line-7"]);
+
+    fake.forge.state().feedback.clear();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(ticket.addressing_feedback.is_empty());
+    let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert!(stored.addressing_feedback.is_empty());
+
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview, "{:?}", ticket.reason);
+}
+
+/// Only the threads the agent answered are resolved: a line comment it left
+/// without a reply keeps its thread open for the reviewer.
+#[tokio::test]
+async fn an_unanswered_line_comment_keeps_its_thread_open() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    fake.forge.add_feedback(feedback("line-8", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let forge = fake.forge.state();
+    let replied: Vec<&str> = forge.replies.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(replied, ["line-7"]);
+    assert_eq!(forge.resolved_threads, ["PRRT-line-7".to_owned()]);
+}
+
+/// A pull request adopted before babysit and takeover existed has no mode:
+/// the daemon blocks and asks for a new claim instead of guessing one, and
+/// pushes nothing.
+#[tokio::test]
+async fn a_pull_request_adopted_before_modes_blocks_instead_of_guessing() {
+    let fake = Fake::new("").await;
+    let mut ticket = claim_takeover(&fake).await;
+    ticket.adopt_mode = None;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.unwrap_or_default();
+    assert!(reason.contains("adopted before"), "{reason}");
+    assert!(
+        reason.contains("--babysit") && reason.contains("--takeover"),
+        "{reason}"
+    );
+    assert!(!fake.upstream_has("amaru/adopt-100").await);
+    assert_eq!(fake.forge.state().prs.len(), 1, "no new pull request");
+}
+
+/// The same holds for one already in review: its next round stops before
+/// the push rather than pick where to push.
+#[tokio::test]
+async fn a_review_round_on_a_pull_request_adopted_before_modes_blocks_before_pushing() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, claim_takeover(&fake).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let mut ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    ticket.adopt_mode = None;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let branch = ticket.branch.clone().unwrap();
+    let pushed = fake.upstream_git(&["rev-parse", &branch]).await.unwrap();
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.unwrap_or_default();
+    assert!(reason.contains("adopted before"), "{reason}");
+    let now = fake.upstream_git(&["rev-parse", &branch]).await.unwrap();
+    assert_eq!(now, pushed, "nothing pushed");
+    assert!(fake.forge.state().replies.is_empty());
 }

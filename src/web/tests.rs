@@ -467,6 +467,40 @@ async fn keeps_a_removed_project_in_an_accounts_list_until_taken_out() {
 }
 
 #[tokio::test]
+async fn refuses_to_take_an_account_from_a_projects_fallback_agent_when_another_is_chosen() {
+    let fake = Fake::with_project("", "").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    send(
+        &app,
+        "/api/runtimes",
+        r#"{"name":"codex","driver":"codex"}"#,
+    )
+    .await;
+    let web = r#"{"repo":"me/web","agent":"codex","intake":{"labels":["amaru"]}}"#;
+    assert_eq!(send(&app, "/api/projects", web).await.0, StatusCode::OK);
+    let codex = r#"{"repo":"me/app","agent":"codex"}"#;
+    assert_eq!(
+        send(&app, "/api/projects/agent", codex).await.0,
+        StatusCode::OK
+    );
+    // me/app's tickets get codex, but its fallback agent is still claude,
+    // which older sessions use and every save of me/app checks.
+    let (status, body) = call(
+        &app,
+        put(
+            "/api/accounts/default:claude/projects",
+            r#"{"projects":["me/web"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("me/app (fallback agent)"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn a_reviewer_that_never_reviews_does_not_need_its_account() {
     let project = "own_accounts_only: true\nreview:\n  reviewer_agent: profile:eng\n";
     let fake = Fake::with_project("", project).await;
@@ -1229,5 +1263,165 @@ mod cron;
 mod workflows;
 
 mod config;
+
+/// An open pull request on `head_repo` that closes an issue.
+fn closing_pr(
+    number: u64,
+    head_repo: &str,
+    maintainer_can_modify: bool,
+) -> crate::forge::PullRequest {
+    crate::forge::PullRequest {
+        number,
+        url: format!("https://example.com/pr/{number}"),
+        open: true,
+        merged: false,
+        head_sha: "ext".into(),
+        head_ref: "fix".into(),
+        head_repo: head_repo.into(),
+        maintainer_can_modify,
+        mergeable: None,
+    }
+}
+
+async fn resolve(app: &Router, reference: &str) -> (StatusCode, Value) {
+    let reference = reference.replace('#', "%23");
+    call(app, get(&format!("/api/resolve?ref={reference}"))).await
+}
+
+fn add_pr(fake: &Fake) {
+    fake.forge.add_pr(crate::forge::NewPullRequest {
+        branch: "fix-bug".into(),
+        base: "main".into(),
+        title: "Fix a bug".into(),
+        body: "Details".into(),
+    });
+}
+
+/// A pull request the daemon's own account opened is its own work: no
+/// choice of mode. One by somebody else is external.
+#[tokio::test]
+async fn resolves_whose_pull_request_it_is() {
+    // The fake forge says every pull request is by `other-user`.
+    let fake = Fake::with_bot_login("other-user").await;
+    add_pr(&fake);
+    let app = router(Arc::clone(&fake.svc), None);
+    let (status, body) = resolve(&app, "me/app#100").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kind"], "pull_request");
+    assert_eq!(body["own"], true);
+    assert!(body.get("external").is_none(), "{body}");
+
+    let fake = Fake::with_bot_login("amaru-bot").await;
+    add_pr(&fake);
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, body) = resolve(&app, "me/app#100").await;
+    assert_eq!(body["external"], true);
+    assert!(body.get("own").is_none(), "{body}");
+}
+
+async fn issue_with_pull_requests() -> (Fake, Router) {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    fake.forge.state().pushable_repos = vec!["me/app".into()];
+    let mut closed = closing_pr(40, "stranger/app", false);
+    closed.open = false;
+    {
+        let mut forge = fake.forge.state();
+        forge
+            .external_prs
+            .push((1, closing_pr(50, "me/app", false)));
+        forge.external_prs.push((1, closed));
+        forge
+            .external_prs
+            .push((2, closing_pr(51, "stranger/app", false)));
+        forge
+            .external_prs
+            .push((3, closing_pr(52, "stranger/app", true)));
+    }
+    (fake, app)
+}
+
+/// An issue whose open pull requests are all on the daemon's repository is
+/// its own work; closed ones do not count, and no pull requests means no
+/// adoption at all.
+#[tokio::test]
+async fn resolves_an_issue_with_its_own_pull_requests() {
+    let (_fake, app) = issue_with_pull_requests().await;
+    let (status, own) = resolve(&app, "me/app#1").await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    assert_eq!(own["kind"], "issue");
+    assert_eq!(own["existing_prs"], json!([50]), "a closed one is left out");
+    assert_eq!(own["own"], true);
+    assert_eq!(own["can_adopt"], true);
+    assert!(own.get("external").is_none(), "{own}");
+
+    let (_, none) = resolve(&app, "me/app#4").await;
+    for key in ["existing_prs", "own", "external", "can_adopt"] {
+        assert!(none.get(key).is_none(), "{key}: {none}");
+    }
+}
+
+/// A pull request on a fork makes the choice real; babysit is offered only
+/// where the daemon can push, directly or as a maintainer.
+#[tokio::test]
+async fn resolves_an_issue_with_pull_requests_on_forks() {
+    let (_fake, app) = issue_with_pull_requests().await;
+    let (_, fork) = resolve(&app, "me/app#2").await;
+    assert_eq!(fork["external"], true);
+    assert!(fork.get("own").is_none(), "{fork}");
+    assert!(
+        fork.get("can_adopt").is_none(),
+        "cannot push to the fork: {fork}"
+    );
+
+    let (_, editable) = resolve(&app, "me/app#3").await;
+    assert_eq!(editable["external"], true);
+    assert_eq!(
+        editable["can_adopt"], true,
+        "maintainers may push: {editable}"
+    );
+}
+
+/// The dialog warns about a ticket that already covers the reference, and
+/// says when that ticket waits for a choice of mode.
+#[tokio::test]
+async fn resolves_the_ticket_already_on_a_reference() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, body) = resolve(&app, "me/app#1").await;
+    assert!(body.get("existing_ticket").is_none(), "{body}");
+
+    let mut ticket = fake.claim(1).await;
+    ticket.state = crate::ticket::State::Blocked;
+    ticket.awaiting_mode = Some(50);
+    fake.svc.store.save(&mut ticket).unwrap();
+    let (_, body) = resolve(&app, "me/app#1").await;
+    let existing = &body["existing_ticket"];
+    assert_eq!(existing["id"], ticket.id);
+    assert_eq!(existing["state"], "BLOCKED");
+    assert_eq!(existing["awaiting_mode"], 50);
+}
+
+#[tokio::test]
+async fn refuses_to_resolve_bad_or_foreign_references() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (status, body) = resolve(&app, "not-a-ref").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid reference")
+    );
+    let (status, body) = resolve(&app, "other/repo#1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("not a configured project")
+    );
+}
 
 mod mcp;

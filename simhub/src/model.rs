@@ -123,6 +123,8 @@ pub struct State {
     pub unknown: Vec<String>,
     /// Reactions by the node id they were added to.
     pub reactions: Vec<(String, String)>,
+    /// Review-thread node ids resolved through `resolveReviewThread`.
+    pub resolved_threads: Vec<String>,
     /// Requests to fail, in the order they were added.
     pub faults: Vec<Fault>,
     /// Jira issues, served under `/jira`.

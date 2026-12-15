@@ -76,8 +76,10 @@ impl Live {
             let kind = Kind::issues_of(project);
             now.store.settle_kinds(&project.repo, &kind)?;
         }
+        let classifier = kept_classifier(&now, &settings);
         let next = Arc::new(Services {
             source: (self.make_source)(&settings),
+            classifier,
             settings: Arc::new(settings),
             ..Services::clone(&now)
         });
@@ -109,6 +111,23 @@ impl Live {
         self.reload()
     }
 
+    /// Install the in-process prompt guard loaded at startup, so the current
+    /// snapshot and later ones carry it: a [`reload`](Self::reload) keeps it
+    /// while the guard settings it was loaded from hold, and drops it, for
+    /// the command, once they change.
+    pub fn set_classifier(&self, classifier: Arc<crate::guard::Loaded>) -> Result<()> {
+        let now = self.current();
+        let next = Arc::new(Services {
+            classifier: Some(classifier),
+            ..Services::clone(&now)
+        });
+        *self
+            .current
+            .write()
+            .map_err(|_| anyhow!("services lock poisoned"))? = next;
+        Ok(())
+    }
+
     /// The settings read from the daemon file alone.
     pub fn file_settings(&self) -> Result<Settings> {
         Ok(self
@@ -117,6 +136,22 @@ impl Live {
             .map_err(|_| anyhow!("settings lock poisoned"))?
             .clone())
     }
+}
+
+/// The in-process guard of `now`, while it still is the guard `settings`
+/// ask for. Once it is not, checks run the guard command, which reads the
+/// settings as they are now, until the next start loads the model again.
+fn kept_classifier(now: &Services, settings: &Settings) -> Option<Arc<crate::guard::Loaded>> {
+    let loaded = now.classifier.as_ref()?;
+    if loaded.serves(settings) {
+        return Some(Arc::clone(loaded));
+    }
+    log(&format!(
+        "settings: the prompt guard's command or config changed; checks run `{}` \
+         until the next start loads the model again",
+        settings.daemon.guard.command
+    ));
+    None
 }
 
 #[cfg(test)]
@@ -144,5 +179,25 @@ mod tests {
         let again = live.reload_file(file).unwrap();
         assert_eq!(again.settings.state_dir(), before.settings.state_dir());
         assert_eq!(again.settings.daemon.max_parallel, 1);
+    }
+
+    /// The model loaded at startup stays while the guard settings hold, and
+    /// is dropped, so the command runs, once they change.
+    #[tokio::test]
+    async fn a_reload_keeps_the_in_process_guard_only_while_it_is_asked_for() {
+        let fake = Fake::new("").await;
+        let live = Live::new(Services::clone(&fake.svc));
+        let dir = tempfile::tempdir().unwrap();
+        let path = amaru_guard::stand_in::install(dir.path(), 2048).unwrap();
+        let mut file = live.file_settings().unwrap();
+        file.daemon.guard.config = Some(path.clone());
+        live.reload_file(file.clone()).unwrap();
+        let loaded = crate::guard::Loaded::load(Some(&path)).unwrap();
+        live.set_classifier(Arc::new(loaded)).unwrap();
+        assert!(live.current().classifier.is_some());
+        assert!(live.reload().unwrap().classifier.is_some());
+        file.daemon.guard.command = "/opt/my-guard".into();
+        let custom = live.reload_file(file).unwrap();
+        assert!(custom.classifier.is_none());
     }
 }

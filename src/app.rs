@@ -57,6 +57,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
         source: make_source(&file),
         forge: github,
         settings: Arc::new(file.clone()),
+        classifier: None,
         sign_ins: Arc::default(),
         retries: Arc::default(),
         wake: Arc::default(),

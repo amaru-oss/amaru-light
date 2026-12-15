@@ -14,9 +14,9 @@ use anyhow::{Context, Result, bail};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Claimed {
     /// A new ticket was queued.
-    Queued(Ticket),
+    Queued(Box<Ticket>),
     /// The issue already has an unfinished ticket.
-    Exists(Ticket),
+    Exists(Box<Ticket>),
 }
 
 /// Resolved reference: the project and number, with a hint about whether
@@ -142,15 +142,15 @@ async fn claimed_again(
     mode: Option<AdoptMode>,
 ) -> Result<Claimed> {
     let Some(mode) = mode.filter(|_| ticket.awaiting_mode.is_some()) else {
-        return Ok(Claimed::Exists(ticket));
+        return Ok(Claimed::Exists(Box::new(ticket)));
     };
     if ticket.state != State::Blocked {
-        return Ok(Claimed::Exists(ticket));
+        return Ok(Claimed::Exists(Box::new(ticket)));
     }
     ticket.adopt_mode = Some(mode);
     ticket.awaiting_mode = None;
     let ticket = reopen(svc, ticket).await?;
-    Ok(Claimed::Queued(ticket))
+    Ok(Claimed::Queued(Box::new(ticket)))
 }
 
 fn wake_on_queued(svc: &Services, result: Result<Claimed>) -> Result<Claimed> {
@@ -210,7 +210,7 @@ async fn claim_pr(
         );
     }
     if let Some(existing) = svc.store.open_ticket(repo, &Kind::PullRequest, pr_number)? {
-        return Ok(Claimed::Exists(existing));
+        return Ok(Claimed::Exists(Box::new(existing)));
     }
     let pr = svc.forge.pr(repo, pr_number).await?;
     if !pr.open {
@@ -276,7 +276,7 @@ pub(crate) async fn push_target(
     pr: &crate::forge::PullRequest,
 ) -> Result<Option<Option<String>>> {
     let push_repo = project.fork.as_deref().unwrap_or(&project.repo);
-    if pr.head_repo.is_empty() || pr.head_repo.eq_ignore_ascii_case(push_repo) {
+    if on_push_repo(&pr.head_repo, push_repo) {
         return Ok(Some(None));
     }
     if svc.forge.can_push(&pr.head_repo).await? {
@@ -288,7 +288,15 @@ pub(crate) async fn push_target(
     Ok(None)
 }
 
-#[allow(clippy::large_stack_frames)]
+/// Whether `head_repo` names the daemon's own push repository rather than a
+/// fork, so a pull request on it is the daemon's own work and babysit pushes to
+/// the daemon's own repository (`push_target` returns `Some(None)`). An empty
+/// `head_repo` is GitHub returning `head.repo: null`: a branch on the repository
+/// itself, or a pull request whose fork was deleted — both treated the same way.
+pub(crate) const fn on_push_repo(head_repo: &str, push_repo: &str) -> bool {
+    head_repo.is_empty() || head_repo.eq_ignore_ascii_case(push_repo)
+}
+
 fn enqueue_adopted(
     svc: &Services,
     adopt: &crate::db::AdoptPr,
@@ -298,16 +306,15 @@ fn enqueue_adopted(
     let number = adopt.number;
     match svc.store.claim_pr(adopt)? {
         Some(t) => Ok(Claimed::Queued(setup(svc, t, false, agent)?)),
-        None => Ok(Claimed::Exists(
+        None => Ok(Claimed::Exists(Box::new(
             svc.store
                 .open_ticket(repo, &Kind::PullRequest, number)?
                 .context("ticket vanished")?,
-        )),
+        ))),
     }
 }
 
 /// Queue the fetched issue, unless a ticket for it appeared meanwhile.
-#[allow(clippy::large_stack_frames)]
 fn enqueue(
     svc: &Services,
     project: &ProjectSettings,
@@ -326,13 +333,22 @@ fn enqueue(
         }
         None => {
             let existing = svc.store.open_ticket(repo, &kind, issue.number)?;
-            Ok(Claimed::Exists(existing.context("ticket vanished")?))
+            Ok(Claimed::Exists(Box::new(
+                existing.context("ticket vanished")?,
+            )))
         }
     }
 }
 
-/// Give a newly claimed ticket its goal and the agent chosen for it.
-fn setup(svc: &Services, mut ticket: Ticket, analyze: bool, agent: Option<&str>) -> Result<Ticket> {
+/// Give a newly claimed ticket its goal and the agent chosen for it. Returns
+/// the ticket boxed, so the claim paths that build a `Claimed` keep their
+/// stack frames under the `large_stack_frames` threshold.
+fn setup(
+    svc: &Services,
+    mut ticket: Ticket,
+    analyze: bool,
+    agent: Option<&str>,
+) -> Result<Box<Ticket>> {
     if analyze {
         ticket.goal = Goal::Analyze;
         svc.store.save(&mut ticket)?;
@@ -343,7 +359,7 @@ fn setup(svc: &Services, mut ticket: Ticket, analyze: bool, agent: Option<&str>)
         let details = serde_json::json!({ "agent": agent });
         svc.store.event(ticket.id, "AGENT_CHOSEN", &details)?;
     }
-    Ok(ticket)
+    Ok(Box::new(ticket))
 }
 
 /// Let a blocked ticket continue from the step where it stopped.
@@ -393,6 +409,9 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
     ticket.reason = None;
     ticket.state = next;
     ticket.fix_rounds = 0;
+    // A fresh review round must not be suppressed by a stale guard from
+    // before the ticket reached its terminal state.
+    ticket.addressing_feedback.clear();
     let reopened = serde_json::json!({ "to": next, "by": by });
     svc.store
         .save_with_event(ticket, None, "REOPENED", &reopened)
@@ -424,10 +443,25 @@ pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Tick
         &serde_json::json!({ "by": by, "text": text, "state": ticket.state }),
     )?;
     if ticket.state == State::Blocked {
+        // `reopen` -> `unblock` clears the guard on this path.
         return reopen(svc, ticket).await;
     }
+    clear_review_guard(svc, &mut ticket)?;
     svc.queue_wake(id);
     Ok(ticket)
+}
+
+/// Clear the addressing guard on a ticket waiting for review, so the guidance
+/// turn's new round is not suppressed on the next poll. Such a ticket is idle
+/// (no job owns it), so the save is safe; a ticket in any other live state is
+/// driven by its own job, which clears the guard when it answers the round,
+/// and a save here would bump the row under that job and make it give way.
+fn clear_review_guard(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    if ticket.state == State::AwaitingReview && !ticket.addressing_feedback.is_empty() {
+        ticket.addressing_feedback.clear();
+        svc.store.save(ticket)?;
+    }
+    Ok(())
 }
 
 /// Skip the ticket's checks once: the next time they would run, the ticket
@@ -618,6 +652,18 @@ mod tests {
             agent,
             adopt_mode,
         }
+    }
+
+    #[test]
+    fn on_push_repo_matches_the_daemons_own_repository() {
+        // A branch on the daemon's own repository: its own work.
+        assert!(on_push_repo("me/app", "me/app"));
+        assert!(on_push_repo("ME/App", "me/app"));
+        // An empty head repository (GitHub `head.repo: null`), including a
+        // pull request whose fork was deleted: treated as the daemon's own.
+        assert!(on_push_repo("", "me/app"));
+        // A fork: an external contribution.
+        assert!(!on_push_repo("contributor/app", "me/app"));
     }
 
     #[tokio::test]
@@ -1004,5 +1050,41 @@ mod tests {
             msg.contains("use takeover instead"),
             "expected push-access error, got: {msg}"
         );
+    }
+
+    #[tokio::test]
+    async fn guidance_on_a_cancelled_ticket_reopens_it_without_the_guard() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let mut cancelled = ticket.clone();
+        cancelled.state = State::Cancelled;
+        cancelled.pr_number = Some(100);
+        cancelled.addressing_feedback = vec!["line-7".into()];
+        fake.svc.store.save(&mut cancelled).unwrap();
+        let t = guide(&fake.svc, ticket.id, "take another look", "op")
+            .await
+            .unwrap();
+        assert_eq!(t.state, State::AddressingReview);
+        let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+        assert!(stored.addressing_feedback.is_empty());
+    }
+
+    /// A ticket in a review round is driven by its job: guidance must not
+    /// save it (and bump its version under the job) to clear the guard.
+    #[tokio::test]
+    async fn guidance_during_a_review_round_leaves_the_guard_to_the_job() {
+        let fake = Fake::new("").await;
+        let ticket = fake.claim(5).await;
+        let mut checking = ticket.clone();
+        checking.state = State::Checking;
+        checking.addressing_feedback = vec!["line-7".into()];
+        fake.svc.store.save(&mut checking).unwrap();
+        let before = fake.svc.store.get(ticket.id).unwrap().unwrap();
+        guide(&fake.svc, ticket.id, "also rename it", "op")
+            .await
+            .unwrap();
+        let after = fake.svc.store.get(ticket.id).unwrap().unwrap();
+        assert_eq!(after.version, before.version);
+        assert_eq!(after.addressing_feedback, ["line-7"]);
     }
 }

@@ -11,6 +11,7 @@ case "$*" in
   *"issues/5") echo '{"number":5,"title":"Five","state":"open"}' ;;
   *"pulls -f head="*) echo '[{"number":30,"html_url":"u","state":"open","head":{"sha":"abc"}}]' ;;
   *"pulls/30/reviews"*) echo '[{"id":1,"state":"APPROVED","body":"","user":{"login":"me"}},{"id":2,"node_id":"PRR_2","state":"CHANGES_REQUESTED","body":"redo","user":{"login":"me"}}]' ;;
+  *"reviewThreads"*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_3","isResolved":false,"comments":{"nodes":[{"databaseId":3,"id":"PRRC_3","body":"rename","path":"a.rs","line":4,"state":"SUBMITTED","author":{"__typename":"Bot","login":"coderabbitai"}}]}},{"id":"PRRT_5","isResolved":false,"comments":{"nodes":[{"databaseId":5,"id":"PRRC_5","body":"draft","path":"c.rs","line":1,"state":"PENDING","author":{"__typename":"User","login":"me"}}]}},{"id":"PRRT_9","isResolved":true,"comments":{"nodes":[{"databaseId":9,"id":"PRRC_9","body":"done already","path":"b.rs","line":2,"state":"SUBMITTED","author":{"__typename":"User","login":"me"}}]}}]}}}}}' ;;
   *"pulls/30/comments"*) echo '[{"id":3,"body":"rename","path":"a.rs","line":4,"user":{"login":"me"}}]' ;;
   *"issues/30/comments"*) echo '[]' ;;
   *"check-runs"*) echo '{"check_runs":[{"id":7,"name":"ci","conclusion":"failure","output":{"title":"tests","summary":"2 failed"}},{"id":8,"name":"lint","conclusion":"success"}]}' ;;
@@ -76,11 +77,34 @@ async fn collects_feedback_and_failed_checks() {
     let pr = gh.find_pr(&target, "amaru/1-x").await.unwrap().unwrap();
     assert!(calls(dir.path()).contains("head=bot:amaru/1-x"));
     let found = gh.feedback("org/app", &pr).await.unwrap();
+    // The viewer's unsubmitted comment (PRRT_5, state PENDING) is left out.
+    // The resolved thread (PRRT_9) is kept: a follow-up can land in an
+    // answered thread, so `handled_feedback` drops duplicates instead.
     let ids: Vec<&str> = found.iter().map(|f| f.id.as_str()).collect();
-    assert_eq!(ids, ["review-2", "line-3", "check-7-abc"]);
+    assert_eq!(ids, ["review-2", "line-3", "line-9", "check-7-abc"]);
     assert_eq!(found[0].node_id.as_deref(), Some("PRR_2"));
     assert_eq!(found[1].path.as_deref(), Some("a.rs"));
-    assert!(found[2].body.contains("2 failed"));
+    assert_eq!(found[1].node_id.as_deref(), Some("PRRC_3"));
+    assert_eq!(found[1].thread_node_id.as_deref(), Some("PRRT_3"));
+    // GraphQL names a bot without the `[bot]` suffix REST uses; it is
+    // restored so the author matches reviewers and the REST feedback.
+    assert_eq!(found[1].author, "coderabbitai[bot]");
+    assert!(found[3].body.contains("2 failed"));
+    // The line comments come from GraphQL (through variables), not REST.
+    let log = calls(dir.path());
+    assert!(log.contains("reviewThreads"));
+    assert!(log.contains("-F number=30"), "{log}");
+}
+
+#[tokio::test]
+async fn resolves_a_review_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    gh.resolve_thread("PRRT_3").await.unwrap();
+    let log = calls(dir.path());
+    assert!(log.contains("graphql -f query=mutation"), "{log}");
+    assert!(log.contains("resolveReviewThread"), "{log}");
+    assert!(log.contains("PRRT_3"), "{log}");
 }
 
 #[tokio::test]
@@ -95,6 +119,7 @@ async fn replies_in_line_threads_and_encodes_labels() {
         path: None,
         line: None,
         node_id: Some("PRRC_3".into()),
+        thread_node_id: None,
         on_pr: None,
     };
     gh.reply("org/app", 30, &line, "done").await.unwrap();

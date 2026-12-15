@@ -57,6 +57,10 @@ pub struct Services {
     pub forge: Arc<dyn Forge>,
     pub workspace: Workspace,
     pub prompts: Prompts,
+    /// The built-in prompt guard loaded in memory, when the guard is on and
+    /// uses the built-in `amaru-guard`. `None` falls back to the subprocess:
+    /// the guard is off, uses a custom command, or its model failed to load.
+    pub classifier: Option<Arc<crate::guard::Loaded>>,
     /// Whether each agent is signed in, as the scheduler last checked.
     pub sign_ins: Arc<SignIns>,
     /// Ticket ids whose error backoff should be cleared by the scheduler.
@@ -114,6 +118,17 @@ impl Services {
         Ok(with_reviewer(project, self.default_agent(project)?))
     }
 
+    /// The agents whose account `project` needs: those new work gets, and
+    /// `project.agent`, which tickets with a session from before agents
+    /// could change fall back to.
+    pub fn account_agents(&self, project: &ProjectSettings) -> Result<Vec<String>> {
+        let mut names = self.project_agents(project)?;
+        if !names.contains(&project.agent) {
+            names.push(project.agent.clone());
+        }
+        Ok(names)
+    }
+
     /// The agents `ticket` needs: its own and its project's independent reviewer.
     pub fn ticket_agents(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<Vec<String>> {
         Ok(with_reviewer(project, self.ticket_agent(project, ticket)?))
@@ -129,7 +144,8 @@ impl Services {
     }
 }
 
-fn with_reviewer(project: &ProjectSettings, agent: String) -> Vec<String> {
+/// `agent` and, when the project reviews with another agent, its reviewer.
+pub(crate) fn with_reviewer(project: &ProjectSettings, agent: String) -> Vec<String> {
     let mut names = vec![agent];
     if project.review.self_review == SelfReview::OtherAgent
         && let Some(reviewer) = &project.review.reviewer_agent
@@ -540,39 +556,73 @@ impl<'a> Job<'a> {
     }
 
     async fn block(&mut self, reason: &str) -> Result<()> {
-        self.ticket.blocked_from = Some(self.ticket.state);
-        self.ticket.blocked_at = Some(now());
-        self.ticket.reason = Some(reason.to_owned());
-        let labelled = try_label(self.svc, &mut self.ticket, BLOCKED_LABEL).await;
-        self.transition(State::Blocked)?;
-        let (repo, number) = (&self.ticket.repo, self.ticket.number);
-        // A ticket that waits for a choice of mode says how to choose in
-        // its reason; unblocking it any other way would only ask again.
-        let choosing = self.ticket.awaiting_mode.is_some();
-        let next = if choosing {
-            String::new()
-        } else if labelled {
-            format!("Remove the `{BLOCKED_LABEL}` label to let it continue.")
-        } else {
-            format!("Run `amaru unblock {}` to let it continue.", self.ticket.id)
-        };
-        let answer = if choosing {
-            ""
-        } else if self.project.jira.is_none() && !self.project.review.reviewers.is_empty() {
-            " Or answer here: a comment from one of the project's reviewers resumes it, with the comment as directions for the agent."
-        } else {
-            ""
-        };
-        let body = format!("Amaru stopped working on this issue:\n\n> {reason}\n\n{next}{answer}");
-        self.svc
-            .source
-            .comment(repo, number, body.trim_end())
-            .await?;
-        // The ticket is saved as blocked already: failing here would count
-        // an error and block it a second time, with a second comment.
-        try_unlabel(self.svc, &self.ticket, WORKING_LABEL).await;
-        Ok(())
+        let run = self.step.map(|(run, step)| (run, Some(step)));
+        block(self.svc, self.project, &mut self.ticket, reason, run).await
     }
+}
+
+/// Stop a ticket with a reason for the human: record where it stopped, label
+/// it, say so on the issue, and drop the working label. `run` attaches the
+/// state event to a workflow step when one drives the ticket; the maintain
+/// path (`poll_review`) passes `None`, as it does for its other events.
+pub(crate) async fn block(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &mut Ticket,
+    reason: &str,
+    run: Option<(i64, Option<i64>)>,
+) -> Result<()> {
+    let from = ticket.state;
+    ticket.blocked_from = Some(from);
+    ticket.blocked_at = Some(now());
+    ticket.reason = Some(reason.to_owned());
+    let labelled = try_label(svc, ticket, BLOCKED_LABEL).await;
+    if from != State::Blocked {
+        crate::scheduler::log(&format!(
+            "{}: {from} -> {}",
+            ticket.reference(),
+            State::Blocked
+        ));
+    }
+    ticket.state = State::Blocked;
+    let payload = json!({ "from": from, "to": State::Blocked });
+    svc.store.save_with_event(ticket, run, "STATE", &payload)?;
+    let body = block_comment(project, ticket, reason, labelled);
+    svc.source
+        .comment(&ticket.repo, ticket.number, body.trim_end())
+        .await?;
+    // The ticket is saved as blocked already: failing here would count an
+    // error and block it a second time, with a second comment.
+    try_unlabel(svc, ticket, WORKING_LABEL).await;
+    Ok(())
+}
+
+/// The comment a blocked ticket posts: the reason, how to let it continue, and
+/// whether a reviewer can answer on the issue to resume it.
+fn block_comment(
+    project: &ProjectSettings,
+    ticket: &Ticket,
+    reason: &str,
+    labelled: bool,
+) -> String {
+    // A ticket that waits for a choice of mode says how to choose in its
+    // reason; unblocking it any other way would only ask again.
+    let choosing = ticket.awaiting_mode.is_some();
+    let next = if choosing {
+        String::new()
+    } else if labelled {
+        format!("Remove the `{BLOCKED_LABEL}` label to let it continue.")
+    } else {
+        format!("Run `amaru unblock {}` to let it continue.", ticket.id)
+    };
+    let answer = if choosing {
+        ""
+    } else if project.jira.is_none() && !project.review.reviewers.is_empty() {
+        " Or answer here: a comment from one of the project's reviewers resumes it, with the comment as directions for the agent."
+    } else {
+        ""
+    };
+    format!("Amaru stopped working on this issue:\n\n> {reason}\n\n{next}{answer}")
 }
 
 /// Take a label off the ticket's issue, after the ticket's new state is

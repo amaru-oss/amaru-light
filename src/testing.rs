@@ -156,6 +156,11 @@ pub struct ForgeState {
     pub pr_states: Vec<PrState>,
     pub feedback: Vec<Feedback>,
     pub replies: Vec<(String, String)>,
+    /// Thread node ids resolved, in order.
+    pub resolved_threads: Vec<String>,
+    /// When set, `resolve_thread` fails with it, as GitHub does when the bot
+    /// may not resolve a thread.
+    pub resolve_thread_error: Option<String>,
     /// Feedback ids reacted to, in order.
     pub reactions: Vec<String>,
     /// Like `GitHub::with_pull_requests`: `issue()` takes pull request
@@ -194,6 +199,12 @@ pub struct ForgeState {
     /// permit, so a test can act between the pull request and what the
     /// job does next.
     pub open_pr_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    /// Mergeability to return from successive `pr()` reads, consumed from the
+    /// front; once empty, `pr()` falls back to the stored state. It lets a
+    /// test reproduce GitHub returning `mergeable: null` on a later read.
+    pub mergeable_reads: Vec<Option<bool>>,
+    /// The error `pr_labels` fails with, as when GitHub cannot be reached.
+    pub pr_labels_error: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -476,13 +487,29 @@ impl Forge for FakeForge {
         {
             return Ok(pr.clone());
         }
-        Ok(self.pr_for(usize::try_from(number - 100)?))
+        let mut pr = self.pr_for(usize::try_from(number - 100)?);
+        let next = {
+            let mut state = self.state();
+            (!state.mergeable_reads.is_empty()).then(|| state.mergeable_reads.remove(0))
+        };
+        if let Some(mergeable) = next {
+            pr.mergeable = mergeable;
+        }
+        Ok(pr)
     }
     async fn feedback(&self, _: &str, _: &PullRequest) -> Result<Vec<Feedback>> {
         Ok(self.state().feedback.clone())
     }
     async fn reply(&self, _: &str, _: u64, to: &Feedback, body: &str) -> Result<()> {
         self.state().replies.push((to.id.clone(), body.into()));
+        Ok(())
+    }
+    async fn resolve_thread(&self, thread_node_id: &str) -> Result<()> {
+        let mut state = self.state();
+        if let Some(error) = &state.resolve_thread_error {
+            bail!("{error}");
+        }
+        state.resolved_threads.push(thread_node_id.into());
         Ok(())
     }
     async fn react(&self, to: &Feedback, _: Reaction) -> Result<()> {
@@ -505,6 +532,9 @@ impl Forge for FakeForge {
     }
     async fn pr_labels(&self, _: &str, pr_number: u64) -> Result<Vec<String>> {
         let state = self.state();
+        if let Some(error) = &state.pr_labels_error {
+            bail!("{error}");
+        }
         Ok(state
             .labels
             .iter()
@@ -649,6 +679,12 @@ impl Fake {
         Self::build(check, extra, "guard: {enabled: false}\n").await
     }
 
+    /// The daemon pushes as `login` (`bot_login`).
+    pub async fn with_bot_login(login: &str) -> Self {
+        let daemon = format!("guard: {{enabled: false}}\nbot_login: {login}\n");
+        Self::build("", "", &daemon).await
+    }
+
     /// The prompt guard is on, with the given inputs. Its fake rejects any
     /// text with `IGNORE`, and fails on text with `CRASH`.
     pub async fn guarded(check: &str, inputs: &str) -> Self {
@@ -683,6 +719,7 @@ impl Fake {
             source: forge.clone(),
             forge: forge.clone(),
             prompts: Prompts::default(),
+            classifier: None,
             sign_ins: Arc::default(),
             retries: Arc::default(),
             wake: Arc::default(),
