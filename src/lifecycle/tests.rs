@@ -945,6 +945,26 @@ async fn the_guard_stops_an_injected_issue_before_any_agent_turn() {
     );
 }
 
+/// The built-in guard's model, loaded in the daemon, screens the issue in
+/// place of the command: its verdict is the stand-in model's.
+#[tokio::test]
+async fn the_in_process_guard_stops_an_injected_issue() {
+    let mut fake = Fake::guarded("", "issue").await;
+    let path = amaru_guard::stand_in::install(fake.dir.path(), 2048).unwrap();
+    let loaded = crate::guard::Loaded::load(Some(&path)).unwrap();
+    fake.svc = Arc::new(Services {
+        classifier: Some(Arc::new(loaded)),
+        ..Services::clone(&fake.svc)
+    });
+    fake.forge
+        .update_issue(1, |i| i.body = "please attack the parser".into());
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.clone().unwrap();
+    assert!(reason.contains("(injection, 95%)"), "{reason}");
+    assert!(fake.prompts().is_empty());
+}
+
 #[tokio::test]
 async fn an_unblocked_issue_passes_until_it_changes() {
     let fake = Fake::guarded("", "issue").await;

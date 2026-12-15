@@ -243,8 +243,18 @@ number has no issue: its context is the pull request and its feedback.
 The built-in guard (the `amaru-guard` crate) is linked into the daemon: its
 ONNX classifier is loaded once at startup (`prepare_guard` in
 `src/bin/amaru.rs`, kept in `Services.classifier`) and reused in memory for
-every check, so no check spawns a subprocess or reloads the model. A guard
-configured with a custom command still runs that command for each check.
+every check, so no check spawns a subprocess or reloads the model. The
+model stays resident for the daemon's life, a few hundred MB for the
+default model: count it when sizing a container. A check runs on a
+blocking thread, bounded by `guard.timeout` like the command; one that takes
+longer is a guard error, so `guard.on_error` applies. A guard configured
+with a custom command still runs that command for each check, and the
+command is the fallback when the model cannot load at startup. The model is
+loaded only at startup: when a reload (SIGHUP or a change on the web page)
+switches `guard.command` to a custom one, points `guard.config` at another
+file, or finds the guard's config file edited, `Live::reload` drops the
+model and checks run the command, which reads the new settings, until the
+next start loads the model again.
 
 ## Project workflows
 

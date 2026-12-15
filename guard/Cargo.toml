@@ -16,6 +16,8 @@ download-binaries = ["ort/download-binaries"]
 # Load ONNX Runtime at run time from ORT_DYLIB_PATH instead, for hosts that
 # cannot download it at build time.
 load-dynamic = ["ort/load-dynamic"]
+# A stand-in model (`stand_in`) that tests load in place of the real one.
+stand-in = []
 
 [dependencies]
 anyhow = "1"
@@ -32,6 +34,8 @@ tokenizers = { version = "0.23", default-features = false, features = ["unstable
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 
 [dev-dependencies]
+# The crate itself with the stand-in model, for its integration tests.
+amaru-guard = { path = ".", default-features = false, features = ["stand-in"] }
 tempfile = "3"
 
 [lints]

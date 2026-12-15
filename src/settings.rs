@@ -400,11 +400,16 @@ impl GuardSettings {
         self.enabled && self.inputs.contains(&input)
     }
 
+    /// Whether the command is the built-in `amaru-guard`, whose classifier
+    /// is linked into the daemon.
+    pub fn builtin(&self) -> bool {
+        self.command == default_guard_command()
+    }
+
     /// Whether the daemon runs the guard in its own process: the built-in
-    /// `amaru-guard`, whose classifier is linked into the daemon. A custom
-    /// command is spawned for each check instead.
+    /// guard, turned on. A custom command is spawned for each check instead.
     pub fn in_process(&self) -> bool {
-        self.enabled && self.command == default_guard_command()
+        self.enabled && self.builtin()
     }
 }
 
@@ -1057,6 +1062,17 @@ mod tests {
         assert!(guard.checks(GuardInput::Checks) && !guard.checks(GuardInput::Issue));
         assert_eq!(guard.on_error, GuardOnError::Allow);
         assert!(load(&format!("{DAEMON}guard: {{treshold: 9}}\n"), PROJECT).is_err());
+    }
+
+    #[test]
+    fn only_the_built_in_guard_runs_in_process() {
+        let guard = load(DAEMON, PROJECT).unwrap().daemon.guard;
+        assert!(guard.builtin() && guard.in_process());
+        let off = load(&format!("{DAEMON}guard: {{enabled: false}}\n"), PROJECT).unwrap();
+        assert!(off.daemon.guard.builtin() && !off.daemon.guard.in_process());
+        let custom = format!("{DAEMON}guard: {{command: /opt/my-guard}}\n");
+        let guard = load(&custom, PROJECT).unwrap().daemon.guard;
+        assert!(!guard.builtin() && !guard.in_process());
     }
 
     #[test]

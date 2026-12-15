@@ -7,9 +7,8 @@ license = "Apache-2.0"
 
 [dependencies]
 # The prompt guard's classifier, loaded in the daemon instead of spawned for
-# each check. The default `download-binaries` feature links ONNX Runtime at
-# build time, as the `amaru-guard` binary does.
-amaru-guard = { path = "guard" }
+# each check. How ONNX Runtime is linked is chosen by this crate's features.
+amaru-guard = { path = "guard", default-features = false }
 anyhow = "1"
 async-trait = "0.1.92"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "tower-log"] }
@@ -26,7 +25,18 @@ serde_json = "1"
 serde_yaml = "0.9"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync", "signal", "fs"] }
 
+[features]
+default = ["download-binaries"]
+# Link a prebuilt ONNX Runtime that the build downloads, for the prompt
+# guard linked into the daemon (the usual setup).
+download-binaries = ["amaru-guard/download-binaries"]
+# Load ONNX Runtime at run time from ORT_DYLIB_PATH instead, for hosts that
+# cannot download it at build time.
+load-dynamic = ["amaru-guard/load-dynamic"]
+
 [dev-dependencies]
+# The guard's stand-in model, for tests that run the in-process guard.
+amaru-guard = { path = "guard", default-features = false, features = ["stand-in"] }
 simhub = { path = "simhub" }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
