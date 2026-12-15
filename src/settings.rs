@@ -845,14 +845,24 @@ impl Settings {
             .map(|p| read_yaml(&base_dir.join(p)))
             .collect::<Result<Vec<ProjectSettings>>>()?;
         let sources = Sources::of_file(path, &text, &daemon, &projects);
-        let settings = Self {
+        let mut settings = Self {
             daemon,
             projects,
             base_dir,
             sources,
         };
+        settings.compile_rules();
         settings.validate()?;
         Ok(settings)
+    }
+
+    /// Compile each project's dispatch-rule conditions for reuse at dispatch
+    /// time. Best effort: a rule that does not compile is left uncompiled
+    /// here and reported by [`Self::validate`].
+    fn compile_rules(&mut self) {
+        for project in &mut self.projects {
+            let _ = crate::dispatch::compile_rules(&mut project.rules);
+        }
     }
 
     /// The settings without a daemon file: every default, with the state in

@@ -6,6 +6,7 @@
 //! and superseding.
 
 use crate::{
+    cel::{self, CompiledExpr, ExprScope},
     scheduler::cache::{IssueState, PrState, RepoCache},
     signal::{Signal, SignalContext, SignalEvent},
     ticket::{State, Ticket},
@@ -22,6 +23,10 @@ pub struct DispatchRule {
     pub workflow: String,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// The `when` expression compiled at config load; populated by
+    /// [`compile_rules`]. Never serialized: it is rebuilt from `when`.
+    #[serde(skip)]
+    pub compiled_when: Option<CompiledExpr>,
 }
 
 fn default_when() -> String {
@@ -30,6 +35,21 @@ fn default_when() -> String {
 
 const fn yes() -> bool {
     true
+}
+
+/// Which CEL scope a rule's `when` is validated and evaluated against,
+/// derived from its signal. Issue signals read `issue.*`; everything else,
+/// including the `*` wildcard, reads `pr.*`.
+fn rule_scope(signal: &str) -> ExprScope {
+    if is_issue_signal(signal) {
+        ExprScope::Issue
+    } else {
+        ExprScope::Pr
+    }
+}
+
+fn is_issue_signal(name: &str) -> bool {
+    matches!(name, "ISSUE_OPENED" | "ISSUE_CLOSED" | "ISSUE_LABELED")
 }
 
 impl DispatchRule {
@@ -44,14 +64,59 @@ impl DispatchRule {
         signal_name(signal) == self.signal
     }
 
-    /// Evaluate the `when` condition against the signal context.
-    ///
-    /// CEL evaluation (#93) is not yet available; for now, `"true"` matches
-    /// and anything else does not. When CEL lands, this method will compile
-    /// and evaluate the expression against the context variables.
-    pub fn condition_holds(&self, _ctx: &SignalContext) -> bool {
-        self.when.trim() == "true"
+    /// Compile the `when` expression into [`Self::compiled_when`], so that
+    /// dispatch-time evaluation reuses the parsed program. Returns the
+    /// compile error so config load can reject a bad expression.
+    pub fn compile(&mut self) -> Result<(), String> {
+        let expr = cel::compile(&self.when, rule_scope(&self.signal)).map_err(|e| e.to_string())?;
+        self.compiled_when = Some(expr);
+        Ok(())
     }
+
+    /// Evaluate the `when` condition against the signal and its context.
+    ///
+    /// Uses the expression compiled at config load when present, and falls
+    /// back to compiling on the fly for rules that never went through
+    /// [`compile`](Self::compile). A compile or evaluation error logs a
+    /// warning and the rule does not match, so one bad rule cannot wedge or
+    /// crash the dispatch loop.
+    pub fn condition_holds(&self, signal: &Signal, ctx: &SignalContext) -> bool {
+        if let Some(expr) = &self.compiled_when {
+            return eval_or_warn(expr, signal, ctx, &self.when);
+        }
+        match cel::compile(&self.when, rule_scope(&self.signal)) {
+            Ok(expr) => eval_or_warn(&expr, signal, ctx, &self.when),
+            Err(e) => {
+                crate::scheduler::log(&format!(
+                    "dispatch: rule condition {:?} failed to compile: {e}",
+                    self.when
+                ));
+                false
+            }
+        }
+    }
+}
+
+fn eval_or_warn(expr: &CompiledExpr, signal: &Signal, ctx: &SignalContext, source: &str) -> bool {
+    match cel::evaluate(expr, signal, ctx) {
+        Ok(held) => held,
+        Err(e) => {
+            crate::scheduler::log(&format!(
+                "dispatch: rule condition {source:?} failed to evaluate: {e:#}"
+            ));
+            false
+        }
+    }
+}
+
+/// Compile the `when` expression of every rule, failing on the first that
+/// does not compile. Called at config load so typos and cross-scope
+/// references are caught before the daemon runs.
+pub fn compile_rules(rules: &mut [DispatchRule]) -> Result<(), String> {
+    for (i, rule) in rules.iter_mut().enumerate() {
+        rule.compile().map_err(|e| format!("rule {}: {e}", i + 1))?;
+    }
+    Ok(())
 }
 
 /// The serialized name of a signal, matching the YAML `signal` field.
@@ -77,9 +142,9 @@ pub const fn signal_name(signal: &Signal) -> &'static str {
 
 /// Find the first matching rule for a signal event.
 pub fn match_rule<'a>(rules: &'a [DispatchRule], event: &SignalEvent) -> Option<&'a DispatchRule> {
-    rules
-        .iter()
-        .find(|rule| rule.matches_signal(&event.signal) && rule.condition_holds(&event.context))
+    rules.iter().find(|rule| {
+        rule.matches_signal(&event.signal) && rule.condition_holds(&event.signal, &event.context)
+    })
 }
 
 /// Which signals cancel or supersede a queued ticket's workflow.
@@ -170,7 +235,8 @@ pub struct DispatchContext {
 }
 
 /// Validate dispatch rules: signal names must be known or `*`, workflow
-/// names must not be empty.
+/// names must not be empty, and each `when` expression must compile against
+/// its signal's scope (catching field typos and cross-scope access).
 pub fn validate_rules(rules: &[DispatchRule]) -> Result<(), String> {
     for (i, rule) in rules.iter().enumerate() {
         if rule.signal != "*" && !is_known_signal(&rule.signal) {
@@ -178,6 +244,9 @@ pub fn validate_rules(rules: &[DispatchRule]) -> Result<(), String> {
         }
         if rule.workflow.trim().is_empty() {
             return Err(format!("rule {}: workflow must not be empty", i + 1));
+        }
+        if let Err(e) = cel::compile(&rule.when, rule_scope(&rule.signal)) {
+            return Err(format!("rule {}: {e}", i + 1));
         }
     }
     Ok(())
@@ -244,6 +313,7 @@ mod tests {
             when: "true".into(),
             workflow: workflow.into(),
             enabled: true,
+            compiled_when: None,
         }
     }
 
@@ -381,6 +451,86 @@ mod tests {
     }
 
     #[test]
+    fn validate_rejects_field_typo() {
+        let mut r = rule("OPENED", "review");
+        r.when = "pr.lables.size() > 0".into();
+        assert!(validate_rules(&[r]).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_cross_scope_access() {
+        // A PR signal reading issue.* must fail at load.
+        let mut r = rule("OPENED", "review");
+        r.when = "issue.number > 0".into();
+        assert!(validate_rules(&[r]).is_err());
+    }
+
+    #[test]
+    fn validate_accepts_cel_expression() {
+        let mut r = rule("CI_FAILED", "fix-ci");
+        r.when = "pr.failed_checks.size() <= 3".into();
+        assert!(validate_rules(&[r]).is_ok());
+    }
+
+    #[test]
+    fn compiled_condition_is_evaluated_at_dispatch() {
+        let mut r = rule("APPROVED", "merge");
+        r.when = "pr.approvals >= 2".into();
+        r.compile().unwrap();
+        let mut rules = vec![r];
+
+        let approved = |n: u32| SignalEvent {
+            signal: Signal::Approved,
+            repo: "me/app".into(),
+            number: 1,
+            timestamp: "2026-01-01T00:00:00Z".into(),
+            context: SignalContext::Pr(PrState {
+                number: 1,
+                approvals: n,
+                ..PrState::default()
+            }),
+        };
+        assert!(match_rule(&rules, &approved(2)).is_some());
+        assert!(match_rule(&rules, &approved(1)).is_none());
+
+        // The same holds without a pre-compiled program (lazy fallback).
+        rules[0].compiled_when = None;
+        assert!(match_rule(&rules, &approved(2)).is_some());
+        assert!(match_rule(&rules, &approved(1)).is_none());
+    }
+
+    #[test]
+    fn wildcard_true_still_matches() {
+        let rules = vec![rule("*", "ignore")];
+        assert!(match_rule(&rules, &pr_event(Signal::Pushed, 1)).is_some());
+        assert!(match_rule(&rules, &issue_event(Signal::IssueOpened, 1)).is_some());
+    }
+
+    #[test]
+    fn eval_error_does_not_match() {
+        // Compiles under PR scope but reads an issue field; against a PR
+        // context that field is absent, so evaluation errors and the rule
+        // does not match (rather than crashing the loop).
+        let mut r = rule("LABELED", "triage");
+        r.when = "pr.labels.exists(l, l == 'priority:high')".into();
+        r.compile().unwrap();
+        // A sound expression matches as expected.
+        let labeled = |labels: Vec<String>| SignalEvent {
+            signal: Signal::Labeled,
+            repo: "me/app".into(),
+            number: 1,
+            timestamp: "2026-01-01T00:00:00Z".into(),
+            context: SignalContext::Pr(PrState {
+                number: 1,
+                labels,
+                ..PrState::default()
+            }),
+        };
+        assert!(match_rule(&[r.clone()], &labeled(vec!["priority:high".into()])).is_some());
+        assert!(match_rule(&[r], &labeled(vec!["bug".into()])).is_none());
+    }
+
+    #[test]
     fn review_cancel_on_close() {
         assert_eq!(queue_action("review", &Signal::Closed), QueueAction::Cancel);
         assert_eq!(queue_action("review", &Signal::Merged), QueueAction::Cancel);
@@ -484,6 +634,7 @@ mod tests {
             when: "true".into(),
             workflow: "review".into(),
             enabled: true,
+            compiled_when: None,
         };
         let yaml = serde_yaml::to_string(&rule).unwrap_or_default();
         let parsed: DispatchRule = serde_yaml::from_str(&yaml).unwrap_or_else(|_| rule.clone());

@@ -12,17 +12,35 @@ use cel_interpreter::{Context, Program, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Which signal context an expression will be evaluated against.
+/// Which context an expression will be evaluated against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExprScope {
     Pr,
     Issue,
+    /// A workflow graph edge: the variables are the completed steps'
+    /// outputs, keyed by node id. Those ids are only known at run time, so
+    /// an edge expression is validated by parsing it, not by running it
+    /// against a sample context.
+    Workflow,
 }
 
+/// A parsed CEL expression plus its source. Cloneable (the program is
+/// shared behind an `Arc`) so it can live inside cloneable config such as
+/// [`crate::dispatch::DispatchRule`] and workflow `Edge`s; two compiled
+/// expressions are equal when their sources are.
+#[derive(Clone)]
 pub struct CompiledExpr {
     source: String,
-    program: Program,
+    program: Arc<Program>,
 }
+
+impl PartialEq for CompiledExpr {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+}
+
+impl Eq for CompiledExpr {}
 
 impl std::fmt::Debug for CompiledExpr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -39,19 +57,29 @@ pub fn compile(expression: &str, scope: ExprScope) -> Result<CompiledExpr> {
     let program = Program::compile(expression)
         .map_err(|e| anyhow::anyhow!("CEL parse error in {expression:?}: {e}"))?;
 
-    let mut ctx = Context::default();
-    add_signal_var(&mut ctx, "VALIDATE");
+    // Signal and ticket scopes have a fixed set of variables, so run the
+    // expression against a sample context to catch field typos and
+    // cross-scope access. A workflow edge's variables are the node ids of
+    // the graph, known only at run time, so parsing is the only check.
     match scope {
-        ExprScope::Pr => add_pr_vars(&mut ctx, &sample_pr()),
-        ExprScope::Issue => add_issue_vars(&mut ctx, &sample_issue()),
+        ExprScope::Pr | ExprScope::Issue => {
+            let mut ctx = Context::default();
+            add_signal_var(&mut ctx, "VALIDATE");
+            match scope {
+                ExprScope::Pr => add_pr_vars(&mut ctx, &sample_pr()),
+                ExprScope::Issue => add_issue_vars(&mut ctx, &sample_issue()),
+                ExprScope::Workflow => unreachable!(),
+            }
+            program
+                .execute(&ctx)
+                .map_err(|e| anyhow::anyhow!("CEL validation error in {expression:?}: {e}"))?;
+        }
+        ExprScope::Workflow => {}
     }
-    program
-        .execute(&ctx)
-        .map_err(|e| anyhow::anyhow!("CEL validation error in {expression:?}: {e}"))?;
 
     Ok(CompiledExpr {
         source: expression.to_owned(),
-        program,
+        program: Arc::new(program),
     })
 }
 
@@ -71,6 +99,35 @@ pub fn evaluate(expr: &CompiledExpr, signal: &Signal, ctx: &SignalContext) -> Re
         Value::Bool(b) => Ok(b),
         other => bail!(
             "CEL expression {:?} returned {other:?}, expected bool",
+            expr.source
+        ),
+    }
+}
+
+/// Evaluate a workflow edge's condition against the completed steps'
+/// outputs, keyed by node id. An expression like
+/// `wait_for_signal.signal == "MERGED"` reads the `signal` output of the
+/// `wait_for_signal` node. A reference to a node that has not produced an
+/// output yet makes the expression error, which the caller treats as
+/// "not taken".
+pub fn evaluate_edge(
+    expr: &CompiledExpr,
+    outputs: &HashMap<String, serde_json::Value>,
+) -> Result<bool> {
+    let mut context = Context::default();
+    for (node, value) in outputs {
+        let v = cel_interpreter::to_value(value)
+            .map_err(|e| anyhow::anyhow!("CEL cannot represent outputs of {node:?}: {e}"))?;
+        context.add_variable_from_value(node.clone(), v);
+    }
+    let result = expr
+        .program
+        .execute(&context)
+        .with_context(|| format!("CEL execution error in {:?}", expr.source))?;
+    match result {
+        Value::Bool(b) => Ok(b),
+        other => bail!(
+            "CEL edge expression {:?} returned {other:?}, expected bool",
             expr.source
         ),
     }

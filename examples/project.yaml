@@ -32,16 +32,22 @@ workspace:
   keep_blocked: 7d         # e.g. 0, 7d or forever
 
 # Dispatch rules: signal → workflow. Evaluated in order; first match wins.
+# The `when` field is a CEL expression checked at config load and evaluated
+# against the event. Issue signals read `issue.*`; the others read `pr.*`.
+# Both scopes expose `signal.name`. "true" always matches.
 # rules:
 #   - signal: ISSUE_LABELED
-#     when: "true"            # CEL expression (future); "true" always matches
+#     when: 'issue.labels.exists(l, l == "amaru")'
 #     workflow: implement
 #   - signal: OPENED
-#     when: "true"
+#     when: "!pr.draft"
 #     workflow: review
 #   - signal: CI_FAILED
-#     when: "true"
+#     when: "pr.failed_checks.size() <= 3"
 #     workflow: fix-ci
+#   - signal: APPROVED
+#     when: "pr.approvals >= 1"
+#     workflow: merge
 #   - signal: MERGED
 #     when: "true"
 #     workflow: backport
