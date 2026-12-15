@@ -46,7 +46,12 @@ fn event_payload(event: &AgentEvent) -> Option<(&'static str, serde_json::Value)
         AgentEvent::Text(text) => Some(("AGENT_TEXT", json!({ "text": text }))),
         AgentEvent::McpFailed { server, status } => Some((
             "MCP_SERVER_FAILED",
-            json!({ "server": server, "reason": format!("the agent's CLI reports it {status}") }),
+            json!({
+                "server": server,
+                "reason": format!(
+                    "the agent's CLI reports it {status}; open the server under Agents → MCP servers and press Test to see why"
+                ),
+            }),
         )),
         AgentEvent::ToolResult { .. } | AgentEvent::Finished => None,
     }
