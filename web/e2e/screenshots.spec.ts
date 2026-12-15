@@ -13,6 +13,7 @@ const SCREENS: Screen[] = [
   { name: 'project', path: '/#/projects/acme/widgets' },
   { name: 'workflows', path: '/#/projects/acme/widgets/workflows' },
   { name: 'project-settings', path: '/#/projects/acme/widgets/settings' },
+  { name: 'project-settings-file', path: '/#/projects/acme/gadgets/settings' },
   {
     name: 'project-wizard',
     path: '/#/projects',
