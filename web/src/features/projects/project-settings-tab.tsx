@@ -222,10 +222,13 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
     const next = cleaned(value)
     const problem = settingsProblem(next)
     if (problem) return setError(problem)
+    const sent = draft
     save.mutate(next, {
+      // Runs once /api/info has the saved settings (see refreshConfig). An
+      // edit made while saving is built on what was sent: keep it.
       onSuccess: () => {
         toast.success('Saved; the next ticket uses it')
-        setDraft(null)
+        setDraft((d) => (d === sent ? null : d))
       },
       onError: (e) => setError(errorText(e)),
     })
@@ -254,7 +257,8 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
                     onSuccess: () => {
                       toast.success(`Removed ${p.repo}`)
                       setDraft(null)
-                      void navigate({ to: '/projects' })
+                      // The blocker still sees this render's unsaved changes.
+                      void navigate({ to: '/projects', ignoreBlocker: true })
                     },
                     onError: (e) => toast.error(`Could not remove ${p.repo}`, errorText(e)),
                   })
@@ -302,7 +306,10 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
           </section>
         ) : null}
       </div>
-      <AlertDialog open={blocker.status === 'blocked'}>
+      <AlertDialog
+        open={blocker.status === 'blocked'}
+        onOpenChange={(open) => (open ? null : blocker.reset?.())}
+      >
         <AlertDialogContent>
           <AlertDialogTitle>Leave without saving?</AlertDialogTitle>
           <AlertDialogDescription>
