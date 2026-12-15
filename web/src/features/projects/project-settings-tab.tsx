@@ -118,7 +118,12 @@ const AREAS: {
 
 const TITLE = Object.fromEntries(AREAS.map((a) => [a.key, a.title])) as Record<Area, string>
 
-function fields(area: SectionKey, props: FieldsProps, options: AgentOption[]): ReactNode {
+function fields(
+  area: SectionKey,
+  props: FieldsProps,
+  options: AgentOption[],
+  project: Project,
+): ReactNode {
   switch (area) {
     case 'repository':
       return <RepositoryFields {...props} fixedRepo />
@@ -127,7 +132,13 @@ function fields(area: SectionKey, props: FieldsProps, options: AgentOption[]): R
     case 'intake':
       return <IntakeFields {...props} />
     case 'agent':
-      return <AgentFields {...props} options={options} />
+      return (
+        <AgentFields
+          {...props}
+          options={options}
+          chosen={project.agent !== project.settings.agent ? project.agent : undefined}
+        />
+      )
     case 'accounts':
       return <AccountsFields {...props} />
     case 'checks':
@@ -222,10 +233,13 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
     const next = cleaned(value)
     const problem = settingsProblem(next)
     if (problem) return setError(problem)
+    const sent = draft
     save.mutate(next, {
+      // Runs once /api/info has the saved settings (see refreshConfig). An
+      // edit made while saving is built on what was sent: keep it.
       onSuccess: () => {
         toast.success('Saved; the next ticket uses it')
-        setDraft(null)
+        setDraft((d) => (d === sent ? null : d))
       },
       onError: (e) => setError(errorText(e)),
     })
@@ -254,7 +268,8 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
                     onSuccess: () => {
                       toast.success(`Removed ${p.repo}`)
                       setDraft(null)
-                      void navigate({ to: '/projects' })
+                      // The blocker still sees this render's unsaved changes.
+                      void navigate({ to: '/projects', ignoreBlocker: true })
                     },
                     onError: (e) => toast.error(`Could not remove ${p.repo}`, errorText(e)),
                   })
@@ -267,7 +282,7 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
                 }
               />
             ) : (
-              fields(key, props, options)
+              fields(key, props, options, p)
             )}
           </Section>
         ))}
@@ -302,7 +317,10 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
           </section>
         ) : null}
       </div>
-      <AlertDialog open={blocker.status === 'blocked'}>
+      <AlertDialog
+        open={blocker.status === 'blocked'}
+        onOpenChange={(open) => (open ? null : blocker.reset?.())}
+      >
         <AlertDialogContent>
           <AlertDialogTitle>Leave without saving?</AlertDialogTitle>
           <AlertDialogDescription>

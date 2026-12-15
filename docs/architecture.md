@@ -334,9 +334,18 @@ project's Workflows tab, and a live monitor for each run.
   agent turn checks this before it starts (`Job::allowed` in
   `src/lifecycle/turn.rs`, `Services::account_refusal`): a refused account
   blocks the ticket with the event `ACCOUNT_NOT_ALLOWED` and nothing runs.
-  Cron agent jobs check it too. Saving a project's fallback or reviewer
-  agent, a ticket's agent, a project workflow whose step names an agent,
-  and an account's projects are refused when they would break the rule.
+  Cron agent jobs check it too, and a second opinion skips an agent the
+  project refuses. Saving a project's fallback or reviewer agent (the
+  agent chosen for the project included), a ticket's agent, a claim's
+  agent, a project workflow whose step names an agent, and an account's
+  projects are refused when they would break the rule. A project removed
+  since keeps its place in an account's list until someone takes it out.
+  Limitation: a default sign-in is keyed by runtime name, not by the login
+  the CLI keeps. Two runtimes of the same driver share that login unless
+  one sets its own config directory in `env` (`CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME`, …), so limiting `default:claude` does not limit
+  `default:claude-opus`. Keep a project's account apart with a stored
+  account (a profile), which has a directory of its own.
 
 ## Modules
 

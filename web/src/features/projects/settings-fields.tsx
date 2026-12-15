@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Ban, CircleCheck, GitFork, Globe, Lock, Plus, Ticket, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { GitHubMark } from '@/components/app/app-shell'
+import { Callout, errorText } from '@/components/app/page'
 import { ChoiceTile } from '@/components/app/stepper'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -15,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { AgentSelect } from '@/features/agent-select'
 import { Field } from '@/features/agents/field'
@@ -23,6 +25,7 @@ import { accountsQuery } from '@/lib/api/queries'
 import type { AgentOption, ProjectSettings, Reaction, SelfReview } from '@/lib/api/types'
 import { accountRefusal, scopeLabel } from '@/lib/agents'
 import { withSource, type Source } from '@/lib/project-settings'
+import { optionLabel } from '@/lib/agents'
 import { items } from '@/lib/setup'
 
 export interface FieldsProps {
@@ -202,7 +205,7 @@ export function SourceFields({
     ...new Set([
       ...(secrets?.secrets.map((s) => s.name) ?? []),
       ...(secrets?.suggested.map((s) => s.name) ?? []),
-      ...(p.jira ? [p.jira.token_env] : []),
+      ...(p.jira?.token_env ? [p.jira.token_env] : []),
     ]),
   ]
   const isSet = (name: string) =>
@@ -302,6 +305,7 @@ export function SourceFields({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
+                  <SelectItem value={NO_SECRET}>No token</SelectItem>
                   {names.map((n) => (
                     <SelectItem key={n} value={n}>
                       {n} · {isSet(n) ? 'set' : 'not set'}
@@ -438,13 +442,23 @@ export function AgentFields({
   disabled,
   options,
   withTimeouts = true,
-}: FieldsProps & { options: AgentOption[]; withTimeouts?: boolean }) {
+  chosen,
+}: FieldsProps & {
+  options: AgentOption[]
+  withTimeouts?: boolean
+  /** The agent chosen for the project over its fallback agent, if any. */
+  chosen?: string
+}) {
   return (
     <div className="flex flex-col gap-4">
       <Field
         id="settings-agent"
         label="Fallback agent"
-        hint="For steps that name no agent, tickets without a workflow and cron jobs."
+        hint={
+          chosen && chosen !== p.agent
+            ? `New tickets get ${optionLabel(options, chosen)}, chosen for this project. Saving another agent here replaces that choice.`
+            : 'For steps that name no agent, tickets without a workflow and cron jobs.'
+        }
       >
         <AgentSelect
           id="settings-agent"
@@ -769,12 +783,18 @@ export function AccountsFields({ value: p, onChange, disabled }: FieldsProps) {
       <SwitchRow
         id="settings-own-accounts"
         label="Only accounts assigned to this project"
-        hint="Accounts open to any project, and runtimes' default sign-in, are refused here."
+        hint="Accounts open to any project, default sign-ins included, are refused here."
         checked={Boolean(p.own_accounts_only)}
         disabled={disabled}
         onChange={(own_accounts_only) => onChange({ ...p, own_accounts_only })}
       />
-      {list.length ? (
+      {accounts.isPending ? (
+        <Skeleton className="h-24" />
+      ) : accounts.isError ? (
+        <Callout tone="warning" title="Could not load the accounts">
+          {errorText(accounts.error)}
+        </Callout>
+      ) : list.length ? (
         <ul aria-label="Accounts" className="flex flex-col rounded-md border">
           {list.map((a) => {
             const why = accountRefusal(a.projects, scope)

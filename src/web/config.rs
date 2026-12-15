@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     configure::{self, RuntimeSpec},
-    settings::{Policy, ProjectSettings, SelfReview, span_text},
+    settings::{Policy, ProjectSettings, span_text},
 };
 use axum::{
     Json, Router,
@@ -141,14 +141,14 @@ async fn update_project(
 }
 
 /// Refuse a fallback or reviewer agent whose account may not run on the
-/// project.
+/// project: the agents its tickets get (the one chosen for the project wins
+/// over `project.agent`), and `project.agent` too, which older sessions use.
 fn check_accounts(web: &Web, project: &ProjectSettings) -> Result<(), ApiError> {
-    let reviewer = project
-        .review
-        .reviewer_agent
-        .as_deref()
-        .filter(|_| project.review.self_review == SelfReview::OtherAgent);
-    for key in std::iter::once(project.agent.as_str()).chain(reviewer) {
+    let mut keys = web.svc.project_agents(project)?;
+    if !keys.contains(&project.agent) {
+        keys.push(project.agent.clone());
+    }
+    for key in &keys {
         // An agent that is not known is the settings check's to refuse.
         if web.svc.knows_agent(key)? {
             web.svc

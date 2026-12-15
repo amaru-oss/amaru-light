@@ -34,6 +34,11 @@ describe('describeSchedule', () => {
 
   it('falls back to the expression, and hints at a broken one', () => {
     expect(describeSchedule('0 3 1-7 * 1')).toBe('0 3 1-7 * 1 (UTC)')
+    // The daemon runs the multiples of the step: minute 0 only, or uneven.
+    expect(describeSchedule('*/90 * * * *')).toBe('*/90 * * * * (UTC)')
+    expect(describeSchedule('*/7 * * * *')).toBe('*/7 * * * * (UTC)')
+    expect(describeSchedule('0 */5 * * *')).toBe('0 */5 * * * (UTC)')
+    expect(describeSchedule('0 */6 * * *')).toBe('Every 6 hours at :00 (UTC)')
     expect(describeSchedule('nope')).toBe(SCHEDULE_HINT)
   })
 })

@@ -73,8 +73,10 @@ export function ChoiceTile({
     <label
       className={cn(
         'flex gap-2.5 rounded-md border bg-card p-3 transition-colors',
+        // The radio is visually hidden: draw the page's focus ring on the tile.
+        'has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring',
         checked ? 'border-primary ring-1 ring-primary' : 'border-border',
-        disabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer hover:bg-secondary',
+        disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-secondary',
       )}
     >
       <input

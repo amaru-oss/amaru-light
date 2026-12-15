@@ -155,7 +155,7 @@ struct CreateBody {
 
 async fn create(State(web): State<Web>, Json(body): Json<CreateBody>) -> ApiResult<Value> {
     let name = clean_name(&body.name)?;
-    let projects = known_projects(&web, &body.projects)?;
+    let projects = known_projects(&web, &body.projects, &[])?;
     let account = web.svc.store.create_account(&AccountSpec {
         name,
         driver: body.driver,
@@ -165,15 +165,21 @@ async fn create(State(web): State<Web>, Json(body): Json<CreateBody>) -> ApiResu
     Ok(Json(view(&web, &account.id)?))
 }
 
-/// `repos` as the daemon names its projects; an unknown one is refused.
-fn known_projects(web: &Web, repos: &[String]) -> Result<Vec<String>, ApiError> {
+/// `repos` as the daemon names its projects; an unknown one is refused,
+/// unless `stored` has it already: a project removed since keeps its place
+/// in the account's list until someone takes it out, for when it comes back.
+fn known_projects(web: &Web, repos: &[String], stored: &[String]) -> Result<Vec<String>, ApiError> {
     repos
         .iter()
         .map(|r| {
-            web.svc
-                .settings
-                .project(r.trim())
-                .map(|p| p.repo.clone())
+            let r = r.trim();
+            if let Some(p) = web.svc.settings.project(r) {
+                return Ok(p.repo.clone());
+            }
+            stored
+                .iter()
+                .find(|s| s.eq_ignore_ascii_case(r))
+                .cloned()
                 .ok_or_else(|| {
                     ApiError::new(
                         StatusCode::UNPROCESSABLE_ENTITY,
@@ -199,7 +205,8 @@ async fn set_projects(
     Json(body): Json<ProjectsBody>,
 ) -> ApiResult<Value> {
     resolve(&web, &id)?;
-    let projects = known_projects(&web, &body.projects)?;
+    let stored = web.svc.store.account_projects(&id)?;
+    let projects = known_projects(&web, &body.projects, &stored)?;
     let lost: Vec<String> = needed_by(&web, &id)?
         .into_iter()
         .filter(|(p, _)| {
@@ -225,21 +232,19 @@ async fn set_projects(
 }
 
 /// The projects whose fallback or reviewer agent signs in with account `id`.
+/// An agent the daemon no longer knows needs no account.
 fn needed_by<'a>(
     web: &'a Web,
     id: &str,
 ) -> Result<Vec<(&'a crate::settings::ProjectSettings, &'static str)>, ApiError> {
     let svc = &web.svc;
-    let account_of = |key: &str| svc.resolve(key).map(|r| r.account).ok();
     let mut found = Vec::new();
     for p in &svc.settings.projects {
-        let fallback = svc.default_agent(p).unwrap_or_else(|_| p.agent.clone());
-        if account_of(&fallback).as_deref() == Some(id) {
-            found.push((p, "fallback agent"));
-        } else if let Some(r) = p.review.reviewer_agent.as_deref()
-            && account_of(r).as_deref() == Some(id)
-        {
-            found.push((p, "reviewer"));
+        for (i, key) in svc.project_agents(p)?.iter().enumerate() {
+            if svc.knows_agent(key)? && svc.resolve(key)?.account == id {
+                found.push((p, if i == 0 { "fallback agent" } else { "reviewer" }));
+                break;
+            }
         }
     }
     Ok(found)

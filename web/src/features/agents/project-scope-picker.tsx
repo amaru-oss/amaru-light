@@ -6,14 +6,18 @@ import { Label } from '@/components/ui/label'
 /**
  * Where an account may run: any project, or only the ticked ones. `value`
  * is `null` for any project, else the ticked repos (maybe none yet).
+ * `gone` are repos the account was limited to that are no longer
+ * configured: they keep a row, marked, so they can be unticked.
  */
 export function ProjectScopePicker({
   repos,
+  gone = [],
   value,
   onChange,
   disabled,
 }: {
   repos: string[]
+  gone?: string[]
   value: string[] | null
   onChange: (value: string[] | null) => void
   disabled?: boolean
@@ -46,8 +50,9 @@ export function ProjectScopePicker({
       </div>
       {only ? (
         <ul aria-label="Allowed projects" className="flex flex-col rounded-md border">
-          {repos.map((repo) => {
+          {[...repos, ...gone].map((repo) => {
             const id = `scope-${repo}`
+            const missing = gone.includes(repo)
             return (
               <li key={repo} className="flex items-center gap-2 px-3 py-2 not-first:border-t">
                 <Checkbox
@@ -58,6 +63,9 @@ export function ProjectScopePicker({
                 <Label htmlFor={id} className="font-mono text-label font-normal">
                   {repo}
                 </Label>
+                {missing ? (
+                  <span className="ml-auto text-label text-muted-foreground">not configured</span>
+                ) : null}
               </li>
             )
           })}

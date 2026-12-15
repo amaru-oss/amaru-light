@@ -35,6 +35,7 @@ describe('project settings', () => {
     const p = base()
     expect(settingsProblem({ ...p, repo: 'nope' })).toMatch(/owner\/name/)
     expect(settingsProblem({ ...p, tickets_from: 'acme/web-app' })).toMatch(/another/)
+    expect(settingsProblem({ ...p, fork: p.repo.toUpperCase() })).toMatch(/fork is another/)
     expect(settingsProblem({ ...p, intake: { ...p.intake, labels: [] } })).toMatch(/label/)
     const jira = {
       ...p,

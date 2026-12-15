@@ -108,7 +108,10 @@ function detail(a: Account): string {
       : 'Browser sign-in'
   const where = a.variable ? ` · ${a.variable}=…/accounts/${a.id}` : ''
   const users = a.used_by.length ? ` · used by ${a.used_by.join(', ')}` : ''
-  return `${how} · ${a.runtime}${where}${users}`
+  // The badge says how many; the projects themselves are read here, where
+  // keyboard and touch users see them too.
+  const only = a.projects?.length ? ` · only for ${a.projects.join(', ')}` : ''
+  return `${how} · ${a.runtime}${where}${only}${users}`
 }
 
 /** One account: its sign-in status and its sign-in, sign-out and management. */

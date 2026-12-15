@@ -441,6 +441,69 @@ async fn refuses_to_take_an_account_from_a_project_that_needs_it() {
 }
 
 #[tokio::test]
+async fn keeps_a_removed_project_in_an_accounts_list_until_taken_out() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    send(
+        &app,
+        "/api/accounts",
+        r#"{"name":"Work","driver":"claude"}"#,
+    )
+    .await;
+    // gone/app was a project once: its place in the list stays.
+    let gone = vec!["gone/app".to_owned(), "me/app".to_owned()];
+    fake.svc.store.set_account_projects("work", &gone).unwrap();
+    let both = r#"{"projects":["gone/app","me/app"]}"#;
+    let (status, body) = call(&app, put("/api/accounts/work/projects", both)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["projects"], json!(["gone/app", "me/app"]));
+    // A project that is neither configured nor in the list is still refused.
+    let unknown = r#"{"projects":["no/such"]}"#;
+    let (status, _) = call(&app, put("/api/accounts/work/projects", unknown)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let mine = r#"{"projects":["me/app"]}"#;
+    let (_, body) = call(&app, put("/api/accounts/work/projects", mine)).await;
+    assert_eq!(body["projects"], json!(["me/app"]));
+}
+
+#[tokio::test]
+async fn a_reviewer_that_never_reviews_does_not_need_its_account() {
+    let project = "own_accounts_only: true\nreview:\n  reviewer_agent: profile:eng\n";
+    let fake = Fake::with_project("", project).await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let work = r#"{"name":"Work","driver":"claude","projects":["me/app"]}"#;
+    send(&app, "/api/accounts", work).await;
+    let profile = r#"{"name":"Eng","role":"code-reviewer","runtime":"claude","account":"work"}"#;
+    send(&app, "/api/profiles", profile).await;
+    // Self review is off: the reviewer agent never runs, so opening the
+    // account takes nothing from me/app.
+    let (status, body) = call(
+        &app,
+        put("/api/accounts/work/projects", r#"{"projects":[]}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn refuses_to_claim_with_an_agent_the_project_refuses() {
+    let fake = Fake::with_project("", "own_accounts_only: true\n").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let claim = r#"{"issue":"me/app#4","agent":"claude"}"#;
+    let (status, body) = call(&app, post("/api/tickets", claim)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("open to any project"),
+        "{body}"
+    );
+    let (_, list) = call(&app, get("/api/tickets")).await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn refuses_to_delete_an_account_a_running_session_uses() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);
