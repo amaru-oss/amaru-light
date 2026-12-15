@@ -128,12 +128,13 @@ and each addressed item is answered. A line comment it answers also has its
 review thread resolved (`Forge::resolve_thread`), as a signal that the
 feedback was handled. Resolving is best-effort: GitHub only lets the author
 of a pull request, or an account with write access to its repository, resolve
-a thread, so for a babysat pull request or a carried-over review on a
-contributor's fork the call is refused and only logged, and the thread stays
-open. Resolved threads are still read: a reply added to a thread — a reviewer
-following up while the agent works, or continuing after an answer — is picked
-up on the next poll, and `handled_feedback` keeps already-answered comments
-from being addressed twice.
+a thread. Where the bot's account may not (a babysat pull request or a
+carried-over review, when it cannot push to the upstream repository), the
+call is refused and only logged, and the thread stays open. Resolved threads
+are still read: a reply added to a thread — a reviewer following up while the
+agent works, or continuing after an answer — is picked up on the next poll,
+and `handled_feedback` keeps already-answered comments from being addressed
+twice.
 
 An adopted PR (`Origin::Adopted`) skips implementation:
 
