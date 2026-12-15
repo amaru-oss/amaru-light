@@ -8,6 +8,7 @@ use crate::{
     forge::Target,
     lifecycle::Services,
     live::Live,
+    mcp::McpLaunch,
     scheduler::log,
     worktree::UPSTREAM_REMOTE,
 };
@@ -166,8 +167,12 @@ async fn run_shell(job: &CronJob, cwd: &PathBuf) -> Output {
     }
 }
 
+/// The agent a job on `repo` runs, and the MCP servers of its profile
+/// (`None` for a runtime: the CLI keeps its own configuration).
+type CronAgent = (Agent, Option<Vec<McpLaunch>>);
+
 /// Resolve the agent for a project.
-fn resolve_agent(svc: &Services, repo: &str) -> Result<Agent, Output> {
+fn resolve_agent(svc: &Services, repo: &str) -> Result<CronAgent, Output> {
     let project = svc
         .settings
         .project(repo)
@@ -180,18 +185,32 @@ fn resolve_agent(svc: &Services, repo: &str) -> Result<Agent, Output> {
         .resolve(&name)
         .map_err(|e| fail(format!("agent '{name}': {e:#}")))?;
     match svc.account_refusal(project, &resolved.account) {
-        Ok(None) => Ok(Agent::new(resolved.settings)),
-        Ok(Some(why)) => Err(fail(format!("agent '{name}' cannot run on {repo}: {why}"))),
-        Err(e) => Err(fail(format!("{e:#}"))),
+        Ok(None) => {}
+        Ok(Some(why)) => return Err(fail(format!("agent '{name}' cannot run on {repo}: {why}"))),
+        Err(e) => return Err(fail(format!("{e:#}"))),
     }
+    let agent = Agent::new(resolved.settings.clone());
+    // The profile's servers, as a ticket's turn gets them.
+    let choice = svc
+        .mcp_choice(&resolved, &agent, repo)
+        .map_err(|e| fail(format!("{e:#}")))?;
+    let launches = choice.map(|c| {
+        for (server, why) in &c.left_out {
+            log(&format!(
+                "cron: {repo}: MCP server {server} left out: {why}"
+            ));
+        }
+        c.launches
+    });
+    Ok((agent, launches))
 }
 
 /// Run an agent turn and return the captured output.
-async fn exec_agent(job: &CronJob, agent: Agent, prompt: &str, cwd: &PathBuf) -> Output {
+async fn exec_agent(job: &CronJob, (agent, mcp): CronAgent, prompt: &str, cwd: &PathBuf) -> Output {
     let turn = Turn {
         prompt,
         session: None,
-        mcp: None,
+        mcp: mcp.as_deref(),
     };
     let place = Workplace {
         cwd,
@@ -373,6 +392,41 @@ mod tests {
         let (code, _, why) = resolve_agent(svc, "me/app").unwrap_err();
         assert_eq!(code, 1);
         assert!(why.contains("only for me/other"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_job_gets_its_profiles_mcp_servers() {
+        use crate::agents::ProfileSpec;
+        let fake = crate::testing::Fake::new("").await;
+        let svc = &fake.svc;
+        let role = "senior-software-engineer".to_owned();
+        let fetch = crate::mcp::McpServerSpec {
+            name: "Fetch".into(),
+            command: "npx".into(),
+            ..crate::mcp::McpServerSpec::default()
+        };
+        svc.store
+            .create_mcp_server(&fetch, None, std::slice::from_ref(&role))
+            .unwrap();
+        // A runtime keeps the CLI's own servers.
+        let (_, mcp) = resolve_agent(svc, "me/app").unwrap();
+        assert!(mcp.is_none());
+        let profile = svc
+            .store
+            .create_profile(&ProfileSpec {
+                name: "Engineer".into(),
+                role,
+                runtime: "claude".into(),
+                model: None,
+                account: None,
+                resources: vec![],
+                mcp_servers: vec![],
+            })
+            .unwrap();
+        crate::actions::choose_default_agent(svc, "me/app", Some(&profile.key)).unwrap();
+        let (_, mcp) = resolve_agent(svc, "me/app").unwrap();
+        let keys: Vec<String> = mcp.unwrap().into_iter().map(|l| l.key).collect();
+        assert_eq!(keys, ["fetch"]);
     }
 
     #[test]

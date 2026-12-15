@@ -46,8 +46,19 @@ fn a_server_needs_the_fields_of_its_transport() {
 fn http_needs_https_except_on_this_machine() {
     assert!(http("https://mcp.example.test/mcp").clean().is_ok());
     assert!(http("http://localhost:8080/mcp").clean().is_ok());
+    assert!(http("http://127.0.0.1/mcp").clean().is_ok());
+    assert!(http("http://[::1]:9000").clean().is_ok());
     assert!(http("http://mcp.example.test/mcp").clean().is_err());
     assert!(http("ftp://x").clean().is_err());
+    // The host itself must be this machine, not a name that starts like it.
+    for remote in [
+        "http://localhost.example.com/mcp",
+        "http://localhost@example.com/mcp",
+        "http://127.0.0.1.nip.io/mcp",
+        "http://localhost:/mcp",
+    ] {
+        assert!(http(remote).clean().is_err(), "{remote}");
+    }
 }
 
 #[test]

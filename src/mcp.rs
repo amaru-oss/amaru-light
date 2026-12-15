@@ -141,6 +141,25 @@ pub fn active_servers(role: &[String], profile: &[ProfileMcpServer], repo: &str)
     agents::active_resources(role, &links, repo)
 }
 
+/// Whether `url` is plain HTTP to this machine: the host itself must be
+/// `localhost`, `127.0.0.1` or `[::1]`, optionally with a port, so that
+/// `http://localhost.example.com` or `http://localhost@example.com` (headers,
+/// secrets included, in plain text to another host) are refused.
+fn local_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    ["localhost", "127.0.0.1", "[::1]"].iter().any(|host| {
+        authority.strip_prefix(host).is_some_and(|port| {
+            port.is_empty()
+                || port
+                    .strip_prefix(':')
+                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
 impl McpServerSpec {
     /// Trim every field and check it, so that every driver can pass it on.
     pub fn clean(mut self) -> Result<Self> {
@@ -183,10 +202,7 @@ impl McpServerSpec {
             bail!("an http server has a URL and headers, not a command or variables");
         }
         let url = &self.url;
-        let local = ["http://localhost", "http://127.0.0.1", "http://[::1]"]
-            .iter()
-            .any(|p| url.starts_with(p));
-        if !url.starts_with("https://") && !local {
+        if !url.starts_with("https://") && !local_http(url) {
             bail!("the URL must start with https:// (http:// only for localhost)");
         }
         Ok(())

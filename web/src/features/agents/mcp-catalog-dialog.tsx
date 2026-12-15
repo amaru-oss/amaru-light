@@ -127,7 +127,8 @@ function Setup({
             </Field>
           ))}
           <p className="text-label font-normal text-muted-foreground">
-            Saved as secrets. The server names them; agents, events and logs never see the values.
+            Saved as secrets. The server names them, and events and logs never show the values.
+            Every agent's environment has them.
           </p>
         </section>
       ) : (

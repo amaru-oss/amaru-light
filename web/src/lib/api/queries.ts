@@ -561,7 +561,7 @@ export function useTestMcpServer(id?: string) {
     mutationFn: (spec?: McpServerSpec) =>
       id
         ? api.post<McpTest>(`/api/mcp-servers/${enc(id)}/test`)
-        : api.post<McpTest>('/api/mcp-servers/test', spec),
+        : api.post<McpTest>('/api/mcp-test', spec),
     onSuccess: () => {
       if (id) void client.invalidateQueries({ queryKey: keys.mcpServers })
     },

@@ -37,6 +37,13 @@ export function secretName(name: string): string {
     .replace(/^(\d)/, '_$1')
 }
 
+/** The secret a server's credential moves to: named after the server and
+ *  the field (`WIDGETS_SEARCH_API_KEY`), so that two servers reading `API_KEY`
+ *  never share one, and a field named `GH_TOKEN` does not take the daemon's. */
+export function moveTargetName(server: string, field: string): string {
+  return secretName(server.trim() ? `${server} ${field}` : field)
+}
+
 /** Split a command line the way a shell does, with quotes and backslashes. */
 export function splitCommand(line: string): string[] {
   const out: string[] = []

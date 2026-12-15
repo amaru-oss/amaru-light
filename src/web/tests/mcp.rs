@@ -74,11 +74,28 @@ async fn refuses_an_invalid_server() {
 }
 
 #[tokio::test]
+async fn a_server_named_test_can_be_opened_changed_and_deleted() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let mut spec = answering_server();
+    spec["name"] = json!("Test");
+    let (status, body) = call(&app, post("/api/mcp-servers", &spec.to_string())).await;
+    assert_eq!((status, &body["id"]), (StatusCode::OK, &json!("test")));
+    let (status, body) = call(&app, get("/api/mcp-servers/test")).await;
+    assert_eq!((status, &body["name"]), (StatusCode::OK, &json!("Test")));
+    spec["args"] = json!(["-c", "true"]);
+    let (status, body) = call(&app, put("/api/mcp-servers/test", &spec.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = call(&app, delete("/api/mcp-servers/test")).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn tests_a_server_and_remembers_the_result() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);
     let spec = answering_server().to_string();
-    let (status, test) = call(&app, post("/api/mcp-servers/test", &spec)).await;
+    let (status, test) = call(&app, post("/api/mcp-test", &spec)).await;
     assert_eq!(status, StatusCode::OK, "{test}");
     assert_eq!(test["ok"], true, "{test}");
     assert_eq!(test["tools"], json!(["fetch", "search"]));
@@ -100,7 +117,7 @@ async fn a_test_names_a_missing_secret_without_starting_anything() {
     let app = router(Arc::clone(&fake.svc), None);
     let mut spec = answering_server();
     spec["env"] = json!({ "TOKEN": "${AMARU_NEVER_SET_TOKEN}" });
-    let (_, test) = call(&app, post("/api/mcp-servers/test", &spec.to_string())).await;
+    let (_, test) = call(&app, post("/api/mcp-test", &spec.to_string())).await;
     assert_eq!(test["ok"], false);
     assert!(
         test["error"]

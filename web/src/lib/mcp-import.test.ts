@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { looksLikeCredential, parseImport, secretName, splitCommand } from './mcp-import'
+import {
+  looksLikeCredential,
+  moveTargetName,
+  parseImport,
+  secretName,
+  splitCommand,
+} from './mcp-import'
 
 function one(input: string) {
   const result = parseImport(input)
@@ -113,5 +119,13 @@ describe('credentials', () => {
   it('names the secret after the variable or header', () => {
     expect(secretName('X-Api-Key')).toBe('X_API_KEY')
     expect(secretName('gh-token')).toBe('GH_TOKEN')
+  })
+
+  it('moves a credential to a secret named after the server and the field', () => {
+    expect(moveTargetName('Widgets search', 'API_KEY')).toBe('WIDGETS_SEARCH_API_KEY')
+    // Two servers reading API_KEY never share a secret, nor take GH_TOKEN.
+    expect(moveTargetName('Docs', 'API_KEY')).not.toBe(moveTargetName('Widgets', 'API_KEY'))
+    expect(moveTargetName('GitHub', 'GH_TOKEN')).toBe('GITHUB_GH_TOKEN')
+    expect(moveTargetName('  ', 'X-Api-Key')).toBe('X_API_KEY')
   })
 })

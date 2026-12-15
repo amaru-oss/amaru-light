@@ -1,5 +1,7 @@
 //! MCP servers under `/api/mcp-servers`, and the catalog of the servers
-//! Amaru can set up under `/api/mcp-catalog`.
+//! Amaru can set up under `/api/mcp-catalog`. An unsaved server is tested
+//! with `POST /api/mcp-test`, outside `/api/mcp-servers/`, so that the route
+//! shadows no server's id.
 //!
 //! No answer holds a secret's value: a server's values keep their
 //! `${NAME}` references, and a test's error is redacted.
@@ -27,7 +29,7 @@ use std::collections::BTreeMap;
 pub(super) fn routes() -> Router<Web> {
     Router::new()
         .route("/api/mcp-servers", get(servers).post(create))
-        .route("/api/mcp-servers/test", post(test_spec))
+        .route("/api/mcp-test", post(test_spec))
         .route(
             "/api/mcp-servers/{id}",
             get(server).put(update).delete(delete),

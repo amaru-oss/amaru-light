@@ -106,10 +106,14 @@ MCP servers are shared items (`src/mcp.rs`, tables `mcp_servers`,
 `role_mcp_servers`, `profile_mcp_servers`): a role links servers, and a
 profile switches one of its role's off or adds one, for every project or
 one. A server is stdio (a command) or HTTP (a URL); a value names a secret
-as `${NAME}`. Only a turn under a profile gets servers, and then exactly the
-enabled ones it uses on the project (`src/lifecycle/mcp.rs`); a turn of a
-runtime name keeps the CLI's own configuration. Each turn takes the
-servers as they are when it starts, also in a running ticket.
+as `${NAME}`. Only a turn under a profile gets servers: the enabled ones
+it uses on the project (`Services::mcp_choice` in `src/lifecycle/mcp.rs`),
+cron agent jobs included. With Claude Code those are exactly its servers
+(`--strict-mcp-config`, even when the list is empty), so a profile no
+longer gets the servers of the account's own Claude settings; Codex and
+OpenCode merge them over their own configuration. A turn of a runtime name
+keeps the CLI's own configuration. Each turn takes the servers as they are
+when it starts, also in a running ticket.
 
 | Driver | How the turn gets its servers |
 | --- | --- |
@@ -120,7 +124,10 @@ servers as they are when it starts, also in a running ticket.
 
 Secret values never reach an argument, a prompt or an event: the CLI reads
 them from its environment, where every process the daemon starts already
-has them. A server whose secret is not set, or that the runtime cannot
+has them, so an agent can read every page secret with `env`. Moving a
+credential to secrets keeps it out of the server's settings, events and
+logs, not out of agents' reach; the page names it after the server and the
+field, and asks before replacing a name that is already set. A server whose secret is not set, or that the runtime cannot
 take, is left out of the turn with the event `MCP_SERVER_FAILED`, as is one
 Claude Code reports it could not connect; the turn goes on without it.
 `MCP_SERVERS` records which servers a turn got. The page tests a server
@@ -128,7 +135,8 @@ with `initialize` and `tools/list` (`src/mcp/probe.rs`), redacting secret
 values from the error. The catalog (`src/mcp/catalog.rs`) holds the
 servers Amaru can set up; mcpcatalog.dev has no API, so the page links to
 it and reads a pasted install line, URL or `mcpServers` JSON in the
-browser (`web/src/lib/mcp-import.ts`). Cron jobs get no MCP servers.
+browser (`web/src/lib/mcp-import.ts`). Plain `http://` is accepted only
+for a host that is this machine (`localhost`, `127.0.0.1`, `[::1]`).
 
 Each step has a wall-clock budget (`step_timeout`) and an idle timeout. A
 turn of the ticket's own session that exhausts `step_timeout` is resumed

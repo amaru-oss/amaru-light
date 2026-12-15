@@ -12,6 +12,15 @@ import {
 } from 'lucide-react'
 import { useId, useState } from 'react'
 import { errorText } from '@/components/app/page'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -20,54 +29,89 @@ import { toast } from '@/components/ui/toast'
 import { secretsQuery, useSetSecret } from '@/lib/api/config-queries'
 import type { McpServerSpec, McpTest, McpTransport } from '@/lib/api/types'
 import { referencedSecrets } from '@/lib/mcp'
-import { looksLikeCredential, secretName } from '@/lib/mcp-import'
+import { looksLikeCredential, moveTargetName } from '@/lib/mcp-import'
 import { Field } from './field'
 import { ListEditor } from './list-editor'
 
-/** Move a plain credential into a secret, then reference it. */
+/** Move a plain credential into a secret named after the server and the
+ *  field, then reference it. A name already taken (a stored secret, or one
+ *  the runtimes or the daemon use) is replaced only when the person agrees. */
 function MoveToSecret({
+  server,
   name,
   value,
   onMoved,
 }: {
+  server: string
   name: string
   value: string
   onMoved: (reference: string) => void
 }) {
   const set = useSetSecret()
-  const secret = secretName(name)
-  return (
+  const secrets = useQuery(secretsQuery).data
+  const secret = moveTargetName(server, name)
+  const stored = secrets?.secrets.find((s) => s.name === secret)
+  const suggested = secrets?.suggested.find((s) => s.name === secret)
+  const move = () =>
+    set.mutate(
+      { name: secret, value },
+      {
+        onSuccess: () => {
+          onMoved(`\${${secret}}`)
+          toast.success(`Saved as the secret ${secret}`, 'The server now names it instead.')
+        },
+        onError: (e) => toast.error(`Could not save ${secret}`, errorText(e)),
+      },
+    )
+  const button = (
     <Button
       size="sm"
       variant="outline"
-      disabled={set.isPending}
-      onClick={() =>
-        set.mutate(
-          { name: secret, value },
-          {
-            onSuccess: () => {
-              onMoved(`\${${secret}}`)
-              toast.success(`Saved as the secret ${secret}`, 'The server now names it instead.')
-            },
-            onError: (e) => toast.error(`Could not save ${secret}`, errorText(e)),
-          },
-        )
-      }
+      disabled={set.isPending || !secrets}
+      onClick={stored || suggested ? undefined : move}
     >
       {set.isPending ? <LoaderCircle className="animate-spin" /> : <KeyRound />}
       Move to secrets
     </Button>
   )
+  if (!stored && !suggested) return button
+  const fromEnv = stored?.from_env || suggested?.in_env
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>{button}</AlertDialogTrigger>
+      <AlertDialogContent className="max-w-lg">
+        <div className="flex flex-col gap-2">
+          <AlertDialogTitle>Replace the secret {secret}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {stored
+              ? `${secret} is already set. Its old value is lost, and whatever names it gets this one.`
+              : `The runtimes or the daemon read ${secret}. Saving it changes what they use.`}
+            {fromEnv
+              ? ` The daemon's own environment sets ${secret} too, and wins: this server would get that value.`
+              : ''}
+          </AlertDialogDescription>
+        </div>
+        <div className="flex justify-end gap-2">
+          <AlertDialogCancel>Keep it</AlertDialogCancel>
+          <AlertDialogAction destructive onClick={move}>
+            Replace {secret}
+          </AlertDialogAction>
+        </div>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
 }
 
 /** Variables or headers: a name and a value per row; values may name a secret as `${NAME}`. */
 function PairsEditor({
+  server,
   label,
   hint,
   noun,
   pairs,
   onChange,
 }: {
+  server: string
   label: string
   hint: string
   noun: string
@@ -120,10 +164,16 @@ function PairsEditor({
             <output className="flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-label font-normal text-warning">
               <TriangleAlert className="size-4" aria-hidden="true" />
               <span className="flex-1">
-                {name} looks like a credential in plain text. Keep it in secrets: agents and logs
-                see only its name.
+                {name} looks like a credential in plain text. Move it to secrets so that the
+                server's settings, events and logs hold only its name. Every agent's environment has
+                the secrets.
               </span>
-              <MoveToSecret name={name} value={value} onMoved={(ref) => put(name, name, ref)} />
+              <MoveToSecret
+                server={server}
+                name={name}
+                value={value}
+                onMoved={(ref) => put(name, name, ref)}
+              />
             </output>
           ) : null}
         </div>
@@ -259,6 +309,7 @@ export function McpSpecForm({
             />
           )}
           <PairsEditor
+            server={spec.name}
             label="Environment variables"
             hint="Name a secret as ${NAME}; its value never reaches the prompt or the log."
             noun="Variable"
@@ -279,6 +330,7 @@ export function McpSpecForm({
             />
           </Field>
           <PairsEditor
+            server={spec.name}
             label="Headers"
             hint="Sent with every request. Name a secret as ${NAME}, e.g. Bearer ${GH_TOKEN}."
             noun="Header"
