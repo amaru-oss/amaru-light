@@ -222,7 +222,7 @@ async fn act(kind: &str, turn: &Value, prompt: &str) -> Result<()> {
     let result = turn
         .get("result")
         .cloned()
-        .unwrap_or_else(|| default_result(kind, prompt));
+        .unwrap_or_else(|| default_result(kind, turn, prompt));
     std::fs::write(".amaru/result.json", with_files(result).await?.to_string())?;
     Ok(())
 }
@@ -281,17 +281,23 @@ async fn commit(kind: &str) -> Result<()> {
     Ok(())
 }
 
-fn default_result(kind: &str, prompt: &str) -> Value {
+fn default_result(kind: &str, turn: &Value, prompt: &str) -> Value {
+    // A turn may set `summary` to tell its rounds apart, since a scenario can
+    // run the same kind more than once.
+    let summary = turn["summary"].as_str();
     match kind {
-        "step" => json!({ "contract": 2, "outcome": "completed", "summary": "Did the step" }),
+        "step" => {
+            json!({ "contract": 2, "outcome": "completed", "summary": summary.unwrap_or("Did the step") })
+        }
         "address_review" => {
             let replies: Vec<Value> = feedback_ids(prompt)
                 .map(|id| json!({ "thread_id": id, "body": format!("Addressed {id}") }))
                 .collect();
-            json!({ "status": "done", "summary": "Addressed the feedback", "complete": true, "replies": replies })
+            json!({ "status": "done", "summary": summary.unwrap_or("Addressed the feedback"), "complete": true, "replies": replies })
         }
         _ => {
-            json!({ "status": "done", "summary": format!("Did the {kind} turn"), "complete": true })
+            let did = format!("Did the {kind} turn");
+            json!({ "status": "done", "summary": summary.unwrap_or(&did), "complete": true })
         }
     }
 }
