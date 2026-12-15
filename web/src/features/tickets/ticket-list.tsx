@@ -43,7 +43,8 @@ export function TicketList({
 }) {
   const { openClaim } = useShell()
   const { data: info } = useQuery(infoQuery)
-  const { data: counts } = useQuery(ticketCountsQuery(fixedRepo ? filters.repo : undefined))
+  // Count in the project the list is filtered to, so the numbers match the rows.
+  const { data: counts } = useQuery(ticketCountsQuery(filters.repo))
   const page = useQuery({
     ...ticketPageQuery(ticketParams(filters, info?.states)),
     // The state filter needs the daemon's states; wait for them.
