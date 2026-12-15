@@ -115,11 +115,19 @@ pub fn evaluate_edge(
     outputs: &HashMap<String, serde_json::Value>,
 ) -> Result<bool> {
     let mut context = Context::default();
+    // Each node's outputs are bound both by node id (so `agent.verdict` works
+    // for an id that is a valid CEL identifier) and under a `steps` map (so an
+    // id CEL cannot name directly reads as `steps["agent-2"].verdict`).
+    let mut steps = serde_json::Map::new();
     for (node, value) in outputs {
         let v = cel_interpreter::to_value(value)
             .map_err(|e| anyhow::anyhow!("CEL cannot represent outputs of {node:?}: {e}"))?;
         context.add_variable_from_value(node.clone(), v);
+        steps.insert(node.clone(), value.clone());
     }
+    let steps = cel_interpreter::to_value(&serde_json::Value::Object(steps))
+        .map_err(|e| anyhow::anyhow!("CEL cannot represent step outputs: {e}"))?;
+    context.add_variable_from_value("steps", steps);
     let result = expr
         .program
         .execute(&context)

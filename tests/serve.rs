@@ -701,6 +701,88 @@ fn check_answers(world: &World, pr: u64, review: u64, on_line: u64, resolved: bo
     );
 }
 
+/// A reviewer leaves only a line comment, after the poll has started tracking
+/// the pull request. No review state changes and no push happens, so only the
+/// `updated_at` bump (a NEW_COMMENTS signal) can wake the ticket. It must still
+/// pick the comment up and address it. Regression for the first blocker.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn addresses_a_line_comment_left_after_the_poll_tracks_the_pull_request() {
+    let mut world = World::new(&DEFAULT).await;
+    world.scenario(&json!({ "turns": [docs_turn()] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+
+    // Let the poll cache the pull request, so the periodic poll_review no
+    // longer runs and only the signal bus can wake the ticket.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let on_line = Comment {
+        path: Some("feature.txt".to_owned()),
+        line: Some(1),
+        ..by("me", "Say more here")
+    };
+    world.hub.add_line_comment("me/app", pr, on_line).unwrap();
+    world.answered(pr).await;
+
+    assert_eq!(kinds(&world), ["implement", "address_review"]);
+    let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
+    assert!(prompt.contains("Say more here"), "{prompt}");
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    check_invariants(&world);
+}
+
+/// A reviewer requests changes a second time, while the aggregate review state
+/// is already `changes_requested`. No CHANGES_REQUESTED signal fires for the
+/// repeat, so only the `updated_at` bump wakes the ticket; it must address the
+/// second request too. Regression for the first blocker.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn addresses_a_second_change_request() {
+    let mut world = World::new(&DEFAULT).await;
+    let docs = json!({
+        "when": "address_review", "files": { "docs.txt": "docs\n" },
+        "result": { "status": "done", "summary": "Added docs", "complete": true }
+    });
+    let readme = json!({
+        "when": "address_review", "files": { "readme.txt": "more\n" },
+        "result": { "status": "done", "summary": "Updated the readme", "complete": true }
+    });
+    world.scenario(&json!({ "turns": [docs, readme] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+
+    let first = Comment {
+        state: Some("CHANGES_REQUESTED".to_owned()),
+        ..by("me", "Please add docs")
+    };
+    world.hub.add_review("me/app", pr, first).unwrap();
+    world.answered(pr).await;
+    world.wait_for(number, "AWAITING_REVIEW").await;
+
+    // Let the poll cache the (now changes_requested) pull request again.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let second = Comment {
+        state: Some("CHANGES_REQUESTED".to_owned()),
+        ..by("me", "Also update the readme")
+    };
+    world.hub.add_review("me/app", pr, second).unwrap();
+    world
+        .until("the bot answers the second review", |w| {
+            let item = w.hub.item("me/app", pr).unwrap();
+            bot_comments(&item)
+                .filter(|b| b.starts_with("Amaru addressed"))
+                .count()
+                >= 2
+        })
+        .await;
+
+    assert_eq!(
+        kinds(&world),
+        ["implement", "address_review", "address_review"]
+    );
+    check_invariants(&world);
+}
+
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn rebases_a_pull_request_that_conflicts_with_main() {

@@ -356,6 +356,10 @@ pub struct Ticket {
     /// What the ticket does with its issue.
     #[serde(default)]
     pub goal: Goal,
+    /// The workflow a dispatch rule chose for this ticket, started instead of
+    /// the label-mapped one when it is set. Empty for ordinary tickets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
     pub state: State,
     /// Why the ticket is blocked, or what it waits for.
     pub reason: Option<String>,

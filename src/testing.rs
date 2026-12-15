@@ -4,8 +4,8 @@
 use crate::{
     db::Store,
     forge::{
-        Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, NotAnIssue, PullRequest,
-        Reaction, RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes,
+        Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, NotAnIssue, OpenPr,
+        PullRequest, Reaction, RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes,
     },
     lifecycle::Services,
     process,
@@ -563,6 +563,37 @@ impl Forge for FakeForge {
             .iter()
             .filter(|(n, _)| *n == pr_number)
             .map(|(_, l)| l.clone())
+            .collect())
+    }
+    async fn open_prs(&self, _: &str) -> Result<Vec<OpenPr>> {
+        let state = self.state();
+        let open = state
+            .prs
+            .iter()
+            .zip(&state.pr_states)
+            .enumerate()
+            .filter(|(_, (_, st))| st.ending == Ending::Open)
+            .map(|(i, (pr, _))| OpenPr {
+                number: 100 + i as u64,
+                title: pr.title.clone(),
+                author: "other-user".into(),
+                labels: Vec::new(),
+                draft: false,
+                head_sha: "abc".into(),
+                base_branch: pr.base.clone(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .collect();
+        Ok(open)
+    }
+    async fn open_issues(&self, _: &str) -> Result<Vec<Issue>> {
+        Ok(self
+            .state()
+            .issues
+            .iter()
+            .filter(|i| i.open)
+            .cloned()
             .collect())
     }
 }

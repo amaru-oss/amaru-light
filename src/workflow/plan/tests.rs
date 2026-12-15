@@ -144,8 +144,9 @@ fn branching() -> Graph {
 #[test]
 fn a_condition_branches_on_outputs_and_a_loop_stops_at_its_limit() {
     let mut run = Run::new(branching());
-    // CEL is case-sensitive, so the value matches the condition exactly.
-    run.end("review", completed(&json!({"verdict": "changes"})));
+    // The legacy predicate still matches loosely (case-insensitively), as it
+    // did before the CEL migration.
+    run.end("review", completed(&json!({"verdict": "Changes"})));
     assert_eq!(run.active(), ["fix"]);
     let cond = run.steps.iter().find(|s| s.node == "ok").unwrap();
     assert_eq!(cond.outcome.as_ref().unwrap().outputs["edge"], "bad");

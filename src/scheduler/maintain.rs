@@ -58,14 +58,26 @@ impl Scheduler {
     /// records a pending signal when the pull request changes, so a stable one
     /// that the poll already tracks needs no forge call. Poll the pull request
     /// directly when a signal is pending, when the first poll has not run yet
-    /// (signals are lost on a restart), or when the poll does not track it (so
-    /// no signal would ever fire for it).
+    /// (signals are lost on a restart), when the poll does not track it (so no
+    /// signal would ever fire for it), or when it is stacked on another ticket
+    /// (a parent merging or its branch advancing raises no signal on this
+    /// pull request, so a signal would never wake the rebase or retarget).
     async fn review_tick(&self, ticket: Ticket) -> Result<()> {
-        let pending = self.svc().store.take_pending_signal(ticket.id)?.is_some();
-        if self.started() && !pending && self.pr_tracked(&ticket) {
+        let id = ticket.id;
+        let pending = self.svc().store.pending_signal(id)?.is_some();
+        if self.started()
+            && !pending
+            && ticket.stacked_on.is_none()
+            && self.pr_tracked(&ticket)
+        {
             return Ok(());
         }
         let t = poll_review(&self.svc(), ticket).await?;
+        // Clear the pending signal only now that poll_review has succeeded: a
+        // forge error above leaves it set, so the next tick tries again.
+        if pending {
+            self.svc().store.clear_pending_signal(id)?;
+        }
         sync_run(&self.svc(), &t)
     }
 

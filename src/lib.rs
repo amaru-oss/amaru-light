@@ -12,7 +12,6 @@ pub mod app;
 pub mod cel;
 pub mod checks;
 pub mod cleanup;
-pub mod coalesce;
 pub mod configure;
 pub mod contract;
 pub mod cron;

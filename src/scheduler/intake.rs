@@ -71,7 +71,9 @@ impl Scheduler {
             };
             match found {
                 Ok(issues) => {
-                    self.cache_issues(&project.repo, &issues);
+                    // `poll_issues` is the single writer of the issue cache, so
+                    // the label-filtered intake list does not flip it back and
+                    // forth and re-fire ISSUE_OPENED on every poll.
                     self.claim_ready(project, issues).await?;
                 }
                 Err(e) => log(&format!("{}: cannot list issues: {e:#}", project.repo)),

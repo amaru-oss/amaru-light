@@ -1,7 +1,7 @@
 //! Whether a graph can run: every problem the designer shows and that
 //! stops a version from being published.
 
-use super::model::{AgentStep, EdgeOn, Field, FieldType, Graph, Node, NodeKind};
+use super::model::{AgentStep, EdgeOn, Field, FieldType, Graph, Node, NodeKind, When};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -430,13 +430,31 @@ fn conditions(graph: &Graph) -> Vec<Issue> {
             ));
         }
         for e in out {
-            if let Some(src) = &e.when
-                && let Err(err) = crate::cel::compile(src, crate::cel::ExprScope::Workflow)
-            {
-                issues.push(Issue::edge(
-                    &e.id,
-                    format!("Condition does not parse: {err}"),
-                ));
+            match &e.when {
+                Some(When::Cel(src)) => {
+                    if let Err(err) = crate::cel::compile(src, crate::cel::ExprScope::Workflow) {
+                        issues.push(Issue::edge(
+                            &e.id,
+                            format!("Condition does not parse: {err}"),
+                        ));
+                    }
+                }
+                // A legacy predicate names its nodes as `<node>.<field>`:
+                // check each referenced node still exists, the "Nothing
+                // reports X" check the CEL path cannot make dynamically.
+                Some(When::Legacy(predicate)) => {
+                    for test in predicate.tests() {
+                        if let Some((node, _)) = test.target()
+                            && graph.node(node).is_none()
+                        {
+                            issues.push(Issue::edge(
+                                &e.id,
+                                format!("Condition reads step {node}, which does not exist."),
+                            ));
+                        }
+                    }
+                }
+                None => {}
             }
         }
     }

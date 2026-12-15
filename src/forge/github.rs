@@ -13,6 +13,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// The most ETag entries kept at once, so a long-running daemon's cache
+/// cannot grow without bound. Dropped URLs refetch on their next call.
+const CACHE_CAP: usize = 2_000;
+
+/// The most pages a list endpoint is walked, a backstop of 2,000 items.
+const MAX_PAGES: u32 = 20;
+
 #[derive(Clone, Debug)]
 struct CacheEntry {
     etag: String,
@@ -333,16 +340,32 @@ impl GitHub {
     }
 
     fn store_cache(&self, key: &str, etag: String, body: &Value) {
-        self.cache
+        let mut cache = self
+            .cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                key.to_owned(),
-                CacheEntry {
-                    etag,
-                    body: body.clone(),
-                },
-            );
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Keep the map bounded: a long-running daemon sees one entry per
+        // commit (check-runs), per issue (comments) and per branch
+        // (pulls?head=). When it is full, drop entries other than the one
+        // being written until it fits; the dropped URLs simply refetch.
+        if cache.len() >= CACHE_CAP && !cache.contains_key(key) {
+            let drop: Vec<String> = cache
+                .keys()
+                .filter(|k| k.as_str() != key)
+                .take(cache.len() + 1 - CACHE_CAP)
+                .cloned()
+                .collect();
+            for k in drop {
+                cache.remove(&k);
+            }
+        }
+        cache.insert(
+            key.to_owned(),
+            CacheEntry {
+                etag,
+                body: body.clone(),
+            },
+        );
     }
 
     fn parse_get_response(&self, key: &str, out: &str) -> Result<Value> {
@@ -376,6 +399,24 @@ impl GitHub {
             Err(ref e) if is_304(e) => self.cached_body(&cache_key),
             Err(e) => Err(e),
         }
+    }
+
+    /// Walk a list endpoint page by page through the ETag cache, stopping at
+    /// the first short page. `base` already carries its query (`?state=open`);
+    /// each page is cached under its own URL, so an unchanged page costs a 304.
+    async fn get_all(&self, base: &str) -> Result<Vec<Value>> {
+        let mut all = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let path = format!("{base}&per_page=100&page={page}");
+            let list = self.get(&[&path]).await?;
+            let batch = items(&list);
+            let full = batch.len() == 100;
+            all.extend(batch.iter().cloned());
+            if !full {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     async fn list_issues(&self, repo: &str, filter: &[&str]) -> Result<Vec<Value>> {
@@ -727,13 +768,12 @@ impl Forge for GitHub {
     }
 
     async fn open_prs(&self, repo: &str) -> Result<Vec<OpenPr>> {
-        let path = format!("repos/{repo}/pulls?state=open&per_page=100");
-        let list = self.get(&[&path]).await?;
-        Ok(items(&list).iter().map(to_open_pr).collect())
+        let raw = self.get_all(&format!("repos/{repo}/pulls?state=open")).await?;
+        Ok(raw.iter().map(to_open_pr).collect())
     }
 
     async fn pr_detail(&self, repo: &str, number: u64) -> Result<PrDetail> {
-        let raw = self.api(&[&format!("repos/{repo}/pulls/{number}")]).await?;
+        let raw = self.get(&[&format!("repos/{repo}/pulls/{number}")]).await?;
         Ok(PrDetail {
             mergeable: raw["mergeable"].as_bool(),
             additions: raw["additions"].as_u64().unwrap_or(0),
@@ -746,7 +786,7 @@ impl Forge for GitHub {
             return Ok(Vec::new());
         }
         let path = format!("repos/{repo}/commits/{sha}/check-runs?per_page=100");
-        let runs = self.api(&[&path]).await?;
+        let runs = self.get(&[&path]).await?;
         Ok(items(&runs["check_runs"])
             .iter()
             .map(|r| CheckRun {
@@ -758,7 +798,7 @@ impl Forge for GitHub {
 
     async fn pr_reviews(&self, repo: &str, number: u64) -> Result<Vec<PrReview>> {
         let path = format!("repos/{repo}/pulls/{number}/reviews?per_page=100");
-        let list = self.api(&[&path]).await?;
+        let list = self.get(&[&path]).await?;
         Ok(items(&list)
             .iter()
             .map(|r| PrReview {
@@ -769,12 +809,8 @@ impl Forge for GitHub {
     }
 
     async fn open_issues(&self, repo: &str) -> Result<Vec<Issue>> {
-        let path = format!("repos/{repo}/issues?state=open&per_page=100");
-        let list = self.get(&[&path]).await?;
-        let issues = items(&list)
-            .iter()
-            .filter_map(|r| to_issue(r, false))
-            .collect();
+        let raw = self.get_all(&format!("repos/{repo}/issues?state=open")).await?;
+        let issues = raw.iter().filter_map(|r| to_issue(r, false)).collect();
         Ok(issues)
     }
 }

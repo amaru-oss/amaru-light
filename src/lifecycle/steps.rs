@@ -218,7 +218,8 @@ impl Job<'_> {
         }
     }
 
-    /// Start the workflow the project maps to the issue's labels, once.
+    /// Start the ticket's workflow once: the one a dispatch rule chose, else
+    /// the one the project maps to the issue's labels.
     fn start_mapped(&self, labels: &[String]) -> Result<()> {
         let store = &self.svc.store;
         let query = crate::db::RunQuery {
@@ -229,8 +230,18 @@ impl Job<'_> {
         if self.ticket.goal != Goal::Implement || store.runs(&query)?.1 > 0 {
             return Ok(());
         }
-        if let Some(workflow) = store.workflow_for(&self.ticket.repo, labels)? {
-            self.start_run(&workflow)?;
+        let chosen = match self.ticket.workflow.clone() {
+            Some(workflow) => Some(workflow),
+            None => store.workflow_for(&self.ticket.repo, labels)?,
+        };
+        if let Some(workflow) = chosen
+            && let Err(e) = self.start_run(&workflow)
+        {
+            // A dispatched workflow that does not resolve must not fail the
+            // ticket: fall back to the built-in pipeline and say so.
+            self.log(&format!(
+                "cannot start workflow {workflow}: {e:#}; using the built-in pipeline"
+            ));
         }
         Ok(())
     }

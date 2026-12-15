@@ -9,11 +9,17 @@ use crate::{
 use anyhow::Result;
 
 impl Scheduler {
-    /// Fetch open PRs for every configured project and update the cache.
+    /// Fetch open PRs and update the cache, for the projects that watch pull
+    /// requests: those with dispatch rules, or with a ticket already following
+    /// a pull request. The others pay no per-poll PR calls.
     pub(super) async fn poll_prs(&self) -> Result<()> {
         let svc = self.svc();
         let projects = svc.settings.projects.clone();
+        let reviewing = self.repos_with_pr_tickets();
         for project in &projects {
+            if project.rules.is_empty() && !reviewing.contains(&project.repo.to_lowercase()) {
+                continue;
+            }
             if let Err(e) = self.poll_prs_for(&project.repo).await {
                 log(&format!("{}: cannot list PRs: {e:#}", project.repo));
             }
@@ -21,18 +27,37 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Fetch open issues for every configured project and update the cache.
-    /// This runs independently of `claim_new`, so projects in Manual intake
-    /// or with `can_work` false still get their issues cached.
+    /// Fetch open issues and update the cache, for the projects that watch
+    /// issues: those with dispatch rules. Jira projects are skipped — their
+    /// issues do not live on GitHub, and an issue signal must not hand a
+    /// GitHub number to the Jira source. `claim_new` caches the intake issues
+    /// it reads anyway, so a project without rules still sees its eligible
+    /// issues without a second listing here.
     pub(super) async fn poll_issues(&self) -> Result<()> {
         let svc = self.svc();
         let projects = svc.settings.projects.clone();
         for project in &projects {
+            if project.rules.is_empty() || project.jira.is_some() {
+                continue;
+            }
             if let Err(e) = self.poll_issues_for(&project.repo).await {
                 log(&format!("{}: cannot list issues: {e:#}", project.repo));
             }
         }
         Ok(())
+    }
+
+    /// The repositories (lowercased) of unfinished tickets that follow a pull
+    /// request: adopted tickets, and issue tickets that have opened one.
+    fn repos_with_pr_tickets(&self) -> std::collections::HashSet<String> {
+        self.svc()
+            .store
+            .unfinished()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.pr_number.is_some() || t.number_is_pr())
+            .map(|t| t.repo.to_lowercase())
+            .collect()
     }
 
     async fn poll_prs_for(&self, repo: &str) -> Result<()> {
@@ -44,9 +69,16 @@ impl Scheduler {
             let details = self.pr_details(repo, pr).await;
             states.push(details);
         }
-        let mut events = signal::detect_pr_signals(repo, &old, &states);
-        self.detect_disappeared(repo, &old, &states, &mut events)
-            .await;
+        // On the first poll the cache was empty, so every open pull request
+        // would look new: seed it silently and let later polls diff against it.
+        let events = if self.started() {
+            let mut events = signal::detect_pr_signals(repo, &old, &states);
+            self.detect_disappeared(repo, &old, &states, &mut events)
+                .await;
+            events
+        } else {
+            Vec::new()
+        };
         self.cache.set_prs(repo, states);
         self.emit(events);
         Ok(())
@@ -72,6 +104,10 @@ impl Scheduler {
                 continue;
             };
             match svc.forge.pr(repo, number).await {
+                // Still open: it only fell off the list page, so it did not
+                // close or merge. Checking `open` keeps a running agent from
+                // being interrupted by a false CLOSED.
+                Ok(pr) if pr.open => {}
                 Ok(pr) => {
                     events.push(signal::closed_or_merged(repo, old_pr, pr.merged));
                 }
@@ -103,24 +139,27 @@ impl Scheduler {
         prev: Option<&PrState>,
     ) -> RefreshedFields {
         let head_changed = prev.is_none_or(|p| p.head_sha != pr.head_sha);
+        // While CI is pending the check-runs endpoint is re-read, but through
+        // the ETag cache: an unchanged commit answers 304, so it costs no rate
+        // limit until the checks actually report.
         let needs_ci = head_changed || prev.is_none_or(|p| p.ci_status == "pending");
         let needs_reviews = head_changed || pr_updated(prev, &pr.updated_at);
         RefreshedFields {
             ci: if needs_ci {
-                self.fetch_ci(repo, pr).await
+                self.fetch_ci(repo, pr, prev).await
             } else {
                 carry_ci(prev)
             },
             reviews: if needs_reviews {
-                self.fetch_reviews(repo, pr).await
+                self.fetch_reviews(repo, pr, prev).await
             } else {
                 carry_reviews(prev)
             },
-            detail: if head_changed {
-                self.fetch_detail(repo, pr).await
-            } else {
-                carry_detail(prev)
-            },
+            // `mergeable` is read every poll, through the ETag cache: conflicts
+            // usually come from the base moving, not a new head, and GitHub
+            // returns `null` until it has worked mergeability out. An unchanged
+            // pull request answers 304, so this costs no rate limit.
+            detail: self.fetch_detail(repo, pr, prev).await,
         }
     }
 
@@ -131,18 +170,25 @@ impl Scheduler {
             .find(|p| p.number == number)
     }
 
-    async fn fetch_ci(&self, repo: &str, pr: &OpenPr) -> (String, Vec<String>) {
+    async fn fetch_ci(
+        &self,
+        repo: &str,
+        pr: &OpenPr,
+        prev: Option<&PrState>,
+    ) -> (String, Vec<String>) {
         let svc = self.svc();
         match svc.forge.check_runs(repo, &pr.head_sha).await {
             Ok(runs) => ci_summary(&runs),
             Err(e) => {
                 log(&format!("{repo}#{}: cannot fetch CI: {e:#}", pr.number));
-                ("pending".to_owned(), Vec::new())
+                // Keep the last known value: storing "pending" on an error
+                // would re-fire CI_GREEN/CI_FAILED once the fetch works again.
+                carry_ci(prev)
             }
         }
     }
 
-    async fn fetch_reviews(&self, repo: &str, pr: &OpenPr) -> (u32, String) {
+    async fn fetch_reviews(&self, repo: &str, pr: &OpenPr, prev: Option<&PrState>) -> (u32, String) {
         let svc = self.svc();
         match svc.forge.pr_reviews(repo, pr.number).await {
             Ok(revs) => review_summary(&revs),
@@ -151,12 +197,17 @@ impl Scheduler {
                     "{repo}#{}: cannot fetch reviews: {e:#}",
                     pr.number
                 ));
-                (0, "pending".to_owned())
+                carry_reviews(prev)
             }
         }
     }
 
-    async fn fetch_detail(&self, repo: &str, pr: &OpenPr) -> (Option<bool>, u64, u64) {
+    async fn fetch_detail(
+        &self,
+        repo: &str,
+        pr: &OpenPr,
+        prev: Option<&PrState>,
+    ) -> (Option<bool>, u64, u64) {
         let svc = self.svc();
         match svc.forge.pr_detail(repo, pr.number).await {
             Ok(d) => (d.mergeable, d.additions, d.deletions),
@@ -165,7 +216,7 @@ impl Scheduler {
                     "{repo}#{}: cannot fetch PR detail: {e:#}",
                     pr.number
                 ));
-                (None, 0, 0)
+                carry_detail(prev)
             }
         }
     }
@@ -186,7 +237,12 @@ impl Scheduler {
                 created_at: i.created_at.clone(),
             })
             .collect();
-        let events = signal::detect_issue_signals(repo, &old, &states);
+        // The first poll seeds the cache silently; later polls diff against it.
+        let events = if self.started() {
+            signal::detect_issue_signals(repo, &old, &states)
+        } else {
+            Vec::new()
+        };
         self.cache.set_issues(repo, states);
         self.emit(events);
     }

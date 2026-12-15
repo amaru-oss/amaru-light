@@ -1293,6 +1293,103 @@ async fn a_merged_pull_request_interrupts_the_running_agent() {
     );
 }
 
+/// A stacked ticket whose parent merged must retarget and rebase even when the
+/// poll already tracks its pull request (so no signal is pending for it): the
+/// parent merging raises no signal on the child's own pull request. Runs the
+/// whole scheduler loop with the pull requests in the poll cache.
+#[tokio::test]
+async fn a_stacked_ticket_retargets_in_the_loop_when_its_parent_merges() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    fake.forge.update_issue(2, |i| i.blocked_by = vec![1]);
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    // One more poll so poll_prs caches the stacked ticket's pull request too
+    // (it was opened during the previous poll, after poll_prs had run).
+    settle(&scheduler).await;
+    let second = open(&fake, 2).unwrap();
+    assert_eq!(
+        states(&fake),
+        [(1, State::AwaitingReview), (2, State::AwaitingReview)]
+    );
+    assert_eq!(second.stacked_on, Some(1));
+    // The poll now tracks both pull requests in the cache, so without the
+    // stacked bypass review_tick would skip the stacked ticket.
+    assert!(
+        scheduler
+            .cache()
+            .prs("me/app")
+            .iter()
+            .any(|p| Some(p.number) == second.pr_number)
+    );
+
+    // The first ticket's pull request merges; the stacked one must follow.
+    fake.forge.merge_at(0).await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let second = open(&fake, 2).unwrap();
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(has_event(&fake, second.id, "RETARGETED"), "did not retarget");
+    assert!(second.stacked_on.is_none());
+    assert_eq!(second.base.as_deref(), Some("main"));
+    let retargets = fake.forge.state().retargets.clone();
+    assert_eq!(retargets, [(second.pr_number.unwrap(), "main".to_owned())]);
+}
+
+fn has_event(fake: &Fake, id: i64, kind: &str) -> bool {
+    fake.svc
+        .store
+        .events(id, 0)
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == kind)
+}
+
+/// A dispatch rule on an issue signal creates a ticket of the project's issue
+/// kind (never a blind Kind::GitHub) and records the workflow it chose.
+#[tokio::test]
+async fn an_issue_signal_dispatches_a_ticket_with_its_workflow() {
+    let fake = Fake::with_project("", "rules:\n  - {signal: ISSUE_LABELED, workflow: triage}\n").await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    // Pretend the first poll has run, so dispatch is allowed.
+    scheduler.started.store(true, std::sync::atomic::Ordering::SeqCst);
+    let event = crate::signal::SignalEvent {
+        signal: crate::signal::Signal::IssueLabeled,
+        repo: "me/app".into(),
+        number: 42,
+        timestamp: crate::db::now(),
+        context: crate::signal::SignalContext::Issue(crate::scheduler::cache::IssueState {
+            number: 42,
+            labels: vec!["amaru".into()],
+            ..Default::default()
+        }),
+    };
+    scheduler.handle_signal(&event).unwrap();
+    let ticket = fake
+        .svc
+        .store
+        .open_ticket("me/app", &Kind::GitHub, 42)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ticket.number, 42);
+    assert_eq!(ticket.workflow.as_deref(), Some("triage"));
+    assert_eq!(ticket.origin, crate::ticket::Origin::Signal);
+}
+
+/// A pull-request signal with no ticket tracking it does not create a ticket:
+/// adopting an untracked pull request into a workflow is left to a person.
+#[tokio::test]
+async fn a_pr_signal_without_a_tracking_ticket_does_not_dispatch() {
+    let fake = Fake::with_project("", "rules:\n  - {signal: OPENED, workflow: review}\n").await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    scheduler.started.store(true, std::sync::atomic::Ordering::SeqCst);
+    scheduler
+        .handle_signal(&pr_signal("me/app", 7, crate::signal::Signal::Opened))
+        .unwrap();
+    assert!(fake.svc.store.unfinished().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn guidance_during_a_guidance_turn_does_not_interrupt_it() {
     let fake = Fake::new("").await;

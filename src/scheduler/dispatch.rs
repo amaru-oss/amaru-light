@@ -3,19 +3,13 @@
 use super::{Scheduler, log};
 use crate::{
     dispatch::{self, QueueAction},
-    signal::{Signal, SignalEvent},
-    ticket::{Origin, State, Ticket},
+    forge::Issue,
+    signal::{Signal, SignalContext, SignalEvent},
+    ticket::{Kind, Origin, State, Ticket},
 };
 use anyhow::Result;
 use serde_json::json;
 use std::sync::Arc;
-
-/// Signals that can both wake a tracking ticket and start a new workflow.
-/// The others wake only (pull-request state changes) or create only (issue
-/// signals, handled by the dispatch rules).
-const fn also_dispatches(signal: &Signal) -> bool {
-    matches!(signal, Signal::Opened | Signal::Labeled)
-}
 
 const fn is_issue_signal(signal: &Signal) -> bool {
     matches!(
@@ -41,9 +35,9 @@ impl Scheduler {
             return Ok(());
         }
         self.apply_queue_actions(event)?;
-        // A wake-only signal that found its ticket does not also dispatch a
-        // new one; OPENED and LABELED may do both.
-        if woke && !also_dispatches(&event.signal) {
+        // A signal that already woke its tracking ticket does not also dispatch
+        // a second one for the same pull request.
+        if woke {
             return Ok(());
         }
         let Some(rule) = dispatch::match_rule(rules, event) else {
@@ -89,30 +83,58 @@ impl Scheduler {
         }))
     }
 
+    /// Create a ticket for a rule that fired. Issue signals create an issue
+    /// ticket of the project's issue kind that runs the named workflow. Pull
+    /// request signals that reach here found no ticket to wake: dispatching an
+    /// untracked pull request into a workflow means adopting it, which needs a
+    /// babysit/takeover choice a person makes, so it is left to a human for now.
     fn create_dispatched(self: &Arc<Self>, event: &SignalEvent, workflow: &str) -> Result<()> {
         let svc = self.svc();
         let signal = dispatch::signal_name(&event.signal);
-        let store = &svc.store;
-        let title = format!("{signal} on #{}", event.number);
-        let ticket = store.claim(&event.repo, event.number, &title, Origin::Signal)?;
-        if let Some(ref ticket) = ticket {
-            let ctx = dispatch::assemble_context(self.cache(), &event.repo, event);
-            let mut t = ticket.clone();
-            t.reason = Some(format!("dispatch:{workflow}"));
-            store.save(&mut t)?;
-            store.event(
-                ticket.id,
-                "DISPATCHED",
-                &json!({
-                    "signal": signal, "workflow": workflow, "context": ctx,
-                }),
-            )?;
+        let Some(project) = svc.settings.project(&event.repo) else {
+            return Ok(());
+        };
+        let SignalContext::Issue(issue_state) = &event.context else {
             log(&format!(
-                "{repo}#{number}: {signal} -> workflow '{workflow}'",
-                repo = event.repo,
-                number = event.number,
+                "{}#{}: {signal} matched a rule, but Amaru does not yet adopt an untracked \
+                 pull request into a workflow; claim it by hand to work on it",
+                event.repo, event.number
             ));
-        }
+            return Ok(());
+        };
+        // Use the project's issue kind, never Kind::GitHub blindly: a GitHub
+        // number must not be claimed as a Jira or external issue. Jira projects
+        // raise no issue signals (their issues are not polled from GitHub).
+        let kind = Kind::issues_of(project);
+        let issue = Issue {
+            number: issue_state.number,
+            title: issue_state.title.clone(),
+            author: issue_state.author.clone(),
+            labels: issue_state.labels.clone(),
+            assignees: issue_state.assignee.clone().into_iter().collect(),
+            milestone: issue_state.milestone.clone(),
+            created_at: issue_state.created_at.clone(),
+            open: true,
+            ..Issue::default()
+        };
+        let Some(mut ticket) = svc.store.claim_issue(&event.repo, &kind, &issue, Origin::Signal)?
+        else {
+            return Ok(());
+        };
+        let ctx = dispatch::assemble_context(self.cache(), &event.repo, event);
+        ticket.workflow = Some(workflow.to_owned());
+        ticket.reason = Some(format!("dispatch:{workflow}"));
+        svc.store.save(&mut ticket)?;
+        svc.store.event(
+            ticket.id,
+            "DISPATCHED",
+            &json!({ "signal": signal, "workflow": workflow, "context": ctx }),
+        )?;
+        log(&format!(
+            "{repo}#{number}: {signal} -> workflow '{workflow}'",
+            repo = event.repo,
+            number = event.number,
+        ));
         Ok(())
     }
 
@@ -130,9 +152,19 @@ impl Scheduler {
         if action == QueueAction::Keep {
             return Ok(());
         }
+        // Only the job that owns a ticket changes it once it is running
+        // (AGENTS.md). `scan_queued` already keeps to QUEUED tickets, but a job
+        // may have picked one up between the scan and here: skip it then and
+        // let the job settle it.
+        if self.is_running(id) {
+            return Ok(());
+        }
         let Some(mut ticket) = self.svc().store.get(id)? else {
             return Ok(());
         };
+        if ticket.state != State::Queued {
+            return Ok(());
+        }
         let signal = dispatch::signal_name(&event.signal);
         let kind = if action == QueueAction::Cancel {
             "cancelled"

@@ -3,7 +3,7 @@
 
 use super::model::{
     AgentStep, Contract, Edge, EdgeOn, Graph, Node, NodeKind, Position, SystemAction, SystemStep,
-    TerminalResult, TerminalStep,
+    TerminalResult, TerminalStep, When,
 };
 
 pub const DEFAULT_ID: &str = "default";
@@ -21,33 +21,13 @@ fn node(id: &str, name: &str, kind: NodeKind) -> Node {
 }
 
 const fn system(action: SystemAction, max_visits: Option<u32>) -> NodeKind {
-    NodeKind::System(SystemStep {
-        action,
-        max_visits,
-        signals: Vec::new(),
-    })
+    NodeKind::System(SystemStep { action, max_visits })
 }
 
 /// The review wait: hold until the pull request merges, closes or gets
 /// feedback, then report which as `signal` for the condition that follows.
 fn wait_for_review() -> NodeKind {
-    NodeKind::System(SystemStep {
-        action: SystemAction::WaitForSignal,
-        max_visits: None,
-        signals: [
-            "MERGED",
-            "CLOSED",
-            "CHANGES_REQUESTED",
-            "CI_FAILED",
-            "CI_GREEN",
-            "APPROVED",
-            "PUSHED",
-            "CONFLICTING",
-        ]
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect(),
-    })
+    system(SystemAction::WaitForSignal, None)
 }
 
 fn review_is(signal: &str) -> Option<String> {
@@ -60,7 +40,7 @@ fn edge(from: &str, to: &str, when: Option<String>) -> Edge {
         from: from.into(),
         to: to.into(),
         on: EdgeOn::Completed,
-        when,
+        when: when.map(When::Cel),
         compiled_when: None,
         label: String::new(),
     }

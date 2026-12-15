@@ -507,6 +507,32 @@ impl Store {
         })
     }
 
+    /// A ticket's pending signal without clearing it: the caller clears it
+    /// with [`Store::clear_pending_signal`] only after it has acted on it, so
+    /// a forge error does not lose the wake-up.
+    pub fn pending_signal(&self, id: i64) -> Result<Option<String>> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT pending_signal FROM tickets WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+        })
+    }
+
+    /// Clear a ticket's pending signal.
+    pub fn clear_pending_signal(&self, id: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE tickets SET pending_signal = NULL WHERE id = ?1",
+                [id],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Read and clear a ticket's pending signal.
     pub fn take_pending_signal(&self, id: i64) -> Result<Option<String>> {
         self.with(|c| {

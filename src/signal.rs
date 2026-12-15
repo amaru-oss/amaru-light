@@ -92,6 +92,13 @@ fn detect_pr_changes(
 ) {
     if old.head_sha != new.head_sha {
         events.push(pr_event(Signal::Pushed, repo, new, now));
+    } else if old.updated_at != new.updated_at {
+        // The pull request changed without a new head: a review, a line or
+        // conversation comment, a repeat change request. `detect_pr_changes`
+        // emits nothing for those on their own (the aggregate review state may
+        // not move), so the `updated_at` bump is the one signal that wakes a
+        // reviewing ticket to re-read its feedback.
+        events.push(pr_event(Signal::NewComments, repo, new, now));
     }
     if old.ci_status != "red" && new.ci_status == "red" {
         events.push(pr_event(Signal::CiFailed, repo, new, now));
@@ -317,6 +324,37 @@ mod tests {
         let new = old.clone();
         let events = detect_pr_signals("r", &old, &new);
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn updated_at_change_without_a_push_emits_new_comments() {
+        let old = vec![PrState {
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            ..pr(1)
+        }];
+        let new = vec![PrState {
+            updated_at: "2026-01-01T00:05:00Z".into(),
+            ..pr(1)
+        }];
+        let events = detect_pr_signals("r", &old, &new);
+        assert_eq!(signals(&events), [(Signal::NewComments, 1)]);
+    }
+
+    #[test]
+    fn a_push_does_not_also_emit_new_comments() {
+        let old = vec![PrState {
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            ..pr(1)
+        }];
+        let new = vec![PrState {
+            head_sha: "new-sha".into(),
+            updated_at: "2026-01-01T00:05:00Z".into(),
+            ..pr(1)
+        }];
+        let events = detect_pr_signals("r", &old, &new);
+        let sigs: Vec<Signal> = events.iter().map(|e| e.signal.clone()).collect();
+        assert!(sigs.contains(&Signal::Pushed));
+        assert!(!sigs.contains(&Signal::NewComments));
     }
 
     #[test]

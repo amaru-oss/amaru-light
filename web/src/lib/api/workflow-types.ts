@@ -71,8 +71,6 @@ export interface SystemNode extends NodeBase {
   kind: 'system'
   action: SystemAction
   max_visits?: number | null
-  /** For a `wait_for_signal` action: the signal names it waits for. */
-  signals?: string[]
 }
 
 export interface ConditionNode extends NodeBase {

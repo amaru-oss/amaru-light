@@ -245,10 +245,10 @@ pub enum SystemAction {
     AddressReview,
     /// Post the agent's analysis on the issue.
     PostAnalysis,
-    /// Wait until the pull request raises a signal (a merge, a close, review
-    /// feedback, a CI result). Outputs `signal`, the name of the one that
-    /// fired, for the condition that follows to branch on. The signals it
-    /// waits for are listed on the [`SystemStep`].
+    /// Wait until the pull request raises a signal (a merge, a close or review
+    /// feedback). Outputs `signal`, the name of the one that fired, for the
+    /// condition that follows to branch on: `MERGED`, `CLOSED` or
+    /// `CHANGES_REQUESTED`.
     WaitForSignal,
 }
 
@@ -288,9 +288,6 @@ pub struct SystemStep {
     pub action: SystemAction,
     #[serde(default)]
     pub max_visits: Option<u32>,
-    /// For a `WaitForSignal` action: the signal names it waits for.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub signals: Vec<String>,
 }
 
 /// How many branches a join waits for.
@@ -338,6 +335,31 @@ pub enum EdgeOn {
     Handover,
 }
 
+/// A condition on a condition node's branch.
+///
+/// A new branch, and anything the free-text designer writes, is a CEL
+/// expression read against the completed steps' outputs, for example
+/// `wait_for_signal.signal == "MERGED"` or, for a node id CEL cannot name
+/// directly, `steps["agent-2"].verdict == "yes"`. A graph stored before CEL
+/// kept a [`Predicate`] object here; it is read as [`When::Legacy`] and still
+/// evaluated with the loose matching it was written for (case-insensitive,
+/// number/string coercion, `ne` on a missing value true), so an upgrade does
+/// not silently change which branch an existing workflow takes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum When {
+    Cel(String),
+    Legacy(Predicate),
+}
+
+impl Serialize for When {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Cel(src) => ser.serialize_str(src),
+            Self::Legacy(predicate) => predicate.serialize(ser),
+        }
+    }
+}
+
 /// A transition between two nodes.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -346,40 +368,38 @@ pub struct Edge {
     pub from: String,
     pub to: String,
     pub on: EdgeOn,
-    /// On the edges of a condition node: a CEL expression read against the
-    /// completed steps' outputs (e.g. `wait_for_signal.signal == "MERGED"`).
-    /// The one edge without it is the default. A graph saved before CEL
-    /// stored a `Predicate` object here; it is read and converted on load.
+    /// On the edges of a condition node: a CEL expression, or a legacy
+    /// [`Predicate`] object from a graph stored before CEL. The one edge
+    /// without any condition is the default.
     #[serde(default, deserialize_with = "de_when")]
-    pub when: Option<String>,
-    /// The parsed `when`, populated by [`Edge::compile`]; never serialized.
+    pub when: Option<When>,
+    /// The parsed CEL `when`, populated by [`Edge::compile`]; never serialized.
     #[serde(skip)]
     pub compiled_when: Option<CompiledExpr>,
     pub label: String,
 }
 
-/// Read `when` as a CEL string, or convert a legacy `Predicate` object to
-/// one, so graphs stored before the CEL migration still load.
-fn de_when<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+/// Read `when` as a CEL string, or as a legacy `Predicate` object when a
+/// graph stored before CEL kept one, so both still load.
+fn de_when<'de, D>(deserializer: D) -> Result<Option<When>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(match value {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(s)) => Some(s),
-        Some(other) => Some(
-            serde_json::from_value::<Predicate>(other)
-                .map(|p| p.to_cel())
-                .map_err(serde::de::Error::custom)?,
-        ),
+        Some(serde_json::Value::String(s)) => Some(When::Cel(s)),
+        Some(other) => Some(When::Legacy(
+            serde_json::from_value::<Predicate>(other).map_err(serde::de::Error::custom)?,
+        )),
     })
 }
 
 impl Edge {
-    /// Compile the `when` expression into [`Self::compiled_when`].
+    /// Compile a CEL `when` into [`Self::compiled_when`]. A legacy predicate
+    /// needs no compilation; it is evaluated directly.
     pub fn compile(&mut self) -> Result<(), String> {
-        if let Some(src) = &self.when {
+        if let Some(When::Cel(src)) = &self.when {
             self.compiled_when =
                 Some(cel::compile(src, ExprScope::Workflow).map_err(|e| e.to_string())?);
         }
@@ -388,18 +408,49 @@ impl Edge {
 
     /// Whether this edge's condition holds against the completed steps'
     /// outputs. An edge with no condition is the default and never "holds"
-    /// here (the planner falls back to it). A missing output or an eval
-    /// error means the edge is not taken.
+    /// here (the planner falls back to it). A legacy predicate uses the loose
+    /// matching it was written for; a CEL expression that fails to evaluate
+    /// is logged and the edge is not taken.
     pub fn holds(&self, outputs: &HashMap<String, serde_json::Value>) -> bool {
-        let Some(src) = self.when.as_deref() else {
-            return false;
-        };
-        match &self.compiled_when {
-            Some(expr) => cel::evaluate_edge(expr, outputs).unwrap_or(false),
-            None => match cel::compile(src, ExprScope::Workflow) {
-                Ok(expr) => cel::evaluate_edge(&expr, outputs).unwrap_or(false),
-                Err(_) => false,
+        match &self.when {
+            None => false,
+            Some(When::Legacy(predicate)) => {
+                let lookup = |node: &str, field: &str| {
+                    outputs.get(node).and_then(|o| o.get(field)).cloned()
+                };
+                predicate.holds(&lookup)
+            }
+            Some(When::Cel(src)) => match &self.compiled_when {
+                Some(expr) => eval_edge_logged(expr, outputs, src),
+                None => match cel::compile(src, ExprScope::Workflow) {
+                    Ok(expr) => eval_edge_logged(&expr, outputs, src),
+                    Err(e) => {
+                        crate::scheduler::log(&format!(
+                            "workflow edge condition {src:?} failed to compile: {e}"
+                        ));
+                        false
+                    }
+                },
             },
+        }
+    }
+}
+
+/// Evaluate a CEL edge condition, logging an evaluation error instead of
+/// swallowing it (AGENTS.md, "do not swallow errors"); a failed evaluation
+/// leaves the edge not taken.
+fn eval_edge_logged(
+    expr: &CompiledExpr,
+    outputs: &HashMap<String, serde_json::Value>,
+    src: &str,
+) -> bool {
+    match cel::evaluate_edge(expr, outputs) {
+        Ok(held) => held,
+        Err(e) => {
+            crate::scheduler::log(&format!(
+                "workflow edge condition {src:?} failed to evaluate: {e:#}"
+            ));
+            false
         }
     }
 }
