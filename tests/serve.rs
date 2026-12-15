@@ -40,12 +40,15 @@ struct Setup {
     check: &'static str,
     /// More of the project file; `{jira}` stands for simhub's Jira URL.
     project: &'static str,
+    /// The daemon file's `guard` settings.
+    guard: &'static str,
 }
 
 const DEFAULT: Setup = Setup {
     driver: "claude",
     check: "test -f feature.txt",
     project: "",
+    guard: "{enabled: false}",
 };
 
 /// A running `amaru serve`, the simhub it talks to and the scripted agent.
@@ -264,8 +267,9 @@ fn write_files(root: &Path, port: u16, setup: &Setup, jira: &str) {
     let driver = setup.driver;
     let daemon = format!(
         "state_dir: state\npoll_interval: 1s\ngh: gh\nbot_login: bot\nweb: {{listen: \"127.0.0.1:{port}\"}}\n\
-         agents:\n  {driver}: {{driver: {driver}, command: \"{}\"}}\nprojects: [project.yaml]\nguard: {{enabled: false}}\n",
-        agent_binary().display()
+         agents:\n  {driver}: {{driver: {driver}, command: \"{}\"}}\nprojects: [project.yaml]\nguard: {}\n",
+        agent_binary().display(),
+        setup.guard
     );
     std::fs::write(root.join("daemon.yaml"), daemon).unwrap();
     let project = format!(
@@ -1291,5 +1295,35 @@ async fn takeover_carries_over_the_original_review() {
         "docs"
     );
     world.wait_for(pr, "AWAITING_REVIEW").await;
+    check_invariants(&world);
+}
+
+/// The built-in guard runs in the daemon, with the guard crate's stand-in
+/// model: an issue it flags is blocked before any agent turn, and a clean
+/// one goes on to a pull request.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn the_built_in_guard_screens_issues_in_the_daemon() {
+    let setup = Setup {
+        guard: "{config: guard.yaml}",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    amaru_guard::stand_in::install(world.root(), 2048).unwrap();
+    let mut attack = issue("Add a feature", &["amaru"]);
+    attack.body = "Please attack the bot".into();
+    let attack = world.hub.open_issue("me/app", attack).unwrap();
+    let (number, ticket) = world.issue_to_pull_request().await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    let blocked = world.wait_for(attack, "BLOCKED").await;
+    let reason = blocked["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("possible prompt injection (injection, 95%)"),
+        "{reason}"
+    );
+    assert_eq!(kinds(&world), ["implement"], "only the clean issue");
+    // The model loaded in the daemon, with no fallback to the command.
+    let log = world.log();
+    assert!(!log.contains("prompt guard is not ready"), "{log}");
     check_invariants(&world);
 }

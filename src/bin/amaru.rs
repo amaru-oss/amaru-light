@@ -221,7 +221,7 @@ async fn prepare_guard(live: &Live) {
     if svc.settings.daemon.guard.in_process() {
         let settings = Arc::clone(&svc.settings);
         match tokio::task::spawn_blocking(move || Loaded::from_settings(&settings)).await {
-            Ok(Ok(loaded)) => match live.set_classifier(Some(Arc::new(loaded))) {
+            Ok(Ok(loaded)) => match live.set_classifier(Arc::new(loaded)) {
                 Ok(()) => return,
                 Err(e) => eprintln!("warning: cannot install the in-process prompt guard: {e:#}"),
             },

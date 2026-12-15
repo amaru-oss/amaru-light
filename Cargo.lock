@@ -45,6 +45,7 @@ dependencies = [
 name = "amaru-guard"
 version = "0.2.0-dev"
 dependencies = [
+ "amaru-guard",
  "anyhow",
  "clap",
  "half",

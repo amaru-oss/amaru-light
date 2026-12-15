@@ -95,8 +95,13 @@ impl Job<'_> {
             return Ok(Screened::Pass);
         };
         // The built-in guard runs in the daemon; a custom command is spawned.
+        // The services carry the in-process model only while it is the guard
+        // the settings ask for (`Live::reload`).
         let verdict = match &self.svc.classifier {
-            Some(loaded) => Box::pin(loaded.check(text)).await,
+            Some(loaded) => {
+                let timeout = self.svc.settings.daemon.guard.timeout.0;
+                Box::pin(loaded.check(text, timeout)).await
+            }
             None => Box::pin(guard.check(text)).await,
         };
         let screened = self.judge_verdict(input, what, verdict, print.clone())?;

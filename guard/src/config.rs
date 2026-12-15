@@ -62,7 +62,7 @@ fn preset(name: &str) -> Option<Source> {
 }
 
 /// The settings file.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// A built-in model, or any name when `source` is given.
