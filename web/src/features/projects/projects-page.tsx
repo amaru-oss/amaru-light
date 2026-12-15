@@ -25,7 +25,7 @@ export function ProjectsPage({
   const options = info.data?.agent_options ?? []
   const matches = filterProjects(all, search)
   const { items, page } = pageOf(matches, search.page ?? 1, perPage)
-  const filtered = Boolean(search.q || search.agent)
+  const filtered = Boolean(search.q)
   const [adding, setAdding] = useState(false)
   return (
     <>

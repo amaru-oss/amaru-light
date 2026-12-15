@@ -1,4 +1,4 @@
-import { KeyRound, LoaderCircle, Plus } from 'lucide-react'
+import { KeyRound, LoaderCircle } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { errorText } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
@@ -21,16 +21,9 @@ import {
 } from '@/components/ui/select'
 import { toast } from '@/components/ui/toast'
 import { Field } from '@/features/agents/field'
-import { useSaveRuntime, useSetSecret } from '@/lib/api/config-queries'
+import { useSetSecret } from '@/lib/api/config-queries'
 import type { Driver } from '@/lib/api/types'
-import {
-  emptyRuntime,
-  isRuntimeName,
-  isSecretName,
-  runtimeOf,
-  UNATTENDED,
-  type RuntimeForm,
-} from '@/lib/setup'
+import { isSecretName, UNATTENDED, type RuntimeForm } from '@/lib/setup'
 
 /** A dialog with a form: its submit button shows progress and the daemon's refusal. */
 function FormDialog({
@@ -171,58 +164,6 @@ export function RuntimeFields({
         />
       </Field>
     </div>
-  )
-}
-
-/** Add a runtime, or change one set on the web page (`name`). */
-export function RuntimeDialog({
-  open,
-  onOpenChange,
-  name,
-  initial,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  name?: string
-  initial?: RuntimeForm
-}) {
-  const save = useSaveRuntime(name)
-  const [form, setForm] = useState<RuntimeForm>(() => initial ?? emptyRuntime('claude'))
-  const [error, setError] = useState<string | null>(null)
-  const submit = () => {
-    const { spec, error: bad } = runtimeOf(form)
-    if (bad) return setError(bad)
-    if (!name && !isRuntimeName(form.name))
-      return setError('A name is lowercase letters, digits, - and _, starting with a letter.')
-    save.mutate(spec, {
-      onSuccess: () => {
-        toast.success(name ? `Saved ${name}` : `Added ${spec.name ?? ''}`)
-        onOpenChange(false)
-      },
-      onError: (e) => setError(errorText(e)),
-    })
-  }
-  return (
-    <FormDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={name ? `Edit ${name}` : 'Add runtime'}
-      description="A runtime is one agent CLI Amaru can drive. Install it and sign in from its card."
-      submit={name ? 'Save' : 'Add runtime'}
-      icon={<Plus />}
-      busy={save.isPending}
-      error={error}
-      onSubmit={submit}
-    >
-      <RuntimeFields
-        value={form}
-        withName={!name}
-        onChange={(next) => {
-          setError(null)
-          setForm(next)
-        }}
-      />
-    </FormDialog>
   )
 }
 

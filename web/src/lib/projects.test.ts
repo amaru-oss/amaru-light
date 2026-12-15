@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentOption, Project } from './api/types'
-import { filterProjects, pageOf, projectAgents, projectSearch } from './projects'
+import type { Project } from './api/types'
+import { filterProjects, pageOf, projectSearch } from './projects'
 
 const project = (repo: string, agent: string, extra: Partial<Project> = {}): Project =>
   ({ repo, agent, fork: null, settings: { jira: null }, ...extra }) as unknown as Project
@@ -17,7 +17,6 @@ describe('projectSearch', () => {
   it('keeps valid values and drops defaults', () => {
     expect(projectSearch({ q: 'acme', agent: 'claude', page: '3', per_page: '25' })).toEqual({
       q: 'acme',
-      agent: 'claude',
       page: 3,
       per_page: 25,
     })
@@ -34,23 +33,6 @@ describe('filterProjects', () => {
     ])
     expect(filterProjects(projects, { q: 'me/web' }).map((p) => p.repo)).toEqual(['acme/web'])
     expect(filterProjects(projects, { q: 'camel' }).map((p) => p.repo)).toEqual(['apache/camel'])
-  })
-
-  it('filters by agent', () => {
-    expect(filterProjects(projects, { agent: 'profile:engineer' }).map((p) => p.repo)).toEqual([
-      'acme/api',
-      'apache/camel',
-    ])
-  })
-})
-
-describe('projectAgents', () => {
-  it('lists each agent once with its label', () => {
-    const options = [{ key: 'profile:engineer', label: 'Engineer' }] as AgentOption[]
-    expect(projectAgents(projects, options)).toEqual([
-      { key: 'claude', label: 'claude' },
-      { key: 'profile:engineer', label: 'Engineer' },
-    ])
   })
 })
 
