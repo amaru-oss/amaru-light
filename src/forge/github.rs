@@ -768,7 +768,9 @@ impl Forge for GitHub {
     }
 
     async fn open_prs(&self, repo: &str) -> Result<Vec<OpenPr>> {
-        let raw = self.get_all(&format!("repos/{repo}/pulls?state=open")).await?;
+        let raw = self
+            .get_all(&format!("repos/{repo}/pulls?state=open"))
+            .await?;
         Ok(raw.iter().map(to_open_pr).collect())
     }
 
@@ -809,7 +811,9 @@ impl Forge for GitHub {
     }
 
     async fn open_issues(&self, repo: &str) -> Result<Vec<Issue>> {
-        let raw = self.get_all(&format!("repos/{repo}/issues?state=open")).await?;
+        let raw = self
+            .get_all(&format!("repos/{repo}/issues?state=open"))
+            .await?;
         let issues = raw.iter().filter_map(|r| to_issue(r, false)).collect();
         Ok(issues)
     }

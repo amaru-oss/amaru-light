@@ -735,51 +735,57 @@ async fn addresses_a_line_comment_left_after_the_poll_tracks_the_pull_request() 
 /// is already `changes_requested`. No CHANGES_REQUESTED signal fires for the
 /// repeat, so only the `updated_at` bump wakes the ticket; it must address the
 /// second request too. Regression for the first blocker.
+/// A review that requests changes, saying `body`, with a distinct agent
+/// summary so each round's "Amaru addressed" comment differs.
+fn change_request(body: &str) -> Comment {
+    Comment {
+        state: Some("CHANGES_REQUESTED".to_owned()),
+        ..by("me", body)
+    }
+}
+
+/// Two review rounds, each adding a file with its own summary.
+fn two_review_turns() -> Value {
+    let turn = |file: &str, summary: &str| {
+        json!({
+            "when": "address_review", "files": { file: "x\n" },
+            "result": { "status": "done", "summary": summary, "complete": true }
+        })
+    };
+    json!({ "turns": [turn("docs.txt", "Added docs"), turn("readme.txt", "Updated the readme")] })
+}
+
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn addresses_a_second_change_request() {
     let mut world = World::new(&DEFAULT).await;
-    let docs = json!({
-        "when": "address_review", "files": { "docs.txt": "docs\n" },
-        "result": { "status": "done", "summary": "Added docs", "complete": true }
-    });
-    let readme = json!({
-        "when": "address_review", "files": { "readme.txt": "more\n" },
-        "result": { "status": "done", "summary": "Updated the readme", "complete": true }
-    });
-    world.scenario(&json!({ "turns": [docs, readme] }));
+    world.scenario(&two_review_turns());
     let (number, ticket) = world.issue_to_pull_request().await;
     let pr = opened_from_the_fork(&world, number, &ticket).await;
-
-    let first = Comment {
-        state: Some("CHANGES_REQUESTED".to_owned()),
-        ..by("me", "Please add docs")
-    };
-    world.hub.add_review("me/app", pr, first).unwrap();
+    world
+        .hub
+        .add_review("me/app", pr, change_request("Please add docs"))
+        .unwrap();
     world.answered(pr).await;
     world.wait_for(number, "AWAITING_REVIEW").await;
 
-    // Let the poll cache the (now changes_requested) pull request again.
+    // Let the poll cache the (now changes_requested) pull request, then request
+    // changes again: the state does not change, so only NEW_COMMENTS can wake it.
     tokio::time::sleep(Duration::from_secs(4)).await;
-    let second = Comment {
-        state: Some("CHANGES_REQUESTED".to_owned()),
-        ..by("me", "Also update the readme")
-    };
-    world.hub.add_review("me/app", pr, second).unwrap();
+    world
+        .hub
+        .add_review("me/app", pr, change_request("Also update the readme"))
+        .unwrap();
     world
         .until("the bot answers the second review", |w| {
             let item = w.hub.item("me/app", pr).unwrap();
-            bot_comments(&item)
-                .filter(|b| b.starts_with("Amaru addressed"))
-                .count()
-                >= 2
+            let addressed = bot_comments(&item).filter(|b| b.starts_with("Amaru addressed"));
+            addressed.count() >= 2
         })
         .await;
 
-    assert_eq!(
-        kinds(&world),
-        ["implement", "address_review", "address_review"]
-    );
+    let expect = ["implement", "address_review", "address_review"];
+    assert_eq!(kinds(&world), expect);
     check_invariants(&world);
 }
 

@@ -188,7 +188,12 @@ impl Scheduler {
         }
     }
 
-    async fn fetch_reviews(&self, repo: &str, pr: &OpenPr, prev: Option<&PrState>) -> (u32, String) {
+    async fn fetch_reviews(
+        &self,
+        repo: &str,
+        pr: &OpenPr,
+        prev: Option<&PrState>,
+    ) -> (u32, String) {
         let svc = self.svc();
         match svc.forge.pr_reviews(repo, pr.number).await {
             Ok(revs) => review_summary(&revs),

@@ -125,7 +125,7 @@ pub fn evaluate_edge(
         context.add_variable_from_value(node.clone(), v);
         steps.insert(node.clone(), value.clone());
     }
-    let steps = cel_interpreter::to_value(&serde_json::Value::Object(steps))
+    let steps = cel_interpreter::to_value(serde_json::Value::Object(steps))
         .map_err(|e| anyhow::anyhow!("CEL cannot represent step outputs: {e}"))?;
     context.add_variable_from_value("steps", steps);
     let result = expr

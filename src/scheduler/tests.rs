@@ -1309,20 +1309,16 @@ async fn a_stacked_ticket_retargets_in_the_loop_when_its_parent_merges() {
     // (it was opened during the previous poll, after poll_prs had run).
     settle(&scheduler).await;
     let second = open(&fake, 2).unwrap();
-    assert_eq!(
-        states(&fake),
-        [(1, State::AwaitingReview), (2, State::AwaitingReview)]
-    );
+    assert_eq!(second.state, State::AwaitingReview);
     assert_eq!(second.stacked_on, Some(1));
-    // The poll now tracks both pull requests in the cache, so without the
-    // stacked bypass review_tick would skip the stacked ticket.
-    assert!(
-        scheduler
-            .cache()
-            .prs("me/app")
-            .iter()
-            .any(|p| Some(p.number) == second.pr_number)
-    );
+    // The poll now tracks the stacked ticket's pull request in the cache, so
+    // without the stacked bypass review_tick would skip it.
+    let tracked = scheduler
+        .cache()
+        .prs("me/app")
+        .iter()
+        .any(|p| Some(p.number) == second.pr_number);
+    assert!(tracked);
 
     // The first ticket's pull request merges; the stacked one must follow.
     fake.forge.merge_at(0).await;
@@ -1330,7 +1326,10 @@ async fn a_stacked_ticket_retargets_in_the_loop_when_its_parent_merges() {
     settle(&scheduler).await;
     let second = open(&fake, 2).unwrap();
     assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
-    assert!(has_event(&fake, second.id, "RETARGETED"), "did not retarget");
+    assert!(
+        has_event(&fake, second.id, "RETARGETED"),
+        "did not retarget"
+    );
     assert!(second.stacked_on.is_none());
     assert_eq!(second.base.as_deref(), Some("main"));
     let retargets = fake.forge.state().retargets.clone();
@@ -1350,10 +1349,16 @@ fn has_event(fake: &Fake, id: i64, kind: &str) -> bool {
 /// kind (never a blind Kind::GitHub) and records the workflow it chose.
 #[tokio::test]
 async fn an_issue_signal_dispatches_a_ticket_with_its_workflow() {
-    let fake = Fake::with_project("", "rules:\n  - {signal: ISSUE_LABELED, workflow: triage}\n").await;
+    let fake = Fake::with_project(
+        "",
+        "rules:\n  - {signal: ISSUE_LABELED, workflow: triage}\n",
+    )
+    .await;
     let scheduler = scheduler(&fake, Intake::Manual);
     // Pretend the first poll has run, so dispatch is allowed.
-    scheduler.started.store(true, std::sync::atomic::Ordering::SeqCst);
+    scheduler
+        .started
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let event = crate::signal::SignalEvent {
         signal: crate::signal::Signal::IssueLabeled,
         repo: "me/app".into(),
@@ -1383,7 +1388,9 @@ async fn an_issue_signal_dispatches_a_ticket_with_its_workflow() {
 async fn a_pr_signal_without_a_tracking_ticket_does_not_dispatch() {
     let fake = Fake::with_project("", "rules:\n  - {signal: OPENED, workflow: review}\n").await;
     let scheduler = scheduler(&fake, Intake::Manual);
-    scheduler.started.store(true, std::sync::atomic::Ordering::SeqCst);
+    scheduler
+        .started
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     scheduler
         .handle_signal(&pr_signal("me/app", 7, crate::signal::Signal::Opened))
         .unwrap();

@@ -106,21 +106,25 @@ impl Scheduler {
         // number must not be claimed as a Jira or external issue. Jira projects
         // raise no issue signals (their issues are not polled from GitHub).
         let kind = Kind::issues_of(project);
-        let issue = Issue {
-            number: issue_state.number,
-            title: issue_state.title.clone(),
-            author: issue_state.author.clone(),
-            labels: issue_state.labels.clone(),
-            assignees: issue_state.assignee.clone().into_iter().collect(),
-            milestone: issue_state.milestone.clone(),
-            created_at: issue_state.created_at.clone(),
-            open: true,
-            ..Issue::default()
-        };
-        let Some(mut ticket) = svc.store.claim_issue(&event.repo, &kind, &issue, Origin::Signal)?
+        let issue = issue_from_state(issue_state);
+        let Some(ticket) = svc
+            .store
+            .claim_issue(&event.repo, &kind, &issue, Origin::Signal)?
         else {
             return Ok(());
         };
+        self.start_dispatched(ticket, workflow, event)
+    }
+
+    /// Point a freshly claimed ticket at `workflow` and record the dispatch.
+    fn start_dispatched(
+        self: &Arc<Self>,
+        mut ticket: Ticket,
+        workflow: &str,
+        event: &SignalEvent,
+    ) -> Result<()> {
+        let svc = self.svc();
+        let signal = dispatch::signal_name(&event.signal);
         let ctx = dispatch::assemble_context(self.cache(), &event.repo, event);
         ticket.workflow = Some(workflow.to_owned());
         ticket.reason = Some(format!("dispatch:{workflow}"));
@@ -166,19 +170,10 @@ impl Scheduler {
             return Ok(());
         }
         let signal = dispatch::signal_name(&event.signal);
-        let kind = if action == QueueAction::Cancel {
-            "cancelled"
-        } else {
-            "superseded"
-        };
+        let (kind, event_name) = action_words(action);
         ticket.state = State::Cancelled;
         ticket.reason = Some(format!("{kind} by {signal} on #{}", event.number));
         self.svc().store.save(&mut ticket)?;
-        let event_name = if action == QueueAction::Cancel {
-            "CANCELLED_BY_SIGNAL"
-        } else {
-            "SUPERSEDED_BY_SIGNAL"
-        };
         self.svc().store.event(
             id,
             event_name,
@@ -186,5 +181,28 @@ impl Scheduler {
         )?;
         log(&format!("{}: {kind} ({signal})", ticket.reference()));
         Ok(())
+    }
+}
+
+/// The ticket reason word and the event name for a queue action.
+const fn action_words(action: QueueAction) -> (&'static str, &'static str) {
+    match action {
+        QueueAction::Cancel => ("cancelled", "CANCELLED_BY_SIGNAL"),
+        _ => ("superseded", "SUPERSEDED_BY_SIGNAL"),
+    }
+}
+
+/// The issue a dispatched ticket works on, from the signal's cached state.
+fn issue_from_state(state: &crate::scheduler::cache::IssueState) -> Issue {
+    Issue {
+        number: state.number,
+        title: state.title.clone(),
+        author: state.author.clone(),
+        labels: state.labels.clone(),
+        assignees: state.assignee.clone().into_iter().collect(),
+        milestone: state.milestone.clone(),
+        created_at: state.created_at.clone(),
+        open: true,
+        ..Issue::default()
     }
 }

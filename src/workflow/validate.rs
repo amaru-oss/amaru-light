@@ -1,7 +1,7 @@
 //! Whether a graph can run: every problem the designer shows and that
 //! stops a version from being published.
 
-use super::model::{AgentStep, EdgeOn, Field, FieldType, Graph, Node, NodeKind, When};
+use super::model::{AgentStep, Edge, EdgeOn, Field, FieldType, Graph, Node, NodeKind, When};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -430,33 +430,38 @@ fn conditions(graph: &Graph) -> Vec<Issue> {
             ));
         }
         for e in out {
-            match &e.when {
-                Some(When::Cel(src)) => {
-                    if let Err(err) = crate::cel::compile(src, crate::cel::ExprScope::Workflow) {
-                        issues.push(Issue::edge(
-                            &e.id,
-                            format!("Condition does not parse: {err}"),
-                        ));
-                    }
-                }
-                // A legacy predicate names its nodes as `<node>.<field>`:
-                // check each referenced node still exists, the "Nothing
-                // reports X" check the CEL path cannot make dynamically.
-                Some(When::Legacy(predicate)) => {
-                    for test in predicate.tests() {
-                        if let Some((node, _)) = test.target()
-                            && graph.node(node).is_none()
-                        {
-                            issues.push(Issue::edge(
-                                &e.id,
-                                format!("Condition reads step {node}, which does not exist."),
-                            ));
-                        }
-                    }
-                }
-                None => {}
+            issues.extend(condition_edge(graph, e));
+        }
+    }
+    issues
+}
+
+/// Check one condition branch's `when`: its CEL parses, or a legacy predicate
+/// only names steps that still exist (the dynamic CEL path cannot tell).
+fn condition_edge(graph: &Graph, e: &Edge) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    match &e.when {
+        Some(When::Cel(src)) => {
+            if let Err(err) = crate::cel::compile(src, crate::cel::ExprScope::Workflow) {
+                issues.push(Issue::edge(
+                    &e.id,
+                    format!("Condition does not parse: {err}"),
+                ));
             }
         }
+        Some(When::Legacy(predicate)) => {
+            for test in predicate.tests() {
+                if let Some((node, _)) = test.target()
+                    && graph.node(node).is_none()
+                {
+                    issues.push(Issue::edge(
+                        &e.id,
+                        format!("Condition reads step {node}, which does not exist."),
+                    ));
+                }
+            }
+        }
+        None => {}
     }
     issues
 }

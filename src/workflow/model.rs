@@ -415,9 +415,8 @@ impl Edge {
         match &self.when {
             None => false,
             Some(When::Legacy(predicate)) => {
-                let lookup = |node: &str, field: &str| {
-                    outputs.get(node).and_then(|o| o.get(field)).cloned()
-                };
+                let lookup =
+                    |node: &str, field: &str| outputs.get(node).and_then(|o| o.get(field)).cloned();
                 predicate.holds(&lookup)
             }
             Some(When::Cel(src)) => match &self.compiled_when {

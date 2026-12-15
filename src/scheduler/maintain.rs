@@ -65,11 +65,7 @@ impl Scheduler {
     async fn review_tick(&self, ticket: Ticket) -> Result<()> {
         let id = ticket.id;
         let pending = self.svc().store.pending_signal(id)?.is_some();
-        if self.started()
-            && !pending
-            && ticket.stacked_on.is_none()
-            && self.pr_tracked(&ticket)
-        {
+        if self.started() && !pending && ticket.stacked_on.is_none() && self.pr_tracked(&ticket) {
             return Ok(());
         }
         let t = poll_review(&self.svc(), ticket).await?;

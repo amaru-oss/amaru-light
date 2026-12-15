@@ -26,7 +26,7 @@ const fn system(action: SystemAction, max_visits: Option<u32>) -> NodeKind {
 
 /// The review wait: hold until the pull request merges, closes or gets
 /// feedback, then report which as `signal` for the condition that follows.
-fn wait_for_review() -> NodeKind {
+const fn wait_for_review() -> NodeKind {
     system(SystemAction::WaitForSignal, None)
 }
 
@@ -63,7 +63,7 @@ fn implement() -> NodeKind {
 }
 
 /// The steps after implementing, in order.
-fn pipeline() -> [(&'static str, &'static str, NodeKind); 6] {
+const fn pipeline() -> [(&'static str, &'static str, NodeKind); 6] {
     use SystemAction::{AddressReview, Publish, RunChecks, SelfReview};
     [
         ("run_checks", "Run checks", system(RunChecks, None)),
