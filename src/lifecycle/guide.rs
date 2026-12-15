@@ -156,7 +156,18 @@ impl Job<'_> {
 
     /// Resume the agent's session with the operator's guidance, then verify
     /// the result as after any other change: the checks run again.
+    ///
+    /// Flags the guidance turn for its duration so the scheduler does not
+    /// interrupt it when more guidance arrives: the running turn holds the
+    /// session history, and the next loop takes the new guidance with it.
     pub(super) async fn follow_guidance(&mut self) -> Result<StepEnd> {
+        self.set_guidance_turn(true);
+        let result = Box::pin(self.follow_guidance_turn()).await;
+        self.set_guidance_turn(false);
+        result
+    }
+
+    async fn follow_guidance_turn(&mut self) -> Result<StepEnd> {
         let guidance = self.pending_guidance()?;
         Box::pin(self.prepare_guidance_context()).await?;
         let mut vars = self.issue_vars();

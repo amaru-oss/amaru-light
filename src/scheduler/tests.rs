@@ -1022,6 +1022,7 @@ async fn cancelling_a_running_ticket_stops_its_job_cancelled() {
     let slot = RunSlot {
         stop,
         dispatched_at,
+        in_guidance: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     lock(&scheduler.running).insert(id, slot);
     let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, Some(cancel)).unwrap();
@@ -1224,4 +1225,40 @@ async fn a_failed_label_read_does_not_unblock_an_adopted_pull_request() {
         fake.svc.store.get(id).unwrap().unwrap().state,
         State::AwaitingReview
     );
+}
+
+#[tokio::test]
+async fn guidance_during_a_guidance_turn_does_not_interrupt_it() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let mut ticket = fake.claim(1).await;
+    let id = ticket.id;
+    ticket.state = State::Implementing;
+    fake.svc.store.save(&mut ticket).unwrap();
+
+    let (stop, cancel) = watch::channel(false);
+    let in_guidance = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let slot = RunSlot {
+        stop,
+        // Well before the guidance below, so it counts as newly arrived.
+        dispatched_at: "2000-01-01T00:00:00Z".into(),
+        in_guidance: std::sync::Arc::clone(&in_guidance),
+    };
+    lock(&scheduler.running).insert(id, slot);
+
+    // Guidance that arrives while a guidance turn runs must not stop the job:
+    // the running turn carries the session history for the earlier guidance.
+    fake.svc
+        .store
+        .add_guidance(id, "web", "more guidance", None)
+        .unwrap();
+    let stored = fake.svc.store.get(id).unwrap().unwrap();
+    Box::pin(scheduler.maintain(stored)).await.unwrap();
+    assert!(!*cancel.borrow(), "a guidance turn was interrupted");
+
+    // Once the turn is over, the next round does stop the job to pick it up.
+    in_guidance.store(false, std::sync::atomic::Ordering::SeqCst);
+    let stored = fake.svc.store.get(id).unwrap().unwrap();
+    Box::pin(scheduler.maintain(stored)).await.unwrap();
+    assert!(*cancel.borrow(), "new guidance did not restart the job");
 }

@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -61,6 +61,11 @@ struct RunSlot {
     /// When this run was dispatched, so `forward_stop` can tell guidance
     /// that caused the wake-up from guidance that arrived during the run.
     dispatched_at: String,
+    /// Set by the job while it is running a guidance turn. Guidance that
+    /// arrives during such a turn must not interrupt it: the running turn
+    /// already carries the session history, and the next loop picks up the
+    /// new guidance with that context intact. Shared with the job.
+    in_guidance: Arc<AtomicBool>,
 }
 
 /// Keeps tickets moving with at most `max_parallel` running at once.

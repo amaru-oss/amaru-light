@@ -227,6 +227,10 @@ pub struct Job<'a> {
     timeout: Option<std::time::Duration>,
     /// Files written to `.amaru/context/` by the last `prepare_agent_input()`.
     context_files: Vec<String>,
+    /// Shared with the scheduler's run slot: set while a guidance turn runs,
+    /// so new guidance arriving mid-turn does not interrupt it. `None` when
+    /// the job runs outside the scheduler (tests, one-off drives).
+    guidance_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// The role text and resource versions a profile's turn used.
@@ -251,6 +255,7 @@ impl<'a> Job<'a> {
             step: None,
             timeout: None,
             context_files: Vec::new(),
+            guidance_flag: None,
         })
     }
 
@@ -259,6 +264,19 @@ impl<'a> Job<'a> {
     pub const fn on_worker(mut self, held: bool) -> Self {
         self.worker = Some(held);
         self
+    }
+
+    /// Share the run slot's "a guidance turn is running" flag, so the
+    /// scheduler does not interrupt a guidance turn with newer guidance.
+    pub fn watch_guidance(&mut self, flag: Arc<std::sync::atomic::AtomicBool>) {
+        self.guidance_flag = Some(flag);
+    }
+
+    /// Mark whether a guidance turn is in progress, for `forward_stop`.
+    fn set_guidance_turn(&self, running: bool) {
+        if let Some(flag) = &self.guidance_flag {
+            flag.store(running, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     pub fn into_ticket(self) -> Ticket {

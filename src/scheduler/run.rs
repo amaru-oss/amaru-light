@@ -8,7 +8,7 @@ use crate::{
 use anyhow::Result;
 use serde_json::json;
 use std::{
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 use tokio::sync::{OwnedSemaphorePermit, watch};
@@ -27,20 +27,27 @@ impl Scheduler {
                 continue;
             }
             let (stop, cancel) = watch::channel(false);
+            let in_guidance = Arc::new(std::sync::atomic::AtomicBool::new(false));
             lock(&self.running).insert(
                 ticket.id,
                 super::RunSlot {
                     stop,
                     dispatched_at: crate::db::now(),
+                    in_guidance: Arc::clone(&in_guidance),
                 },
             );
             let me = Arc::clone(self);
-            tokio::spawn(async move { Box::pin(me.work(ticket, cancel)).await });
+            tokio::spawn(async move { Box::pin(me.work(ticket, cancel, in_guidance)).await });
         }
         Ok(())
     }
 
-    async fn work(self: Arc<Self>, ticket: Ticket, cancel: watch::Receiver<bool>) {
+    async fn work(
+        self: Arc<Self>,
+        ticket: Ticket,
+        cancel: watch::Receiver<bool>,
+        in_guidance: Arc<AtomicBool>,
+    ) {
         let id = ticket.id;
         let worker = ticket.needs_worker();
         // The semaphore is never closed, so taking a slot does not fail.
@@ -53,7 +60,7 @@ impl Scheduler {
         // it as it is now, not as it was when it was dispatched.
         match self.svc().store.get(id) {
             Ok(Some(current)) if current.state.needs_slot() && current.needs_worker() == worker => {
-                Box::pin(self.run_ticket(current, cancel, worker)).await;
+                Box::pin(self.run_ticket(current, cancel, worker, in_guidance)).await;
             }
             Ok(_) => {}
             Err(e) => log(&format!("{}: {e:#}", ticket.reference())),
@@ -142,11 +149,17 @@ impl Scheduler {
             .collect()
     }
 
-    async fn run_ticket(&self, ticket: Ticket, cancel: watch::Receiver<bool>, worker: bool) {
+    async fn run_ticket(
+        &self,
+        ticket: Ticket,
+        cancel: watch::Receiver<bool>,
+        worker: bool,
+        in_guidance: Arc<AtomicBool>,
+    ) {
         let id = ticket.id;
         let reference = ticket.reference();
         log(&format!("{reference}: working ({})", ticket.state));
-        match Box::pin(self.drive(ticket, cancel, worker)).await {
+        match Box::pin(self.drive(ticket, cancel, worker, in_guidance)).await {
             Ok(state) => {
                 log(&format!("{reference}: {state}"));
                 lock(&self.errors).remove(&id);
@@ -161,6 +174,7 @@ impl Scheduler {
         ticket: Ticket,
         cancel: watch::Receiver<bool>,
         worker: bool,
+        in_guidance: Arc<AtomicBool>,
     ) -> Result<crate::ticket::State> {
         let id = ticket.id;
         // The job keeps the services it starts with, settings and all.
@@ -168,6 +182,7 @@ impl Scheduler {
         // Boxed, and built outside this future: a job is large, and this
         // future holds two.
         let mut job = new_job(&svc, ticket, Some(cancel), Some(worker))?;
+        job.watch_guidance(in_guidance);
         let Err(error) = Box::pin(job.drive()).await else {
             return Ok(job.into_ticket().state);
         };

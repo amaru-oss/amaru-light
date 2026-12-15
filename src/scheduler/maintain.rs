@@ -230,9 +230,15 @@ impl Scheduler {
         // Checks the operator skipped stop at once; an agent turn does not.
         let skipped =
             stored.state == State::Checking && self.svc().store.wants_check_skip(ticket.id)?;
-        if (stored.state == State::Cancelled || guided || skipped)
-            && let Some(slot) = lock(&self.running).get(&ticket.id)
-        {
+        // A guidance turn in progress already carries the session history, so
+        // interrupting it to restart would drop the context of the guidance
+        // it is handling: let it finish, and the next loop takes the new
+        // guidance with that context. A cancel or a skipped check still stops.
+        let in_guidance_turn = lock(&self.running)
+            .get(&ticket.id)
+            .is_some_and(|s| s.in_guidance.load(std::sync::atomic::Ordering::SeqCst));
+        let stop = stored.state == State::Cancelled || skipped || (guided && !in_guidance_turn);
+        if stop && let Some(slot) = lock(&self.running).get(&ticket.id) {
             // The job may have finished in the meantime; nothing to stop then.
             let _ = slot.stop.send(true);
         }
