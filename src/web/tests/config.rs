@@ -84,6 +84,34 @@ async fn add_project(app: &axum::Router) {
 }
 
 #[tokio::test]
+async fn checks_the_account_of_the_agent_chosen_for_the_project() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let project = json!({"repo": "me/web", "agent": "claude", "intake": {"labels": ["amaru"]}});
+    let (status, body) = call(&app, post("/api/projects", &project.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let work = json!({"name": "Work", "driver": "claude", "projects": ["me/web"]});
+    call(&app, post("/api/accounts", &work.to_string())).await;
+    let eng =
+        json!({"name": "Eng", "role": "code-reviewer", "runtime": "claude", "account": "work"});
+    call(&app, post("/api/profiles", &eng.to_string())).await;
+    // codex, chosen for the project, is what its tickets get, whatever the
+    // fallback agent says: its default sign-in is open to any project.
+    let choose = json!({"repo": "me/web", "agent": "codex"});
+    let runtime = json!({"name": "codex", "driver": "codex"});
+    call(&app, post("/api/runtimes", &runtime.to_string())).await;
+    let (status, body) = call(&app, post("/api/projects/agent", &choose.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let strict = json!({
+        "repo": "me/web", "agent": "profile:eng", "own_accounts_only": true,
+        "intake": {"labels": ["amaru"]},
+    });
+    let (status, body) = call(&app, put("/api/projects/me/web", &strict.to_string())).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("codex"), "{body}");
+}
+
+#[tokio::test]
 async fn rejects_invalid_projects() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);

@@ -86,7 +86,8 @@ pub struct ClaimOpts<'a> {
 pub async fn claim(svc: &Services, reference: &str, opts: ClaimOpts<'_>) -> Result<Claimed> {
     let r = resolve_ref(svc, reference)?;
     if let Some(agent) = opts.agent {
-        known_agent(svc, agent)?;
+        let agent = known_agent(svc, agent)?;
+        svc.check_agent_account(r.project, agent)?;
     }
     if let Some(existing) = claimed_already(svc, &r)? {
         return Box::pin(claimed_again(svc, existing, opts.adopt_mode)).await;
