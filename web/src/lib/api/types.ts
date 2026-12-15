@@ -425,6 +425,8 @@ export interface Role extends RoleSpec {
   id: string
   builtin: boolean
   resources: string[]
+  /** The MCP servers the role makes available, by id. */
+  mcp_servers: string[]
   created_at: string
   updated_at: string
 }
@@ -461,6 +463,70 @@ export interface ResourceVersion {
   at: string
 }
 
+export type McpTransport = 'stdio' | 'http'
+
+/** A server as the form sends it (`McpServerSpec` in src/mcp.rs). Values name secrets with `${NAME}`. */
+export interface McpServerSpec {
+  name: string
+  description: string
+  transport: McpTransport
+  command: string
+  args: string[]
+  url: string
+  env: Record<string, string>
+  headers: Record<string, string>
+  docs_url: string | null
+  enabled: boolean
+}
+
+export interface McpTest {
+  ok: boolean
+  at: string
+  millis: number
+  tools: string[]
+  error: string | null
+}
+
+export interface McpServer extends McpServerSpec {
+  id: string
+  /** The catalog entry it was added from: its transport and address stay. */
+  catalog: string | null
+  last_test: McpTest | null
+  /** Role ids that make it available. */
+  roles: string[]
+  /** `role X` and `profile Y`. */
+  used_by: string[]
+  /** Secrets it names that are not set: it does not start until they are. */
+  missing_secrets: string[]
+  created_at: string
+  updated_at: string
+}
+
+export interface McpCatalogSecret {
+  name: string
+  required: boolean
+  help: string
+  set: boolean
+}
+
+export interface McpCatalogEntry {
+  key: string
+  name: string
+  description: string
+  transport: McpTransport
+  address: string
+  docs_url: string
+  secrets: McpCatalogSecret[]
+  added: boolean
+}
+
+/** A server a profile adds, or a role's server it switches off; `project` null for every project. */
+export interface ProfileMcpServer {
+  server: string
+  project: string | null
+  active: boolean
+}
+
 export interface ProfileResource {
   resource: string
   project: string | null
@@ -474,6 +540,7 @@ export interface ProfileSpec {
   model: string | null
   account: string | null
   resources: ProfileResource[]
+  mcp_servers: ProfileMcpServer[]
 }
 
 export interface Profile extends ProfileSpec {

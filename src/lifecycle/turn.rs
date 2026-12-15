@@ -44,6 +44,15 @@ fn event_payload(event: &AgentEvent) -> Option<(&'static str, serde_json::Value)
         }
         AgentEvent::Retry(notice) => Some(("AGENT_RETRY", json!({ "notice": tail(notice, 500) }))),
         AgentEvent::Text(text) => Some(("AGENT_TEXT", json!({ "text": text }))),
+        AgentEvent::McpFailed { server, status } => Some((
+            "MCP_SERVER_FAILED",
+            json!({
+                "server": server,
+                "reason": format!(
+                    "the agent's CLI reports it {status}; open the server under Agents → MCP servers and press Test to see why"
+                ),
+            }),
+        )),
         AgentEvent::ToolResult { .. } | AgentEvent::Finished => None,
     }
 }
@@ -89,12 +98,12 @@ impl Job<'_> {
 
     async fn run_agent(
         &self,
-        agent: &str,
+        agent_name: &str,
         prompt: &str,
         session: Option<&str>,
     ) -> Result<TurnResult> {
-        let agent_name = agent;
-        let agent = Agent::new(self.allowed(agent, session)?);
+        let agent = Agent::new(self.allowed(agent_name, session)?);
+        let mcp = self.mcp_servers(agent_name, &agent, session)?;
         let cwd = self.worktree()?;
         let place = Workplace {
             cwd: &cwd,
@@ -107,9 +116,17 @@ impl Job<'_> {
         self.record_prompt(prompt);
         let mut notice = String::new();
         let result = agent
-            .run(&Turn { prompt, session }, place, &mut |event| {
-                self.note(agent_name, &mut notice, event);
-            })
+            .run(
+                &Turn {
+                    prompt,
+                    session,
+                    mcp: mcp.as_deref(),
+                },
+                place,
+                &mut |event| {
+                    self.note(agent_name, &mut notice, event);
+                },
+            )
             .await?;
         self.record_turn(agent_name, &result)?;
         Ok(result)

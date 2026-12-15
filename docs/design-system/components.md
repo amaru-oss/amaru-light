@@ -320,3 +320,5 @@ direction is in the [audit](audit.md#components-to-standardize).
 | Project section | `web/src/features/projects/section.tsx` | Requires an icon. Differs from `Section` in `settings-list.tsx` |
 | Detail facts | `web/src/features/tickets/ticket-details.tsx:14` | Label/value grid with a `7.5rem` column |
 | Stat tiles | `web/src/features/disk/disk-page.tsx` | Free space, total, left over, blocked |
+| Pairs editor | `web/src/features/agents/mcp-spec-form.tsx` (`PairsEditor`) | Name and value rows for variables and headers; a plain credential shows a warning with **Move to secrets**. The key-value sibling of `ListEditor` |
+| Link search and table | `web/src/features/agents/role-resources.tsx`, `role-mcp-servers.tsx` | Search to link, a filtered table to review or unlink |

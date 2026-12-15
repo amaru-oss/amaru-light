@@ -34,6 +34,7 @@ n=$(( $(ls "$dir"/prompt-* 2>/dev/null | wc -l) ))
 printf '%s' "$prompt" > "$dir/prompt-$n"
 echo "${FAKE_AGENT:-claude} $*" > "$dir/args-$n"
 printf '%s' "${CLAUDE_CONFIG_DIR:-}" > "$dir/config-$n"
+if [ -f .amaru/mcp.json ]; then cp .amaru/mcp.json "$dir/mcp-$n"; fi
 if [ -f "$dir/sign-out-now" ]; then
   rm "$dir/sign-out-now"; touch "$dir/signed-out"
   echo "Not logged in" >&2; exit 1
@@ -807,6 +808,11 @@ impl Fake {
     /// Each turn's `CLAUDE_CONFIG_DIR`, empty when it was not set.
     pub fn config_dirs(&self) -> Vec<String> {
         self.agent_files("config")
+    }
+
+    /// The MCP configuration each turn read, by turn number.
+    pub fn mcp_config(&self, turn: usize) -> Option<String> {
+        std::fs::read_to_string(self.dir.path().join(format!("agent/mcp-{turn}"))).ok()
     }
 
     /// Each turn's agent name and arguments.

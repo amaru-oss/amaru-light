@@ -157,6 +157,7 @@ export const ROLE_TABS = [
   'skills',
   'playbooks',
   'knowledge',
+  'mcp',
   'permissions',
   'evaluation',
   'profiles',

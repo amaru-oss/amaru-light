@@ -43,6 +43,25 @@ const SCREENS: Screen[] = [
     path: '/#/agents/runtimes',
     setup: (page) => page.getByRole('button', { name: 'Add runtime' }).first().click(),
   },
+  { name: 'mcp-servers', path: '/#/agents/mcp' },
+  { name: 'mcp-server', path: '/#/agents/mcp/context7' },
+  { name: 'mcp-server-missing-secret', path: '/#/agents/mcp/widgets-search' },
+  {
+    name: 'mcp-catalog',
+    path: '/#/agents/mcp',
+    setup: (page) => page.getByRole('button', { name: 'Add from catalog' }).first().click(),
+  },
+  {
+    name: 'mcp-server-dialog',
+    path: '/#/agents/mcp',
+    setup: async (page) => {
+      await page.getByRole('button', { name: 'Add server' }).first().click()
+      await page
+        .getByLabel('Paste an install line or configuration')
+        .fill('GITHUB_TOKEN=ghp_made_up npx -y @acme/widgets-search-mcp')
+      await page.getByRole('button', { name: 'Fill in the form' }).click()
+    },
+  },
   { name: 'run', path: '/#/tickets/1/runs/7' },
   { name: 'run-step', path: '/#/tickets/1/runs/7?node=plan' },
   {

@@ -1769,6 +1769,7 @@ fn work_profile(fake: &Fake) -> (crate::agents::ProfileSpec, crate::agents::Prof
         model: Some("opus".into()),
         account: Some("work".into()),
         resources: vec![],
+        mcp_servers: vec![],
     };
     let profile = store.create_profile(&spec).unwrap();
     crate::actions::choose_default_agent(&fake.svc, "me/app", Some(&profile.key)).unwrap();
@@ -1797,6 +1798,111 @@ async fn a_profile_runs_its_runtime_with_its_model_and_account() {
     assert_eq!(var(&pinned), work_dir.display().to_string());
     let fresh = fake.svc.resolve(&profile.key).unwrap();
     assert!(var(&fresh).ends_with("accounts/home"));
+}
+
+fn stdio(name: &str) -> crate::mcp::McpServerSpec {
+    crate::mcp::McpServerSpec {
+        name: name.into(),
+        command: "npx".into(),
+        args: vec![format!("@example/{name}")],
+        ..crate::mcp::McpServerSpec::default()
+    }
+}
+
+/// An HTTP server that names a secret that is never set.
+fn locked() -> crate::mcp::McpServerSpec {
+    crate::mcp::McpServerSpec {
+        name: "Locked".into(),
+        transport: crate::mcp::McpTransport::Http,
+        url: "https://mcp.example.test/mcp".into(),
+        headers: [(
+            "Authorization".into(),
+            "Bearer ${AMARU_NEVER_SET_TOKEN}".into(),
+        )]
+        .into(),
+        ..crate::mcp::McpServerSpec::default()
+    }
+}
+
+/// MCP servers around the work profile's role: `fetch` linked, `unlinked`
+/// not, `locked` linked but naming a secret that is not set, and `off`
+/// disabled but added by the profile.
+fn mcp_servers_around(fake: &Fake) {
+    use crate::mcp::{McpServerSpec, ProfileMcpServer};
+    let (mut spec, profile) = work_profile(fake);
+    let store = &fake.svc.store;
+    let role = "senior-software-engineer".to_owned();
+    store
+        .create_mcp_server(&stdio("Fetch"), None, std::slice::from_ref(&role))
+        .unwrap();
+    store
+        .create_mcp_server(&stdio("Unlinked"), None, &[])
+        .unwrap();
+    store.create_mcp_server(&locked(), None, &[role]).unwrap();
+    let off = McpServerSpec {
+        enabled: false,
+        ..stdio("Off")
+    };
+    // The profile adds a disabled server: it still never reaches the agent.
+    let off = store.create_mcp_server(&off, None, &[]).unwrap();
+    spec.mcp_servers = vec![ProfileMcpServer {
+        server: off.id,
+        project: None,
+        active: true,
+    }];
+    store.update_profile(&profile.id, &spec).unwrap();
+}
+
+#[tokio::test]
+async fn a_profile_gives_its_agent_exactly_its_mcp_servers() {
+    let fake = Fake::new("").await;
+    mcp_servers_around(&fake);
+    let store = &fake.svc.store;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(fake.turns()[0].contains("--mcp-config .amaru/mcp.json --strict-mcp-config"));
+    let config: serde_json::Value = serde_json::from_str(&fake.mcp_config(0).unwrap()).unwrap();
+    let servers = config["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["fetch"]);
+    let events = store.events(ticket.id, 0).unwrap();
+    assert_mcp_events(&events);
+    let worktree = fake
+        .svc
+        .workspace
+        .path_of("me/app", ticket.branch.as_deref().unwrap());
+    assert!(
+        !worktree.join(".amaru/mcp.json").exists(),
+        "removed after the turn"
+    );
+}
+
+/// `locked` was left out for its secret, and only `fetch` reached the agent.
+fn assert_mcp_events(events: &[crate::db::Event]) {
+    let failed = events
+        .iter()
+        .find(|e| e.kind == "MCP_SERVER_FAILED")
+        .unwrap();
+    assert_eq!(failed.payload["server"], "locked");
+    assert!(
+        failed.payload["reason"]
+            .as_str()
+            .unwrap()
+            .contains("AMARU_NEVER_SET_TOKEN")
+    );
+    assert!(
+        events.iter().any(
+            |e| e.kind == "MCP_SERVERS" && e.payload["servers"] == serde_json::json!(["fetch"])
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_runtime_without_a_profile_keeps_its_own_mcp_servers() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(!fake.turns()[0].contains("--mcp-config"));
+    assert!(fake.mcp_config(0).is_none());
 }
 
 #[tokio::test]

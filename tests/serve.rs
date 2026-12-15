@@ -396,6 +396,96 @@ async fn fixes_a_failing_check_in_the_same_session() {
     check_invariants(&world);
 }
 
+/// curl's arguments for a page call; the status is the output.
+const API_POST: [&str; 11] = [
+    "-sS",
+    "--noproxy",
+    "*",
+    "-o",
+    "/dev/null",
+    "-w",
+    "%{http_code}",
+    "-H",
+    "x-amaru-action: page",
+    "-H",
+    "content-type: application/json",
+];
+
+/// Send `body` to the daemon's API as the page does; the answer's status.
+async fn api(world: &World, method: &str, path: &str, body: &Value) -> u16 {
+    let url = format!("http://127.0.0.1:{}{path}", world.port);
+    let body = body.to_string();
+    for _ in 0..40 {
+        let out = Command::new("curl")
+            .args(API_POST)
+            .args(["-X", method, "-d", &body, &url])
+            .output()
+            .await
+            .unwrap();
+        let status: u16 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        if status != 0 {
+            return status;
+        }
+        // The daemon is still starting.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("the daemon never answered {path}");
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_profile_gives_its_agent_exactly_its_mcp_servers() {
+    for driver in ["claude", "opencode"] {
+        let mut world = World::new(&Setup { driver, ..DEFAULT }).await;
+        world.start();
+        engineer_with_mcp_servers(&world, driver).await;
+        let number = world
+            .hub
+            .open_issue("me/app", issue("Add a feature", &["amaru"]));
+        let number = number.unwrap();
+        let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+        opened_from_the_fork(&world, number, &ticket).await;
+        let turns = world.turns();
+        let servers = turns[0]["mcp"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{turns:#?}"));
+        assert_eq!(servers.keys().collect::<Vec<_>>(), ["fetch"], "{driver}");
+        assert!(
+            world.log().contains("MCP server locked left out"),
+            "{}",
+            world.log()
+        );
+        check_invariants(&world);
+    }
+}
+
+/// The project's agent: a profile on `driver` whose role links `fetch` and
+/// `locked` (its secret is not set), with `unlinked` beside them.
+async fn engineer_with_mcp_servers(world: &World, driver: &str) {
+    let role = "senior-software-engineer";
+    let fetch = json!({ "name": "Fetch", "command": "uvx", "args": ["mcp-server-fetch"],
+                        "roles": [role] });
+    // Its secret is not set: it is left out, and the turn goes on.
+    let locked = json!({ "name": "Locked", "transport": "http",
+                         "url": "https://mcp.example.test/mcp",
+                         "headers": { "Authorization": "Bearer ${NEVER_SET_TOKEN}" },
+                         "roles": [role] });
+    let unlinked = json!({ "name": "Unlinked", "command": "npx", "args": ["x"] });
+    for server in [&fetch, &locked, &unlinked] {
+        assert_eq!(api(world, "POST", "/api/mcp-servers", server).await, 200);
+    }
+    let profile = json!({ "name": "Engineer", "role": role, "runtime": driver });
+    assert_eq!(api(world, "POST", "/api/profiles", &profile).await, 200);
+    let default = json!({ "repo": "me/app", "agent": "profile:engineer" });
+    assert_eq!(
+        api(world, "POST", "/api/projects/agent", &default).await,
+        200
+    );
+}
+
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_refused_account_blocks_the_ticket_before_any_turn() {

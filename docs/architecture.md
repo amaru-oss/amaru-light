@@ -100,6 +100,44 @@ running job keeps the one it started with. `SIGHUP` reads the file again. See
 | `bob` | `bob run --format stream-json --trust` | `--resume <session>` |
 | `opencode` | `opencode run --standalone --format json` | `--session <session>` |
 
+### MCP servers
+
+MCP servers are shared items (`src/mcp.rs`, tables `mcp_servers`,
+`role_mcp_servers`, `profile_mcp_servers`): a role links servers, and a
+profile switches one of its role's off or adds one, for every project or
+one. A server is stdio (a command) or HTTP (a URL); a value names a secret
+as `${NAME}`. Only a turn under a profile gets servers: the enabled ones
+it uses on the project (`Services::mcp_choice` in `src/lifecycle/mcp.rs`),
+cron agent jobs included. With Claude Code those are exactly its servers
+(`--strict-mcp-config`, even when the list is empty), so a profile no
+longer gets the servers of the account's own Claude settings; Codex and
+OpenCode merge them over their own configuration. A turn of a runtime name
+keeps the CLI's own configuration. Each turn takes the servers as they are
+when it starts, also in a running ticket.
+
+| Driver | How the turn gets its servers |
+| --- | --- |
+| `claude` | `.amaru/mcp.json` (Git-ignored, mode 0600, removed after the turn) through `--mcp-config` and `--strict-mcp-config`; `${NAME}` stays as written |
+| `codex` | `-c mcp_servers.<id>={...}`; secrets by name (`env_vars`, `env_http_headers`, `bearer_token_env_var`) |
+| `opencode` | `OPENCODE_CONFIG_CONTENT`, with `{env:NAME}` |
+| `bob` | none: Bob reads servers only from its own settings files, so each is left out with a reason |
+
+Secret values never reach an argument, a prompt or an event: the CLI reads
+them from its environment, where every process the daemon starts already
+has them, so an agent can read every page secret with `env`. Moving a
+credential to secrets keeps it out of the server's settings, events and
+logs, not out of agents' reach; the page names it after the server and the
+field, and asks before replacing a name that is already set. A server whose secret is not set, or that the runtime cannot
+take, is left out of the turn with the event `MCP_SERVER_FAILED`, as is one
+Claude Code reports it could not connect; the turn goes on without it.
+`MCP_SERVERS` records which servers a turn got. The page tests a server
+with `initialize` and `tools/list` (`src/mcp/probe.rs`), redacting secret
+values from the error. The catalog (`src/mcp/catalog.rs`) holds the
+servers Amaru can set up; mcpcatalog.dev has no API, so the page links to
+it and reads a pasted install line, URL or `mcpServers` JSON in the
+browser (`web/src/lib/mcp-import.ts`). Plain `http://` is accepted only
+for a host that is this machine (`localhost`, `127.0.0.1`, `[::1]`).
+
 Each step has a wall-clock budget (`step_timeout`) and an idle timeout. A
 turn of the ticket's own session that exhausts `step_timeout` is resumed
 twice (`prompts/timeout.md`), then the ticket blocks. An idle or failed turn
@@ -379,7 +417,8 @@ project's Workflows tab, and a live monitor for each run.
 | `diagnostics.rs` | The checks `amaru doctor` prints and the setup shows |
 | `guard.rs` | Running the prompt guard on untrusted text |
 | `agents.rs`, `db/agents.rs`, `lifecycle/profile.rs` | Roles, versioned resources, agent profiles and accounts; what a profile adds to a turn |
-| `web/` | The web page and its JSON API: the setup (`/api/setup`), projects, runtimes, policy, secrets, accounts, roles, resources, profiles, workflows, runs and requests under `/api/...`, the disk page; the first-start token (`web/token.rs`) |
+| `mcp.rs`, `mcp/`, `db/mcp.rs`, `agent/mcp.rs`, `lifecycle/mcp.rs` | MCP servers: the spec and secret references, the catalog, the test, the store, each CLI's configuration and the servers of a turn |
+| `web/` | The web page and its JSON API: the setup (`/api/setup`), projects, runtimes, policy, secrets, accounts, roles, resources, profiles, MCP servers and their catalog, workflows, runs and requests under `/api/...`, the disk page; the first-start token (`web/token.rs`) |
 | `login.rs`, `setup.rs`, `install.rs` | Signing agent CLIs in, running their setup steps, installing them |
 | `init.rs` | Process 1 in a container: reaping orphaned processes |
 | `testing.rs` | Test doubles: an in-memory forge, a scripted agent CLI and local Git remotes |

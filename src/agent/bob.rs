@@ -5,6 +5,7 @@
 //! id, comes with the final `result` event.
 
 use super::{AgentEvent, Driver, Turn, TurnResult};
+use crate::mcp::{McpArgs, McpLaunch};
 use crate::settings::AgentSettings;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Mutex};
@@ -113,6 +114,15 @@ impl Driver for Bob {
             .collect()
     }
 
+    /// Bob reads MCP servers only from its own settings files, which hold
+    /// the values in plain text: Amaru does not write secrets there.
+    fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
+        super::mcp::unsupported(
+            servers,
+            "IBM Bob reads MCP servers only from its own settings files",
+        )
+    }
+
     fn parse(&self, line: &str, result: &mut TurnResult) -> Vec<AgentEvent> {
         let Some(message) = serde_json::from_str::<Value>(line).ok() else {
             return vec![];
@@ -175,6 +185,7 @@ mod tests {
         let new = Turn {
             prompt: "x",
             session: None,
+            mcp: None,
         };
         assert_eq!(
             Bob::default().args(&new, &settings(None)),
@@ -189,6 +200,7 @@ mod tests {
         let resumed = Turn {
             prompt: "x",
             session: Some("task-1"),
+            mcp: None,
         };
         let args = Bob::default().args(&resumed, &settings(None));
         assert!(args.windows(2).any(|w| w == ["--resume", "task-1"]));
@@ -203,6 +215,7 @@ mod tests {
             &Turn {
                 prompt: "x",
                 session: None,
+                mcp: None,
             },
             &settings(Some("ultra")),
         );

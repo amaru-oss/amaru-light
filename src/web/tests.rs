@@ -1423,3 +1423,5 @@ async fn refuses_to_resolve_bad_or_foreign_references() {
             .contains("not a configured project")
     );
 }
+
+mod mcp;

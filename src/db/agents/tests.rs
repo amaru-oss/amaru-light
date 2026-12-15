@@ -145,6 +145,7 @@ fn profile_spec(store: &Store) -> (ProfileSpec, Account, Resource) {
             project: Some("me/app".into()),
             active: true,
         }],
+        mcp_servers: vec![],
     };
     (spec, account, kb)
 }

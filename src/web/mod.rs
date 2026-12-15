@@ -12,6 +12,7 @@ mod config;
 mod costs;
 mod cron;
 mod disk;
+mod mcp;
 mod profiles;
 mod roles;
 mod runtimes;
@@ -92,6 +93,7 @@ pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
         .merge(runtimes::routes())
         .merge(accounts::routes())
         .merge(roles::routes())
+        .merge(mcp::routes())
         .merge(profiles::routes())
         .merge(workflows::routes())
         .merge(cron::routes())

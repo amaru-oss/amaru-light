@@ -11,7 +11,7 @@
 //! "run": ["sh command"], "result": {...}, "stall": 40, "fail": "message",
 //! "exit": 2}]}`. The n-th turn of a kind takes the n-th scenario turn with
 //! that `when`. Every turn is logged to `turns.jsonl` in the same folder
-//! (kind, driver, arguments, the prompt). A prompt of no
+//! (kind, driver, arguments, the MCP servers it was given, the prompt). A prompt of no
 //! known kind is logged as `unknown` and fails the turn, so that a test sees
 //! it instead of a silent default.
 
@@ -158,6 +158,24 @@ fn read_prompt() -> Result<String> {
     Ok(prompt)
 }
 
+/// The MCP servers the daemon gave the turn, by name, as the CLI reads
+/// them: Claude Code's `--mcp-config` file, OpenCode's inline config;
+/// `null` when there is none.
+fn mcp_servers(driver: Driver) -> Value {
+    let config = match driver {
+        Driver::Claude => std::fs::read_to_string(".amaru/mcp.json").ok(),
+        Driver::OpenCode => std::env::var("OPENCODE_CONFIG_CONTENT").ok(),
+        Driver::Codex | Driver::Bob => None,
+    };
+    let Some(config) = config.and_then(|c| serde_json::from_str::<Value>(&c).ok()) else {
+        return Value::Null;
+    };
+    match driver {
+        Driver::OpenCode => config["mcp"]["servers"].clone(),
+        _ => config["mcpServers"].clone(),
+    }
+}
+
 /// Log the turn and give back how many turns of its kind came before.
 fn log_turn(
     dir: &Path,
@@ -178,6 +196,7 @@ fn log_turn(
         "driver": driver.name(),
         "args": args,
         "cwd": std::env::current_dir()?.display().to_string(),
+        "mcp": mcp_servers(driver),
         "prompt": prompt,
     });
     let mut file = std::fs::OpenOptions::new()

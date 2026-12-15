@@ -7,9 +7,11 @@
 mod bob;
 mod claude;
 mod codex;
+pub mod mcp;
 mod opencode;
 
 use crate::{
+    mcp::{McpArgs, McpLaunch},
     process::{self, Cancel, Exit, Spec},
     settings::{AgentSettings, DriverKind},
 };
@@ -22,6 +24,9 @@ pub struct Turn<'a> {
     pub prompt: &'a str,
     /// Resume this session instead of starting a new one.
     pub session: Option<&'a str>,
+    /// The MCP servers of the turn's profile, exactly; `None` leaves the
+    /// CLI with whatever its own configuration has.
+    pub mcp: Option<&'a [McpLaunch]>,
 }
 
 /// What the agent reported while it worked.
@@ -42,6 +47,11 @@ pub enum AgentEvent {
     },
     /// The CLI is retrying, for example reconnecting to the model. Not progress.
     Retry(String),
+    /// An MCP server the CLI could not connect to, and the status it gave.
+    McpFailed {
+        server: String,
+        status: String,
+    },
     Finished,
 }
 
@@ -85,6 +95,16 @@ pub trait Driver: Send + Sync {
     fn env(&self, _settings: &AgentSettings) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
+    /// What the CLI needs for `servers`. The driver's `args` adds the
+    /// arguments; the turn sets the variables and writes the files.
+    fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
+        mcp::unsupported(servers, "this runtime takes no MCP servers from Amaru")
+    }
+}
+
+/// The MCP arguments of a turn, for a driver's `args`.
+fn mcp_args(driver: &dyn Driver, turn: &Turn<'_>) -> Vec<String> {
+    turn.mcp.map(|s| driver.mcp(s).args).unwrap_or_default()
 }
 
 /// A configured agent CLI.
@@ -122,14 +142,16 @@ impl Agent {
         Self { settings, driver }
     }
 
-    /// Run one turn, passing each event to `on_event` as it arrives.
-    pub async fn run(
-        &self,
-        turn: &Turn<'_>,
-        place: Workplace<'_>,
-        on_event: &mut (dyn FnMut(&AgentEvent) + Send),
-    ) -> Result<TurnResult> {
+    /// What the CLI gets for `servers`, and the servers it cannot take.
+    pub fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
+        self.driver.mcp(servers)
+    }
+
+    /// The process of a turn, and the MCP files it reads.
+    fn spec(&self, turn: &Turn<'_>, place: &Workplace<'_>) -> (Spec, Vec<(String, String)>) {
         let mut env = self.driver.env(&self.settings);
+        let mcp = turn.mcp.map(|s| self.driver.mcp(s)).unwrap_or_default();
+        env.extend(mcp.env);
         env.extend(self.settings.env.clone());
         let spec = Spec {
             program: self.settings.command.clone(),
@@ -140,6 +162,18 @@ impl Agent {
             timeout: place.timeout,
             idle: place.idle,
         };
+        (spec, mcp.files)
+    }
+
+    /// Run one turn, passing each event to `on_event` as it arrives.
+    pub async fn run(
+        &self,
+        turn: &Turn<'_>,
+        place: Workplace<'_>,
+        on_event: &mut (dyn FnMut(&AgentEvent) + Send),
+    ) -> Result<TurnResult> {
+        let (spec, files) = self.spec(turn, &place);
+        write_files(place.cwd, &files).await?;
         let mut result = TurnResult {
             session_id: turn.session.map(str::to_owned),
             ..TurnResult::default()
@@ -152,10 +186,38 @@ impl Agent {
             }
             is_progress
         })
-        .await?;
+        .await;
+        remove_files(place.cwd, &files).await;
+        let output = output?;
         result.exit = Some(output.exit);
         result.stderr = output.stderr;
         Ok(result)
+    }
+}
+
+/// Write the files a turn's CLI reads, readable by the owner only.
+async fn write_files(cwd: &Path, files: &[(String, String)]) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for (path, content) in files {
+        let path = cwd.join(path);
+        if let Some(dir) = path.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
+        tokio::fs::write(&path, content).await?;
+        tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await?;
+    }
+    Ok(())
+}
+
+/// Remove them after the turn. A file left behind holds no secret value
+/// (only references), sits in the Git-ignored `.amaru/`, and the next
+/// turn writes it again, so a failure only goes to the log.
+async fn remove_files(cwd: &Path, files: &[(String, String)]) {
+    for (path, _) in files {
+        let path = cwd.join(path);
+        if let Err(e) = tokio::fs::remove_file(&path).await {
+            crate::scheduler::log(&format!("cannot remove {}: {e}", path.display()));
+        }
     }
 }
 
@@ -203,6 +265,7 @@ mod tests {
         let turn = Turn {
             prompt: "do it",
             session: Some("s-1"),
+            mcp: None,
         };
         let result = agent
             .run(&turn, place, &mut |e| events.push(e.clone()))

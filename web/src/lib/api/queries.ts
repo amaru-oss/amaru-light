@@ -20,6 +20,10 @@ import type {
   Deleted,
   Info,
   InstallResult,
+  McpCatalogEntry,
+  McpServer,
+  McpServerSpec,
+  McpTest,
   LoginStatus,
   LoginView,
   Pending,
@@ -69,6 +73,9 @@ export const keys = {
   resource: (id: string) => ['resources', id] as const,
   versions: (id: string) => ['resources', id, 'versions'] as const,
   profiles: ['profiles'] as const,
+  mcpServers: ['mcp-servers'] as const,
+  mcpServer: (id: string) => ['mcp-servers', id] as const,
+  mcpCatalog: ['mcp-catalog'] as const,
   worktrees: ['worktrees'] as const,
   cronJobs: ['cron-jobs'] as const,
   cronLogs: (id: number) => ['cron-logs', id] as const,
@@ -255,6 +262,22 @@ export const profilesQuery = queryOptions({
   queryFn: () => api.get<Profile[]>('/api/profiles'),
 })
 
+export const mcpServersQuery = queryOptions({
+  queryKey: keys.mcpServers,
+  queryFn: () => api.get<McpServer[]>('/api/mcp-servers'),
+})
+
+export const mcpServerQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.mcpServer(id),
+    queryFn: () => api.get<McpServer>(`/api/mcp-servers/${enc(id)}`),
+  })
+
+export const mcpCatalogQuery = queryOptions({
+  queryKey: keys.mcpCatalog,
+  queryFn: () => api.get<McpCatalogEntry[]>('/api/mcp-catalog'),
+})
+
 export const worktreesQuery = queryOptions({
   queryKey: keys.worktrees,
   queryFn: () => api.get<Worktrees>('/api/worktrees'),
@@ -360,7 +383,15 @@ export function useLogout(id: string) {
 
 /** Refresh what lists accounts, roles, resources or profiles. */
 function refreshAgents(client: QueryClient) {
-  for (const key of [keys.accounts, keys.roles, keys.resources, keys.profiles, keys.runtimes]) {
+  for (const key of [
+    keys.accounts,
+    keys.roles,
+    keys.resources,
+    keys.profiles,
+    keys.runtimes,
+    keys.mcpServers,
+    keys.mcpCatalog,
+  ]) {
     void client.invalidateQueries({ queryKey: key })
   }
   void client.invalidateQueries({ queryKey: keys.info })
@@ -491,6 +522,92 @@ export function useDeleteProfile(id: string) {
   return useMutation({
     mutationFn: () => api.delete<Deleted>(`/api/profiles/${enc(id)}`),
     onSuccess: () => refreshAgents(client),
+  })
+}
+
+/** Add a server, made available to `roles`. */
+export function useCreateMcpServer() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (body: McpServerSpec & { roles: string[] }) =>
+      api.post<McpServer>('/api/mcp-servers', body),
+    onSuccess: () => refreshAgents(client),
+  })
+}
+
+export function useSaveMcpServer(id: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (spec: McpServerSpec) => api.put<McpServer>(`/api/mcp-servers/${enc(id)}`, spec),
+    onSuccess: (server) => {
+      client.setQueryData(keys.mcpServer(id), server)
+      refreshAgents(client)
+    },
+  })
+}
+
+export function useDeleteMcpServer(id: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.delete<Deleted>(`/api/mcp-servers/${enc(id)}`),
+    onSuccess: () => refreshAgents(client),
+  })
+}
+
+/** Try a saved server (`id`), or the form's spec; a saved one keeps the result. */
+export function useTestMcpServer(id?: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (spec?: McpServerSpec) =>
+      id
+        ? api.post<McpTest>(`/api/mcp-servers/${enc(id)}/test`)
+        : api.post<McpTest>('/api/mcp-test', spec),
+    onSuccess: () => {
+      if (id) void client.invalidateQueries({ queryKey: keys.mcpServers })
+    },
+  })
+}
+
+/** Make a server available to exactly `roles`. */
+export function useSetMcpServerRoles(id: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (roles: string[]) =>
+      api.put<{ roles: string[] }>(`/api/mcp-servers/${enc(id)}/roles`, { roles }),
+    onSuccess: () => refreshAgents(client),
+  })
+}
+
+/** Make exactly `servers` available to a role. */
+export function useSetRoleMcpServers(role: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (servers: string[]) =>
+      api.put<Role>(`/api/roles/${enc(role)}/mcp-servers`, { servers }),
+    onSuccess: (saved) => {
+      client.setQueryData(keys.role(role), saved)
+      refreshAgents(client)
+    },
+  })
+}
+
+/** Add a catalog entry with the secrets it needs and the roles that use it. */
+export function useAddCatalogServer() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      key,
+      secrets,
+      roles,
+    }: {
+      key: string
+      secrets: Record<string, string>
+      roles: string[]
+    }) => api.post<McpServer>(`/api/mcp-catalog/${enc(key)}`, { secrets, roles }),
+    onSuccess: () => {
+      refreshAgents(client)
+      void client.invalidateQueries({ queryKey: ['secrets'] })
+    },
   })
 }
 

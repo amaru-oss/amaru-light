@@ -31,6 +31,11 @@ It never merges.
 It is built for one person on a laptop, a home server or a cloud VM, not for
 a team.
 
+Agents get tools through MCP servers: add one from the built-in catalog or
+paste an install line from [mcpcatalog.dev](https://mcpcatalog.dev/), link it
+to a role, and every profile of the role gets it on Claude Code, Codex and
+OpenCode. Credentials stay in secrets, out of prompts and logs.
+
 ```text
 claim → QUEUED → PREPARING → IMPLEMENTING → CHECKING → SELF_REVIEW → PUBLISHING
       → AWAITING_REVIEW ⇄ ADDRESSING_REVIEW → DONE (after you merge)

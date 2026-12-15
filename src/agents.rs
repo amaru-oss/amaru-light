@@ -16,7 +16,7 @@
 //! Projects and tickets name the agent that works on them with an agent key:
 //! a runtime's name, as before, or `profile:<id>`.
 
-use crate::settings::DriverKind;
+use crate::{mcp::ProfileMcpServer, settings::DriverKind};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -167,6 +167,8 @@ pub struct Role {
     pub spec: RoleSpec,
     /// The resources the role makes available, by id.
     pub resources: Vec<String>,
+    /// The MCP servers the role makes available, by id.
+    pub mcp_servers: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -325,6 +327,8 @@ pub struct ProfileSpec {
     /// An account id; `None` is the runtime's own sign-in.
     pub account: Option<String>,
     pub resources: Vec<ProfileResource>,
+    /// MCP servers the profile adds, or role servers it switches off.
+    pub mcp_servers: Vec<ProfileMcpServer>,
 }
 
 impl ProfileSpec {
@@ -346,6 +350,9 @@ impl ProfileSpec {
                 .filter(|p| !p.is_empty())
                 .map(str::to_lowercase);
         }
+        for m in &mut self.mcp_servers {
+            m.clean();
+        }
         Ok(self)
     }
 }
@@ -362,6 +369,7 @@ pub struct Profile {
     pub model: Option<String>,
     pub account: Option<String>,
     pub resources: Vec<ProfileResource>,
+    pub mcp_servers: Vec<ProfileMcpServer>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -456,7 +464,7 @@ pub fn is_slug(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-fn name(value: &str, what: &str) -> Result<String> {
+pub(crate) fn name(value: &str, what: &str) -> Result<String> {
     let value = value.trim();
     if value.is_empty() {
         bail!("the {what} needs a name");
@@ -467,7 +475,7 @@ fn name(value: &str, what: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
-fn text(value: &str, what: &str) -> Result<String> {
+pub(crate) fn text(value: &str, what: &str) -> Result<String> {
     if value.len() > MAX_TEXT {
         bail!("the {what} is larger than 256 KiB");
     }

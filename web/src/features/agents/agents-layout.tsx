@@ -1,5 +1,5 @@
 import { Link, Outlet, useLocation } from '@tanstack/react-router'
-import { KeyRound, Library, Terminal, Users } from 'lucide-react'
+import { KeyRound, Library, Plug, Terminal, Users } from 'lucide-react'
 import { PageHeader } from '@/components/app/page'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
@@ -36,6 +36,14 @@ const TABS = [
     description:
       'Skills, agent instructions, playbooks and knowledge bases. Shared by every role and profile that links them, and versioned.',
   },
+  {
+    value: 'mcp',
+    label: 'MCP servers',
+    icon: Plug,
+    to: '/agents/mcp',
+    description:
+      'Tool servers agents reach through the Model Context Protocol. Roles link them, and a profile adds one or switches one off per project; secrets stay out of prompts and logs.',
+  },
 ] as const
 
 type Tab = (typeof TABS)[number]['value']
@@ -46,13 +54,13 @@ function tabOf(pathname: string): Tab {
   return TABS.find((t) => t.value === segment)?.value ?? 'roles'
 }
 
-/** Whether the address is a role's or a resource's own page, with its own header. */
+/** Whether the address is a role's, a resource's or an MCP server's own page, with its own header. */
 function isDetail(pathname: string): boolean {
   const parts = pathname.split('/').filter(Boolean)
-  return parts.length >= 3 && (parts[1] === 'roles' || parts[1] === 'resources')
+  return parts.length >= 3 && ['roles', 'resources', 'mcp'].includes(parts[1] ?? '')
 }
 
-/** The Agents area: roles, runtimes, accounts and resources, one tab each. */
+/** The Agents area: roles, runtimes, accounts, resources and MCP servers, one tab each. */
 export function AgentsLayout() {
   const pathname = useLocation({ select: (l) => l.pathname })
   if (isDetail(pathname)) return <Outlet />
