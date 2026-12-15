@@ -240,6 +240,12 @@ left out quietly. Text the guard passed once is not checked again: the
 ticket keeps its fingerprints. A ticket that adopted a pull request by its
 number has no issue: its context is the pull request and its feedback.
 
+The built-in guard (the `amaru-guard` crate) is linked into the daemon: its
+ONNX classifier is loaded once at startup (`prepare_guard` in
+`src/bin/amaru.rs`, kept in `Services.classifier`) and reused in memory for
+every check, so no check spawns a subprocess or reloads the model. A guard
+configured with a custom command still runs that command for each check.
+
 ## Project workflows
 
 The engine owns the lifecycle, the project defines the workflow, and the

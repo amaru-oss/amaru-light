@@ -707,6 +707,7 @@ impl Fake {
             source: forge.clone(),
             forge: forge.clone(),
             prompts: Prompts::default(),
+            classifier: None,
             sign_ins: Arc::default(),
             retries: Arc::default(),
             wake: Arc::default(),

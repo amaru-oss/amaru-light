@@ -109,6 +109,23 @@ impl Live {
         self.reload()
     }
 
+    /// Install the in-process prompt guard loaded at startup, so the current
+    /// snapshot and every later one carry it: a [`reload`](Self::reload)
+    /// keeps it, as it keeps the other services the file settings do not
+    /// rebuild.
+    pub fn set_classifier(&self, classifier: Option<Arc<crate::guard::Loaded>>) -> Result<()> {
+        let now = self.current();
+        let next = Arc::new(Services {
+            classifier,
+            ..Services::clone(&now)
+        });
+        *self
+            .current
+            .write()
+            .map_err(|_| anyhow!("services lock poisoned"))? = next;
+        Ok(())
+    }
+
     /// The settings read from the daemon file alone.
     pub fn file_settings(&self) -> Result<Settings> {
         Ok(self

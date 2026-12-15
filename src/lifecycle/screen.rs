@@ -94,7 +94,11 @@ impl Job<'_> {
         let Some(guard) = Guard::of(&self.svc.settings) else {
             return Ok(Screened::Pass);
         };
-        let verdict = Box::pin(guard.check(text)).await;
+        // The built-in guard runs in the daemon; a custom command is spawned.
+        let verdict = match &self.svc.classifier {
+            Some(loaded) => Box::pin(loaded.check(text)).await,
+            None => Box::pin(guard.check(text)).await,
+        };
         let screened = self.judge_verdict(input, what, verdict, print.clone())?;
         if let Screened::Pass = &screened {
             self.remember_passed(print);

@@ -63,6 +63,7 @@ dependencies = [
 name = "amaru-light"
 version = "0.2.0-dev"
 dependencies = [
+ "amaru-guard",
  "anyhow",
  "async-trait",
  "axum",

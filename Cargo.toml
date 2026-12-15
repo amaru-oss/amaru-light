@@ -6,6 +6,10 @@ description = "Personal daemon that turns GitHub issues into pull requests with 
 license = "Apache-2.0"
 
 [dependencies]
+# The prompt guard's classifier, loaded in the daemon instead of spawned for
+# each check. The default `download-binaries` feature links ONNX Runtime at
+# build time, as the `amaru-guard` binary does.
+amaru-guard = { path = "guard" }
 anyhow = "1"
 async-trait = "0.1.92"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "tower-log"] }

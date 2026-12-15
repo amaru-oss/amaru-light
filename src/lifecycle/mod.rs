@@ -56,6 +56,10 @@ pub struct Services {
     pub forge: Arc<dyn Forge>,
     pub workspace: Workspace,
     pub prompts: Prompts,
+    /// The built-in prompt guard loaded in memory, when the guard is on and
+    /// uses the built-in `amaru-guard`. `None` falls back to the subprocess:
+    /// the guard is off, uses a custom command, or its model failed to load.
+    pub classifier: Option<Arc<crate::guard::Loaded>>,
     /// Whether each agent is signed in, as the scheduler last checked.
     pub sign_ins: Arc<SignIns>,
     /// Ticket ids whose error backoff should be cleared by the scheduler.

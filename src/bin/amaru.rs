@@ -6,7 +6,7 @@ use amaru_light::{
     app::{default_home, env, live},
     cleanup,
     diagnostics::{self, Status},
-    guard::Guard,
+    guard::{Guard, Loaded},
     lifecycle::Services,
     live::Live,
     scheduler::{Intake, Scheduler},
@@ -209,12 +209,32 @@ async fn operate(svc: &Services, command: Command) -> Result<()> {
 /// Get the guard's model before any work starts. A guard that is not ready
 /// does not stop the daemon: each check it cannot make fails, and with
 /// `on_error: block` (the default) no unchecked text reaches an agent.
-async fn prepare_guard(svc: &Services) {
+async fn prepare_guard(live: &Live) {
+    let svc = live.current();
     let Some(guard) = Guard::of(&svc.settings) else {
         eprintln!("warning: the prompt guard is off; any issue text reaches the agent");
         return;
     };
     eprintln!("preparing the prompt guard (the first start downloads its model)");
+    // The built-in guard runs in the daemon: load its model once and keep it
+    // in the services, so no check spawns a subprocess or reloads the model.
+    if svc.settings.daemon.guard.in_process() {
+        let settings = Arc::clone(&svc.settings);
+        match tokio::task::spawn_blocking(move || Loaded::from_settings(&settings)).await {
+            Ok(Ok(loaded)) => match live.set_classifier(Some(Arc::new(loaded))) {
+                Ok(()) => return,
+                Err(e) => eprintln!("warning: cannot install the in-process prompt guard: {e:#}"),
+            },
+            Ok(Err(e)) => eprintln!(
+                "warning: the prompt guard is not ready ({e:#}); the daemon falls back to \
+                 spawning amaru-guard, or turn the guard off on the web page or in the daemon file"
+            ),
+            Err(e) => eprintln!("warning: loading the prompt guard failed: {e}"),
+        }
+        return;
+    }
+    // A custom guard command: fetch the model through it so the first check
+    // does not wait, and keep spawning it for every check.
     if let Err(e) = guard.download().await {
         eprintln!(
             "warning: the prompt guard is not ready ({e:#}); install amaru-guard, \
@@ -241,8 +261,8 @@ fn reload_on_hangup(live: Arc<Live>, config: Option<PathBuf>) -> Result<()> {
 /// Run the scheduler, and with `web` the web page, until the scheduler is
 /// done or Ctrl-C is pressed.
 async fn run(live: Arc<Live>, intake: Intake, web: bool) -> Result<()> {
+    prepare_guard(&live).await;
     let svc = live.current();
-    prepare_guard(&svc).await;
     let file = svc.settings.sources.file.clone();
     reload_on_hangup(Arc::clone(&live), file)?;
     let (stop, stop_rx) = watch::channel(false);
