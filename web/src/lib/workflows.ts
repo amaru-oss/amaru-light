@@ -57,6 +57,7 @@ export const SYSTEM_LABEL: Record<SystemAction, string> = {
   await_review: 'Await review',
   address_review: 'Address review',
   post_analysis: 'Post analysis',
+  wait_for_signal: 'Wait for review',
 }
 
 export const EDGE_LABEL: Record<EdgeOn, string> = {
@@ -349,6 +350,7 @@ export function conditionPaths(graph: Pick<Graph, 'nodes'>): string[] {
     }
     if (n.kind === 'system' && n.action === 'run_checks') paths.push(`${n.id}.passed`)
     if (n.kind === 'system' && n.action === 'await_review') paths.push(`${n.id}.result`)
+    if (n.kind === 'system' && n.action === 'wait_for_signal') paths.push(`${n.id}.signal`)
   }
   return paths
 }

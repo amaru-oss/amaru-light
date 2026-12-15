@@ -46,12 +46,13 @@ enum Flow {
 /// The ticket state that shows a step on the page and tells the scheduler
 /// whether it needs a worker slot.
 const fn mirror(node: &Node) -> State {
+    #[allow(deprecated)]
     match &node.kind {
         NodeKind::System(s) => match s.action {
             SystemAction::RunChecks => State::Checking,
             SystemAction::SelfReview => State::SelfReview,
             SystemAction::Publish | SystemAction::PostAnalysis => State::Publishing,
-            SystemAction::AwaitReview => State::AwaitingReview,
+            SystemAction::AwaitReview | SystemAction::WaitForSignal => State::AwaitingReview,
             SystemAction::AddressReview => State::AddressingReview,
         },
         _ => State::Implementing,
@@ -360,7 +361,7 @@ impl Job<'_> {
             .collect();
         let reviewing = waiting.iter().any(|s| {
             matches!(graph.node(&s.node).map(|n| &n.kind),
-                     Some(NodeKind::System(sys)) if sys.action == SystemAction::AwaitReview)
+                     Some(NodeKind::System(sys)) if sys.action.is_wait())
         });
         if reviewing {
             if self.ticket.state != State::AwaitingReview {

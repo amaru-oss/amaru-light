@@ -21,7 +21,37 @@ fn node(id: &str, name: &str, kind: NodeKind) -> Node {
 }
 
 const fn system(action: SystemAction, max_visits: Option<u32>) -> NodeKind {
-    NodeKind::System(SystemStep { action, max_visits })
+    NodeKind::System(SystemStep {
+        action,
+        max_visits,
+        signals: Vec::new(),
+    })
+}
+
+/// The review wait: hold until the pull request merges, closes or gets
+/// feedback, then report which as `signal` for the condition that follows.
+fn wait_for_review() -> NodeKind {
+    NodeKind::System(SystemStep {
+        action: SystemAction::WaitForSignal,
+        max_visits: None,
+        signals: [
+            "MERGED",
+            "CLOSED",
+            "CHANGES_REQUESTED",
+            "CI_FAILED",
+            "CI_GREEN",
+            "APPROVED",
+            "PUSHED",
+            "CONFLICTING",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect(),
+    })
+}
+
+fn review_is(signal: &str) -> Option<String> {
+    Some(format!("wait_for_signal.signal == \"{signal}\""))
 }
 
 fn edge(from: &str, to: &str, when: Option<String>) -> Edge {
@@ -34,10 +64,6 @@ fn edge(from: &str, to: &str, when: Option<String>) -> Edge {
         compiled_when: None,
         label: String::new(),
     }
-}
-
-fn review_is(value: &str) -> Option<String> {
-    Some(format!("await_review.result == \"{value}\""))
 }
 
 fn implement() -> NodeKind {
@@ -57,13 +83,13 @@ fn implement() -> NodeKind {
 }
 
 /// The steps after implementing, in order.
-const fn pipeline() -> [(&'static str, &'static str, NodeKind); 6] {
-    use SystemAction::{AddressReview, AwaitReview, Publish, RunChecks, SelfReview};
+fn pipeline() -> [(&'static str, &'static str, NodeKind); 6] {
+    use SystemAction::{AddressReview, Publish, RunChecks, SelfReview};
     [
         ("run_checks", "Run checks", system(RunChecks, None)),
         ("self_review", "Self review", system(SelfReview, None)),
         ("publish", "Publish", system(Publish, None)),
-        ("await_review", "Await review", system(AwaitReview, None)),
+        ("wait_for_signal", "Wait for review", wait_for_review()),
         ("review_result", "Review result", NodeKind::Condition),
         (
             "address_review",
@@ -81,7 +107,7 @@ fn place(id: &str) -> Position {
         "run_checks" => (300.0, 0.0),
         "self_review" => (600.0, 0.0),
         "publish" => (900.0, 0.0),
-        "await_review" => (1200.0, 0.0),
+        "wait_for_signal" => (1200.0, 0.0),
         "review_result" => (1500.0, 0.0),
         "merged" => (1800.0, -130.0),
         "closed" => (1800.0, 0.0),
@@ -115,13 +141,17 @@ fn edges() -> Vec<Edge> {
         ("implement", "run_checks"),
         ("run_checks", "self_review"),
         ("self_review", "publish"),
-        ("publish", "await_review"),
-        ("await_review", "review_result"),
+        ("publish", "wait_for_signal"),
+        ("wait_for_signal", "review_result"),
     ];
     let mut edges: Vec<Edge> = line.iter().map(|(a, b)| edge(a, b, None)).collect();
     edges.extend([
-        edge("review_result", "address_review", review_is("changes")),
-        edge("review_result", "closed", review_is("closed")),
+        edge(
+            "review_result",
+            "address_review",
+            review_is("CHANGES_REQUESTED"),
+        ),
+        edge("review_result", "closed", review_is("CLOSED")),
         edge("review_result", "merged", None),
         edge("address_review", "run_checks", None),
     ]);
@@ -137,7 +167,7 @@ fn adopt_place(id: &str) -> Position {
     let (x, y) = match id {
         "run_checks" => (0.0, 0.0),
         "publish" => (300.0, 0.0),
-        "await_review" => (600.0, 0.0),
+        "wait_for_signal" => (600.0, 0.0),
         "review_result" => (900.0, 0.0),
         "merged" => (1200.0, -130.0),
         "closed" => (1200.0, 0.0),
@@ -158,13 +188,20 @@ fn adopt_node(id: &str, name: &str, kind: NodeKind) -> Node {
 
 /// The built-in Adopt workflow: checks, publish, review loop — no implement step.
 pub fn adopt_graph() -> Graph {
-    use SystemAction::{AddressReview, AwaitReview, Publish, RunChecks};
+    Graph {
+        start: "run_checks".into(),
+        nodes: adopt_nodes(),
+        edges: adopt_edges(),
+    }
+}
 
+fn adopt_nodes() -> Vec<Node> {
+    use SystemAction::{AddressReview, Publish, RunChecks};
     let end = |result| NodeKind::Terminal(TerminalStep { result });
-    let nodes = vec![
+    vec![
         adopt_node("run_checks", "Run checks", system(RunChecks, None)),
         adopt_node("publish", "Publish", system(Publish, None)),
-        adopt_node("await_review", "Await review", system(AwaitReview, None)),
+        adopt_node("wait_for_signal", "Wait for review", wait_for_review()),
         adopt_node("review_result", "Review result", NodeKind::Condition),
         adopt_node(
             "address_review",
@@ -173,23 +210,23 @@ pub fn adopt_graph() -> Graph {
         ),
         adopt_node("merged", "Merged", end(TerminalResult::Success)),
         adopt_node("closed", "Closed", end(TerminalResult::Cancelled)),
-    ];
+    ]
+}
 
-    let edges = vec![
+fn adopt_edges() -> Vec<Edge> {
+    vec![
         edge("run_checks", "publish", None),
-        edge("publish", "await_review", None),
-        edge("await_review", "review_result", None),
-        edge("review_result", "address_review", review_is("changes")),
-        edge("review_result", "closed", review_is("closed")),
+        edge("publish", "wait_for_signal", None),
+        edge("wait_for_signal", "review_result", None),
+        edge(
+            "review_result",
+            "address_review",
+            review_is("CHANGES_REQUESTED"),
+        ),
+        edge("review_result", "closed", review_is("CLOSED")),
         edge("review_result", "merged", None),
         edge("address_review", "run_checks", None),
-    ];
-
-    Graph {
-        start: "run_checks".into(),
-        nodes,
-        edges,
-    }
+    ]
 }
 
 #[cfg(test)]

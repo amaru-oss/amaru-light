@@ -7,7 +7,13 @@ export type EdgeOn = 'completed' | 'failed' | 'blocked' | 'needs_input' | 'hando
 export type FieldType = 'text' | 'number' | 'boolean' | 'choice'
 export type SessionMode = 'continue' | 'fresh'
 export type SystemAction =
-  'run_checks' | 'self_review' | 'publish' | 'await_review' | 'address_review' | 'post_analysis'
+  | 'run_checks'
+  | 'self_review'
+  | 'publish'
+  | 'await_review'
+  | 'address_review'
+  | 'post_analysis'
+  | 'wait_for_signal'
 export type JoinPolicy = 'all' | 'any'
 export type TerminalResult = 'success' | 'failure' | 'cancelled'
 
@@ -65,6 +71,8 @@ export interface SystemNode extends NodeBase {
   kind: 'system'
   action: SystemAction
   max_visits?: number | null
+  /** For a `wait_for_signal` action: the signal names it waits for. */
+  signals?: string[]
 }
 
 export interface ConditionNode extends NodeBase {

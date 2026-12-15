@@ -13,11 +13,11 @@ use std::sync::Arc;
 /// Signals that can both wake a tracking ticket and start a new workflow.
 /// The others wake only (pull-request state changes) or create only (issue
 /// signals, handled by the dispatch rules).
-fn also_dispatches(signal: &Signal) -> bool {
+const fn also_dispatches(signal: &Signal) -> bool {
     matches!(signal, Signal::Opened | Signal::Labeled)
 }
 
-fn is_issue_signal(signal: &Signal) -> bool {
+const fn is_issue_signal(signal: &Signal) -> bool {
     matches!(
         signal,
         Signal::IssueOpened | Signal::IssueClosed | Signal::IssueLabeled

@@ -23,7 +23,7 @@ impl Scheduler {
         if !issue.open && !Self::tests_elsewhere(&ticket) {
             return self.closed(ticket).await;
         }
-        self.maintain_states(&mut ticket, &issue).await
+        Box::pin(self.maintain_states(&mut ticket, &issue)).await
     }
 
     async fn maintain_states(
@@ -49,7 +49,7 @@ impl Scheduler {
             State::AwaitingReview if self.has_guidance(ticket)? => {
                 self.take_guidance(ticket.clone())
             }
-            State::AwaitingReview => self.review_tick(ticket.clone()).await,
+            State::AwaitingReview => Box::pin(self.review_tick(ticket.clone())).await,
             _ => Ok(()),
         }
     }
@@ -105,7 +105,7 @@ impl Scheduler {
             }
             State::Blocked => self.clean_up(ticket).await,
             State::AwaitingReview if self.has_guidance(&ticket)? => self.take_guidance(ticket),
-            State::AwaitingReview => self.review_tick(ticket).await,
+            State::AwaitingReview => Box::pin(self.review_tick(ticket)).await,
             _ => Ok(()),
         }
     }

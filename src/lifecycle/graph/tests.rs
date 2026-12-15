@@ -121,7 +121,7 @@ async fn the_default_workflow_runs_the_pipeline_to_the_merge() {
             "run_checks",
             "self_review",
             "publish",
-            "await_review"
+            "wait_for_signal"
         ]
     );
     assert_eq!(steps(&fake, &run)[4].1, StepStatus::Waiting);
@@ -550,7 +550,7 @@ const REVIEW_ROUND: [&str; 6] = [
     "run_checks",
     "self_review",
     "publish",
-    "await_review",
+    "wait_for_signal",
 ];
 
 /// A reviewer asks for a change, and the scheduler's poll sees it.
@@ -673,7 +673,7 @@ async fn an_adopted_ticket_runs_the_adopt_workflow_and_its_review() {
     assert_eq!(run.workflow_id, crate::workflow::builtin::ADOPT_ID);
     assert_eq!(
         names(&fake, &run),
-        ["run_checks", "publish", "await_review"]
+        ["run_checks", "publish", "wait_for_signal"]
     );
     assert!(opened_none(&fake));
     let ticket = Box::pin(review_round(&fake, ticket)).await;

@@ -31,15 +31,16 @@ fn ended(outputs: &[(&str, serde_json::Value)]) -> Exec {
 
 impl Job<'_> {
     pub(super) async fn system_step(&mut self, action: SystemAction) -> Result<Exec> {
-        if action != SystemAction::AwaitReview {
+        if !action.is_wait() {
             // The step's own work follows whatever the guidance changed.
             Box::pin(self.guide()).await?;
         }
+        #[allow(deprecated)]
         match action {
             SystemAction::RunChecks => Box::pin(self.checks_until_green()).await,
             SystemAction::SelfReview => Box::pin(self.review_step()).await,
             SystemAction::Publish => Box::pin(self.publish_step()).await,
-            SystemAction::AwaitReview => Ok(Exec::Wait),
+            SystemAction::AwaitReview | SystemAction::WaitForSignal => Ok(Exec::Wait),
             SystemAction::AddressReview => Box::pin(self.address_step()).await,
             SystemAction::PostAnalysis => Box::pin(self.post_analysis()).await,
         }

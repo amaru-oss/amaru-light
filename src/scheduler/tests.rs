@@ -1008,7 +1008,7 @@ async fn guidance_for_a_workflow_ticket_in_review_runs_a_turn_and_pushes() {
     let nodes: Vec<&str> = steps.iter().map(|s| s.node.as_str()).collect();
     let round = ["review_result", "address_review", "run_checks"];
     assert_eq!(nodes[5..8], round);
-    assert_eq!(nodes[8..], ["self_review", "publish", "await_review"]);
+    assert_eq!(nodes[8..], ["self_review", "publish", "wait_for_signal"]);
 }
 
 #[tokio::test]

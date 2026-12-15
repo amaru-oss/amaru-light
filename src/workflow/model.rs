@@ -237,30 +237,47 @@ pub enum SystemAction {
     /// Push the branch and open or update the pull request.
     Publish,
     /// Wait for review feedback, a merge or a close. Outputs `result`:
-    /// `changes`, `merged` or `closed`.
+    /// `changes`, `merged` or `closed`. Superseded by `WaitForSignal`; kept
+    /// so runs and graphs that still name it keep working.
+    #[deprecated(note = "use WaitForSignal")]
     AwaitReview,
     /// Answer the review feedback in the ticket's session.
     AddressReview,
     /// Post the agent's analysis on the issue.
     PostAnalysis,
+    /// Wait until the pull request raises a signal (a merge, a close, review
+    /// feedback, a CI result). Outputs `signal`, the name of the one that
+    /// fired, for the condition that follows to branch on. The signals it
+    /// waits for are listed on the [`SystemStep`].
+    WaitForSignal,
 }
 
 impl SystemAction {
     /// What the action reports, for conditions.
     pub const fn outputs(self) -> &'static [&'static str] {
+        #[allow(deprecated)]
         match self {
             Self::RunChecks => &["passed"],
             Self::AwaitReview => &["result"],
+            Self::WaitForSignal => &["signal"],
             _ => &[],
         }
     }
 
     /// Actions that touch the pull request: never on a parallel branch.
+    #[allow(deprecated)]
     pub const fn is_exclusive(self) -> bool {
         matches!(
             self,
-            Self::Publish | Self::AwaitReview | Self::AddressReview
+            Self::Publish | Self::AwaitReview | Self::AddressReview | Self::WaitForSignal
         )
+    }
+
+    /// Whether the action only waits for something outside the daemon, doing
+    /// no work of its own.
+    #[allow(deprecated)]
+    pub const fn is_wait(self) -> bool {
+        matches!(self, Self::AwaitReview | Self::WaitForSignal)
     }
 }
 
@@ -271,6 +288,9 @@ pub struct SystemStep {
     pub action: SystemAction,
     #[serde(default)]
     pub max_visits: Option<u32>,
+    /// For a `WaitForSignal` action: the signal names it waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<String>,
 }
 
 /// How many branches a join waits for.

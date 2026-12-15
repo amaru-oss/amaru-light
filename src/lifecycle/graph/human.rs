@@ -311,6 +311,16 @@ const fn review_result(state: State) -> Option<&'static str> {
     }
 }
 
+/// The signal name a `WaitForSignal` step reports for a review result, so
+/// its condition can branch the way `AwaitReview`'s `result` did.
+const fn result_signal(result: &str) -> &'static str {
+    match result.as_bytes() {
+        b"merged" => "MERGED",
+        b"closed" => "CLOSED",
+        _ => "CHANGES_REQUESTED",
+    }
+}
+
 /// Keep a ticket's run in step with what happened outside it: a review
 /// wait ends when the ticket left `AWAITING_REVIEW`, and a ticket that
 /// ended ends its run.
@@ -321,13 +331,26 @@ pub fn sync_run(svc: &Services, ticket: &Ticket) -> Result<()> {
     let graph = run_graph(svc, &run)?;
     if let Some(result) = review_result(ticket.state) {
         for step in svc.store.steps(run.id)? {
-            let awaiting = matches!(graph.node(&step.node).map(|n| &n.kind),
-                Some(NodeKind::System(s)) if s.action == SystemAction::AwaitReview);
-            if awaiting && step.status == StepStatus::Waiting {
-                let mut outcome = Outcome::of(OutcomeKind::Completed);
-                outcome.outputs.insert("result".into(), json!(result));
-                settle_waiting(svc, &run, &graph, &step, &outcome)?;
+            if step.status != StepStatus::Waiting {
+                continue;
             }
+            let Some(NodeKind::System(s)) = graph.node(&step.node).map(|n| &n.kind) else {
+                continue;
+            };
+            let mut outcome = Outcome::of(OutcomeKind::Completed);
+            #[allow(deprecated)]
+            match s.action {
+                SystemAction::AwaitReview => {
+                    outcome.outputs.insert("result".into(), json!(result));
+                }
+                SystemAction::WaitForSignal => {
+                    outcome
+                        .outputs
+                        .insert("signal".into(), json!(result_signal(result)));
+                }
+                _ => continue,
+            }
+            settle_waiting(svc, &run, &graph, &step, &outcome)?;
         }
     }
     end_with_ticket(svc, ticket, &run)
