@@ -343,9 +343,12 @@ project's Workflows tab, and a live monitor for each run.
   blocks the ticket with the event `ACCOUNT_NOT_ALLOWED` and nothing runs.
   Cron agent jobs check it too, and a second opinion skips an agent the
   project refuses. Saving a project's fallback or reviewer agent (the
-  agent chosen for the project included), a ticket's agent, a claim's
-  agent, a project workflow whose step names an agent, and an account's
-  projects are refused when they would break the rule. A project removed
+  agent chosen for the project included, unless the same save changes the
+  fallback agent and so drops it), a ticket's agent, a claim's agent, a
+  project workflow whose step names an agent, and an account's projects
+  are refused when they would break the rule; an account's projects are
+  checked against the same agents a project save checks
+  (`Services::account_agents`). A project removed
   since keeps its place in an account's list until someone takes it out.
   Limitation: a default sign-in is keyed by runtime name, not by the login
   the CLI keeps. Two runtimes of the same driver share that login unless

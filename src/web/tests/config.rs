@@ -119,32 +119,53 @@ async fn a_new_project_agent_replaces_the_one_chosen_for_it() {
     assert_eq!(web_agent(&app).await, "other");
 }
 
+/// `me/web` on `claude`, with `codex` chosen for it: what its tickets get,
+/// whatever the fallback agent says. codex's default sign-in is open to any
+/// project.
+async fn chosen_codex_project(app: &axum::Router) {
+    let project = json!({"repo": "me/web", "agent": "claude", "intake": {"labels": ["amaru"]}});
+    let (status, body) = call(app, post("/api/projects", &project.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let runtime = json!({"name": "codex", "driver": "codex"});
+    call(app, post("/api/runtimes", &runtime.to_string())).await;
+    let choose = json!({"repo": "me/web", "agent": "codex"});
+    let (status, body) = call(app, post("/api/projects/agent", &choose.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Save `me/web` on `agent`, refusing accounts open to any project.
+async fn save_strict(app: &axum::Router, agent: &str) -> (StatusCode, serde_json::Value) {
+    let strict = json!({
+        "repo": "me/web", "agent": agent, "own_accounts_only": true,
+        "intake": {"labels": ["amaru"]},
+    });
+    call(app, put("/api/projects/me/web", &strict.to_string())).await
+}
+
 #[tokio::test]
 async fn checks_the_account_of_the_agent_chosen_for_the_project() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);
-    let project = json!({"repo": "me/web", "agent": "claude", "intake": {"labels": ["amaru"]}});
-    let (status, body) = call(&app, post("/api/projects", &project.to_string())).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let work = json!({"name": "Work", "driver": "claude", "projects": ["me/web"]});
-    call(&app, post("/api/accounts", &work.to_string())).await;
-    let eng =
-        json!({"name": "Eng", "role": "code-reviewer", "runtime": "claude", "account": "work"});
-    call(&app, post("/api/profiles", &eng.to_string())).await;
-    // codex, chosen for the project, is what its tickets get, whatever the
-    // fallback agent says: its default sign-in is open to any project.
-    let choose = json!({"repo": "me/web", "agent": "codex"});
-    let runtime = json!({"name": "codex", "driver": "codex"});
-    call(&app, post("/api/runtimes", &runtime.to_string())).await;
-    let (status, body) = call(&app, post("/api/projects/agent", &choose.to_string())).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let strict = json!({
-        "repo": "me/web", "agent": "profile:eng", "own_accounts_only": true,
-        "intake": {"labels": ["amaru"]},
-    });
-    let (status, body) = call(&app, put("/api/projects/me/web", &strict.to_string())).await;
+    chosen_codex_project(&app).await;
+    // The fallback agent stays claude, so codex stays chosen and is checked.
+    let (status, body) = save_strict(&app, "claude").await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body["error"].as_str().unwrap().contains("codex"), "{body}");
+    assert_eq!(web_agent(&app).await, "codex");
+}
+
+#[tokio::test]
+async fn a_new_fallback_agent_is_checked_instead_of_the_chosen_one() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    chosen_codex_project(&app).await;
+    let only_web = json!({"projects": ["me/web"]}).to_string();
+    let (status, body) = call(&app, put("/api/accounts/default:other/projects", &only_web)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The save drops codex, so only other, limited to me/web, is checked.
+    let (status, body) = save_strict(&app, "other").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(web_agent(&app).await, "other");
 }
 
 #[tokio::test]

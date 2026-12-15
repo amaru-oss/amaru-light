@@ -467,6 +467,40 @@ async fn keeps_a_removed_project_in_an_accounts_list_until_taken_out() {
 }
 
 #[tokio::test]
+async fn refuses_to_take_an_account_from_a_projects_fallback_agent_when_another_is_chosen() {
+    let fake = Fake::with_project("", "").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    send(
+        &app,
+        "/api/runtimes",
+        r#"{"name":"codex","driver":"codex"}"#,
+    )
+    .await;
+    let web = r#"{"repo":"me/web","agent":"codex","intake":{"labels":["amaru"]}}"#;
+    assert_eq!(send(&app, "/api/projects", web).await.0, StatusCode::OK);
+    let codex = r#"{"repo":"me/app","agent":"codex"}"#;
+    assert_eq!(
+        send(&app, "/api/projects/agent", codex).await.0,
+        StatusCode::OK
+    );
+    // me/app's tickets get codex, but its fallback agent is still claude,
+    // which older sessions use and every save of me/app checks.
+    let (status, body) = call(
+        &app,
+        put(
+            "/api/accounts/default:claude/projects",
+            r#"{"projects":["me/web"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("me/app (fallback agent)"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn a_reviewer_that_never_reviews_does_not_need_its_account() {
     let project = "own_accounts_only: true\nreview:\n  reviewer_agent: profile:eng\n";
     let fake = Fake::with_project("", project).await;
