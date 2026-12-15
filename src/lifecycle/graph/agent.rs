@@ -330,9 +330,11 @@ impl Job<'_> {
         vars.push(("step".into(), t.node.name.clone()));
         vars.extend(contract_vars(&t.spec.contract));
         vars.push(("before".into(), self.before(t)?));
-        vars.extend(self.prior_outputs(t)?);
         vars.push(("handover".into(), self.handed_over(t)?));
         vars.push(("answers".into(), self.answers(t)?));
+        // Last, so a prior output that happens to contain a `{{...}}` of its
+        // own is never expanded by a var that follows it.
+        vars.extend(self.prior_outputs(t)?);
         Ok(self.svc.prompts.render_step(
             &as_refs(&vars),
             &outputs_shape(&t.spec.outputs),
@@ -365,10 +367,14 @@ impl Job<'_> {
 
     /// The named outputs of the run's earlier agent steps, as template
     /// variables `<node_id>.<field>`, so a later step's contract can
-    /// reference a prior output directly (e.g. `{{analyze.plan}}`).
+    /// reference a prior output directly (e.g. `{{analyze.plan}}`). When a
+    /// node ran more than once, the latest run wins, as conditions see it
+    /// (`plan::lookup`); the steps come `ORDER BY id`, so iterate newest
+    /// first and keep the first value met for each variable.
     fn prior_outputs(&self, t: &Task<'_>) -> Result<Vec<(String, String)>> {
         let mut vars = Vec::new();
-        for s in self.svc.store.steps(t.run.id)? {
+        let mut seen = std::collections::HashSet::new();
+        for s in self.svc.store.steps(t.run.id)?.into_iter().rev() {
             if s.status != StepStatus::Done || s.id == t.step.id {
                 continue;
             }
@@ -382,11 +388,15 @@ impl Job<'_> {
                 continue;
             };
             for (key, val) in &outcome.outputs {
+                let name = format!("{}.{key}", s.node);
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
                 let value = match val {
                     Value::String(v) => v.clone(),
                     other => other.to_string(),
                 };
-                vars.push((format!("{}.{key}", s.node), value));
+                vars.push((name, value));
             }
         }
         Ok(vars)
