@@ -1748,6 +1748,55 @@ async fn until_contains(world: &World, repo: &str, branch: &str, commit: &str) -
     false
 }
 
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn babysit_tells_the_agent_about_a_contributor_commit_taken_in() {
+    let mut world = World::new(&DEFAULT).await;
+    world.scenario(&json!({ "turns": [docs_turn()] }));
+    let pr = alice_opens_a_pull_request(&world, None).await;
+    world.hub.grant("alice/app", "bot").unwrap();
+    world.start();
+    claimed(&world, &format!("me/app#{pr}"), "babysit").await;
+    world.wait_for(pr, "AWAITING_REVIEW").await;
+
+    // Alice pushes a non-conflicting commit, then a reviewer asks for a change.
+    let alice = world
+        .hub
+        .push("alice/app", ALICE_BRANCH, &[("extra.txt", "alice\n")])
+        .await
+        .unwrap();
+    review(&world, pr);
+    world.answered(pr).await;
+
+    // A clean take-in spends no catch-up turn, and the review turn is told of
+    // the commit, with its message, so the agent knows its work builds on it.
+    assert_eq!(kinds(&world), ["address_review"], "{:?}", kinds(&world));
+    told_of_a_taken_in_commit(&world);
+
+    // Alice's commit survives, with amaru's work on top.
+    assert!(
+        contains(&world, "alice/app", ALICE_BRANCH, &alice).await,
+        "Alice's commit must survive"
+    );
+    check_invariants(&world);
+}
+
+/// The agent's first turn was told of one commit taken in, with its message.
+fn told_of_a_taken_in_commit(world: &World) {
+    let prompt = world.turns()[0]["prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        prompt.contains("Someone pushed 1 commit(s) to the pull request's branch"),
+        "the agent is told of the commit taken in: {prompt}"
+    );
+    assert!(
+        prompt.contains("A change by someone"),
+        "the note carries the commit message: {prompt}"
+    );
+}
+
 /// The shell the catch-up agent turn runs to rebase amaru's work onto the
 /// author's latest commit, resolving the conflict by keeping both sides. It
 /// mirrors `prompts/catch_up.md`: `git rebase --onto origin/<branch> <seen>`,

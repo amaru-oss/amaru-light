@@ -161,9 +161,10 @@ async fn a_label_picks_the_workflow_and_a_run_keeps_its_version() {
     let run = last_run(&fake, &fake.svc.store.get(1).unwrap().unwrap());
     let request = open_request(&fake, &run);
     assert_eq!(request.kind, InterventionKind::Approval);
-    let ticket = answer(&fake.svc, request.id, &json!({"approved": true}), "me")
+    answer(&fake.svc, request.id, &json!({"approved": true}), "me")
         .await
         .unwrap();
+    let ticket = fake.svc.store.get(run.ticket_id).unwrap().unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done);
     let run = fake.svc.store.run(run.id).unwrap().unwrap();
@@ -371,9 +372,10 @@ async fn an_essential_question_waits_for_its_answer() {
     let request = open_request(&fake, &run);
     assert_eq!(request.kind, InterventionKind::Question);
     let answered = json!({"answer": "Use v2"});
-    let ticket = answer(&fake.svc, request.id, &answered, "me")
+    answer(&fake.svc, request.id, &answered, "me")
         .await
         .unwrap();
+    let ticket = fake.svc.store.get(run.ticket_id).unwrap().unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done);
     let last = fake.prompts().pop().unwrap();
@@ -508,9 +510,10 @@ async fn a_restarted_daemon_runs_an_interrupted_step_again() {
     let ticket = run_flow(&fake, &approve_then_b()).await;
     let run = last_run(&fake, &ticket);
     let request = open_request(&fake, &run);
-    let ticket = answer(&fake.svc, request.id, &json!({"approved": true}), "me")
+    answer(&fake.svc, request.id, &json!({"approved": true}), "me")
         .await
         .unwrap();
+    let ticket = fake.svc.store.get(run.ticket_id).unwrap().unwrap();
     // The daemon stopped while `b` ran.
     let b = fake
         .svc

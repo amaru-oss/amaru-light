@@ -184,10 +184,71 @@ async fn claimed_again(
     if ticket.state != State::Blocked {
         return Ok(Claimed::Exists(Box::new(ticket)));
     }
+    // A ticket already adopted (one that blocked with no mode: pre-#177) does
+    // not re-run `try_adopt_existing`, so set here what the mode needs. An
+    // issue ticket that found an open pull request re-runs that step, which
+    // sets the fields itself, so leave it alone.
+    if ticket.origin == Origin::Adopted {
+        settle_adopt_mode(svc, &mut ticket, mode).await?;
+    }
     ticket.adopt_mode = Some(mode);
     ticket.awaiting_mode = None;
     let ticket = reopen(svc, ticket).await?;
     Ok(Claimed::Queued(Box::new(ticket)))
+}
+
+/// Set what a chosen mode needs on an already-adopted ticket whose mode was
+/// missing, so it can go on without adopting from scratch. Babysit needs the
+/// head branch to push to and push access to it; takeover supersedes the
+/// original pull request. The pull request to adopt is the original the ticket
+/// took over (`supersedes`), or its own `pr_number` when it never opened one —
+/// never a pull request the daemon opened itself.
+async fn settle_adopt_mode(svc: &Services, ticket: &mut Ticket, mode: AdoptMode) -> Result<()> {
+    let Some(original) = ticket.supersedes.or(ticket.pr_number) else {
+        return Ok(());
+    };
+    match mode {
+        // A ticket that already opened its own pull request keeps it and the
+        // original it supersedes; one that has not records the original now.
+        // `prs_for_issue` finds only pull requests that close the issue: the
+        // taken-over work claims to, until an agent turn says otherwise.
+        AdoptMode::Takeover if ticket.supersedes.is_none() => {
+            ticket.supersedes = Some(original);
+            ticket.complete = true;
+        }
+        AdoptMode::Takeover => {}
+        AdoptMode::Babysit => settle_babysit(svc, ticket, original).await?,
+    }
+    Ok(())
+}
+
+/// Settle babysit on an already-adopted ticket: push to the contributor's
+/// branch of pull request `original`, after the push-access check. A ticket
+/// that had taken over switches to building on the contributor's pull request.
+async fn settle_babysit(svc: &Services, ticket: &mut Ticket, original: u64) -> Result<()> {
+    let project = svc
+        .settings
+        .project(&ticket.repo)
+        .context("unknown project")?;
+    let pr = svc.forge.pr(&ticket.repo, original).await?;
+    let Some(push_to) = push_target(svc, project, &pr).await? else {
+        bail!(
+            "cannot babysit {repo}#{original}: the daemon cannot push to {head}. Choose \
+             takeover with `amaru claim {reference} --takeover`, or give it write access there \
+             and choose babysit again",
+            repo = ticket.repo,
+            head = pr.head_repo,
+            reference = ticket.reference(),
+        );
+    };
+    ticket.head_ref = Some(pr.head_ref.clone()).filter(|r| !r.is_empty());
+    ticket.push_to = push_to;
+    if ticket.supersedes.is_some() {
+        ticket.pr_number = Some(original);
+        ticket.supersedes = None;
+        ticket.complete = false;
+    }
+    Ok(())
 }
 
 fn wake_on_queued(svc: &Services, result: Result<Claimed>) -> Result<Claimed> {

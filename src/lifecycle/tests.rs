@@ -803,6 +803,106 @@ async fn existing_pr_with_failing_push_check_still_blocks_for_mode() {
     assert!(reason.contains("choose babysit or takeover"), "{reason}");
 }
 
+/// Claim PR #100 again with a mode, the way a person settles a blocked
+/// adopted ticket.
+async fn reclaim_pr_100(fake: &Fake, mode: crate::ticket::AdoptMode) -> crate::actions::Claimed {
+    crate::actions::claim(
+        &fake.svc,
+        "me/app#100",
+        crate::actions::ClaimOpts {
+            analyze: false,
+            agent: None,
+            adopt_mode: Some(mode),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// The reason a mode-less adopted ticket blocks names the commands and the web
+/// dialog that settle it, not a cancel-and-reclaim.
+fn assert_asks_for_mode(reason: &str) {
+    assert!(reason.contains("adopted before"), "{reason}");
+    assert!(
+        reason.contains("amaru claim me/app#100 --babysit")
+            && reason.contains("amaru claim me/app#100 --takeover"),
+        "names both CLI commands: {reason}"
+    );
+    assert!(reason.contains("web Claim dialog"), "{reason}");
+    assert!(
+        !reason.contains("Cancel"),
+        "no cancel-and-reclaim: {reason}"
+    );
+}
+
+/// A pull request adopted before modes existed blocks with no mode, and
+/// claiming it again with babysit settles that same ticket — storing the mode,
+/// the head branch and where to push — instead of making a new one.
+#[tokio::test]
+async fn reclaiming_a_mode_less_adopted_ticket_as_babysit_settles_it() {
+    let fake = Fake::new("").await;
+    // A pre-#177 adopted ticket: no mode and nothing a takeover recorded, so
+    // its own pr_number names the pull request to adopt.
+    let mut ticket = claim_takeover(&fake).await;
+    ticket.adopt_mode = None;
+    ticket.supersedes = None;
+    fake.svc.store.save(&mut ticket).unwrap();
+
+    let blocked = drive(&fake, ticket).await;
+    assert_eq!(blocked.state, State::Blocked, "{:?}", blocked.reason);
+    assert_eq!(blocked.awaiting_mode, Some(100));
+    assert_asks_for_mode(&blocked.reason.clone().unwrap());
+
+    let crate::actions::Claimed::Queued(settled) =
+        reclaim_pr_100(&fake, crate::ticket::AdoptMode::Babysit).await
+    else {
+        unreachable!("choosing a mode lets the ticket go on")
+    };
+    assert_eq!(settled.id, blocked.id, "the same ticket, not a new one");
+    assert_eq!(settled.adopt_mode, Some(crate::ticket::AdoptMode::Babysit));
+    assert_eq!(settled.awaiting_mode, None);
+    assert_ne!(settled.state, State::Blocked);
+    assert_eq!(
+        settled.head_ref.as_deref(),
+        Some("pr-100"),
+        "the PR's branch"
+    );
+    assert_eq!(
+        settled.push_to, None,
+        "pushes to the daemon's own repository"
+    );
+}
+
+/// Claiming a mode-less ticket that had already opened its own pull request
+/// with takeover settles the same ticket and keeps what it supersedes.
+#[tokio::test]
+async fn reclaiming_a_mode_less_adopted_ticket_as_takeover_settles_it() {
+    let fake = Fake::new("").await;
+    // A ticket that took over keeps its own pull request and supersedes #100.
+    let mut ticket = claim_takeover(&fake).await;
+    assert_eq!(ticket.supersedes, Some(100));
+    ticket.adopt_mode = None;
+    fake.svc.store.save(&mut ticket).unwrap();
+
+    let blocked = drive(&fake, ticket).await;
+    assert_eq!(blocked.state, State::Blocked, "{:?}", blocked.reason);
+    assert_eq!(blocked.awaiting_mode, Some(100));
+
+    let crate::actions::Claimed::Queued(settled) =
+        reclaim_pr_100(&fake, crate::ticket::AdoptMode::Takeover).await
+    else {
+        unreachable!("choosing a mode lets the ticket go on")
+    };
+    assert_eq!(settled.id, blocked.id, "the same ticket, not a new one");
+    assert_eq!(settled.adopt_mode, Some(crate::ticket::AdoptMode::Takeover));
+    assert_eq!(settled.awaiting_mode, None);
+    assert_eq!(
+        settled.supersedes,
+        Some(100),
+        "still supersedes the original"
+    );
+}
+
 #[tokio::test]
 async fn a_merged_ticket_ends_even_when_its_label_cannot_be_removed() {
     let fake = Fake::new("").await;
@@ -3566,6 +3666,29 @@ async fn babysit_takes_in_a_contributor_push_before_publishing() {
     assert!(upstream_contains(&fake, "pr-100", &contrib).await);
     assert_eq!(shown(&fake, "pr-100:other.txt").await, "theirs\n");
     assert_eq!(shown(&fake, "pr-100:feature.txt").await, "renamed\n");
+    // The agent's turn is told of the commit taken in, with its message.
+    assert_told_of_contributor_commit(&fake, "author");
+    assert!(
+        ticket.taken_in.is_empty(),
+        "the note is cleared once delivered"
+    );
+}
+
+/// The agent's review turn was told of one commit taken in, carrying `message`.
+fn assert_told_of_contributor_commit(fake: &Fake, message: &str) {
+    let noted = fake
+        .prompts()
+        .into_iter()
+        .find(|p| {
+            p.contains(
+                "Someone pushed 1 commit(s) to the pull request's branch since your last turn",
+            )
+        })
+        .expect("the agent is told of the contributor commit taken in");
+    assert!(
+        noted.contains(message),
+        "the note carries the commit message: {noted}"
+    );
 }
 
 /// Drive a babysit through its adoption, then run a review round's agent turn

@@ -4,6 +4,7 @@
 //! the rest; a person is the last resort.
 
 use super::{Job, blocked, turn::Session};
+use crate::settings::GuardInput;
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::path::Path;
@@ -279,25 +280,17 @@ impl Job<'_> {
         resolve: bool,
     ) -> Result<bool> {
         let worktree = self.worktree()?;
-        // When HEAD still sits on `seen`, replay the daemon's own commits onto
-        // the foreign tip, keeping the foreign commits exactly as pushed. When
-        // the daemon has rewritten its commits since its last push (a base
-        // rebase, say), HEAD no longer contains `seen`, and replaying
-        // `seen..HEAD` would copy the base's commits into the diff; bring the
-        // foreign commits onto HEAD instead.
+        // Take the commits now, before the rebase moves HEAD past them, so the
+        // agent can be told what its work came to build on when the take-in is
+        // clean.
+        let pushed = self
+            .svc
+            .workspace
+            .foreign_commits(&worktree, tip, Some(seen))
+            .await?;
         let onto_foreign = self.svc.workspace.contains(&worktree, seen).await?;
-        let clean = if onto_foreign {
-            self.svc.workspace.rebase_onto(&worktree, tip, seen).await?
-        } else {
-            self.svc
-                .workspace
-                .cherry_pick_range(&worktree, seen, tip)
-                .await?
-        };
-        if clean {
-            self.log(&format!("took the commits pushed to {branch} in"));
-            self.event("BRANCH_REBASED", &json!({ "onto": tip, "by": "amaru" }))?;
-            self.finish_take_in(tip).await?;
+        if self.replay_own(&worktree, tip, seen, onto_foreign).await? {
+            self.took_in_cleanly(branch, tip, &pushed).await?;
             return Ok(true);
         }
         if !resolve {
@@ -314,6 +307,43 @@ impl Job<'_> {
         Ok(true)
     }
 
+    /// Replay the daemon's own commits onto the foreign `tip`, true when it was
+    /// clean. When HEAD still sits on `seen`, replay the daemon's own commits
+    /// onto the tip, keeping the foreign commits exactly as pushed. When the
+    /// daemon rewrote its commits since its last push (a base rebase, say), HEAD
+    /// no longer contains `seen`, and replaying `seen..HEAD` would copy the
+    /// base's commits into the diff; bring the foreign commits onto HEAD instead.
+    async fn replay_own(
+        &self,
+        worktree: &Path,
+        tip: &str,
+        seen: &str,
+        onto_foreign: bool,
+    ) -> Result<bool> {
+        if onto_foreign {
+            self.svc.workspace.rebase_onto(worktree, tip, seen).await
+        } else {
+            self.svc
+                .workspace
+                .cherry_pick_range(worktree, seen, tip)
+                .await
+        }
+    }
+
+    /// Record a clean take-in: the branch keeps the foreign commits with the
+    /// daemon's work on top, the agent is told of them, and the tip is kept.
+    async fn took_in_cleanly(
+        &mut self,
+        branch: &str,
+        tip: &str,
+        pushed: &[(String, String)],
+    ) -> Result<()> {
+        self.log(&format!("took the commits pushed to {branch} in"));
+        self.event("BRANCH_REBASED", &json!({ "onto": tip, "by": "amaru" }))?;
+        self.remember_taken_in(pushed).await?;
+        self.finish_take_in(tip).await
+    }
+
     /// Leave a catch-up conflict for the catch-up before the push, which gives
     /// the agent a turn; the review round goes on, on the daemon's work.
     /// Remember where the pushed commits start: `refresh` records the lease
@@ -324,6 +354,30 @@ impl Job<'_> {
         self.ticket.remote_seen = Some(seen.to_owned());
         self.save()?;
         self.log("the pushed commits conflict; leaving the rebase for the publish step");
+        Ok(())
+    }
+
+    /// Remember the commits taken in cleanly, so the next agent prompt names
+    /// them and the agent knows its work now builds on them (`contributor_note`
+    /// in the review path). The short SHA is always kept — the agent can read
+    /// the commit in its worktree — but the subject is the contributor's
+    /// untrusted text, so it is shown only when the prompt guard passes it; a
+    /// rejected subject is left out, not a reason to stop.
+    async fn remember_taken_in(&mut self, pushed: &[(String, String)]) -> Result<()> {
+        for (sha, subject) in pushed {
+            let shown = Box::pin(self.passes_optional(
+                GuardInput::Review,
+                "a commit taken into the branch",
+                subject,
+            ))
+            .await?;
+            let line = if shown {
+                format!("{sha} {subject}")
+            } else {
+                format!("{sha} (message withheld by the prompt guard)")
+            };
+            self.ticket.taken_in.push(line);
+        }
         Ok(())
     }
 
