@@ -1275,6 +1275,7 @@ fn closing_pr(
         url: format!("https://example.com/pr/{number}"),
         open: true,
         merged: false,
+        author: String::new(),
         head_sha: "ext".into(),
         head_ref: "fix".into(),
         head_repo: head_repo.into(),

@@ -31,6 +31,8 @@ pub struct Pr {
     pub merged: bool,
     pub reviews: Vec<Comment>,
     pub line_comments: Vec<Comment>,
+    /// Logins currently requested to review, as GitHub's `requested_reviewers`.
+    pub requested_reviewers: Vec<String>,
 }
 
 /// An issue or a pull request: they share one number sequence, as on GitHub.
@@ -200,6 +202,7 @@ pub fn pr_json(repo: &Repo, item: &Item, head_sha: &str, mergeable: Option<bool>
         "merged_at": if pr.merged { json!("2026-01-01T00:00:00Z") } else { Value::Null },
         "mergeable": mergeable,
         "maintainer_can_modify": false,
+        "requested_reviewers": names(&pr.requested_reviewers, "login"),
         "head": {
             "ref": pr.head_ref,
             "sha": head_sha,

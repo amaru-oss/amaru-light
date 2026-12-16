@@ -178,3 +178,19 @@ it('names the feedback a stalled review is stuck on', () => {
   expect(v.text).toContain('line-7, conflict-abc')
   expect(v.code).toBeUndefined()
 })
+
+it('names the reviewers a re-request went to', () => {
+  const v = describe(event('REVIEW_REREQUESTED', { reviewers: ['me', 'you'] }))
+  expect(v).toMatchObject({ tone: 'quiet', kind: 'review rerequested' })
+  expect(v.text).toContain('@me, @you')
+  expect(v.code).toBeUndefined()
+})
+
+it('explains a skipped re-request with its error', () => {
+  const v = describe(
+    event('REVIEW_REREQUEST_SKIPPED', { reviewers: ['me'], error: 'Resource not accessible' }),
+  )
+  expect(v).toMatchObject({ tone: 'quiet', kind: 'review rerequest skipped' })
+  expect(v.text).toContain('@me')
+  expect(v.detail).toBe('Resource not accessible')
+})

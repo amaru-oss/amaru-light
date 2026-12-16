@@ -56,6 +56,37 @@ fn describe(feedback: &[Feedback]) -> String {
         .join("\n")
 }
 
+/// The distinct logins to re-request a review from, after a round was pushed
+/// and answered. A login is kept when its item is review feedback (a review or
+/// a line comment, not a conversation comment, a failing check or a conflict),
+/// the agent replied to it, and the author is not the bot, the pull request's
+/// author or a bot account. Deduplicated case-insensitively, keeping the first
+/// spelling, so GitHub gets each login once.
+fn rerequest_logins(round: &ReviewRound, bot: Option<&str>, pr_author: &str) -> Vec<String> {
+    let mut logins: Vec<String> = Vec::new();
+    for item in &round.feedback {
+        if !matches!(item.kind, FeedbackKind::Review | FeedbackKind::LineComment) {
+            continue;
+        }
+        if !round.replies.iter().any(|r| r.thread_id == item.id) {
+            continue;
+        }
+        if item.author.is_empty() || item.author_is_bot {
+            continue;
+        }
+        if bot.is_some_and(|b| item.author.eq_ignore_ascii_case(b)) {
+            continue;
+        }
+        if !pr_author.is_empty() && item.author.eq_ignore_ascii_case(pr_author) {
+            continue;
+        }
+        if !logins.iter().any(|l| l.eq_ignore_ascii_case(&item.author)) {
+            logins.push(item.author.clone());
+        }
+    }
+    logins
+}
+
 /// The pull request conflicts with its base: feedback that asks for a rebase.
 /// Its id names the head commit, so a branch that conflicts again after a
 /// rebase is new feedback.
@@ -79,6 +110,7 @@ fn conflict(ticket: &Ticket, pr: &PullRequest) -> Option<Feedback> {
         id,
         kind: FeedbackKind::Conflict,
         author: "amaru".into(),
+        author_is_bot: false,
         body: format!(
             "The pull request has merge conflicts with `{base}`. Rebase the branch onto `{base}` and resolve them."
         ),
@@ -582,17 +614,18 @@ impl Job<'_> {
     /// Answer the review round that was just pushed, and mark its feedback
     /// handled. The round is cleared first: a failure to answer must not
     /// make the agent address the same feedback again.
-    pub(super) async fn answer_review(&mut self, pr: u64) -> Result<()> {
+    pub(super) async fn answer_review(&mut self, pr: &PullRequest) -> Result<()> {
         let Some(round) = self.ticket.review.take() else {
             return Ok(());
         };
+        let number = pr.number;
         self.ticket
             .handled_feedback
             .extend(round.feedback.iter().map(|f| f.id.clone()));
         self.ticket.addressing_feedback.clear();
         self.save()?;
-        self.post_replies(pr, &round).await?;
-        let repo = &self.ticket.repo;
+        self.post_replies(number, &round).await?;
+        let repo = self.ticket.repo.clone();
         let summary = self.ticket.summary.clone().unwrap_or_default();
         let skipped = if self.ticket.checks_skipped_by.is_some() {
             "\n\nThe person who runs Amaru skipped the project checks for this change."
@@ -601,7 +634,42 @@ impl Job<'_> {
         };
         let decisions = super::steps::decisions(&round.assumptions);
         let note = format!("Amaru addressed the latest feedback:\n\n{summary}{decisions}{skipped}");
-        self.svc.source.comment(repo, pr, &note).await
+        self.svc.source.comment(&repo, number, &note).await?;
+        if self.project.review.rerequest {
+            self.rerequest(pr, &round).await;
+        }
+        Ok(())
+    }
+
+    /// Re-request a review from each person whose review feedback the agent
+    /// addressed in this round, so the pull request comes back into their
+    /// review queue. Best-effort, like `acknowledge` and `resolve_thread`: a
+    /// token that cannot request reviewers (no write or triage access, as on a
+    /// babysat fork) logs a line and records `REVIEW_REREQUEST_SKIPPED`, and
+    /// the ticket goes on. One call per round, only when there is a login.
+    async fn rerequest(&self, pr: &PullRequest, round: &ReviewRound) {
+        let bot = self.svc.settings.daemon.bot_login.as_deref();
+        let logins = rerequest_logins(round, bot, &pr.author);
+        if logins.is_empty() {
+            return;
+        }
+        let repo = &self.ticket.repo;
+        match self
+            .svc
+            .forge
+            .request_review(repo, pr.number, &logins)
+            .await
+        {
+            Ok(()) => self.note_event("REVIEW_REREQUESTED", &json!({ "reviewers": logins })),
+            Err(e) => {
+                let error = format!("{e:#}");
+                self.log(&format!("cannot re-request a review: {error}"));
+                self.note_event(
+                    "REVIEW_REREQUEST_SKIPPED",
+                    &json!({ "reviewers": logins, "error": error }),
+                );
+            }
+        }
     }
 
     /// Reply to each item the agent addressed, and resolve its review thread.
@@ -625,5 +693,93 @@ impl Job<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::Reply;
+
+    fn item(id: &str, kind: FeedbackKind, author: &str, is_bot: bool) -> Feedback {
+        Feedback {
+            id: id.into(),
+            kind,
+            author: author.into(),
+            author_is_bot: is_bot,
+            body: String::new(),
+            path: None,
+            line: None,
+            node_id: None,
+            thread_node_id: None,
+            on_pr: None,
+        }
+    }
+
+    fn round(feedback: Vec<Feedback>, replied: &[&str]) -> ReviewRound {
+        ReviewRound {
+            feedback,
+            replies: replied
+                .iter()
+                .map(|id| Reply {
+                    thread_id: (*id).into(),
+                    body: "ok".into(),
+                })
+                .collect(),
+            assumptions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn requests_each_answered_human_reviewer_once() {
+        // A review and a line comment from the same reviewer, both answered, in
+        // two spellings: one login, the first spelling kept.
+        let feedback = vec![
+            item("review-1", FeedbackKind::Review, "Alice", false),
+            item("line-2", FeedbackKind::LineComment, "alice", false),
+        ];
+        let logins = rerequest_logins(
+            &round(feedback, &["review-1", "line-2"]),
+            Some("bot"),
+            "pr-author",
+        );
+        assert_eq!(logins, ["Alice"]);
+    }
+
+    #[test]
+    fn skips_unanswered_feedback() {
+        let feedback = vec![item("review-1", FeedbackKind::Review, "me", false)];
+        assert!(rerequest_logins(&round(feedback, &[]), Some("bot"), "pr-author").is_empty());
+    }
+
+    #[test]
+    fn skips_comments_checks_and_conflicts() {
+        let feedback = vec![
+            item("comment-1", FeedbackKind::Comment, "talker", false),
+            item("check-2", FeedbackKind::FailedCheck, "ci", false),
+            item("conflict-3", FeedbackKind::Conflict, "amaru", false),
+        ];
+        let replied = ["comment-1", "check-2", "conflict-3"];
+        assert!(rerequest_logins(&round(feedback, &replied), Some("bot"), "pr-author").is_empty());
+    }
+
+    #[test]
+    fn skips_the_bot_the_author_and_bot_accounts() {
+        let feedback = vec![
+            item("review-1", FeedbackKind::Review, "Bot", false),
+            item("review-2", FeedbackKind::Review, "Pr-Author", false),
+            item("review-3", FeedbackKind::Review, "coderabbitai[bot]", true),
+            item("review-4", FeedbackKind::Review, "", false),
+        ];
+        let replied = ["review-1", "review-2", "review-3", "review-4"];
+        assert!(rerequest_logins(&round(feedback, &replied), Some("bot"), "pr-author").is_empty());
+    }
+
+    #[test]
+    fn keeps_the_author_when_it_is_unknown() {
+        // With no known author (empty), the author filter does not drop anyone.
+        let feedback = vec![item("review-1", FeedbackKind::Review, "me", false)];
+        let logins = rerequest_logins(&round(feedback, &["review-1"]), Some("bot"), "");
+        assert_eq!(logins, ["me"]);
     }
 }

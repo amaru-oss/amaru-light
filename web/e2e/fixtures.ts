@@ -87,6 +87,7 @@ const project: Project = {
       max_rounds: 5,
       fix_ci: true,
       reaction: 'eyes',
+      rerequest: true,
     },
     workspace: { keep_blocked: '7d' },
   },

@@ -630,7 +630,7 @@ impl Job<'_> {
         )?;
         self.save()?;
         if known {
-            self.answer_review(pr.number).await?;
+            self.answer_review(&pr).await?;
         }
         self.ticket.checks_skipped_by = None;
         self.ticket.flaky_checks.clear();

@@ -89,6 +89,9 @@ async fn collects_feedback_and_failed_checks() {
     // GraphQL names a bot without the `[bot]` suffix REST uses; it is
     // restored so the author matches reviewers and the REST feedback.
     assert_eq!(found[1].author, "coderabbitai[bot]");
+    // The GraphQL `__typename: "Bot"` marks it a bot, so it is not re-requested.
+    assert!(found[1].author_is_bot);
+    assert!(!found[0].author_is_bot, "the human review is not a bot");
     assert!(found[3].body.contains("2 failed"));
     // The line comments come from GraphQL (through variables), not REST.
     let log = calls(dir.path());
@@ -108,6 +111,27 @@ async fn resolves_a_review_thread() {
 }
 
 #[tokio::test]
+async fn requests_reviewers_in_one_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    gh.request_review("org/app", 30, &["me".into(), "you".into()])
+        .await
+        .unwrap();
+    let log = calls(dir.path());
+    assert!(
+        log.contains("-X POST repos/org/app/pulls/30/requested_reviewers"),
+        "{log}"
+    );
+    assert!(
+        log.contains("-f reviewers[]=me -f reviewers[]=you"),
+        "{log}"
+    );
+    // No reviewers: no call.
+    gh.request_review("org/app", 30, &[]).await.unwrap();
+    assert_eq!(calls(dir.path()).matches("requested_reviewers").count(), 1);
+}
+
+#[tokio::test]
 async fn replies_in_line_threads_and_encodes_labels() {
     let dir = tempfile::tempdir().unwrap();
     let gh = fake(dir.path());
@@ -115,6 +139,7 @@ async fn replies_in_line_threads_and_encodes_labels() {
         id: "line-3".into(),
         kind: FeedbackKind::LineComment,
         author: "me".into(),
+        author_is_bot: false,
         body: String::new(),
         path: None,
         line: None,

@@ -70,7 +70,7 @@ lifecycle, one ticket at a time.
 | Lifecycle | One ticket's steps, its session and review rounds | `src/lifecycle/` |
 | Workflows | Versioned step graphs per project, and the runs that follow them | `src/workflow/`, `src/lifecycle/graph.rs`, `src/db/workflows.rs` |
 | Ticket source | List, claim, comment on and label issues; dependencies | GitHub through `gh`, Jira through its REST API and `curl` (`src/forge/`) |
-| Forge | Push branches, open pull requests, read reviews and checks, reply and resolve review threads | GitHub through `gh` (`src/forge/github.rs`) |
+| Forge | Push branches, open pull requests, read reviews and checks, reply and resolve review threads, re-request reviews | GitHub through `gh` (`src/forge/github.rs`) |
 | Agent drivers | Start and resume sessions, stream events, cancel | Claude Code, Codex, IBM Bob and OpenCode (`src/agent/`) |
 | Workspace | Mirror clone, one worktree per ticket, retention | Git worktrees (`src/worktree.rs`, `src/cleanup.rs`) |
 | Checks | The project's commands, with timeouts | `sh -c` (`src/checks.rs`) |
@@ -176,6 +176,18 @@ are still read: a reply added to a thread — a reviewer following up while the
 agent works, or continuing after an answer — is picked up on the next poll,
 and `handled_feedback` keeps already-answered comments from being addressed
 twice.
+
+Once the round is answered, a review is re-requested
+(`Forge::request_review`) from each person whose review feedback the agent
+addressed — the distinct, non-bot authors of the answered reviews and line
+comments, less the pull request's own author — so the pull request comes back
+into their review queue and the reviewers sidebar shows it awaiting them again.
+It does not dismiss the earlier review: `reviewDecision` stays
+`CHANGES_REQUESTED` until a reviewer submits a new one. Like resolving a
+thread, it is best-effort: a token without write or triage access on the
+upstream repository is only logged (`REVIEW_REREQUEST_SKIPPED`). The project
+setting `review.rerequest` (default on) turns it off for projects that prefer a
+comment to a review request.
 
 An adopted PR (`Origin::Adopted`) skips implementation:
 

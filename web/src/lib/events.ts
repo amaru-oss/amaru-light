@@ -42,6 +42,11 @@ function by(p: Record<string, unknown>): string {
   return p.by ? ` (from the ${str(p.by)})` : ''
 }
 
+/** "@me, @you" from a list of reviewer logins. */
+function logins(value: unknown): string {
+  return Array.isArray(value) ? value.map((l) => `@${str(l)}`).join(', ') : ''
+}
+
 /** "Some(Done)" from the daemon reads as "done". */
 export function outcome(exit: unknown): string {
   const text = str(exit).replace(/^Some\((.*)\)$/, '$1')
@@ -212,6 +217,16 @@ export function describe(e: TicketEvent): EventView {
       return v('quiet', `Could not add the ${str(p.label)} label; going on without it`)
     case 'REACTION_SKIPPED':
       return v('quiet', `Could not react to ${str(p.feedback)}; going on without it`)
+    case 'REVIEW_REREQUESTED':
+      return v('quiet', `Re-requested a review from ${logins(p.reviewers)}`)
+    case 'REVIEW_REREQUEST_SKIPPED':
+      return v(
+        'quiet',
+        `Could not re-request a review from ${logins(p.reviewers)}; going on without it`,
+        {
+          detail: str(p.error) || undefined,
+        },
+      )
     case 'CONTEXT_SKIPPED':
       return v('quiet', `Left ${str(p.what)} out of the agent's context`, {
         detail: str(p.error) || undefined,

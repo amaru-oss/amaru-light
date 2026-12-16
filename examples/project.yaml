@@ -27,6 +27,7 @@ review:
   max_rounds: 5
   fix_ci: true
   reaction: thumbs_up      # emoji on each comment picked up; off for none
+  rerequest: true          # re-request a review from people whose feedback was addressed
 
 workspace:
   keep_blocked: 7d         # e.g. 0, 7d or forever

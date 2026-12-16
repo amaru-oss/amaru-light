@@ -61,6 +61,7 @@ fn to_pr(raw: &Value) -> Result<PullRequest> {
         url: text(&raw["html_url"]),
         open: raw["state"] == "open",
         merged: raw["merged_at"].is_string() || raw["merged"] == true,
+        author: text(&raw["user"]["login"]),
         head_sha: text(&raw["head"]["sha"]),
         head_ref: text(&raw["head"]["ref"]),
         head_repo: text(&raw["head"]["repo"]["full_name"]),
@@ -74,6 +75,7 @@ fn feedback(id: String, kind: FeedbackKind, raw: &Value) -> Feedback {
         id,
         kind,
         author: text(&raw["user"]["login"]),
+        author_is_bot: raw["user"]["type"] == "Bot",
         body: text(&raw["body"]),
         path: raw["path"].as_str().map(str::to_owned),
         line: raw["line"].as_u64(),
@@ -91,6 +93,7 @@ fn line_feedback(thread_id: Option<&str>, c: &Value) -> Feedback {
         id: format!("line-{}", c["databaseId"]),
         kind: FeedbackKind::LineComment,
         author: gql_author(&c["author"]),
+        author_is_bot: c["author"]["__typename"] == "Bot",
         body: text(&c["body"]),
         path: c["path"].as_str().map(str::to_owned),
         line: c["line"].as_u64(),
@@ -574,6 +577,23 @@ impl Forge for GitHub {
         Ok(())
     }
 
+    async fn request_review(&self, repo: &str, pr: u64, reviewers: &[String]) -> Result<()> {
+        if reviewers.is_empty() {
+            return Ok(());
+        }
+        let path = format!("repos/{repo}/pulls/{pr}/requested_reviewers");
+        let fields: Vec<String> = reviewers
+            .iter()
+            .map(|login| format!("reviewers[]={login}"))
+            .collect();
+        let mut args = vec!["-X", "POST", path.as_str()];
+        for field in &fields {
+            args.extend(["-f", field.as_str()]);
+        }
+        self.api(&args).await?;
+        Ok(())
+    }
+
     async fn retarget_pr(&self, repo: &str, pr_number: u64, new_base: &str) -> Result<()> {
         let path = format!("repos/{repo}/pulls/{pr_number}");
         let base = format!("base={new_base}");
@@ -715,23 +735,29 @@ impl GitHub {
         Ok(items(&runs["check_runs"])
             .iter()
             .filter(|r| matches!(r["conclusion"].as_str(), Some("failure" | "timed_out")))
-            .map(|r| Feedback {
-                id: format!("check-{}-{sha}", r["id"]),
-                kind: FeedbackKind::FailedCheck,
-                author: "ci".into(),
-                body: format!(
-                    "Check '{}' failed: {}\n{}",
-                    text(&r["name"]),
-                    text(&r["output"]["title"]),
-                    text(&r["output"]["summary"])
-                ),
-                path: None,
-                line: None,
-                node_id: None,
-                thread_node_id: None,
-                on_pr: None,
-            })
+            .map(|r| check_feedback(sha, r))
             .collect())
+    }
+}
+
+/// A failing check run as feedback for the agent to act on.
+fn check_feedback(sha: &str, r: &Value) -> Feedback {
+    Feedback {
+        id: format!("check-{}-{sha}", r["id"]),
+        kind: FeedbackKind::FailedCheck,
+        author: "ci".into(),
+        author_is_bot: false,
+        body: format!(
+            "Check '{}' failed: {}\n{}",
+            text(&r["name"]),
+            text(&r["output"]["title"]),
+            text(&r["output"]["summary"])
+        ),
+        path: None,
+        line: None,
+        node_id: None,
+        thread_node_id: None,
+        on_pr: None,
     }
 }
 

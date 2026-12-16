@@ -255,8 +255,70 @@ async fn pulls(
         ([_, "reviews"], Some(n)) if get => reviews(hub, repo, n, |p| &p.reviews, "PRR"),
         ([_, "comments"], Some(n)) if get => reviews(hub, repo, n, |p| &p.line_comments, "PRRC"),
         ([_, "comments", id, "replies"], Some(n)) if post => reply(hub, req, repo, n, id),
+        ([_, "requested_reviewers"], Some(n)) if get => requested_reviewers(hub, repo, n),
+        ([_, "requested_reviewers"], Some(n)) if post => request_review(hub, req, repo, n),
         _ => return Ok(None),
     }))
+}
+
+/// The reviewers currently requested on a pull request.
+fn requested_reviewers(hub: &Hub, repo: &str, number: u64) -> Answer {
+    with_item(hub, repo, number, |_, i| match &i.pr {
+        Some(pr) => {
+            let users: Vec<Value> = pr
+                .requested_reviewers
+                .iter()
+                .map(|l| json!({ "login": l }))
+                .collect();
+            (StatusCode::OK, json!({ "users": users, "teams": [] }))
+        }
+        None => not_found(),
+    })
+}
+
+/// Re-request a review from each login in `reviewers[]`. Like GitHub, refuse
+/// with 422 when one of them is the pull request's author, and otherwise add
+/// them without duplicating one already requested.
+fn request_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
+    let reviewers: Vec<String> = req.body["reviewers"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut state = hub.lock();
+    let Some(item) = state.repo_mut(repo).and_then(|r| r.item_mut(number)) else {
+        return not_found();
+    };
+    let author = item.user.clone();
+    let Some(pr) = item.pr.as_mut() else {
+        return not_found();
+    };
+    if reviewers.iter().any(|l| l.eq_ignore_ascii_case(&author)) {
+        return invalid("Review cannot be requested from pull request author.");
+    }
+    for login in reviewers {
+        if !pr
+            .requested_reviewers
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(&login))
+        {
+            pr.requested_reviewers.push(login);
+        }
+    }
+    let value = pull_sync(&state, repo, number);
+    (StatusCode::CREATED, value)
+}
+
+/// The stored pull request as JSON without touching Git: enough for the
+/// `requested_reviewers` answer, whose caller does not read the head.
+fn pull_sync(state: &State, repo: &str, number: u64) -> Value {
+    state
+        .repo(repo)
+        .and_then(|r| r.item(number).map(|i| model::pr_json(r, i, "", None)))
+        .unwrap_or(Value::Null)
 }
 
 fn with_repo(hub: &Hub, repo: &str, f: impl FnOnce(&State, &Repo) -> Answer) -> Answer {

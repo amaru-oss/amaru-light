@@ -33,6 +33,7 @@ export function newProject(agent: string): ProjectSettings {
       max_rounds: 5,
       fix_ci: true,
       reaction: 'thumbs_up',
+      rerequest: true,
     },
     workspace: { keep_blocked: '7d' },
   }

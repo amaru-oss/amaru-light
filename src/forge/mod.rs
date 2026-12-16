@@ -67,6 +67,11 @@ pub struct PullRequest {
     pub url: String,
     pub open: bool,
     pub merged: bool,
+    /// The login that opened the pull request. Empty when the forge did not
+    /// report it; a re-request then does not filter on it, and a 422 from
+    /// requesting the author is still handled best-effort.
+    #[serde(default)]
+    pub author: String,
     pub head_sha: String,
     /// The branch name of the pull request's head.
     #[serde(default)]
@@ -105,6 +110,10 @@ pub struct Feedback {
     pub id: String,
     pub kind: FeedbackKind,
     pub author: String,
+    /// Whether the author is a bot account (GitHub `Bot` type). Re-requesting a
+    /// review from an app needs a different API, so these are skipped.
+    #[serde(default)]
+    pub author_is_bot: bool,
     pub body: String,
     pub path: Option<String>,
     pub line: Option<u64>,
@@ -313,6 +322,11 @@ pub trait Forge: Send + Sync {
     /// Put an emoji on a review or comment. Reacting twice with the same
     /// emoji leaves one reaction.
     async fn react(&self, to: &Feedback, reaction: Reaction) -> Result<()>;
+    /// Ask these people to review the pull request again. The default does
+    /// nothing, for forges with no review requests.
+    async fn request_review(&self, _repo: &str, _pr: u64, _reviewers: &[String]) -> Result<()> {
+        Ok(())
+    }
     /// Change the base branch of a pull request on the forge.
     async fn retarget_pr(&self, _repo: &str, _pr_number: u64, _new_base: &str) -> Result<()> {
         Ok(())

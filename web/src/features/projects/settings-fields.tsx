@@ -731,6 +731,14 @@ export function ReviewFields({
               </Select>
             </Field>
           </Pair>
+          <SwitchRow
+            id="settings-rerequest"
+            label="Re-request review"
+            hint="Ask people whose feedback was addressed to review the pull request again."
+            checked={r.rerequest}
+            disabled={disabled}
+            onChange={(rerequest) => set({ rerequest })}
+          />
         </>
       )}
     </div>

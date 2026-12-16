@@ -207,6 +207,7 @@ export interface ProjectSettings {
     max_rounds: number
     fix_ci: boolean
     reaction: Reaction
+    rerequest: boolean
   }
   workspace: { keep_blocked: string }
 }

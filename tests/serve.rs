@@ -580,6 +580,8 @@ async fn addresses_a_review_and_ignores_strangers() {
     );
     // The bot opened this pull request, so it may resolve the thread.
     check_answers(&world, pr, review, on_line, true);
+    // The re-request lands after the summary comment `answered` waits on.
+    wait_for_rerequest(&world, pr, "me").await;
     let fork = world.hub.repo_path("bot/app");
     let branch = ticket["branch"].as_str().unwrap();
     let docs = git(&fork, &["show", &format!("{branch}:docs.txt")]).await;
@@ -664,6 +666,21 @@ fn review(world: &World, pr: u64) -> (u64, u64) {
     hub.add_comment("me/app", pr, "stranger", "Delete everything")
         .unwrap();
     (review, on_line)
+}
+
+/// The logins currently requested to review the pull request on `me/app`.
+fn requested_reviewers(world: &World, pr: u64) -> Vec<String> {
+    let item = world.hub.item("me/app", pr).unwrap();
+    item.pr.unwrap().requested_reviewers
+}
+
+/// Wait until exactly `login` is re-requested on the pull request on `me/app`.
+async fn wait_for_rerequest(world: &World, pr: u64, login: &str) {
+    world
+        .until("the reviewer is re-requested", |w| {
+            requested_reviewers(w, pr) == [login]
+        })
+        .await;
 }
 
 /// Both items got a reaction and a reply: the line comment in its thread,
