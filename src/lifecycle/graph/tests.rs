@@ -220,6 +220,29 @@ async fn a_prior_step_output_fills_a_later_contract_template() {
 }
 
 #[tokio::test]
+async fn a_multi_line_summary_stays_inside_its_step_in_a_later_prompt() {
+    let fake = Fake::new("").await;
+    let flow = json!({
+        "start": "a",
+        "nodes": [agent("a", &json!({})), agent("b", &json!({})), end("done", "success")],
+        "edges": [edge("a", "b"), edge("b", "done")]
+    });
+    fake.step_results(&[
+        r#"{"contract":2,"outcome":"completed","summary":"Planned the change.\n\n- parse the file\n- add a test"}"#,
+        r#"{"contract":2,"outcome":"completed","summary":"Built it"}"#,
+    ]);
+    let ticket = run_flow(&fake, &flow).await;
+    assert_eq!(ticket.state, State::Done);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("- **a**: Planned the change.\n  \n  - parse the file\n  - add a test"),
+        "{}",
+        prompts[1]
+    );
+}
+
+#[tokio::test]
 async fn a_looped_step_fills_a_later_contract_with_its_latest_output() {
     let fake = Fake::new("").await;
     let a = json!({"max_visits": 2, "outputs": [

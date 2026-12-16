@@ -16,7 +16,7 @@ pub const INSTRUCTIONS: &str = r#"When you finish, write the file `.amaru/result
 
 {
   "status": "done" | "blocked" | "needs_clarification",
-  "summary": "what you changed and why, in a few sentences",
+  "summary": "what you changed and why, in Markdown (see below)",
   "complete": true or false,
   "assumptions": ["each decision you made that the issue left open"],
   "files": ["every file of the change: each path the branch adds, changes or deletes"],
@@ -38,6 +38,10 @@ pub const INSTRUCTIONS: &str = r#"When you finish, write the file `.amaru/result
   a reason to block: Amaru handles them, or you do.
 - "needs_clarification": a "decision" blocker the issue author can settle; ask one precise
   question. When a reasonable default exists, take it and list it in "assumptions" instead.
+- "summary": Markdown, shown on the web page and in the pull request description. Open with
+  one or two sentences on the outcome; when there is more to say, follow with a blank line and
+  a "- " bullet list of the main changes or findings, one per line, using `code` for paths and
+  names. No headings. In the JSON string, write each line break as \n.
 - "assumptions": the choices you made where the issue was silent or ambiguous; [] when none.
 - "files": the paths, relative to the repository root, of every file that belongs to the change:
   the files its pull request adds, changes or deletes (a directory ending in "/" covers what is
@@ -114,7 +118,7 @@ root (create the directory if needed; it is ignored by git) with exactly this JS
 {
   "contract": 2,
   "outcome": "completed" | "needs_input" | "blocked" | "failed" | "handover",
-  "summary": "what you did and why, in a few sentences",
+  "summary": "what you did and why, in Markdown (see below)",
   "outputs": {{outputs}},
   "artifacts": [{"kind": "file" | "report" | "commit" | "other", "path": "where it is", "description": "what it is"}],
   "assumptions": ["each decision you made that the step left open"],
@@ -137,6 +141,10 @@ root (create the directory if needed; it is ignored by git) with exactly this JS
   never a reason: Amaru handles them, or you do.
 - "failed": you tried and cannot reach the objective within the scope; say why in "summary".
 - "handover": the work belongs to another step: {{handover}}
+- "summary": Markdown, shown on the web page. Open with one or two sentences on the outcome;
+  when there is more to say, follow with a blank line and a "- " bullet list of the main
+  changes or findings, one per line, using `code` for paths and names. No headings. In the JSON
+  string, write each line break as \n.
 - "outputs": the values this step reports; the workflow's conditions read them.
 - "files": the paths of every file that belongs to the change. Amaru commits only these files.
 

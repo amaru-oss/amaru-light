@@ -355,8 +355,10 @@ impl Job<'_> {
                 let NodeKind::Agent(_) = node.kind else {
                     return None;
                 };
-                let summary = s.outcome?.summary;
-                Some(format!("- **{}**: {}", node.name, summary.trim()))
+                // A summary is Markdown and may hold a list: indent its
+                // later lines so they stay inside this step's item.
+                let summary = s.outcome?.summary.trim().replace('\n', "\n  ");
+                Some(format!("- **{}**: {summary}", node.name))
             })
             .collect();
         if lines.is_empty() {
