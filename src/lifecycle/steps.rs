@@ -192,16 +192,25 @@ impl Job<'_> {
 
     /// An adopted ticket from before babysit and takeover existed has no
     /// mode, and guessing one could push to someone else's branch or open a
-    /// second pull request: a person decides.
-    fn require_adopt_mode(&self) -> Result<()> {
+    /// second pull request: a person decides. Remember the pull request it
+    /// adopts in `awaiting_mode`, so claiming the ticket again with a mode
+    /// settles this same ticket (`actions::claimed_again`) instead of making a
+    /// new one, and the blocked comment asks for a mode instead of advice that
+    /// would only loop (`block_comment`). A ticket that opened its own pull
+    /// request names the original it took over in `supersedes`; otherwise
+    /// `pr_number` is the original, so the daemon never mistakes its own pull
+    /// request for the contributor's.
+    fn require_adopt_mode(&mut self) -> Result<()> {
         if self.ticket.origin != crate::ticket::Origin::Adopted || self.ticket.adopt_mode.is_some()
         {
             return Ok(());
         }
+        self.ticket.awaiting_mode = self.ticket.supersedes.or(self.ticket.pr_number);
+        let reference = self.ticket.reference();
         Err(blocked(format!(
-            "{} was adopted before Amaru asked how to adopt a pull request. Cancel this \
-             ticket and claim it again with `--babysit` or `--takeover`",
-            self.ticket.reference()
+            "{reference} was adopted before Amaru asked how to adopt a pull request, so it has \
+             no mode. Claim it again to choose one: in the web Claim dialog, or with \
+             `amaru claim {reference} --babysit` or `amaru claim {reference} --takeover`."
         )))
     }
 

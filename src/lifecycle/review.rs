@@ -72,6 +72,28 @@ fn describe(feedback: &[Feedback], unanswered: &[String]) -> String {
         .join("\n")
 }
 
+/// A note for the agent about commits someone else pushed to the pull
+/// request's branch that the daemon took in since the agent's last turn, so
+/// the agent knows its work now builds on them. Empty when there are none.
+/// Each line is `<short-sha> <subject>`, the subject already screened by the
+/// prompt guard when the commit was taken in (a withheld subject shows only
+/// its SHA, which the agent can look up in its worktree).
+fn contributor_note(taken_in: &[String]) -> String {
+    if taken_in.is_empty() {
+        return String::new();
+    }
+    let list = taken_in
+        .iter()
+        .map(|line| format!("- {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "Someone pushed {} commit(s) to the pull request's branch since your last turn; your \
+         work now builds on them:\n\n{list}\n\n",
+        taken_in.len()
+    )
+}
+
 /// The distinct logins to re-request a review from, after a round was pushed
 /// and answered. A login is kept when its item is review feedback (a review or
 /// a line comment, not a conversation comment, a failing check or a conflict),
@@ -523,6 +545,11 @@ impl Job<'_> {
     /// afresh.
     async fn start_round(&mut self, pr: &PullRequest, feedback: Vec<Feedback>) -> Result<String> {
         self.refresh().await?;
+        // `refresh` may have taken in commits someone else pushed to the
+        // branch: tell the agent so it works on top of them. Cleared here and
+        // persisted by the save below, so the note reaches the agent once.
+        let note = contributor_note(&self.ticket.taken_in);
+        self.ticket.taken_in.clear();
         Box::pin(self.prepare_input(Some(pr))).await?;
         self.write_review_context(&feedback).await?;
         self.acknowledge(&feedback).await?;
@@ -534,7 +561,7 @@ impl Job<'_> {
             assumptions: Vec::new(),
         }));
         self.save()?;
-        Ok(prompt)
+        Ok(format!("{note}{prompt}"))
     }
 
     /// Write the review feedback and the branch's diff for the agent, after

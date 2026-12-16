@@ -299,9 +299,14 @@ pull requests are all on its own repository: it hides the choice and
 babysits implicitly, since the daemon can always push to its own branch.
 Ownership is decided on positive evidence, so when it cannot be determined
 the dialog keeps the selector and its takeover escape. A ticket adopted
-before modes existed blocks with a reason rather than guessing one. The files the adopted pull request already changes count as
-part of the change, so the agent is not asked whether to keep its author's
-work.
+before modes existed blocks the same way rather than guessing one: it marks
+`awaiting_mode` with the pull request it adopts (its `supersedes` when it
+opened its own, else its `pr_number`, so the daemon's own pull request is
+never mistaken for the contributor's), and claiming it again settles the
+mode on that same ticket — babysit sets the head branch and its push target
+after the access check, takeover records what it supersedes. The files the
+adopted pull request already changes count as part of the change, so the
+agent is not asked whether to keep its author's work.
 
 ### Ticket origins
 

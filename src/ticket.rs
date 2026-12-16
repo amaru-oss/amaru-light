@@ -475,6 +475,13 @@ pub struct Ticket {
     /// never overwrites them. `None` on a ticket from before this was kept.
     #[serde(default)]
     pub remote_seen: Option<String>,
+    /// Commits someone else pushed to the branch that the daemon took in
+    /// cleanly since the agent's last turn, as `<short-sha> <subject>` lines
+    /// (the subject only when the prompt guard let it through). The next agent
+    /// prompt names them so the agent knows its work now builds on them, then
+    /// clears the list.
+    #[serde(default)]
+    pub taken_in: Vec<String>,
     /// Who skipped the checks of the change being published, if anyone:
     /// the operator, from the `web` or the `command line`.
     #[serde(default)]

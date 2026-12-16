@@ -264,6 +264,32 @@ impl Workspace {
         out.trim().parse().context("unexpected rev-list output")
     }
 
+    /// The commits `tip` has that the worktree's HEAD does not, past `seen`:
+    /// the ones someone else pushed since the daemon last saw the branch, as
+    /// `(short_sha, subject)` pairs, newest first. The subject is the
+    /// contributor's untrusted text, so a caller that shows it to an agent
+    /// screens it first.
+    pub async fn foreign_commits(
+        &self,
+        worktree: &Path,
+        tip: &str,
+        seen: Option<&str>,
+    ) -> Result<Vec<(String, String)>> {
+        let exclude_seen = seen.map(|s| format!("^{s}"));
+        // A NUL between the short SHA and the subject keeps a subject with
+        // spaces whole; `%x00` writes it.
+        let mut args = vec!["log", "--format=%h%x00%s", tip, "^HEAD"];
+        if let Some(exclude) = &exclude_seen {
+            args.push(exclude);
+        }
+        let out = git(worktree, &args).await?;
+        Ok(out
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .map(|(sha, subject)| (sha.to_owned(), subject.to_owned()))
+            .collect())
+    }
+
     /// The commit the worktree's HEAD points at.
     pub async fn head(&self, worktree: &Path) -> Result<String> {
         Ok(git(worktree, &["rev-parse", "HEAD"])

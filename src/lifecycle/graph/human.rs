@@ -136,8 +136,10 @@ fn has_required(request: &Value) -> bool {
         .is_some_and(|f| f.iter().any(|f| f["required"].as_bool() == Some(true)))
 }
 
-/// Answer an intervention from the web page, then let the ticket go on.
-pub async fn answer(svc: &Services, id: i64, response: &Value, by: &str) -> Result<Ticket> {
+/// Answer an intervention from the web page, then let the ticket go on. The
+/// ticket is unblocked in its own frame (`unblock_answered`), so `answer`'s
+/// large frame does not also hold a `Ticket`.
+pub async fn answer(svc: &Services, id: i64, response: &Value, by: &str) -> Result<()> {
     let i = svc
         .store
         .intervention(id)?
@@ -151,7 +153,12 @@ pub async fn answer(svc: &Services, id: i64, response: &Value, by: &str) -> Resu
         ));
     }
     resolve(svc, &run, &graph, &i, response)?;
-    let mut ticket = svc.store.get(run.ticket_id)?.context("no such ticket")?;
+    unblock_answered(svc, run.ticket_id, by).await
+}
+
+/// Unblock the run's ticket after its intervention was answered, so it goes on.
+async fn unblock_answered(svc: &Services, ticket_id: i64, by: &str) -> Result<()> {
+    let mut ticket = svc.store.get(ticket_id)?.context("no such ticket")?;
     if ticket.state == State::Blocked {
         unblock(&mut ticket);
         let unblocked = json!({ "to": ticket.state, "by": by });
@@ -161,7 +168,7 @@ pub async fn answer(svc: &Services, id: i64, response: &Value, by: &str) -> Resu
         // must not keep the ticket blocked.
         crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
     }
-    Ok(ticket)
+    Ok(())
 }
 
 /// An input form's required fields are filled in.
