@@ -224,9 +224,13 @@ fn discuss_node(id: &str, name: &str, kind: NodeKind) -> Node {
     }
 }
 
-/// The agent step of a discussion: a fresh session each turn that replies to
-/// the conversation so far. Its contract carries the conversational role, so no
-/// separate prompt template is rendered.
+/// The agent step of a discussion: each turn resumes the ticket's own agent
+/// session, so the agent keeps the whole conversation — its earlier replies and
+/// the user's earlier messages — through the CLI's own transcript, not just the
+/// terse per-step summaries a fresh session would get. A workflow agent step
+/// never renders the implementation role (`turn::with_role` is on the classic
+/// path only), so resuming the session does not pull that role in. Its contract
+/// carries the conversational role, so no separate prompt template is rendered.
 fn respond() -> NodeKind {
     NodeKind::Agent(Box::new(AgentStep {
         contract: Contract {
@@ -238,7 +242,7 @@ fn respond() -> NodeKind {
             criteria: vec!["The user's latest message is answered.".into()],
             ..Contract::default()
         },
-        session: SessionMode::Fresh,
+        session: SessionMode::Continue,
         ..AgentStep::default()
     }))
 }

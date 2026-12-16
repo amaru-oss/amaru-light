@@ -174,11 +174,14 @@ async fn a_discussion_rests_without_touching_the_forge() {
 }
 
 /// A message settles the wait so the discussion replies again; resolving ends
-/// it and its run.
+/// it and its run. The second reply resumes the first turn's session, so the
+/// agent keeps the whole thread rather than starting over each turn.
 #[tokio::test]
 async fn a_message_loops_the_discussion_and_resolving_ends_it() {
     let fake = Fake::new("").await;
     let ticket = start_and_drive_discussion(&fake).await;
+    // The first turn started and kept the ticket's own session.
+    assert_eq!(ticket.session_id.as_deref(), Some("sess-1"));
     crate::actions::guide(&fake.svc, ticket.id, "what about eviction?", "op")
         .await
         .unwrap();
@@ -190,6 +193,10 @@ async fn a_message_loops_the_discussion_and_resolving_ends_it() {
     assert_eq!(again.state, State::AwaitingReview);
     let delivered = fake.svc.store.events(again.id, 0).unwrap();
     assert!(delivered.iter().any(|e| e.kind == "GUIDANCE_DELIVERED"));
+    // The discussion runs in one continuous session: the reply after the message
+    // resumes it (`SessionMode::Continue`) instead of a fresh session per turn.
+    assert_eq!(again.session_id.as_deref(), Some("sess-1"));
+    assert!(fake.resumed_every_turn_after_the_first());
     let resolved = crate::actions::resolve_discussion(&fake.svc, again.id, "op").unwrap();
     assert_eq!(resolved.state, State::Done);
     assert!(fake.svc.store.active_run(again.id).unwrap().is_none());

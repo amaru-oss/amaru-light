@@ -267,8 +267,14 @@ from the web page (`POST /api/discussions`) rather than from a forge issue. It
 runs on the built-in **Discuss** workflow (`src/workflow/builtin.rs`): a
 `respond` agent step replies, a `SystemAction::AwaitGuidance` step rests the
 run until the user's next message, and a condition loops back to `respond` or
-ends at a `Closed` terminal. The agent step folds each message in through
-`with_guidance`; `scheduler::maintain` settles the waiting `await_guidance`
+ends at a `Closed` terminal. `respond` runs in `SessionMode::Continue`, so every
+turn resumes the ticket's own agent CLI session and the agent keeps the whole
+thread — its earlier replies and the user's earlier messages — rather than only
+the terse per-step summaries a fresh session would see; a workflow agent step
+never prepends the implementation role (`turn::with_role` is on the classic path
+only), so resuming does not pull that role into the chat. The agent step folds
+each new message in through `with_guidance`; `scheduler::maintain` settles the
+waiting `await_guidance`
 step when a message arrives (`lifecycle::deliver_guidance`) and moves the
 ticket onto a worker slot, and resolving it (`POST /api/tickets/{id}/resolve`,
 `-> DONE`) ends the ticket and its run. A resolved or cancelled discussion
