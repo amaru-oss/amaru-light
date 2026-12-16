@@ -5,7 +5,7 @@
 //! id, comes with the final `result` event.
 
 use super::{AgentEvent, Driver, Turn, TurnResult};
-use crate::mcp::{McpArgs, McpLaunch};
+use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Mutex};
@@ -116,9 +116,9 @@ impl Driver for Bob {
 
     /// Bob reads MCP servers only from its own settings files, which hold
     /// the values in plain text: Amaru does not write secrets there.
-    fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
+    fn mcp(&self, set: &McpSet) -> McpArgs {
         super::mcp::unsupported(
-            servers,
+            &set.launches,
             "IBM Bob reads MCP servers only from its own settings files",
         )
     }

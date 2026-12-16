@@ -46,15 +46,24 @@ fn event_payload(event: &AgentEvent) -> Option<(&'static str, serde_json::Value)
         AgentEvent::Text(text) => Some(("AGENT_TEXT", json!({ "text": text }))),
         AgentEvent::McpFailed { server, status } => Some((
             "MCP_SERVER_FAILED",
-            json!({
-                "server": server,
-                "reason": format!(
-                    "the agent's CLI reports it {status}; open the server under Agents → MCP servers and press Test to see why"
-                ),
-            }),
+            json!({ "server": server, "reason": mcp_failure(server, status) }),
         )),
         AgentEvent::ToolResult { .. } | AgentEvent::Finished => None,
     }
+}
+
+/// Why the CLI could not reach `server`. The gateway reaches every server
+/// while Wanaku is on, and a turn never falls back to the servers' own
+/// addresses, which would skip the audit.
+fn mcp_failure(server: &str, status: &str) -> String {
+    if server == crate::wanaku::GATEWAY_KEY {
+        return format!(
+            "the agent's CLI reports the Wanaku gateway {status}: no MCP server reaches this turn; check that Wanaku is running (the Wanaku link on the web page opens its Admin UI)"
+        );
+    }
+    format!(
+        "the agent's CLI reports it {status}; open the server under Agents → MCP servers and press Test to see why"
+    )
 }
 
 /// What the agent last said about retrying, to explain a turn that never ended.
@@ -120,7 +129,7 @@ impl Job<'_> {
                 &Turn {
                     prompt,
                     session,
-                    mcp: mcp.as_deref(),
+                    mcp: mcp.as_ref(),
                 },
                 place,
                 &mut |event| {

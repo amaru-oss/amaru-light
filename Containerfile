@@ -1,5 +1,8 @@
 # The ripwire release to build; a tag of github.com/redhat-et/ripwire.
 ARG RIPWIRE_VERSION=v0.7.0
+# The Wanaku release to bundle; a tag of quay.io/wanaku/wanaku-server, the
+# full variant (with its Admin UI), built for x86_64 and aarch64.
+ARG WANAKU_VERSION=0.3.1
 
 # The web page, embedded into the daemon by the backend stage.
 FROM docker.io/library/node:22-bookworm-slim AS web
@@ -39,6 +42,13 @@ RUN git clone --quiet --depth 1 --branch "${RIPWIRE_VERSION}" \
     && mkdir -p /out/share/ripwire \
     && cp -R /src/ripwire/skills /out/share/ripwire/skills
 
+# Wanaku (https://github.com/wanaku-ai/wanaku), the MCP gateway every agent
+# reaches its MCP servers through. The binary embeds its Admin UI. Its image
+# is built on fedora-minimal:44 and this one on 45: the libraries it links
+# (glibc, OpenSSL, libstdc++) keep their sonames, and scripts/test-image.sh
+# checks that it runs.
+FROM quay.io/wanaku/wanaku-server:${WANAKU_VERSION} AS wanaku
+
 FROM registry.fedoraproject.org/fedora-minimal:45
 # ripwire needs `libstdc++`; its skills installer needs `bash` and `diffutils`.
 # The agents run shell commands that use `patch`, `rg`, `find`, `jq`, `which`,
@@ -55,6 +65,7 @@ RUN microdnf install -y --setopt=install_weak_deps=0 ca-certificates gh git-core
 
 COPY --from=ripwire /out/bin/ripwire /usr/local/bin/ripwire
 COPY --from=ripwire /out/share/ripwire/ /usr/local/share/ripwire/
+COPY --from=wanaku /usr/local/bin/wanaku-server /usr/local/bin/wanaku-server
 
 WORKDIR /app
 COPY --from=backend /build/target/release/amaru bin/amaru
@@ -63,6 +74,9 @@ COPY --from=backend /build/target/release/amaru bin/amaru
 COPY --from=backend /build/target/release/amaru-guard /usr/local/bin/amaru-guard
 COPY examples/ examples/
 COPY packaging/container-entrypoint.sh entrypoint
+# Wanaku's settings: auditing only. A file mounted at /config/wanaku.yaml is
+# used instead.
+COPY packaging/wanaku.yaml wanaku.yaml
 # Keep the state (database, mirrors, worktrees) on a volume at /data. With
 # no settings file the daemon uses /data and is set up on the web page; a
 # file mounted at /config/amaru.yaml is read instead (set `state_dir: /data`
@@ -80,5 +94,11 @@ VOLUME ["/data"]
 # The web interface. Without AMARU_WEB_TOKEN, the daemon prints a token at
 # the first start and keeps it in /data/web-token.
 EXPOSE 8765
+# Wanaku's Admin UI and management API, which have no authentication:
+# publish it on the host's loopback only (-p 127.0.0.1:8080:8080). Its MCP
+# (8081), inference (8083) and A2A (8084) listeners stay inside the
+# container, where a project's tests cannot bind those ports.
+# AMARU_WANAKU=0 runs the daemon without Wanaku.
+EXPOSE 8080
 ENTRYPOINT ["/app/entrypoint"]
 CMD ["serve"]

@@ -67,8 +67,10 @@ async fn handle(
     );
     hub.lock().requests.push(line.clone());
     let jira = uri.path().starts_with("/jira/");
+    // Wanaku's management API has no authentication.
+    let wanaku = uri.path().starts_with("/wanaku/");
     let login = caller(&hub, &headers);
-    if login.is_none() && (!jira || headers.contains_key("authorization")) {
+    if login.is_none() && !wanaku && (!jira || headers.contains_key("authorization")) {
         return json_response(fail(StatusCode::UNAUTHORIZED, "Bad credentials"));
     }
     let fault = hub.lock().fault(method.as_str(), uri.path());
@@ -76,6 +78,13 @@ async fn handle(
         return json_response(faulted(fault));
     }
     let req = read(method, &uri, &body, login.unwrap_or_default());
+    if wanaku {
+        let answer = crate::wanaku::dispatch(&hub, &req).unwrap_or_else(|| {
+            hub.lock().unknown.push(line.clone());
+            not_found()
+        });
+        return json_response(fault.as_ref().map_or(answer, faulted));
+    }
     let answer = route(&hub, &req, jira, line.clone()).await;
     let answer = fault.as_ref().map_or(answer, faulted);
     respond(&hub, &req, &headers, &line, answer)

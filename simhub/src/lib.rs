@@ -14,12 +14,14 @@
 //! `url.<remotes>.insteadOf=https://github.com/`.
 //!
 //! It also serves a small Jira (REST API version 2) under [`Simhub::jira_url`],
-//! for projects whose tickets come from Jira.
+//! for projects whose tickets come from Jira, and the forward routes of
+//! Wanaku's management API under [`Simhub::wanaku_url`].
 
 mod api;
 mod git;
 mod jira;
 mod model;
+mod wanaku;
 
 pub use jira::JiraIssue;
 pub use model::{CheckRun, Comment, Fault, Item, Pr};
@@ -353,6 +355,22 @@ impl Simhub {
     pub fn jira_issue(&self, key: &str) -> Option<JiraIssue> {
         let state = self.hub.lock();
         state.jira.iter().find(|i| i.key == key).cloned()
+    }
+
+    /// The base URL of the Wanaku stand-in, for `wanaku.api_url`.
+    pub fn wanaku_url(&self) -> String {
+        format!("http://{}/wanaku", self.addr)
+    }
+
+    /// The Wanaku forwards, by name, as simhub holds them.
+    pub fn forwards(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
+        self.hub.lock().forwards.clone()
+    }
+
+    /// Add a forward as an operator would, by hand.
+    pub fn add_forward(&self, forward: serde_json::Value) {
+        let name = forward["name"].as_str().unwrap_or_default().to_owned();
+        self.hub.lock().forwards.insert(name, forward);
     }
 
     /// Every request so far, as `METHOD /path?query`.

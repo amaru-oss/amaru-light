@@ -26,7 +26,7 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 # The tools that the image must contain, run without the entrypoint.
-for tool in "git --version" "gh --version" "curl --version" "patch --version" "rg --version" "find --version" "jq --version" "unzip -v" "node --version" "npm --version" "ripwire --version" "amaru-guard --version" "/app/bin/amaru --version"; do
+for tool in "git --version" "gh --version" "curl --version" "patch --version" "rg --version" "find --version" "jq --version" "unzip -v" "node --version" "npm --version" "ripwire --version" "wanaku-server --version" "amaru-guard --version" "/app/bin/amaru --version"; do
     # shellcheck disable=SC2086
     "$RUNTIME" run --rm --entrypoint "" "$image" $tool >/dev/null \
         || fail "'$tool' does not run in the image"
@@ -69,10 +69,23 @@ sleep 3
     printf "GET /api/health HTTP/1.0\r\n\r\n" >&3
     cat <&3' | grep -q '"ok":true' || fail "the web interface does not answer on port 8765"
 
+# Wanaku runs next to the daemon, answers on 8080 and keeps its state on
+# /data; a stop signal stops both cleanly.
+"$RUNTIME" exec "$name" pgrep -x wanaku-server >/dev/null || fail "Wanaku does not run"
+"$RUNTIME" exec "$name" bash -c '
+    exec 3<>/dev/tcp/127.0.0.1/8080
+    printf "GET /healthz HTTP/1.0\r\n\r\n" >&3
+    cat <&3' | grep -q " 200 " || fail "Wanaku does not answer /healthz on port 8080"
+"$RUNTIME" exec "$name" test -d /data/wanaku || fail "Wanaku does not keep its state in /data/wanaku"
+"$RUNTIME" stop -t 30 "$name" >/dev/null
+[ "$("$RUNTIME" container inspect -f '{{.State.ExitCode}}' "$name")" = 0 ] \
+    || fail "the daemon and Wanaku did not stop cleanly"
+
 # Without a settings file the daemon starts on /data, listens on every
-# address and makes an API token, which the API then requires.
+# address and makes an API token, which the API then requires. With
+# AMARU_WANAKU=0, Wanaku does not start.
 "$RUNTIME" rm -f "$name" >/dev/null
-"$RUNTIME" run -d --name "$name" -e AMARU_RIPWIRE_SKILLS=0 "$image" >/dev/null
+"$RUNTIME" run -d --name "$name" -e AMARU_RIPWIRE_SKILLS=0 -e AMARU_WANAKU=0 "$image" >/dev/null
 attempt=0
 until "$RUNTIME" exec "$name" test -f /data/web-token 2>/dev/null; do
     attempt=$((attempt + 1))
@@ -83,5 +96,7 @@ done
     exec 3<>/dev/tcp/127.0.0.1/8765
     printf "GET /api/setup HTTP/1.0\r\n\r\n" >&3
     cat <&3' | grep -q " 401 " || fail "the API answers without the token"
+"$RUNTIME" exec "$name" pgrep -x wanaku-server >/dev/null \
+    && fail "Wanaku runs although AMARU_WANAKU=0"
 
 printf 'OK: %s\n' "$image"

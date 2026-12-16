@@ -27,6 +27,7 @@ signed-in runtime exist.
 | Kind | Examples | Owner |
 | --- | --- | --- |
 | Bootstrap | `state_dir`, `web.enabled`, `web.listen`, the config path | The optional daemon file and the environment: `AMARU_CONFIG`, `AMARU_STATE_DIR`, `AMARU_LISTEN`; environment over file over default |
+| Gateway | `wanaku.enabled`, `wanaku.api_url`, `wanaku.mcp_url`, `wanaku.ui_url`, `wanaku.namespace` | The daemon file and the environment: `AMARU_WANAKU` (set by the container's entrypoint, `0` turns Wanaku off) and `AMARU_WANAKU_UI_URL`; environment over file over default (off) |
 | Infrastructure | `gh`, `guard.command`, `guard.config`, `prompts/` | The daemon file, or the image's defaults |
 | Application | Projects (repository, intake, checks, review, Jira, fork), runtimes, `guard` inputs | The daemon and project files, or the store, never both for one entity |
 | Operational | `poll_interval`, `max_parallel`, timeouts, retention, `guard.on_error`, fix rounds | The daemon and project files, or the policy on the web page |

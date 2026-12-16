@@ -19,6 +19,33 @@ export function serverStatus(s: McpServer): { tone: Tone; label: string } {
   return { tone: 'success', label: `${n} tool${n === 1 ? '' : 's'}` }
 }
 
+/**
+ * How a server reaches agents while Wanaku is on, or null while it is off
+ * (or the server is disabled). `detail` says why, or which tools Wanaku
+ * skipped because another server has their names.
+ */
+export function gatewayStatus(
+  s: McpServer,
+): { tone: Tone; label: string; detail: string | null } | null {
+  const g = s.gateway
+  if (!g || g.state === 'disabled') return null
+  const detail = g.message ?? null
+  switch (g.state) {
+    case 'unsupported':
+      return { tone: 'warning', label: 'Not through Wanaku', detail }
+    case 'unknown':
+      return { tone: 'warning', label: 'Wanaku did not answer', detail }
+    case 'missing':
+      return { tone: 'warning', label: 'No Wanaku forward', detail }
+    case 'unavailable':
+      return { tone: 'destructive', label: 'Wanaku cannot list its tools', detail }
+    case 'available':
+      return detail
+        ? { tone: 'warning', label: 'Through Wanaku, tools skipped', detail }
+        : { tone: 'success', label: 'Through Wanaku', detail }
+  }
+}
+
 /** The editable part of a server. */
 export function specOf(s: McpServer): McpServerSpec {
   return {

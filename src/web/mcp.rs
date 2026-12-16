@@ -14,7 +14,7 @@ use super::{
 use crate::{
     configure,
     mcp::{McpServer, McpServerSpec, McpTest, catalog, probe},
-    process,
+    process, scheduler, wanaku,
 };
 use axum::{
     Json, Router,
@@ -49,30 +49,96 @@ fn found(web: &Web, id: &str) -> Result<McpServer, ApiError> {
 }
 
 /// A server with the roles that link it, who uses it, and the secrets it
-/// names that are not set.
-fn view(web: &Web, server: McpServer) -> Result<Value, ApiError> {
+/// names that are not set. While Wanaku is on, `gateway` says how it
+/// reaches agents through Wanaku.
+fn view(web: &Web, server: McpServer, forwards: &Forwards) -> Result<Value, ApiError> {
     let roles = web.svc.store.mcp_server_roles(&server.id)?;
     let used_by = web.svc.store.mcp_server_users(&server.id)?;
     let missing = server.spec.missing(&|n| process::env_var(n).is_some());
+    let gateway = forwards.as_ref().map(|f| gateway(&server, f));
     let mut v = serde_json::to_value(server).map_err(anyhow::Error::from)?;
     v["roles"] = json!(roles);
     v["used_by"] = json!(used_by);
     v["missing_secrets"] = json!(missing);
+    if let Some(gateway) = gateway {
+        v["gateway"] = gateway;
+    }
     Ok(v)
+}
+
+/// Amaru's forwards while Wanaku is on: `None` when it is off, else the
+/// forwards by name, or why they could not be read.
+type Forwards = Option<Result<BTreeMap<String, wanaku::Forward>, String>>;
+
+async fn forwards(web: &Web) -> Forwards {
+    let settings = web.svc.settings.daemon.wanaku.on()?;
+    Some(
+        wanaku::statuses(settings)
+            .await
+            .map_err(|e| format!("{e:#}")),
+    )
+}
+
+/// How `server` reaches agents through Wanaku: `state` is `disabled`,
+/// `unsupported` (Wanaku cannot forward it), `unknown` (Wanaku did not
+/// answer), `missing` (no forward yet), `available` or `unavailable`, and
+/// `message` says why, or names the tools Wanaku skipped.
+fn gateway(
+    server: &McpServer,
+    forwards: &Result<BTreeMap<String, wanaku::Forward>, String>,
+) -> Value {
+    if !server.spec.enabled {
+        return json!({ "state": "disabled" });
+    }
+    if let Some(why) = wanaku::unsupported(&server.spec) {
+        return json!({ "state": "unsupported", "message": why });
+    }
+    match forwards {
+        Err(e) => json!({ "state": "unknown", "message": e }),
+        Ok(all) => match all.get(&server.id) {
+            None => json!({
+                "state": "missing",
+                "message": "Wanaku has no forward for it: save it again, or restart Amaru",
+            }),
+            Some(f) if f.available => json!({ "state": "available", "message": f.status }),
+            Some(f) => json!({ "state": "unavailable", "message": f.status }),
+        },
+    }
+}
+
+/// Put the server's forward in step while Wanaku is on. The store keeps
+/// the change either way: a failure is logged and shows on the server's
+/// page, and the next start reconciles every forward.
+async fn sync(web: &Web, id: &str) {
+    let Some(settings) = web.svc.settings.daemon.wanaku.on() else {
+        return;
+    };
+    if let Err(e) = wanaku::sync(settings, &web.svc.store, id).await {
+        scheduler::log(&format!("wanaku: forward {id}: {e:#}"));
+    }
+}
+
+/// A server after a change, with its forward put in step first.
+async fn changed(web: &Web, server: McpServer) -> ApiResult<Value> {
+    sync(web, &server.id).await;
+    let forwards = forwards(web).await;
+    Ok(Json(view(web, server, &forwards)?))
 }
 
 async fn servers(State(web): State<Web>) -> ApiResult<Vec<Value>> {
     let list = web.svc.store.mcp_servers()?;
+    let forwards = forwards(&web).await;
     let out = list
         .into_iter()
-        .map(|s| view(&web, s))
+        .map(|s| view(&web, s, &forwards))
         .collect::<Result<_, _>>()?;
     Ok(Json(out))
 }
 
 async fn server(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Value> {
     let s = found(&web, &id)?;
-    Ok(Json(view(&web, s)?))
+    let forwards = forwards(&web).await;
+    Ok(Json(view(&web, s, &forwards)?))
 }
 
 /// A new server, and the roles that make it available.
@@ -98,7 +164,7 @@ async fn create(State(web): State<Web>, Json(body): Json<NewServer>) -> ApiResul
     let spec = cleaned(body.spec.clean())?;
     check_roles(&web, &body.roles)?;
     let s = web.svc.store.create_mcp_server(&spec, None, &body.roles)?;
-    Ok(Json(view(&web, s)?))
+    changed(&web, s).await
 }
 
 async fn update(
@@ -117,7 +183,7 @@ async fn update(
         ));
     }
     let s = web.svc.store.update_mcp_server(&id, &spec)?;
-    Ok(Json(view(&web, s)?))
+    changed(&web, s).await
 }
 
 async fn delete(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Value> {
@@ -126,6 +192,7 @@ async fn delete(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Val
         .store
         .delete_mcp_server(&id)
         .map_err(|e| ApiError::rejected(&e))?;
+    sync(&web, &id).await;
     Ok(Json(json!({ "deleted": id })))
 }
 
@@ -252,7 +319,7 @@ async fn add_entry(
         .svc
         .store
         .create_mcp_server(&spec, Some(entry.key), &setup.roles)?;
-    Ok(Json(view(&web, s)?))
+    changed(&web, s).await
 }
 
 /// Refuse a secret the entry does not read.

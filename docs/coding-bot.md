@@ -50,9 +50,10 @@ still works but takes time again each time the container is recreated.
 
 ```sh
 export GH_TOKEN=<orp-bot token>
-podman run -d --init --name amaru-light-amaru-light \
+podman run -d --init --stop-timeout 30 --name amaru-light-amaru-light \
   -e GH_TOKEN \
   -p 127.0.0.1:8767:8767 \
+  -p 127.0.0.1:18080:8080 -e AMARU_WANAKU_UI_URL=http://127.0.0.1:18080/ \
   -v amaru-light-amaru-light:/home/amaru:U \
   localhost/amaru-light-amaru-light:dev
 ```
@@ -65,6 +66,13 @@ the volume is owned by uid 1000.
 The web interface is at <http://127.0.0.1:8767>. It uses port 8767 so that
 it can run next to other bots on 8765 and 8766. It is bound to 127.0.0.1; to
 open it further, set `AMARU_WEB_TOKEN` as [Web interface](https://amaru-oss.github.io/docs/amaru-light/operate/web-interface) says.
+
+The image runs Wanaku, the MCP gateway the agents reach their MCP servers
+through; its Admin UI, with the audit log of every MCP call, is at
+<http://127.0.0.1:18080> and linked from the web interface. Its management
+API has no authentication, so keep that port on 127.0.0.1. `--stop-timeout
+30` gives Wanaku time to save its state when the container stops. To run
+without it, add `-e AMARU_WANAKU=0` and leave out its port.
 
 The volume holds the daemon state (`/home/amaru/amaru`: database, clone
 and worktrees), the Codex login and the cargo registry cache. Keep it when

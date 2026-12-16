@@ -390,6 +390,15 @@ pub struct McpLaunch {
     pub spec: McpServerSpec,
 }
 
+/// The MCP servers of a turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct McpSet {
+    pub launches: Vec<McpLaunch>,
+    /// Only these servers: the CLI leaves out the ones of its own
+    /// configuration where it can (Claude Code's `--strict-mcp-config`).
+    pub exclusive: bool,
+}
+
 /// What a driver adds to a turn for its MCP servers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct McpArgs {

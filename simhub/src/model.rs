@@ -146,6 +146,8 @@ pub struct State {
     pub faults: Vec<Fault>,
     /// Jira issues, served under `/jira`.
     pub jira: Vec<crate::jira::JiraIssue>,
+    /// Wanaku forwards by name, served under `/wanaku`.
+    pub forwards: BTreeMap<String, serde_json::Value>,
 }
 
 impl State {

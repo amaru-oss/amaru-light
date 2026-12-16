@@ -1,7 +1,7 @@
 //! Claude Code: `claude -p --output-format stream-json`.
 
 use super::{AgentEvent, Driver, Turn, TurnResult};
-use crate::mcp::{McpArgs, McpLaunch};
+use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
 
@@ -124,8 +124,8 @@ impl Driver for Claude {
         args
     }
 
-    fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
-        super::mcp::claude(servers)
+    fn mcp(&self, set: &McpSet) -> McpArgs {
+        super::mcp::claude(&set.launches, set.exclusive)
     }
 
     fn parse(&self, line: &str, result: &mut TurnResult) -> Vec<AgentEvent> {

@@ -91,6 +91,46 @@ fn starts_without_a_file() {
 }
 
 #[test]
+fn wanaku_is_off_unless_turned_on_and_the_environment_switches_it() {
+    let home = tempfile::tempdir().unwrap();
+    let off = Settings::bootstrap(None, home.path(), &|_| None).unwrap();
+    assert!(off.daemon.wanaku.on().is_none());
+    let env = |name: &str| match name {
+        "AMARU_WANAKU" => Some("1".to_owned()),
+        "AMARU_WANAKU_UI_URL" => Some("http://127.0.0.1:18080/".to_owned()),
+        _ => None,
+    };
+    let on = Settings::bootstrap(None, home.path(), &env).unwrap();
+    let wanaku = on.daemon.wanaku.on().unwrap();
+    assert_eq!(wanaku.gateway_url(), "http://127.0.0.1:8081/amaru/mcp");
+    assert_eq!(wanaku.ui_url, "http://127.0.0.1:18080/");
+    assert_eq!(
+        on.sources.overridden,
+        ["AMARU_WANAKU", "AMARU_WANAKU_UI_URL"]
+    );
+    let bad = |name: &str| (name == "AMARU_WANAKU").then(|| "yes".to_owned());
+    assert!(Settings::bootstrap(None, home.path(), &bad).is_err());
+}
+
+#[test]
+fn amaru_wanaku_0_turns_off_what_the_file_turns_on() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("amaru.yaml");
+    std::fs::write(&file, "wanaku:\n  enabled: true\n  namespace: team-a\n").unwrap();
+    let zero = |name: &str| (name == "AMARU_WANAKU").then(|| "0".to_owned());
+    assert!(
+        Settings::bootstrap(Some(&file), home.path(), &zero)
+            .unwrap()
+            .daemon
+            .wanaku
+            .on()
+            .is_none()
+    );
+    std::fs::write(&file, "wanaku:\n  namespace: Team_A\n").unwrap();
+    assert!(Settings::bootstrap(Some(&file), home.path(), &|_| None).is_err());
+}
+
+#[test]
 fn a_named_file_must_exist() {
     let home = tempfile::tempdir().unwrap();
     let missing = home.path().join("nope.yaml");

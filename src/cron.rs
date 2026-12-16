@@ -8,7 +8,7 @@ use crate::{
     forge::Target,
     lifecycle::Services,
     live::Live,
-    mcp::McpLaunch,
+    mcp::McpSet,
     scheduler::log,
     worktree::UPSTREAM_REMOTE,
 };
@@ -167,9 +167,10 @@ async fn run_shell(job: &CronJob, cwd: &PathBuf) -> Output {
     }
 }
 
-/// The agent a job on `repo` runs, and the MCP servers of its profile
-/// (`None` for a runtime: the CLI keeps its own configuration).
-type CronAgent = (Agent, Option<Vec<McpLaunch>>);
+/// The agent a job on `repo` runs, and its MCP servers: its profile's, or
+/// Wanaku's gateway (`None` for a runtime without Wanaku: the CLI keeps its
+/// own configuration).
+type CronAgent = (Agent, Option<McpSet>);
 
 /// Resolve the agent for a project.
 fn resolve_agent(svc: &Services, repo: &str) -> Result<CronAgent, Output> {
@@ -190,7 +191,7 @@ fn resolve_agent(svc: &Services, repo: &str) -> Result<CronAgent, Output> {
         Err(e) => return Err(fail(format!("{e:#}"))),
     }
     let agent = Agent::new(resolved.settings.clone());
-    // The profile's servers, as a ticket's turn gets them.
+    // The servers a ticket's turn would get.
     let choice = svc
         .mcp_choice(&resolved, &agent, repo)
         .map_err(|e| fail(format!("{e:#}")))?;
@@ -200,7 +201,7 @@ fn resolve_agent(svc: &Services, repo: &str) -> Result<CronAgent, Output> {
                 "cron: {repo}: MCP server {server} left out: {why}"
             ));
         }
-        c.launches
+        c.set
     });
     Ok((agent, launches))
 }
@@ -210,7 +211,7 @@ async fn exec_agent(job: &CronJob, (agent, mcp): CronAgent, prompt: &str, cwd: &
     let turn = Turn {
         prompt,
         session: None,
-        mcp: mcp.as_deref(),
+        mcp: mcp.as_ref(),
     };
     let place = Workplace {
         cwd,
@@ -425,7 +426,7 @@ mod tests {
             .unwrap();
         crate::actions::choose_default_agent(svc, "me/app", Some(&profile.key)).unwrap();
         let (_, mcp) = resolve_agent(svc, "me/app").unwrap();
-        let keys: Vec<String> = mcp.unwrap().into_iter().map(|l| l.key).collect();
+        let keys: Vec<String> = mcp.unwrap().launches.into_iter().map(|l| l.key).collect();
         assert_eq!(keys, ["fetch"]);
     }
 

@@ -1,7 +1,7 @@
 //! The commands that run and inspect bots.
 
-use crate::config::{self, Config, DEFAULT_BIND, DEFAULT_FIRST_PORT, Paths};
-use crate::ports::{CONTAINER_PORT, Ports};
+use crate::config::{self, Config, DEFAULT_BIND, DEFAULT_FIRST_PORT, Paths, WANAKU_FIRST_PORT};
+use crate::ports::{CONTAINER_PORT, Ports, WANAKU_PORT, wanaku_entry};
 use crate::runtime::{BOT_LABEL, PORT_LABEL, PREFIX, Runtime};
 use anyhow::{Context, Result, bail};
 use std::io::{IsTerminal, Write};
@@ -205,11 +205,13 @@ pub fn run(ctx: &mut Session, bot: &Bot, options: &RunOptions) -> Result<()> {
         return Ok(());
     }
     let image = ctx.image(bot, options.image.as_deref())?;
+    let (port, wanaku_port) = claim_ports(ctx, bot, options.port)?;
     let launch = Launch {
         token: ctx.gh_token(bot)?,
         web_token: ctx.web_token(bot)?,
         env: ctx.container_env(bot)?,
-        port: claim_port(ctx, bot, options.port)?,
+        port,
+        wanaku_port,
         bind: ctx.bind(),
     };
     let runtime = ctx.runtime()?;
@@ -222,19 +224,25 @@ pub fn run(ctx: &mut Session, bot: &Bot, options: &RunOptions) -> Result<()> {
         "Started {} on http://{}:{} ({image})",
         bot.name, launch.bind, launch.port
     );
+    println!("Wanaku Admin UI: {}", launch.wanaku_url());
     let wait = config::env("AMARU_BOT_TOKEN_WAIT")
         .and_then(|w| w.parse().ok())
         .unwrap_or(15);
     show_web_token(ctx, bot, wait)
 }
 
-/// Picks the bot's host port and records it, under the lock.
-fn claim_port(ctx: &Session, bot: &Bot, wanted: Option<u16>) -> Result<u16> {
+/// Picks the bot's host ports, for its web page and for Wanaku's Admin UI
+/// (on the loopback), and records them, under the lock.
+fn claim_ports(ctx: &Session, bot: &Bot, wanted: Option<u16>) -> Result<(u16, u16)> {
     let ports = ctx.ports();
     let _lock = ports.lock()?;
-    let port = ports.pick(&bot.name, wanted, ctx.first_port(bot)?, &ctx.bind())?;
+    let first = ctx.first_port(bot)?;
+    let port = ports.pick(&bot.name, wanted, first, &ctx.bind())?;
     ports.record(&bot.name, port)?;
-    Ok(port)
+    let entry = wanaku_entry(&bot.name);
+    let wanaku = ports.pick(&entry, None, WANAKU_FIRST_PORT, "127.0.0.1")?;
+    ports.record(&entry, wanaku)?;
+    Ok((port, wanaku))
 }
 
 /// Makes way for the bot's container: false when it already runs.
@@ -272,30 +280,50 @@ fn volume(runtime: &Runtime, bot: &Bot, image: &str) -> String {
     format!("{}:{home}{suffix}", bot.container)
 }
 
-/// How a bot's container is started: its tokens and its host address.
+/// How a bot's container is started: its tokens and its host addresses.
 struct Launch {
     token: String,
     web_token: Option<String>,
     /// More variables from the config file (`env.<NAME>`).
     env: Vec<(String, String)>,
     port: u16,
+    /// Wanaku's Admin UI, on the host's loopback.
+    wanaku_port: u16,
     bind: String,
 }
 
 impl Launch {
+    fn wanaku_url(&self) -> String {
+        format!("http://127.0.0.1:{}/", self.wanaku_port)
+    }
+
+    /// Publishes Wanaku's Admin UI on the host's loopback, and tells the
+    /// daemon where it is for the link on its web page.
+    fn wanaku_args(&self) -> [String; 4] {
+        [
+            "-p".into(),
+            format!("127.0.0.1:{}:{WANAKU_PORT}", self.wanaku_port),
+            "-e".into(),
+            format!("AMARU_WANAKU_UI_URL={}", self.wanaku_url()),
+        ]
+    }
+
     /// Starts the container. The tokens and the config file's variables are
     /// set in the runtime's environment and copied with `-e NAME`, so they
     /// are never in a command line.
     /// `--init` runs a small init as process 1 that reaps what the agents
-    /// leave behind.
+    /// leave behind. Wanaku saves its state when it stops, which takes up
+    /// to 10 seconds: `--stop-timeout 30` gives it the time.
     fn start(&self, runtime: &Runtime, bot: &Bot, image: &str, volume: &str) -> Result<()> {
         let port = self.port;
         let mut command = runtime.command();
         command
-            .args(["run", "--rm", "-d", "--init", "--name", &bot.container])
+            .args(["run", "--rm", "-d", "--init", "--stop-timeout", "30"])
+            .args(["--name", &bot.container])
             .args(["--label", &format!("{BOT_LABEL}={}", bot.name)])
             .args(["--label", &format!("{PORT_LABEL}={port}")])
             .args(["-p", &format!("{}:{port}:{CONTAINER_PORT}", self.bind)])
+            .args(self.wanaku_args())
             .args(["-e", "GH_TOKEN", "-e", "AMARU_WEB_TOKEN"])
             .env("GH_TOKEN", &self.token)
             .stdin(Stdio::null())
@@ -438,8 +466,9 @@ pub fn forget(ctx: &mut Session, bot: &Bot) -> Result<()> {
     let ports = ctx.ports();
     let _lock = ports.lock()?;
     ports.forget(&bot.name)?;
+    ports.forget(&wanaku_entry(&bot.name))?;
     println!(
-        "Released the port of {} (its volume {} is kept)",
+        "Released the ports of {} (its volume {} is kept)",
         bot.name, bot.container
     );
     Ok(())

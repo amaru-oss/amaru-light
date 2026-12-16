@@ -17,17 +17,19 @@ use serde_json::{Map, Value, json};
 pub const CLAUDE_FILE: &str = ".amaru/mcp.json";
 
 /// Claude Code: a file that holds every server, read with `--mcp-config`;
-/// `--strict-mcp-config` leaves out the servers of the user's own files, so
-/// the agent gets exactly the profile's.
-pub fn claude(servers: &[McpLaunch]) -> McpArgs {
+/// with `exclusive`, `--strict-mcp-config` leaves out the servers of the
+/// user's own files, so the agent gets exactly the profile's.
+pub fn claude(servers: &[McpLaunch], exclusive: bool) -> McpArgs {
     let mut all = Map::new();
     for s in servers {
         all.insert(s.key.clone(), claude_server(&s.spec));
     }
+    let mut args = vec!["--mcp-config".to_owned(), CLAUDE_FILE.to_owned()];
+    if exclusive {
+        args.push("--strict-mcp-config".to_owned());
+    }
     McpArgs {
-        args: ["--mcp-config", CLAUDE_FILE, "--strict-mcp-config"]
-            .map(str::to_owned)
-            .to_vec(),
+        args,
         files: vec![(
             CLAUDE_FILE.to_owned(),
             json!({ "mcpServers": all }).to_string(),

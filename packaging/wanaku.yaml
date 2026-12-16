@@ -1,0 +1,21 @@
+# Amaru's bundled Wanaku configuration: auditing only.
+# Started as: wanaku-server --wanaku-config <this file>
+# No forwards here: Amaru registers its MCP servers through
+# POST /api/v1/forwards. No evaluators, no action policies, no auth.
+# A file mounted at /config/wanaku.yaml is used instead of this one.
+
+# Required. Wanaku's built-in baseline (mode: enforce, no_match: deny)
+# denies every tools/call, resources/read and prompts/get that no
+# action policy or evaluator matches. Allow those; mode stays
+# "enforce" and on_failure stays "deny".
+governance:
+  default:
+    no_match: allow
+
+# The audit store is always on; this section tunes it. Events are kept
+# in $WANAKU_PERSIST_PATH/audit-events.json.
+audit:
+  max_records: 10000                    # oldest event dropped when full (WANAKU_AUDIT_MAX_RECORDS)
+  capture_payloads: false               # true keeps redacted request payloads (WANAKU_AUDIT_CAPTURE_PAYLOADS)
+  payload_max_bytes: 16384              # larger payloads become "[REDACTED]" (WANAKU_AUDIT_PAYLOAD_MAX_BYTES)
+  include_default_redaction_rules: true # redacts authorization, cookie, api_key, password, token, sk-, ghp_, ...

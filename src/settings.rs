@@ -393,6 +393,10 @@ pub struct DaemonSettings {
     /// The prompt injection guard; on unless `enabled: false`.
     #[serde(default)]
     pub guard: GuardSettings,
+    /// Wanaku, the MCP gateway that the container runs next to the daemon;
+    /// off unless `enabled: true` or `AMARU_WANAKU=1`.
+    #[serde(default)]
+    pub wanaku: WanakuSettings,
 }
 
 impl Default for DaemonSettings {
@@ -407,6 +411,7 @@ impl Default for DaemonSettings {
             projects: Vec::new(),
             web: WebSettings::default(),
             guard: GuardSettings::default(),
+            wanaku: WanakuSettings::default(),
         }
     }
 }
@@ -536,6 +541,100 @@ impl Default for WebSettings {
 
 fn default_listen() -> String {
     "127.0.0.1:8765".into()
+}
+
+/// Wanaku (<https://github.com/wanaku-ai/wanaku>), a governed MCP proxy
+/// that audits every call. While it is on, every enabled HTTP MCP server is
+/// a Wanaku forward, and agents reach them all through one gateway entry
+/// instead of each server's own address.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WanakuSettings {
+    /// Off by default; the container's entrypoint turns it on with
+    /// `AMARU_WANAKU=1`, and `AMARU_WANAKU=0` turns it off.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Wanaku's management API, where the forwards are registered.
+    #[serde(default = "default_wanaku_api")]
+    pub api_url: String,
+    /// Wanaku's MCP endpoint, as the agents reach it; a turn gets
+    /// `<mcp_url>/<namespace>/mcp`.
+    #[serde(default = "default_wanaku_mcp")]
+    pub mcp_url: String,
+    /// The Admin UI, as the browser reaches it, for the web page's link;
+    /// `AMARU_WANAKU_UI_URL` overrides it.
+    #[serde(default = "default_wanaku_ui")]
+    pub ui_url: String,
+    /// The Wanaku namespace every forward of Amaru's goes in.
+    #[serde(default = "default_wanaku_namespace")]
+    pub namespace: String,
+}
+
+impl Default for WanakuSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_url: default_wanaku_api(),
+            mcp_url: default_wanaku_mcp(),
+            ui_url: default_wanaku_ui(),
+            namespace: default_wanaku_namespace(),
+        }
+    }
+}
+
+impl WanakuSettings {
+    /// These settings when Wanaku is on.
+    pub fn on(&self) -> Option<&Self> {
+        self.enabled.then_some(self)
+    }
+
+    /// The one MCP server every turn gets while Wanaku is on.
+    pub fn gateway_url(&self) -> String {
+        format!(
+            "{}/{}/mcp",
+            self.mcp_url.trim_end_matches('/'),
+            self.namespace
+        )
+    }
+
+    fn validate(&self) -> Result<()> {
+        for (key, url) in [
+            ("api_url", &self.api_url),
+            ("mcp_url", &self.mcp_url),
+            ("ui_url", &self.ui_url),
+        ] {
+            let scheme = url.starts_with("http://") || url.starts_with("https://");
+            if !scheme || url.contains(char::is_whitespace) {
+                bail!("wanaku.{key} '{url}' must be an http(s) URL");
+            }
+        }
+        let ns = &self.namespace;
+        let valid = (1..=63).contains(&ns.len())
+            && ns
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !ns.starts_with('-')
+            && !ns.ends_with('-');
+        if !valid {
+            bail!(
+                "wanaku.namespace '{ns}' must be 1 to 63 lowercase letters, digits and hyphens, not starting or ending with a hyphen"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn default_wanaku_api() -> String {
+    "http://127.0.0.1:8080".into()
+}
+fn default_wanaku_mcp() -> String {
+    "http://127.0.0.1:8081".into()
+}
+fn default_wanaku_ui() -> String {
+    "http://localhost:8080/".into()
+}
+fn default_wanaku_namespace() -> String {
+    "amaru".into()
 }
 
 fn default_state_dir() -> PathBuf {
@@ -893,6 +992,10 @@ pub const CONFIG_ENV: &str = "AMARU_CONFIG";
 pub const STATE_DIR_ENV: &str = "AMARU_STATE_DIR";
 /// The environment variable that overrides `web.listen`.
 pub const LISTEN_ENV: &str = "AMARU_LISTEN";
+/// The environment variable that overrides `wanaku.enabled`: `1` or `0`.
+pub const WANAKU_ENV: &str = "AMARU_WANAKU";
+/// The environment variable that overrides `wanaku.ui_url`.
+pub const WANAKU_UI_ENV: &str = "AMARU_WANAKU_UI_URL";
 
 fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let text =
@@ -989,8 +1092,21 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Apply `AMARU_STATE_DIR` and `AMARU_LISTEN`.
+    /// Apply `AMARU_STATE_DIR`, `AMARU_LISTEN`, `AMARU_WANAKU` and
+    /// `AMARU_WANAKU_UI_URL`.
     fn override_from(&mut self, env: &dyn Fn(&str) -> Option<String>) -> Result<()> {
+        if let Some(on) = env(WANAKU_ENV) {
+            self.daemon.wanaku.enabled = match on.trim() {
+                "1" | "true" => true,
+                "0" | "false" => false,
+                other => bail!("{WANAKU_ENV} '{other}' must be 1 or 0"),
+            };
+            self.sources.overridden.push(WANAKU_ENV.into());
+        }
+        if let Some(url) = env(WANAKU_UI_ENV) {
+            self.daemon.wanaku.ui_url = url;
+            self.sources.overridden.push(WANAKU_UI_ENV.into());
+        }
         if let Some(dir) = env(STATE_DIR_ENV) {
             let dir = PathBuf::from(dir);
             self.daemon.state_dir = if dir.is_absolute() {
@@ -1068,7 +1184,7 @@ impl Settings {
                 self.daemon.web.listen
             );
         }
-        Ok(())
+        self.daemon.wanaku.validate()
     }
 
     /// Check a runtime as these settings would run it.

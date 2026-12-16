@@ -26,7 +26,7 @@ import {
   useTestMcpServer,
 } from '@/lib/api/queries'
 import type { McpServer } from '@/lib/api/types'
-import { cleanSpec, serverStatus, specOf, specProblem } from '@/lib/mcp'
+import { cleanSpec, gatewayStatus, serverStatus, specOf, specProblem } from '@/lib/mcp'
 import { relative } from '@/lib/format'
 import { RoleChecks } from './mcp-server-dialog'
 import { McpSpecForm, McpTestResult } from './mcp-spec-form'
@@ -154,6 +154,26 @@ function TestCard({ server: s }: { server: McpServer }) {
   )
 }
 
+/** How the server reaches agents through Wanaku, while it is on. */
+function GatewayCard({ server: s }: { server: McpServer }) {
+  const status = gatewayStatus(s)
+  if (!status) return null
+  return (
+    <Card className="flex flex-col gap-3 p-5">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-subheading">Wanaku</h2>
+        <Badge tone={status.tone}>{status.label}</Badge>
+      </div>
+      {status.detail ? <p className="text-body-sm">{status.detail}</p> : null}
+      <p className="text-label font-normal text-muted-foreground">
+        While Wanaku is on, every agent reaches every enabled HTTP server through it, whatever its
+        role, and Wanaku records each call. Two servers with a tool of the same name share one
+        namespace: the first keeps the name.
+      </p>
+    </Card>
+  )
+}
+
 function McpServerEditor({ server: s }: { server: McpServer }) {
   const navigate = useNavigate()
   const save = useSaveMcpServer(s.id)
@@ -250,6 +270,7 @@ function McpServerEditor({ server: s }: { server: McpServer }) {
           ) : null}
         </Card>
         <div className="flex flex-col gap-4">
+          <GatewayCard server={s} />
           <TestCard server={s} />
           <UsedBy server={s} />
         </div>
