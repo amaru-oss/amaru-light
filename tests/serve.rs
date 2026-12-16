@@ -51,6 +51,9 @@ struct Setup {
     runtime: &'static str,
     /// `review.resolve_threads`: offer again a line comment left unanswered.
     resolve_threads: bool,
+    /// `review.self`: the self-review mode (off | same_agent | other_agent |
+    /// on | adaptive).
+    review_self: &'static str,
     /// More of the daemon file; `{wanaku}` stands for simhub's Wanaku URL.
     daemon: &'static str,
     /// Extra runtime entries in the daemon file, after the main one; `{bin}`
@@ -67,6 +70,7 @@ const DEFAULT: Setup = Setup {
     guard: "{enabled: false}",
     runtime: "",
     resolve_threads: false,
+    review_self: "off",
     daemon: "",
     extra_agents: "",
     fork: "bot/app",
@@ -336,8 +340,9 @@ fn write_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
     };
     let project = format!(
         "repo: me/app\n{fork}agent: {driver}\nintake: {{labels: [amaru]}}\n\
-         review: {{reviewers: [me], resolve_threads: {}}}\nchecks:\n  - {{name: check, run: \"{}\"}}\n{}",
+         review: {{reviewers: [me], resolve_threads: {}, self: {}}}\nchecks:\n  - {{name: check, run: \"{}\"}}\n{}",
         setup.resolve_threads,
+        setup.review_self,
         setup.check.replace("{root}", &root.display().to_string()),
         setup.project.replace("{jira}", jira)
     );
@@ -656,6 +661,41 @@ async fn plans_a_vague_issue_before_implementing() {
     let body = &world.hub.pulls("me/app")[0].body;
     assert!(body.contains("Effort: balanced (triage)"), "{body}");
     assert!(body.contains("Planned: yes"), "{body}");
+    check_invariants(&world);
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn reviews_by_risk() {
+    // The adaptive self review (#30) weighs the change before reviewing. A
+    // dependency-manifest-only change is a middle-band change: it runs a review
+    // triage, then the review itself, at the level the triage judged.
+    let setup = Setup {
+        project: "effort:\n  triage: claude\n",
+        review_self: "adaptive",
+        // The change touches only a dependency manifest, so the check looks for
+        // that file, not the default feature.txt.
+        check: "test -f requirements.txt",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    world.scenario(&json!({ "turns": [
+        { "when": "implement", "files": { "requirements.txt": "requests==2.32.0\n" } },
+        { "when": "review_triage", "level": "balanced" },
+    ] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    // A review triage ran, then the review turn — the agent-turn sequence a
+    // middle-band change takes.
+    let kinds = kinds(&world);
+    assert!(kinds.contains(&"review_triage".to_owned()), "{kinds:?}");
+    assert!(kinds.contains(&"self_review".to_owned()), "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|k| *k == "review_triage").count(), 1);
+    // The daemon recorded the decision and the pull request shows it.
+    let log = world.log();
+    assert!(log.contains("reviewing at balanced effort"), "{log}");
+    let body = &world.hub.pulls("me/app")[0].body;
+    assert!(body.contains("Reviewed at balanced"), "{body}");
     check_invariants(&world);
 }
 

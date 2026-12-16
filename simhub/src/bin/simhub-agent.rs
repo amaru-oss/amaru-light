@@ -74,7 +74,9 @@ impl Driver {
 const KINDS: &[(&str, &str)] = &[
     // Before the "step" marker: the triage and plan result shapes are contract 2.
     ("You are triaging", "triage"),
+    ("assessing a change for review", "review_triage"),
     ("Write an implementation plan", "plan"),
+    ("Review the changes on branch", "self_review"),
     ("\"contract\": 2", "step"),
     ("did not accept your report", "challenge"),
     ("cannot push the branch", "push_fix"),
@@ -390,6 +392,10 @@ fn default_result(kind: &str, turn: &Value, prompt: &str) -> Value {
             "summary": summary.unwrap_or("Wrote the plan"),
             "plan": turn["plan"].as_str().unwrap_or(
                 "Scope: do the work. Files: src/x.rs. Tests: a unit test. Open questions: none.") }),
+        "review_triage" => json!({ "contract": 2, "outcome": "completed",
+            "summary": summary.unwrap_or("Judged the review effort"),
+            "level": turn["level"].as_str().unwrap_or("balanced"),
+            "reasons": ["a normal change"] }),
         "address_review" => {
             let replies: Vec<Value> = feedback_ids(prompt)
                 .map(|id| json!({ "thread_id": id, "body": format!("Addressed {id}") }))
