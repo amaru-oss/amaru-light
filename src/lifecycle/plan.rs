@@ -18,7 +18,7 @@ use serde_json::json;
 pub const PLAN_FILE: &str = ".amaru/plan.md";
 
 /// What the three effort levels mean, for the triage prompt.
-const LEVELS: &str = "- **lite**: a small, well-understood, low-risk change — the least effort.\n\
+pub(super) const LEVELS: &str = "- **lite**: a small, well-understood, low-risk change — the least effort.\n\
     - **balanced**: a normal change — the default.\n\
     - **max**: a large, risky or uncertain change, or one that touches many parts — the most effort.";
 
@@ -149,7 +149,7 @@ impl Job<'_> {
             reasons.push(report.summary.trim().to_owned());
         }
         self.ticket
-            .raise_effort(level, EffortSource::Triage, reasons);
+            .raise_effort(level, EffortSource::Triage, false, reasons);
         let plan_needed = report.plan_needed.unwrap_or(false);
         if let Some(effort) = self.ticket.effort.as_mut() {
             effort.plan_needed = Some(plan_needed);
@@ -173,7 +173,7 @@ impl Job<'_> {
         let level = self.project.effort.default.min(self.project.effort.max);
         let reasons = vec![format!("triage failed: {reason}")];
         self.ticket
-            .raise_effort(level, EffortSource::Default, reasons);
+            .raise_effort(level, EffortSource::Default, false, reasons);
         if let Some(effort) = self.ticket.effort.as_mut()
             && effort.plan_needed.is_none()
         {

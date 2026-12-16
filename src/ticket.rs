@@ -307,6 +307,23 @@ pub struct Effort {
     /// The levels the ticket already left behind as it escalated (#31).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub escalations: Vec<Level>,
+    /// What the adaptive self review decided about the change (#30): the level
+    /// it reviewed at, its reasons, and whether it skipped the review as
+    /// trivial. `None` until the review step assesses the diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewEffort>,
+}
+
+/// What the adaptive self review (#30) made of the actual change: the level it
+/// reviewed at (or would have), the reasons behind it, and whether it skipped
+/// the review as a trivial change.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ReviewEffort {
+    pub level: Level,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
 }
 
 /// A branch name a ticket rarely holds (`Ticket::retarget_pending`), kept
@@ -876,10 +893,15 @@ impl Ticket {
     }
 
     /// The ticket's effort level: its own, else the project's default,
-    /// clamped to the project's ceiling unless a person set it on purpose.
+    /// clamped to the project's ceiling unless a person set it on purpose, or
+    /// a rule forces the maximum on a risky path (#30).
     pub fn effort_level(&self, project: &ProjectSettings) -> Level {
         match &self.effort {
             Some(effort) if effort.source == EffortSource::User => effort.level,
+            // A risk path forcing the maximum overrides the ceiling too.
+            Some(effort) if effort.source == EffortSource::Rules && effort.level == Level::Max => {
+                Level::Max
+            }
             Some(effort) => effort.level.min(project.effort.max),
             None => project.effort.default.min(project.effort.max),
         }
@@ -889,28 +911,32 @@ impl Ticket {
     /// It never lowers the level, and never overrides a person's level,
     /// except a rule forcing the maximum on a risky path. Returns whether
     /// anything changed. Every later change to the level goes through here.
-    pub fn raise_effort(&mut self, to: Level, source: EffortSource, reasons: Vec<String>) -> bool {
-        let forced_max = source == EffortSource::Rules && to == Level::Max;
+    /// Raise the effort to `to`. `forced` means the caller may override a
+    /// person's own level (only a risky path does, #30): an ordinary high
+    /// score raises the daemon's own level but never a person's.
+    pub fn raise_effort(
+        &mut self,
+        to: Level,
+        source: EffortSource,
+        forced: bool,
+        reasons: Vec<String>,
+    ) -> bool {
         if let Some(current) = &self.effort {
             if to <= current.level {
                 return false;
             }
-            if current.source == EffortSource::User && !forced_max {
+            if current.source == EffortSource::User && !forced {
                 return false;
             }
         }
-        let (plan_needed, escalations) = self
+        // Raise the level in place, keeping the plan, escalation and review
+        // history; only the level, its source and its reasons change.
+        let effort = self
             .effort
-            .as_ref()
-            .map(|e| (e.plan_needed, e.escalations.clone()))
-            .unwrap_or_default();
-        self.effort = Some(Box::new(Effort {
-            level: to,
-            plan_needed,
-            source,
-            reasons,
-            escalations,
-        }));
+            .get_or_insert_with(|| Box::new(Effort::default()));
+        effort.level = to;
+        effort.source = source;
+        effort.reasons = reasons;
         true
     }
 }
@@ -1145,16 +1171,16 @@ mod tests {
     fn raise_effort_only_raises_and_respects_a_person() {
         let mut ticket = Ticket::default();
         // Establishes the level when none is set.
-        assert!(ticket.raise_effort(Level::Balanced, EffortSource::Triage, vec![]));
+        assert!(ticket.raise_effort(Level::Balanced, EffortSource::Triage, false, vec![]));
         // Raises.
-        assert!(ticket.raise_effort(Level::Max, EffortSource::Triage, vec![]));
+        assert!(ticket.raise_effort(Level::Max, EffortSource::Triage, false, vec![]));
         // Never lowers, nor repeats.
-        assert!(!ticket.raise_effort(Level::Lite, EffortSource::Triage, vec![]));
-        assert!(!ticket.raise_effort(Level::Max, EffortSource::Triage, vec![]));
+        assert!(!ticket.raise_effort(Level::Lite, EffortSource::Triage, false, vec![]));
+        assert!(!ticket.raise_effort(Level::Max, EffortSource::Triage, false, vec![]));
         assert_eq!(ticket.effort.as_ref().unwrap().level, Level::Max);
 
         // A person's level is final, except a rule forcing the maximum.
-        let mut ticket = Ticket {
+        let user_lite = || Ticket {
             effort: Some(Box::new(Effort {
                 level: Level::Lite,
                 source: EffortSource::User,
@@ -1162,9 +1188,20 @@ mod tests {
             })),
             ..Ticket::default()
         };
-        assert!(!ticket.raise_effort(Level::Max, EffortSource::Triage, vec![]));
+        // An ordinary high score (Rules + Max, not forced) does not override a
+        // person's level, and neither does triage.
+        let mut ticket = user_lite();
+        assert!(!ticket.raise_effort(Level::Max, EffortSource::Rules, false, vec![]));
         assert_eq!(ticket.effort.as_ref().unwrap().level, Level::Lite);
-        assert!(ticket.raise_effort(Level::Max, EffortSource::Rules, vec!["risky path".into()]));
+        assert!(!ticket.raise_effort(Level::Max, EffortSource::Triage, false, vec![]));
+        assert_eq!(ticket.effort.as_ref().unwrap().level, Level::Lite);
+        // Only a forced rule (a risky path) does.
+        assert!(ticket.raise_effort(
+            Level::Max,
+            EffortSource::Rules,
+            true,
+            vec!["risky path".into()]
+        ));
         assert_eq!(ticket.effort.as_ref().unwrap().level, Level::Max);
     }
 
