@@ -6,6 +6,7 @@ use crate::runtime::{BOT_LABEL, PORT_LABEL, PREFIX, Runtime};
 use anyhow::{Context, Result, bail};
 use std::io::{IsTerminal, Write};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -26,6 +27,28 @@ impl Bot {
             container: format!("{PREFIX}{name}"),
         })
     }
+}
+
+/// Variables amaru-bot sets itself, from `gh_token` and `web_token`.
+const OWN_VARIABLES: [&str; 2] = ["GH_TOKEN", "AMARU_WEB_TOKEN"];
+
+/// A variable an `env.<NAME>` key may set: a variable name, and not one
+/// amaru-bot sets itself.
+fn check_env_name(name: &str) -> Result<()> {
+    let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !valid {
+        bail!("env.{name}: '{name}' is not a variable name (letters, digits and _)");
+    }
+    if OWN_VARIABLES.contains(&name) {
+        let key = if name == "GH_TOKEN" {
+            "gh_token"
+        } else {
+            "web_token"
+        };
+        bail!("env.{name}: set {key} instead");
+    }
+    Ok(())
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -140,6 +163,25 @@ impl Session {
         )
     }
 
+    /// The variables the config file sets in the bot's container, such as
+    /// the key of a model endpoint: `env.<NAME>.value`, `.command` (from a
+    /// password manager) or `.source` (from a file).
+    fn container_env(&self, bot: &Bot) -> Result<Vec<(String, String)>> {
+        let dir = self.paths.config.parent().unwrap_or(Path::new("."));
+        let names = self.config.env_names(Some(&bot.name));
+        if !names.is_empty() {
+            config::check_mode(&self.paths.config);
+        }
+        names
+            .into_iter()
+            .map(|name| {
+                check_env_name(&name)?;
+                let value = config::variable(&self.config, Some(&bot.name), &name, dir)?;
+                Ok((name, value))
+            })
+            .collect()
+    }
+
     fn url(&mut self, bot: &Bot) -> Result<String> {
         let bind = self.bind();
         let port = self
@@ -160,6 +202,7 @@ pub fn run(ctx: &mut Session, bot: &Bot, options: &RunOptions) -> Result<()> {
     let launch = Launch {
         token: ctx.gh_token(bot)?,
         web_token: ctx.web_token(bot)?,
+        env: ctx.container_env(bot)?,
         port: claim_port(ctx, bot, options.port)?,
         bind: ctx.bind(),
     };
@@ -227,13 +270,16 @@ fn volume(runtime: &Runtime, bot: &Bot, image: &str) -> String {
 struct Launch {
     token: String,
     web_token: Option<String>,
+    /// More variables from the config file (`env.<NAME>`).
+    env: Vec<(String, String)>,
     port: u16,
     bind: String,
 }
 
 impl Launch {
-    /// Starts the container. The tokens are set in the runtime's environment
-    /// and copied with `-e NAME`, so they are never in a command line.
+    /// Starts the container. The tokens and the config file's variables are
+    /// set in the runtime's environment and copied with `-e NAME`, so they
+    /// are never in a command line.
     /// `--init` runs a small init as process 1 that reaps what the agents
     /// leave behind.
     fn start(&self, runtime: &Runtime, bot: &Bot, image: &str, volume: &str) -> Result<()> {
@@ -245,7 +291,6 @@ impl Launch {
             .args(["--label", &format!("{PORT_LABEL}={port}")])
             .args(["-p", &format!("{}:{port}:{CONTAINER_PORT}", self.bind)])
             .args(["-e", "GH_TOKEN", "-e", "AMARU_WEB_TOKEN"])
-            .args(["-v", volume, image])
             .env("GH_TOKEN", &self.token)
             .stdin(Stdio::null())
             .stdout(Stdio::null());
@@ -253,6 +298,10 @@ impl Launch {
             Some(t) => command.env("AMARU_WEB_TOKEN", t),
             None => command.env_remove("AMARU_WEB_TOKEN"),
         };
+        for (name, value) in &self.env {
+            command.args(["-e", name]).env(name, value);
+        }
+        command.args(["-v", volume, image]);
         let status = command
             .status()
             .context("cannot run the container runtime")?;
@@ -467,18 +516,26 @@ fn status_of(ctx: &mut Session, bot: &Bot) -> Result<()> {
             None => println!("token:     not there yet"),
         }
     } else {
-        let port = ctx.ports().port_of(&bot.name);
-        println!(
-            "port:      {}",
-            port.map_or("none".to_string(), |p| p.to_string())
-        );
-        let image = ctx
-            .image(bot, None)
-            .unwrap_or_else(|_| "not set".to_string());
-        println!("image:     {image}");
+        print_stopped(ctx, bot);
     }
     println!("volume:    {}", bot.container);
+    if let Some(env) = env_names(&ctx.config, Some(&bot.name)) {
+        println!("env:       {env}");
+    }
     Ok(())
+}
+
+/// What `status` shows of a bot that is not running: its port and image.
+fn print_stopped(ctx: &Session, bot: &Bot) {
+    let port = ctx.ports().port_of(&bot.name);
+    println!(
+        "port:      {}",
+        port.map_or("none".to_string(), |p| p.to_string())
+    );
+    let image = ctx
+        .image(bot, None)
+        .unwrap_or_else(|_| "not set".to_string());
+    println!("image:     {image}");
 }
 
 pub fn list(ctx: &mut Session) -> Result<()> {
@@ -531,6 +588,8 @@ pub fn show_config(ctx: &Session) -> Result<()> {
         "web_token:  {}",
         secret_source(c, "AMARU_BOT_WEB_TOKEN", "web_token", made)
     );
+    let env = env_names(c, None).unwrap_or_else(|| "none".to_string());
+    println!("env:        {env}");
     config::check_mode(&ctx.paths.config);
     Ok(())
 }
@@ -544,6 +603,12 @@ fn runtime_source(config: &Config) -> String {
         },
         str::to_string,
     )
+}
+
+/// The names of the variables the config file sets, never their values.
+fn env_names(config: &Config, bot: Option<&str>) -> Option<String> {
+    let names: Vec<String> = config.env_names(bot).into_iter().collect();
+    (!names.is_empty()).then(|| names.join(" "))
 }
 
 /// Where a secret comes from, never the secret itself.
