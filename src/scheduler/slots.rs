@@ -33,7 +33,7 @@ pub(super) const fn step_rank(state: State) -> u32 {
         State::SelfReview => 6,
         State::Checking => 5,
         State::Implementing => 4,
-        State::Analyzing => 3,
+        State::Analyzing | State::Planning => 3,
         State::Preparing => 2,
         State::Queued => 1,
         _ => 0,

@@ -509,9 +509,12 @@ fn set_user_effort(
 }
 
 /// Whether a ticket has not started implementing yet, so its effort can
-/// still change. The plan phase (#29) adds its state here.
+/// still change: up to and including the plan phase (#29).
 pub(crate) const fn before_implementation(state: State) -> bool {
-    matches!(state, State::Queued | State::Waiting | State::Preparing)
+    matches!(
+        state,
+        State::Queued | State::Waiting | State::Preparing | State::Planning
+    )
 }
 
 /// Set a ticket's effort from a person, before it starts implementing.

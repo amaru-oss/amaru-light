@@ -21,6 +21,9 @@ pub enum State {
     Preparing,
     /// Analyzing the issue and commenting on it, instead of implementing.
     Analyzing,
+    /// Triaging the effort and, when it is wanted, writing a plan before the
+    /// implementation starts.
+    Planning,
     Implementing,
     Checking,
     SelfReview,
@@ -33,11 +36,12 @@ pub enum State {
 }
 
 impl State {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Queued,
         Self::Waiting,
         Self::Preparing,
         Self::Analyzing,
+        Self::Planning,
         Self::Implementing,
         Self::Checking,
         Self::SelfReview,
@@ -63,6 +67,7 @@ impl State {
             Self::Queued
                 | Self::Preparing
                 | Self::Analyzing
+                | Self::Planning
                 | Self::Implementing
                 | Self::Checking
                 | Self::SelfReview
@@ -88,6 +93,7 @@ impl State {
             Self::Waiting => "WAITING",
             Self::Preparing => "PREPARING",
             Self::Analyzing => "ANALYZING",
+            Self::Planning => "PLANNING",
             Self::Implementing => "IMPLEMENTING",
             Self::Checking => "CHECKING",
             Self::SelfReview => "SELF_REVIEW",

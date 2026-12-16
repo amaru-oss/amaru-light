@@ -280,9 +280,9 @@ The states are `TicketState` in `src/ticket.rs`; the steps are in
 `src/lifecycle/steps.rs`.
 
 ```text
-QUEUED -> PREPARING -> IMPLEMENTING -> CHECKING -> [SELF_REVIEW] -> PUBLISHING
-                            ^              |
-                            +-- fails -----+
+QUEUED -> PREPARING -> [PLANNING] -> IMPLEMENTING -> CHECKING -> [SELF_REVIEW] -> PUBLISHING
+                                          ^              |
+                                          +-- fails -----+
 PUBLISHING -> AWAITING_REVIEW -> DONE (a human merged the pull request)
                   |      ^
                   v      | push and reply
@@ -296,6 +296,10 @@ QUEUED -> WAITING (a dependency has no pull request yet, or the dependencies'
                    pull requests conflict with each other) -> QUEUED
 any state -> BLOCKED (reason posted on the issue) | CANCELLED (issue closed)
 ```
+
+`PLANNING` is the Default workflow's first step (`SystemAction::Plan`); it does
+plan work only when a project opts into the plan phase (`plan` or the effort
+agents), and otherwise passes straight through to `IMPLEMENTING`.
 
 In `ADDRESSING_REVIEW` the agent acts on new feedback, the branch is pushed,
 and each addressed item is answered. A line comment it answers also has its
@@ -575,7 +579,8 @@ rank (`Job::yield_to`).
 The slots are served by step, not by arrival (`src/scheduler/slots.rs`).
 When one frees, it goes to the waiting job whose ticket is nearest done:
 `PUBLISHING`, then `ADDRESSING_REVIEW`, `SELF_REVIEW`, `CHECKING`,
-`IMPLEMENTING`, `ANALYZING`, `PREPARING` and `QUEUED` last. A ticket that
+`IMPLEMENTING`, `ANALYZING` and `PLANNING`, `PREPARING` and `QUEUED` last. A
+ticket that
 others are stacked on ranks one step higher, and a waiting job gains one
 step for every 20 minutes it waits, so that new tickets are not starved;
 ties go by arrival. `dispatch` asks for the slots of the tickets it starts
@@ -634,8 +639,25 @@ then the `effort.agents.<phase>[level]` map, then the agent that phase used
 before. A running session keeps its agent, so a profile change never breaks
 `--resume`. A person sets a ticket's effort at claim (`--effort`,
 `--plan`/`--no-plan`, or the claim API) or, before implementation starts,
-through `POST /api/tickets/{id}/effort`. The plan phase and the adaptive
-modes arrive in #29–#31; this release lays the foundations.
+through `POST /api/tickets/{id}/effort`; every decision is recorded as an
+`EFFORT_ASSESSED` event with its reasons. The `Triage` role judges a
+ticket's effort without doing the work.
+
+### The plan phase
+
+Every ticket runs a workflow, and the Default workflow's first step is the
+`SystemAction::Plan` step, which runs `Job::plan_phase`
+(`src/lifecycle/plan.rs`) before implementing and shows as the `PLANNING`
+state. The step does plan work only when a project opts in (`plan: on`/`adaptive`,
+or several effort levels), and is a no-op otherwise. It can run a triage turn
+(with `effort.triage`) that judges the level and whether a plan is needed,
+and a planner turn (with the plan agent) that writes a plan to
+`.amaru/plan.md`, kept out of the branch like the analysis file. Later
+implement turns carry the plan in their prompt. Triage clamps to the ceiling
+and records an `EFFORT_ASSESSED { phase: "plan" }` event; a triage that
+fails falls back to `effort.default` so the work never stops. `plan: adaptive`
+and `review.self: adaptive` require a triage agent; the adaptive self review
+and escalation arrive in #30–#31.
 
 ### Deciding effort vs applying it
 
@@ -665,9 +687,10 @@ how it runs.
 - **The `EFFORT_ASSESSED` event records what happened**, not what was asked
   for: the applied `level`, its `source`, its `reasons`, and
   `ceiling_applied` when project policy trimmed a higher request. Emitted for
-  `Default` and `User` today, it is the contract later providers extend
-  (rationale, confidence or an input fingerprint ride in as a provider adds
-  them), and the record a learning pass reads back.
+  `Default` and `User`, and for `Triage` in the plan phase (#29), it is the
+  contract later providers extend (rationale, confidence or an input
+  fingerprint ride in as a provider adds them), and the record a learning pass
+  reads back.
 
 Ticket effort and a profile's model `reasoning_effort` (above) stay two
 independent dimensions: the engine validates each against the profile,
@@ -680,8 +703,9 @@ agent owns the implementation.
 
 A workflow is a graph of steps (`src/workflow/model.rs`): agent steps,
 human steps (an approval or a form), system steps that wrap the built-in
-pipeline's work (run checks, self review, publish, await and address the
-review, analyze the issue, post an analysis), conditions, parallel splits and joins, and ends.
+pipeline's work (plan, run checks, self review, publish, await and address
+the review, analyze the issue, post an analysis), conditions, parallel splits
+and joins, and ends.
 Connections follow an outcome: `completed`, `failed`, `blocked`,
 `needs_input` or `handover`. A condition's connections carry a condition
 over earlier steps' outputs: either a declarative predicate
