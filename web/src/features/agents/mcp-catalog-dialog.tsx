@@ -16,13 +16,22 @@ import {
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/components/ui/toast'
-import { mcpCatalogQuery, rolesQuery, useAddCatalogServer } from '@/lib/api/queries'
+import { infoQuery, mcpCatalogQuery, rolesQuery, useAddCatalogServer } from '@/lib/api/queries'
 import type { McpCatalogEntry } from '@/lib/api/types'
 import { MCP_CATALOG_URL } from '@/lib/mcp'
 import { Field } from './field'
 import { RoleChecks } from './mcp-server-dialog'
 
-function EntryCard({ entry, onAdd }: { entry: McpCatalogEntry; onAdd: () => void }) {
+/** A catalog entry; `wanaku`: Wanaku is on, and a stdio entry would reach no agent. */
+function EntryCard({
+  entry,
+  wanaku,
+  onAdd,
+}: {
+  entry: McpCatalogEntry
+  wanaku: boolean
+  onAdd: () => void
+}) {
   const Icon = entry.transport === 'http' ? Globe : Terminal
   return (
     <li className="flex items-start gap-3 rounded-md border border-border p-3">
@@ -31,6 +40,11 @@ function EntryCard({ entry, onAdd }: { entry: McpCatalogEntry; onAdd: () => void
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-control">{entry.name}</span>
           <Badge tone="muted">{entry.transport === 'http' ? 'HTTP' : 'stdio'}</Badge>
+          {wanaku && entry.transport === 'stdio' ? (
+            <Badge tone="warning" title="Wanaku forwards only HTTP servers">
+              Not through Wanaku
+            </Badge>
+          ) : null}
           {entry.secrets.map((s) => (
             <Badge key={s.name} tone={s.set ? 'success' : s.required ? 'warning' : 'muted'}>
               {s.name}
@@ -168,6 +182,7 @@ export function McpCatalogDialog({
   role?: string
 }) {
   const catalog = useQuery(mcpCatalogQuery)
+  const wanaku = Boolean(useQuery(infoQuery).data?.wanaku)
   const navigate = useNavigate()
   const [picked, setPicked] = useState<McpCatalogEntry | null>(null)
   return (
@@ -200,7 +215,7 @@ export function McpCatalogDialog({
             ) : (
               <ul className="flex flex-col gap-2" aria-label="Catalog">
                 {catalog.data.map((e) => (
-                  <EntryCard key={e.key} entry={e} onAdd={() => setPicked(e)} />
+                  <EntryCard key={e.key} entry={e} wanaku={wanaku} onAdd={() => setPicked(e)} />
                 ))}
               </ul>
             )}

@@ -17,7 +17,7 @@
 //! in from its environment, so the configuration never holds it.
 
 use super::{AgentEvent, Driver, Turn, TurnResult};
-use crate::mcp::{McpArgs, McpLaunch};
+use crate::mcp::{McpArgs, McpSet};
 use crate::settings::{AgentSettings, EndpointSettings};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -131,8 +131,8 @@ impl Driver for OpenCode {
         Some(CONFIG)
     }
 
-    fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
-        super::mcp::opencode(servers)
+    fn mcp(&self, set: &McpSet) -> McpArgs {
+        super::mcp::opencode(&set.launches)
     }
 
     fn parse(&self, line: &str, result: &mut TurnResult) -> Vec<AgentEvent> {

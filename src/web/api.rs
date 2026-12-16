@@ -215,6 +215,7 @@ fn daemon(d: &DaemonSettings) -> Value {
         "bot_login": d.bot_login,
         "web": d.web,
         "guard": d.guard,
+        "wanaku": d.wanaku,
         "agents": agents,
     })
 }
@@ -247,6 +248,8 @@ async fn info(State(web): State<Web>) -> Json<Value> {
         "daemon": daemon(&settings.daemon),
         "sources": settings.sources,
         "setup_needed": super::setup::needed(&web),
+        // The link to the Admin UI, shown only while Wanaku is on.
+        "wanaku": settings.daemon.wanaku.on().map(|w| json!({ "ui_url": w.ui_url })),
     }))
 }
 

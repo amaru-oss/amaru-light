@@ -136,6 +136,13 @@ const info: Info = {
       on_error: 'block',
       timeout: '30s',
     },
+    wanaku: {
+      enabled: true,
+      api_url: 'http://127.0.0.1:8080',
+      mcp_url: 'http://127.0.0.1:8081',
+      ui_url: 'http://localhost:8080/',
+      namespace: 'amaru',
+    },
     agents: {
       claude: {
         driver: 'claude',
@@ -157,6 +164,7 @@ const info: Info = {
     problems: [],
   },
   setup_needed: false,
+  wanaku: { ui_url: 'http://localhost:8080/' },
 }
 
 function ticket(
@@ -534,6 +542,7 @@ const mcpServers: McpServer[] = [
     roles: ['software-architect'],
     used_by: ['role Software Architect'],
     missing_secrets: [],
+    gateway: { state: 'available', message: null },
     created_at: '2026-11-20T09:00:00Z',
     updated_at: '2026-11-20T09:00:00Z',
   },
@@ -554,6 +563,11 @@ const mcpServers: McpServer[] = [
     roles: [],
     used_by: ['profile Widgets engineer'],
     missing_secrets: ['WIDGETS_TOKEN'],
+    gateway: {
+      state: 'unsupported',
+      message:
+        'Wanaku forwards only HTTP servers: a stdio server reaches no agent while Wanaku is on',
+    },
     created_at: '2026-11-25T09:00:00Z',
     updated_at: '2026-11-25T09:00:00Z',
   },
@@ -580,6 +594,7 @@ const mcpServers: McpServer[] = [
     roles: [],
     used_by: [],
     missing_secrets: [],
+    gateway: { state: 'disabled' },
     created_at: '2026-11-18T09:00:00Z',
     updated_at: '2026-11-30T16:00:00Z',
   },

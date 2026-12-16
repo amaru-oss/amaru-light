@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useRouterState } from '@tanstack/react-router'
-import { Menu, Plus, Search, Timer } from 'lucide-react'
+import { ExternalLink, Menu, Plus, Search, Timer } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
@@ -13,7 +13,7 @@ import { countsToGroups } from '@/lib/tickets'
 import { cn } from '@/lib/utils'
 import { CommandPalette } from './command-palette'
 import { ConnectionIndicator } from './connection'
-import { NAV } from './nav'
+import { isLink, navItems } from './nav'
 import { ShellContext } from './shell-context'
 import { ThemeToggle } from './theme-toggle'
 
@@ -28,6 +28,9 @@ function Brand() {
     </Link>
   )
 }
+
+const navClass =
+  'group flex items-center gap-3 rounded-md px-3 py-2 text-control text-sidebar-foreground/80 transition-colors duration-(--duration-fast) hover:bg-sidebar-accent hover:text-sidebar-accent-foreground data-[status=active]:bg-sidebar-accent data-[status=active]:text-sidebar-primary'
 
 function NavLinks({ onNavigate, foot = false }: { onNavigate?: () => void; foot?: boolean }) {
   const { data: counts } = useQuery(ticketCountsQuery())
@@ -52,19 +55,42 @@ function NavLinks({ onNavigate, foot = false }: { onNavigate?: () => void; foot?
   }
   return (
     <nav aria-label={foot ? 'Settings' : 'Main'} className="flex flex-col gap-0.5">
-      {NAV.filter((n) => Boolean(n.foot) === foot).map(({ to, label, icon: Icon }) => (
-        <Link
-          key={to}
-          to={to}
-          onClick={onNavigate}
-          activeOptions={{ exact: to === '/', includeSearch: false }}
-          className="group flex items-center gap-3 rounded-md px-3 py-2 text-control text-sidebar-foreground/80 transition-colors duration-(--duration-fast) hover:bg-sidebar-accent hover:text-sidebar-accent-foreground data-[status=active]:bg-sidebar-accent data-[status=active]:text-sidebar-primary"
-        >
-          <Icon className="size-4 shrink-0" aria-hidden="true" />
-          {label}
-          {marks[to]}
-        </Link>
-      ))}
+      {navItems(info?.wanaku)
+        .filter((n) => Boolean(n.foot) === foot)
+        .map((item) => {
+          const Icon = item.icon
+          if (isLink(item)) {
+            return (
+              <a
+                key={item.href}
+                href={item.href}
+                target="_blank"
+                rel="noreferrer"
+                title={item.description}
+                onClick={onNavigate}
+                className={navClass}
+              >
+                <Icon className="size-4 shrink-0" aria-hidden="true" />
+                {item.label}
+                <ExternalLink className="ml-auto size-3.5 shrink-0 opacity-60" aria-hidden="true" />
+                <span className="sr-only">(opens in a new tab)</span>
+              </a>
+            )
+          }
+          return (
+            <Link
+              key={item.to}
+              to={item.to}
+              onClick={onNavigate}
+              activeOptions={{ exact: item.to === '/', includeSearch: false }}
+              className={navClass}
+            >
+              <Icon className="size-4 shrink-0" aria-hidden="true" />
+              {item.label}
+              {marks[item.to]}
+            </Link>
+          )
+        })}
     </nav>
   )
 }

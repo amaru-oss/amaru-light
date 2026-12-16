@@ -2295,6 +2295,76 @@ async fn a_runtime_without_a_profile_keeps_its_own_mcp_servers() {
     assert!(fake.mcp_config(0).is_none());
 }
 
+/// An HTTP server that sends `header` with `value`.
+fn http_server(name: &str, header: &str, value: &str) -> crate::mcp::McpServerSpec {
+    crate::mcp::McpServerSpec {
+        name: name.into(),
+        transport: crate::mcp::McpTransport::Http,
+        url: format!("https://{}.example.test/mcp", name.to_lowercase()),
+        headers: [(header.into(), value.into())].into(),
+        ..crate::mcp::McpServerSpec::default()
+    }
+}
+
+#[tokio::test]
+async fn with_wanaku_a_profile_gets_only_the_gateway_with_every_servers_headers() {
+    let fake = Fake::with_wanaku().await;
+    mcp_servers_around(&fake);
+    let store = &fake.svc.store;
+    // Not linked to the role: through Wanaku every agent sees it anyway.
+    store
+        .create_mcp_server(&http_server("Docs", "X-Team", "a"), None, &[])
+        .unwrap();
+    // Same header, another value: it cannot share the one entry.
+    store
+        .create_mcp_server(&http_server("Wiki", "x-team", "b"), None, &[])
+        .unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(fake.turns()[0].contains("--mcp-config .amaru/mcp.json --strict-mcp-config"));
+    let config: serde_json::Value = serde_json::from_str(&fake.mcp_config(0).unwrap()).unwrap();
+    let servers = config["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["wanaku"]);
+    let gateway = &servers["wanaku"];
+    assert_eq!(gateway["type"], "http");
+    assert_eq!(gateway["url"], "http://127.0.0.1:18081/amaru/mcp");
+    assert_eq!(gateway["headers"], serde_json::json!({ "X-Team": "a" }));
+    assert_gateway_events(&store.events(ticket.id, 0).unwrap());
+}
+
+/// Each server left out of the gateway says why, and `docs` went through it.
+fn assert_gateway_events(events: &[crate::db::Event]) {
+    let reason = |server: &str| {
+        events
+            .iter()
+            .find(|e| e.kind == "MCP_SERVER_FAILED" && e.payload["server"] == server)
+            .and_then(|e| e.payload["reason"].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    assert!(reason("fetch").contains("stdio"));
+    assert!(reason("unlinked").contains("stdio"));
+    assert!(reason("locked").contains("AMARU_NEVER_SET_TOKEN"));
+    assert!(reason("wiki").contains("docs"));
+    assert!(events.iter().any(|e| e.kind == "MCP_SERVERS"
+        && e.payload["servers"] == serde_json::json!(["wanaku"])
+        && e.payload["through_gateway"] == serde_json::json!(["docs"])));
+}
+
+#[tokio::test]
+async fn with_wanaku_a_runtime_without_a_profile_gets_the_gateway_and_keeps_its_own() {
+    let fake = Fake::with_wanaku().await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let args = &fake.turns()[0];
+    assert!(args.contains("--mcp-config .amaru/mcp.json"), "{args}");
+    assert!(!args.contains("--strict-mcp-config"), "{args}");
+    let config: serde_json::Value = serde_json::from_str(&fake.mcp_config(0).unwrap()).unwrap();
+    assert_eq!(
+        config["mcpServers"]["wanaku"]["url"],
+        "http://127.0.0.1:18081/amaru/mcp"
+    );
+}
+
 #[tokio::test]
 async fn an_account_for_another_project_never_runs_a_turn() {
     let fake = Fake::new("").await;

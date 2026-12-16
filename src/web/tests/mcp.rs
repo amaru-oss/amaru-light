@@ -201,3 +201,66 @@ async fn a_catalog_entry_needs_its_required_secret() {
     let (_, list) = call(&app, get("/api/mcp-servers")).await;
     assert_eq!(list, json!([]));
 }
+
+#[tokio::test]
+async fn with_wanaku_each_change_reaches_its_forward_and_the_page_says_how() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = simhub::Simhub::start(dir.path()).await.unwrap();
+    let fake = Fake::with_wanaku_at(&hub.wanaku_url()).await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, info) = call(&app, get("/api/info")).await;
+    assert_eq!(info["wanaku"]["ui_url"], "http://localhost:8080/");
+
+    let docs = json!({ "name": "Docs", "transport": "http", "url": "https://docs.example.test/mcp",
+                       "headers": { "X-Team": "a" } });
+    let (status, body) = call(&app, post("/api/mcp-servers", &docs.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["gateway"]["state"], "available");
+    let forward = &hub.forwards()["docs"];
+    assert_eq!(forward["labels"]["wanaku.forward_headers"], "X-Team");
+
+    let mut off = docs.clone();
+    off["enabled"] = json!(false);
+    let (status, body) = call(&app, put("/api/mcp-servers/docs", &off.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["gateway"]["state"], "disabled");
+    assert!(!hub.forwards().contains_key("docs"));
+    let (status, _) = call(&app, put("/api/mcp-servers/docs", &docs.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(hub.forwards().contains_key("docs"));
+    let (status, _) = call(&app, delete("/api/mcp-servers/docs")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(hub.forwards().is_empty());
+    hub.check_no_unknown().unwrap();
+}
+
+#[tokio::test]
+async fn with_wanaku_a_stdio_server_is_saved_and_the_page_says_it_reaches_no_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = simhub::Simhub::start(dir.path()).await.unwrap();
+    let fake = Fake::with_wanaku_at(&hub.wanaku_url()).await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (status, body) = call(
+        &app,
+        post("/api/mcp-servers", &answering_server().to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["gateway"]["state"], "unsupported");
+    assert!(hub.forwards().is_empty());
+    hub.check_no_unknown().unwrap();
+}
+
+#[tokio::test]
+async fn without_wanaku_the_page_has_no_link_and_no_gateway() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, info) = call(&app, get("/api/info")).await;
+    assert_eq!(info["wanaku"], json!(null));
+    let (_, body) = call(
+        &app,
+        post("/api/mcp-servers", &answering_server().to_string()),
+    )
+    .await;
+    assert!(body.get("gateway").is_none(), "{body}");
+}

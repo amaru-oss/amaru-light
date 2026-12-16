@@ -9,6 +9,15 @@ use std::time::Duration;
 
 /// The web port inside every bot container.
 pub const CONTAINER_PORT: u16 = 8765;
+/// Wanaku's Admin UI inside every bot container, published on the host's
+/// loopback only: its management API has no authentication.
+pub const WANAKU_PORT: u16 = 8080;
+
+/// The ports-file entry of a bot's Wanaku port: not a bot name, so lists
+/// of bots skip it.
+pub fn wanaku_entry(bot: &str) -> String {
+    format!("{bot}:wanaku")
+}
 
 pub struct Ports {
     dir: PathBuf,

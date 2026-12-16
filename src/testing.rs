@@ -822,6 +822,19 @@ impl Fake {
         Self::build(check, extra, "guard: {enabled: false}\n").await
     }
 
+    /// Wanaku is on, its gateway at `http://127.0.0.1:18081/amaru/mcp`.
+    pub async fn with_wanaku() -> Self {
+        Self::with_wanaku_at("http://127.0.0.1:8080").await
+    }
+
+    /// Like [`Self::with_wanaku`], with the management API at `api_url`.
+    pub async fn with_wanaku_at(api_url: &str) -> Self {
+        let daemon = format!(
+            "guard: {{enabled: false}}\nwanaku: {{enabled: true, api_url: \"{api_url}\", mcp_url: \"http://127.0.0.1:18081\"}}\n"
+        );
+        Self::build("", "", &daemon).await
+    }
+
     /// The daemon pushes as `login` (`bot_login`).
     pub async fn with_bot_login(login: &str) -> Self {
         let daemon = format!("guard: {{enabled: false}}\nbot_login: {login}\n");

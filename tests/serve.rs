@@ -19,7 +19,7 @@ const BOT_TOKEN: &str = "bot-token";
 const JIRA_TOKEN: &str = "jira-token";
 
 /// What the host may set that must not reach the daemon.
-const UNSET: [&str; 12] = [
+const UNSET: [&str; 14] = [
     "HTTPS_PROXY",
     "https_proxy",
     "ALL_PROXY",
@@ -30,6 +30,8 @@ const UNSET: [&str; 12] = [
     "AMARU_STATE_DIR",
     "AMARU_LISTEN",
     "AMARU_WEB_TOKEN",
+    "AMARU_WANAKU",
+    "AMARU_WANAKU_UI_URL",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
 ];
@@ -46,6 +48,8 @@ struct Setup {
     runtime: &'static str,
     /// `review.resolve_threads`: offer again a line comment left unanswered.
     resolve_threads: bool,
+    /// More of the daemon file; `{wanaku}` stands for simhub's Wanaku URL.
+    daemon: &'static str,
 }
 
 const DEFAULT: Setup = Setup {
@@ -55,6 +59,7 @@ const DEFAULT: Setup = Setup {
     guard: "{enabled: false}",
     runtime: "",
     resolve_threads: false,
+    daemon: "",
 };
 
 /// A running `amaru serve`, the simhub it talks to and the scripted agent.
@@ -78,7 +83,7 @@ impl World {
             .await
             .unwrap();
         let port = free_port();
-        write_files(dir.path(), port, setup, &hub.jira_url());
+        write_files(dir.path(), port, setup, &hub);
         Self {
             dir,
             hub,
@@ -289,16 +294,18 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-fn write_files(root: &Path, port: u16, setup: &Setup, jira: &str) {
+fn write_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
+    let jira = &hub.jira_url();
     std::fs::create_dir_all(root.join("home")).unwrap();
     std::fs::create_dir_all(root.join("agent")).unwrap();
     let driver = setup.driver;
     let daemon = format!(
         "state_dir: state\npoll_interval: 1s\ngh: gh\nbot_login: bot\nweb: {{listen: \"127.0.0.1:{port}\"}}\n\
-         agents:\n  {driver}: {{driver: {driver}, command: \"{}\"{}}}\nprojects: [project.yaml]\nguard: {}\n",
+         agents:\n  {driver}: {{driver: {driver}, command: \"{}\"{}}}\nprojects: [project.yaml]\nguard: {}\n{}",
         agent_binary().display(),
         setup.runtime,
-        setup.guard
+        setup.guard,
+        setup.daemon.replace("{wanaku}", &hub.wanaku_url())
     );
     std::fs::write(root.join("daemon.yaml"), daemon).unwrap();
     let project = format!(
@@ -562,6 +569,71 @@ async fn lab_profile_with_its_key(world: &World) {
     assert_eq!(
         api(world, "POST", "/api/projects/agent", &default).await,
         200
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn with_wanaku_every_agent_reaches_its_mcp_servers_through_the_gateway() {
+    for driver in ["claude", "opencode"] {
+        let setup = Setup {
+            driver,
+            daemon: "wanaku: {enabled: true, api_url: \"{wanaku}\", mcp_url: \"http://127.0.0.1:18081\"}\n",
+            ..DEFAULT
+        };
+        let mut world = World::new(&setup).await;
+        leftover_and_hand_made_forwards(&world);
+        world.start();
+        engineer_with_mcp_servers(&world, driver).await;
+        let docs = json!({ "name": "Docs", "transport": "http",
+                           "url": "https://docs.example.test/mcp", "headers": { "X-Team": "a" } });
+        assert_eq!(api(&world, "POST", "/api/mcp-servers", &docs).await, 200);
+        let number = world
+            .hub
+            .open_issue("me/app", issue("Add a feature", &["amaru"]))
+            .unwrap();
+        let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+        opened_from_the_fork(&world, number, &ticket).await;
+        only_the_gateway_reached_the_agent(&world, driver);
+        // Each HTTP server is a forward, also one whose secret is not set
+        // (its calls fail upstream); the leftover is gone, the operator's
+        // stays, and the stdio server never became one.
+        let names: Vec<String> = world.hub.forwards().into_keys().collect();
+        assert_eq!(names, ["docs", "locked", "mine"], "{driver}");
+        check_invariants(&world);
+    }
+}
+
+/// A forward left by an earlier run, and one an operator added by hand.
+fn leftover_and_hand_made_forwards(world: &World) {
+    world.hub.add_forward(json!({
+        "name": "gone", "address": "https://gone.example.test/mcp", "namespace": "amaru",
+        "labels": { "managed-by": "amaru" }, "available": true,
+    }));
+    world.hub.add_forward(json!({
+        "name": "mine", "address": "https://mine.example.test/mcp", "namespace": "default",
+        "labels": {}, "available": true,
+    }));
+}
+
+/// The agent got the gateway alone: not the servers' own addresses, and no
+/// stdio server, which the log says was left out.
+fn only_the_gateway_reached_the_agent(world: &World, driver: &str) {
+    let turns = world.turns();
+    let servers = turns[0]["mcp"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{turns:#?}"));
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["wanaku"], "{driver}");
+    let text = turns[0]["mcp"].to_string();
+    assert!(text.contains("http://127.0.0.1:18081/amaru/mcp"), "{text}");
+    assert!(
+        !text.contains("docs.example.test") && !text.contains("uvx"),
+        "{text}"
+    );
+    assert!(
+        world.log().contains("MCP server fetch left out"),
+        "{}",
+        world.log()
     );
 }
 

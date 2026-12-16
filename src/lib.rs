@@ -32,6 +32,7 @@ pub mod setup;
 #[cfg(test)]
 mod testing;
 pub mod ticket;
+pub mod wanaku;
 pub mod web;
 pub mod workflow;
 pub mod worktree;

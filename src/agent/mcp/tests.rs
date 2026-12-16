@@ -37,10 +37,13 @@ fn http(key: &str, headers: &[(&str, &str)]) -> McpLaunch {
 
 #[test]
 fn claude_gets_a_file_with_references_and_strict_config() {
-    let out = claude(&[
-        stdio("playwright", &[("DEBUG", "1")]),
-        http("github", &[("Authorization", "Bearer ${GH_TOKEN}")]),
-    ]);
+    let out = claude(
+        &[
+            stdio("playwright", &[("DEBUG", "1")]),
+            http("github", &[("Authorization", "Bearer ${GH_TOKEN}")]),
+        ],
+        true,
+    );
     assert_eq!(
         out.args,
         ["--mcp-config", CLAUDE_FILE, "--strict-mcp-config"]
@@ -60,7 +63,7 @@ fn claude_gets_a_file_with_references_and_strict_config() {
 
 #[test]
 fn claude_with_no_servers_still_leaves_out_the_users_own() {
-    let out = claude(&[]);
+    let out = claude(&[], true);
     assert!(out.args.contains(&"--strict-mcp-config".to_owned()));
     assert_eq!(out.files[0].1, r#"{"mcpServers":{}}"#);
 }

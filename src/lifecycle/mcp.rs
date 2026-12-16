@@ -1,5 +1,7 @@
 //! The MCP servers a turn's agent gets: those its profile uses on this
-//! project, enabled, with every secret they name set.
+//! project, enabled, with every secret they name set; or, while Wanaku is
+//! on, the one gateway entry through which it reaches every enabled HTTP
+//! server.
 //!
 //! A turn takes the servers as they are when it starts, so a server added,
 //! changed or disabled on the page counts from the next turn on, also in a
@@ -9,60 +11,197 @@
 use super::{Job, Resolved, Services};
 use crate::{
     agent::Agent,
-    mcp::{McpLaunch, active_servers},
+    mcp::{McpLaunch, McpServerSpec, McpSet, McpTransport, active_servers},
     process,
+    settings::WanakuSettings,
+    wanaku,
 };
 use anyhow::Result;
 use serde_json::json;
+use std::collections::BTreeMap;
 
-/// The servers a profile's turn starts, and why each other one it names is
-/// left out.
+/// A server's headers, by name.
+type Headers = BTreeMap<String, String>;
+/// The headers the gateway entry sends, by lowercase name: the name as
+/// written, the value, and the server that sends it.
+type Sent = BTreeMap<String, (String, String, String)>;
+
+/// The servers a turn starts, and why each other one it names is left out.
 #[derive(Debug, Default)]
 pub struct McpChoice {
-    pub launches: Vec<McpLaunch>,
+    pub set: McpSet,
     /// `(server, reason)`: gone servers and disabled ones are not listed.
     pub left_out: Vec<(String, String)>,
+    /// The servers the turn reaches through Wanaku's gateway; empty while
+    /// Wanaku is off.
+    pub through_gateway: Vec<String>,
 }
 
 impl Services {
-    /// The servers for a turn of `resolved` on `repo`; `None` when it is not
-    /// a profile, and the CLI keeps whatever its own configuration has. A
-    /// server that names a secret that is not set, or that `agent`'s driver
-    /// cannot start, is left out; the turn goes on without it.
+    /// The servers for a turn of `resolved` on `repo`. While Wanaku is on,
+    /// that is its gateway, for every turn ([`Self::gateway_choice`]).
+    /// Otherwise it is the profile's servers, and `None` when the turn has no
+    /// profile: the CLI keeps whatever its own configuration has. A server
+    /// that names a secret that is not set, or that `agent`'s driver cannot
+    /// start, is left out; the turn goes on without it.
     pub fn mcp_choice(
         &self,
         resolved: &Resolved,
         agent: &Agent,
         repo: &str,
     ) -> Result<Option<McpChoice>> {
+        if let Some(wanaku) = self.settings.daemon.wanaku.on() {
+            return self.gateway_choice(wanaku, resolved, agent);
+        }
         let (Some(profile), Some(role)) = (&resolved.profile, &resolved.role) else {
             return Ok(None);
         };
-        let mut choice = McpChoice::default();
-        for id in active_servers(&role.mcp_servers, &profile.mcp_servers, repo) {
+        let ids = active_servers(&role.mcp_servers, &profile.mcp_servers, repo);
+        self.profile_choice(ids, agent).map(Some)
+    }
+
+    /// The servers `ids` of a profile, exactly.
+    fn profile_choice(&self, ids: Vec<String>, agent: &Agent) -> Result<McpChoice> {
+        let mut choice = McpChoice {
+            set: McpSet {
+                exclusive: true,
+                ..McpSet::default()
+            },
+            ..McpChoice::default()
+        };
+        for id in ids {
             let Some(server) = self.store.mcp_server(&id)? else {
                 continue;
             };
             if !server.spec.enabled {
                 continue;
             }
-            let missing = server.spec.missing(&|n| process::env_var(n).is_some());
-            if let Some(name) = missing.first() {
-                choice
-                    .left_out
-                    .push((id, format!("the secret {name} is not set")));
+            if let Some(why) = missing_secret(&server.spec) {
+                choice.left_out.push((id, why));
                 continue;
             }
-            choice.launches.push(McpLaunch {
+            choice.set.launches.push(McpLaunch {
                 key: id,
                 spec: server.spec,
             });
         }
-        for (key, why) in agent.mcp(&choice.launches).skipped {
-            choice.launches.retain(|l| l.key != key);
+        for (key, why) in agent.mcp(&choice.set).skipped {
+            choice.set.launches.retain(|l| l.key != key);
             choice.left_out.push((key, why));
         }
-        Ok(Some(choice))
+        Ok(choice)
+    }
+
+    /// While Wanaku is on, a turn gets one entry, the gateway, whatever its
+    /// profile: Wanaku forwards every enabled HTTP server. The entry carries
+    /// the servers' headers, which Wanaku passes on to each server's calls.
+    /// A server is left out when Wanaku cannot forward it (stdio), when a
+    /// secret it names is not set, when the CLI cannot send its headers, or
+    /// when another server sends a header of the same name with another
+    /// value. A turn with a profile gets only the gateway; one without keeps
+    /// the CLI's own servers too. `None` for a runtime that takes no servers
+    /// from Amaru, in a turn without a profile, as before Wanaku.
+    fn gateway_choice(
+        &self,
+        wanaku: &WanakuSettings,
+        resolved: &Resolved,
+        agent: &Agent,
+    ) -> Result<Option<McpChoice>> {
+        let exclusive = resolved.profile.is_some() && resolved.role.is_some();
+        let gateway = |headers: BTreeMap<String, String>| McpSet {
+            launches: vec![gateway_launch(wanaku, headers)],
+            exclusive,
+        };
+        let mut choice = McpChoice::default();
+        let mut sent = Sent::new();
+        for server in self.store.mcp_servers()? {
+            let id = server.id;
+            if !server.spec.enabled {
+                continue;
+            }
+            let takes = |headers: &Headers| {
+                let skipped = agent.mcp(&gateway(headers.clone())).skipped;
+                skipped.into_iter().next().map(|(_, why)| why)
+            };
+            if let Some(why) = gateway_refusal(&server.spec, &sent, &takes) {
+                choice.left_out.push((id, why));
+                continue;
+            }
+            for (name, value) in server.spec.headers {
+                sent.insert(name.to_lowercase(), (name, value, id.clone()));
+            }
+            choice.through_gateway.push(id);
+        }
+        let headers = sent.into_values().map(|(n, v, _)| (n, v)).collect();
+        choice.set = gateway(headers);
+        Ok(runtime_takes(choice, agent))
+    }
+}
+
+/// `choice`, if `agent`'s runtime takes the gateway. One that takes no MCP
+/// server from Amaru (IBM Bob) gets none: in a turn with a profile it says
+/// why; one without keeps its own configuration (`None`), as before Wanaku.
+fn runtime_takes(mut choice: McpChoice, agent: &Agent) -> Option<McpChoice> {
+    if let Some((key, why)) = agent.mcp(&choice.set).skipped.into_iter().next() {
+        if !choice.set.exclusive {
+            return None;
+        }
+        choice.set.launches.clear();
+        choice.through_gateway.clear();
+        choice.left_out.push((key, why));
+    }
+    Some(choice)
+}
+
+/// Why a server is left out for a secret it names, if one is not set.
+fn missing_secret(spec: &McpServerSpec) -> Option<String> {
+    let missing = spec.missing(&|n| process::env_var(n).is_some());
+    missing
+        .first()
+        .map(|name| format!("the secret {name} is not set"))
+}
+
+/// Why `spec` cannot reach agents through the gateway, if it cannot: Wanaku
+/// cannot forward it, a secret it names is not set, the CLI refuses its
+/// headers (`refusal`), or they clash with those already `sent`.
+fn gateway_refusal(
+    spec: &McpServerSpec,
+    sent: &Sent,
+    refusal: &dyn Fn(&Headers) -> Option<String>,
+) -> Option<String> {
+    if let Some(why) = wanaku::unsupported(spec) {
+        return Some(why.to_owned());
+    }
+    missing_secret(spec)
+        .or_else(|| refusal(&spec.headers))
+        .or_else(|| header_clash(spec, sent))
+}
+
+/// Why a server's headers cannot join those already `sent` to the gateway:
+/// one name, two values.
+fn header_clash(spec: &McpServerSpec, sent: &Sent) -> Option<String> {
+    spec.headers.iter().find_map(|(name, value)| {
+        let (_, other_value, other) = sent.get(&name.to_lowercase())?;
+        (other_value != value).then(|| {
+            format!(
+                "its header {name} differs from the one {other} sends, and both go through Wanaku's one entry"
+            )
+        })
+    })
+}
+
+/// The gateway entry: Wanaku's namespace endpoint, with `headers`.
+pub fn gateway_launch(wanaku: &WanakuSettings, headers: BTreeMap<String, String>) -> McpLaunch {
+    McpLaunch {
+        key: wanaku::GATEWAY_KEY.to_owned(),
+        spec: McpServerSpec {
+            name: "Wanaku".to_owned(),
+            description: "Amaru's MCP servers, through the Wanaku gateway".to_owned(),
+            transport: McpTransport::Http,
+            url: wanaku.gateway_url(),
+            headers,
+            ..McpServerSpec::default()
+        },
     }
 }
 
@@ -74,7 +213,7 @@ impl Job<'_> {
         agent_name: &str,
         agent: &Agent,
         session: Option<&str>,
-    ) -> Result<Option<Vec<McpLaunch>>> {
+    ) -> Result<Option<McpSet>> {
         let resolved = self.resolved(agent_name, session)?;
         let Some(choice) = self.svc.mcp_choice(&resolved, agent, &self.project.repo)? else {
             return Ok(None);
@@ -82,14 +221,15 @@ impl Job<'_> {
         for (key, why) in &choice.left_out {
             self.mcp_failed(key, why);
         }
-        if !choice.launches.is_empty() {
-            let keys: Vec<&str> = choice.launches.iter().map(|l| l.key.as_str()).collect();
-            self.note_event(
-                "MCP_SERVERS",
-                &json!({ "agent": agent_name, "servers": keys }),
-            );
+        if !choice.set.launches.is_empty() {
+            let keys: Vec<&str> = choice.set.launches.iter().map(|l| l.key.as_str()).collect();
+            let mut payload = json!({ "agent": agent_name, "servers": keys });
+            if !choice.through_gateway.is_empty() {
+                payload["through_gateway"] = json!(choice.through_gateway);
+            }
+            self.note_event("MCP_SERVERS", &payload);
         }
-        Ok(Some(choice.launches))
+        Ok(Some(choice.set))
     }
 
     fn mcp_failed(&self, server: &str, reason: &str) {

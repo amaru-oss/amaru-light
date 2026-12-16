@@ -259,7 +259,7 @@ fn reload_on_hangup(live: Arc<Live>, config: Option<PathBuf>) -> Result<()> {
 }
 
 /// Run the scheduler, and with `web` the web page, until the scheduler is
-/// done or Ctrl-C is pressed.
+/// done, or Ctrl-C is pressed or SIGTERM comes.
 async fn run(live: Arc<Live>, intake: Intake, web: bool) -> Result<()> {
     prepare_guard(&live).await;
     let svc = live.current();
@@ -277,14 +277,9 @@ async fn run(live: Arc<Live>, intake: Intake, web: bool) -> Result<()> {
     if failed > 0 {
         eprintln!("agent setup: {failed} step(s) failed; they run again at the next start");
     }
+    reconcile_wanaku(&svc);
     start_cron(Arc::clone(&live), stop_rx.clone());
-    let ctrl_c = stop.clone();
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            eprintln!("stopping; unfinished tickets resume on the next start");
-            let _ = ctrl_c.send(true);
-        }
-    });
+    stop_on_signal(stop.clone())?;
     let result = Box::pin(Arc::new(Scheduler::live(live, intake)).run(stop_rx)).await;
     let _ = stop.send(true);
     if let Some(server) = server {
@@ -292,6 +287,35 @@ async fn run(live: Arc<Live>, intake: Intake, web: bool) -> Result<()> {
         let _ = server.await;
     }
     result
+}
+
+/// Put Wanaku's forwards in step with the MCP servers, while Wanaku is on;
+/// no turn waits for it.
+fn reconcile_wanaku(svc: &Services) {
+    if let Some(wanaku) = svc.settings.daemon.wanaku.on() {
+        let store = Arc::clone(&svc.store);
+        tokio::spawn(amaru_light::wanaku::reconcile_at_start(
+            wanaku.clone(),
+            store,
+        ));
+    }
+}
+
+/// Stop on Ctrl-C, or on SIGTERM from the container's entrypoint or
+/// `podman stop`.
+fn stop_on_signal(stop: watch::Sender<bool>) -> Result<()> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::spawn(async move {
+        let stopped = tokio::select! {
+            r = tokio::signal::ctrl_c() => r.is_ok(),
+            r = terminate.recv() => r.is_some(),
+        };
+        if stopped {
+            eprintln!("stopping; unfinished tickets resume on the next start");
+            let _ = stop.send(true);
+        }
+    });
+    Ok(())
 }
 
 fn start_cron(live: Arc<amaru_light::live::Live>, stop: watch::Receiver<bool>) {

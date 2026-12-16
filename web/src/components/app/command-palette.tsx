@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { FolderGit2, Plus } from 'lucide-react'
+import { ExternalLink, FolderGit2, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import {
@@ -14,7 +14,7 @@ import {
 import { overlayClass } from '@/components/ui/dialog'
 import { infoQuery, ticketPageQuery } from '@/lib/api/queries'
 import { useTheme } from '@/lib/theme'
-import { NAV } from './nav'
+import { isLink, navItems } from './nav'
 import { useShell } from './shell-context'
 import { StateBadge } from './state-badge'
 import { THEMES } from './theme-toggle'
@@ -72,20 +72,27 @@ export function CommandPalette({
                 </CommandItem>
               </CommandGroup>
               <CommandGroup heading="Pages">
-                {NAV.map(({ to, label, icon: Icon, description }) => (
-                  <CommandItem
-                    key={to}
-                    value={`page ${label}`}
-                    keywords={[description]}
-                    onSelect={() => run(() => void navigate({ to }))}
-                  >
-                    <Icon />
-                    {label}
-                    <span className="ml-auto truncate text-label text-muted-foreground">
-                      {description}
-                    </span>
-                  </CommandItem>
-                ))}
+                {navItems(info?.wanaku).map((item) => {
+                  const Icon = item.icon
+                  const go = isLink(item)
+                    ? () => void window.open(item.href, '_blank', 'noreferrer')
+                    : () => void navigate({ to: item.to })
+                  return (
+                    <CommandItem
+                      key={item.label}
+                      value={`page ${item.label}`}
+                      keywords={[item.description]}
+                      onSelect={() => run(go)}
+                    >
+                      <Icon />
+                      {item.label}
+                      {isLink(item) ? <ExternalLink aria-label="opens in a new tab" /> : null}
+                      <span className="ml-auto truncate text-label text-muted-foreground">
+                        {item.description}
+                      </span>
+                    </CommandItem>
+                  )
+                })}
               </CommandGroup>
               {info?.projects.length ? (
                 <CommandGroup heading="Projects">

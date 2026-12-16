@@ -6,11 +6,11 @@ import {
   Settings,
   Bot,
   FolderGit2,
+  ShieldCheck,
   type LucideIcon,
 } from 'lucide-react'
 
-export interface NavItem {
-  to: '/' | '/projects' | '/agents' | '/costs' | '/cron' | '/disk' | '/settings'
+interface NavBase {
   label: string
   icon: LucideIcon
   description: string
@@ -18,7 +18,23 @@ export interface NavItem {
   foot?: boolean
 }
 
-export const NAV: NavItem[] = [
+/** A page of this web interface. */
+export interface NavPage extends NavBase {
+  to: '/' | '/projects' | '/agents' | '/costs' | '/cron' | '/disk' | '/settings'
+}
+
+/** A page elsewhere, opened in a new tab: the CSP keeps it out of a frame. */
+export interface NavLink extends NavBase {
+  href: string
+}
+
+export type NavItem = NavPage | NavLink
+
+export function isLink(item: NavItem): item is NavLink {
+  return 'href' in item
+}
+
+export const NAV: NavPage[] = [
   { to: '/', label: 'Tickets', icon: ListTodo, description: 'Issues the daemon works on' },
   {
     to: '/projects',
@@ -43,3 +59,19 @@ export const NAV: NavItem[] = [
     foot: true,
   },
 ]
+
+/**
+ * The pages, with the links the daemon reports after them: Wanaku's Admin
+ * UI while Wanaku is on.
+ */
+export function navItems(wanaku: { ui_url: string } | null | undefined): NavItem[] {
+  if (!wanaku) return NAV
+  const link: NavLink = {
+    href: wanaku.ui_url,
+    label: 'Wanaku',
+    icon: ShieldCheck,
+    description: 'MCP gateway and audit log, in a new tab',
+  }
+  const main = NAV.filter((n) => !n.foot)
+  return [...main, link, ...NAV.filter((n) => n.foot)]
+}

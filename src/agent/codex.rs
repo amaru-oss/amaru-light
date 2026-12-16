@@ -1,7 +1,7 @@
 //! Codex: `codex exec --json`, resumed with `codex exec resume <id>`.
 
 use super::{AgentEvent, Driver, Turn, TurnResult};
-use crate::mcp::{McpArgs, McpLaunch};
+use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
 
@@ -50,8 +50,8 @@ impl Driver for Codex {
         args
     }
 
-    fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
-        super::mcp::codex(servers)
+    fn mcp(&self, set: &McpSet) -> McpArgs {
+        super::mcp::codex(&set.launches)
     }
 
     fn parse(&self, line: &str, result: &mut TurnResult) -> Vec<AgentEvent> {

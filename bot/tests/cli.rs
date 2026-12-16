@@ -130,6 +130,20 @@ fn configured() -> (Fake, u16, TcpListener) {
     (fake, first, held)
 }
 
+/// The host port recorded for the bot's Wanaku Admin UI.
+fn wanaku_port(fake: &Fake, bot: &str) -> u16 {
+    let ports = fake.read("state/ports");
+    let entry = format!("{bot}:wanaku ");
+    let port: u16 = ports
+        .lines()
+        .find_map(|l| l.strip_prefix(entry.as_str()))
+        .unwrap_or_else(|| panic!("{ports}"))
+        .parse()
+        .unwrap();
+    assert!(port >= 18080, "{ports}");
+    port
+}
+
 /// The first line `run` (or `restart`) prints.
 fn started(fake: &Fake, args: &[&str]) -> String {
     first_line(&fake.ok(args)).to_string()
@@ -158,12 +172,18 @@ fn run_passes_the_bot_what_it_needs() {
     assert!(out.contains("\nWeb token: made-web-token\n"), "{out}");
     let env = fake.read("env.amaru-light-midnight-saci");
     assert!(env.contains(&format!("GH_TOKEN={TOKEN}\n")), "{env}");
+    // Wanaku's Admin UI gets a port of its own, on the loopback only.
+    let wanaku = wanaku_port(&fake, "midnight-saci");
+    let ui = format!("http://127.0.0.1:{wanaku}/");
+    assert!(out.contains(&format!("\nWanaku Admin UI: {ui}\n")), "{out}");
     let expected = format!(
-        "run --rm -d --init --name amaru-light-midnight-saci --label amaru-bot.bot=midnight-saci \
-         --label amaru-bot.port={first} -p 127.0.0.1:{first}:8765 -e GH_TOKEN -e AMARU_WEB_TOKEN \
-         -v amaru-light-midnight-saci:/home/amaru:U {image}"
+        "run --rm -d --init --stop-timeout 30 --name amaru-light-midnight-saci \
+         --label amaru-bot.bot=midnight-saci --label amaru-bot.port={first} \
+         -p 127.0.0.1:{first}:8765 -p 127.0.0.1:{wanaku}:8080 -e AMARU_WANAKU_UI_URL={ui} \
+         -e GH_TOKEN -e AMARU_WEB_TOKEN -v amaru-light-midnight-saci:/home/amaru:U {image}"
     );
-    assert!(fake.read("argv").contains(&expected));
+    let argv = fake.read("argv");
+    assert!(argv.contains(&expected), "{argv}");
     let again = fake.ok(&["run", "midnight-saci"]);
     assert_eq!(
         again.trim(),
@@ -215,7 +235,15 @@ fn forget_releases_a_stopped_bots_port() {
     );
     fake.ok(&["forget", "wanaku"]);
     let ports = fake.read("state/ports");
-    assert!(!ports.contains("wanaku ") && ports.contains(&format!("midnight-saci {first}\n")));
+    // Both of its ports, the web page's and Wanaku's; the other bot keeps its own.
+    assert!(
+        !ports
+            .lines()
+            .any(|l| l.starts_with("wanaku ") || l.starts_with("wanaku:wanaku "))
+            && ports.contains(&format!("midnight-saci {first}\n"))
+            && ports.contains("midnight-saci:wanaku "),
+        "{ports}"
+    );
 }
 
 #[test]

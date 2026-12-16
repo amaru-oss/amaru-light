@@ -135,7 +135,8 @@ profile switches one of its role's off or adds one, for every project or
 one. A server is stdio (a command) or HTTP (a URL); a value names a secret
 as `${NAME}`. Only a turn under a profile gets servers: the enabled ones
 it uses on the project (`Services::mcp_choice` in `src/lifecycle/mcp.rs`),
-cron agent jobs included. With Claude Code those are exactly its servers
+cron agent jobs included (while Wanaku is on, every turn gets its gateway
+instead: see below). With Claude Code those are exactly its servers
 (`--strict-mcp-config`, even when the list is empty), so a profile no
 longer gets the servers of the account's own Claude settings; Codex and
 OpenCode merge them over their own configuration. A turn of a runtime name
@@ -164,6 +165,53 @@ servers Amaru can set up; mcpcatalog.dev has no API, so the page links to
 it and reads a pasted install line, URL or `mcpServers` JSON in the
 browser (`web/src/lib/mcp-import.ts`). Plain `http://` is accepted only
 for a host that is this machine (`localhost`, `127.0.0.1`, `[::1]`).
+
+#### Wanaku, the MCP gateway
+
+The container runs Wanaku (<https://github.com/wanaku-ai/wanaku>), a
+governed MCP proxy that records every call in its audit log, next to the
+daemon (`packaging/container-entrypoint.sh`, with `packaging/wanaku.yaml`,
+or `/config/wanaku.yaml` when one is mounted). The entrypoint starts it
+before the daemon, waits for `GET :8080/healthz`, and sets
+`AMARU_WANAKU=1`, which turns on `wanaku.enabled` (off by default outside
+the container); `AMARU_WANAKU=0` keeps Wanaku from starting and turns it off
+in the daemon too. While Wanaku is on (`src/wanaku.rs`):
+
+- Every enabled HTTP server is a Wanaku forward, named by its id, in one
+  namespace (`wanaku.namespace`, `amaru`), labelled `managed-by=amaru`. The
+  web API registers a server's forward when it is created, changed or
+  enabled, and removes it when it is disabled or deleted; the daemon
+  reconciles them all when it starts. Amaru removes only forwards with its
+  label, and refuses to replace one of the same name that it did not make.
+  A replacement whose discovery fails is put in place anyway, so that the
+  forward follows the store and says why it is unavailable.
+- Every turn on Claude Code, Codex or OpenCode, with a profile or not, gets
+  one MCP entry, `wanaku`, at `<wanaku.mcp_url>/<namespace>/mcp`
+  (`Services::gateway_choice`), in place of the servers' own addresses: the
+  role and profile links no longer limit which tools a turn sees. A turn
+  with a profile gets only the gateway (`--strict-mcp-config`); one without
+  keeps the CLI's own servers next to it.
+- Credentials stay in Amaru. The entry carries the headers of every server,
+  with their `${NAME}` references, and each forward's
+  `wanaku.forward_headers` label passes its own on to its calls. A server
+  that sends a header another one sends with another value is left out.
+  Wanaku's own discovery request carries no header.
+- Stdio servers, and servers with a secret in their URL, are neither
+  forwards nor given to agents: each is left out with `MCP_SERVER_FAILED`,
+  and the page says so. Nothing falls back to direct connections while
+  Wanaku is down, which would skip the audit: Claude Code reports the
+  gateway failed, which becomes `MCP_SERVER_FAILED`.
+- IBM Bob takes no MCP servers from Amaru, with Wanaku or without.
+- The server pages show each forward's state (`gateway` in
+  `/api/mcp-servers`, read with one `GET /api/v1/forwards`), and the page
+  links to the Admin UI (`ui_url` in `/api/info`, opened in a new tab: the
+  CSP blocks frames). The management API has no authentication: publish
+  port 8080 on the host's loopback only.
+
+The entrypoint supervises both processes: a stop signal reaches both (the
+daemon stops on SIGTERM as on Ctrl-C; Wanaku saves its state, which takes up
+to 10 s), the container ends with the daemon, and a Wanaku that exits is
+logged and started again.
 
 Each step has a wall-clock budget (`step_timeout`) and an idle timeout. A
 turn of the ticket's own session that exhausts `step_timeout` is resumed
@@ -511,7 +559,7 @@ project's Workflows tab, and a live monitor for each run.
 | `diagnostics.rs` | The checks `amaru doctor` prints and the setup shows |
 | `guard.rs` | Running the prompt guard on untrusted text |
 | `agents.rs`, `db/agents.rs`, `lifecycle/profile.rs` | Roles, versioned resources, agent profiles and accounts; what a profile adds to a turn |
-| `mcp.rs`, `mcp/`, `db/mcp.rs`, `agent/mcp.rs`, `lifecycle/mcp.rs` | MCP servers: the spec and secret references, the catalog, the test, the store, each CLI's configuration and the servers of a turn |
+| `mcp.rs`, `mcp/`, `db/mcp.rs`, `agent/mcp.rs`, `lifecycle/mcp.rs`, `wanaku.rs` | MCP servers: the spec and secret references, the catalog, the test, the store, each CLI's configuration, the servers of a turn, and the Wanaku forwards and gateway |
 | `web/` | The web page and its JSON API: the setup (`/api/setup`), projects, runtimes, policy, secrets, accounts, roles, resources, profiles, MCP servers and their catalog, workflows, runs and requests under `/api/...`, the disk page; the first-start token (`web/token.rs`) |
 | `login.rs`, `setup.rs`, `install.rs` | Signing agent CLIs in, running their setup steps, installing them |
 | `init.rs` | Process 1 in a container: reaping orphaned processes |

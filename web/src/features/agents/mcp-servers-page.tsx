@@ -1,22 +1,32 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { BookMarked, ExternalLink, Globe, Plug, Plus, Search, Terminal } from 'lucide-react'
+import {
+  BookMarked,
+  ExternalLink,
+  Globe,
+  Plug,
+  Plus,
+  Search,
+  ShieldCheck,
+  Terminal,
+} from 'lucide-react'
 import { useState } from 'react'
-import { EmptyState, ErrorState } from '@/components/app/page'
+import { Callout, EmptyState, ErrorState } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { mcpServersQuery } from '@/lib/api/queries'
+import { infoQuery, mcpServersQuery } from '@/lib/api/queries'
 import type { McpServer } from '@/lib/api/types'
-import { MCP_CATALOG_URL, address, serverStatus } from '@/lib/mcp'
+import { MCP_CATALOG_URL, address, gatewayStatus, serverStatus } from '@/lib/mcp'
 import { McpCatalogDialog } from './mcp-catalog-dialog'
 import { McpServerDialog } from './mcp-server-dialog'
 
 function Row({ server: s }: { server: McpServer }) {
   const Icon = s.transport === 'http' ? Globe : Terminal
   const status = serverStatus(s)
+  const gateway = gatewayStatus(s)
   return (
     <li className="border-b border-border last:border-b-0">
       <Link
@@ -34,6 +44,7 @@ function Row({ server: s }: { server: McpServer }) {
         <Badge tone="muted">{s.transport === 'http' ? 'HTTP' : 'stdio'}</Badge>
         <Badge tone={s.catalog ? 'primary' : 'neutral'}>{s.catalog ? 'Catalog' : 'Custom'}</Badge>
         <Badge tone={status.tone}>{status.label}</Badge>
+        {gateway ? <Badge tone={gateway.tone}>{gateway.label}</Badge> : null}
         <span className="hidden w-48 truncate text-right text-label font-normal text-muted-foreground md:block">
           {s.used_by.length ? s.used_by.join(', ') : 'Not used'}
         </span>
@@ -51,6 +62,7 @@ export function McpServersPage({
   onQuery: (query: string) => void
 }) {
   const servers = useQuery(mcpServersQuery)
+  const wanaku = useQuery(infoQuery).data?.wanaku
   const [dialog, setDialog] = useState<'catalog' | 'custom' | null>(null)
   const needle = query.trim().toLowerCase()
   const shown = servers.data?.filter(
@@ -78,6 +90,15 @@ export function McpServersPage({
   )
   return (
     <div className="flex flex-col gap-4">
+      {wanaku ? (
+        <Callout icon={ShieldCheck} title="Agents reach these servers through Wanaku">
+          Every agent gets every enabled HTTP server, whatever its role, and Wanaku records each
+          call. Stdio servers reach no agent while Wanaku is on.{' '}
+          <a href={wanaku.ui_url} target="_blank" rel="noreferrer" className="underline">
+            Open the Wanaku Admin UI
+          </a>
+        </Callout>
+      ) : null}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="relative w-64">
           <Search

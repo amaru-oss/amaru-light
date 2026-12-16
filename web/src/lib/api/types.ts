@@ -239,6 +239,15 @@ export interface GuardSettings {
   timeout: string
 }
 
+/** Wanaku, the MCP gateway every agent reaches its MCP servers through. */
+export interface WanakuSettings {
+  enabled: boolean
+  api_url: string
+  mcp_url: string
+  ui_url: string
+  namespace: string
+}
+
 export interface DaemonSettings {
   state_dir: string
   poll_interval: string
@@ -247,6 +256,7 @@ export interface DaemonSettings {
   bot_login: string | null
   web: { enabled: boolean; listen: string }
   guard: GuardSettings
+  wanaku: WanakuSettings
   agents: Record<string, AgentConfig>
 }
 
@@ -303,6 +313,8 @@ export interface Info {
   sources: Sources
   /** The page should lead to the setup. */
   setup_needed: boolean
+  /** While Wanaku is on: where its Admin UI is, for the link. */
+  wanaku: { ui_url: string } | null
 }
 
 export interface Claimed {
@@ -508,8 +520,21 @@ export interface McpServer extends McpServerSpec {
   used_by: string[]
   /** Secrets it names that are not set: it does not start until they are. */
   missing_secrets: string[]
+  /** While Wanaku is on: how the server reaches agents through it. */
+  gateway?: McpGateway
   created_at: string
   updated_at: string
+}
+
+/**
+ * How a server reaches agents while Wanaku is on. `unsupported`: Wanaku
+ * cannot forward it (stdio); `unknown`: Wanaku did not answer; `missing`: it
+ * has no forward yet; `unavailable`: Wanaku could not list its tools.
+ */
+export interface McpGateway {
+  state: 'disabled' | 'unsupported' | 'unknown' | 'missing' | 'available' | 'unavailable'
+  /** Why, or the tools Wanaku skipped because another server has their names. */
+  message?: string | null
 }
 
 export interface McpCatalogSecret {

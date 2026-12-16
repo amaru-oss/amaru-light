@@ -11,7 +11,7 @@ pub mod mcp;
 mod opencode;
 
 use crate::{
-    mcp::{McpArgs, McpLaunch},
+    mcp::{McpArgs, McpSet},
     process::{self, Cancel, Exit, Spec},
     settings::{AgentSettings, DriverKind},
 };
@@ -24,9 +24,9 @@ pub struct Turn<'a> {
     pub prompt: &'a str,
     /// Resume this session instead of starting a new one.
     pub session: Option<&'a str>,
-    /// The MCP servers of the turn's profile, exactly; `None` leaves the
-    /// CLI with whatever its own configuration has.
-    pub mcp: Option<&'a [McpLaunch]>,
+    /// The turn's MCP servers: its profile's, or Wanaku's gateway; `None`
+    /// leaves the CLI with whatever its own configuration has.
+    pub mcp: Option<&'a McpSet>,
 }
 
 /// What the agent reported while it worked.
@@ -104,8 +104,11 @@ pub trait Driver: Send + Sync {
     }
     /// What the CLI needs for `servers`. The driver's `args` adds the
     /// arguments; the turn sets the variables and writes the files.
-    fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
-        mcp::unsupported(servers, "this runtime takes no MCP servers from Amaru")
+    fn mcp(&self, set: &McpSet) -> McpArgs {
+        mcp::unsupported(
+            &set.launches,
+            "this runtime takes no MCP servers from Amaru",
+        )
     }
 }
 
@@ -150,8 +153,8 @@ impl Agent {
     }
 
     /// What the CLI gets for `servers`, and the servers it cannot take.
-    pub fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
-        self.driver.mcp(servers)
+    pub fn mcp(&self, set: &McpSet) -> McpArgs {
+        self.driver.mcp(set)
     }
 
     /// The process of a turn, and the MCP files it reads.
@@ -333,8 +336,8 @@ mod tests {
 
     /// The environment of a turn of `settings` with one HTTP MCP server.
     fn env_with_a_server(settings: AgentSettings) -> BTreeMap<String, String> {
-        use crate::mcp::{McpLaunch, McpServerSpec, McpTransport};
-        let servers = [McpLaunch {
+        use crate::mcp::{McpLaunch, McpServerSpec, McpSet, McpTransport};
+        let launches = vec![McpLaunch {
             key: "docs".into(),
             spec: McpServerSpec {
                 name: "docs".into(),
@@ -343,6 +346,10 @@ mod tests {
                 ..McpServerSpec::default()
             },
         }];
+        let servers = McpSet {
+            launches,
+            exclusive: true,
+        };
         let dir = tempfile::tempdir().unwrap();
         let turn = Turn {
             prompt: "x",
