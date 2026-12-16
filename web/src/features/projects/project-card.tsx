@@ -268,6 +268,9 @@ function Review({ project: p }: { project: Project }) {
       <Setting name="Reaction" yaml="review.reaction">
         {reactionLabel(r.reaction)}
       </Setting>
+      <Setting name="Re-requests review" yaml="review.rerequest">
+        <YesNo value={r.rerequest} yes="Yes" no="No" />
+      </Setting>
     </Section>
   )
 }

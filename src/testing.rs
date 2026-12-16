@@ -163,8 +163,17 @@ pub struct ForgeState {
     /// When set, `resolve_thread` fails with it, as GitHub does when the bot
     /// may not resolve a thread.
     pub resolve_thread_error: Option<String>,
+    /// When set, `request_review` fails with it, as GitHub does when the bot
+    /// has no write or triage access to request reviewers.
+    pub request_review_error: Option<String>,
     /// Feedback ids reacted to, in order.
     pub reactions: Vec<String>,
+    /// Review re-requests made, as `(pr_number, logins)`, in order.
+    pub requested_reviewers: Vec<(u64, Vec<String>)>,
+    /// The login the forge reports as each pull request's author, so a test
+    /// can exercise the babysit case where the author is a person. Empty by
+    /// default, which means no author filter.
+    pub pr_author: String,
     /// Like `GitHub::with_pull_requests`: `issue()` takes pull request
     /// numbers too. Without it, it refuses them as GitHub's adapter does.
     pub pull_requests: bool,
@@ -309,15 +318,20 @@ impl FakeForge {
         })
     }
     fn pr_for(&self, index: usize) -> PullRequest {
-        let PrState {
-            ending, mergeable, ..
-        } = self.state().pr_states[index].clone();
+        let (ending, mergeable, author) = {
+            let state = self.state();
+            let PrState {
+                ending, mergeable, ..
+            } = state.pr_states[index].clone();
+            (ending, mergeable, state.pr_author.clone())
+        };
         let merged = ending == Ending::Merged;
         PullRequest {
             number: 100 + index as u64,
             url: format!("https://example.com/pr/{}", 100 + index),
             open: ending == Ending::Open,
             merged,
+            author,
             head_sha: "abc".into(),
             head_ref: format!("pr-{}", 100 + index),
             head_repo: "me/app".into(),
@@ -536,6 +550,14 @@ impl Forge for FakeForge {
             "Resource not accessible by integration"
         );
         state.reactions.push(to.id.clone());
+        Ok(())
+    }
+    async fn request_review(&self, _: &str, pr: u64, reviewers: &[String]) -> Result<()> {
+        let mut state = self.state();
+        if let Some(error) = &state.request_review_error {
+            bail!("{error}");
+        }
+        state.requested_reviewers.push((pr, reviewers.to_vec()));
         Ok(())
     }
     async fn retarget_pr(&self, _: &str, pr_number: u64, new_base: &str) -> Result<()> {

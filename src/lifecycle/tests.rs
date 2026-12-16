@@ -231,6 +231,132 @@ async fn addresses_review_feedback_from_allowed_reviewers_only() {
 }
 
 #[tokio::test]
+async fn rerequests_the_reviewer_whose_feedback_was_addressed() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let pr = ticket.pr_number.unwrap();
+    assert_eq!(
+        fake.forge.state().requested_reviewers,
+        [(pr, vec!["me".to_owned()])]
+    );
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    assert!(events.iter().any(|e| e.kind == "REVIEW_REREQUESTED"));
+}
+
+#[tokio::test]
+async fn does_not_rerequest_an_author_whose_item_went_unanswered() {
+    // Two reviewers' items; the agent only replies to `line-7` (me's), so the
+    // other reviewer, whose item went unanswered, is not asked to look again.
+    let fake = Fake::with_project("", "review: {reviewers: [me, other]}\n").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    fake.forge.add_feedback(feedback("line-8", "other"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let pr = ticket.pr_number.unwrap();
+    assert_eq!(
+        fake.forge.state().requested_reviewers,
+        [(pr, vec!["me".to_owned()])]
+    );
+}
+
+#[tokio::test]
+async fn does_not_rerequest_the_pr_author_or_a_bot() {
+    // Babysit shape: the pull request's author is `me`, and a bot also left an
+    // answered comment. Neither is re-requested, so no call is made.
+    let fake = Fake::with_project("", "review: {reviewers: [me, \"coderabbitai[bot]\"]}\n").await;
+    fake.forge.state().pr_author = "me".into();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    fake.forge
+        .add_feedback(bot_feedback("line-9", "coderabbitai[bot]"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(fake.forge.state().requested_reviewers.is_empty());
+}
+
+#[tokio::test]
+async fn does_not_rerequest_for_a_round_of_only_a_failing_check() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let mut check = feedback("check-1", "ci");
+    check.kind = FeedbackKind::FailedCheck;
+    fake.forge.add_feedback(check);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(fake.forge.state().requested_reviewers.is_empty());
+}
+
+#[tokio::test]
+async fn does_not_rerequest_when_turned_off() {
+    let fake = Fake::with_project("", "review: {reviewers: [me], rerequest: false}\n").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(fake.forge.state().requested_reviewers.is_empty());
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    assert!(!events.iter().any(|e| e.kind == "REVIEW_REREQUESTED"));
+}
+
+#[tokio::test]
+async fn goes_on_when_the_rerequest_is_refused() {
+    // A token without write or triage access cannot request reviewers: the
+    // round is still answered and the ticket reaches review, best-effort.
+    let fake = Fake::new("").await;
+    fake.forge.state().request_review_error = Some("Resource not accessible by integration".into());
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.handled_feedback, ["line-7"]);
+    assert!(fake.forge.state().requested_reviewers.is_empty());
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let skipped = events
+        .iter()
+        .find(|e| e.kind == "REVIEW_REREQUEST_SKIPPED")
+        .expect("a REVIEW_REREQUEST_SKIPPED event");
+    assert!(
+        skipped.payload["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Resource not accessible by integration"),
+        "{:?}",
+        skipped.payload
+    );
+}
+
+#[tokio::test]
+async fn never_rerequests_a_review_in_a_terminal_state() {
+    // `answer_review` runs only on publish, so a ticket whose pull request
+    // merged (DONE) never re-requests a review, even with feedback waiting:
+    // `poll_review` sees the merge first and finishes the ticket.
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    fake.forge.merge().await;
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::Done);
+    // Driving a terminal ticket again changes nothing.
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Done);
+    assert!(fake.forge.state().requested_reviewers.is_empty());
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    assert!(!events.iter().any(|e| e.kind == "REVIEW_REREQUESTED"));
+}
+
+#[tokio::test]
 async fn a_failed_thread_resolve_does_not_stop_the_round() {
     // GitHub refuses to resolve a thread the bot may not touch (babysit, a
     // carried-over review on a fork). The reply still goes out and the ticket
@@ -374,6 +500,7 @@ async fn a_dependency_with_an_external_pr_does_not_block() {
         url: "https://example.com/pr/50".into(),
         open: true,
         merged: false,
+        author: String::new(),
         head_sha: "ext".into(),
         head_ref: String::new(),
         head_repo: String::new(),
@@ -396,6 +523,7 @@ async fn a_fork_project_sees_an_external_pr_on_its_dependency() {
         url: "https://example.com/pr/50".into(),
         open: true,
         merged: false,
+        author: String::new(),
         head_sha: "ext".into(),
         head_ref: String::new(),
         head_repo: String::new(),
@@ -415,6 +543,7 @@ fn pr_50_for_issue_1(fake: &Fake) {
         url: "https://example.com/pr/50".into(),
         open: true,
         merged: false,
+        author: String::new(),
         head_sha: "ext".into(),
         head_ref: "fix-branch".into(),
         head_repo: "me/app".into(),
@@ -508,6 +637,7 @@ async fn existing_pr_from_fork_also_blocks_for_mode_choice() {
         url: "https://example.com/pr/50".into(),
         open: true,
         merged: false,
+        author: String::new(),
         head_sha: "ext".into(),
         head_ref: "fix".into(),
         head_repo: "stranger/app".into(),
@@ -589,6 +719,7 @@ async fn existing_pr_with_failing_push_check_still_blocks_for_mode() {
         url: "https://example.com/pr/50".into(),
         open: true,
         merged: false,
+        author: String::new(),
         head_sha: "ext".into(),
         head_ref: "fix".into(),
         head_repo: "stranger/app".into(),
@@ -635,12 +766,21 @@ fn feedback(id: &str, author: &str) -> Feedback {
         id: id.into(),
         kind: FeedbackKind::LineComment,
         author: author.into(),
+        author_is_bot: false,
         body: "please rename".into(),
         path: Some("feature.txt".into()),
         line: Some(1),
         node_id: Some(format!("node-{id}")),
         thread_node_id: Some(format!("PRRT-{id}")),
         on_pr: None,
+    }
+}
+
+/// Feedback from a bot account, such as `coderabbitai[bot]`.
+fn bot_feedback(id: &str, author: &str) -> Feedback {
+    Feedback {
+        author_is_bot: true,
+        ..feedback(id, author)
     }
 }
 
@@ -1164,6 +1304,7 @@ fn rebase_review() -> Feedback {
         id: "review-5".into(),
         kind: FeedbackKind::Review,
         author: "me".into(),
+        author_is_bot: false,
         body: "Rebase from main to solve conflict".into(),
         path: None,
         line: None,

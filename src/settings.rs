@@ -541,6 +541,9 @@ pub enum SelfReview {
     OtherAgent,
 }
 
+// The bools are independent on/off switches that map one-to-one to YAML keys;
+// an enum would not read naturally in the config, so the lint is allowed here.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewSettings {
@@ -563,6 +566,11 @@ pub struct ReviewSettings {
     /// The emoji put on each review and comment the agent picks up.
     #[serde(default)]
     pub reaction: Reaction,
+    /// Re-request a review from each person whose feedback was addressed, once
+    /// the round is pushed and answered. Turn it off for projects that prefer a
+    /// comment to a review request.
+    #[serde(default = "yes")]
+    pub rerequest: bool,
 }
 
 impl Default for ReviewSettings {
@@ -575,6 +583,7 @@ impl Default for ReviewSettings {
             max_rounds: default_review_rounds(),
             fix_ci: true,
             reaction: Reaction::default(),
+            rerequest: true,
         }
     }
 }
@@ -1034,6 +1043,7 @@ mod tests {
         assert_eq!(project.base_branch, "main");
         assert_eq!(project.review.self_review, SelfReview::Off);
         assert!(project.review.respond);
+        assert!(project.review.rerequest);
         assert_eq!(project.review.reaction, Reaction::ThumbsUp);
         assert_eq!(
             project.workspace.keep_blocked,

@@ -629,6 +629,7 @@ mod tests {
             url: String::new(),
             open: true,
             merged: false,
+            author: String::new(),
             head_sha: String::new(),
             head_ref: String::new(),
             head_repo: head_repo.to_owned(),
