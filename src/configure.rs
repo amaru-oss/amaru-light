@@ -11,7 +11,7 @@ use crate::{
     db::AgentScope,
     lifecycle::Services,
     scheduler::log,
-    settings::{AgentSettings, DriverKind, Policy, ProjectSettings},
+    settings::{AgentSettings, DriverKind, EndpointSettings, Policy, ProjectSettings},
 };
 use anyhow::{Result, bail};
 use serde::Deserialize;
@@ -53,6 +53,20 @@ pub struct RuntimeSpec {
     /// Left out on a change: the stored steps stay.
     #[serde(default)]
     pub setup: Option<Vec<Vec<String>>>,
+    /// The self-hosted endpoint of an OpenCode runtime. Left out on a
+    /// change, the stored one stays; `null` removes it.
+    #[serde(default, deserialize_with = "present")]
+    pub endpoint: Option<Option<Box<EndpointSettings>>>,
+}
+
+/// A field that is there, even as `null`: tells a left-out field from a
+/// cleared one.
+fn present<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(de).map(Some)
 }
 
 impl RuntimeSpec {
@@ -61,6 +75,7 @@ impl RuntimeSpec {
     pub fn over(mut self, stored: &AgentSettings) -> Self {
         self.env.get_or_insert_with(|| stored.env.clone());
         self.setup.get_or_insert_with(|| stored.setup.clone());
+        self.endpoint.get_or_insert_with(|| stored.endpoint.clone());
         self
     }
 
@@ -86,6 +101,7 @@ impl RuntimeSpec {
             .map(non_blank)
             .filter(|step| !step.is_empty())
             .collect();
+        runtime.endpoint = self.endpoint.flatten();
         runtime
     }
 }

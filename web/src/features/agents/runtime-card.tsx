@@ -12,6 +12,7 @@ import { installQuery, keys, useInstall, useUninstall } from '@/lib/api/queries'
 import type { Runtime } from '@/lib/api/types'
 import { diagnosisTitle } from '@/lib/agents'
 import { RuntimeArgs } from './runtime-args'
+import { RuntimeEndpoint } from './runtime-endpoint'
 import { Session } from './session'
 
 function StatusBadge({ runtime, running }: { runtime: Runtime; running: boolean }) {
@@ -152,6 +153,7 @@ export function RuntimeCard({ runtime: r, children }: { runtime: Runtime; childr
         </div>
       </div>
       {children ? null : <RuntimeArgs runtime={r} />}
+      {children ? null : <RuntimeEndpoint runtime={r} />}
       {!r.installed && r.install_notice ? (
         <p className="text-label font-normal text-muted-foreground">
           <Linkified text={r.install_notice} />

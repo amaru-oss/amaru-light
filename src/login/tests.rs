@@ -16,6 +16,7 @@ fn shell(login: &str, status: &str) -> AgentSettings {
         install: None,
         uninstall: None,
         logout: None,
+        endpoint: None,
     }
 }
 

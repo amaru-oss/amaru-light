@@ -1,6 +1,7 @@
 // The setup's steps and how the page turns form text into settings.
 
 import type { Driver, ProjectSpec, Runtimes, RuntimeSpec, SetupCheck } from './api/types'
+import { endpointOf, type EndpointForm } from './endpoint'
 
 /** The steps as the design names them: in the stepper, and on the step's card. */
 export const STEPS = [
@@ -144,6 +145,8 @@ export interface RuntimeForm {
   command: string
   args: string
   env: string
+  /** OpenCode only: its self-hosted endpoint. */
+  endpoint?: EndpointForm
 }
 
 /** A new runtime of `driver`, named after it, with its unattended flags. */
@@ -154,16 +157,17 @@ export function emptyRuntime(driver: Driver): RuntimeForm {
 /** The runtime the form describes. */
 export function runtimeOf(form: RuntimeForm): { spec: RuntimeSpec; error: string | null } {
   const { env, error } = envOf(form.env)
-  return {
-    spec: {
-      name: form.name.trim(),
-      driver: form.driver,
-      command: form.command.trim(),
-      args: lines(form.args),
-      env,
-    },
-    error,
+  const spec: RuntimeSpec = {
+    name: form.name.trim(),
+    driver: form.driver,
+    command: form.command.trim(),
+    args: lines(form.args),
+    env,
   }
+  if (form.driver !== 'opencode' || !form.endpoint) return { spec, error }
+  const endpoint = endpointOf(form.endpoint)
+  if (endpoint.endpoint) spec.endpoint = endpoint.endpoint
+  return { spec, error: error ?? endpoint.error }
 }
 
 /** A runtime name the daemon accepts. */

@@ -42,6 +42,8 @@ struct Setup {
     project: &'static str,
     /// The daemon file's `guard` settings.
     guard: &'static str,
+    /// More of the runtime's entry in the daemon file, after its command.
+    runtime: &'static str,
 }
 
 const DEFAULT: Setup = Setup {
@@ -49,6 +51,7 @@ const DEFAULT: Setup = Setup {
     check: "test -f feature.txt",
     project: "",
     guard: "{enabled: false}",
+    runtime: "",
 };
 
 /// A running `amaru serve`, the simhub it talks to and the scripted agent.
@@ -267,8 +270,9 @@ fn write_files(root: &Path, port: u16, setup: &Setup, jira: &str) {
     let driver = setup.driver;
     let daemon = format!(
         "state_dir: state\npoll_interval: 1s\ngh: gh\nbot_login: bot\nweb: {{listen: \"127.0.0.1:{port}\"}}\n\
-         agents:\n  {driver}: {{driver: {driver}, command: \"{}\"}}\nprojects: [project.yaml]\nguard: {}\n",
+         agents:\n  {driver}: {{driver: {driver}, command: \"{}\"{}}}\nprojects: [project.yaml]\nguard: {}\n",
         agent_binary().display(),
+        setup.runtime,
         setup.guard
     );
     std::fs::write(root.join("daemon.yaml"), daemon).unwrap();
@@ -460,6 +464,79 @@ async fn a_profile_gives_its_agent_exactly_its_mcp_servers() {
         );
         check_invariants(&world);
     }
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_opencode_endpoint_reaches_the_agent_with_its_key() {
+    let setup = Setup {
+        driver: "opencode",
+        runtime: ", endpoint: {url: \"http://llm.lab:8000/v1\", key_env: LLM_API_KEY, models: [qwen3-coder]}",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    world.start();
+    lab_profile_with_its_key(&world).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    let turns = world.turns();
+    let turn = &turns[0];
+    assert_lab_provider(turn);
+    // The profile's MCP servers sit in the same configuration.
+    let servers = turn["mcp"].as_object().unwrap();
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["fetch"]);
+    assert!(!world.log().contains("sk-lab-key"), "{}", world.log());
+    check_invariants(&world);
+}
+
+/// The turn ran the profile's model of the endpoint, and OpenCode would
+/// reach the endpoint with the secret's key.
+fn assert_lab_provider(turn: &Value) {
+    let args: Vec<&str> = turn["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--model", "custom/qwen3-coder"]),
+        "{args:?}"
+    );
+    let custom = &turn["providers"]["custom"];
+    assert_eq!(
+        custom["package"], "aisdk:@ai-sdk/openai-compatible",
+        "{turn:#}"
+    );
+    assert_eq!(custom["settings"]["baseURL"], "http://llm.lab:8000/v1");
+    // OpenCode filled the key in from the secret: the daemon never wrote it.
+    assert_eq!(custom["settings"]["apiKey"], "sk-lab-key");
+    assert_eq!(custom["models"], json!({ "qwen3-coder": {} }));
+}
+
+/// The project's agent: the profile `lab` on the `opencode` runtime with a
+/// model of its endpoint and the MCP server `fetch`, and the endpoint's key
+/// set as a secret on the page, as an operator would.
+async fn lab_profile_with_its_key(world: &World) {
+    let key = json!({ "value": "sk-lab-key" });
+    assert_eq!(
+        api(world, "PUT", "/api/secrets/LLM_API_KEY", &key).await,
+        200
+    );
+    let role = "senior-software-engineer";
+    let fetch = json!({ "name": "Fetch", "command": "uvx", "args": ["mcp-server-fetch"],
+                        "roles": [role] });
+    assert_eq!(api(world, "POST", "/api/mcp-servers", &fetch).await, 200);
+    let profile = json!({ "name": "Lab", "role": role, "runtime": "opencode",
+                          "model": "custom/qwen3-coder" });
+    assert_eq!(api(world, "POST", "/api/profiles", &profile).await, 200);
+    let default = json!({ "repo": "me/app", "agent": "profile:lab" });
+    assert_eq!(
+        api(world, "POST", "/api/projects/agent", &default).await,
+        200
+    );
 }
 
 /// The project's agent: a profile on `driver` whose role links `fetch` and

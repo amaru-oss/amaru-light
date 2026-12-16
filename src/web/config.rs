@@ -53,6 +53,8 @@ pub(super) struct NewRuntime {
     env: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     setup: Vec<Vec<String>>,
+    #[serde(default)]
+    endpoint: Option<Box<crate::settings::EndpointSettings>>,
 }
 
 pub(super) async fn create_runtime(
@@ -66,6 +68,7 @@ pub(super) async fn create_runtime(
         args: body.args,
         env: Some(body.env),
         setup: Some(body.setup),
+        endpoint: Some(body.endpoint),
     }
     .clean();
     configure::save_runtime(&web.svc, &name, &runtime, true).map_err(|e| ApiError::rejected(&e))?;

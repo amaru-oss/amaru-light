@@ -34,7 +34,9 @@ import { installQuery, runtimesQuery, useInstall } from '@/lib/api/queries'
 import type { Driver, Runtime } from '@/lib/api/types'
 import { diagnosisTitle } from '@/lib/agents'
 import { emptyRuntime, isRuntimeName, runtimeOf, type RuntimeForm } from '@/lib/setup'
+import { emptyEndpoint } from '@/lib/endpoint'
 import { useRefreshWhenDone } from './runtime-card'
+import { EndpointFields } from './runtime-endpoint'
 import { Session } from './session'
 
 const STEPS = ['CLI', 'Configure', 'Install']
@@ -99,7 +101,8 @@ function ConfigureStep({
   form: RuntimeForm
   onChange: (f: RuntimeForm) => void
 }) {
-  const set = (key: keyof RuntimeForm) => (v: string) => onChange({ ...form, [key]: v })
+  const set = (key: Exclude<keyof RuntimeForm, 'endpoint'>) => (v: string) =>
+    onChange({ ...form, [key]: v })
   return (
     <>
       <div className="flex flex-col gap-1.5">
@@ -162,6 +165,21 @@ function ConfigureStep({
           </div>
         </div>
       </details>
+      {form.driver === 'opencode' ? (
+        <details className="group flex flex-col gap-3">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-body-sm text-muted-foreground">
+            <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />
+            <span className="font-medium">Self-hosted endpoint</span>
+            <span className="text-caption">· optional</span>
+          </summary>
+          <div className="mt-3">
+            <EndpointFields
+              value={form.endpoint ?? emptyEndpoint}
+              onChange={(endpoint) => onChange({ ...form, endpoint })}
+            />
+          </div>
+        </details>
+      ) : null}
     </>
   )
 }

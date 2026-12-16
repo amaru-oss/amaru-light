@@ -351,6 +351,8 @@ export interface Runtime {
     env_names: string[]
     setup: string[][]
     instructions: string | null
+    /** The self-hosted endpoint of an OpenCode runtime. */
+    endpoint?: Endpoint | null
   }
 }
 
@@ -729,6 +731,18 @@ export interface RuntimeSpec {
   args?: string[]
   env?: Record<string, string>
   setup?: string[][]
+  /** Left out keeps the stored one; `null` removes it. */
+  endpoint?: Endpoint | null
+}
+
+/** A self-hosted, OpenAI-compatible endpoint (`EndpointSettings` in src/settings.rs). */
+export interface Endpoint {
+  url: string
+  /** The variable (a secret) that holds the key; none for an endpoint without one. */
+  key_env?: string | null
+  models: string[]
+  /** Profiles name its models as `<provider>/<model>`. */
+  provider?: string
 }
 
 /** A project as the page sends it; left-out fields keep their defaults. */

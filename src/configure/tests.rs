@@ -8,6 +8,7 @@ fn spec(driver: DriverKind) -> RuntimeSpec {
         args: vec![" --full-auto ".into(), " ".into()],
         env: None,
         setup: Some(vec![vec![" ".into()]]),
+        endpoint: None,
     }
 }
 
@@ -45,6 +46,45 @@ fn a_change_without_env_or_setup_keeps_the_stored_ones() {
     assert!(cleared.over(&stored).clean().env.is_empty());
 }
 
+#[test]
+fn an_endpoint_is_kept_when_left_out_and_removed_by_null() {
+    let mut stored = AgentSettings::bare(DriverKind::OpenCode, "opencode");
+    let endpoint: Box<EndpointSettings> =
+        serde_json::from_str(r#"{"url":"http://llm:8000/v1","models":["m"]}"#).unwrap();
+    stored.endpoint = Some(endpoint.clone());
+    let left_out: RuntimeSpec = serde_json::from_str(r#"{"driver":"opencode"}"#).unwrap();
+    assert_eq!(left_out.over(&stored).clean().endpoint, Some(endpoint));
+    let cleared: RuntimeSpec =
+        serde_json::from_str(r#"{"driver":"opencode","endpoint":null}"#).unwrap();
+    assert_eq!(cleared.over(&stored).clean().endpoint, None);
+    let changed: RuntimeSpec = serde_json::from_str(
+        r#"{"driver":"opencode","endpoint":{"url":"https://llm/v1","key_env":"K","models":["n"]}}"#,
+    )
+    .unwrap();
+    let runtime = changed.over(&stored).clean();
+    let endpoint = runtime.endpoint.unwrap();
+    assert_eq!(
+        (endpoint.url.as_str(), endpoint.models),
+        ("https://llm/v1", vec!["n".to_owned()])
+    );
+    assert_eq!(endpoint.key_env.as_deref(), Some("K"));
+}
+
+#[tokio::test]
+async fn a_bad_endpoint_set_on_the_page_is_refused() {
+    let fake = Fake::new("").await;
+    let mut claude = spec(DriverKind::Claude).clean();
+    claude.endpoint = serde_json::from_str(r#"{"url":"http://llm/v1","models":["m"]}"#).unwrap();
+    let error = save_runtime(&fake.svc, "proxy", &claude, true).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("opencode driver"),
+        "{error:#}"
+    );
+    let mut opencode = spec(DriverKind::OpenCode).clean();
+    opencode.endpoint = serde_json::from_str(r#"{"url":"llm/v1","models":["m"]}"#).unwrap();
+    let error = save_runtime(&fake.svc, "local", &opencode, true).unwrap_err();
+    assert!(format!("{error:#}").contains("endpoint.url"), "{error:#}");
+}
 #[tokio::test]
 async fn runtimes_and_projects_set_on_the_page_apply_after_a_reload() {
     let fake = Fake::new("").await;

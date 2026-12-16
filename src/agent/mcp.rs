@@ -76,7 +76,7 @@ pub fn opencode(servers: &[McpLaunch]) -> McpArgs {
     }
     let config = json!({ "mcp": { "servers": all } });
     McpArgs {
-        env: [("OPENCODE_CONFIG_CONTENT".to_owned(), config.to_string())].into(),
+        env: [(super::opencode::CONFIG.to_owned(), config.to_string())].into(),
         ..McpArgs::default()
     }
 }

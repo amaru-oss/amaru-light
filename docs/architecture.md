@@ -100,6 +100,20 @@ running job keeps the one it started with. `SIGHUP` reads the file again. See
 | `bob` | `bob run --format stream-json --trust` | `--resume <session>` |
 | `opencode` | `opencode run --standalone --format json` | `--session <session>` |
 
+A runtime reaches a self-hosted, OpenAI-compatible endpoint the way its
+CLI supports it. Claude Code and Codex read the endpoint from variables
+in the runtime's `env` (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`) and the
+key from a secret. OpenCode has no such variables: it needs a provider in
+its configuration, so an `opencode` runtime takes an `endpoint` (`url`,
+`key_env`, `models`, `provider`, default `custom`), which the driver
+writes into `OPENCODE_CONFIG_CONTENT` as an `@ai-sdk/openai-compatible`
+provider. The key stays the reference `{env:<key_env>}`, which OpenCode
+fills in from its environment. A profile on that runtime picks a model as
+`<provider>/<model>`. `OPENCODE_CONFIG_CONTENT` is merged, object by
+object, from the endpoint, the turn's MCP servers and the runtime's own
+`env` (`Driver::config_variable`), in that order, so a value of the
+operator's own wins without dropping the rest.
+
 ### MCP servers
 
 MCP servers are shared items (`src/mcp.rs`, tables `mcp_servers`,

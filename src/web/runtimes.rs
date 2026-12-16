@@ -139,6 +139,7 @@ async fn describe(web: &Web, name: &str, a: &AgentSettings) -> Value {
             "env_names": a.env.keys().collect::<Vec<_>>(),
             "setup": a.setup,
             "instructions": a.instructions,
+            "endpoint": a.endpoint,
         },
     })
 }

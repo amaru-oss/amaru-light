@@ -111,6 +111,77 @@ impl<'de> Deserialize<'de> for Retention {
     }
 }
 
+/// A self-hosted, OpenAI-compatible endpoint that an OpenCode runtime
+/// talks to, for example vLLM, LiteLLM or Ollama. The driver turns it into
+/// an OpenCode provider; a profile then picks one of its models as
+/// `<provider>/<model>`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EndpointSettings {
+    /// The API's base URL, usually ending in `/v1`.
+    pub url: String,
+    /// The variable, usually a secret, that holds the endpoint's API key.
+    /// OpenCode reads it from its environment, so the key is never written
+    /// into its configuration. Left out for an endpoint that takes no key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_env: Option<String>,
+    /// The models the endpoint serves, by the id it knows them by.
+    pub models: Vec<String>,
+    /// The provider id the models are named under.
+    #[serde(default = "default_endpoint_provider")]
+    pub provider: String,
+}
+
+/// The provider id of an endpoint that names none.
+pub const DEFAULT_ENDPOINT_PROVIDER: &str = "custom";
+
+fn default_endpoint_provider() -> String {
+    DEFAULT_ENDPOINT_PROVIDER.to_owned()
+}
+
+impl EndpointSettings {
+    /// Check what the types cannot: a URL, a variable name, ids OpenCode
+    /// accepts in `<provider>/<model>`.
+    pub fn validate(&self) -> Result<()> {
+        if !self.url.starts_with("https://") && !self.url.starts_with("http://") {
+            bail!(
+                "endpoint.url '{}' must start with https:// or http://",
+                self.url
+            );
+        }
+        if let Some(name) = &self.key_env
+            && !is_env_name(name)
+        {
+            bail!(
+                "endpoint.key_env '{name}' must be an environment variable name, such as LLM_API_KEY"
+            );
+        }
+        let id = &self.provider;
+        if id.is_empty() || id.contains(['/', '#']) || id.chars().any(char::is_whitespace) {
+            bail!("endpoint.provider '{id}' must be one word without / or #");
+        }
+        if self.models.is_empty() {
+            bail!("endpoint.models must name at least one model");
+        }
+        if let Some(m) = self
+            .models
+            .iter()
+            .find(|m| m.is_empty() || m.contains('#') || m.chars().any(char::is_whitespace))
+        {
+            bail!("endpoint.models: '{m}' must be a model id without spaces or #");
+        }
+        Ok(())
+    }
+}
+
+/// Whether `name` can be an environment variable: letters, digits and `_`,
+/// not starting with a digit.
+fn is_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// One agent CLI the daemon can drive: a runtime. The model is not part of
 /// it; an agent profile picks the runtime and the model.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -167,6 +238,11 @@ pub struct AgentSettings {
     /// default; an empty list leaves the account's directory to be removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logout: Option<Vec<String>>,
+    /// A self-hosted, OpenAI-compatible endpoint, for the OpenCode driver.
+    /// Claude Code and Codex take theirs from variables in `env` instead
+    /// (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<Box<EndpointSettings>>,
 }
 
 impl AgentSettings {
@@ -186,6 +262,7 @@ impl AgentSettings {
             install: None,
             uninstall: None,
             logout: None,
+            endpoint: None,
         }
     }
 
@@ -977,6 +1054,16 @@ impl Settings {
                 "agent '{name}': model is no longer a runtime setting; set it on an agent profile (a role's Profiles tab)"
             );
         }
+        if let Some(endpoint) = &agent.endpoint {
+            if agent.driver != DriverKind::OpenCode {
+                bail!(
+                    "agent '{name}': endpoint is for the opencode driver; point this CLI at an endpoint with its own variables in env"
+                );
+            }
+            endpoint
+                .validate()
+                .with_context(|| format!("agent '{name}'"))?;
+        }
         if agent.setup.iter().any(Vec::is_empty) {
             bail!("agent '{name}': a setup step needs at least one argument");
         }
@@ -1058,6 +1145,65 @@ mod tests {
         assert!(error.contains("agent profile"), "{error}");
         let settings = load(DAEMON, PROJECT).unwrap();
         assert_eq!(settings.agent("claude").unwrap().model, None);
+    }
+
+    /// The daemon file with an OpenCode runtime `local` whose endpoint
+    /// block is `endpoint` (indented under the runtime).
+    fn with_endpoint(endpoint: &str) -> String {
+        DAEMON.replace(
+            "projects:",
+            &format!("  local:\n    driver: opencode\n    command: opencode\n{endpoint}projects:"),
+        )
+    }
+
+    #[test]
+    fn an_opencode_runtime_takes_an_endpoint() {
+        let daemon = with_endpoint(
+            "    endpoint:\n      url: https://llm.example.com/v1\n      key_env: LLM_API_KEY\n      models: [qwen3-coder]\n",
+        );
+        let settings = load(&daemon, PROJECT).unwrap();
+        let endpoint = settings.agent("local").unwrap().endpoint.clone().unwrap();
+        assert_eq!(endpoint.url, "https://llm.example.com/v1");
+        assert_eq!(endpoint.key_env.as_deref(), Some("LLM_API_KEY"));
+        assert_eq!(endpoint.models, ["qwen3-coder"]);
+        assert_eq!(endpoint.provider, DEFAULT_ENDPOINT_PROVIDER);
+        assert_eq!(settings.agent("claude").unwrap().endpoint, None);
+    }
+
+    #[test]
+    fn a_bad_endpoint_is_refused() {
+        let cases = [
+            ("url: llm.example.com\n      models: [m]", "endpoint.url"),
+            (
+                "url: http://llm\n      key_env: LLM-KEY\n      models: [m]",
+                "key_env",
+            ),
+            ("url: http://llm\n      models: []", "endpoint.models"),
+            ("url: http://llm\n      models: [a b]", "endpoint.models"),
+            (
+                "url: http://llm\n      models: [m]\n      provider: a/b",
+                "endpoint.provider",
+            ),
+            (
+                "url: http://llm\n      models: [m]\n      token: x",
+                "unknown field",
+            ),
+        ];
+        for (block, expected) in cases {
+            let daemon = with_endpoint(&format!("    endpoint:\n      {block}\n"));
+            let error = format!("{:#}", load(&daemon, PROJECT).unwrap_err());
+            assert!(error.contains(expected), "{block}: {error}");
+        }
+    }
+
+    #[test]
+    fn only_opencode_takes_an_endpoint() {
+        let daemon = DAEMON.replace(
+            "command: claude\n",
+            "command: claude\n    endpoint:\n      url: http://llm\n      models: [m]\n",
+        );
+        let error = load(&daemon, PROJECT).unwrap_err().to_string();
+        assert!(error.contains("opencode driver"), "{error}");
     }
 
     #[test]

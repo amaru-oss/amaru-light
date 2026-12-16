@@ -743,6 +743,27 @@ const runtimes: Runtimes = {
       path: '/usr/local/bin/claude',
       used_by: { projects: [REPO], profiles: [] },
     }),
+    runtime({
+      name: 'lab',
+      driver: 'opencode',
+      provider: 'OpenCode',
+      source: 'web',
+      installed: true,
+      version: '2.5.1',
+      path: '/home/amaru/.local/bin/opencode',
+      config: {
+        args: ['--auto'],
+        env_names: [],
+        setup: [],
+        instructions: null,
+        endpoint: {
+          url: 'http://llm.lab.example:8000/v1',
+          key_env: 'LAB_LLM_KEY',
+          models: ['qwen3-coder'],
+          provider: 'custom',
+        },
+      },
+    }),
   ],
   available: [
     {

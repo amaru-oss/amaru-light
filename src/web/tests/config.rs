@@ -61,6 +61,35 @@ async fn changes_a_runtimes_arguments_and_keeps_its_environment() {
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
+#[tokio::test]
+async fn sets_changes_and_removes_an_opencode_endpoint() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let endpoint = json!({"url": "http://llm.lab:8000/v1", "key_env": "LLM_API_KEY", "models": ["qwen3-coder"]});
+    let runtime = json!({"name": "local", "driver": "opencode", "endpoint": endpoint});
+    let (status, body) = call(&app, post("/api/runtimes", &runtime.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, local) = call(&app, get("/api/runtimes/local")).await;
+    let shown = json!({"url": "http://llm.lab:8000/v1", "key_env": "LLM_API_KEY", "models": ["qwen3-coder"], "provider": "custom"});
+    assert_eq!(local["config"]["endpoint"], shown);
+    // Changing the arguments keeps the endpoint.
+    let args = json!({"driver": "opencode", "args": ["--auto"]});
+    let (status, body) = call(&app, put("/api/runtimes/local", &args.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["runtime"]["endpoint"], shown);
+    // A bad one is refused, and the stored one stays.
+    let bad = json!({"driver": "opencode", "endpoint": {"url": "llm", "models": ["m"]}});
+    let (status, _) = call(&app, put("/api/runtimes/local", &bad.to_string())).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, local) = call(&app, get("/api/runtimes/local")).await;
+    assert_eq!(local["config"]["endpoint"], shown);
+    let removed = json!({"driver": "opencode", "endpoint": null});
+    let (status, body) = call(&app, put("/api/runtimes/local", &removed.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, local) = call(&app, get("/api/runtimes/local")).await;
+    assert!(local["config"]["endpoint"].is_null());
+}
+
 /// Add `me/web` on the `codex` runtime; the file's own entries stay.
 async fn add_project(app: &axum::Router) {
     let project = json!({"repo": "me/web", "agent": "codex", "intake": {"labels": ["amaru"]}});

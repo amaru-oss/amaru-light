@@ -32,6 +32,19 @@ agents:
   #   driver: opencode
   #   command: opencode
   #   args: [--auto]
+  #   # A self-hosted, OpenAI-compatible endpoint (vLLM, LiteLLM, Ollama...).
+  #   # Profiles on this runtime pick a model as <provider>/<model>, here
+  #   # custom/qwen3-coder. The key is read from the variable key_env names
+  #   # (a secret, set on the Settings page or in the daemon's environment)
+  #   # and is never written into OpenCode's configuration; leave key_env out
+  #   # for an endpoint that takes no key. Claude Code and Codex reach their
+  #   # endpoints with variables in env instead (ANTHROPIC_BASE_URL,
+  #   # OPENAI_BASE_URL).
+  #   endpoint:
+  #     url: https://llm.example.com/v1
+  #     key_env: LLM_API_KEY
+  #     models: [qwen3-coder]
+  #     provider: custom          # the default
 
 projects:
   - project.yaml
