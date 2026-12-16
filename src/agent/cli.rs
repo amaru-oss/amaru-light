@@ -2,7 +2,7 @@
 //! `amaru-agent-cli` holds for Runtime too, and the code that runs it. The
 //! daemon asks [`DriverKind::cli`] instead of telling the drivers apart.
 
-use super::{Driver, bob, claude, codex, opencode};
+use super::{Driver, bob, claude, codex, omp, opencode};
 use crate::settings::DriverKind;
 use amaru_agent_cli::Cli;
 use serde::Serialize;
@@ -76,6 +76,7 @@ impl DriverKind {
             Self::Codex => &amaru_agent_cli::CODEX,
             Self::Bob => &amaru_agent_cli::BOB,
             Self::OpenCode => &amaru_agent_cli::OPENCODE,
+            Self::Omp => &amaru_agent_cli::OMP,
         }
     }
 
@@ -84,9 +85,9 @@ impl DriverKind {
         match self {
             Self::Claude => Some(&claude::IDENTITY),
             Self::Codex => Some(&codex::IDENTITY),
-            // Bob does not say, and OpenCode lists the integrations, not whose
-            // they are.
-            Self::Bob | Self::OpenCode => None,
+            // Bob does not say, OpenCode lists the integrations, not whose
+            // they are, and omp has no command to report the account.
+            Self::Bob | Self::OpenCode | Self::Omp => None,
         }
     }
 
@@ -97,6 +98,7 @@ impl DriverKind {
             Self::Codex => Box::new(codex::Codex),
             Self::Bob => Box::<bob::Bob>::default(),
             Self::OpenCode => Box::new(opencode::OpenCode),
+            Self::Omp => Box::new(omp::Omp),
         }
     }
 }
@@ -115,15 +117,26 @@ mod tests {
             DriverKind::Claude => Some(DriverKind::Codex),
             DriverKind::Codex => Some(DriverKind::Bob),
             DriverKind::Bob => Some(DriverKind::OpenCode),
-            DriverKind::OpenCode => None,
+            DriverKind::OpenCode => Some(DriverKind::Omp),
+            DriverKind::Omp => None,
         }
     }
 
-    /// Runtime takes the CLIs from the list, the daemon from the drivers.
+    /// Runtime takes the CLIs from the list, the daemon from the drivers. Every
+    /// listed CLI has a driver; omp is the one driver the daemon has on its own,
+    /// until the Runtime contract names it.
     #[test]
-    fn every_cli_has_a_driver() {
-        let kinds = amaru_agent_cli::ALL.map(|cli| cli.kind);
-        assert_eq!(kinds, DriverKind::ALL.map(|driver| driver.cli().kind));
+    fn every_listed_cli_has_a_driver() {
+        let drivers: Vec<&str> = DriverKind::ALL.iter().map(|d| d.cli().kind).collect();
+        for cli in amaru_agent_cli::ALL {
+            assert!(drivers.contains(&cli.kind), "no driver for {}", cli.kind);
+        }
+        let listed: Vec<&str> = amaru_agent_cli::ALL.iter().map(|c| c.kind).collect();
+        let extra: Vec<&str> = drivers
+            .into_iter()
+            .filter(|k| !listed.contains(k))
+            .collect();
+        assert_eq!(extra, [amaru_agent_cli::OMP.kind]);
     }
 
     /// The name is the runtime's `driver` in an export and on the page.

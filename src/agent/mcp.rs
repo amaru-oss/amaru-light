@@ -49,6 +49,64 @@ fn claude_server(spec: &McpServerSpec) -> Value {
     }
 }
 
+/// Where omp reads a turn's MCP servers, under the worktree. Unlike
+/// Claude's file it is not inside `.amaru/`, so the worktree keeps it out of
+/// Git itself (`worktree::exclude`), and the turn removes it afterwards.
+pub const OMP_FILE: &str = ".omp/mcp.json";
+
+/// oh-my-pi: a `.omp/mcp.json` holding every server, with `--only-mcp` so the
+/// agent gets exactly these servers by name and none of the user's own. omp is
+/// always strict this way, unlike Claude Code's `exclusive`-only
+/// `--strict-mcp-config`: it must never reach a server around the Wanaku
+/// gateway's audit. Unlike Claude Code, omp finds `.omp/mcp.json` by itself, so
+/// every turn carries `--only-mcp`.
+///
+/// An empty set writes no file and passes a random name no server has: in omp
+/// 19.8.2 an empty `--only-mcp ""` is treated as "no allow-list" and lets every
+/// server through (`mcp/config.ts`), so a real, unguessable name is needed to
+/// reach none. This is how a turn reaches no server, whatever `.omp/mcp.json` a
+/// repository tracks or an interrupted turn left behind: the `Agent` drops the
+/// set when the repository tracks the file (`guarded_spec`), so it is left in
+/// place. omp expands `${NAME}` from its environment, so references stay as
+/// written, as for Claude Code; the server shape is the common `mcpServers` one.
+pub fn omp(servers: &[McpLaunch]) -> McpArgs {
+    if servers.is_empty() {
+        return McpArgs {
+            args: vec!["--only-mcp".to_owned(), no_server_name()],
+            ..McpArgs::default()
+        };
+    }
+    let mut all = Map::new();
+    for s in servers {
+        all.insert(s.key.clone(), claude_server(&s.spec));
+    }
+    let keys = servers
+        .iter()
+        .map(|s| s.key.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    McpArgs {
+        args: vec!["--only-mcp".to_owned(), keys],
+        files: vec![(
+            OMP_FILE.to_owned(),
+            json!({ "mcpServers": all }).to_string(),
+        )],
+        ..McpArgs::default()
+    }
+}
+
+/// A `--only-mcp` value that matches no server: an allow-list of one name that
+/// is random each turn, so a repository cannot define a server with a fixed
+/// name to slip past it. The prefix marks it as Amaru's, never a real server.
+fn no_server_name() -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        return "amaru-no-server".to_owned();
+    }
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("amaru-no-server-{hex}")
+}
+
 /// OpenCode: the servers in `OPENCODE_CONFIG_CONTENT`, which OpenCode
 /// merges over its own configuration.
 pub fn opencode(servers: &[McpLaunch]) -> McpArgs {

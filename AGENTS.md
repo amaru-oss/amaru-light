@@ -6,7 +6,7 @@ repository.
 ## Project overview
 
 Amaru Light is a personal daemon that turns GitHub and Jira issues into pull
-requests using an agent CLI (Claude Code, Codex, IBM Bob or OpenCode). It is
+requests using an agent CLI (Claude Code, Codex, IBM Bob, OpenCode or oh-my-pi). It is
 built in Rust with a React/TypeScript web interface.
 
 ### Repo layout

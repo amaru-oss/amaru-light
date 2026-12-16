@@ -115,7 +115,11 @@ pub async fn seed(work: &Path, bare: &Path, files: &[(&str, &str)]) -> Result<()
     std::fs::create_dir_all(work)?;
     git(work, &["init", "-q", "-b", "main"]).await?;
     for (name, content) in files {
-        std::fs::write(work.join(name), content)?;
+        let path = work.join(name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, content)?;
     }
     git(work, &["add", "-A"]).await?;
     let identity = [
@@ -173,7 +177,11 @@ async fn commit_and_push(
     message: &str,
 ) -> Result<String> {
     for (name, content) in files {
-        std::fs::write(work.join(name), content)?;
+        let path = work.join(name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, content)?;
     }
     git(work, &["add", "-A"]).await?;
     let commit = [

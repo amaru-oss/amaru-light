@@ -49,6 +49,19 @@ pub struct Cli {
     /// check them itself). Empty when the CLI has none. Not a `bool`, so adding
     /// it keeps `Cli` within `max-struct-bools`.
     pub cloud: &'static [&'static str],
+    /// The package manager that installs the CLI from the page.
+    pub installer: Installer,
+}
+
+/// The package manager a CLI is installed with from the page: npm, or bun for a
+/// CLI whose npm bin runs through bun (oh-my-pi's is a `#!/usr/bin/env bun`
+/// script that Node cannot run). A fact of the CLI, so the install code asks for
+/// it instead of matching on the driver; the command lines and prefix live in
+/// `amaru-support` (`npm`, `bun`), which this crate does not depend on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installer {
+    Npm,
+    Bun,
 }
 
 /// Where a CLI reads its user-wide instructions.
@@ -73,7 +86,8 @@ pub struct Refusal {
     pub advice: &'static str,
 }
 
-/// Every agent CLI.
+/// Every agent CLI the Runtime contract offers. omp ([`OMP`]) is a daemon-only
+/// driver until the contract names it, so it is not in this list.
 pub const ALL: [&Cli; 4] = [&CLAUDE, &CODEX, &BOB, &OPENCODE];
 
 pub const CLAUDE: Cli = Cli {
@@ -105,6 +119,7 @@ pub const CLAUDE: Cli = Cli {
         advice: "this version of Claude Code has no restricted mode, and an update on the Agents page adds it",
     }]),
     cloud: &["CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_BEDROCK"],
+    installer: Installer::Npm,
 };
 
 pub const CODEX: Cli = Cli {
@@ -132,6 +147,7 @@ pub const CODEX: Cli = Cli {
         advice: "Codex cannot start its sandbox here. In a container, Docker needs the option `--security-opt seccomp=unconfined`, and Podman on a machine with SELinux may need `--security-opt label=disable`",
     }]),
     cloud: &[],
+    installer: Installer::Npm,
 };
 
 pub const BOB: Cli = Cli {
@@ -168,6 +184,7 @@ pub const BOB: Cli = Cli {
     endpoint: false,
     read_only: None,
     cloud: &[],
+    installer: Installer::Npm,
 };
 
 pub const OPENCODE: Cli = Cli {
@@ -215,4 +232,59 @@ pub const OPENCODE: Cli = Cli {
     endpoint: true,
     read_only: Some(&[]),
     cloud: &[],
+    installer: Installer::Npm,
+};
+
+/// oh-my-pi. A daemon-only driver: the Runtime contract has no `omp` kind yet,
+/// so this is kept out of [`ALL`] and the daemon reaches it through
+/// `DriverKind::cli` instead.
+pub const OMP: Cli = Cli {
+    kind: "omp",
+    name: "omp",
+    vendor: "oh-my-pi",
+    package: "@oh-my-pi/pi-coding-agent",
+    // oh-my-pi is MIT, plainly open source.
+    notice: None,
+    // omp signs in to a model provider in the terminal, like Codex;
+    // `anthropic` matches the default model, and the runtime's `login` can
+    // name another provider (such as `openai-codex`).
+    login: &["login", "anthropic"],
+    // omp reads its API key from `env`, so there is no key sign-in on stdin.
+    key_login: &[],
+    // No safe exit-code sign-in check: `omp auth export` exits 0 with no
+    // credentials; `omp token <provider>` exits non-zero when unauthenticated
+    // but prints the credential to stdout (which `login::status` surfaces);
+    // and `omp usage` ignores an API key in `env` and calls the network. So
+    // readiness trusts the install and a missing sign-in surfaces on the
+    // first turn.
+    status: &[],
+    // No status command, so no signed-out text to read.
+    signed_out: None,
+    // omp has no logout command.
+    logout: &[],
+    // omp keeps its settings, credentials (agent.db) and sessions under this
+    // directory, so an account is one such directory.
+    account_variable: "PI_CODING_AGENT_DIR",
+    // A named profile takes precedence over `PI_CODING_AGENT_DIR`: omp then
+    // reads credentials and sessions from `~/.omp/profiles/<name>/agent`
+    // instead, so two accounts would share one sign-in. Withhold the profile
+    // variables (omp reads `OMP_PROFILE`, then `PI_PROFILE`); an empty value is
+    // the default profile, which leaves `PI_CODING_AGENT_DIR` in charge.
+    account_without: &["OMP_PROFILE", "PI_PROFILE"],
+    // omp reads user-wide rules from AGENTS.md under its agent directory,
+    // which PI_CODING_AGENT_DIR can move (default ~/.omp/agent).
+    instructions: Instructions {
+        variable: Some("PI_CODING_AGENT_DIR"),
+        dir: ".omp/agent",
+        file: "AGENTS.md",
+    },
+    reasoning_effort: false,
+    endpoint: false,
+    // omp does not advertise read-only review rights yet; it is not offered as
+    // a read-only reviewer until that is wired up (follow-up).
+    read_only: None,
+    // omp has no cloud back end whose credentials readiness must check.
+    cloud: &[],
+    // omp's npm bin is a `#!/usr/bin/env bun` script, so it installs with bun.
+    installer: Installer::Bun,
 };

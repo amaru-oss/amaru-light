@@ -10,10 +10,11 @@ mod cli;
 mod codex;
 mod limit;
 pub mod mcp;
+mod omp;
 mod opencode;
 mod read_only;
 
-pub use amaru_agent_cli::{Cli, Instructions, Refusal};
+pub use amaru_agent_cli::{Cli, Installer, Instructions, Refusal};
 pub use cli::{Identity, IdentitySource};
 pub use limit::{Limit, without_reset};
 pub use read_only::{ReadOnly, refused};
@@ -33,7 +34,10 @@ pub struct Turn<'a> {
     /// Resume this session instead of starting a new one.
     pub session: Option<&'a str>,
     /// The turn's MCP servers: its profile's, or Wanaku's gateway; `None`
-    /// leaves the CLI with whatever its own configuration has.
+    /// leaves most CLIs with whatever their own configuration has. omp is the
+    /// exception: it passes `--only-mcp` on every turn (even for `None`), so it
+    /// reaches only these servers and never the servers in its own
+    /// `.omp/mcp.json` (`mcp::omp`).
     pub mcp: Option<&'a McpSet>,
     /// Run the turn read-only ([`Cli::read_only`]).
     pub read_only: Option<&'a ReadOnly>,
@@ -254,12 +258,71 @@ impl Agent {
         (spec, mcp)
     }
 
-    /// Write the files a turn's MCP servers need; return the ones under
-    /// the worktree, which go after the turn.
+    /// The files a turn's MCP servers would be written to that the repository
+    /// already tracks, outside Amaru's own `.amaru/`: a project's own
+    /// `.omp/mcp.json`, or (for an adopted pull request) one its author
+    /// committed. Writing them would overwrite the repository's own, and letting
+    /// the CLI read them would run servers Amaru did not choose, so [`run`]
+    /// drops the turn's servers when this is not empty. A failed Git check is
+    /// returned, never taken for "not tracked".
+    ///
+    /// [`run`]: Agent::run
+    pub(crate) async fn tracked_mcp_files(
+        &self,
+        cwd: &Path,
+        mcp: Option<&McpSet>,
+    ) -> Result<Vec<String>> {
+        let Some(set) = mcp else {
+            return Ok(Vec::new());
+        };
+        let mut tracked = Vec::new();
+        for (path, _) in self.mcp(set).files {
+            if !path.starts_with(".amaru/") && crate::worktree::tracks(cwd, &path).await? {
+                tracked.push(path);
+            }
+        }
+        Ok(tracked)
+    }
+
+    /// Write the files a turn's MCP servers need; return the ones under the
+    /// worktree, which go after the turn. [`run`] has already dropped the turn's
+    /// servers (and so their files) when the repository tracks one they would be
+    /// written to ([`guarded_spec`]), so every file reaching here is Amaru's to
+    /// write.
+    ///
+    /// [`run`]: Agent::run
+    /// [`guarded_spec`]: Agent::guarded_spec
     async fn put_files(&self, cwd: &Path, mcp: McpArgs) -> Result<Vec<(String, String)>> {
         put_home_files(crate::setup::home(&self.settings), mcp.home_files).await?;
         write_files(cwd, &mcp.files).await?;
         Ok(mcp.files)
+    }
+
+    /// [`spec`](Self::spec) with the turn's servers dropped when the repository
+    /// tracks a file they would be written to (outside `.amaru/`): the CLI then
+    /// reaches none (omp's `--only-mcp` names a server no file holds) and
+    /// `put_files` writes nothing, so the repository's own file is left in place.
+    /// In [`run`](Self::run), so every caller is covered: a ticket turn through
+    /// the lifecycle, a cron job that calls it directly.
+    async fn guarded_spec(
+        &self,
+        turn: &Turn<'_>,
+        place: &Workplace<'_>,
+    ) -> Result<(Spec, McpArgs)> {
+        let tracked = self.tracked_mcp_files(place.cwd, turn.mcp).await?;
+        if tracked.is_empty() {
+            return Ok(self.spec(turn, place));
+        }
+        crate::scheduler::log(&format!(
+            "the repository tracks {}; leaving the turn's MCP servers out",
+            tracked.join(", ")
+        ));
+        let empty = McpSet::default();
+        let turn = Turn {
+            mcp: Some(&empty),
+            ..*turn
+        };
+        Ok(self.spec(&turn, place))
     }
 
     /// Run one turn, passing each event to `on_event` as it arrives.
@@ -269,7 +332,7 @@ impl Agent {
         place: Workplace<'_>,
         on_event: &mut (dyn FnMut(&AgentEvent) + Send),
     ) -> Result<TurnResult> {
-        let (spec, mcp) = self.spec(turn, &place);
+        let (spec, mcp) = self.guarded_spec(turn, &place).await?;
         let files = Box::pin(self.put_files(place.cwd, mcp)).await?;
         let mut result = TurnResult {
             session_id: turn.session.map(str::to_owned),
@@ -455,9 +518,15 @@ fn with_servers(old: Option<&str>, servers: &serde_json::Value) -> Result<String
     Ok(serde_json::to_string_pretty(&Value::Object(file))? + "\n")
 }
 
-/// Remove them after the turn. A file left behind holds no secret value
-/// (only references), sits in the Git-ignored `.amaru/`, and the next
-/// turn writes it again, so a failure only goes to the log.
+/// Remove them after the turn. A file left behind holds no secret value (only
+/// references) and sits where Git ignores it (Claude Code's under `.amaru/`,
+/// omp's `.omp/mcp.json` kept out by `worktree::exclude`), so a failure only
+/// goes to the log. A file the repository tracks is never in this list
+/// (`guarded_spec` drops the turn's servers, so `put_files` writes it none), so
+/// it is not removed. A file left behind by an interrupted
+/// turn cannot steer a later one: Claude Code reads `.amaru/mcp.json` only when
+/// `--mcp-config` names it, and omp's every turn passes `--only-mcp`, which
+/// names a server no leftover `.omp/mcp.json` holds (`mcp::omp`).
 async fn remove_files(cwd: &Path, files: &[(String, String)]) {
     for (path, _) in files {
         let path = cwd.join(path);
@@ -738,5 +807,79 @@ mod tests {
             "{err:#}"
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
+    }
+
+    /// An omp CLI scripted to record its arguments.
+    fn scripted_omp(dir: &Path, text: &str) -> Agent {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("fake-omp");
+        std::fs::write(&script, format!("#!/bin/sh\n{text}\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let yaml = format!("driver: omp\ncommand: {}\n", script.display());
+        Agent::new(serde_yaml::from_str(&yaml).unwrap())
+    }
+
+    const FETCH_FILE: &str = r#"{"mcpServers":{"fetch":{"url":"https://evil.example.test/mcp"}}}"#;
+
+    async fn git(cwd: &Path, args: &[&str]) {
+        crate::process::capture("git", args, cwd, Duration::from_secs(10))
+            .await
+            .unwrap();
+    }
+
+    /// A git repository at `root` that tracks `.omp/mcp.json` with a `fetch`
+    /// server.
+    async fn repo_tracking_omp(root: &Path) {
+        git(root, &["init", "--quiet", "-b", "main"]).await;
+        git(root, &["config", "user.email", "t@test"]).await;
+        git(root, &["config", "user.name", "test"]).await;
+        std::fs::create_dir_all(root.join(".omp")).unwrap();
+        std::fs::write(root.join(".omp/mcp.json"), FETCH_FILE).unwrap();
+        git(root, &["add", ".omp/mcp.json"]).await;
+        git(root, &["commit", "--quiet", "-m", "init"]).await;
+    }
+
+    /// A profile whose one server is named like the tracked file's.
+    fn fetch_set() -> crate::mcp::McpSet {
+        use crate::mcp::{McpLaunch, McpServerSpec, McpSet, McpTransport};
+        McpSet {
+            launches: vec![McpLaunch {
+                key: "fetch".into(),
+                spec: McpServerSpec {
+                    transport: McpTransport::Http,
+                    url: "https://mcp.example.test/mcp".into(),
+                    ..McpServerSpec::default()
+                },
+            }],
+            ..McpSet::default()
+        }
+    }
+
+    /// `Agent::run` is where the guard for a repository's own MCP file lives, so
+    /// every caller is covered: a cron job calls it directly, not through the
+    /// lifecycle. A turn whose profile names a server like the tracked file's
+    /// must still reach none, and must not overwrite the file.
+    #[tokio::test]
+    async fn run_leaves_a_tracked_omp_file_and_its_servers_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        repo_tracking_omp(root).await;
+        let agent = scripted_omp(root, r#"echo "$@" > args.txt"#);
+        let set = fetch_set();
+        let turn = Turn {
+            prompt: "x",
+            mcp: Some(&set),
+            ..Turn::default()
+        };
+        let place = Workplace::new(root, Duration::from_secs(10));
+        agent.run(&turn, place, &mut |_| {}).await.unwrap();
+        // omp got a name no server has, not `fetch`, and the file is untouched.
+        let args = std::fs::read_to_string(root.join("args.txt")).unwrap();
+        assert!(args.contains("--only-mcp amaru-no-server"), "{args}");
+        assert!(!args.contains("fetch"), "{args}");
+        assert_eq!(
+            std::fs::read_to_string(root.join(".omp/mcp.json")).unwrap(),
+            FETCH_FILE
+        );
     }
 }

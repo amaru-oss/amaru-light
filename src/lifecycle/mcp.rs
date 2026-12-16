@@ -19,6 +19,7 @@ use crate::{
 use anyhow::Result;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 /// A server's headers, by name.
 type Headers = BTreeMap<String, String>;
@@ -41,7 +42,8 @@ impl Services {
     /// The servers for a turn of `resolved` on `repo`. While Wanaku is on,
     /// that is its gateway, for every turn ([`Self::gateway_choice`]).
     /// Otherwise it is the profile's servers, and `None` when the turn has no
-    /// profile: the CLI keeps whatever its own configuration has. A server
+    /// profile: the CLI keeps whatever its own configuration has (except omp,
+    /// which `--only-mcp` restricts to none — see `Turn::mcp`). A server
     /// that names a secret that is not set or one of `withheld`, or that
     /// `agent`'s driver cannot start, is left out; the turn goes on without it.
     pub fn mcp_choice(
@@ -110,8 +112,10 @@ impl Services {
     /// secret it names is not set, when the CLI cannot send its headers, or
     /// when another server sends a header of the same name with another
     /// value. A turn with a profile gets only the gateway; one without keeps
-    /// the CLI's own servers too. `None` for a runtime that takes no servers
-    /// from Amaru, in a turn without a profile, as before Wanaku.
+    /// the CLI's own servers too, except for omp, which is always strict
+    /// (`mcp::omp`) so it never reaches a server around the gateway's audit or
+    /// a project's own `.omp/mcp.json`. `None` for a runtime that takes no
+    /// servers from Amaru, in a turn without a profile, as before Wanaku.
     fn gateway_choice(
         &self,
         wanaku: &WanakuSettings,
@@ -254,6 +258,42 @@ impl Job<'_> {
             self.note_event("MCP_SERVERS", &payload);
         }
         Ok(Some(choice.set))
+    }
+
+    /// Leave the turn's MCP servers out when the worktree at `cwd` already
+    /// tracks a file the driver would write for them, outside Amaru's own
+    /// `.amaru/`: a repository's `.omp/mcp.json` (or, for an adopted pull
+    /// request, one its author committed). Amaru must neither overwrite that
+    /// file nor let the turn reach its servers, so each is recorded as left out
+    /// and the CLI gets an empty set. `Agent::run` also drops the set this way
+    /// for every caller (so a cron job is covered too); this records the
+    /// `MCP_SERVER_FAILED` events on the ticket, which only the lifecycle has.
+    /// `.amaru/` files stay Amaru's, always written, so they are not guarded.
+    pub(super) async fn mcp_off_tracked_files(
+        &self,
+        agent: &Agent,
+        cwd: &Path,
+        set: Option<McpSet>,
+    ) -> Result<Option<McpSet>> {
+        let Some(set) = set else {
+            return Ok(None);
+        };
+        // The same check `Agent::run` makes, shared so the two cannot drift.
+        let tracked = agent.tracked_mcp_files(cwd, Some(&set)).await?;
+        if tracked.is_empty() {
+            return Ok(Some(set));
+        }
+        let reason = format!(
+            "the repository tracks {}, so Amaru left its servers out of this turn rather than overwrite the file",
+            tracked.join(", ")
+        );
+        for launch in &set.launches {
+            self.mcp_failed(&launch.key, &reason);
+        }
+        Ok(Some(McpSet {
+            launches: Vec::new(),
+            ..set
+        }))
     }
 
     fn mcp_failed(&self, server: &str, reason: &str) {

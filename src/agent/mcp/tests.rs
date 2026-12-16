@@ -69,6 +69,47 @@ fn claude_with_no_servers_still_leaves_out_the_users_own() {
 }
 
 #[test]
+fn omp_writes_its_file_and_restricts_to_the_set() {
+    let out = omp(&[
+        stdio("playwright", &[("DEBUG", "1")]),
+        http("github", &[("Authorization", "Bearer ${GH_TOKEN}")]),
+    ]);
+    // Exactly these servers, named for `--only-mcp`, and nothing else.
+    assert_eq!(out.args, ["--only-mcp", "playwright,github"]);
+    let (path, content) = &out.files[0];
+    assert_eq!(path, OMP_FILE);
+    let config: Value = serde_json::from_str(content).unwrap();
+    assert_eq!(config["mcpServers"]["github"]["type"], "http");
+    // References stay as written; omp expands them from its environment.
+    assert_eq!(
+        config["mcpServers"]["github"]["headers"]["Authorization"],
+        "Bearer ${GH_TOKEN}"
+    );
+    assert_eq!(
+        config["mcpServers"]["playwright"]["args"][1],
+        "@playwright/mcp"
+    );
+    assert!(out.env.is_empty() && out.skipped.is_empty());
+}
+
+#[test]
+fn omp_with_no_servers_restricts_to_a_name_no_server_has() {
+    // An empty set passes `--only-mcp` with a random name no server has (not the
+    // empty string, which omp ignores) and writes no file, so the turn reaches
+    // no server, not the user's or a repository's own, whatever is on disk.
+    let out = omp(&[]);
+    assert_eq!(out.args[0], "--only-mcp");
+    assert!(
+        out.args[1].starts_with("amaru-no-server"),
+        "{}",
+        out.args[1]
+    );
+    assert!(out.files.is_empty());
+    // Random each turn, so a repository cannot name a server to slip past it.
+    assert_ne!(omp(&[]).args[1], out.args[1]);
+}
+
+#[test]
 fn opencode_gets_its_env_reference_syntax() {
     let out = opencode(&[
         stdio("playwright", &[("TOKEN", "${GH_TOKEN}")]),

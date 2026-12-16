@@ -194,7 +194,7 @@ async fn run_shell(job: &CronJob, cwd: &Path) -> Output {
 
 /// The agent a job on `repo` runs, and its MCP servers: its profile's, or
 /// Wanaku's gateway (`None` for a runtime without Wanaku: the CLI keeps its
-/// own configuration).
+/// own configuration, except omp, which `--only-mcp` restricts to none).
 type CronAgent = (Agent, Option<McpSet>, Box<Resolved>);
 
 /// Refuse a job on an account without usage left: it runs on its next time.

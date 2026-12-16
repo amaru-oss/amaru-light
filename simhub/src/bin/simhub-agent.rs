@@ -3,7 +3,8 @@
 //!
 //! The daemon runs it as the `command` of an agent. It answers like the CLI
 //! of its driver, which it tells from its arguments (Claude Code, Codex,
-//! IBM Bob or OpenCode): sign-in checks, the event stream and session ids.
+//! IBM Bob, OpenCode or oh-my-pi): sign-in checks, the event stream and
+//! session ids.
 //! What it does on each turn comes from `scenario.json` in the folder named
 //! by `SIMHUB_AGENT`; turns the scenario leaves out get a default.
 //!
@@ -40,6 +41,7 @@ enum Driver {
     Codex,
     Bob,
     OpenCode,
+    Omp,
 }
 
 impl Driver {
@@ -48,6 +50,8 @@ impl Driver {
             Some("exec" | "login") => Self::Codex,
             Some("run") if args.iter().any(|a| a == "--standalone") => Self::OpenCode,
             Some("run") => Self::Bob,
+            // omp always leads with `--mode json`.
+            Some("--mode") => Self::Omp,
             _ => Self::Claude,
         }
     }
@@ -58,13 +62,14 @@ impl Driver {
             Self::Codex => "codex",
             Self::Bob => "bob",
             Self::OpenCode => "opencode",
+            Self::Omp => "omp",
         }
     }
 
     /// The session the daemon asks to resume, if any.
     fn resumed(self, args: &[String]) -> Option<String> {
         let flag = match self {
-            Self::Claude | Self::Bob => "--resume",
+            Self::Claude | Self::Bob | Self::Omp => "--resume",
             Self::Codex => "resume",
             Self::OpenCode => "--session",
         };
@@ -273,9 +278,10 @@ fn read_prompt() -> Result<String> {
 /// The MCP servers the daemon gave the turn, by name, as the CLI reads
 /// them: Claude Code's `--mcp-config` file, OpenCode's inline config,
 /// IBM Bob's user-wide settings; `null` when there is none.
-fn mcp_servers(driver: Driver) -> Value {
+fn mcp_servers(driver: Driver, args: &[String]) -> Value {
     let config = match driver {
         Driver::Claude => std::fs::read_to_string(".amaru/mcp.json").ok(),
+        Driver::Omp => std::fs::read_to_string(".omp/mcp.json").ok(),
         Driver::OpenCode => std::env::var("OPENCODE_CONFIG_CONTENT").ok(),
         Driver::Bob => std::env::var("HOME")
             .ok()
@@ -287,8 +293,31 @@ fn mcp_servers(driver: Driver) -> Value {
     };
     match driver {
         Driver::OpenCode => config["mcp"]["servers"].clone(),
+        // Like the real omp: `--only-mcp` keeps only the servers it names. Amaru
+        // passes a name no server has to reach none, so the repository's own
+        // file is reached only when the flag actually selects one of its servers.
+        Driver::Omp => only_named(&config["mcpServers"], args),
         _ => config["mcpServers"].clone(),
     }
+}
+
+/// The servers `--only-mcp` leaves, as omp applies it: it drops empty names, and
+/// an empty allow-list (the flag absent, or only empty names) filters nothing,
+/// so every server stays. A non-empty list keeps only the servers it names.
+fn only_named(servers: &Value, args: &[String]) -> Value {
+    let names: Vec<&str> = args
+        .windows(2)
+        .find(|w| w[0] == "--only-mcp")
+        .map(|w| w[1].split(',').filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let kept = servers
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| names.is_empty() || names.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    Value::Object(kept)
 }
 
 /// The providers in OpenCode's inline config, with each `{env:NAME}` filled
@@ -332,7 +361,7 @@ fn log_turn(
         "at": now()?,
         "args": args,
         "cwd": std::env::current_dir()?.display().to_string(),
-        "mcp": mcp_servers(driver),
+        "mcp": mcp_servers(driver, args),
         "providers": opencode_providers(driver),
         "prompt": prompt,
     });
@@ -517,6 +546,7 @@ fn emit_start(driver: Driver, session: &str) {
             json!({ "type": "step_start", "sessionID": session, "part": { "type": "step-start" } })
         }
         Driver::Bob => json!({ "type": "message", "role": "assistant", "content": "Working." }),
+        Driver::Omp => json!({ "type": "session", "id": session }),
     };
     println!("{line}");
     if driver == Driver::Claude {
@@ -569,8 +599,25 @@ fn emit(out: &Out<'_>, error: Option<&str>) {
                 json!({ "type": "step_finish", "sessionID": session, "part": { "type": "step-finish", "reason": "stop", "cost": 0.01 } })
             },
         ],
+        Driver::Omp => omp_end(text, error.is_some()),
     };
     for line in lines {
         println!("{line}");
     }
+}
+
+/// omp's `message_end` (with usage and cost) and `agent_end`.
+fn omp_end(text: &str, failed: bool) -> Vec<Value> {
+    let message = json!({
+        "role": "assistant",
+        "content": [{ "type": "text", "text": text }],
+        // omp nests the cost inside `usage`.
+        "usage": { "input": 1, "output": 1, "cost": { "total": 0.01 } },
+        "stopReason": if failed { "error" } else { "end_turn" },
+        "errorMessage": if failed { text } else { "" },
+    });
+    vec![
+        json!({ "type": "message_end", "message": message }),
+        json!({ "type": "agent_end" }),
+    ]
 }

@@ -24,7 +24,7 @@
 
 A personal daemon that turns GitHub issues, or Jira issues, into pull
 requests. It claims issues, works each one in a single agent CLI session
-(Claude Code, Codex, IBM Bob or OpenCode), runs the project's checks, opens a pull
+(Claude Code, Codex, IBM Bob, OpenCode or oh-my-pi), runs the project's checks, opens a pull
 request and keeps fixing it from review feedback and CI until you merge it.
 It never merges.
 
@@ -33,8 +33,8 @@ a team.
 
 Agents get tools through MCP servers: add one from the built-in catalog or
 paste an install line from [mcpcatalog.dev](https://mcpcatalog.dev/), link it
-to a role, and every profile of the role gets it on Claude Code, Codex and
-OpenCode. Credentials stay in secrets, out of prompts and logs.
+to a role, and every profile of the role gets it on Claude Code, Codex,
+OpenCode and oh-my-pi. Credentials stay in secrets, out of prompts and logs.
 In the container, agents reach their HTTP MCP servers through a bundled
 [Wanaku](https://github.com/wanaku-ai/wanaku) gateway, which records every
 call in an audit log; `AMARU_WANAKU=0` turns it off. While it is on, every
