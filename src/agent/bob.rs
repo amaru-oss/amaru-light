@@ -177,6 +177,7 @@ mod tests {
             install: None,
             uninstall: None,
             logout: None,
+            endpoint: None,
         }
     }
 

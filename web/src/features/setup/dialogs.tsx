@@ -99,7 +99,8 @@ export function RuntimeFields({
   onChange: (next: RuntimeForm) => void
   withName: boolean
 }) {
-  const set = (key: keyof RuntimeForm) => (v: string) => onChange({ ...value, [key]: v })
+  const set = (key: Exclude<keyof RuntimeForm, 'endpoint'>) => (v: string) =>
+    onChange({ ...value, [key]: v })
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-4 sm:flex-row">

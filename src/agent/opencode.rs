@@ -10,13 +10,48 @@
 //! event of a new session. A turn can contain several steps (one per model
 //! call around a tool); each `step_finish` reports that step's cost, which
 //! the driver sums for the turn.
+//!
+//! A runtime's `endpoint` becomes an OpenAI-compatible provider in
+//! `OPENCODE_CONFIG_CONTENT`, which OpenCode merges over its own
+//! configuration. The key stays a `{env:NAME}` reference that OpenCode fills
+//! in from its environment, so the configuration never holds it.
 
 use super::{AgentEvent, Driver, Turn, TurnResult};
 use crate::mcp::{McpArgs, McpLaunch};
-use crate::settings::AgentSettings;
-use serde_json::Value;
+use crate::settings::{AgentSettings, EndpointSettings};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+/// The variable that holds configuration OpenCode merges over its own.
+pub(super) const CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// The AI SDK package OpenCode talks to an OpenAI-compatible API with.
+const OPENAI_COMPATIBLE: &str = "aisdk:@ai-sdk/openai-compatible";
 
 pub struct OpenCode;
+
+/// The provider an endpoint stands for, as OpenCode's `providers` entry.
+fn provider(endpoint: &EndpointSettings) -> Value {
+    let mut settings = Map::new();
+    settings.insert("baseURL".into(), endpoint.url.clone().into());
+    if let Some(name) = &endpoint.key_env {
+        settings.insert("apiKey".into(), format!("{{env:{name}}}").into());
+    }
+    let models: Map<String, Value> = endpoint
+        .models
+        .iter()
+        .map(|m| (m.clone(), json!({})))
+        .collect();
+    json!({
+        "providers": {
+            endpoint.provider.clone(): {
+                "package": OPENAI_COMPATIBLE,
+                "settings": settings,
+                "models": models,
+            }
+        }
+    })
+}
 
 /// Report the session once, on the first event that names it.
 fn session(message: &Value, result: &mut TurnResult) -> Option<AgentEvent> {
@@ -82,6 +117,18 @@ impl Driver for OpenCode {
         args.extend(super::mcp_args(self, turn));
         args.extend(settings.args.iter().cloned());
         args
+    }
+
+    fn env(&self, settings: &AgentSettings) -> BTreeMap<String, String> {
+        settings
+            .endpoint
+            .iter()
+            .map(|e| (CONFIG.to_owned(), provider(e).to_string()))
+            .collect()
+    }
+
+    fn config_variable(&self) -> Option<&'static str> {
+        Some(CONFIG)
     }
 
     fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
@@ -225,6 +272,47 @@ mod tests {
         );
         assert_eq!(result.retry.as_deref(), Some("ECONNREFUSED"));
         assert!(!result.is_error);
+    }
+
+    fn endpoint_settings() -> AgentSettings {
+        serde_yaml::from_str(
+            "driver: opencode\ncommand: opencode\nendpoint:\n  url: https://llm.example.com/v1\n  key_env: LLM_API_KEY\n  models: [qwen3-coder, llama-4]\n",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_endpoint_becomes_a_provider_with_a_key_reference() {
+        let env = OpenCode.env(&endpoint_settings());
+        let config: Value = serde_json::from_str(&env[CONFIG]).unwrap();
+        let custom = &config["providers"]["custom"];
+        assert_eq!(custom["package"], "aisdk:@ai-sdk/openai-compatible");
+        assert_eq!(custom["settings"]["baseURL"], "https://llm.example.com/v1");
+        // OpenCode fills the key in from its environment: never inlined.
+        assert_eq!(custom["settings"]["apiKey"], "{env:LLM_API_KEY}");
+        assert_eq!(
+            custom["models"],
+            json!({ "qwen3-coder": {}, "llama-4": {} })
+        );
+    }
+
+    #[test]
+    fn an_endpoint_without_a_key_sends_none() {
+        let mut settings = endpoint_settings();
+        let endpoint = settings.endpoint.as_mut().unwrap();
+        endpoint.key_env = None;
+        endpoint.provider = "local".into();
+        let config: Value = serde_json::from_str(&OpenCode.env(&settings)[CONFIG]).unwrap();
+        let local = &config["providers"]["local"];
+        assert_eq!(
+            local["settings"],
+            json!({ "baseURL": "https://llm.example.com/v1" })
+        );
+    }
+
+    #[test]
+    fn no_endpoint_sets_no_configuration() {
+        assert!(OpenCode.env(&settings()).is_empty());
     }
 
     #[test]

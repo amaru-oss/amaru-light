@@ -43,6 +43,7 @@ const SCREENS: Screen[] = [
     path: '/#/agents/runtimes',
     setup: (page) => page.getByRole('button', { name: 'Add runtime' }).first().click(),
   },
+  { name: 'runtimes', path: '/#/agents/runtimes' },
   { name: 'mcp-servers', path: '/#/agents/mcp' },
   { name: 'mcp-server', path: '/#/agents/mcp/context7' },
   { name: 'mcp-server-missing-secret', path: '/#/agents/mcp/widgets-search' },

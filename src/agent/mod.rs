@@ -95,6 +95,13 @@ pub trait Driver: Send + Sync {
     fn env(&self, _settings: &AgentSettings) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
+    /// A variable that holds the CLI's configuration as a JSON object,
+    /// such as `OPENCODE_CONFIG_CONTENT`. The driver's value, the MCP
+    /// servers' and the agent's own `env` are merged into one object there,
+    /// instead of the later replacing the earlier.
+    fn config_variable(&self) -> Option<&'static str> {
+        None
+    }
     /// What the CLI needs for `servers`. The driver's `args` adds the
     /// arguments; the turn sets the variables and writes the files.
     fn mcp(&self, servers: &[McpLaunch]) -> McpArgs {
@@ -151,8 +158,10 @@ impl Agent {
     fn spec(&self, turn: &Turn<'_>, place: &Workplace<'_>) -> (Spec, Vec<(String, String)>) {
         let mut env = self.driver.env(&self.settings);
         let mcp = turn.mcp.map(|s| self.driver.mcp(s)).unwrap_or_default();
-        env.extend(mcp.env);
-        env.extend(self.settings.env.clone());
+        let config = self.driver.config_variable();
+        for (name, value) in mcp.env.into_iter().chain(self.settings.env.clone()) {
+            put(&mut env, config, name, value);
+        }
         let spec = Spec {
             program: self.settings.command.clone(),
             args: self.driver.args(turn, &self.settings),
@@ -192,6 +201,47 @@ impl Agent {
         result.exit = Some(output.exit);
         result.stderr = output.stderr;
         Ok(result)
+    }
+}
+
+/// Set `name` to `value`. For the driver's configuration variable, when
+/// both the value already set and the new one are JSON objects, the new
+/// one is merged over the old instead: an endpoint, the MCP servers and an
+/// operator's own settings all end up in the one variable the CLI reads.
+/// Anything else, such as a configuration with comments, replaces it.
+fn put(env: &mut BTreeMap<String, String>, config: Option<&str>, name: String, value: String) {
+    use serde_json::Value;
+    let object = |text: &str| match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(o)) => Some(o),
+        _ => None,
+    };
+    if config == Some(name.as_str())
+        && let Some(old) = env.get(&name).and_then(|v| object(v))
+        && let Some(new) = object(&value)
+    {
+        let mut merged = Value::Object(old);
+        merge(&mut merged, Value::Object(new));
+        env.insert(name, merged.to_string());
+        return;
+    }
+    env.insert(name, value);
+}
+
+/// Merge `over` into `base`: objects key by key, anything else replaced.
+fn merge(base: &mut serde_json::Value, over: serde_json::Value) {
+    use serde_json::Value;
+    match (base, over) {
+        (Value::Object(base), Value::Object(over)) => {
+            for (key, value) in over {
+                match base.get_mut(&key) {
+                    Some(slot) => merge(slot, value),
+                    None => {
+                        base.insert(key, value);
+                    }
+                }
+            }
+        }
+        (slot, value) => *slot = value,
     }
 }
 
@@ -248,6 +298,7 @@ mod tests {
             install: None,
             uninstall: None,
             logout: None,
+            endpoint: None,
         })
     }
 
@@ -278,5 +329,67 @@ mod tests {
         assert_eq!(events[0], AgentEvent::Session("s-1".into()));
         assert_eq!(events[1], AgentEvent::Text("do it".into()));
         assert_eq!(events[2], AgentEvent::Finished);
+    }
+
+    /// The environment of a turn of `settings` with one HTTP MCP server.
+    fn env_with_a_server(settings: AgentSettings) -> BTreeMap<String, String> {
+        use crate::mcp::{McpLaunch, McpServerSpec, McpTransport};
+        let servers = [McpLaunch {
+            key: "docs".into(),
+            spec: McpServerSpec {
+                name: "docs".into(),
+                transport: McpTransport::Http,
+                url: "https://mcp.example.test/mcp".into(),
+                ..McpServerSpec::default()
+            },
+        }];
+        let dir = tempfile::tempdir().unwrap();
+        let turn = Turn {
+            prompt: "x",
+            session: None,
+            mcp: Some(&servers),
+        };
+        let place = Workplace {
+            cwd: dir.path(),
+            timeout: Duration::from_secs(1),
+            idle: None,
+            cancel: None,
+        };
+        Agent::new(settings).spec(&turn, &place).0.env
+    }
+
+    /// An OpenCode runtime with an endpoint, MCP servers and its own
+    /// configuration gets all three in the one variable OpenCode reads.
+    #[test]
+    fn opencode_configuration_merges_endpoint_mcp_and_env() {
+        let settings: AgentSettings = serde_yaml::from_str(concat!(
+            "driver: opencode\ncommand: opencode\n",
+            "env:\n  OPENCODE_CONFIG_CONTENT: '{\"share\":\"disabled\",\"providers\":{\"custom\":{\"name\":\"Lab\"}}}'\n",
+            "endpoint:\n  url: http://llm.lab:8000/v1\n  key_env: LLM_API_KEY\n  models: [qwen3-coder]\n",
+        ))
+        .unwrap();
+        let env = env_with_a_server(settings);
+        let config: serde_json::Value =
+            serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+        let custom = &config["providers"]["custom"];
+        assert_eq!(custom["settings"]["baseURL"], "http://llm.lab:8000/v1");
+        assert_eq!(custom["settings"]["apiKey"], "{env:LLM_API_KEY}");
+        assert_eq!(custom["name"], "Lab");
+        assert_eq!(config["mcp"]["servers"]["docs"]["type"], "remote");
+        assert_eq!(config["share"], "disabled");
+    }
+
+    #[test]
+    fn a_configuration_that_is_not_an_object_replaces() {
+        let mut env = BTreeMap::from([("C".to_owned(), r#"{"a":1}"#.to_owned())]);
+        put(&mut env, Some("C"), "C".into(), "// jsonc\n{}".into());
+        assert_eq!(env["C"], "// jsonc\n{}");
+        put(&mut env, Some("C"), "C".into(), r#"{"b":{"c":2}}"#.into());
+        put(&mut env, Some("C"), "C".into(), r#"{"b":{"d":3}}"#.into());
+        // "// jsonc" was not an object, so only the last two merged.
+        assert_eq!(env["C"], r#"{"b":{"c":2,"d":3}}"#);
+        put(&mut env, None, "D".into(), r#"{"a":1}"#.into());
+        put(&mut env, Some("C"), "D".into(), r#"{"b":1}"#.into());
+        assert_eq!(env["D"], r#"{"b":1}"#);
     }
 }

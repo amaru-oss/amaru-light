@@ -82,6 +82,24 @@ describe('setup forms', () => {
     expect(spec).toMatchObject({ name: 'codex', args: ['a', 'b'], env: {} })
   })
 
+  it('sends an OpenCode endpoint, and only for OpenCode', () => {
+    const endpoint = { url: 'http://llm:8000/v1', keyEnv: 'K', models: 'm', provider: '' }
+    const base = { name: 'local', command: '', args: '', env: '', endpoint }
+    const opencode = runtimeOf({ ...base, driver: 'opencode' })
+    expect(opencode.error).toBeNull()
+    expect(opencode.spec.endpoint).toEqual({
+      url: 'http://llm:8000/v1',
+      key_env: 'K',
+      models: ['m'],
+      provider: 'custom',
+    })
+    expect(runtimeOf({ ...base, driver: 'codex' }).spec.endpoint).toBeUndefined()
+    const blank = runtimeOf({ ...base, driver: 'opencode', endpoint: { ...endpoint, url: '' } })
+    expect(blank.spec.endpoint).toBeUndefined()
+    const bad = runtimeOf({ ...base, driver: 'opencode', endpoint: { ...endpoint, models: '' } })
+    expect(bad.error).toMatch(/at least one model/)
+  })
+
   it('sees a change of arguments, not of blank lines', () => {
     expect(argsChanged('--a\n--b', '--a\n\n --b ')).toBe(false)
     expect(argsChanged('--a', '--a\n--b')).toBe(true)

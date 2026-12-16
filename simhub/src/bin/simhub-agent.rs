@@ -176,6 +176,26 @@ fn mcp_servers(driver: Driver) -> Value {
     }
 }
 
+/// The providers in OpenCode's inline config, with each `{env:NAME}` filled
+/// in from the environment as OpenCode does; `null` when there are none.
+fn opencode_providers(driver: Driver) -> Value {
+    let Driver::OpenCode = driver else {
+        return Value::Null;
+    };
+    let Ok(mut config) = std::env::var("OPENCODE_CONFIG_CONTENT") else {
+        return Value::Null;
+    };
+    while let Some(start) = config.find("{env:") {
+        let Some(len) = config[start..].find('}') else {
+            break;
+        };
+        let name = &config[start + 5..start + len];
+        let value = std::env::var(name).unwrap_or_default();
+        config.replace_range(start..=start + len, &value);
+    }
+    serde_json::from_str::<Value>(&config).map_or(Value::Null, |c| c["providers"].clone())
+}
+
 /// Log the turn and give back how many turns of its kind came before.
 fn log_turn(
     dir: &Path,
@@ -197,6 +217,7 @@ fn log_turn(
         "args": args,
         "cwd": std::env::current_dir()?.display().to_string(),
         "mcp": mcp_servers(driver),
+        "providers": opencode_providers(driver),
         "prompt": prompt,
     });
     let mut file = std::fs::OpenOptions::new()

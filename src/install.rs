@@ -279,6 +279,7 @@ mod tests {
             install,
             uninstall: None,
             logout: None,
+            endpoint: None,
         }
     }
 
