@@ -465,3 +465,67 @@ fn new_refuses_a_bad_name_and_an_existing_folder() {
     fake.fails(&["new", "Bad_Name", "--dir", dir]);
     fake.fails(&["new", "demo2", "--dir", dir, "--repo", "no-slash"]);
 }
+
+/// A fake whose config file sets variables for every bot and for `saci`.
+fn with_env() -> Fake {
+    let fake = Fake::new(&["podman"]);
+    let port = ports().0;
+    fake.config(&format!(
+        "gh_token = {TOKEN}\nimage = localhost/{{bot}}:dev\nfirst_port = {port}\n\
+         env.LLM_API_KEY.value = sk-everyone\n\
+         saci.env.LLM_API_KEY.command = printf '%s\\n' sk-saci-key\n\
+         saci.env.LAB_URL.source = lab-url.txt\n"
+    ));
+    std::fs::write(fake.path("lab-url.txt"), "http://llm.lab:8000/v1\n").unwrap();
+    fake
+}
+
+#[test]
+fn run_sets_the_config_files_variables_in_the_container() {
+    let fake = with_env();
+    fake.ok(&["run", "saci"]);
+    let env = fake.read("env.amaru-light-saci");
+    // The bot's own command wins over the global value; a file is read.
+    assert!(env.contains("LLM_API_KEY=sk-saci-key\n"), "{env}");
+    assert!(env.contains("LAB_URL=http://llm.lab:8000/v1\n"), "{env}");
+    assert!(env.contains(&format!("GH_TOKEN={TOKEN}\n")), "{env}");
+    fake.ok(&["run", "camel"]);
+    let env = fake.read("env.amaru-light-camel");
+    assert!(env.contains("LLM_API_KEY=sk-everyone\n"), "{env}");
+    assert!(!env.contains("LAB_URL"), "{env}");
+    let argv = fake.read("argv");
+    assert!(argv.contains(" -e LAB_URL -e LLM_API_KEY -v "), "{argv}");
+    for secret in ["sk-saci-key", "sk-everyone", "llm.lab"] {
+        assert!(!argv.contains(secret), "{secret} in {argv}");
+    }
+    let status = fake.ok(&["status", "saci"]);
+    assert!(
+        status.contains("\nenv:       LAB_URL LLM_API_KEY\n"),
+        "{status}"
+    );
+    let config = fake.ok(&["config"]);
+    assert!(config.contains("\nenv:        LLM_API_KEY\n"), "{config}");
+    assert!(!config.contains("sk-"), "{config}");
+}
+
+#[test]
+fn run_refuses_a_bad_variable() {
+    let fake = Fake::new(&["podman"]);
+    fake.config(&format!(
+        "gh_token = {TOKEN}\nimage = x/{{bot}}\nenv.GH_TOKEN.value = other\n"
+    ));
+    let error = fake.fails(&["run", "saci"]);
+    assert!(
+        error.contains("env.GH_TOKEN: set gh_token instead"),
+        "{error}"
+    );
+    fake.config(&format!(
+        "gh_token = {TOKEN}\nimage = x/{{bot}}\nenv.LLM-KEY.value = x\n"
+    ));
+    assert!(fake.fails(&["run", "saci"]).contains("not a variable name"));
+    fake.config(&format!(
+        "gh_token = {TOKEN}\nimage = x/{{bot}}\nenv.KEY.command = true\n"
+    ));
+    assert!(fake.fails(&["run", "saci"]).contains("env.KEY is empty"));
+    assert!(!fake.read("argv").contains("run --rm"));
+}

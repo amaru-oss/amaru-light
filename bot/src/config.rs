@@ -2,13 +2,18 @@
 //! per-bot overrides (`<bot>.<key>`), and the tokens it names.
 
 use anyhow::{Context, Result, bail};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const DEFAULT_FIRST_PORT: u16 = 8766;
 pub const DEFAULT_BIND: &str = "127.0.0.1";
+/// The prefix of a key that sets a variable in the bot's container.
+pub const ENV_PREFIX: &str = "env.";
+/// Where a variable's value comes from: `env.<NAME>.value` is the value,
+/// `.command` the first line a command prints, `.source` a file's content.
+const ENV_SOURCES: [&str; 3] = ["value", "command", "source"];
 
 /// Where amaru-bot keeps its files.
 pub struct Paths {
@@ -85,6 +90,34 @@ impl Config {
         Self { values }
     }
 
+    /// The variables the bot gets from `env.<NAME>.<source>` keys: its own
+    /// (`<bot>.env.<NAME>.<source>`) and the global ones. A key with no
+    /// known source still names its variable, so that [`variable`] can say
+    /// what is wrong with it.
+    pub fn env_names(&self, bot: Option<&str>) -> BTreeSet<String> {
+        let own = bot.map(|b| format!("{b}.{ENV_PREFIX}"));
+        self.values
+            .keys()
+            .filter_map(|key| {
+                own.as_deref()
+                    .and_then(|p| key.strip_prefix(p))
+                    .or_else(|| key.strip_prefix(ENV_PREFIX))
+            })
+            .map(|rest| {
+                ENV_SOURCES
+                    .iter()
+                    .find_map(|s| rest.strip_suffix(&format!(".{s}")))
+                    .unwrap_or(rest)
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// The value of exactly `key`.
+    fn raw(&self, key: &str) -> Option<&str> {
+        self.values.get(key).map(String::as_str)
+    }
+
     /// The bot's own value (`<bot>.<key>`), else the global one.
     pub fn get(&self, bot: Option<&str>, key: &str) -> Option<&str> {
         bot.and_then(|b| self.values.get(&format!("{b}.{key}")))
@@ -116,10 +149,6 @@ pub fn check_mode(path: &Path) {
 
 /// A secret: from the environment variable `env_var`, else the key `key`,
 /// else the output of the command in `<key>_command`. Never printed.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "amaru-bot is a synchronous CLI with no async runtime"
-)]
 pub fn secret(
     config: &Config,
     bot: Option<&str>,
@@ -133,9 +162,58 @@ pub fn secret(
         return Ok(Some(value.to_string()));
     }
     let command_key = format!("{key}_command");
-    let Some(command) = config.get(bot, &command_key) else {
-        return Ok(None);
+    match config.get(bot, &command_key) {
+        Some(command) => run_secret_command(&command_key, command),
+        None => Ok(None),
+    }
+}
+
+/// The value of the variable `name` for `bot`, from its one source: the
+/// bot's own `<bot>.env.<NAME>.<source>` wins over the global one. A
+/// relative `.source` path is relative to the config file's folder, and
+/// `~/` is the home folder. Never printed.
+pub fn variable(config: &Config, bot: Option<&str>, name: &str, dir: &Path) -> Result<String> {
+    let levels = bot
+        .map(|b| format!("{b}.{ENV_PREFIX}{name}"))
+        .into_iter()
+        .chain([format!("{ENV_PREFIX}{name}")]);
+    for base in levels {
+        let set: Vec<(&str, &str)> = ENV_SOURCES
+            .iter()
+            .filter_map(|s| Some((*s, config.raw(&format!("{base}.{s}"))?)))
+            .collect();
+        let value = match set.as_slice() {
+            [] => continue,
+            [("value", value)] => Some((*value).to_string()),
+            [("command", command)] => run_secret_command(&format!("{base}.command"), command)?,
+            [(_, path)] => read_source(&base, path, dir)?,
+            _ => bail!("{base}: set only one of .value, .command and .source"),
+        };
+        return value.with_context(|| format!("{base} is empty"));
+    }
+    bail!("{ENV_PREFIX}{name}: set {ENV_PREFIX}{name}.value, .command or .source")
+}
+
+/// The content of a `.source` file, without the whitespace around it.
+fn read_source(base: &str, path: &str, dir: &Path) -> Result<Option<String>> {
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .context("HOME is not set")?
+            .join(rest),
+        None => dir.join(path),
     };
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("{base}.source: cannot read {}", path.display()))?;
+    Ok(Some(text.trim().to_string()).filter(|t| !t.is_empty()))
+}
+
+/// The first line a secret's command prints, without whitespace.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "amaru-bot is a synchronous CLI with no async runtime"
+)]
+fn run_secret_command(command_key: &str, command: &str) -> Result<Option<String>> {
     let output = Command::new("sh")
         .args(["-c", command])
         .stdin(Stdio::null())
@@ -172,5 +250,34 @@ mod tests {
         assert_eq!(config.get(Some("camel"), "image"), Some("x/{bot}"));
         assert_eq!(config.get(None, "bind"), None);
         assert_eq!(config.get(None, "first_port"), Some("2"));
+    }
+
+    #[test]
+    fn a_variable_comes_from_its_one_source_and_the_bots_own_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("key.txt"), "\n  from-file \n").unwrap();
+        let config = Config::parse(
+            "env.KEY.value = all\nsaci.env.KEY.command = echo own\nsaci.env.URL.source = key.txt\n\
+             camel.env.OTHER.value = x\nenv.TOKEN.command = echo t\n\
+             env.BOTH.value = a\nenv.BOTH.command = echo b\nenv.OLD = x\nenv.EMPTY.command = true\n",
+        );
+        let get = |bot, name| variable(&config, bot, name, dir.path());
+        assert_eq!(get(Some("saci"), "KEY").unwrap(), "own");
+        assert_eq!(get(Some("wanaku"), "KEY").unwrap(), "all");
+        assert_eq!(get(Some("saci"), "URL").unwrap(), "from-file");
+        assert_eq!(get(None, "TOKEN").unwrap(), "t");
+        let error = |name| format!("{:#}", get(None, name).unwrap_err());
+        assert!(
+            error("BOTH").contains("set only one of"),
+            "{}",
+            error("BOTH")
+        );
+        assert!(error("OLD").contains("env.OLD.value, .command or .source"));
+        assert!(error("EMPTY").contains("env.EMPTY is empty"));
+        assert!(error("URL").contains("env.URL.value"));
+        let names: Vec<_> = config.env_names(Some("saci")).into_iter().collect();
+        assert_eq!(names, ["BOTH", "EMPTY", "KEY", "OLD", "TOKEN", "URL"]);
+        let names: Vec<_> = config.env_names(None).into_iter().collect();
+        assert_eq!(names, ["BOTH", "EMPTY", "KEY", "OLD", "TOKEN"]);
     }
 }

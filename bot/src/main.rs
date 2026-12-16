@@ -32,6 +32,9 @@ The config file is $AMARU_BOT_CONFIG, else $XDG_CONFIG_HOME/amaru-bot/config
   first_port = 8766                      # the first port to hand out
   web_token = <the web page's token>     # optional
   web_token_command = pass show my-bot-web  # instead of web_token
+  env.LLM_API_KEY.value = <a value>      # a variable in the container
+  env.LLM_API_KEY.command = pass show llm   # or: from a command
+  env.LLM_API_KEY.source = ~/.llm-key    # or: from a file
 
 Any key can be set for one bot by prefixing it with the bot's name, such as
 `midnight-saci.image = localhost/amaru-light-midnight-saci:dev`.
@@ -43,8 +46,16 @@ makes one at its first start and keeps it in its volume. `run`, `status <bot>`
 and `token <bot>` print either. AMARU_BOT_WEB_TOKEN overrides web_token;
 AMARU_WEB_TOKEN in your shell is never used.
 
-The tokens reach the container through the runtime's environment (`-e
-GH_TOKEN` with no value), never through its command line.";
+Each env.<NAME>.<source> key sets the variable NAME in the bot's container:
+.value is the value, .command the first line the command prints, .source the
+content of a file (relative to the config file's folder). Set one source per
+variable. Use it for example for the key of a self-hosted model endpoint
+that a runtime's `endpoint.key_env` names. The Amaru daemon gives these variables to every agent it starts, and
+one set here wins over a secret of the same name stored on its web page.
+GH_TOKEN and AMARU_WEB_TOKEN come from gh_token and web_token instead.
+
+The tokens and variables reach the container through the runtime's
+environment (`-e GH_TOKEN` with no value), never through its command line.";
 
 #[derive(Parser)]
 #[command(name = "amaru-bot", version, about, after_long_help = CONFIG_HELP)]

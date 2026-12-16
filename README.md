@@ -95,7 +95,9 @@ with Podman or Docker: each bot is a project image built on the base image,
 started as the container `amaru-light-<bot>` with its own volume and a host
 port it keeps. Its settings are in `~/.config/amaru-bot/config` (`amaru-bot
 --help` lists them); the bot account's token goes to the container through the
-runtime's environment, never its command line.
+runtime's environment, never its command line. `env.<NAME>.value` (or `.command`
+to read it from a command, or `.source` from a file) sets another variable in
+the container the same way, such as the key of a self-hosted model endpoint.
 
 Install it on its own, without Rust, from a release (Linux or macOS, x86_64
 or aarch64; `--prefix` picks another place than `~/.local/bin`):
