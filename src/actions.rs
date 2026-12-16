@@ -1210,11 +1210,14 @@ mod tests {
             url: "https://example.com/pr/100".into(),
             open: true,
             merged: false,
+            author: String::new(),
             head_sha: "abc".into(),
             head_ref: "feature".into(),
             head_repo: "me/app".into(),
             maintainer_can_modify: false,
             mergeable: None,
+            updated_at: String::new(),
+            review_comments: 0,
         };
 
         // The bot can push to the upstream: push the PR's branch there, and
