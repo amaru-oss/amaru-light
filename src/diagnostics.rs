@@ -155,11 +155,11 @@ async fn jira(settings: &Settings) -> Vec<Check> {
     for config in settings.projects.iter().filter_map(|p| p.jira.clone()) {
         let id = format!("jira:{}", config.project);
         let label = format!("Jira {}", config.project);
-        let has_user = config.user.is_some();
+        let basic = crate::access::sends_basic(&config);
         let result = Jira::new(config, http.clone())
             .check()
             .await
-            .map_err(|e| crate::access::with_hint(&format!("{e:#}"), has_user));
+            .map_err(|e| crate::access::with_hint(&format!("{e:#}"), basic));
         checks.push(outcome(&id, &label, result));
     }
     checks

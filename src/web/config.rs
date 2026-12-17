@@ -123,8 +123,8 @@ async fn create_project(
 ) -> ApiResult<ProjectSettings> {
     check_accounts(&web, &project)?;
     configure::save_project(&web.svc, &project, true).map_err(|e| ApiError::rejected(&e))?;
+    let web = applied(web)?;
     web.live.forget_access(&project.repo);
-    applied(web)?;
     Ok(Json(project))
 }
 
@@ -142,8 +142,8 @@ async fn update_project(
     }
     check_accounts(&web, &project)?;
     configure::save_project(&web.svc, &project, false).map_err(|e| ApiError::rejected(&e))?;
+    let web = applied(web)?;
     web.live.forget_access(&project.repo);
-    applied(web)?;
     Ok(Json(project))
 }
 
@@ -198,8 +198,8 @@ async fn delete_project(
 ) -> ApiResult<Value> {
     let repo = format!("{owner}/{name}");
     configure::delete_project(&web.svc, &repo).map_err(|e| ApiError::rejected(&e))?;
+    let web = applied(web)?;
     web.live.forget_access(&repo);
-    applied(web)?;
     Ok(Json(json!({ "deleted": repo })))
 }
 
@@ -275,15 +275,18 @@ async fn set_secret(
     Json(body): Json<SecretValue>,
 ) -> ApiResult<Value> {
     configure::set_secret(&web.svc, &name, &body.value).map_err(|e| ApiError::rejected(&e))?;
+    // After the reload: a check that took the old services (and the old
+    // token) before it started below the floor this sets, and is dropped.
+    let web = applied(web)?;
     web.live.forget_all_access();
-    applied(web)?;
     Ok(Json(json!({ "name": name, "set": true })))
 }
 
 async fn delete_secret(State(web): State<Web>, Path(name): Path<String>) -> ApiResult<Value> {
     configure::delete_secret(&web.svc, &name)
         .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+    // After the reload, as in `set_secret`.
+    let web = applied(web)?;
     web.live.forget_all_access();
-    applied(web)?;
     Ok(Json(json!({ "deleted": name })))
 }

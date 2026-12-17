@@ -3,9 +3,10 @@
 //! its Jira project.
 //!
 //! The web page runs it after a project is saved and when a person clicks
-//! "Test connection", never per turn: it costs one Jira call and two or three
-//! `gh` calls. It goes through the services' forge and trackers, so it signs
-//! in exactly as the daemon does when it claims a ticket.
+//! "Test connection", never per turn: it costs one to three `gh` calls (one
+//! more for a fork, one more when `bot_login` is set), plus one Jira call
+//! for a Jira project. It goes through the services' forge and trackers, so
+//! it signs in exactly as the daemon does when it claims a ticket.
 
 use crate::{
     diagnostics::{Check, Status},
@@ -212,22 +213,33 @@ async fn jira(svc: &Services, project: &ProjectSettings) -> Option<Check> {
             "the Jira tracker is not loaded",
         ),
         Err(e) => {
-            let detail = with_hint(&error_text(&e), config.user.is_some());
+            let detail = with_hint(&error_text(&e), sends_basic(config));
             Check::new("jira", label, Status::Fail, &detail)
         }
     })
 }
 
 /// A Jira error, with what to do when it refused a sign-in sent as Basic
-/// auth: a personal access token goes as a bearer token instead, and
-/// servers such as the ASF's refuse it as a password.
-pub fn with_hint(error: &str, has_user: bool) -> String {
-    let first = error.lines().next().unwrap_or_default().trim();
-    if has_user && refused(error) {
-        format!("{first} (a personal access token goes as a bearer token: remove jira.user)")
-    } else {
-        first.to_owned()
+/// auth (`basic`: a user and a token were set). Jira Server and Data Center,
+/// such as the ASF's, take a personal access token only as a bearer token;
+/// Jira Cloud takes an API token only as a Basic auth password, so the hint
+/// is a condition, not an order. The hint goes on the first line, which is
+/// what a [`Check`] shows; without it the error is left as it is.
+pub fn with_hint(error: &str, basic: bool) -> String {
+    if !(basic && refused(error)) {
+        return error.to_owned();
     }
+    let first = error.lines().next().unwrap_or_default().trim();
+    format!(
+        "{first} (if the token is a personal access token, remove jira.user: \
+         Jira Server and Data Center take it as a bearer token)"
+    )
+}
+
+/// Whether the client signs in to Jira with Basic auth: it does only with a
+/// user and a token. Without a token it reads anonymously.
+pub fn sends_basic(config: &crate::settings::JiraSettings) -> bool {
+    config.user.is_some() && config.token().is_some()
 }
 
 /// Whether a Jira error says the server refused the credentials.
@@ -385,15 +397,22 @@ mod tests {
         let fake = Fake::new("").await;
         let error = "https://jira.example.org/rest/api/2/myself: curl: (22) The requested URL returned error: 403 AUTHENTICATION_DENIED";
         let svc = with_tracker(&fake, Err(error.into()));
-        let with_user = format!("{JIRA}  user: bot\n");
-        let report = check(&svc, &project(&with_user)).await;
-        assert_eq!(status(&report, "jira"), Some(Status::Fail));
-        assert!(detail(&report, "jira").contains("403"));
-        assert!(detail(&report, "jira").contains("remove jira.user"));
+        let hinted = |yaml: String| {
+            let svc = &svc;
+            async move {
+                let report = check(svc, &project(&yaml)).await;
+                assert_eq!(status(&report, "jira"), Some(Status::Fail));
+                assert!(detail(&report, "jira").contains("403"));
+                detail(&report, "jira").contains("remove jira.user")
+            }
+        };
+        // A user and a token (`PATH` is always set): Basic auth was sent.
+        assert!(hinted(format!("{JIRA}  user: bot\n  token_env: PATH\n")).await);
+        // A user without a token signs in anonymously: no Basic auth.
+        let no_token = format!("{JIRA}  user: bot\n  token_env: AMARU_TEST_NO_SUCH_TOKEN\n");
+        assert!(!hinted(no_token).await);
         // A bearer token refused has no such hint.
-        let report = check(&svc, &project(JIRA)).await;
-        assert_eq!(status(&report, "jira"), Some(Status::Fail));
-        assert!(!detail(&report, "jira").contains("jira.user"));
+        assert!(!hinted(format!("{JIRA}  token_env: PATH\n")).await);
     }
 
     fn report(at: &str) -> AccessReport {
@@ -437,5 +456,8 @@ mod tests {
         assert!(!with_hint("returned error: 404", true).contains("jira.user"));
         assert!(!with_hint("issue APP-4031 not found", true).contains("jira.user"));
         assert!(!with_hint("returned error: 403", false).contains("jira.user"));
+        // Without the hint the error is left whole; a check shows its first
+        // line, as before.
+        assert_eq!(with_hint("error: 500\nbody", true), "error: 500\nbody");
     }
 }
