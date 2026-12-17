@@ -183,7 +183,7 @@ pub(super) fn project(web: &Web, p: &ProjectSettings) -> Value {
         "waiting_for_sign_in": waiting,
         "jira_token_set": p.jira.as_ref().is_some_and(|j| j.token().is_some()),
         "source": if svc.settings.sources.file_project(&p.repo) { "file" } else { "web" },
-        "access": web.live.access(&p.repo),
+        "access": web.live.access(svc, p),
         "settings": p,
     })
 }

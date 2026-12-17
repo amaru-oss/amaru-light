@@ -123,6 +123,7 @@ async fn create_project(
 ) -> ApiResult<ProjectSettings> {
     check_accounts(&web, &project)?;
     configure::save_project(&web.svc, &project, true).map_err(|e| ApiError::rejected(&e))?;
+    web.live.forget_access(&project.repo);
     applied(web)?;
     Ok(Json(project))
 }
@@ -141,6 +142,7 @@ async fn update_project(
     }
     check_accounts(&web, &project)?;
     configure::save_project(&web.svc, &project, false).map_err(|e| ApiError::rejected(&e))?;
+    web.live.forget_access(&project.repo);
     applied(web)?;
     Ok(Json(project))
 }
@@ -159,8 +161,12 @@ async fn check_access(
             format!("{repo} is not a project"),
         ));
     };
+    let started = web.live.start_access(&web.svc, project);
     let report = crate::access::check(&web.svc, project).await;
-    web.live.set_access(&project.repo, report.clone());
+    // A check that started before a newer one, or before the project
+    // changed, still answers, but its report is not kept.
+    web.live
+        .finish_access(&project.repo, started, report.clone());
     Ok(Json(report))
 }
 
@@ -192,6 +198,7 @@ async fn delete_project(
 ) -> ApiResult<Value> {
     let repo = format!("{owner}/{name}");
     configure::delete_project(&web.svc, &repo).map_err(|e| ApiError::rejected(&e))?;
+    web.live.forget_access(&repo);
     applied(web)?;
     Ok(Json(json!({ "deleted": repo })))
 }
@@ -268,6 +275,7 @@ async fn set_secret(
     Json(body): Json<SecretValue>,
 ) -> ApiResult<Value> {
     configure::set_secret(&web.svc, &name, &body.value).map_err(|e| ApiError::rejected(&e))?;
+    web.live.forget_all_access();
     applied(web)?;
     Ok(Json(json!({ "name": name, "set": true })))
 }
@@ -275,6 +283,7 @@ async fn set_secret(
 async fn delete_secret(State(web): State<Web>, Path(name): Path<String>) -> ApiResult<Value> {
     configure::delete_secret(&web.svc, &name)
         .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+    web.live.forget_all_access();
     applied(web)?;
     Ok(Json(json!({ "deleted": name })))
 }

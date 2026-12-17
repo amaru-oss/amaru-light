@@ -231,6 +231,11 @@ pub struct ForgeState {
     pub login: Option<String>,
     /// Calls to `login`.
     pub login_calls: usize,
+    /// When set, `repo_access` waits for a permit before it answers, so a
+    /// test can hold one access check while another runs.
+    pub access_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    /// Calls to `repo_access` waiting at the gate, or past it.
+    pub access_waits: usize,
     /// The error `remove_label` fails with, as for a bot without triage
     /// rights.
     pub remove_label_error: Option<String>,
@@ -527,6 +532,14 @@ fn refuse_bad_fork(target: &Target, fork_unusable: bool) -> Result<()> {
 #[async_trait]
 impl Forge for FakeForge {
     async fn repo_access(&self, repo: &str) -> Result<Option<bool>> {
+        let gate = {
+            let mut state = self.state();
+            state.access_waits += 1;
+            state.access_gate.clone()
+        };
+        if let Some(gate) = gate {
+            gate.acquire().await?.forget();
+        }
         let state = self.state();
         if let Some(error) = &state.can_push_error {
             bail!("{error}");

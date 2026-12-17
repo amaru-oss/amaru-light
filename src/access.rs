@@ -34,6 +34,106 @@ pub async fn check(svc: &Services, project: &ProjectSettings) -> AccessReport {
     }
 }
 
+/// What a check depends on: the project's settings and the bot account.
+/// A report describes these only; once they change it is stale.
+pub fn fingerprint(svc: &Services, project: &ProjectSettings) -> String {
+    let settings = serde_json::to_string(project).unwrap_or_default();
+    let bot = svc.settings.daemon.bot_login.as_deref().unwrap_or_default();
+    format!("{bot}\n{settings}")
+}
+
+/// A check that started: its number and what it checked.
+#[derive(Clone, Debug)]
+pub struct Started {
+    seq: u64,
+    of: String,
+}
+
+/// The last report of each project, by lowercase repository, with the
+/// number of the check that made it and what it checked. A check keeps its
+/// report only when it started after every check and change already
+/// recorded, so a slow, older check never replaces a newer one, and a
+/// report is shown only while its project's settings are the ones checked.
+#[derive(Debug, Default)]
+pub struct Reports {
+    next: u64,
+    /// Checks numbered at or below this one started before a change to
+    /// every project (a secret).
+    floor: u64,
+    by_repo: std::collections::HashMap<String, Kept>,
+}
+
+#[derive(Debug)]
+struct Kept {
+    /// Checks numbered at or below this one are older than the report, or
+    /// than the change that dropped it.
+    seq: u64,
+    of: String,
+    report: Option<AccessReport>,
+}
+
+impl Reports {
+    /// Number a check of the settings `of`, as it starts.
+    pub const fn start(&mut self, of: String) -> Started {
+        self.next += 1;
+        Started { seq: self.next, of }
+    }
+
+    /// Keep `report` from the check `started`, unless a newer check or a
+    /// change came since, or the settings `now` are no longer the ones
+    /// checked (`None`: the project is gone). Says whether it was kept.
+    pub fn finish(
+        &mut self,
+        repo: &str,
+        started: Started,
+        now: Option<&str>,
+        report: AccessReport,
+    ) -> bool {
+        let repo = repo.to_lowercase();
+        let newer = started.seq <= self.floor
+            || self
+                .by_repo
+                .get(&repo)
+                .is_some_and(|k| k.seq >= started.seq);
+        if newer || now != Some(started.of.as_str()) {
+            return false;
+        }
+        let kept = Kept {
+            seq: started.seq,
+            of: started.of,
+            report: Some(report),
+        };
+        self.by_repo.insert(repo, kept);
+        true
+    }
+
+    /// The report of `repo`, while its settings are still `now`.
+    pub fn get(&self, repo: &str, now: &str) -> Option<AccessReport> {
+        let kept = self.by_repo.get(&repo.to_lowercase())?;
+        (kept.of == now).then(|| kept.report.clone()).flatten()
+    }
+
+    /// Drop the report of `repo`, and the result of every check of it that
+    /// is still running: its settings changed, or it was removed.
+    pub fn forget(&mut self, repo: &str) {
+        self.next += 1;
+        let kept = Kept {
+            seq: self.next,
+            of: String::new(),
+            report: None,
+        };
+        self.by_repo.insert(repo.to_lowercase(), kept);
+    }
+
+    /// Drop every report, and the result of every running check: a secret,
+    /// such as a token, changed.
+    pub fn forget_all(&mut self) {
+        self.next += 1;
+        self.floor = self.next;
+        self.by_repo.clear();
+    }
+}
+
 fn error_text(e: &anyhow::Error) -> String {
     format!("{e:#}")
 }
@@ -294,6 +394,40 @@ mod tests {
         let report = check(&svc, &project(JIRA)).await;
         assert_eq!(status(&report, "jira"), Some(Status::Fail));
         assert!(!detail(&report, "jira").contains("jira.user"));
+    }
+
+    fn report(at: &str) -> AccessReport {
+        AccessReport {
+            checked_at: at.into(),
+            checks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_report_is_kept_only_from_the_newest_check_of_the_settings_now() {
+        let mut reports = Reports::default();
+        let old = reports.start("v1".into());
+        let new = reports.start("v1".into());
+        assert!(reports.finish("org/App", new, Some("v1"), report("new")));
+        assert!(!reports.finish("org/app", old, Some("v1"), report("old")));
+        assert_eq!(reports.get("org/app", "v1").unwrap().checked_at, "new");
+        // Settings that changed since hide the report.
+        assert!(reports.get("org/app", "v2").is_none());
+        // A check of settings that changed while it ran is not kept.
+        let stale = reports.start("v1".into());
+        assert!(!reports.finish("org/app", stale, Some("v2"), report("stale")));
+        let gone = reports.start("v1".into());
+        assert!(!reports.finish("org/app", gone, None, report("gone")));
+        // A change drops the report and every check still running.
+        let running = reports.start("v1".into());
+        reports.forget("org/app");
+        assert!(reports.get("org/app", "v1").is_none());
+        assert!(!reports.finish("org/app", running, Some("v1"), report("x")));
+        let other = reports.start("w".into());
+        reports.forget_all();
+        assert!(!reports.finish("org/other", other, Some("w"), report("x")));
+        let after = reports.start("w".into());
+        assert!(reports.finish("org/other", after, Some("w"), report("y")));
     }
 
     #[test]
