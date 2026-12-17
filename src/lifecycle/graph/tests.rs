@@ -877,6 +877,31 @@ async fn the_workflow_publish_step_takes_in_a_conflicting_contributor_push() {
     );
 }
 
+/// #367 on the issue path: babysitting an issue's PR whose branch is on the
+/// upstream itself, in a fork-configured project, pushes there and never
+/// creates the fork. This drives `try_adopt_existing` → `babysit_target` (the
+/// serve scenario covers only `claim_pr`) and, without the `target()` fix,
+/// blocks at `ensure_fork` because the Fake now refuses `fork == upstream`.
+#[tokio::test]
+async fn babysits_an_upstream_branch_in_a_fork_project() {
+    let fake = Fake::with_project("", "fork: bot/app\n").await;
+    let ticket = adopt_babysit(&fake).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    // The branch is on the upstream, so babysit stores it and pushes there,
+    // with no fork created.
+    assert_eq!(ticket.push_to.as_deref(), Some("me/app"));
+    assert!(fake.upstream_has("fix-branch").await);
+    assert!(!fake.repo_has("bot/app", "fix-branch").await);
+    assert!(fake.forge.state().forks_created.is_empty());
+    // A review round still goes through `ensure_fork` and keeps the work on the
+    // upstream branch, not the fork.
+    let ticket = Box::pin(review_round(&fake, ticket)).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let content = pushed(&fake, &ticket, "feature.txt").await;
+    assert_eq!(content.as_deref().map(str::trim), Some("renamed"));
+    assert!(fake.forge.state().forks_created.is_empty());
+}
+
 #[tokio::test]
 async fn a_merged_workflow_ticket_is_never_reopened() {
     let fake = Fake::new("").await;
