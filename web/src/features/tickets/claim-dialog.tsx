@@ -61,6 +61,9 @@ export function ClaimDialog({
   const { data: info } = useQuery(infoQuery)
   const claim = useClaim()
   const [refused, setRefused] = useState<string | null>(null)
+  // Why the reference could not be resolved, as the daemon said: the button
+  // stays disabled, and this says why.
+  const [resolveError, setResolveError] = useState<string | null>(null)
   const [resolved, setResolved] = useState<ResolvedRef | null>(null)
   const [resolving, setResolving] = useState(false)
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(null)
@@ -130,6 +133,7 @@ export function ClaimDialog({
   function scheduleResolve(value: string) {
     if (debounceRef.current) clearTimeout(debounceRef.current)
     const trimmed = value.trim()
+    setResolveError(null)
     if (trimmed.length < MIN_REF_LENGTH) {
       setResolved(null)
       setResolving(false)
@@ -143,8 +147,11 @@ export function ClaimDialog({
         .then((r) => {
           if (resolveSeqRef.current === seq) setResolved(r)
         })
-        .catch(() => {
-          if (resolveSeqRef.current === seq) setResolved(null)
+        .catch((error: unknown) => {
+          if (resolveSeqRef.current === seq) {
+            setResolved(null)
+            setResolveError(errorText(error))
+          }
         })
         .finally(() => {
           if (resolveSeqRef.current === seq) setResolving(false)
@@ -184,6 +191,7 @@ export function ClaimDialog({
               const errors = [
                 ...(field.state.meta.isTouched ? field.state.meta.errors : []),
                 ...(refused ? [refused] : []),
+                ...(resolveError && !resolving ? [resolveError] : []),
               ]
               return (
                 <div className="flex flex-col gap-1.5">
