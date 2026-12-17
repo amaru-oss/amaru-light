@@ -148,6 +148,21 @@ mod tests {
     }
 
     #[test]
+    fn address_review_asks_the_agent_to_answer_every_item() {
+        let prompts = Prompts::default();
+        let text = prompts.render(
+            "address_review",
+            &[
+                ("pr_url", "https://example.com/pr/1"),
+                ("feedback", "- id `x`"),
+                ("base", "main"),
+                ("branch", "amaru/x"),
+            ],
+        );
+        assert!(text.contains("Answer every item, including minor ones"));
+    }
+
+    #[test]
     fn files_override_built_in_templates() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("implement.md"), "Do {{title}}").unwrap();

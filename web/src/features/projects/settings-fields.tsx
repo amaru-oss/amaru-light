@@ -731,14 +731,24 @@ export function ReviewFields({
               </Select>
             </Field>
           </Pair>
-          <SwitchRow
-            id="settings-rerequest"
-            label="Re-request review"
-            hint="Ask people whose feedback was addressed to review the pull request again."
-            checked={r.rerequest}
-            disabled={disabled}
-            onChange={(rerequest) => set({ rerequest })}
-          />
+          <Pair>
+            <SwitchRow
+              id="settings-rerequest"
+              label="Re-request review"
+              hint="Ask people whose feedback was addressed to review the pull request again."
+              checked={r.rerequest}
+              disabled={disabled}
+              onChange={(rerequest) => set({ rerequest })}
+            />
+            <SwitchRow
+              id="settings-resolve-threads"
+              label="Offer unanswered comments again"
+              hint="Offer again a line comment the agent left unanswered, until it is answered or its thread is resolved."
+              checked={r.resolve_threads}
+              disabled={disabled}
+              onChange={(resolve_threads) => set({ resolve_threads })}
+            />
+          </Pair>
         </>
       )}
     </div>
