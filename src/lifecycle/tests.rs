@@ -237,6 +237,8 @@ fn jira_pr(number: u64, head_repo: &str) -> crate::forge::PullRequest {
         head_repo: head_repo.into(),
         maintainer_can_modify: false,
         mergeable: None,
+        updated_at: String::new(),
+        review_comments: 0,
     }
 }
 

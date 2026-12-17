@@ -290,7 +290,9 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     } else if ticket.stacked_on.is_some() && stacked_base_moved(svc, project, &ticket).await? {
         republish_stacked(svc, &mut ticket)?;
     } else {
-        return handle_feedback(svc, project, ticket, &pr).await;
+        // Boxed to keep `poll_review`'s own future small: it holds the grown
+        // `PullRequest` across this await, like the other review sub-futures.
+        return Box::pin(handle_feedback(svc, project, ticket, &pr)).await;
     }
     Ok(ticket)
 }
