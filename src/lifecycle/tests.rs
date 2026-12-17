@@ -3246,6 +3246,43 @@ async fn stacked_ticket_freshens_when_base_advances() {
     assert!(has_event(&fake, &second, "BRANCH_REBASED"));
 }
 
+/// A stacked ticket reads its parent branch from the project's push
+/// repository, whatever the shared clone's `origin` is: the clone and its
+/// worktrees share their remotes, and a babysit ticket that pushes to a
+/// contributor's repository points `origin` there before its turns and its
+/// pushes. The stacked ticket then missed its parent's new commits, and its
+/// publish could not fetch the parent at all.
+#[tokio::test]
+async fn stacked_ticket_freshens_after_a_babysit_moved_origin() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    let first_branch = first.branch.clone().unwrap();
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(second.stacked_on, Some(1));
+    assert_eq!(second.state, State::AwaitingReview);
+    // A babysit ticket of the same project sets the remotes for its push to
+    // the contributor's `alice/app`, as its job does before every turn.
+    let babysit = crate::forge::Target {
+        upstream: "me/app".into(),
+        fork: Some("alice/app".into()),
+    };
+    let ws = &fake.svc.workspace;
+    ws.ensure_remotes(&babysit, None).await.unwrap();
+    move_upstream_branch(&fake, &first_branch).await;
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Publishing);
+    // The publish freshens before it sets the ticket's own remotes.
+    ws.ensure_remotes(&babysit, None).await.unwrap();
+    let second = drive(&fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(has_event(&fake, &second, "BRANCH_REBASED"));
+    // The pushed branch sits on the parent's new commit.
+    let parent_tip = fake.upstream_git(&["rev-parse", &first_branch]).await;
+    let second_branch = second.branch.clone().unwrap();
+    assert!(upstream_contains(&fake, &second_branch, parent_tip.unwrap().trim()).await);
+}
+
 #[tokio::test]
 async fn a_workflow_driven_stacked_ticket_is_left_to_its_run() {
     use crate::workflow::{builtin, plan};
