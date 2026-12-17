@@ -175,7 +175,7 @@ impl Job<'_> {
         let past = Past::default();
         let (state, rechecks) = (self.ticket.state, self.ticket.recheck.is_due());
         let at = |graph: &Graph| past.entry(graph, state, rechecks).map(str::to_owned);
-        let workflow = match (self.ticket.origin, self.ticket.goal) {
+        let workflow = match (self.ticket.origin, self.ticket.goal()) {
             (Origin::Adopted, _) => ADOPT_ID,
             (_, Goal::Analyze) => ANALYSIS_ID,
             (_, Goal::Implement) => DEFAULT_ID,

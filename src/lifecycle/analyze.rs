@@ -47,7 +47,7 @@ impl Job<'_> {
     /// its report says nothing about the change on the ticket.
     async fn analysis_turn(&mut self, prompt: &str) -> Result<String> {
         let agent = self.agent()?;
-        if self.ticket.goal == Goal::Analyze {
+        if self.ticket.goal() == Goal::Analyze {
             let report = self.turn(&agent, prompt, Session::Ticket).await?;
             let summary = report.summary.clone();
             self.accept(report).await?;

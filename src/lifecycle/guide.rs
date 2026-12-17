@@ -58,7 +58,8 @@ impl Job<'_> {
         let first_turn = self.ticket.session_id.is_none()
             && matches!(self.ticket.state, State::Implementing | State::Analyzing);
         let for_analysis = self.ticket.state == State::Analyzing
-            && (self.ticket.goal == Goal::Analyze || guidance.iter().any(|g| g.stopped.is_some()));
+            && (self.ticket.goal() == Goal::Analyze
+                || guidance.iter().any(|g| g.stopped.is_some()));
         Ok(guidable && !for_analysis && !first_turn && !guidance.is_empty())
     }
 

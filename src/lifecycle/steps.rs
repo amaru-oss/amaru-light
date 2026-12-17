@@ -50,7 +50,7 @@ impl Job<'_> {
         }
         // Not before: the mapping may change while the ticket waits.
         if analyzes {
-            self.ticket.goal = Goal::Analyze;
+            self.ticket.set_analyze();
         }
         self.start_mapped(&issue.labels)?;
         try_label(self.svc, &mut self.ticket, WORKING_LABEL).await;
@@ -68,7 +68,7 @@ impl Job<'_> {
 
     async fn announce_issue(&self, repo: &str, number: u64) -> Result<()> {
         let branch = self.ticket.branch.clone().unwrap_or_default();
-        let note = if self.ticket.goal == Goal::Analyze {
+        let note = if self.ticket.goal() == Goal::Analyze {
             "Amaru is analyzing this issue.".to_owned()
         } else {
             format!("Amaru is working on this issue on branch `{branch}`.")
@@ -105,7 +105,7 @@ impl Job<'_> {
             return Ok(None);
         };
         let reference = self.ticket.reference();
-        let Some(mode) = self.ticket.adopt_mode else {
+        let Some(mode) = self.ticket.impl_data().and_then(|d| d.adopt_mode) else {
             return Err(self.ask_for_mode(
                 &pr,
                 format!(
@@ -143,9 +143,17 @@ impl Job<'_> {
     /// Stop until a person chooses how to adopt `pr`: claiming the ticket
     /// again with a mode settles it (`actions::claim`).
     fn ask_for_mode(&mut self, pr: &PullRequest, reason: String) -> anyhow::Error {
-        self.ticket.adopt_mode = None;
-        self.ticket.awaiting_mode = Some(pr.number);
-        blocked(reason)
+        // Record what the block waits for, or fail loudly: a block without
+        // `awaiting_mode` would strand the ticket, as nothing would treat it
+        // as waiting for a mode choice (`maintain`, `claimed_again`).
+        match self.ticket.impl_data_mut_or_err() {
+            Ok(d) => {
+                d.adopt_mode = None;
+                d.awaiting_mode = Some(pr.number);
+                blocked(reason)
+            }
+            Err(e) => e,
+        }
     }
 
     async fn adopt_existing_pr(
@@ -156,8 +164,9 @@ impl Job<'_> {
     ) -> Result<State> {
         self.log(&format!("adopting existing PR #{} ({mode:?})", pr.number));
         self.ticket.origin = crate::ticket::Origin::Adopted;
-        self.ticket.adopt_mode = Some(mode);
-        self.ticket.awaiting_mode = None;
+        let d = self.ticket.impl_data_mut_or_err()?;
+        d.adopt_mode = Some(mode);
+        d.awaiting_mode = None;
         self.ticket.pr_number = Some(pr.number);
         let branch = format!("{}adopt-{}", self.project.branch_prefix, pr.number);
         self.ticket.branch = Some(branch);
@@ -168,7 +177,7 @@ impl Job<'_> {
                 self.ticket.push_to = push_to;
             }
             crate::ticket::AdoptMode::Takeover => {
-                self.ticket.supersedes = Some(pr.number);
+                self.ticket.impl_data_mut_or_err()?.supersedes = Some(pr.number);
                 // `prs_for_issue` keeps only pull requests that address the
                 // issue the way its kind is referenced (a closing keyword, a
                 // Jira key in the title, `Tests for`), so the work taken over
@@ -194,7 +203,8 @@ impl Job<'_> {
             return Ok(State::Cancelled);
         }
         self.require_adopt_mode()?;
-        let babysit = self.ticket.adopt_mode == Some(crate::ticket::AdoptMode::Babysit);
+        let babysit = self.ticket.impl_data().and_then(|d| d.adopt_mode)
+            == Some(crate::ticket::AdoptMode::Babysit);
         if babysit && self.ticket.head_ref.is_none() && !pr.head_ref.is_empty() {
             self.ticket.head_ref = Some(pr.head_ref.clone());
             self.save()?;
@@ -214,11 +224,17 @@ impl Job<'_> {
     /// `pr_number` is the original, so the daemon never mistakes its own pull
     /// request for the contributor's.
     fn require_adopt_mode(&mut self) -> Result<()> {
-        if self.ticket.origin != crate::ticket::Origin::Adopted || self.ticket.adopt_mode.is_some()
+        if self.ticket.origin != crate::ticket::Origin::Adopted
+            || self
+                .ticket
+                .impl_data()
+                .is_some_and(|d| d.adopt_mode.is_some())
         {
             return Ok(());
         }
-        self.ticket.awaiting_mode = self.ticket.supersedes.or(self.ticket.pr_number);
+        let pr_number = self.ticket.pr_number;
+        let d = self.ticket.impl_data_mut_or_err()?;
+        d.awaiting_mode = d.supersedes.or(pr_number);
         let reference = self.ticket.reference();
         Err(blocked(format!(
             "{reference} was adopted before Amaru asked how to adopt a pull request, so it has \
@@ -250,13 +266,13 @@ impl Job<'_> {
     fn choose_goal(&mut self, labels: &[String]) -> Result<bool> {
         let label = self.project.intake.analyze_label.as_deref();
         if label.is_some_and(|a| labels.iter().any(|l| l.eq_ignore_ascii_case(a))) {
-            self.ticket.goal = Goal::Analyze;
+            self.ticket.set_analyze();
         }
         let graph = match self.last_run()? {
             Some(run) => Some(super::run_graph(self.svc, &run)?),
             None => self.mapped_graph(labels)?,
         };
-        Ok(self.ticket.goal == Goal::Analyze || graph.is_some_and(|g| g.only_analyzes()))
+        Ok(self.ticket.goal() == Goal::Analyze || graph.is_some_and(|g| g.only_analyzes()))
     }
 
     fn last_run(&self) -> Result<Option<Run>> {
@@ -285,18 +301,18 @@ impl Job<'_> {
                 return Ok(());
             }
             let goes_on = last.status.is_active()
-                || self.ticket.goal == Goal::Implement
+                || self.ticket.goal() == Goal::Implement
                 || super::run_graph(self.svc, &last)?.only_analyzes();
             if goes_on {
                 return Ok(());
             }
         }
-        let fits = self.ticket.goal == Goal::Implement
+        let fits = self.ticket.goal() == Goal::Implement
             || self
                 .mapped_graph(labels)?
                 .is_some_and(|g| g.only_analyzes());
         let mapped = self.svc.store.workflow_for(&self.ticket.repo, labels)?;
-        let built_in = match self.ticket.goal {
+        let built_in = match self.ticket.goal() {
             Goal::Implement => builtin::DEFAULT_ID,
             Goal::Analyze => builtin::ANALYSIS_ID,
         };
@@ -343,7 +359,7 @@ impl Job<'_> {
         };
         self.ticket.worktree = Some(path);
         Box::pin(self.settle_on_base()).await?;
-        Ok(if self.ticket.goal == Goal::Analyze {
+        Ok(if self.ticket.goal() == Goal::Analyze {
             State::Analyzing
         } else {
             State::Implementing
@@ -706,7 +722,8 @@ impl Job<'_> {
         }
         self.ticket.rebase_turns = 0;
         self.ticket.scope.turns = 0;
-        let is_babysit = self.ticket.adopt_mode == Some(crate::ticket::AdoptMode::Babysit);
+        let is_babysit = self.ticket.impl_data().and_then(|d| d.adopt_mode)
+            == Some(crate::ticket::AdoptMode::Babysit);
         let (pr, known) = if is_babysit && let Some(pr_number) = self.ticket.pr_number {
             let pr = self.svc.forge.pr(&self.ticket.repo, pr_number).await?;
             (pr, true)
@@ -746,7 +763,8 @@ impl Job<'_> {
     /// same way, and only a person can give the access back or choose a
     /// takeover. None for any other failure.
     async fn lost_push_access(&self) -> Result<Option<anyhow::Error>> {
-        let babysit = self.ticket.adopt_mode == Some(crate::ticket::AdoptMode::Babysit);
+        let babysit = self.ticket.impl_data().and_then(|d| d.adopt_mode)
+            == Some(crate::ticket::AdoptMode::Babysit);
         let Some(pr_number) = self.ticket.pr_number.filter(|_| babysit) else {
             return Ok(None);
         };
@@ -874,7 +892,8 @@ impl Job<'_> {
             subject.closing_word(t.complete, self.tested_repo().is_some())
         };
         let supersedes = t
-            .supersedes
+            .impl_data()
+            .and_then(|d| d.supersedes)
             .filter(|_| !t.number_is_pr())
             .map(|n| format!("\n\nSupersedes #{n}."))
             .unwrap_or_default();

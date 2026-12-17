@@ -1117,6 +1117,46 @@ async fn the_default_workflow_fixes_failing_checks_in_the_same_session() {
     assert_eq!(fake.forge.state().prs.len(), 1);
 }
 
+/// The check-fix budget is independent of the goal: `run_checks` must count
+/// its rounds and stop even on an analyze ticket. This guards that `fix_rounds`
+/// stays a flat `Ticket` field and not part of `ImplementationData` — were it
+/// in the payload, `impl_data_mut()` would be `None` on an analyze ticket, so
+/// `checks_until_green` would count nothing and loop forever on a check that
+/// never passes. The timeout turns such a loop into a failure, not a hang.
+#[tokio::test]
+async fn run_checks_stops_an_analyze_ticket_after_the_fix_budget() {
+    // `false` never passes; one fix round, then the budget is spent.
+    let fake = Fake::with_project("false", "max_fix_rounds: 1\n").await;
+    let flow = json!({
+        "start": "work",
+        "nodes": [
+            agent("work", &json!({})),
+            json!({"id": "run_checks", "name": "run_checks",
+                   "kind": "system", "action": "run_checks"}),
+            end("done", "success"),
+        ],
+        "edges": [edge("work", "run_checks"), edge("run_checks", "done")],
+    });
+    let id = publish(&fake, &flow);
+    let mut ticket = fake.claim(1).await;
+    ticket.set_analyze();
+    fake.svc.store.save(&mut ticket).unwrap();
+    super::start(&fake.svc, ticket.id, &id, 1).unwrap();
+
+    let drive = fake.drive(ticket);
+    let ticket = tokio::time::timeout(std::time::Duration::from_secs(60), drive)
+        .await
+        .expect("run_checks looped past the fix budget on an analyze ticket");
+
+    assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
+    // Every failing check counts a round: one within budget, one that spends
+    // it, and one that finds the budget gone and stops.
+    assert_eq!(ticket.fix_rounds, 3, "the budget counted every round");
+    // The work step, the one in-budget fix, and one second opinion: bounded,
+    // not an endless loop.
+    assert_eq!(fake.turns().len(), 3, "{:?}", fake.turns());
+}
+
 #[tokio::test]
 async fn the_default_workflow_addresses_review_feedback_and_publishes_again() {
     let fake = Fake::new("").await;
@@ -1250,7 +1290,7 @@ async fn an_adopted_ticket_runs_the_adopt_workflow_and_its_review() {
     fake.create_pr_ref(50).await;
     adoptable(&fake);
     let mut ticket = fake.claim(1).await;
-    ticket.adopt_mode = Some(crate::ticket::AdoptMode::Babysit);
+    ticket.impl_data_mut().unwrap().adopt_mode = Some(crate::ticket::AdoptMode::Babysit);
     fake.svc.store.save(&mut ticket).unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
@@ -1279,7 +1319,7 @@ async fn adopt_babysit(fake: &Fake) -> Ticket {
     fake.create_pr_ref(50).await;
     adoptable(fake);
     let mut ticket = fake.claim(1).await;
-    ticket.adopt_mode = Some(crate::ticket::AdoptMode::Babysit);
+    ticket.impl_data_mut_or_err().unwrap().adopt_mode = Some(crate::ticket::AdoptMode::Babysit);
     fake.svc.store.save(&mut ticket).unwrap();
     fake.drive(ticket).await
 }
@@ -2481,7 +2521,7 @@ async fn an_issue_mapped_to_the_analysis_workflow_is_analyzed() {
     assert_eq!(prompts.len(), 1);
     // Without the role of the engineer who implements the issue.
     assert!(prompts[0].starts_with("You are analyzing issue"));
-    assert_eq!(ticket.goal, Goal::Analyze);
+    assert_eq!(ticket.goal(), Goal::Analyze);
     assert_eq!(ticket.summary.as_deref(), Some("Analyzed"));
     let comments = fake.forge.state().comments.clone();
     assert_eq!(comments.len(), 2, "{comments:?}");
@@ -2515,7 +2555,7 @@ async fn an_analysis_started_by_hand_is_an_analysis_ticket() {
     start(&fake.svc, ticket.id, ANALYSIS_ID, 1).unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
-    assert_eq!(ticket.goal, Goal::Analyze);
+    assert_eq!(ticket.goal(), Goal::Analyze);
     let comments = fake.forge.state().comments.clone();
     assert!(comments[0].1.contains("analyzing this issue"));
 }
@@ -2526,7 +2566,7 @@ async fn an_issue_claimed_for_analysis_does_not_run_a_workflow_that_implements()
     let fake = Fake::new("").await;
     map(&fake, "", DEFAULT_ID);
     let mut ticket = fake.claim(1).await;
-    ticket.goal = Goal::Analyze;
+    ticket.set_analyze();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
     assert_eq!(last_run(&fake, &ticket).workflow_id, ANALYSIS_ID);
@@ -3514,7 +3554,7 @@ async fn an_analysis_without_a_run_goes_on_as_an_analysis() {
     let fake = Fake::new("").await;
     flag(&fake, "no-analysis");
     let mut ticket = fake.claim(1).await;
-    ticket.goal = Goal::Analyze;
+    ticket.set_analyze();
     let mut ticket = fake.drive(ticket).await;
     assert_eq!(ticket.blocked_from, Some(State::Analyzing));
     unflag(&fake, "no-analysis");
