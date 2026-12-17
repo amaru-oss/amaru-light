@@ -50,10 +50,25 @@ export function jiraCheck(report: AccessReport | null | undefined): SetupCheck |
   return report?.checks.find((c) => c.id === 'jira')
 }
 
+/** The badge next to the Jira token: whether the last check signed in. A
+ *  failure says "fails", not "refused": Jira may only be unreachable. Without
+ *  a token Jira answers anonymously, which reads but never signs in. */
+export function jiraBadge(
+  report: AccessReport | null | undefined,
+  tokenSet: boolean,
+): { tone: 'success' | 'warning' | 'destructive' | 'muted'; label: string; title: string } | null {
+  const check = jiraCheck(report)
+  if (!check) return null
+  if (check.status === 'ok' && !tokenSet)
+    return { tone: 'muted', label: 'reads only', title: check.detail }
+  if (check.status === 'ok') return { tone: 'success', label: 'signs in', title: check.detail }
+  return { ...checkBadge(check.status), title: check.detail }
+}
+
 /** The toast after a check: a title, and the first problem when there is one. */
 export function accessToast(repo: string, report: AccessReport) {
   const { status, problems } = summarize(report)
-  if (status === 'ok') return { ok: true, title: `${repo}: GitHub and Jira access work` }
+  if (status === 'ok') return { ok: true, title: `${repo}: access works` }
   const first = problems[0]
   const more = problems.length > 1 ? ` (and ${problems.length - 1} more)` : ''
   return {

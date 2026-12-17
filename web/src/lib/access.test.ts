@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AccessReport, SetupCheck } from './api/types'
-import { accessBadge, accessToast, jiraCheck, summarize } from './access'
+import { accessBadge, accessToast, jiraBadge, jiraCheck, summarize } from './access'
 
 const check = (id: string, status: SetupCheck['status'], detail = ''): SetupCheck => ({
   id,
@@ -69,7 +69,34 @@ describe('accessToast', () => {
     })
   })
 
-  it('says all is well', () => {
-    expect(accessToast('me/app', report(check('github:repo', 'ok'))).ok).toBe(true)
+  it('says all is well, naming no tracker the project lacks', () => {
+    expect(accessToast('me/app', report(check('github:repo', 'ok')))).toEqual({
+      ok: true,
+      title: 'me/app: access works',
+    })
+  })
+})
+
+describe('jiraBadge', () => {
+  const jira = (status: SetupCheck['status'], detail: string) =>
+    report(check('github:repo', 'ok'), check('jira', status, detail))
+
+  it('signs in with a token', () => {
+    expect(jiraBadge(jira('ok', 'signed in as bot'), true)?.label).toBe('signs in')
+  })
+
+  it('only reads without a token, which is not a sign-in', () => {
+    const badge = jiraBadge(jira('ok', 'Jira 9 without a token: reads only'), false)
+    expect(badge).toMatchObject({ tone: 'muted', label: 'reads only' })
+  })
+
+  it('says a failure fails, without blaming the token', () => {
+    const badge = jiraBadge(jira('fail', 'Could not resolve host'), true)
+    expect(badge).toMatchObject({ tone: 'destructive', label: 'fails' })
+  })
+
+  it('shows nothing before a check or without Jira', () => {
+    expect(jiraBadge(null, true)).toBeNull()
+    expect(jiraBadge(report(check('github:repo', 'ok')), true)).toBeNull()
   })
 })

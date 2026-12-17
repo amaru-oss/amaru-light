@@ -134,6 +134,8 @@ export function ClaimDialog({
     if (debounceRef.current) clearTimeout(debounceRef.current)
     const trimmed = value.trim()
     setResolveError(null)
+    // A lookup still running answers for text that is gone: ignore it.
+    const seq = ++resolveSeqRef.current
     if (trimmed.length < MIN_REF_LENGTH) {
       setResolved(null)
       setResolving(false)
@@ -141,7 +143,6 @@ export function ClaimDialog({
     }
     setResolving(true)
     form.setFieldValue('adopt_mode', '')
-    const seq = ++resolveSeqRef.current
     debounceRef.current = setTimeout(() => {
       resolveRef(trimmed)
         .then((r) => {

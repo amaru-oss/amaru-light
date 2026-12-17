@@ -11,7 +11,7 @@ import { reactionLabel, spanLabel } from '@/lib/settings'
 import { countsToGroups, selfReviewLabel } from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
 import { AccessProblem } from './access-status'
-import { checkBadge, jiraCheck } from '@/lib/access'
+import { jiraBadge } from '@/lib/access'
 import { Mono, none, Section, Setting, Tags, YesNo } from '@/components/app/settings-list'
 
 /** A link to a project's page. */
@@ -135,14 +135,13 @@ function General({ project: p }: { project: Project }) {
 }
 
 /** How the last access check's Jira sign-in went: a token can be set and
- *  still refused. */
+ *  still fail. */
 function JiraAccess({ project: p }: { project: Project }) {
-  const check = jiraCheck(p.access)
-  if (!check) return null
-  const { tone } = checkBadge(check.status)
+  const badge = jiraBadge(p.access, p.jira_token_set)
+  if (!badge) return null
   return (
-    <Badge tone={tone} title={check.detail}>
-      {check.status === 'ok' ? 'signs in' : check.status === 'fail' ? 'refused' : 'needs a look'}
+    <Badge tone={badge.tone} title={badge.title}>
+      {badge.label}
     </Badge>
   )
 }

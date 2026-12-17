@@ -1,4 +1,5 @@
 import { LoaderCircle, PlugZap } from 'lucide-react'
+import { useRef } from 'react'
 import { errorText } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -11,18 +12,24 @@ import { Section } from './section'
 
 /** Run the access check of `repo`, and say how it came out in a toast. The
  *  toast comes even when the caller is gone by then (the wizard closes once
- *  the project is saved); the project card gets the report from `/api/info`. */
+ *  the project is saved); the project card gets the report from `/api/info`.
+ *  Only the latest check answers: an older one that ends late is ignored. */
 export function useAccessCheck() {
   const test = useTestAccess()
+  const latest = useRef(0)
   const run = (repo: string, onDone?: (report: AccessReport) => void) => {
+    const seq = ++latest.current
     test.mutateAsync(repo).then(
       (report) => {
+        if (seq !== latest.current) return
         const t = accessToast(repo, report)
         if (t.ok) toast.success(t.title)
         else toast.error(t.title, t.detail)
         onDone?.(report)
       },
-      (e: unknown) => toast.error(`Could not check ${repo}`, errorText(e)),
+      (e: unknown) => {
+        if (seq === latest.current) toast.error(`Could not check ${repo}`, errorText(e))
+      },
     )
   }
   return { run, pending: test.isPending }
