@@ -1,17 +1,12 @@
 // Pure helpers for the Costs page.
 
 import type { Info, ProfileBreakdown } from './api/types'
-
-/** Whether `value` names a project as `owner/name`. */
-export function isRepo(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  const parts = value.split('/')
-  return parts.length === 2 && parts.every((p) => p.length > 0)
-}
+import { isRepo } from './setup'
 
 /** The Costs page's address: `?project=owner/name`, dropped when it is not a project. */
 export function costsSearch(search: Record<string, unknown>): { project?: string } {
-  return isRepo(search.project) ? { project: search.project } : {}
+  const { project } = search
+  return typeof project === 'string' && isRepo(project) ? { project: project.trim() } : {}
 }
 
 /** What a By profile row is called. */

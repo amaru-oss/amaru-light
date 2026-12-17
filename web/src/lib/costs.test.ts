@@ -8,7 +8,7 @@ describe('costsSearch', () => {
   })
 
   it('drops anything else', () => {
-    for (const project of ['', 'acme', 'acme/', '/widgets', 'a/b/c', 42, null, undefined]) {
+    for (const project of ['', 'acme', 'acme/', '/widgets', 'a/b/c', 'a b/c', 42, null]) {
       expect(costsSearch({ project })).toEqual({})
     }
   })

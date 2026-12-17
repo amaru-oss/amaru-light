@@ -190,9 +190,16 @@ export function CostsPage({
         <ErrorState error={query.error} retry={() => void query.refetch()} />
       ) : data.summary.session_count === 0 ? (
         <Card>
-          <EmptyState icon={DollarSign} title="No session costs recorded yet">
-            Costs are recorded as agent sessions run.
-          </EmptyState>
+          {project ? (
+            <EmptyState icon={DollarSign} title={`No session costs for ${project}`}>
+              No agent session of this project ran in this period. Try another period or all
+              projects.
+            </EmptyState>
+          ) : (
+            <EmptyState icon={DollarSign} title="No session costs recorded yet">
+              Costs are recorded as agent sessions run.
+            </EmptyState>
+          )}
         </Card>
       ) : (
         <>
