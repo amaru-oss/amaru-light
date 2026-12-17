@@ -591,10 +591,10 @@ impl Job<'_> {
     /// The daemon never force-pushes over commits it has not taken in: a push
     /// that would do so (someone pushed to the branch after the catch-up)
     /// stops with [`ContributorMoved`], so the next round catches up. When
-    /// there is no lease, it falls back to the commit it last saw on the
-    /// branch, not to the current remote tip. A stacked ticket is the
-    /// exception: its branch is the daemon's alone, so it forces over the
-    /// current tip rather than take a push to it in.
+    /// there is no lease, it forces over the tip it just fetched, which the
+    /// foreign check has shown holds nothing the daemon would lose. A stacked
+    /// ticket is the exception: its branch is the daemon's alone, so it forces
+    /// over the current tip rather than take a push to it in.
     pub(super) async fn push_branch(&mut self, target: &Target, branch: &str) -> Result<()> {
         let worktree = self.worktree()?;
         // Fetch the tip, not just `ls-remote` it, so a commit pushed after the
@@ -644,8 +644,9 @@ impl Job<'_> {
 
     /// The commit `--force-with-lease` expects on the branch, or
     /// [`ContributorMoved`] when someone pushed commits the daemon has not
-    /// taken in. It falls back to the commit the daemon last saw, then to the
-    /// lease, for a ticket from before `remote_seen` was kept.
+    /// taken in. Once the foreign check has passed, the fetched `tip` holds
+    /// nothing the daemon would lose, so it is a safe lease when none was
+    /// recorded; it still guards the gap between the fetch and the push.
     async fn force_lease(&self, worktree: &std::path::Path, tip: &str) -> Result<String> {
         // A stacked ticket's branch is the daemon's alone: `catch_up` skips it
         // and `freshen` rewrites it with `--onto`, so it never takes someone
@@ -672,12 +673,11 @@ impl Job<'_> {
         {
             return Err(super::ContributorMoved.into());
         }
-        Ok(self
-            .ticket
-            .lease
-            .clone()
-            .or(seen)
-            .unwrap_or_else(|| tip.to_owned()))
+        // Prefer the recorded lease; fall back to the fetched tip, not to
+        // `remote_seen`, so a retry after someone moved the branch back during
+        // the round (the tip carries nothing new, but is not `remote_seen`
+        // either) is not stuck expecting a commit no longer on the branch.
+        Ok(self.ticket.lease.clone().unwrap_or_else(|| tip.to_owned()))
     }
 
     /// Answer the review round that was just pushed, and mark its feedback

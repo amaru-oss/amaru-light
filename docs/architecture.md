@@ -251,8 +251,8 @@ A later base rebase
 their content under new ids. Catching up runs before `freshen`, so the pushes
 come in before the base moves on. It is skipped only for stacked tickets,
 whose branch is the daemon's alone and which keep themselves on their parent
-with their own `--onto` rebase (`freshen`); a push to such a branch is left
-to the lease rather than caught up.
+with their own `--onto` rebase (`freshen`); a push to such a branch is not
+caught up: after one rejected push, the daemon forces over it.
 
 Takeover works on a bot-owned branch and opens its own pull request. Its
 body supersedes the original (`Ticket::supersedes`); a takeover that came

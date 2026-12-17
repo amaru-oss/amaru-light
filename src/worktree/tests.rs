@@ -640,3 +640,38 @@ async fn cherry_pick_range_aborts_on_a_conflict() {
     assert_eq!(ws.head(&wt).await.unwrap(), before, "a conflict is aborted");
     assert_eq!(ws.unfinished(&wt).await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn cherry_pick_range_aborts_when_a_pick_fails_before_its_merge() {
+    // A pick can fail before git starts the merge, here with an untracked file
+    // where a commit adds one. git writes no `CHERRY_PICK_HEAD` but leaves the
+    // sequencer and the commit it already picked; the range is still aborted, so
+    // HEAD goes back and a later pick is not refused as already in progress.
+    let Fixture { dir, ws, target } = fixture().await;
+    let wt = new_branch(&ws, &target).await;
+    std::fs::write(wt.join("feature.txt"), "amaru\n").unwrap();
+    commit_everything(&ws, &wt, "amaru base").await;
+    ws.push(&wt, &target, "feat").await.unwrap();
+    let seen = ws.head(&wt).await.unwrap().trim().to_owned();
+
+    // The contributor pushes a clean commit, then one that adds `blocked.txt`.
+    contributor_push(dir.path(), "feat", "clean.txt", "clean\n").await;
+    let tip = contributor_push(dir.path(), "feat", "blocked.txt", "theirs\n").await;
+    ws.fetch_pushed(&wt, "feat").await.unwrap();
+
+    // An untracked file sits where the second commit adds one: the pick stops
+    // before its merge, after taking the first commit.
+    std::fs::write(wt.join("blocked.txt"), "in the way\n").unwrap();
+    let before = ws.head(&wt).await.unwrap();
+    assert!(!ws.cherry_pick_range(&wt, &seen, &tip).await.unwrap());
+    assert_eq!(ws.head(&wt).await.unwrap(), before, "the pick is aborted");
+    assert_eq!(ws.unfinished(&wt).await.unwrap(), None);
+
+    // With the obstacle gone, a later pick is not refused as already running.
+    std::fs::remove_file(wt.join("blocked.txt")).unwrap();
+    assert!(ws.cherry_pick_range(&wt, &seen, &tip).await.unwrap());
+    assert_eq!(
+        std::fs::read_to_string(wt.join("blocked.txt")).unwrap(),
+        "theirs\n"
+    );
+}
