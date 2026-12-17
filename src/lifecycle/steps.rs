@@ -49,15 +49,14 @@ impl Job<'_> {
     }
 
     async fn prepare_issue(&mut self) -> Result<State> {
-        let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
-        let issue = self.svc.source.issue(&repo, number).await?;
+        let issue = self.svc.issue_of(&self.ticket).await?;
         if !issue.open {
             return Ok(State::Cancelled);
         }
         let analyzes = self.choose_goal(&issue.labels)?;
         // An analysis changes no code, so a pull request does not stand in
         // its way; any other claim, manual or autonomous, adopts it.
-        if !analyzes && let Some(state) = self.try_adopt_existing(number).await? {
+        if !analyzes && let Some(state) = self.try_adopt_existing(self.ticket.number).await? {
             return Ok(state);
         }
         self.ticket.title = issue.title;
@@ -99,7 +98,7 @@ impl Job<'_> {
         } else {
             format!("{} on branch `{branch}`.", notice::WORKING)
         };
-        self.svc.comment(&self.ticket, &note).await
+        super::comment_on(self.svc, &self.ticket, &note).await
     }
 
     /// The open pull requests for the issue, found the way its kind is
@@ -120,7 +119,7 @@ impl Job<'_> {
             .prs_for_issue(&self.ticket.repo, &issue)
             .await?;
         // Not the one a retried ticket opened itself.
-        let own = self.ticket.pr_number;
+        let own = self.ticket.pr().map(|p| p.number);
         prs.retain(|pr| pr.open && Some(pr.number) != own);
         Ok(prs)
     }
@@ -297,12 +296,11 @@ impl Job<'_> {
     /// Prepare an adopted PR: the branch and PR already exist; start the
     /// adopt workflow and move to preparing the worktree.
     async fn prepare_adopted(&mut self) -> Result<State> {
-        let pr_number = self
+        let adopted = self
             .ticket
-            .pr_number
-            .context("adopted ticket has no pr_number")?;
-        let repo = self.ticket.repo.clone();
-        let pr = self.svc.forge.pr(&repo, pr_number).await?;
+            .pr()
+            .context("adopted ticket has no pull request")?;
+        let pr = self.svc.forge.pr(&adopted.repo, adopted.number).await?;
         if !pr.open {
             return Ok(State::Cancelled);
         }
@@ -337,7 +335,7 @@ impl Job<'_> {
         {
             return Ok(());
         }
-        let pr_number = self.ticket.pr_number;
+        let pr_number = self.ticket.pr().map(|p| p.number);
         let d = self.ticket.impl_data_mut_or_err()?;
         d.awaiting_mode = d.supersedes.or(pr_number);
         let reference = self.ticket.reference();
@@ -442,8 +440,8 @@ impl Job<'_> {
     /// pull request is still open goes on on that one's, whatever the issue is
     /// called by now.
     async fn branch_name(&self) -> Result<String> {
-        if let (Some(pr), Some(own)) = (self.ticket.pr_number, &self.ticket.branch)
-            && self.svc.forge.pr(&self.ticket.repo, pr).await?.open
+        if let (Some(pr), Some(own)) = (self.ticket.pr(), &self.ticket.branch)
+            && self.svc.forge.pr(&pr.repo, pr.number).await?.open
         {
             return Ok(own.clone());
         }
@@ -538,11 +536,15 @@ impl Job<'_> {
         target: &Target,
         branch: &str,
     ) -> Result<std::path::PathBuf> {
-        let pr_number = self
+        let adopted = self
             .ticket
-            .pr_number
-            .context("adopted ticket has no pr_number")?;
-        let worktree = self.svc.workspace.adopt(target, branch, pr_number).await?;
+            .pr()
+            .context("adopted ticket has no pull request")?;
+        let worktree = self
+            .svc
+            .workspace
+            .adopt(target, branch, adopted.number)
+            .await?;
         let changed = self
             .svc
             .workspace
@@ -642,7 +644,7 @@ impl Job<'_> {
     /// issue or give it work of its own; it never ends by itself.
     async fn nothing_left_to_integrate(&self) -> Result<()> {
         let t = &self.ticket;
-        let Some(pr) = t.pr_number.filter(|_| t.pr_on_base()) else {
+        let Some(pr) = t.pr().filter(|_| t.pr_on_base()).map(|p| p.number) else {
             return Ok(());
         };
         if t.is_stacked() || self.own_commits().await? > 0 {
@@ -663,7 +665,7 @@ impl Job<'_> {
     /// branch. Any other opens it on the branch it sits on, whatever an
     /// earlier pull request was opened on.
     async fn choose_pr_target(&mut self) -> Result<()> {
-        if self.ticket.pr_number.is_some() {
+        if self.ticket.has_pr() {
             return Ok(());
         }
         let on_base = self.ticket.on_integration() && self.own_commits().await? == 0;
@@ -1281,13 +1283,13 @@ impl Job<'_> {
         self.ticket.scope.turns = 0;
         let is_babysit = self.ticket.impl_data().and_then(|d| d.adopt_mode)
             == Some(crate::ticket::AdoptMode::Babysit);
-        let (pr, known) = if is_babysit && let Some(pr_number) = self.ticket.pr_number {
-            let pr = self.svc.forge.pr(&self.ticket.repo, pr_number).await?;
+        let (pr, known) = if is_babysit && let Some(adopted) = self.ticket.pr() {
+            let pr = self.svc.forge.pr(&adopted.repo, adopted.number).await?;
             (pr, true)
         } else {
             self.choose_pr_target().await?;
             let pr = self.ensure_pr(&target, &branch).await?;
-            let known = self.ticket.pr_number == Some(pr.number);
+            let known = self.ticket.pr().is_some_and(|p| p.number == pr.number);
             self.ticket.work_on_pull(pr.number);
             (pr, known)
         };
@@ -1313,7 +1315,7 @@ impl Job<'_> {
                 None => "for this issue".into(),
             };
             let note = format!("Amaru opened {} {why}.", pr.url);
-            self.svc.comment(&self.ticket, &note).await?;
+            super::comment_on(self.svc, &self.ticket, &note).await?;
         }
         self.wake_dependents();
         Ok(StepEnd::Published(pr.number))
@@ -1326,10 +1328,11 @@ impl Job<'_> {
     async fn lost_push_access(&self) -> Result<Option<anyhow::Error>> {
         let babysit = self.ticket.impl_data().and_then(|d| d.adopt_mode)
             == Some(crate::ticket::AdoptMode::Babysit);
-        let Some(pr_number) = self.ticket.pr_number.filter(|_| babysit) else {
+        let Some(adopted) = self.ticket.pr().filter(|_| babysit) else {
             return Ok(None);
         };
-        let pr = self.svc.forge.pr(&self.ticket.repo, pr_number).await?;
+        let pr_number = adopted.number;
+        let pr = self.svc.forge.pr(&adopted.repo, pr_number).await?;
         if crate::actions::push_target(self.svc, self.project, &pr)
             .await?
             .is_some()
@@ -1380,7 +1383,7 @@ impl Job<'_> {
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Complete the agent's changes")
             .await?;
-        if self.ticket.pr_number.is_none() {
+        if !self.ticket.has_pr() {
             self.require_commits().await?;
         }
         if Box::pin(self.keep_to_the_change()).await? {
@@ -1399,10 +1402,7 @@ impl Job<'_> {
         // an integration branch may have none of its own: its pull request
         // opens on the project's base, which lacks its parents' commits
         // (`choose_pr_target`).
-        if self.ticket.pr_number.is_none()
-            && !self.ticket.on_integration()
-            && !self.has_commits().await?
-        {
+        if !self.ticket.has_pr() && !self.ticket.on_integration() && !self.has_commits().await? {
             return Err(self.nothing_to_propose(
                 "nothing is left to propose: the base branch already has every change of the agent",
             ));
@@ -1412,7 +1412,7 @@ impl Job<'_> {
 
     pub(super) async fn ensure_pr(&self, target: &Target, branch: &str) -> Result<PullRequest> {
         let existing = self.svc.forge.find_pr(target, branch).await?;
-        let own = self.ticket.pr_number;
+        let own = self.ticket.pr().map(|p| p.number);
         let ended_own = existing
             .as_ref()
             .is_some_and(|pr| !pr.open && Some(pr.number) == own);
@@ -1737,8 +1737,8 @@ fn pull_to_merge(
     // numbers of the same tracker compare.
     let own = parent.kind == project.provider().kind() && parent.number == dependency;
     let opens = own && super::stack::is_taking_over(parent);
-    let pull = parent.pr_number.filter(|_| !opens)?;
-    Some(format!("{}#{pull}", project.repo))
+    let pull = parent.pr().filter(|_| !opens)?;
+    Some(format!("{}#{}", pull.repo, pull.number))
 }
 
 /// Where the work on an issue that is still open went.
@@ -1759,10 +1759,10 @@ async fn landed(
 ) -> Result<Option<Landed>> {
     let kind = project.provider().kind();
     let done = svc.store.done_with_pr(&project.repo, &kind, dependency)?;
-    let Some((ticket, number)) = done.and_then(|t| Some((t.id, t.pr_number?))) else {
+    let Some((ticket, own)) = done.and_then(|t| Some((t.id, t.pr()?))) else {
         return Ok(None);
     };
-    let pr = svc.forge.pr(&project.repo, number).await?;
+    let pr = svc.forge.pr(&own.repo, own.number).await?;
     if !pr.merged {
         return Ok(None);
     }
@@ -1772,8 +1772,8 @@ async fn landed(
     let name = project.issue_name(dependency);
     Ok(Some(Landed::Elsewhere(format!(
         "waiting for [{name}](#/tickets/{ticket}), which this issue depends on, to be closed: \
-         its pull request {}#{number} merged into {}, not into {}",
-        project.repo, pr.base_ref, project.base_branch
+         its pull request {}#{} merged into {}, not into {}",
+        own.repo, own.number, pr.base_ref, project.base_branch
     ))))
 }
 

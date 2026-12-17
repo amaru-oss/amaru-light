@@ -12,6 +12,7 @@ mod escalate;
 mod graph;
 mod guide;
 mod history;
+mod item;
 mod limit;
 mod mcp;
 mod notice;
@@ -42,7 +43,7 @@ use crate::{
     prompts::Prompts,
     scheduler::Slots,
     settings::{Level, ProjectSettings, SelfReview, Settings},
-    ticket::{Goal, State, Ticket},
+    ticket::{ForgeItem, Goal, State, Ticket},
     workflow::{model::SystemAction, records::Intervention},
     worktree::Workspace,
 };
@@ -65,6 +66,8 @@ pub use graph::{
     ReviewEnd, Taken, answer, end_retry, end_review, give_runs, go_on, resume_run, run_graph,
     start as start_run, stopped_in, take_stopped, waits_on_page,
 };
+pub use item::comment_on;
+use item::{add_label_on, remove_label_on};
 pub use limit::{LimitStop, UsageLimited};
 pub use mcp::McpChoice;
 pub use notice::is_bot_notice;
@@ -129,10 +132,10 @@ impl fmt::Debug for Services {
 }
 
 impl Services {
-    /// The tracker that holds what `ticket` works on: where its comments and
-    /// labels go, to its [`Ticket::item`].
-    pub(crate) fn items(&self, ticket: &Ticket) -> &dyn TicketSource {
-        if ticket.on_pull() {
+    /// The tracker that holds a ticket's `item`: where its comments and
+    /// labels go.
+    pub(crate) fn items(&self, item: &ForgeItem) -> &dyn TicketSource {
+        if item.pull {
             self.pulls.as_ref()
         } else {
             self.source.as_ref()
@@ -169,23 +172,11 @@ impl Services {
         Ok(out)
     }
 
-    /// Comment on what `ticket` works on. A failed build that no issue reports
-    /// has no place for it: the ticket's page says the same.
-    pub(crate) async fn comment(&self, ticket: &Ticket, body: &str) -> Result<()> {
-        let Some(number) = ticket.item() else {
-            return Ok(());
-        };
-        let body = self.redact_outgoing(ticket, "comment", body)?;
-        self.items(ticket)
-            .comment(&ticket.repo, number, &body)
-            .await
-    }
-
     /// The issue `ticket` works on, as it is now. For a failed build that no
     /// issue reports, what the ticket knows of the build.
     pub(crate) async fn issue_of(&self, ticket: &Ticket) -> Result<Issue> {
-        if let Some(number) = ticket.item() {
-            return self.source.issue(&ticket.repo, number).await;
+        if let Some(item) = ticket.forge_item() {
+            return self.source.issue(&item.repo, item.number).await;
         }
         Ok(Issue {
             number: ticket.number,
@@ -1175,7 +1166,7 @@ async fn comment_blocked(
             "The reason holds a secret of this installation, so it is on Amaru's web page only.";
         body = block_comment(project, ticket, reason, labelled, answer);
     }
-    svc.comment(ticket, body.trim_end()).await
+    comment_on(svc, ticket, body.trim_end()).await
 }
 
 /// The comment a blocked ticket posts: the reason, how to let it continue, and
@@ -1229,17 +1220,13 @@ fn block_comment(
 /// and the label only tells people what Amaru is doing. Not tried when the
 /// account is known not to be allowed to label.
 pub async fn try_unlabel(svc: &Services, ticket: &Ticket, label: &str) {
-    let Some(item) = ticket.item() else {
+    let Some(item) = ticket.forge_item() else {
         return;
     };
     if svc.cannot_label(ticket).await {
         return;
     }
-    if let Err(e) = svc
-        .items(ticket)
-        .remove_label(&ticket.repo, item, label)
-        .await
-    {
+    if let Err(e) = remove_label_on(svc, Some(&item), label).await {
         svc.doubt_label_rights(ticket);
         crate::scheduler::log(&format!(
             "{}: cannot remove the {label} label: {e:#}",
@@ -1256,14 +1243,15 @@ pub async fn try_unlabel(svc: &Services, ticket: &Ticket, label: &str) {
 /// call: the project's access check says so, once (`access::check`). Any
 /// other failure is logged and recorded as an event, and the ticket goes on.
 pub async fn try_label(svc: &Services, ticket: &mut Ticket, label: &str) -> bool {
-    let Some(item) = ticket.item() else {
+    let Some(item) = ticket.forge_item() else {
         return false;
     };
     if svc.cannot_label(ticket).await {
         return false;
     }
-    match svc.items(ticket).add_label(&ticket.repo, item, label).await {
-        Ok(()) => {
+    match add_label_on(svc, Some(&item), label).await {
+        Ok(false) => false,
+        Ok(true) => {
             if !ticket.labels.iter().any(|l| l == label) {
                 ticket.labels.push(label.to_owned());
             }
