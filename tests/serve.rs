@@ -1586,7 +1586,7 @@ async fn test_connection_reports_a_jira_that_refuses_basic_auth() {
     let (_, info) = api_json(&world, "GET", "/api/info").await;
     assert_eq!(info["projects"][0]["access"], report);
     // The Claim dialog gets the reason instead of a silent failure.
-    let (status, resolved) = resolve(&world, "me/app#1").await;
+    let (status, resolved) = resolve(&world, "APP-1").await;
     assert_eq!(status, 422, "{resolved}");
     let error = resolved["error"].as_str().unwrap();
     assert!(error.contains("403"), "{error}");
