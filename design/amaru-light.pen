@@ -109802,7 +109802,7 @@
                               "content": "Choose the period: Last 24 hours · Last 7 days · Last 30 days (default) · All time. Choose the project: All projects (default) or one configured project; a project in the address that is no longer configured is added to the list. Clicking a By project row selects that project. Read only: no mutations."
                             },
                             "X1QAJ": {
-                              "content": "Without a project: tiles, By project, By profile. With a project (CostsPageProject): tiles, By profile, By model, By runtime. By profile shows the profile's current name; a deleted profile shows “<id> (deleted)” and turns without a profile share a “No profile” row, so the rows add up to the total. The project is in the address (?project=owner/name), the period is page state. Per-ticket costs show on the ticket page (GET /api/costs/tickets/{id})."
+                              "content": "Without a project: tiles, By project, By profile. With a project (CostsPageProject): tiles, By profile, By model, By runtime. By profile shows the profile's current name, with its role muted next to it (profile names are not unique); a deleted profile shows “<id> (deleted)” and turns without a profile share a “No profile” row, so the rows add up to the total. The project is in the address (?project=owner/name), the period is page state. Per-ticket costs show on the ticket page (GET /api/costs/tickets/{id})."
                             },
                             "HmH89": {
                               "content": "Behind the token gate when AMARU_WEB_TOKEN is set (401 → Sign in). Single user: no roles. Mutations send X-Amaru-Action (403 without it)."

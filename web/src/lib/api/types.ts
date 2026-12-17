@@ -827,6 +827,8 @@ export interface SessionCost {
 export interface ProfileBreakdown extends CostSummary {
   profile_id: string | null
   name: string | null
+  /** The profile's role, which tells apart profiles with the same name; null with `name`. */
+  role: string | null
 }
 
 /** Costs over a period, for every project or the one asked for. */

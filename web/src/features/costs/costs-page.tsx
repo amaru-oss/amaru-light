@@ -238,8 +238,13 @@ export function CostsPage({
             rows={data.by_profile}
             rowKey={(row) => row.profile_id ?? ''}
             renderKey={(row) => (
-              <span className={row.name ? undefined : 'text-muted-foreground'}>
-                {profileLabel(row)}
+              <span className="flex flex-wrap items-baseline gap-x-2">
+                <span className={row.name ? undefined : 'text-muted-foreground'}>
+                  {profileLabel(row)}
+                </span>
+                {row.role ? (
+                  <span className="text-label text-muted-foreground">{row.role}</span>
+                ) : null}
               </span>
             )}
           />
