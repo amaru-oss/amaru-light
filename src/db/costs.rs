@@ -58,6 +58,9 @@ pub struct CostSummary {
 pub struct ProfileBreakdown {
     pub profile_id: Option<String>,
     pub name: Option<String>,
+    /// The name of the profile's role, which tells apart profiles with the
+    /// same name; `None` with `name`.
+    pub role: Option<String>,
     #[serde(flatten)]
     pub summary: CostSummary,
 }
@@ -171,7 +174,7 @@ impl Store {
     ) -> Result<Vec<ProfileBreakdown>> {
         // `profiles` has a `created_at` too, so every column is qualified.
         let sql = format!(
-            "SELECT g.pid, p.name, g.cost, g.input, g.output, g.cache, g.turns, g.secs, g.n
+            "SELECT g.pid, p.name, r.name, g.cost, g.input, g.output, g.cache, g.turns, g.secs, g.n
              FROM (SELECT CASE WHEN s.agent_profile LIKE 'profile:%'
                                THEN substr(s.agent_profile, 9)
                                ELSE s.agent_profile END AS pid,
@@ -179,6 +182,7 @@ impl Store {
                    FROM session_costs s WHERE {FILTER}
                    GROUP BY pid) g
              LEFT JOIN profiles p ON p.id = g.pid
+             LEFT JOIN roles r ON r.id = p.role_id
              ORDER BY g.cost DESC"
         );
         self.with(|c| {
@@ -187,7 +191,8 @@ impl Store {
                 Ok(ProfileBreakdown {
                     profile_id: r.get(0)?,
                     name: r.get(1)?,
-                    summary: row_to_summary_offset(r, 2)?,
+                    role: r.get(2)?,
+                    summary: row_to_summary_offset(r, 3)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -457,6 +462,7 @@ mod tests {
         assert_eq!(rows.len(), 3);
         let e = by_id(&rows, Some(&eng));
         assert_eq!(e.name.as_deref(), Some("Engineer"));
+        assert_eq!(e.role.as_deref(), Some("Senior Software Engineer"));
         assert_eq!(e.summary.session_count, 2);
         assert!((e.summary.total_cost_usd - 0.40).abs() < 1e-9);
         assert_eq!(by_id(&rows, Some(&rev)).name.as_deref(), Some("Reviewer"));
@@ -497,7 +503,16 @@ mod tests {
         let rows = store.costs_by_profile(None, None).unwrap();
         let r = by_id(&rows, Some(&rev));
         assert_eq!(r.name, None);
+        assert_eq!(r.role, None);
         assert_eq!(r.summary.session_count, 1);
+
+        // A new profile of the same name gets another id, and does not take
+        // over the deleted one's costs.
+        let again = profile(&store, "Reviewer");
+        assert_ne!(again, rev);
+        let rows = store.costs_by_profile(None, None).unwrap();
+        assert_eq!(by_id(&rows, Some(&rev)).name, None);
+        assert!(rows.iter().all(|r| r.profile_id.as_deref() != Some(&again)));
     }
 
     #[test]
