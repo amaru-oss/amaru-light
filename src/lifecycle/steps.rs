@@ -6,7 +6,7 @@ use crate::{
     contract::Status,
     forge::{NewPullRequest, PullRequest, Target},
     settings::{GuardInput, SelfReview},
-    ticket::{Goal, Kind, State, slug},
+    ticket::{Goal, IssueRef, Kind, State, Subject, slug},
 };
 use anyhow::{Context, Result};
 
@@ -64,9 +64,17 @@ impl Job<'_> {
     /// referenced. A failed lookup fails the turn: implementing from scratch
     /// could open a second pull request.
     async fn any_pr_for_issue(&self, number: u64) -> Result<Option<crate::forge::PullRequest>> {
-        // `prepare_issue` runs before the Jira key is stored, so derive the
-        // reference from the project, which maps the number to the right kind.
-        let issue = self.project.issue_ref(number);
+        // What the ticket works on, as its kind names it (`Ticket::subject`).
+        // A Jira ticket that somehow has no key yet falls back to the project,
+        // which derives the key from the number.
+        let issue = match self.ticket.subject() {
+            Subject::Issue(IssueRef::GitHub(_)) if self.ticket.kind == Kind::Jira => {
+                self.project.issue_ref(number)
+            }
+            Subject::Issue(reference) => reference,
+            // An adopted pull-request ticket never reaches `prepare_issue`.
+            Subject::PullRequest(_) => self.project.issue_ref(number),
+        };
         let prs = self
             .svc
             .forge
@@ -148,9 +156,10 @@ impl Job<'_> {
             }
             crate::ticket::AdoptMode::Takeover => {
                 self.ticket.supersedes = Some(pr.number);
-                // `prs_for_issue` finds only pull requests that close the
-                // issue: the work taken over claims to complete it, until an
-                // agent turn reports otherwise.
+                // `prs_for_issue` keeps only pull requests that address the
+                // issue the way its kind is referenced (a closing keyword, a
+                // Jira key in the title, `Tests for`), so the work taken over
+                // claims to complete it, until an agent turn reports otherwise.
                 self.ticket.complete = true;
             }
         }
@@ -862,7 +871,8 @@ pub(super) fn decisions(assumptions: &[String]) -> String {
 /// What an issue that depends on `blocked_by` waits for, if anything: a
 /// dependency whose ticket has no pull request yet to stack on. When the
 /// store has no ticket for a dependency, the forge is queried for open
-/// pull requests that reference it with a closing keyword.
+/// pull requests that address it the way its kind is referenced (see
+/// `pr_addresses`).
 pub async fn waiting_for(
     svc: &super::Services,
     project: &crate::settings::ProjectSettings,

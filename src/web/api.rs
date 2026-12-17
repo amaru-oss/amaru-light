@@ -586,14 +586,15 @@ async fn resolve(State(web): State<Web>, Query(q): Query<ResolveQuery>) -> Respo
         Ok(r) => r,
         Err(e) => return ApiError::bad(&format!("{e:#}")).into_response(),
     };
-    let (project, number, hint) = (r.project, r.number, r.hint);
+    let (project, number, from_source) = (r.project, r.number, r.from_source);
     match web.svc.source.resolve(&project.repo, number).await {
         Ok(mut resolved) => {
-            // An issue-kind claim is previewed as an issue even when the source
-            // repository's number is a pull request: a `tickets_from` source
-            // pull request is an `External` ticket, not an adoption, so the
-            // preview must match what the claim does (`resolve_ref`).
-            if hint == crate::app::RefHint::Issue {
+            // A reference to a `tickets_from` project's source repository is an
+            // issue-kind (`External`) claim even when the source number is a
+            // pull request, so preview it as an issue to match what the claim
+            // does (`resolve_ref`). A plain GitHub `/issues/N` URL that turns
+            // out to be a pull request keeps its pull-request kind.
+            if from_source {
                 resolved.kind = crate::forge::RefKind::Issue;
             }
             resolved.repo = project.repo.clone();

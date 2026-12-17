@@ -203,7 +203,9 @@ pub struct ResolvedRef {
     /// Issue numbers this PR closes (`Fixes #N`, `Closes #N`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub closes: Vec<u64>,
-    /// Open PR numbers that reference this issue with a closing keyword.
+    /// Open PR numbers that address this issue the way its kind is referenced
+    /// (see `pr_addresses`): a closing keyword for a GitHub issue, the key in
+    /// the title or body for Jira, `Tests for` for a `tickets_from` issue.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub existing_prs: Vec<u64>,
     /// Whether the daemon can push to at least one of `existing_prs`, so
@@ -514,17 +516,13 @@ pub fn body_dependencies(body: &str) -> Vec<u64> {
 }
 
 /// Find issue numbers closed by a PR body (`Fixes #12`, `Closes #7`, etc.).
+/// Shares the keyword list and word-boundary rule with [`pr_addresses`], so the
+/// two agree on what a closing keyword is (`hot-fix #5` is not one).
 pub fn body_closes(body: &str) -> Vec<u64> {
     let lower = body.to_lowercase();
     let mut found = Vec::new();
-    for keyword in [
-        "fixes", "fixed", "fix", "closes", "closed", "close", "resolves", "resolved", "resolve",
-    ] {
-        for (at, _) in lower.match_indices(keyword) {
-            if at > 0 && lower.as_bytes()[at - 1].is_ascii_alphanumeric() {
-                continue;
-            }
-            let after = lower[at + keyword.len()..].trim_start();
+    for keyword in CLOSING_KEYWORDS {
+        for after in spans_after(&lower, keyword) {
             if let Some(rest) = after.strip_prefix('#') {
                 let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
                 if let Ok(n) = digits.parse()
@@ -619,7 +617,8 @@ fn tests_external(body: &str, from: &str, n: u64) -> bool {
 }
 
 /// A Jira issue: the title starts with the key (`APP-1:`, `APP-1 `, `[APP-1]`),
-/// or a closing keyword is followed by the key or its Markdown link `[KEY](`.
+/// or a closing keyword is followed by the key, its Markdown link `[KEY](`, or a
+/// browse URL ending in `/browse/KEY`.
 fn mentions_jira(title: &str, body: &str, key: &str) -> bool {
     let bare = title.trim_start();
     let bare = bare.strip_prefix('[').unwrap_or(bare);
@@ -627,9 +626,14 @@ fn mentions_jira(title: &str, body: &str, key: &str) -> bool {
         return true;
     }
     let md = format!("[{key}](");
-    after_closing_keywords(body)
-        .iter()
-        .any(|after| word_at_start(after, key) || after.starts_with(&md))
+    let browse = format!("/browse/{key}");
+    after_closing_keywords(body).iter().any(|after| {
+        word_at_start(after, key)
+            || after.starts_with(&md)
+            || after.split_once(&browse).is_some_and(|(_, rest)| {
+                !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-')
+            })
+    })
 }
 
 /// Whether `after` begins with `reference` and does not run straight into
@@ -714,10 +718,23 @@ mod tests {
             "me/app",
             &issue
         ));
+        // A closing keyword followed by a Jira browse URL for the key.
+        assert!(pr_addresses(
+            "do the thing",
+            "Fixes https://issues.apache.org/jira/browse/APP-1",
+            "me/app",
+            &issue
+        ));
         // A longer key, a GitHub-style reference, or a mere mention do not.
         assert!(!pr_addresses("APP-12: other", "", "me/app", &issue));
         assert!(!pr_addresses("do the thing", "Fixes #1", "me/app", &issue));
         assert!(!pr_addresses("see APP-1 for context", "", "me/app", &issue));
+        assert!(!pr_addresses(
+            "do the thing",
+            "Fixes https://issues.apache.org/jira/browse/APP-12",
+            "me/app",
+            &issue
+        ));
     }
 
     #[test]

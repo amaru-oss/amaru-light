@@ -33,7 +33,9 @@ export interface ResolvedRef {
   /** How the reference is named: `CAMEL-7`, or `owner/name#7`. */
   name?: string
   closes?: number[]
-  /** Open PR numbers that reference this issue with a closing keyword. */
+  /** Open PR numbers that address this issue the way its kind is referenced:
+   * a closing keyword for a GitHub issue, the Jira key in the title or body,
+   * or `Tests for` for a tickets_from issue. */
   existing_prs?: number[]
   /** Whether the daemon can push to at least one of existing_prs, so it can babysit it. */
   can_adopt?: boolean

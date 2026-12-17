@@ -1,7 +1,7 @@
 //! What a person can do to tickets, from the command line or the web page.
 
 use crate::{
-    app::{RefHint, parse_reference},
+    app::{ParsedRef, RefHint, parse_reference},
     db::AgentScope,
     forge::Issue,
     lifecycle::{BLOCKED_LABEL, Services, unblock},
@@ -25,6 +25,10 @@ pub(crate) struct Ref<'a> {
     pub project: &'a ProjectSettings,
     pub number: u64,
     pub hint: RefHint,
+    /// The reference named the source repository of a `tickets_from` project,
+    /// so its number is one of that repository's issues or pull requests, which
+    /// are all issue-kind tickets of the project.
+    pub from_source: bool,
 }
 
 /// Find the project and number of `owner/name#42`, a GitHub issue/PR URL,
@@ -37,23 +41,18 @@ pub(crate) fn resolve_ref<'a>(svc: &'a Services, reference: &str) -> Result<Ref<
             project,
             number,
             hint: RefHint::Issue,
+            from_source: false,
         });
     }
     let parsed = parse_reference(reference)
         .context("expected owner/name#number, a GitHub URL, or a Jira key")?;
     if let Some(project) = svc.settings.project(&parsed.repo) {
-        if parsed.hint == RefHint::PullRequest {
-            // A pull request of the project's own repository. For a Jira or
-            // `tickets_from` project adopting one is not supported, so refuse
-            // here, in the preview and in the claim alike.
-            check_adopt_supported(project)?;
-        } else {
-            check_tickets_from(project, &parsed.repo, parsed.number)?;
-        }
+        check_own_repo(project, &parsed)?;
         return Ok(Ref {
             project,
             number: parsed.number,
             hint: parsed.hint,
+            from_source: false,
         });
     }
     // The reference names the source repository of a `tickets_from` project.
@@ -64,9 +63,21 @@ pub(crate) fn resolve_ref<'a>(svc: &'a Services, reference: &str) -> Result<Ref<
             project,
             number: parsed.number,
             hint: RefHint::Issue,
+            from_source: true,
         });
     }
     bail!("{} is not a configured project", parsed.repo)
+}
+
+/// Check a reference to the project's own repository: a pull request can only
+/// be adopted on a GitHub-tracked project, and an issue of a Jira or
+/// `tickets_from` project must be claimed by its key or source number instead.
+fn check_own_repo(project: &ProjectSettings, parsed: &ParsedRef) -> Result<()> {
+    if parsed.hint == RefHint::PullRequest {
+        check_adopt_supported(project)
+    } else {
+        check_tickets_from(project, &parsed.repo, parsed.number)
+    }
 }
 
 fn check_tickets_from(project: &ProjectSettings, repo: &str, number: u64) -> Result<()> {

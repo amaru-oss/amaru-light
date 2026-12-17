@@ -77,6 +77,13 @@ export function ClaimDialog({
   const canBabysit = isPr ? resolved.maintainer_can_modify || !isExternal : !!resolved?.can_adopt
   // A ticket that waits for a person to choose a mode takes the choice here.
   const awaitingMode = resolved?.existing_ticket?.awaiting_mode
+  // Whether the resolved reference's project tracks GitHub issues. For a Jira
+  // or tickets_from project, a `me/app#N` reference is refused, so existing-PR
+  // numbers link to the pull request on GitHub instead of re-resolving.
+  const resolvedProject = info?.projects.find(
+    (p) => p.repo.toLowerCase() === (resolved?.repo ?? '').toLowerCase(),
+  )
+  const githubKind = resolvedProject ? !resolvedProject.jira && !resolvedProject.tickets_from : true
 
   const form = useForm({
     defaultValues: { issue: '', agent: '', analyze: false, adopt_mode: '' as '' | AdoptMode },
@@ -254,21 +261,32 @@ export function ClaimDialog({
                 {resolved.existing_prs.map((n, i) => (
                   <span key={n}>
                     {i > 0 ? ', ' : ''}
-                    <button
-                      type="button"
-                      className="font-medium underline underline-offset-2"
-                      onClick={() => {
-                        const repo =
-                          resolved?.repo ?? parseRef(form.state.values.issue.trim())?.repo
-                        if (repo) {
-                          const ref = `${repo}#${n}`
-                          form.setFieldValue('issue', ref)
-                          scheduleResolve(ref)
-                        }
-                      }}
-                    >
-                      #{n}
-                    </button>
+                    {githubKind ? (
+                      <button
+                        type="button"
+                        className="font-medium underline underline-offset-2"
+                        onClick={() => {
+                          const repo =
+                            resolved?.repo ?? parseRef(form.state.values.issue.trim())?.repo
+                          if (repo) {
+                            const ref = `${repo}#${n}`
+                            form.setFieldValue('issue', ref)
+                            scheduleResolve(ref)
+                          }
+                        }}
+                      >
+                        #{n}
+                      </button>
+                    ) : (
+                      <a
+                        href={`https://github.com/${resolved.repo}/pull/${n}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-medium underline underline-offset-2"
+                      >
+                        #{n}
+                      </a>
+                    )}
                   </span>
                 ))}
                 .{' '}

@@ -1421,6 +1421,19 @@ async fn refuses_to_resolve_bad_or_foreign_references() {
     );
 }
 
+/// A GitHub `/issues/N` URL whose N is actually a pull request keeps its
+/// pull-request kind: only a `tickets_from` source reference is forced to an
+/// issue, so the mode choice and adopt path are preserved.
+#[tokio::test]
+async fn resolves_an_issue_url_that_is_a_pull_request_as_a_pr() {
+    let fake = Fake::new("").await;
+    add_pr(&fake); // pull request #100
+    let app = router(Arc::clone(&fake.svc), None);
+    let (status, body) = resolve(&app, "https://github.com/me/app/issues/100").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kind"], "pull_request", "{body}");
+}
+
 /// A Jira key and its browse URL both resolve, with the project's repository
 /// and the key as the reference's name.
 #[tokio::test]
