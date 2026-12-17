@@ -244,7 +244,7 @@ Adoption has two modes (`AdoptMode`):
 
 | Mode | Branch | Push target | PR tracked |
 | --- | --- | --- | --- |
-| **Babysit** | `amaru/adopt-N` (local) | PR's `head_ref` on the contributor's fork | The adopted PR itself |
+| **Babysit** | `amaru/adopt-N` (local) | PR's `head_ref` on the PR's head repository (a contributor's fork, the project's fork, or the upstream itself) | The adopted PR itself |
 | **Takeover** | `amaru/adopt-N` | Project fork or upstream | A new PR that supersedes the original |
 
 Babysit pushes to the PR's original head branch, so the existing pull

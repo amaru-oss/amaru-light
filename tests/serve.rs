@@ -1979,8 +1979,10 @@ async fn babysits_the_pull_request_of_a_claimed_issue() {
 /// push to `me/app`, so babysit pushes the review's work to the PR's own branch
 /// there, never to the fork, and the ticket does not block on `ensure_fork`
 /// ("is not a fork"). Without the fix the ticket stores `push_to = me/app`,
-/// `Job::target()` builds `fork: Some("me/app")`, and the address-review round
-/// blocks because the upstream is not a fork of itself.
+/// `Job::target()` builds `fork: Some("me/app")`, and the ticket blocks at its
+/// first `ensure_fork` (`create_worktree`, before the worktree exists), so it
+/// never reaches its first `AWAITING_REVIEW` and the test fails at the
+/// `wait_for` below.
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn babysits_a_pull_request_on_the_upstream_branch() {
@@ -1994,8 +1996,8 @@ async fn babysits_a_pull_request_on_the_upstream_branch() {
     let ticket = world.wait_for(pr, "AWAITING_REVIEW").await;
     assert_eq!(ticket["pr_number"], pr, "babysit tracks the adopted PR");
 
-    // A reviewer asks for a change; the agent adds docs. The round goes through
-    // `ensure_fork`: without the fix it blocks here with "is not a fork".
+    // A reviewer asks for a change; the agent adds docs, pushed to the PR's own
+    // branch upstream through another `ensure_fork` that stays a no-op.
     review(&world, pr);
     world.answered(pr).await;
     world.wait_for(pr, "AWAITING_REVIEW").await;
