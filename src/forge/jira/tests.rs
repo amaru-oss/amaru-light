@@ -258,3 +258,25 @@ async fn checks_access_with_the_sign_in_it_claims_with() {
     let error = jira(&refused, token).check_access("apache/camel").await;
     assert!(format!("{:#}", error.unwrap_err()).contains("no answer for"));
 }
+
+#[test]
+fn writes_headings_as_wiki_headings_and_leaves_code_fences_alone() {
+    assert_eq!(to_wiki("## Proposed fix"), "h2. Proposed fix");
+    assert_eq!(
+        to_wiki("#hashtag and ####### seven"),
+        "#hashtag and ####### seven"
+    );
+    assert_eq!(
+        to_wiki("```sh\n# build the module\n> not a quote `x`\n```\n> quoted"),
+        "```sh\n# build the module\n> not a quote `x`\n```\n{quote}\nquoted\n{quote}"
+    );
+}
+
+#[test]
+fn reads_back_its_own_comments() {
+    let md = "## Proposed fix\n\nThe `mapper` drops it.\n\n```yaml\nsteps:\n  - name: build\n    \
+              run: mvn -B verify # fast\n  image: {{ .Values.image }}\n```\n\nThen:\n\n```java\n/**\n \
+              * Maps the {@code headers}.\n * @param in the message\n */\n```\n\n\
+              | Step | Result |\n|---|:-:|\n| build | ok |\n\n> quoted";
+    assert_eq!(from_wiki(&to_wiki(md)), md);
+}
