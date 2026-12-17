@@ -3743,6 +3743,8 @@ async fn claim_adopted(fake: &Fake, url: &str, mode: crate::ticket::AdoptMode) -
         analyze: false,
         agent: None,
         adopt_mode: Some(mode),
+        effort: None,
+        plan: None,
     };
     let crate::actions::Claimed::Queued(t) =
         crate::actions::claim(&fake.svc, url, opts).await.unwrap()
