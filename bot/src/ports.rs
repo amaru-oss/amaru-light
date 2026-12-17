@@ -9,15 +9,9 @@ use std::time::Duration;
 
 /// The web port inside every bot container.
 pub const CONTAINER_PORT: u16 = 8765;
-/// Wanaku's Admin UI inside every bot container, published on the host's
-/// loopback only: its management API has no authentication.
+/// Wanaku's Admin UI inside every bot container, published next to the web
+/// page (on the same address) at the web port plus `wanaku_port_offset`.
 pub const WANAKU_PORT: u16 = 8080;
-
-/// The ports-file entry of a bot's Wanaku port: not a bot name, so lists
-/// of bots skip it.
-pub fn wanaku_entry(bot: &str) -> String {
-    format!("{bot}:wanaku")
-}
 
 pub struct Ports {
     dir: PathBuf,
@@ -151,6 +145,6 @@ impl Ports {
 /// Whether something on this host already listens on the port. Other
 /// errors (an address not on this host, a privileged port) are left for the
 /// runtime to report.
-fn busy(bind: &str, port: u16) -> bool {
+pub fn busy(bind: &str, port: u16) -> bool {
     TcpListener::bind((bind, port)).is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
 }

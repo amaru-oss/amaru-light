@@ -19,7 +19,7 @@ const BOT_TOKEN: &str = "bot-token";
 const JIRA_TOKEN: &str = "jira-token";
 
 /// What the host may set that must not reach the daemon.
-const UNSET: [&str; 14] = [
+const UNSET: [&str; 15] = [
     "HTTPS_PROXY",
     "https_proxy",
     "ALL_PROXY",
@@ -32,6 +32,7 @@ const UNSET: [&str; 14] = [
     "AMARU_WEB_TOKEN",
     "AMARU_WANAKU",
     "AMARU_WANAKU_UI_URL",
+    "AMARU_WANAKU_UI_PORT",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
 ];

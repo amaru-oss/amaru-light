@@ -204,9 +204,12 @@ in the daemon too. While Wanaku is on (`src/wanaku.rs`):
 - IBM Bob takes no MCP servers from Amaru, with Wanaku or without.
 - The server pages show each forward's state (`gateway` in
   `/api/mcp-servers`, read with one `GET /api/v1/forwards`), and the page
-  links to the Admin UI (`ui_url` in `/api/info`, opened in a new tab: the
-  CSP blocks frames). The management API has no authentication: publish
-  port 8080 on the host's loopback only.
+  links to the Admin UI, opened in a new tab (the CSP blocks frames). The
+  link is `wanaku.ui_url` when set, else `/admin/` on port
+  `wanaku.ui_port` of the host the browser reached the page by
+  (`/api/info` gives both), so it works from another machine. The
+  management API has no authentication: publish port 8080 only where the
+  web page is published, and only to people who may change the gateway.
 
 The entrypoint supervises both processes: a stop signal reaches both (the
 daemon stops on SIGTERM as on Ctrl-C; Wanaku saves its state, which takes up

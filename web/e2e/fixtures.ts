@@ -140,7 +140,8 @@ const info: Info = {
       enabled: true,
       api_url: 'http://127.0.0.1:8080',
       mcp_url: 'http://127.0.0.1:8081',
-      ui_url: 'http://localhost:8080/',
+      ui_port: 8080,
+      ui_url: null,
       namespace: 'amaru',
     },
     agents: {
@@ -164,7 +165,7 @@ const info: Info = {
     problems: [],
   },
   setup_needed: false,
-  wanaku: { ui_url: 'http://localhost:8080/' },
+  wanaku: { ui_port: 8080, ui_url: null },
 }
 
 function ticket(

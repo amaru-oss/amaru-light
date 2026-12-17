@@ -562,10 +562,15 @@ pub struct WanakuSettings {
     /// `<mcp_url>/<namespace>/mcp`.
     #[serde(default = "default_wanaku_mcp")]
     pub mcp_url: String,
-    /// The Admin UI, as the browser reaches it, for the web page's link;
-    /// `AMARU_WANAKU_UI_URL` overrides it.
-    #[serde(default = "default_wanaku_ui")]
-    pub ui_url: String,
+    /// The host port Wanaku's Admin UI is published on. The web page links
+    /// to it on the host the browser reached the page by, so the link works
+    /// from another machine; `AMARU_WANAKU_UI_PORT` overrides it.
+    #[serde(default = "default_wanaku_ui_port")]
+    pub ui_port: u16,
+    /// The Admin UI's whole address, for a link `ui_port` cannot make (a
+    /// reverse proxy, another host); `AMARU_WANAKU_UI_URL` overrides it.
+    #[serde(default)]
+    pub ui_url: Option<String>,
     /// The Wanaku namespace every forward of Amaru's goes in.
     #[serde(default = "default_wanaku_namespace")]
     pub namespace: String,
@@ -577,7 +582,8 @@ impl Default for WanakuSettings {
             enabled: false,
             api_url: default_wanaku_api(),
             mcp_url: default_wanaku_mcp(),
-            ui_url: default_wanaku_ui(),
+            ui_port: default_wanaku_ui_port(),
+            ui_url: None,
             namespace: default_wanaku_namespace(),
         }
     }
@@ -599,15 +605,20 @@ impl WanakuSettings {
     }
 
     fn validate(&self) -> Result<()> {
-        for (key, url) in [
-            ("api_url", &self.api_url),
-            ("mcp_url", &self.mcp_url),
-            ("ui_url", &self.ui_url),
-        ] {
+        let urls = [
+            ("api_url", Some(&self.api_url)),
+            ("mcp_url", Some(&self.mcp_url)),
+        ];
+        let ui = ("ui_url", self.ui_url.as_ref());
+        for (key, url) in urls.into_iter().chain([ui]) {
+            let Some(url) = url else { continue };
             let scheme = url.starts_with("http://") || url.starts_with("https://");
             if !scheme || url.contains(char::is_whitespace) {
                 bail!("wanaku.{key} '{url}' must be an http(s) URL");
             }
+        }
+        if self.ui_port == 0 {
+            bail!("wanaku.ui_port must not be 0");
         }
         let ns = &self.namespace;
         let valid = (1..=63).contains(&ns.len())
@@ -631,8 +642,8 @@ fn default_wanaku_api() -> String {
 fn default_wanaku_mcp() -> String {
     "http://127.0.0.1:8081".into()
 }
-fn default_wanaku_ui() -> String {
-    "http://localhost:8080/".into()
+const fn default_wanaku_ui_port() -> u16 {
+    8080
 }
 fn default_wanaku_namespace() -> String {
     "amaru".into()
@@ -997,6 +1008,8 @@ pub const LISTEN_ENV: &str = "AMARU_LISTEN";
 pub const WANAKU_ENV: &str = "AMARU_WANAKU";
 /// The environment variable that overrides `wanaku.ui_url`.
 pub const WANAKU_UI_ENV: &str = "AMARU_WANAKU_UI_URL";
+/// The environment variable that overrides `wanaku.ui_port`.
+pub const WANAKU_UI_PORT_ENV: &str = "AMARU_WANAKU_UI_PORT";
 
 fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let text =
@@ -1093,21 +1106,9 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Apply `AMARU_STATE_DIR`, `AMARU_LISTEN`, `AMARU_WANAKU` and
-    /// `AMARU_WANAKU_UI_URL`.
+    /// Apply `AMARU_STATE_DIR`, `AMARU_LISTEN` and Wanaku's variables.
     fn override_from(&mut self, env: &dyn Fn(&str) -> Option<String>) -> Result<()> {
-        if let Some(on) = env(WANAKU_ENV) {
-            self.daemon.wanaku.enabled = match on.trim() {
-                "1" | "true" => true,
-                "0" | "false" => false,
-                other => bail!("{WANAKU_ENV} '{other}' must be 1 or 0"),
-            };
-            self.sources.overridden.push(WANAKU_ENV.into());
-        }
-        if let Some(url) = env(WANAKU_UI_ENV) {
-            self.daemon.wanaku.ui_url = url;
-            self.sources.overridden.push(WANAKU_UI_ENV.into());
-        }
+        self.override_wanaku(env)?;
         if let Some(dir) = env(STATE_DIR_ENV) {
             let dir = PathBuf::from(dir);
             self.daemon.state_dir = if dir.is_absolute() {
@@ -1122,6 +1123,30 @@ impl Settings {
             self.sources.overridden.push(LISTEN_ENV.into());
         }
         self.validate_daemon()
+    }
+
+    /// Apply `AMARU_WANAKU`, `AMARU_WANAKU_UI_PORT` and `AMARU_WANAKU_UI_URL`.
+    fn override_wanaku(&mut self, env: &dyn Fn(&str) -> Option<String>) -> Result<()> {
+        if let Some(on) = env(WANAKU_ENV) {
+            self.daemon.wanaku.enabled = match on.trim() {
+                "1" | "true" => true,
+                "0" | "false" => false,
+                other => bail!("{WANAKU_ENV} '{other}' must be 1 or 0"),
+            };
+            self.sources.overridden.push(WANAKU_ENV.into());
+        }
+        if let Some(port) = env(WANAKU_UI_PORT_ENV) {
+            self.daemon.wanaku.ui_port = port
+                .trim()
+                .parse()
+                .with_context(|| format!("{WANAKU_UI_PORT_ENV} '{port}' is not a port"))?;
+            self.sources.overridden.push(WANAKU_UI_PORT_ENV.into());
+        }
+        if let Some(url) = env(WANAKU_UI_ENV) {
+            self.daemon.wanaku.ui_url = Some(url);
+            self.sources.overridden.push(WANAKU_UI_ENV.into());
+        }
+        Ok(())
     }
 
     pub fn state_dir(&self) -> PathBuf {

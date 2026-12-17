@@ -95,7 +95,9 @@ for the rolling early-access build. See [releasing](docs/releasing.md).
 
 The image runs Wanaku 0.3.1, the MCP gateway, next to the daemon. Its Admin
 UI and management API listen on port 8080 with no authentication: publish
-it on the host's loopback only (`-p 127.0.0.1:8080:8080`), and give `podman
+it only where you publish the web page (`-p 127.0.0.1:8080:8080`), and set
+`AMARU_WANAKU_UI_PORT` when the host port is not 8080, so that the web
+page's link finds it. Give `podman
 stop` time for both to stop cleanly (`--stop-timeout 30`). Set
 `AMARU_WANAKU=0` to run without it; agents then get their MCP servers
 directly. Wanaku also holds ports 8081, 8083 and 8084 inside the container.
@@ -105,8 +107,8 @@ directly. Wanaku also holds ports 8081, 8083 and 8084 inside the container.
 `amaru-bot`, built and packaged next to `amaru`, runs coding bots on a host
 with Podman or Docker: each bot is a project image built on the base image,
 started as the container `amaru-light-<bot>` with its own volume and a host
-port it keeps. It publishes the bot's Wanaku Admin UI on the host's
-loopback, on a port of its own from 18080. Its settings are in `~/.config/amaru-bot/config` (`amaru-bot
+port it keeps. It publishes the bot's Wanaku Admin UI next to the web
+page, on the bot's port plus `wanaku_port_offset` (100 by default). Its settings are in `~/.config/amaru-bot/config` (`amaru-bot
 --help` lists them); the bot account's token goes to the container through the
 runtime's environment, never its command line. `env.<NAME>.value` (or `.command`
 to read it from a command, or `.source` from a file) sets another variable in
