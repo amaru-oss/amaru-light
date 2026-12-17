@@ -2,7 +2,9 @@
 //! uses, under `/jira`: server info, the signed-in user, JQL search, one
 //! issue, and comments.
 //!
-//! Reading needs no token, as on a public Jira; commenting needs one. A JQL
+//! Reading needs no token, as on a public Jira; commenting needs one. A
+//! token sent as a Basic auth password is refused with 403
+//! `AUTHENTICATION_DENIED`, as the ASF's Jira does. A JQL
 //! query of a shape simhub does not know is recorded as an unknown call, so
 //! that a test fails instead of matching the wrong issues.
 

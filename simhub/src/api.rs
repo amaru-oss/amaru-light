@@ -70,6 +70,11 @@ async fn handle(
     // Wanaku's management API has no authentication.
     let wanaku = uri.path().starts_with("/wanaku/");
     let login = caller(&hub, &headers);
+    if jira && basic(&headers) {
+        // As the ASF's Jira does: a token sent as a Basic auth password is
+        // refused, whatever the user name.
+        return json_response(fail(StatusCode::FORBIDDEN, "AUTHENTICATION_DENIED"));
+    }
     if login.is_none() && !wanaku && (!jira || headers.contains_key("authorization")) {
         return json_response(fail(StatusCode::UNAUTHORIZED, "Bad credentials"));
     }
@@ -149,6 +154,14 @@ async fn route(hub: &Hub, req: &Req, jira: bool, line: String) -> Answer {
 fn faulted(fault: &model::Fault) -> Answer {
     let status = StatusCode::from_u16(fault.status).unwrap_or(StatusCode::BAD_GATEWAY);
     fail(status, status.canonical_reason().unwrap_or("Server Error"))
+}
+
+/// Whether the request signs in with Basic auth (a user and a password).
+fn basic(headers: &HeaderMap) -> bool {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("Basic "))
 }
 
 /// The login of the token in `Authorization`, when simhub knows it.

@@ -276,3 +276,40 @@ async fn finishes_the_setup_once() {
     let (status, _) = call(&app, get("/api/setup/repo?name=bad")).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+/// The access check runs on demand, answers with its checks, and the
+/// project card then shows them; before any check it shows none.
+#[tokio::test]
+async fn checks_a_projects_access_and_keeps_the_report() {
+    let fake = Fake::new("").await;
+    fake.forge.state().pushable_repos = vec!["else/app".into()];
+    let app = router(Arc::clone(&fake.svc), None);
+    let access = |info: &serde_json::Value| {
+        info["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["repo"] == "me/app")
+            .unwrap()["access"]
+            .clone()
+    };
+    let (_, info) = call(&app, get("/api/info")).await;
+    assert!(access(&info).is_null(), "{info}");
+    let (status, report) = call(&app, post("/api/projects/me/app/access", "")).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let checks = report["checks"].as_array().unwrap();
+    let push = checks.iter().find(|c| c["id"] == "github:push").unwrap();
+    assert_eq!(push["status"], "fail", "{report}");
+    assert!(report["checked_at"].as_str().is_some());
+    let (_, info) = call(&app, get("/api/info")).await;
+    assert_eq!(access(&info), report);
+    // A repository that is not a project is not checked.
+    let (status, _) = call(&app, post("/api/projects/me/else/access", "")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // It is an action: it needs the header.
+    let request = axum::http::Request::post("/api/projects/me/app/access")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (status, _) = call(&app, request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

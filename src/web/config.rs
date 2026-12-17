@@ -9,6 +9,7 @@ use super::{
     api::{ApiError, ApiResult},
 };
 use crate::{
+    access::AccessReport,
     configure::{self, RuntimeSpec},
     settings::{Policy, ProjectSettings, span_text},
 };
@@ -28,6 +29,7 @@ pub(super) fn routes() -> Router<Web> {
             "/api/projects/{owner}/{name}",
             put(update_project).delete(delete_project),
         )
+        .route("/api/projects/{owner}/{name}/access", post(check_access))
         .route("/api/settings/policy", get(policy).put(save_policy))
         .route("/api/secrets", get(secrets))
         .route("/api/secrets/{name}", put(set_secret).delete(delete_secret))
@@ -141,6 +143,25 @@ async fn update_project(
     configure::save_project(&web.svc, &project, false).map_err(|e| ApiError::rejected(&e))?;
     applied(web)?;
     Ok(Json(project))
+}
+
+/// Check a project's access to GitHub and Jira now, and keep the report for
+/// the project card. Run after a save and on demand, never per turn. A
+/// failed check is a report, not an error: the answer is 200 either way.
+async fn check_access(
+    State(web): State<Web>,
+    Path((owner, name)): Path<(String, String)>,
+) -> ApiResult<AccessReport> {
+    let repo = format!("{owner}/{name}");
+    let Some(project) = web.svc.settings.project(&repo) else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            format!("{repo} is not a project"),
+        ));
+    };
+    let report = crate::access::check(&web.svc, project).await;
+    web.live.set_access(&project.repo, report.clone());
+    Ok(Json(report))
 }
 
 /// Refuse a fallback or reviewer agent whose account may not run on the

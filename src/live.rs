@@ -8,11 +8,14 @@
 //! turn never sees half of a change.
 
 use crate::{
-    forge::TicketSource, lifecycle::Services, process, scheduler::log, settings::Settings,
-    ticket::Kind,
+    access::AccessReport, forge::TicketSource, lifecycle::Services, process, scheduler::log,
+    settings::Settings, ticket::Kind,
 };
 use anyhow::{Result, anyhow};
-use std::sync::{Arc, RwLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, RwLock},
+};
 
 /// Builds the ticket trackers for a set of settings.
 pub type MakeSource = Box<dyn Fn(&Settings) -> Arc<dyn TicketSource> + Send + Sync>;
@@ -23,6 +26,9 @@ pub struct Live {
     /// The settings read from the daemon file, before the stored ones.
     file: RwLock<Settings>,
     make_source: MakeSource,
+    /// The last access check of each project, by lowercase repository. Kept
+    /// here, not in the services, so it outlives a reload; lost on restart.
+    access: Mutex<HashMap<String, AccessReport>>,
 }
 
 impl std::fmt::Debug for Live {
@@ -46,6 +52,7 @@ impl Live {
             current: RwLock::new(Arc::new(svc)),
             file: RwLock::new(file),
             make_source,
+            access: Mutex::default(),
         })
     }
 
@@ -126,6 +133,18 @@ impl Live {
             .write()
             .map_err(|_| anyhow!("services lock poisoned"))? = next;
         Ok(())
+    }
+
+    /// Keep the last access check of `repo`.
+    pub fn set_access(&self, repo: &str, report: AccessReport) {
+        crate::scheduler::lock(&self.access).insert(repo.to_lowercase(), report);
+    }
+
+    /// The last access check of `repo`, if one ran since the start.
+    pub fn access(&self, repo: &str) -> Option<AccessReport> {
+        crate::scheduler::lock(&self.access)
+            .get(&repo.to_lowercase())
+            .cloned()
     }
 
     /// The settings read from the daemon file alone.
