@@ -66,10 +66,7 @@ impl Job<'_> {
         let repo = self.ticket.repo.clone();
         let issue = self.svc.issue_of(&self.ticket).await?;
         Box::pin(self.screen_issue(&issue)).await?;
-        let comments = match self.ticket.item() {
-            Some(number) => self.svc.source.all_comments(&repo, number).await?,
-            None => Vec::new(),
-        };
+        let comments = self.issue_comments().await?;
         let comments = Box::pin(self.keep_passed_comments("the issue", &issue, comments)).await?;
         let refs = find_references(&issue.body, &comments, issue.number);
         let referenced = Box::pin(self.referenced(&repo, &refs, Some(&issue))).await?;
@@ -77,6 +74,15 @@ impl Job<'_> {
         self.context_files.clear();
         self.write_issue_context(&dir, &issue, &comments, &referenced)?;
         self.write_context_pr(&dir, pr)
+    }
+
+    /// The comments on the ticket's issue; none for a failed build that no
+    /// issue reports.
+    async fn issue_comments(&self) -> Result<Vec<IssueComment>> {
+        match self.ticket.forge_item() {
+            Some(item) => self.svc.source.all_comments(&item.repo, item.number).await,
+            None => Ok(Vec::new()),
+        }
     }
 
     fn write_issue_context(
@@ -368,13 +374,13 @@ impl Job<'_> {
 
     /// The ticket's pull request, when it has one that can be fetched.
     async fn context_pr(&self) -> Result<Option<PullRequest>> {
-        let Some(number) = self.ticket.pr_number else {
+        let Some(pr) = self.ticket.pr() else {
             return Ok(None);
         };
-        match self.svc.forge.pr(&self.ticket.repo, number).await {
+        match self.svc.forge.pr(&pr.repo, pr.number).await {
             Ok(pr) => Ok(Some(pr)),
             Err(e) => {
-                self.skip_context(&format!("pull request #{number}"), &e)?;
+                self.skip_context(&format!("pull request #{}", pr.number), &e)?;
                 Ok(None)
             }
         }

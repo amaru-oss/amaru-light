@@ -257,7 +257,7 @@ impl Job<'_> {
                 let question = report.question.clone().unwrap_or(report.summary);
                 let body =
                     format!("Amaru needs clarification before it can continue:\n\n{question}");
-                self.svc.comment(&self.ticket, &body).await?;
+                super::comment_on(self.svc, &self.ticket, &body).await?;
                 Err(blocked(format!("waiting for an answer: {question}")))
             }
         }
