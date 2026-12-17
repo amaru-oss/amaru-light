@@ -80,6 +80,7 @@ fn the_curl_config_quotes_the_body() {
         "{config}"
     );
     assert!(config.contains("write-out = \"\\n%{http_code}\""));
+    assert!(config.contains("connect-timeout = 3"), "{config}");
 }
 
 #[test]

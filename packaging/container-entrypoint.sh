@@ -62,7 +62,7 @@ for attempt in $(seq 1 60); do
         exit 1
     fi
     if [ "$attempt" = 60 ]; then
-        echo "entrypoint: Wanaku did not answer on :8080/healthz in 30 seconds; starting amaru anyway" >&2
+        echo "entrypoint: Wanaku did not answer on :8080/healthz in 30 seconds; starting amaru anyway; it retries registering the forwards for about a minute" >&2
     fi
     sleep 0.5
 done
