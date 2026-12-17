@@ -244,7 +244,8 @@ export interface WanakuSettings {
   enabled: boolean
   api_url: string
   mcp_url: string
-  ui_url: string
+  ui_port: number
+  ui_url: string | null
   namespace: string
 }
 
@@ -313,8 +314,8 @@ export interface Info {
   sources: Sources
   /** The page should lead to the setup. */
   setup_needed: boolean
-  /** While Wanaku is on: where its Admin UI is, for the link. */
-  wanaku: { ui_url: string } | null
+  /** While Wanaku is on: where its Admin UI is, for the link (see wanakuUiUrl). */
+  wanaku: WanakuUi | null
 }
 
 export interface Claimed {
@@ -877,4 +878,10 @@ export interface CronJobSpec {
   type: 'shell' | 'session'
   config: Record<string, unknown>
   enabled?: boolean
+}
+
+/** Where Wanaku's Admin UI is: its whole address, or its port on the page's host. */
+export interface WanakuUi {
+  ui_port: number
+  ui_url: string | null
 }

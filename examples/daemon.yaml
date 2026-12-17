@@ -64,10 +64,12 @@ projects:
 # reaches them through one entry, <mcp_url>/<namespace>/mcp, with each call
 # in Wanaku's audit log. Stdio servers then reach no agent. It is off by
 # default; the container runs Wanaku and turns it on with AMARU_WANAKU=1,
-# and AMARU_WANAKU=0 turns it off. AMARU_WANAKU_UI_URL overrides ui_url.
+# and AMARU_WANAKU=0 turns it off. AMARU_WANAKU_UI_PORT overrides ui_port and
+# AMARU_WANAKU_UI_URL overrides ui_url.
 # wanaku:
 #   enabled: false
 #   api_url: http://127.0.0.1:8080   # the management API (no authentication)
 #   mcp_url: http://127.0.0.1:8081   # the MCP endpoint, as the agents reach it
-#   ui_url: http://localhost:8080/   # the Admin UI, as the browser reaches it
+#   ui_port: 8080                    # the Admin UI's host port; the link uses the page's host
+#   ui_url: https://wanaku.example.test/admin/   # or the Admin UI's whole address
 #   namespace: amaru

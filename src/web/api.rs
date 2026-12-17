@@ -249,7 +249,7 @@ async fn info(State(web): State<Web>) -> Json<Value> {
         "sources": settings.sources,
         "setup_needed": super::setup::needed(&web),
         // The link to the Admin UI, shown only while Wanaku is on.
-        "wanaku": settings.daemon.wanaku.on().map(|w| json!({ "ui_url": w.ui_url })),
+        "wanaku": settings.daemon.wanaku.on().map(|w| json!({ "ui_port": w.ui_port, "ui_url": w.ui_url })),
     }))
 }
 
