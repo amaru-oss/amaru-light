@@ -1302,6 +1302,37 @@ async fn a_jira_that_refuses_comments_does_not_stop_the_work() {
     check_invariants(&world);
 }
 
+/// A review of a Jira ticket's pull request is answered on the pull request,
+/// as for a GitHub issue, and Jira hears only about `APP-1`: the note that
+/// ends the round once went to the Jira issue with the pull request's number.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn answers_a_review_of_a_jira_ticket_on_its_pull_request() {
+    let setup = Setup {
+        project: JIRA,
+        ..DEFAULT
+    };
+    let world = World::new(&setup).await;
+    world.scenario(&json!({ "turns": [docs_turn()] }));
+    let world = jira_start(world);
+    world.wait_for(1, "AWAITING_REVIEW").await;
+    let pr = jira_pull_request(&world);
+    let (review, on_line) = review(&world, pr);
+    world.answered(pr).await;
+    check_answers(&world, pr, review, on_line, true);
+    let requests = world.hub.requests();
+    let to_jira: Vec<&String> = requests
+        .iter()
+        .filter(|r| r.starts_with("POST") && r.contains("/jira/"))
+        .collect();
+    assert!(
+        to_jira.iter().all(|r| r.contains("/issue/APP-1/")),
+        "{to_jira:#?}"
+    );
+    github_one_untouched(&world);
+    check_invariants(&world);
+}
+
 /// GET `/api/resolve?ref=...`, as the claim dialog does. Gives back the HTTP
 /// status and the parsed answer.
 async fn resolve(world: &World, reference: &str) -> (u16, Value) {

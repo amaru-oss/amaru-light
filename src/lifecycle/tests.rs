@@ -1369,6 +1369,37 @@ async fn writes_tests_for_an_item_of_another_repository() {
     assert!(last.starts_with("Amaru opened"), "{last}");
 }
 
+/// The note that ends a review round goes on the pull request, through the
+/// forge, also when the tickets come from another repository or from Jira:
+/// there the ticket source reads the pull request's number as one of its own
+/// issues, and the note would land on an unrelated one.
+#[tokio::test]
+async fn answers_a_review_on_the_pull_request_whatever_the_tracker() {
+    let jira = "jira: {url: \"https://jira.example.com\", project: APP}\n";
+    for extra in ["tickets_from: org/lib\n", jira] {
+        let fake = Fake::with_project("", extra).await;
+        let ticket = drive(&fake, fake.claim(1).await).await;
+        assert_eq!(ticket.state, State::AwaitingReview, "{extra}");
+        fake.forge.add_feedback(feedback("line-7", "me"));
+        let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+        let ticket = drive(&fake, ticket).await;
+        assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+        assert_eq!(ticket.handled_feedback, ["line-7"], "{extra}");
+        let pr = ticket.pr_number.unwrap();
+        let forge = fake.forge.state();
+        let addressed = |(_, body): &&(u64, String)| body.starts_with("Amaru addressed");
+        let on_pr: Vec<u64> = forge
+            .pr_comments
+            .iter()
+            .filter(addressed)
+            .map(|c| c.0)
+            .collect();
+        assert_eq!(on_pr, [pr], "{extra}{:#?}", forge.pr_comments);
+        let on_tracker = forge.comments.iter().filter(addressed).count();
+        assert_eq!(on_tracker, 0, "{extra}{:#?}", forge.comments);
+    }
+}
+
 /// A review that asks for a rebase, as a maintainer writes it.
 fn rebase_review() -> Feedback {
     Feedback {
@@ -1572,7 +1603,7 @@ async fn skipped_checks_after_a_rebase_still_push_and_answer() {
     assert!(
         ticket.review.is_none() && ticket.lease.is_none() && ticket.checks_skipped_by.is_none()
     );
-    let last = fake.forge.state().comments.last().unwrap().1.clone();
+    let last = fake.forge.state().pr_comments.last().unwrap().1.clone();
     assert!(
         last.starts_with("Amaru addressed the latest feedback"),
         "{last}"
