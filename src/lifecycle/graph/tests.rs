@@ -1042,6 +1042,7 @@ async fn a_workflow_step_records_its_own_profile_with_its_cost() {
         role: "senior-software-engineer".into(),
         runtime: "claude".into(),
         model: None,
+        reasoning_effort: None,
         account: None,
         resources: vec![],
         mcp_servers: vec![],

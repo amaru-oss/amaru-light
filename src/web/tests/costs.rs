@@ -11,6 +11,7 @@ fn seed(fake: &Fake) {
         role: "senior-software-engineer".into(),
         runtime: "claude".into(),
         model: None,
+        reasoning_effort: None,
         account: None,
         resources: vec![],
         mcp_servers: vec![],
