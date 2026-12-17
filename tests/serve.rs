@@ -274,6 +274,8 @@ fn isolate(command: &mut Command, root: &Path, hub: &Simhub) {
         ("GH_HOST", "github.localhost"),
         ("GH_TOKEN", BOT_TOKEN),
         ("JIRA_TOKEN", JIRA_TOKEN),
+        // A password, not a token simhub knows: Basic auth takes it.
+        ("JIRA_PASSWORD", "jira-password"),
         ("GH_CONFIG_DIR", gh_config.as_str()),
         ("GH_NO_UPDATE_NOTIFIER", "1"),
         ("GH_PROMPT_DISABLED", "1"),
@@ -1590,6 +1592,28 @@ async fn test_connection_reports_a_jira_that_refuses_basic_auth() {
     assert_eq!(status, 422, "{resolved}");
     let error = resolved["error"].as_str().unwrap();
     assert!(error.contains("403"), "{error}");
+    check_invariants(&world);
+}
+
+/// `jira.user` with a password, as a Jira Server with passwords or Jira
+/// Cloud with an API token take: Test connection signs in, with no hint to
+/// remove `jira.user`.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn test_connection_signs_in_to_a_jira_that_takes_basic_auth() {
+    let setup = Setup {
+        project: "jira: {url: \"{jira}\", project: APP, user: jira-bot, token_env: JIRA_PASSWORD}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    world.start();
+    let (status, report) = api_json(&world, "POST", "/api/projects/me/app/access").await;
+    assert_eq!(status, 200, "{report}");
+    let checks = report["checks"].as_array().unwrap();
+    let jira = checks.iter().find(|c| c["id"] == "jira").unwrap();
+    assert_eq!(jira["status"], "ok", "{report}");
+    let detail = jira["detail"].as_str().unwrap();
+    assert!(detail.contains("signed in as jira-bot"), "{detail}");
     check_invariants(&world);
 }
 
