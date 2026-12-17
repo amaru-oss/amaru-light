@@ -635,10 +635,10 @@ export interface Deleted {
 
 export type WorktreeUsage = 'active' | 'blocked' | 'leftover'
 
+/** A worktree on disk; its size comes apart, from `worktreeSizeQuery`. */
 export interface Worktree {
   repo: string
   path: string
-  bytes: number
   ticket: number | null
   reference: string | null
   state: TicketState | null
@@ -647,8 +647,12 @@ export interface Worktree {
 
 export interface Worktrees {
   worktrees: Worktree[]
-  total_bytes: number
   disk: { size_bytes: number; free_bytes: number } | null
+}
+
+export interface WorktreeSize {
+  path: string
+  bytes: number
 }
 
 export interface Removed {
