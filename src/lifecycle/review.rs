@@ -831,7 +831,10 @@ impl Job<'_> {
         };
         let decisions = super::steps::decisions(assumptions);
         let note = format!("Amaru addressed the latest feedback:\n\n{summary}{decisions}{skipped}");
-        self.svc.source.comment(&repo, number, &note).await
+        // On the pull request, through the forge: the ticket source would read
+        // the number as one of its own issues (in Jira, or the `tickets_from`
+        // repository).
+        self.svc.forge.comment_on_pr(&repo, number, &note).await
     }
 
     /// Re-request a review from each person whose review feedback the agent
