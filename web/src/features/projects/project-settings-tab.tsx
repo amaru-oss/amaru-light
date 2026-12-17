@@ -30,9 +30,10 @@ import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
 import { FileBadge } from '@/features/settings/config-cards'
 import { useDeleteProject, useSaveProject } from '@/lib/api/config-queries'
-import type { AgentOption, Project, ProjectSettings } from '@/lib/api/types'
+import type { AccessReport, AgentOption, Project, ProjectSettings } from '@/lib/api/types'
 import { changedSections, cleaned, settingsProblem, type SectionKey } from '@/lib/project-settings'
 import { cn } from '@/lib/utils'
+import { AccessWarnings, useAccessCheck } from './access-status'
 import { ProjectSettingsSections } from './project-card'
 import { useProject } from './project-context'
 import { Section } from './section'
@@ -214,6 +215,9 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
   const navigate = useNavigate()
   const [draft, setDraft] = useState<ProjectSettings | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The access check run after the last save: warns, never refuses it.
+  const access = useAccessCheck()
+  const [checked, setChecked] = useState<AccessReport | null>(null)
   const value = draft ?? p.settings
   const changed = draft ? changedSections(p.settings, draft) : []
   const dirty = changed.length > 0
@@ -240,6 +244,8 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
       onSuccess: () => {
         toast.success('Saved; the next ticket uses it')
         setDraft((d) => (d === sent ? null : d))
+        setChecked(null)
+        access.run(p.repo, setChecked)
       },
       onError: (e) => setError(errorText(e)),
     })
@@ -286,6 +292,14 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
             )}
           </Section>
         ))}
+        {access.pending ? (
+          <output className="flex items-center gap-2 text-body-sm text-muted-foreground">
+            <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+            Checking access…
+          </output>
+        ) : checked ? (
+          <AccessWarnings report={checked} />
+        ) : null}
         {dirty || error ? (
           <section
             aria-label="Unsaved changes"

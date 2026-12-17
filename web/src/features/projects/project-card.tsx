@@ -10,6 +10,8 @@ import { optionLabel, optionSummary } from '@/lib/agents'
 import { reactionLabel, spanLabel } from '@/lib/settings'
 import { countsToGroups, selfReviewLabel } from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
+import { AccessProblem } from './access-status'
+import { checkBadge, jiraCheck } from '@/lib/access'
 import { Mono, none, Section, Setting, Tags, YesNo } from '@/components/app/settings-list'
 
 /** A link to a project's page. */
@@ -132,6 +134,19 @@ function General({ project: p }: { project: Project }) {
   )
 }
 
+/** How the last access check's Jira sign-in went: a token can be set and
+ *  still refused. */
+function JiraAccess({ project: p }: { project: Project }) {
+  const check = jiraCheck(p.access)
+  if (!check) return null
+  const { tone } = checkBadge(check.status)
+  return (
+    <Badge tone={tone} title={check.detail}>
+      {check.status === 'ok' ? 'signs in' : check.status === 'fail' ? 'refused' : 'needs a look'}
+    </Badge>
+  )
+}
+
 function Jira({ project: p }: { project: Project }) {
   const j = p.settings.jira
   if (!j) return null
@@ -151,6 +166,7 @@ function Jira({ project: p }: { project: Project }) {
           <Badge tone={p.jira_token_set ? 'success' : 'warning'}>
             {p.jira_token_set ? 'set' : 'not set'}
           </Badge>
+          <JiraAccess project={p} />
         </span>
       </Setting>
       <Setting name="User" yaml="jira.user">
@@ -307,6 +323,7 @@ export function ProjectRow({ project: p }: { project: Project }) {
         </span>
         <ProjectStatus repo={p.repo} />
         <SignInWarning project={p} />
+        <AccessProblem report={p.access} />
       </div>
       <Link
         to="/projects/$owner/$name"
