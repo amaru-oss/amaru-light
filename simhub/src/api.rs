@@ -67,23 +67,16 @@ async fn handle(
     );
     hub.lock().requests.push(line.clone());
     let jira = uri.path().starts_with("/jira/");
-    // Wanaku's management API has no authentication.
-    let wanaku = uri.path().starts_with("/wanaku/");
     let login = caller(&hub, &headers);
-    if jira && basic(&headers) {
-        // As the ASF's Jira does: a token sent as a Basic auth password is
-        // refused, whatever the user name.
-        return json_response(fail(StatusCode::FORBIDDEN, "AUTHENTICATION_DENIED"));
-    }
-    if login.is_none() && !wanaku && (!jira || headers.contains_key("authorization")) {
-        return json_response(fail(StatusCode::UNAUTHORIZED, "Bad credentials"));
+    if let Some(refused) = refused(uri.path(), &headers, login.as_deref()) {
+        return json_response(refused);
     }
     let fault = hub.lock().fault(method.as_str(), uri.path());
     if let Some(fault) = fault.as_ref().filter(|f| !f.after) {
         return json_response(faulted(fault));
     }
     let req = read(method, &uri, &body, login.unwrap_or_default());
-    if wanaku {
+    if uri.path().starts_with("/wanaku/") {
         let answer = crate::wanaku::dispatch(&hub, &req).unwrap_or_else(|| {
             hub.lock().unknown.push(line.clone());
             not_found()
@@ -154,6 +147,23 @@ async fn route(hub: &Hub, req: &Req, jira: bool, line: String) -> Answer {
 fn faulted(fault: &model::Fault) -> Answer {
     let status = StatusCode::from_u16(fault.status).unwrap_or(StatusCode::BAD_GATEWAY);
     fail(status, status.canonical_reason().unwrap_or("Server Error"))
+}
+
+/// The answer to a request whose sign-in is refused, or `None` when it may
+/// go on.
+fn refused(path: &str, headers: &HeaderMap, login: Option<&str>) -> Option<Answer> {
+    let jira = path.starts_with("/jira/");
+    // Wanaku's management API has no authentication.
+    let wanaku = path.starts_with("/wanaku/");
+    if jira && basic(headers) {
+        // As the ASF's Jira does: a token sent as a Basic auth password is
+        // refused, whatever the user name.
+        return Some(fail(StatusCode::FORBIDDEN, "AUTHENTICATION_DENIED"));
+    }
+    if login.is_none() && !wanaku && (!jira || headers.contains_key("authorization")) {
+        return Some(fail(StatusCode::UNAUTHORIZED, "Bad credentials"));
+    }
+    None
 }
 
 /// Whether the request signs in with Basic auth (a user and a password).
