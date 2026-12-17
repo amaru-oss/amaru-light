@@ -524,6 +524,14 @@ fn run_refuses_a_bad_variable() {
     ));
     assert!(fake.fails(&["run", "saci"]).contains("not a variable name"));
     fake.config(&format!(
+        "gh_token = {TOKEN}\nimage = x/{{bot}}\nenv.KEY.value = x\nenv.KEY.vlaue = y\n"
+    ));
+    let error = fake.fails(&["run", "saci"]);
+    assert!(
+        error.contains("env.KEY.vlaue: 'vlaue' is not a source"),
+        "{error}"
+    );
+    fake.config(&format!(
         "gh_token = {TOKEN}\nimage = x/{{bot}}\nenv.KEY.command = true\n"
     ));
     assert!(fake.fails(&["run", "saci"]).contains("env.KEY is empty"));

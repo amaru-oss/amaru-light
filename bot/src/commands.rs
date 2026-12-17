@@ -175,6 +175,12 @@ impl Session {
         names
             .into_iter()
             .map(|name| {
+                // A misspelt source, such as `env.KEY.vlaue`, keeps its dot.
+                if let Some((var, source)) = name.rsplit_once('.') {
+                    bail!(
+                        "env.{var}.{source}: '{source}' is not a source; use .value, .command or .source"
+                    );
+                }
                 check_env_name(&name)?;
                 let value = config::variable(&self.config, Some(&bot.name), &name, dir)?;
                 Ok((name, value))
