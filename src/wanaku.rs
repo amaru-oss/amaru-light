@@ -129,6 +129,9 @@ fn curl_config(url: &str, method: &str, body: Option<&Value>) -> String {
         format!("request = {}", quoted(method)),
         "silent".to_owned(),
         "show-error".to_owned(),
+        // Wanaku is local: a down one fails at once, rather than after the
+        // whole timeout, which is left for a forward's discovery.
+        "connect-timeout = 3".to_owned(),
         "write-out = \"\\n%{http_code}\"".to_owned(),
     ];
     if let Some(body) = body {
@@ -228,6 +231,10 @@ impl<'a> Client<'a> {
             .request("POST", "/api/v1/forwards?replace=true", Some(&body))
             .await?;
         let (status, reply) = if status == 502 {
+            log(&format!(
+                "wanaku: replacing forward {id} failed (502: {}); registering it again",
+                error_of(&reply)
+            ));
             // A replacement whose discovery fails changes nothing: put the
             // new address in place anyway, so that the forward follows the
             // store and reports why it is not available.

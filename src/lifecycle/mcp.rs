@@ -93,7 +93,12 @@ impl Services {
     }
 
     /// While Wanaku is on, a turn gets one entry, the gateway, whatever its
-    /// profile: Wanaku forwards every enabled HTTP server. The entry carries
+    /// profile: Wanaku forwards every enabled HTTP server into one shared
+    /// namespace, so every turn sees every one of them. This is on purpose
+    /// (#365): role and profile links do not narrow it, and filtering them
+    /// here would not either, since the gateway serves the whole namespace.
+    /// Narrowing waits for a namespace per profile or a tool allowlist in
+    /// Wanaku (#317). The entry carries
     /// the servers' headers, which Wanaku passes on to each server's calls.
     /// A server is left out when Wanaku cannot forward it (stdio), when a
     /// secret it names is not set, when the CLI cannot send its headers, or
