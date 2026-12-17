@@ -3450,6 +3450,51 @@ async fn a_race_before_the_push_stops_with_contributor_moved() {
 }
 
 #[tokio::test]
+async fn a_push_that_moved_the_branch_back_during_a_round_still_pushes() {
+    // Someone moves the branch back during a round (the author force-pushes away
+    // the daemon's last commit) while the daemon has also rewritten its branch.
+    // The fetched tip carries nothing new (foreign == 0) but is not
+    // `remote_seen`; the push must force over it, not expect the commit that is
+    // gone and get stuck on every retry.
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, claim_babysit(&fake).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let branch = ticket.head_ref.clone().unwrap();
+    // The adopted commit, before the daemon adds its own.
+    let c0 = fake
+        .upstream_git(&["rev-parse", &branch])
+        .await
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    // One review round, so the daemon has pushed a commit of its own on top.
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let wt = ticket.worktree.clone().unwrap();
+
+    // The author force-pushes the branch back to before the daemon's commit,
+    // and the daemon rewrites its own branch onto a moved base.
+    fake.upstream_git(&["update-ref", &format!("refs/heads/{branch}"), &c0])
+        .await
+        .unwrap();
+    fake.upstream_commit("base.txt", "base\n").await;
+    rebase_worktree_onto_base(&wt).await;
+
+    // The push forces over the moved-back tip rather than expecting the daemon's
+    // last commit, which the author removed.
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    let target = job.target();
+    Box::pin(job.push_branch(&target, &branch)).await.unwrap();
+    assert!(
+        pushed_onto_main(&fake, &branch).await,
+        "the rewritten branch, on the moved base, is pushed"
+    );
+}
+
+#[tokio::test]
 async fn adopt_remembers_the_commit_taken_in_not_githubs_tip() {
     // GitHub updates `refs/pull/N/head` asynchronously: the worktree may come
     // from an older commit than `ls-remote` of the branch shows. Recording the

@@ -469,8 +469,8 @@ impl Workspace {
     /// else's commits in when the daemon has rewritten its own since the last
     /// push, so that replaying the daemon's side would copy the base's commits
     /// instead. A commit that becomes empty (already applied) is dropped. True
-    /// when it applied cleanly; a pick that stops on a conflict is aborted,
-    /// leaving HEAD unchanged.
+    /// when it applied cleanly; a pick that stops is aborted, leaving HEAD
+    /// unchanged.
     pub async fn cherry_pick_range(&self, worktree: &Path, base: &str, tip: &str) -> Result<bool> {
         let range = format!("{base}..{tip}");
         // Not `cherry-pick --empty=drop`: that option needs Git 2.45, newer
@@ -483,14 +483,28 @@ impl Workspace {
                 return Ok(true);
             }
             // A commit that became empty stops the pick with nothing staged;
-            // skip it and resume. A real conflict leaves changes to resolve:
-            // abort and report it.
+            // skip it and resume. Anything else is given up and aborted.
             if !self.stopped_on_empty(worktree).await? {
-                self.abort(worktree).await?;
+                self.abort_pick(worktree).await?;
                 return Ok(false);
             }
             args = vec!["cherry-pick", "--skip"];
         }
+    }
+
+    /// Abort a range cherry-pick that stopped, by its `sequencer` directory. A
+    /// conflict stops with `CHERRY_PICK_HEAD`, but a pick that fails before its
+    /// merge begins (a merge commit in the range, an untracked file where a
+    /// commit adds one) exits without one while leaving the sequencer and the
+    /// commits it already picked; `abort` only looks for `CHERRY_PICK_HEAD`, so
+    /// it would miss that. A range pick always writes the sequencer, so aborting
+    /// on it takes HEAD back in both cases.
+    async fn abort_pick(&self, worktree: &Path) -> Result<()> {
+        let sequencer = git(worktree, &["rev-parse", "--git-path", "sequencer"]).await?;
+        if worktree.join(sequencer.trim()).exists() {
+            git(worktree, &["cherry-pick", "--abort"]).await?;
+        }
+        Ok(())
     }
 
     /// Whether a stopped cherry-pick sits on a commit that became empty
