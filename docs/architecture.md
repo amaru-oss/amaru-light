@@ -218,8 +218,9 @@ in the daemon too. While Wanaku is on (`src/wanaku.rs`):
   with `${env:NAME}` in its headers, replaces any earlier one and the
   user's own servers stay. It stays there after the turn (it holds no
   secret value, and a Bob session started by hand then goes through the
-  gateway too); a file that is not a JSON object is left alone and the
-  log says so. Bob's own servers still load next to it (#318). With
+  gateway too). The file keeps its mode (a new one is 0600). A file that
+  is not a JSON object is left alone and the turn fails, since Bob would
+  otherwise reach its servers around Wanaku's audit. Bob's own servers still load next to it (#318). With
   Wanaku off, Bob still gets no servers from Amaru: a profile's servers
   differ from turn to turn and would stay behind in that file.
 - The server pages show each forward's state (`gateway` in
