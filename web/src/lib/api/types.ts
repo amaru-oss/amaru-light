@@ -164,6 +164,9 @@ export interface Pending {
 }
 
 export type SelfReview = 'off' | 'same_agent' | 'other_agent'
+/** What a project does with the tickets of another repository. */
+export type TicketsWork = 'tests' | 'implement'
+
 export type Reaction = 'off' | 'thumbs_up' | 'eyes' | 'heart' | 'rocket' | 'hooray' | 'laugh'
 
 /** A check of a project file. Durations as the file writes them: `45m`. */
@@ -191,6 +194,8 @@ export interface ProjectSettings {
   branch_prefix: string
   jira: JiraSettings | null
   tickets_from: string | null
+  /** What the work on a `tickets_from` ticket is; absent means `tests`. */
+  tickets_work?: TicketsWork
   intake: {
     labels: string[]
     assignee: string | null

@@ -360,7 +360,7 @@ impl Job<'_> {
         let resumed = self.ticket.session_id.is_some() && self.ticket.summary.is_some();
         Box::pin(self.prepare_agent_input()).await?;
         let mut vars = self.issue_vars();
-        let tests = self.ticket.subject().tested_repo().is_some();
+        let tests = self.tested_repo().is_some();
         let name = match (resumed, tests) {
             (true, _) => "continue",
             (false, true) => "test",
@@ -780,7 +780,7 @@ impl Job<'_> {
     fn pr_title(&self) -> String {
         let t = &self.ticket;
         let subject = t.subject();
-        if subject.tested_repo().is_some() {
+        if self.tested_repo().is_some() {
             return format!("Tests for {}: {}", subject.short(), t.title);
         }
         match subject.jira_key() {
@@ -808,7 +808,7 @@ impl Job<'_> {
         let link = if t.number_is_pr() {
             "Supersedes"
         } else {
-            subject.closing_word(t.complete)
+            subject.closing_word(t.complete, self.tested_repo().is_some())
         };
         let supersedes = t
             .supersedes

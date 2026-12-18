@@ -719,6 +719,17 @@ const fn default_check_timeout() -> Span {
     Span::secs(30 * 60)
 }
 
+/// What a project does with the tickets of its `tickets_from` repository.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketsWork {
+    /// Write the tests that the issue or pull request asks for.
+    #[default]
+    Tests,
+    /// Implement the issue, as for an issue of the project's own repository.
+    Implement,
+}
+
 /// Whether the daemon reviews its own work before publishing.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -890,10 +901,13 @@ pub struct ProjectSettings {
     #[serde(default)]
     pub jira: Option<JiraSettings>,
     /// Take this project's tickets from the issues and pull requests of
-    /// another GitHub repository, `owner/name`, and write tests for them
-    /// here.
+    /// another GitHub repository, `owner/name`, and do their work here.
     #[serde(default)]
     pub tickets_from: Option<String>,
+    /// What the work on a `tickets_from` ticket is: write its tests here
+    /// (the default), or implement it here.
+    #[serde(default)]
+    pub tickets_work: TicketsWork,
     #[serde(default)]
     pub intake: IntakeSettings,
     /// Name of the agent in the daemon file.
@@ -936,6 +950,15 @@ impl ProjectSettings {
     /// project itself.
     pub fn tickets_repo(&self) -> &str {
         self.tickets_from.as_deref().unwrap_or(&self.repo)
+    }
+
+    /// The repository this project writes tests for: its `tickets_from`,
+    /// unless its tickets are implemented here.
+    pub fn tests_for(&self) -> Option<&str> {
+        match self.tickets_work {
+            TicketsWork::Tests => self.tickets_from.as_deref(),
+            TicketsWork::Implement => None,
+        }
     }
 
     /// How people name an issue: `CAMEL-12345` or `owner/name#42`.
@@ -1045,6 +1068,9 @@ fn validate_repos(project: &ProjectSettings) -> Result<()> {
         && (!is_repo_name(from) || from.eq_ignore_ascii_case(repo) || project.jira.is_some())
     {
         bail!("{repo}: tickets_from must be owner/name, differ from repo, and not come with jira");
+    }
+    if project.tickets_from.is_none() && project.tickets_work != TicketsWork::default() {
+        bail!("{repo}: tickets_work needs tickets_from");
     }
     Ok(())
 }
@@ -1159,8 +1185,9 @@ impl Settings {
             .find(|p| p.repo.eq_ignore_ascii_case(repo))
     }
 
-    /// The project that takes its tickets from `repo` and writes their tests.
-    pub fn tests_for(&self, repo: &str) -> Option<&ProjectSettings> {
+    /// The project that takes its tickets from `repo`, to test or implement
+    /// them.
+    pub fn taking_tickets_from(&self, repo: &str) -> Option<&ProjectSettings> {
         self.projects.iter().find(|p| {
             p.tickets_from
                 .as_deref()
@@ -1447,9 +1474,23 @@ mod tests {
         let project = &settings.projects[0];
         assert_eq!(project.tickets_repo(), "org/lib");
         assert_eq!(project.issue_name(4), "org/lib#4");
-        assert_eq!(settings.tests_for("Org/Lib").unwrap().repo, "org/lib-tests");
-        assert!(settings.tests_for("org/lib-tests").is_none());
+        assert_eq!(
+            settings.taking_tickets_from("Org/Lib").unwrap().repo,
+            "org/lib-tests"
+        );
+        assert!(settings.taking_tickets_from("org/lib-tests").is_none());
         assert!(load(DAEMON, &tests.replace("org/lib\n", "lib\n")).is_err());
+        assert_eq!(project.tickets_work, TicketsWork::Tests);
+        assert_eq!(project.tests_for(), Some("org/lib"));
+        let implement = load(DAEMON, &format!("{tests}tickets_work: implement\n")).unwrap();
+        let project = &implement.projects[0];
+        assert_eq!(project.tickets_work, TicketsWork::Implement);
+        assert_eq!(project.tests_for(), None);
+        assert_eq!(project.issue_name(4), "org/lib#4");
+        // Only another repository's tickets have a choice of work.
+        let own = "repo: me/demo\nagent: claude\nintake: {labels: [a]}\ntickets_work: implement\n";
+        assert!(load(DAEMON, own).is_err());
+        assert!(load(DAEMON, &format!("{tests}tickets_work: review\n")).is_err());
         assert!(load(DAEMON, &tests.replace("org/lib\n", "org/lib-tests\n")).is_err());
     }
 

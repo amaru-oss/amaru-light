@@ -371,6 +371,55 @@ async fn takes_a_labelled_issue_to_a_merged_pull_request() {
     check_invariants(&world);
 }
 
+/// The issues live in me/issues and the code in me/app: a labelled issue
+/// there becomes a pull request here that closes it across repositories.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn implements_an_issue_of_another_repository() {
+    let (world, number) = issues_elsewhere().await;
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(kinds(&world), ["implement"]);
+    let prompt = world.turns()[0]["prompt"].as_str().unwrap().to_owned();
+    let elsewhere = format!("me/issues#{number} is an issue of me/issues");
+    assert!(prompt.contains(&elsewhere), "{prompt}");
+    let pulls = world.hub.pulls("me/app");
+    assert_eq!(pulls.len(), 1, "{pulls:#?}");
+    let pull = &pulls[0];
+    assert_eq!(pull.pr.as_ref().unwrap().head_repo, "bot/app");
+    let closes = format!("Closes me/issues#{number}\n");
+    assert!(pull.body.starts_with(&closes), "{}", pull.body);
+
+    // A person merges it: the code lands in me/app, the issue in me/issues
+    // closes, and the ticket ends. me/app's own #1 is untouched.
+    world.hub.merge("me/app", pull.number).await.unwrap();
+    world.wait_for(number, "DONE").await;
+    let upstream = world.hub.repo_path("me/app");
+    assert_eq!(git(&upstream, &["show", "main:feature.txt"]).await, "done");
+    assert!(!world.hub.item("me/issues", number).unwrap().open);
+    let one = world.hub.item("me/app", 1).unwrap();
+    assert!(one.open && one.comments.is_empty(), "{one:#?}");
+    check_invariants(&world);
+}
+
+/// me/app implements the issues of me/issues; me/app has an issue #1 of its
+/// own, not for the bot. Opens a labelled issue in me/issues, starts the
+/// daemon, and gives back the issue's number.
+async fn issues_elsewhere() -> (World, u64) {
+    let project = "tickets_from: me/issues\ntickets_work: implement\n";
+    let mut world = World::new(&Setup { project, ..DEFAULT }).await;
+    let hub = &world.hub;
+    hub.create_repo("me/issues", &[("README", "issues\n")])
+        .await
+        .unwrap();
+    let code_one = hub.open_issue("me/app", issue("Not for the bot", &[]));
+    assert_eq!(code_one.unwrap(), 1);
+    let number = hub
+        .open_issue("me/issues", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    world.start();
+    (world, number)
+}
+
 /// The bot has no write access: its branch is on its fork, the pull request
 /// upstream, and it closes the issue. Gives back the pull request number.
 async fn opened_from_the_fork(world: &World, number: u64, ticket: &Value) -> u64 {

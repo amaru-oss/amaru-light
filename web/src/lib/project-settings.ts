@@ -1,4 +1,4 @@
-import type { JiraSettings, ProjectSettings } from '@/lib/api/types'
+import type { JiraSettings, ProjectSettings, TicketsWork } from '@/lib/api/types'
 import { isRepo } from '@/lib/setup'
 
 /** Where a project's tickets come from. */
@@ -62,12 +62,17 @@ export function sourceOf(p: ProjectSettings): Source {
 export function withSource(
   p: ProjectSettings,
   source: Source,
-  stash: { jira: JiraSettings | null; tickets_from: string | null },
+  stash: {
+    jira: JiraSettings | null
+    tickets_from: string | null
+    tickets_work?: TicketsWork
+  },
 ): ProjectSettings {
   return {
     ...p,
     jira: source === 'jira' ? (p.jira ?? stash.jira ?? emptyJira()) : null,
     tickets_from: source === 'other' ? (p.tickets_from ?? stash.tickets_from ?? '') : null,
+    tickets_work: source === 'other' ? (p.tickets_work ?? stash.tickets_work) : undefined,
   }
 }
 
@@ -149,7 +154,7 @@ export type SectionKey = (typeof SECTIONS)[number]
 
 const PICK: Record<SectionKey, (p: ProjectSettings) => unknown> = {
   repository: (p) => [p.base_branch, p.branch_prefix, p.fork],
-  source: (p) => [p.jira, p.tickets_from],
+  source: (p) => [p.jira, p.tickets_from, p.tickets_work ?? 'tests'],
   intake: (p) => p.intake,
   agent: (p) => [p.agent, p.step_timeout, p.idle_timeout],
   accounts: (p) => Boolean(p.own_accounts_only),

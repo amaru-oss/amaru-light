@@ -58,7 +58,7 @@ pub(crate) fn resolve_ref<'a>(svc: &'a Services, reference: &str) -> Result<Ref<
     // The reference names the source repository of a `tickets_from` project.
     // Both its issues and its pull requests are tickets of the project, so a
     // pull request URL makes an issue-kind claim, not an adoption.
-    if let Some(project) = svc.settings.tests_for(&parsed.repo) {
+    if let Some(project) = svc.settings.taking_tickets_from(&parsed.repo) {
         return Ok(Ref {
             project,
             number: parsed.number,
