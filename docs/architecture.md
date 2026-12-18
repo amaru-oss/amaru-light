@@ -507,12 +507,28 @@ completed step's latest outputs as `<node>.<field>` (and the kind of its
 end as `<node>.outcome`), or through a `steps` map,
 `steps["<id>"].<field>`, when the id is not a bare identifier (it has a
 hyphen). At most one of `when` and `cel` may be set on an edge; publishing
-rejects an edge with both, a CEL expression that fails to compile, and one
-that names a step the graph does not have. An evaluation error — a missing
-field, a type mismatch — counts as "the branch does not hold" and is
-recorded as a `cel_error` output on the condition step. `Edge` rejects
-unknown fields, so a workflow saved with a `cel` edge does not load on a
-binary that predates the field.
+rejects an edge with both, a CEL expression that fails to compile, one that
+names a step the graph does not have, one that reads a field no step
+reports, and one that calls a function this build does not provide (see
+below). When any edge uses CEL, a node id may not be `steps` or a CEL
+keyword (`true`, `in`, `for`, …), since those cannot be read as a bare
+`<node>` variable; `src/workflow/validate.rs` lists them. An evaluation
+error — a missing field, a type mismatch — counts as "the branch does not
+hold" and is recorded as a `cel_error` output on the condition step. `Edge`
+rejects unknown fields, so a workflow saved with a `cel` edge does not load
+on a binary that predates the field: a downgrade makes that version's page
+and runs fail to load (`versions()` reports a corrupt graph), so roll a
+`cel` workflow out only once every binary understands the field.
+
+The `cel` crate is built with its `json` and `regex` features and without
+`chrono`. So an expression may use the operators, the comprehension macros
+(`exists`, `all`, `filter`, `map`, `size`, `has`), the type conversions
+(`int`, `double`, `string`, `bool`, …), the string methods (`contains`,
+`startsWith`, `endsWith`, `matches` and the like) and list and map
+literals, but not `timestamp`, `duration` or their accessors. The
+unavailable functions parse, so they are rejected at publish
+(`CEL_OFF_FUNCTIONS` in `src/workflow/validate.rs`) rather than failing a
+run into the default branch.
 
 - **Versions.** Edits make a draft; publishing checks it
   (`src/workflow/validate.rs`) and freezes it. A run pins the version it

@@ -465,6 +465,26 @@ fn conditions(graph: &Graph) -> Vec<Issue> {
 /// CEL's index operator, as in `steps["id"]`.
 const CEL_INDEX: &str = "_[_]";
 
+/// CEL standard-library functions this build does not compile in (the `cel`
+/// crate's `chrono` feature is off in `Cargo.toml`). They parse, so a
+/// compile check passes them, but have no runtime overload; an expression
+/// that calls one is rejected at publish rather than failing into the
+/// default branch. The `regex` feature (`matches`) and `json` are on.
+const CEL_OFF_FUNCTIONS: &[&str] = &[
+    "timestamp",
+    "duration",
+    "getFullYear",
+    "getMonth",
+    "getDayOfYear",
+    "getDayOfMonth",
+    "getDate",
+    "getDayOfWeek",
+    "getHours",
+    "getMinutes",
+    "getSeconds",
+    "getMilliseconds",
+];
+
 /// A CEL expression must compile, name only steps that exist, and read only
 /// values some step reports. A node id that is not a bare CEL identifier
 /// (one with a hyphen, like `agent-2`) cannot be read as `agent-2.field` —
@@ -482,18 +502,7 @@ fn cel_issues(graph: &Graph, e: &super::model::Edge) -> Vec<Issue> {
             return issues;
         }
     };
-    // Top-level variables (`node.field`) must name a step, or be the `steps`
-    // map. Comprehension-bound names are not reported: `references` omits them.
-    for var in program.references().variables() {
-        if var != "steps" && graph.node(var).is_none() {
-            issues.push(Issue::edge(
-                &e.id,
-                format!(
-                    "The CEL expression reads {var:?}, which is not a step. Use steps[\"id\"] for an id with a hyphen."
-                ),
-            ));
-        }
-    }
+    cel_variable_issues(graph, &e.id, &program, &mut issues);
     // Walk the tree for `steps["id"]` keys that name no step, and for
     // `node.field` / `steps["id"].field` whose field no step reports.
     visit_cel(program.expression(), &mut |expr| {
@@ -502,11 +511,53 @@ fn cel_issues(graph: &Graph, e: &super::model::Edge) -> Vec<Issue> {
     issues
 }
 
+/// Report the functions a CEL expression calls that this build omits, and the
+/// top-level variables it reads that name no step.
+fn cel_variable_issues(graph: &Graph, edge: &str, program: &cel::Program, issues: &mut Vec<Issue>) {
+    // Functions the build leaves off compile but have no implementation at run
+    // time, so an expression that calls one would fail into the default branch.
+    // Reject it at publish instead. `regex` (`matches`) and `json` are on;
+    // chrono (`timestamp`, `duration` and their accessors) is off.
+    for func in program.references().functions() {
+        if CEL_OFF_FUNCTIONS.contains(&func) {
+            issues.push(Issue::edge(
+                edge,
+                format!("The CEL expression calls {func}(), which this build does not provide."),
+            ));
+        }
+    }
+    // Top-level variables (`node.field`) must name a step, or be the `steps`
+    // map. Comprehension-bound names are not reported: `references` omits them.
+    for var in program.references().variables() {
+        if var != "steps" && graph.node(var).is_none() {
+            issues.push(Issue::edge(
+                edge,
+                format!(
+                    "The CEL expression reads {var:?}, which is not a step. Use steps[\"id\"] for an id with a hyphen."
+                ),
+            ));
+        }
+    }
+}
+
 /// Report a `steps["id"]` with an unknown id, or a `node.field` /
 /// `steps["id"].field` whose field no step reports.
 fn cel_reference_issue(graph: &Graph, edge: &str, expr: &IdedExpr, issues: &mut Vec<Issue>) {
     if let Expr::Select(select) = &expr.expr {
-        if !select.test
+        if matches!(select.operand.expr, Expr::Literal(_)) {
+            // `agent-2.verdict` parses as `agent - 2.verdict`: a field read on
+            // a numeric literal, which nothing has. The direct variable
+            // (`agent`) can be a real step, so the variable check above misses
+            // it; catch the leftover literal access here. This is exactly the
+            // shape a hyphenated id leaves behind, so point at the steps map.
+            issues.push(Issue::edge(
+                edge,
+                format!(
+                    "The CEL expression reads .{field} of a literal, which no value has. Use steps[\"id\"].{field} for an id with a hyphen.",
+                    field = select.field
+                ),
+            ));
+        } else if !select.test
             && let Some(id) = operand_step_id(&select.operand)
             && let Some(node) = graph.node(id)
             && !readable(node).iter().any(|r| r == &select.field)
