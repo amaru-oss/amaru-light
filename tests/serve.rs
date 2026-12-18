@@ -706,7 +706,7 @@ async fn lab_profile_with_its_key(world: &World) {
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn with_wanaku_every_agent_reaches_its_mcp_servers_through_the_gateway() {
-    for driver in ["claude", "opencode"] {
+    for driver in ["claude", "opencode", "bob"] {
         let setup = Setup {
             driver,
             daemon: "wanaku: {enabled: true, api_url: \"{wanaku}\", mcp_url: \"http://127.0.0.1:18081\"}\n",
@@ -714,6 +714,7 @@ async fn with_wanaku_every_agent_reaches_its_mcp_servers_through_the_gateway() {
         };
         let mut world = World::new(&setup).await;
         leftover_and_hand_made_forwards(&world);
+        bobs_own_server(&world);
         world.start();
         engineer_with_mcp_servers(&world, driver).await;
         let docs = json!({ "name": "Docs", "transport": "http",
@@ -735,6 +736,15 @@ async fn with_wanaku_every_agent_reaches_its_mcp_servers_through_the_gateway() {
     }
 }
 
+/// A server the operator gave IBM Bob in its own settings, which the
+/// gateway joins.
+fn bobs_own_server(world: &World) {
+    let file = world.root().join("home/.bob/settings/mcp.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let own = json!({ "mcpServers": { "own": { "url": "https://own.example.test/mcp" } } });
+    std::fs::write(file, own.to_string()).unwrap();
+}
+
 /// A forward left by an earlier run, and one an operator added by hand.
 fn leftover_and_hand_made_forwards(world: &World) {
     world.hub.add_forward(json!({
@@ -747,14 +757,20 @@ fn leftover_and_hand_made_forwards(world: &World) {
     }));
 }
 
-/// The agent got the gateway alone: not the servers' own addresses, and no
-/// stdio server, which the log says was left out.
+/// The agent got the gateway alone (IBM Bob next to its own server): not
+/// the servers' own addresses, and no stdio server, which the log says was
+/// left out.
 fn only_the_gateway_reached_the_agent(world: &World, driver: &str) {
     let turns = world.turns();
     let servers = turns[0]["mcp"]
         .as_object()
         .unwrap_or_else(|| panic!("{turns:#?}"));
-    assert_eq!(servers.keys().collect::<Vec<_>>(), ["wanaku"], "{driver}");
+    let expected: &[&str] = if driver == "bob" {
+        &["own", "wanaku"]
+    } else {
+        &["wanaku"]
+    };
+    assert_eq!(servers.keys().collect::<Vec<_>>(), expected, "{driver}");
     let text = turns[0]["mcp"].to_string();
     assert!(text.contains("http://127.0.0.1:18081/amaru/mcp"), "{text}");
     assert!(

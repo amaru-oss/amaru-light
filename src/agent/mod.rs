@@ -157,12 +157,14 @@ impl Agent {
         self.driver.mcp(set)
     }
 
-    /// The process of a turn, and the MCP files it reads.
-    fn spec(&self, turn: &Turn<'_>, place: &Workplace<'_>) -> (Spec, Vec<(String, String)>) {
+    /// The process of a turn, and what else its MCP servers need: the
+    /// files it reads.
+    fn spec(&self, turn: &Turn<'_>, place: &Workplace<'_>) -> (Spec, McpArgs) {
         let mut env = self.driver.env(&self.settings);
-        let mcp = turn.mcp.map(|s| self.driver.mcp(s)).unwrap_or_default();
+        let mut mcp = turn.mcp.map(|s| self.driver.mcp(s)).unwrap_or_default();
         let config = self.driver.config_variable();
-        for (name, value) in mcp.env.into_iter().chain(self.settings.env.clone()) {
+        let mcp_env = std::mem::take(&mut mcp.env);
+        for (name, value) in mcp_env.into_iter().chain(self.settings.env.clone()) {
             put(&mut env, config, name, value);
         }
         let spec = Spec {
@@ -174,7 +176,15 @@ impl Agent {
             timeout: place.timeout,
             idle: place.idle,
         };
-        (spec, mcp.files)
+        (spec, mcp)
+    }
+
+    /// Write the files a turn's MCP servers need; return the ones under
+    /// the worktree, which go after the turn.
+    async fn put_files(&self, cwd: &Path, mcp: McpArgs) -> Result<Vec<(String, String)>> {
+        put_home_files(crate::setup::home(&self.settings), mcp.home_files).await;
+        write_files(cwd, &mcp.files).await?;
+        Ok(mcp.files)
     }
 
     /// Run one turn, passing each event to `on_event` as it arrives.
@@ -184,8 +194,8 @@ impl Agent {
         place: Workplace<'_>,
         on_event: &mut (dyn FnMut(&AgentEvent) + Send),
     ) -> Result<TurnResult> {
-        let (spec, files) = self.spec(turn, &place);
-        write_files(place.cwd, &files).await?;
+        let (spec, mcp) = self.spec(turn, &place);
+        let files = Box::pin(self.put_files(place.cwd, mcp)).await?;
         let mut result = TurnResult {
             session_id: turn.session.map(str::to_owned),
             ..TurnResult::default()
@@ -260,6 +270,68 @@ async fn write_files(cwd: &Path, files: &[(String, String)]) -> Result<()> {
         tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await?;
     }
     Ok(())
+}
+
+/// Put a turn's servers into the CLI's own settings files under `home`
+/// (`McpArgs::home_files`), keeping the rest of each file. A file that
+/// cannot be read as a JSON object is left as it is: overwriting it would
+/// lose the user's settings. The turn then goes without these servers,
+/// and the log says why.
+async fn put_home_files(home: Option<std::path::PathBuf>, files: Vec<(String, serde_json::Value)>) {
+    for (path, servers) in &files {
+        let Some(home) = home.as_deref() else {
+            crate::scheduler::log(&format!("HOME is not set, so ~/{path} cannot be written"));
+            return;
+        };
+        let path = home.join(path);
+        if let Err(e) = put_home_file(&path, servers).await {
+            crate::scheduler::log(&format!("cannot update {}: {e:#}", path.display()));
+        }
+    }
+}
+
+async fn put_home_file(path: &Path, servers: &serde_json::Value) -> Result<()> {
+    let old = match tokio::fs::read_to_string(path).await {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let text = with_servers(old.as_deref(), servers)?;
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    // Turns that run at once write the same servers; each writes a file of
+    // its own and moves it in place, so the CLI never reads half of one.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.amaru-{}-{n}", std::process::id()));
+    tokio::fs::write(&tmp, text).await?;
+    tokio::fs::rename(&tmp, path).await?;
+    Ok(())
+}
+
+/// The settings file `old` (none yet: `None`) with `servers` put in: each
+/// entry of each top-level object of `servers` replaces the one of that
+/// name, and the rest stays.
+fn with_servers(old: Option<&str>, servers: &serde_json::Value) -> Result<String> {
+    use serde_json::{Map, Value};
+    let mut file = match old.map(serde_json::from_str::<Value>) {
+        None => Map::new(),
+        Some(Ok(Value::Object(o))) => o,
+        Some(_) => anyhow::bail!("it is not a JSON object; left as it is"),
+    };
+    for (key, entries) in servers.as_object().into_iter().flatten() {
+        let slot = file
+            .entry(key.clone())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Some(slot) = slot.as_object_mut() else {
+            anyhow::bail!("its {key} is not a JSON object; left as it is");
+        };
+        for (name, entry) in entries.as_object().into_iter().flatten() {
+            slot.insert(name.clone(), entry.clone());
+        }
+    }
+    Ok(serde_json::to_string_pretty(&Value::Object(file))? + "\n")
 }
 
 /// Remove them after the turn. A file left behind holds no secret value
@@ -349,6 +421,7 @@ mod tests {
         let servers = McpSet {
             launches,
             exclusive: true,
+            gateway: false,
         };
         let dir = tempfile::tempdir().unwrap();
         let turn = Turn {
@@ -398,5 +471,85 @@ mod tests {
         put(&mut env, None, "D".into(), r#"{"a":1}"#.into());
         put(&mut env, Some("C"), "D".into(), r#"{"b":1}"#.into());
         assert_eq!(env["D"], r#"{"b":1}"#);
+    }
+
+    /// Wanaku's gateway, as a turn gets it.
+    fn gateway_set() -> McpSet {
+        use crate::mcp::{McpLaunch, McpServerSpec, McpTransport};
+        let spec = McpServerSpec {
+            transport: McpTransport::Http,
+            url: "http://127.0.0.1:8081/amaru/mcp".into(),
+            ..McpServerSpec::default()
+        };
+        McpSet {
+            launches: vec![McpLaunch {
+                key: "wanaku".into(),
+                spec,
+            }],
+            exclusive: false,
+            gateway: true,
+        }
+    }
+
+    /// A Bob turn with Wanaku's gateway, with `home` as Bob's home.
+    async fn bob_turn(dir: &Path, home: &Path) {
+        let mut settings: AgentSettings =
+            serde_yaml::from_str("driver: bob\ncommand: 'true'\n").unwrap();
+        settings
+            .env
+            .insert("HOME".into(), home.display().to_string());
+        let set = gateway_set();
+        let turn = Turn {
+            prompt: "x",
+            session: None,
+            mcp: Some(&set),
+        };
+        let place = Workplace {
+            cwd: dir,
+            timeout: Duration::from_secs(10),
+            idle: None,
+            cancel: None,
+        };
+        Agent::new(settings)
+            .run(&turn, place, &mut |_| {})
+            .await
+            .unwrap();
+    }
+
+    /// Bob reads MCP servers only from its own settings: the gateway goes
+    /// there and stays, next to the user's servers and settings.
+    #[tokio::test]
+    async fn a_bob_turn_puts_the_gateway_into_bobs_settings_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let file = home.join(".bob/settings/mcp.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mine = r#"{"mcpServers":{"mine":{"url":"https://mine.test/mcp"},"wanaku":{"url":"old","headers":{"X-Old":"1"}}},"other":1}"#;
+        std::fs::write(&file, mine).unwrap();
+        bob_turn(dir.path(), &home).await;
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            written["mcpServers"]["mine"]["url"],
+            "https://mine.test/mcp"
+        );
+        let wanaku = serde_json::json!({ "url": "http://127.0.0.1:8081/amaru/mcp", "headers": {} });
+        assert_eq!(written["mcpServers"]["wanaku"], wanaku);
+        assert_eq!(written["other"], 1);
+        // A file that is not a JSON object is the user's to fix: left as is.
+        std::fs::write(&file, "not json").unwrap();
+        bob_turn(dir.path(), &home).await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
+        // No file yet: one with only the gateway, and no file left behind.
+        std::fs::remove_file(&file).unwrap();
+        bob_turn(dir.path(), &home).await;
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({ "mcpServers": { "wanaku": wanaku } })
+        );
+        let left = std::fs::read_dir(file.parent().unwrap()).unwrap().count();
+        assert_eq!(left, 1);
     }
 }
