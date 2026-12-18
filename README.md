@@ -84,6 +84,8 @@ To manage the installation as code instead, write a daemon file
 `amaru -c amaru.yaml serve`; what the file declares is read only on the
 page, and `kill -HUP` reads it again. `AMARU_CONFIG`, `AMARU_STATE_DIR` and
 `AMARU_LISTEN` set the file, the state directory and the address.
+`AMARU_GITHUB_HOST` (or `github_host`) points the daemon at a GitHub
+Enterprise host instead of github.com.
 `amaru doctor` prints the same checks as the setup.
 
 Building from source needs Rust (see `rust-toolchain.toml`) and Node.js 22

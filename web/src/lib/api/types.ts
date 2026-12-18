@@ -259,6 +259,8 @@ export interface DaemonSettings {
   poll_interval: string
   max_parallel: number
   gh: string
+  /** The GitHub instance: github.com, or a GitHub Enterprise host. */
+  github_host: string
   bot_login: string | null
   web: { enabled: boolean; listen: string }
   guard: GuardSettings

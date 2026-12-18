@@ -654,7 +654,7 @@ impl Forge for FakeForge {
         Ok(state
             .external_prs
             .iter()
-            .filter(|e| pr_addresses(&e.title, &e.body, repo, issue))
+            .filter(|e| pr_addresses(&e.title, &e.body, repo, issue, "https://github.com"))
             .map(|e| e.pr.clone())
             .collect())
     }

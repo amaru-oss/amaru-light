@@ -83,6 +83,17 @@ lifecycle, one ticket at a time.
 The daemon acts as a separate bot GitHub account; its token comes from
 `GH_TOKEN`, either in the daemon's environment or stored as a secret.
 
+The GitHub instance is github.com unless the daemon file's `github_host` (or
+`AMARU_GITHUB_HOST`) names another one: a GitHub Enterprise Server host or a
+`<name>.ghe.com` subdomain. It is read once, at the start. Mirrors clone from
+`https://<host>/`, issue and pull request URLs are parsed and built on it, and
+every child process, agents included, gets `GH_HOST=<host>`
+(`process::child_env`). `gh` reads `GH_TOKEN` only for github.com and
+`*.ghe.com`, so for a Server host the token is also passed as
+`GH_ENTERPRISE_TOKEN`, unless one is set already. Git still needs credentials
+for the host: `gh auth setup-git --hostname <host>`, or a
+`credential.https://<host>.helper`.
+
 Polling a ticket in review is kept cheap. Every REST GET the poll makes
 (`GitHub::get`) carries an `If-None-Match` ETag, so an unchanged resource
 answers `304 Not Modified`, which does not count against GitHub's primary rate

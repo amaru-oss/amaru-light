@@ -238,15 +238,15 @@ impl Subject {
         }
     }
 
-    /// Its web page. A Jira issue has one only with the project's Jira
-    /// settings.
-    pub fn link(&self, repo: &str, jira: Option<&JiraSettings>) -> Option<String> {
+    /// Its web page, on the GitHub instance at `web` (`https://github.com`).
+    /// A Jira issue has one only with the project's Jira settings.
+    pub fn link(&self, repo: &str, jira: Option<&JiraSettings>, web: &str) -> Option<String> {
         Some(match self {
-            Self::Issue(IssueRef::GitHub(n)) => format!("https://github.com/{repo}/issues/{n}"),
-            Self::PullRequest(n) => format!("https://github.com/{repo}/pull/{n}"),
+            Self::Issue(IssueRef::GitHub(n)) => format!("{web}/{repo}/issues/{n}"),
+            Self::PullRequest(n) => format!("{web}/{repo}/pull/{n}"),
             Self::Issue(IssueRef::Jira(key)) => jira?.browse(key),
             Self::Issue(IssueRef::External { repo, number }) => {
-                format!("https://github.com/{repo}/issues/{number}")
+                format!("{web}/{repo}/issues/{number}")
             }
         })
     }
@@ -672,7 +672,9 @@ mod tests {
         }))
         .unwrap();
         let s = t.subject();
-        let link = s.link(&t.repo, Some(&jira)).unwrap_or_default();
+        let link = s
+            .link(&t.repo, Some(&jira), "https://github.com")
+            .unwrap_or_default();
         [t.reference(), s.short(), link, s.markdown(Some(&jira))]
     }
 
@@ -694,6 +696,17 @@ mod tests {
             names(&tests),
             ["org/lib#12", "org/lib#12", lib, "org/lib#12"]
         );
+        // On another GitHub instance, the links point to it.
+        let ghes = "https://github.example.com";
+        let pr_ticket = ticket(Kind::PullRequest, None);
+        assert_eq!(
+            pr_ticket.subject().link("me/app", None, ghes).as_deref(),
+            Some("https://github.example.com/me/app/pull/12")
+        );
+        assert_eq!(
+            tests.subject().link("org/lib-tests", None, ghes).as_deref(),
+            Some("https://github.example.com/org/lib/issues/12")
+        );
     }
 
     #[test]
@@ -703,7 +716,7 @@ mod tests {
         let t = ticket(Kind::Jira, Some("APP-12"));
         assert_eq!(names(&t), ["APP-12", "APP-12", browse, &markdown]);
         let subject = t.subject();
-        assert_eq!(subject.link("me/app", None), None);
+        assert_eq!(subject.link("me/app", None, "https://github.com"), None);
         assert_eq!(subject.markdown(None), "APP-12");
         assert_eq!(subject.jira_key(), Some("APP-12"));
     }

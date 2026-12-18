@@ -19,7 +19,7 @@ const BOT_TOKEN: &str = "bot-token";
 const JIRA_TOKEN: &str = "jira-token";
 
 /// What the host may set that must not reach the daemon.
-const UNSET: [&str; 15] = [
+const UNSET: [&str; 17] = [
     "HTTPS_PROXY",
     "https_proxy",
     "ALL_PROXY",
@@ -29,11 +29,13 @@ const UNSET: [&str; 15] = [
     "AMARU_CONFIG",
     "AMARU_STATE_DIR",
     "AMARU_LISTEN",
+    "AMARU_GITHUB_HOST",
     "AMARU_WEB_TOKEN",
     "AMARU_WANAKU",
     "AMARU_WANAKU_UI_URL",
     "AMARU_WANAKU_UI_PORT",
     "GITHUB_TOKEN",
+    "GH_HOST",
     "GH_ENTERPRISE_TOKEN",
 ];
 
@@ -272,7 +274,6 @@ fn isolate(command: &mut Command, root: &Path, hub: &Simhub) {
     let set = [
         ("HOME", home.as_str()),
         ("SIMHUB_AGENT", agent.as_str()),
-        ("GH_HOST", "github.localhost"),
         ("GH_TOKEN", BOT_TOKEN),
         ("JIRA_TOKEN", JIRA_TOKEN),
         ("GH_CONFIG_DIR", gh_config.as_str()),
@@ -285,7 +286,7 @@ fn isolate(command: &mut Command, root: &Path, hub: &Simhub) {
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_CONFIG_COUNT", "1"),
         ("GIT_CONFIG_KEY_0", &format!("url.{remotes}.insteadOf")),
-        ("GIT_CONFIG_VALUE_0", "https://github.com/"),
+        ("GIT_CONFIG_VALUE_0", "https://github.localhost/"),
     ];
     command.envs(set);
 }
@@ -301,7 +302,7 @@ fn write_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
     std::fs::create_dir_all(root.join("agent")).unwrap();
     let driver = setup.driver;
     let daemon = format!(
-        "state_dir: state\npoll_interval: 1s\ngh: gh\nbot_login: bot\nweb: {{listen: \"127.0.0.1:{port}\"}}\n\
+        "state_dir: state\npoll_interval: 1s\ngh: gh\ngithub_host: github.localhost\nbot_login: bot\nweb: {{listen: \"127.0.0.1:{port}\"}}\n\
          agents:\n  {driver}: {{driver: {driver}, command: \"{}\"{}}}\nprojects: [project.yaml]\nguard: {}\n{}",
         agent_binary().display(),
         setup.runtime,
@@ -358,6 +359,10 @@ async fn takes_a_labelled_issue_to_a_merged_pull_request() {
     let (number, ticket) = world.issue_to_pull_request().await;
     let pr = opened_from_the_fork(&world, number, &ticket).await;
     assert_eq!(kinds(&world), ["implement"]);
+    // The links point to the GitHub instance the daemon is set to.
+    let web = "https://github.localhost/me/app";
+    assert_eq!(ticket["issue_url"], format!("{web}/issues/{number}"));
+    assert_eq!(ticket["pr_url"], format!("{web}/pull/{pr}"));
 
     // A person merges it: main moves, the issue closes, the ticket ends.
     world.hub.merge("me/app", pr).await.unwrap();
