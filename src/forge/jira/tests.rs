@@ -213,3 +213,24 @@ fn converts_markdown_to_wiki_markup() {
     assert_eq!(to_wiki("odd ` tick"), "odd ` tick");
     assert_eq!(to_wiki("> a\n>\n> b"), "{quote}\na\n\nb\n{quote}");
 }
+
+#[tokio::test]
+async fn checks_access_with_the_sign_in_it_claims_with() {
+    let http = Arc::new(FakeHttp {
+        answers: vec![("myself", json!({ "name": "amaru-bot" }))],
+        ..FakeHttp::default()
+    });
+    let token = Auth::Bearer("t".into());
+    let found = jira(&http, token.clone())
+        .check_access("apache/camel")
+        .await;
+    assert_eq!(
+        found.unwrap().as_deref(),
+        Some("signed in as amaru-bot, comments on")
+    );
+    assert_eq!(http.gets.lock().unwrap()[0].1, token);
+    // An error passes through, for the page to show.
+    let refused = Arc::new(FakeHttp::default());
+    let error = jira(&refused, token).check_access("apache/camel").await;
+    assert!(format!("{:#}", error.unwrap_err()).contains("no answer for"));
+}
