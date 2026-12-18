@@ -75,6 +75,9 @@ function ticket(over: Partial<Ticket> = {}): Ticket {
     waits_for_reviewers: null,
     waits_for_slot: null,
     review_decision: null,
+    fork_first: false,
+    promote_refusal: null,
+    fork_first_refusal: null,
     ...over,
   }
 }
