@@ -639,6 +639,9 @@ async fn an_opencode_endpoint_reaches_the_agent_with_its_key() {
         ..DEFAULT
     };
     let mut world = World::new(&setup).await;
+    // A self-hosted endpoint has no OpenCode credentials: `auth list` would
+    // say so, but this runtime keeps trusting the install instead.
+    std::fs::write(world.root().join("agent/signed-out"), "").unwrap();
     world.start();
     lab_profile_with_its_key(&world).await;
     let labelled = issue("Add a feature", &["amaru"]);

@@ -207,10 +207,8 @@ pub async fn status(agent: &AgentSettings) -> LoginStatus {
     let (signed_in, detail) = match tokio::time::timeout(STATUS_TIMEOUT, run).await {
         Ok(Ok(out)) => {
             let text = [out.stdout, out.stderr].concat();
-            (
-                Some(out.status.success()),
-                clean(&String::from_utf8_lossy(&text)),
-            )
+            let detail = clean(&String::from_utf8_lossy(&text));
+            (status_from_output(out.status.success(), &detail), detail)
         }
         Ok(Err(e)) => (None, format!("cannot run {}: {e}", agent.command)),
         Err(_) => (None, format!("{} did not answer in time", agent.command)),
@@ -218,6 +216,19 @@ pub async fn status(agent: &AgentSettings) -> LoginStatus {
     LoginStatus {
         signed_in,
         detail: tail(detail.trim(), 2_000),
+    }
+}
+
+fn status_from_output(ok: bool, detail: &str) -> Option<bool> {
+    let no_creds = detail
+        .to_ascii_lowercase()
+        .contains("no authenticated integrations");
+    // Exit code 0 normally means signed in, but `opencode auth list` exits 0
+    // and prints this message when no credentials are configured.
+    if ok && no_creds {
+        Some(false)
+    } else {
+        Some(ok)
     }
 }
 
