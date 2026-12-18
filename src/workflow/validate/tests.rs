@@ -301,6 +301,102 @@ fn rejects_cel_reading_a_hyphenated_id_directly() {
 }
 
 #[test]
+fn rejects_cel_reading_a_hyphenated_id_when_the_base_is_a_step() {
+    // The designer names the first agent `agent` and the second `agent-2`.
+    // `agent-2.verdict` parses as `agent - 2.verdict`: `agent` names a real
+    // step, so the unknown-variable check misses it; the leftover `.verdict`
+    // on the literal 2 must still be rejected.
+    let g = graph(json!({
+        "start": "agent",
+        "nodes": [
+            {"id": "agent", "name": "agent", "kind": "agent",
+             "contract": {"objective": "Do it"}, "outputs": [{"name": "verdict"}]},
+            {"id": "agent-2", "name": "agent-2", "kind": "agent",
+             "contract": {"objective": "Do it"}, "outputs": [{"name": "verdict"}]},
+            {"id": "c", "name": "c", "kind": "condition"},
+            end("done"),
+            end("other")
+        ],
+        "edges": [
+            edge("agent", "agent-2"),
+            edge("agent-2", "c"),
+            {"id": "c1", "from": "c", "to": "done", "cel": "agent-2.verdict == \"changes\""},
+            edge("c", "other")
+        ]
+    }));
+    assert!(has(&g, "of a literal"));
+}
+
+#[test]
+fn accepts_cel_reading_a_hyphenated_id_through_the_steps_map() {
+    // The steps map is the documented way to read a hyphenated id, and must
+    // not trip the literal-access check.
+    let g = graph(json!({
+        "start": "agent",
+        "nodes": [
+            {"id": "agent", "name": "agent", "kind": "agent",
+             "contract": {"objective": "Do it"}, "outputs": [{"name": "verdict"}]},
+            {"id": "agent-2", "name": "agent-2", "kind": "agent",
+             "contract": {"objective": "Do it"}, "outputs": [{"name": "verdict"}]},
+            {"id": "c", "name": "c", "kind": "condition"},
+            end("done"),
+            end("other")
+        ],
+        "edges": [
+            edge("agent", "agent-2"),
+            edge("agent-2", "c"),
+            {"id": "c1", "from": "c", "to": "done",
+             "cel": "steps[\"agent-2\"].verdict == \"changes\""},
+            edge("c", "other")
+        ]
+    }));
+    assert_eq!(messages(&g), Vec::<String>::new());
+}
+
+#[test]
+fn rejects_cel_calling_a_function_the_build_omits() {
+    // `timestamp` needs the cel crate's `chrono` feature, which is off: it
+    // parses but has no runtime overload, so it is caught at publish.
+    let g = graph(json!({
+        "start": "agent-1",
+        "nodes": [
+            agent("agent-1"),
+            {"id": "c", "name": "c", "kind": "condition"},
+            end("done"),
+            end("other")
+        ],
+        "edges": [
+            edge("agent-1", "c"),
+            {"id": "c1", "from": "c", "to": "done",
+             "cel": "timestamp(\"2020-01-01T00:00:00Z\") < timestamp(\"2021-01-01T00:00:00Z\")"},
+            edge("c", "other")
+        ]
+    }));
+    assert!(has(&g, "does not provide"));
+}
+
+#[test]
+fn accepts_cel_calling_matches() {
+    // `matches` is on (the `regex` feature), so it must not be rejected.
+    let g = graph(json!({
+        "start": "review",
+        "nodes": [
+            {"id": "review", "name": "review", "kind": "agent",
+             "contract": {"objective": "Do it"}, "outputs": [{"name": "verdict"}]},
+            {"id": "c", "name": "c", "kind": "condition"},
+            end("done"),
+            end("other")
+        ],
+        "edges": [
+            edge("review", "c"),
+            {"id": "c1", "from": "c", "to": "done", "cel": "review.verdict.matches(\"^ch\")"},
+            edge("c", "other")
+        ]
+    }));
+    assert_eq!(messages(&g), Vec::<String>::new());
+}
+
+#[test]
 fn rejects_cel_steps_index_with_an_unknown_id() {
     let g = graph(json!({
         "start": "agent-1",

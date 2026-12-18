@@ -311,6 +311,29 @@ fn cel_can_use_string_functions_and_comparisons() {
 }
 
 #[test]
+fn cel_matches_uses_the_regex_feature() {
+    let g = graph(json!({
+        "start": "check",
+        "nodes": [
+            agent("check", &json!({"outputs": [{"name": "verdict"}]})),
+            {"id": "cond", "name": "cond", "kind": "condition"},
+            end("good", "success"),
+            end("bad", "failure")
+        ],
+        "edges": [
+            edge("check", "cond"),
+            {"id": "m", "from": "cond", "to": "good", "cel": "check.verdict.matches(\"^ch\")"},
+            edge("cond", "bad")
+        ]
+    }));
+    let mut run = Run::new(g);
+    run.end("check", completed(&json!({"verdict": "changes"})));
+    // `matches` needs the cel crate's `regex` feature. Without it this would
+    // be a runtime error, and the default (failure) edge would be taken.
+    assert_eq!(run.finished, Some((RunStatus::Succeeded, None)));
+}
+
+#[test]
 fn cel_uses_latest_visit_when_a_node_completes_twice() {
     let mut run = Run::new(cel_branching());
     // First visit: review requests changes → goes to fix.
