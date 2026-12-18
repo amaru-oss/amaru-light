@@ -213,8 +213,9 @@ pub struct AgentSettings {
     /// then closes stdin. An empty list turns this off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_with_key: Option<Vec<String>>,
-    /// Arguments that tell whether the CLI is signed in: exit code 0 means
-    /// it is. Each driver has a default.
+    /// Arguments that tell whether the CLI is signed in. Exit code 0 means
+    /// it is, except OpenCode's `auth list`, which exits 0 even with no
+    /// credentials and is read from its output. Each driver has a default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_status: Option<Vec<String>>,
     /// Argument lists for `command`, run in order before the daemon starts
@@ -305,7 +306,7 @@ impl AgentSettings {
         self.logout.clone().unwrap_or_else(|| match self.driver {
             DriverKind::Claude => strings(&["auth", "logout"]),
             DriverKind::Codex => strings(&["logout"]),
-            // `opencode auth logout` asks which provider in a menu.
+            // Bob and OpenCode need an interactive choice (provider/credential).
             DriverKind::Bob | DriverKind::OpenCode => Vec::new(),
         })
     }
@@ -313,8 +314,20 @@ impl AgentSettings {
     /// The arguments that sign the CLI in.
     pub fn login_args(&self) -> Vec<String> {
         self.login.clone().unwrap_or_else(|| match self.driver {
-            // Claude Code and OpenCode sign in with a browser flow.
-            DriverKind::Claude | DriverKind::OpenCode => strings(&["auth", "login"]),
+            DriverKind::Claude => strings(&["auth", "login"]),
+            // OpenCode v2 requires an integration target and method in
+            // non-interactive mode; "opencode" is its own provider and the
+            // device flow prints a code/URL and waits, which the web page can
+            // show. `--standalone` avoids the shared background service so
+            // each account HOME can sign in independently.
+            DriverKind::OpenCode => strings(&[
+                "auth",
+                "login",
+                "opencode",
+                "--method",
+                "device",
+                "--standalone",
+            ]),
             DriverKind::Codex => strings(&["login", "--device-auth"]),
             // Bob signs in through a browser in its own terminal UI only;
             // its headless runs read `BOB_API_KEY` instead.
@@ -342,11 +355,18 @@ impl AgentSettings {
             .unwrap_or_else(|| match self.driver {
                 DriverKind::Claude => strings(&["auth", "status", "--text"]),
                 DriverKind::Codex => strings(&["login", "status"]),
+                // An endpoint runtime reaches its own server with a key from
+                // env, which `opencode auth list` does not show; trust the
+                // install and let the first turn surface a bad key.
+                DriverKind::OpenCode if self.endpoint.is_some() => Vec::new(),
                 // `opencode auth list` exits 0 even with no credentials, so
-                // there is no exit-code status check for Bob or OpenCode;
-                // readiness trusts the install and the failure surfaces on
-                // the first turn.
-                DriverKind::Bob | DriverKind::OpenCode => Vec::new(),
+                // we read its output and treat "no authenticated integrations"
+                // as signed out (see login::status). `--standalone` avoids the
+                // shared background service across account HOMEs.
+                DriverKind::OpenCode => strings(&["auth", "list", "--standalone"]),
+                // Bob has no status command; readiness trusts the install and
+                // the failure surfaces on the first turn.
+                DriverKind::Bob => Vec::new(),
             })
     }
 }

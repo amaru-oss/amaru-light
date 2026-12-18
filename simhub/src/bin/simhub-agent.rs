@@ -97,7 +97,7 @@ async fn main() -> Result<()> {
     let driver = Driver::from_args(&args);
     let dir = PathBuf::from(std::env::var("SIMHUB_AGENT").context("SIMHUB_AGENT is not set")?);
     if is_status(&args) {
-        return signed_in(&dir, driver);
+        return signed_in(&dir, driver, &args);
     }
     let prompt = read_prompt()?;
     let kind = kind_of(&prompt);
@@ -138,12 +138,21 @@ async fn stop_early(
 
 fn is_status(args: &[String]) -> bool {
     let pair: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
-    matches!(pair.as_slice(), ["auth" | "login", "status"])
+    matches!(
+        pair.as_slice(),
+        ["auth" | "login", "status"] | ["auth", "list"]
+    )
 }
 
 /// Signed in unless the folder holds `signed-out`.
-fn signed_in(dir: &Path, driver: Driver) -> Result<()> {
+fn signed_in(dir: &Path, driver: Driver, args: &[String]) -> Result<()> {
     if dir.join("signed-out").exists() {
+        let pair: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
+        if matches!(pair.as_slice(), ["auth", "list"]) {
+            // Match the real OpenCode CLI: no credentials still exits 0.
+            println!("No authenticated integrations");
+            return Ok(());
+        }
         println!("Not logged in");
         std::process::exit(1);
     }

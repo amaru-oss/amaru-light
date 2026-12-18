@@ -33,6 +33,9 @@ agents:
   #   driver: opencode
   #   command: opencode
   #   args: [--auto]
+  #   # Sign-in defaults to `opencode auth login opencode --method device
+  #   # --standalone`. Other providers need an override, for example:
+  #   # login: [auth, login, openai, --method, chatgpt-headless, --standalone]
   #   # A self-hosted, OpenAI-compatible endpoint (vLLM, LiteLLM, Ollama...).
   #   # Profiles on this runtime pick a model as <provider>/<model>, here
   #   # custom/qwen3-coder. The key is read from the variable key_env names
@@ -40,7 +43,8 @@ agents:
   #   # and is never written into OpenCode's configuration; leave key_env out
   #   # for an endpoint that takes no key. Claude Code and Codex reach their
   #   # endpoints with variables in env instead (ANTHROPIC_BASE_URL,
-  #   # OPENAI_BASE_URL).
+  #   # OPENAI_BASE_URL). Endpoint runtimes have no auth-list status check;
+  #   # for a bring-your-own provider config, set `login_status: []`.
   #   endpoint:
   #     url: https://llm.example.com/v1
   #     key_env: LLM_API_KEY
