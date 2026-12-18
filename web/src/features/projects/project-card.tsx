@@ -122,7 +122,8 @@ function General({ project: p }: { project: Project }) {
           'Jira (below)'
         ) : s.tickets_from ? (
           <>
-            Issues and pull requests of <Mono value={s.tickets_from} />; writes their tests here
+            Issues and pull requests of <Mono value={s.tickets_from} />;{' '}
+            {s.tickets_work === 'implement' ? 'implements them here' : 'writes their tests here'}
           </>
         ) : (
           'GitHub issues of this repository'

@@ -973,12 +973,17 @@ pub async fn merge(hub: &Hub, repo: &str, number: u64) -> Result<()> {
     let message = format!("Merge pull request #{number}");
     git::merge(&base, &pr.base, &head, &message).await?;
     let mut state = hub.lock();
-    let r = state.repo_mut(repo).context("no such repository")?;
-    for closed in closes(&item.body) {
-        if let Some(issue) = r.item_mut(closed).filter(|i| i.pr.is_none()) {
+    for (other, closed) in closes(&item.body) {
+        let in_repo = other.as_deref().unwrap_or(repo);
+        let issue = state
+            .repo_mut(in_repo)
+            .and_then(|r| r.item_mut(closed))
+            .filter(|i| i.pr.is_none());
+        if let Some(issue) = issue {
             issue.open = false;
         }
     }
+    let r = state.repo_mut(repo).context("no such repository")?;
     let merged = r.item_mut(number).context("no such pull request")?;
     merged.open = false;
     merged.touch();

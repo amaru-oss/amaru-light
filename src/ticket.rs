@@ -140,7 +140,7 @@ pub enum Kind {
     /// A Jira issue; the ticket's `key` holds its key.
     Jira,
     /// An issue or pull request of another repository, the project's
-    /// `tickets_from`, that the project writes tests for.
+    /// `tickets_from`, that the project tests or implements.
     External(String),
     /// A pull request of the project's repository, adopted.
     PullRequest,
@@ -270,22 +270,23 @@ impl Subject {
         }
     }
 
-    /// The repository whose issue or pull request the ticket writes tests
-    /// for, when the ticket's work is tests.
-    pub fn tested_repo(&self) -> Option<&str> {
+    /// The other repository whose issue or pull request the ticket works on,
+    /// for a `tickets_from` project: the project tests it or implements it.
+    pub fn external_repo(&self) -> Option<&str> {
         match self {
             Self::Issue(IssueRef::External { repo, .. }) => Some(repo),
             _ => None,
         }
     }
 
-    /// The word a pull request body puts before the link. `Closes` closes
-    /// a GitHub issue of the same repository on merge; the others close
-    /// nothing.
-    pub const fn closing_word(&self, complete: bool) -> &'static str {
+    /// The word a pull request body puts before the link; `tests` when the
+    /// pull request holds the tests for another repository's item. `Closes`
+    /// closes a GitHub issue on merge, of the same repository or, as
+    /// `owner/name#N`, of another one; the others close nothing.
+    pub const fn closing_word(&self, complete: bool, tests: bool) -> &'static str {
         match (self, complete) {
-            (Self::Issue(IssueRef::External { .. }), _) => "Tests for",
-            (Self::Issue(IssueRef::GitHub(_)), true) => "Closes",
+            (Self::Issue(IssueRef::External { .. }), _) if tests => "Tests for",
+            (Self::Issue(IssueRef::GitHub(_) | IssueRef::External { .. }), true) => "Closes",
             (Self::Issue(IssueRef::Jira(_)), true) => "Fixes",
             _ => "Part of",
         }
@@ -713,13 +714,17 @@ mod tests {
         let jira = ticket(Kind::Jira, Some("APP-12")).subject();
         let tests = ticket(Kind::External("org/lib".into()), None).subject();
         let pr = ticket(Kind::PullRequest, None).subject();
-        assert_eq!(github.closing_word(true), "Closes");
-        assert_eq!(github.closing_word(false), "Part of");
-        assert_eq!(jira.closing_word(true), "Fixes");
-        assert_eq!(tests.closing_word(true), "Tests for");
-        assert_eq!(pr.closing_word(true), "Part of");
-        assert_eq!(tests.tested_repo(), Some("org/lib"));
-        assert_eq!(github.tested_repo(), None);
+        assert_eq!(github.closing_word(true, false), "Closes");
+        assert_eq!(github.closing_word(false, false), "Part of");
+        assert_eq!(jira.closing_word(true, false), "Fixes");
+        assert_eq!(tests.closing_word(true, true), "Tests for");
+        assert_eq!(tests.closing_word(false, true), "Tests for");
+        // A `tickets_from` issue implemented here is closed across repositories.
+        assert_eq!(tests.closing_word(true, false), "Closes");
+        assert_eq!(tests.closing_word(false, false), "Part of");
+        assert_eq!(pr.closing_word(true, false), "Part of");
+        assert_eq!(tests.external_repo(), Some("org/lib"));
+        assert_eq!(github.external_repo(), None);
         assert!(Kind::Jira.stays_open() && Kind::External("org/lib".into()).stays_open());
         assert!(!Kind::GitHub.stays_open() && !Kind::PullRequest.stays_open());
     }

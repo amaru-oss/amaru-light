@@ -22,7 +22,13 @@ import { AgentSelect } from '@/features/agent-select'
 import { Field } from '@/features/agents/field'
 import { secretsQuery } from '@/lib/api/config-queries'
 import { accountsQuery } from '@/lib/api/queries'
-import type { AgentOption, ProjectSettings, Reaction, SelfReview } from '@/lib/api/types'
+import type {
+  AgentOption,
+  ProjectSettings,
+  Reaction,
+  SelfReview,
+  TicketsWork,
+} from '@/lib/api/types'
 import { accountRefusal, scopeLabel } from '@/lib/agents'
 import { withSource, type Source } from '@/lib/project-settings'
 import { optionLabel } from '@/lib/agents'
@@ -189,14 +195,20 @@ export function SourceFields({
   disabled,
   withLabels,
 }: FieldsProps & { withLabels?: boolean }) {
-  const [stash, setStash] = useState({ jira: p.jira, tickets_from: p.tickets_from })
+  const [stash, setStash] = useState({
+    jira: p.jira,
+    tickets_from: p.tickets_from,
+    tickets_work: p.tickets_work,
+  })
   const secrets = useQuery(secretsQuery).data
   const source: Source = p.jira ? 'jira' : p.tickets_from !== null ? 'other' : 'repo'
   const repo = p.repo.trim() || 'this repository'
+  const work: TicketsWork = p.tickets_work ?? 'tests'
   const pick = (next: Source) => {
     const kept = {
       jira: p.jira ?? stash.jira,
       tickets_from: p.tickets_from ?? stash.tickets_from,
+      tickets_work: p.tickets_work ?? stash.tickets_work,
     }
     setStash(kept)
     onChange(withSource(p, next, kept))
@@ -250,19 +262,44 @@ export function SourceFields({
         />
       </fieldset>
       {source === 'other' ? (
-        <Field
-          id="settings-tickets-from"
-          label="Ticket repository"
-          hint={`Its issues and pull requests become tickets; the work goes to ${repo}.`}
-        >
-          <Input
+        <Pair>
+          <Field
             id="settings-tickets-from"
-            value={p.tickets_from ?? ''}
-            disabled={disabled}
-            placeholder="owner/name"
-            onChange={(e) => onChange({ ...p, tickets_from: e.target.value })}
-          />
-        </Field>
+            label="Ticket repository"
+            hint={`Its issues and pull requests become tickets; the work goes to ${repo}.`}
+          >
+            <Input
+              id="settings-tickets-from"
+              value={p.tickets_from ?? ''}
+              disabled={disabled}
+              placeholder="owner/name"
+              onChange={(e) => onChange({ ...p, tickets_from: e.target.value })}
+            />
+          </Field>
+          <Field
+            id="settings-tickets-work"
+            label="Work"
+            hint={
+              work === 'implement'
+                ? `Implement each issue in ${repo}; the pull request closes it.`
+                : `Write the tests each issue or pull request asks for in ${repo}.`
+            }
+          >
+            <Select
+              value={work}
+              disabled={disabled}
+              onValueChange={(v) => onChange({ ...p, tickets_work: v as TicketsWork })}
+            >
+              <SelectTrigger id="settings-tickets-work" aria-label="Work">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="tests">Write tests</SelectItem>
+                <SelectItem value="implement">Implement</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+        </Pair>
       ) : null}
       {jira ? (
         <>

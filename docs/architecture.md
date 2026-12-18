@@ -380,7 +380,7 @@ silence. Analysis tickets change no code and ignore the pull request.
 The search for that PR (`Forge::prs_for_issue`, matched by `pr_addresses` in
 `src/forge/mod.rs`) respects the issue's kind: a GitHub issue is found by a
 closing keyword and `#N` of its own repository, a `tickets_from` issue by
-`Tests for owner/name#N`, and a Jira issue by its key in the pull request's
+`Tests for owner/name#N` or a closing keyword and `owner/name#N`, and a Jira issue by its key in the pull request's
 title or after a closing keyword — never by a bare `#N`, which would be an
 unrelated GitHub issue. Adopting a pull request directly (a PR reference in
 the claim dialog or on the CLI) stays a GitHub-only feature: for a Jira or
@@ -393,7 +393,19 @@ A ticket's `number` names what its `kind` says (`Kind` in
 in `key`), an issue or pull request of the `tickets_from` repository, or an
 adopted pull request. `Ticket::subject()` turns the two into a `Subject`,
 which names the item in logs and prompts, links it, and says how the pull
-request refers to it (`Closes`, `Fixes`, `Tests for` or `Part of`). The
+request refers to it (`Closes`, `Fixes`, `Tests for` or `Part of`).
+
+A `tickets_from` project does one of two kinds of work with the other
+repository's items, set by `tickets_work`. With `tests` (the default) it
+writes the tests an issue or pull request asks for: the `test` prompt, a
+pull request titled `Tests for owner/name#N` that closes nothing, and a
+ticket that outlives its item, because the item closes when the code under
+test merges. With `implement` it implements the issue as if it were its
+own: the `implement` prompt, told the change belongs in this repository, a
+pull request that says `Closes owner/name#N` (GitHub closes an issue of
+another repository on merge), and a ticket that ends when its issue
+closes. `ProjectSettings::tests_for` gives the tested repository, and only
+for `tests`. The
 store keeps the kind in a column too: there is at most one unfinished
 ticket per repository, kind and number, so an adopted pull request and an
 issue with the same number are two tickets. An issue ticket that took over

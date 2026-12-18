@@ -31,6 +31,21 @@ describe('project settings', () => {
     expect(back.jira?.project).toBe('WEB')
   })
 
+  it('keeps the work on tickets of another repository only while they come from it', () => {
+    const other = { ...withSource(base(), 'other', { jira: null, tickets_from: 'acme/issues' }) }
+    const implement = { ...other, tickets_work: 'implement' as const }
+    expect(changedSections(other, implement)).toContain('source')
+    const repo = withSource(implement, 'repo', { jira: null, tickets_from: 'acme/issues' })
+    expect(repo.tickets_work).toBeUndefined()
+    const back = withSource(repo, 'other', {
+      jira: null,
+      tickets_from: 'acme/issues',
+      tickets_work: 'implement',
+    })
+    expect(back.tickets_work).toBe('implement')
+    expect(back.tickets_from).toBe('acme/issues')
+  })
+
   it('refuses what the daemon refuses', () => {
     const p = base()
     expect(settingsProblem({ ...p, repo: 'nope' })).toMatch(/owner\/name/)

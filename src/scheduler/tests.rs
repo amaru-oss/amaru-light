@@ -444,6 +444,20 @@ async fn tests_for_another_repository_outlive_its_closed_item() {
     assert_eq!(states(&fake), [(1, State::Done)]);
 }
 
+/// An issue of another repository implemented here ends like the project's
+/// own: closed before its pull request merges, the ticket is cancelled.
+#[tokio::test]
+async fn an_issue_implemented_for_another_repository_ends_when_it_closes() {
+    let fake = Fake::with_project("", "tickets_from: org/issues\ntickets_work: implement\n").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    fake.forge.update_issue(1, |i| i.open = false);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Cancelled)]);
+}
+
 #[tokio::test]
 async fn tests_for_an_item_that_stays_open_are_written_once() {
     let fake = Fake::with_project("", "tickets_from: org/lib\n").await;

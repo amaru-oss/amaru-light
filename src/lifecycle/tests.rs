@@ -1502,6 +1502,34 @@ async fn writes_tests_for_an_item_of_another_repository() {
     assert!(last.starts_with("Amaru opened"), "{last}");
 }
 
+/// A project that implements the issues of another repository: the agent
+/// gets the implement prompt, told the change belongs here, and the pull
+/// request closes the issue across repositories.
+#[tokio::test]
+async fn implements_an_issue_of_another_repository() {
+    let fake = Fake::with_project("", "tickets_from: org/issues\ntickets_work: implement\n").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let worktree = ticket.worktree.clone().unwrap();
+    assert_eq!(file(&worktree, "feature.txt"), "done\n");
+    let prompt = &fake.prompts()[0];
+    assert!(
+        prompt.contains("You are working on issue org/issues#1 of me/app"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("org/issues#1 is an issue of org/issues, and its change belongs in me/app")
+    );
+    assert!(!prompt.contains("holds the tests"));
+    let forge = fake.forge.state();
+    assert_eq!(forge.prs[0].title, "Add a feature");
+    assert!(
+        forge.prs[0].body.starts_with("Closes org/issues#1\n"),
+        "{}",
+        forge.prs[0].body
+    );
+}
+
 /// The note that ends a review round goes on the pull request, through the
 /// forge, also when the tickets come from another repository or from Jira:
 /// there the ticket source reads the pull request's number as one of its own

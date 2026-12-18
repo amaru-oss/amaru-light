@@ -20,7 +20,7 @@ impl Scheduler {
             return Box::pin(self.maintain_adopted(ticket)).await;
         }
         let issue = self.svc().source.issue(&ticket.repo, ticket.number).await?;
-        if !issue.open && !Self::tests_elsewhere(&ticket) {
+        if !issue.open && !self.tests_elsewhere(&ticket) {
             return self.closed(ticket).await;
         }
         Box::pin(self.maintain_states(&mut ticket, &issue)).await
@@ -184,9 +184,15 @@ impl Scheduler {
 
     /// Tests written for another repository's issue or pull request
     /// outlive it: merging the pull request there closes it, and that is when
-    /// the tests matter. Their own pull request ends them.
-    fn tests_elsewhere(ticket: &Ticket) -> bool {
-        ticket.subject().tested_repo().is_some()
+    /// the tests matter. Their own pull request ends them. An issue implemented
+    /// here ends its ticket when it closes, like the project's own issues.
+    fn tests_elsewhere(&self, ticket: &Ticket) -> bool {
+        ticket.subject().external_repo().is_some()
+            && self
+                .svc()
+                .settings
+                .project(&ticket.repo)
+                .is_some_and(|p| p.tests_for().is_some())
     }
 
     fn has_guidance(&self, ticket: &Ticket) -> Result<bool> {
