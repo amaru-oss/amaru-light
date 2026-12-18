@@ -4,6 +4,7 @@ import {
   DollarSign,
   HardDrive,
   ListTodo,
+  MessagesSquare,
   Settings,
   Bot,
   FolderGit2,
@@ -16,6 +17,7 @@ import {
 export interface NavPage {
   to:
     | '/'
+    | '/discussions'
     | '/projects'
     | '/agents'
     | '/mcp'
@@ -34,6 +36,12 @@ export interface NavPage {
 
 export const NAV: NavPage[] = [
   { to: '/', label: 'Tickets', icon: ListTodo, description: 'Issues the daemon works on' },
+  {
+    to: '/discussions',
+    label: 'Discussions',
+    icon: MessagesSquare,
+    description: 'Conversations with the agent',
+  },
   {
     to: '/projects',
     label: 'Projects',

@@ -63,8 +63,8 @@ pub(crate) use build::{describe as describe_build, poll as poll_build};
 #[cfg(test)]
 pub use graph::disagreement;
 pub use graph::{
-    ReviewEnd, Taken, answer, end_retry, end_review, give_runs, go_on, resume_run, run_graph,
-    start as start_run, stopped_in, take_stopped, waits_on_page,
+    ReviewEnd, Taken, answer, deliver_guidance, end_retry, end_review, give_runs, go_on,
+    resume_run, run_graph, start as start_run, stopped_in, take_stopped, waits_on_page,
 };
 pub use item::comment_on;
 use item::{add_label_on, remove_label_on};
