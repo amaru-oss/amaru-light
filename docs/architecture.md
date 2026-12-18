@@ -159,7 +159,7 @@ when it starts, also in a running ticket.
 | `claude` | `.amaru/mcp.json` (Git-ignored, mode 0600, removed after the turn) through `--mcp-config` and `--strict-mcp-config`; `${NAME}` stays as written |
 | `codex` | `-c mcp_servers.<id>={...}`; secrets by name (`env_vars`, `env_http_headers`, `bearer_token_env_var`) |
 | `opencode` | `OPENCODE_CONFIG_CONTENT`, with `{env:NAME}` |
-| `bob` | none: Bob reads servers only from its own settings files, so each is left out with a reason |
+| `bob` | none: Bob reads servers only from its own settings files, so each is left out with a reason; with Wanaku on, the gateway goes into `~/.bob/settings/mcp.json` (below) |
 
 Secret values never reach an argument, a prompt or an event: the CLI reads
 them from its environment, where every process the daemon starts already
@@ -212,7 +212,16 @@ in the daemon too. While Wanaku is on (`src/wanaku.rs`):
   and the page says so. Nothing falls back to direct connections while
   Wanaku is down, which would skip the audit: Claude Code reports the
   gateway failed, which becomes `MCP_SERVER_FAILED`.
-- IBM Bob takes no MCP servers from Amaru, with Wanaku or without.
+- IBM Bob takes MCP servers from no flag or variable, only from its own
+  settings files, so a Bob turn gets the gateway in
+  `~/.bob/settings/mcp.json` (`McpArgs::home_files`): the `wanaku` entry,
+  with `${env:NAME}` in its headers, replaces any earlier one and the
+  user's own servers stay. It stays there after the turn (it holds no
+  secret value, and a Bob session started by hand then goes through the
+  gateway too); a file that is not a JSON object is left alone and the
+  log says so. Bob's own servers still load next to it (#318). With
+  Wanaku off, Bob still gets no servers from Amaru: a profile's servers
+  differ from turn to turn and would stay behind in that file.
 - The server pages show each forward's state (`gateway` in
   `/api/mcp-servers`, read with one `GET /api/v1/forwards`), and the page
   links to the Admin UI, opened in a new tab (the CSP blocks frames). The

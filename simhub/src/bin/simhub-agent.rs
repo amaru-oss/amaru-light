@@ -170,13 +170,16 @@ fn read_prompt() -> Result<String> {
 }
 
 /// The MCP servers the daemon gave the turn, by name, as the CLI reads
-/// them: Claude Code's `--mcp-config` file, OpenCode's inline config;
-/// `null` when there is none.
+/// them: Claude Code's `--mcp-config` file, OpenCode's inline config,
+/// IBM Bob's user-wide settings; `null` when there is none.
 fn mcp_servers(driver: Driver) -> Value {
     let config = match driver {
         Driver::Claude => std::fs::read_to_string(".amaru/mcp.json").ok(),
         Driver::OpenCode => std::env::var("OPENCODE_CONFIG_CONTENT").ok(),
-        Driver::Codex | Driver::Bob => None,
+        Driver::Bob => std::env::var("HOME")
+            .ok()
+            .and_then(|h| std::fs::read_to_string(format!("{h}/.bob/settings/mcp.json")).ok()),
+        Driver::Codex => None,
     };
     let Some(config) = config.and_then(|c| serde_json::from_str::<Value>(&c).ok()) else {
         return Value::Null;
