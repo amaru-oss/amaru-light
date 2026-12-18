@@ -126,6 +126,7 @@ const info: Info = {
     poll_interval: '60s',
     max_parallel: 2,
     gh: 'gh',
+    github_host: 'github.com',
     bot_login: 'amaru-bot',
     web: { enabled: true, listen: '127.0.0.1:8765' },
     guard: {

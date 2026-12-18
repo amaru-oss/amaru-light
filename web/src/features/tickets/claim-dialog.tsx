@@ -19,6 +19,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { toast } from '@/components/ui/toast'
 import { errorText } from '@/components/app/page'
 import { infoQuery, resolveRef, useClaim } from '@/lib/api/queries'
+import { githubUrl, parseRef } from '@/lib/github'
 import type { AdoptMode, ResolvedRef } from '@/lib/api/types'
 import { adoptChoice } from '@/lib/claim'
 import { stateLabel } from '@/lib/tickets'
@@ -26,28 +27,6 @@ import { AgentSelect } from '../agent-select'
 
 /** Minimum length before we try to resolve the reference. */
 const MIN_REF_LENGTH = 5
-
-/** Extract repo and number from `owner/name#N`. */
-function parseRef(text: string): { repo: string; number: number } | null {
-  const trimmed = text.trim()
-  const gh = trimmed.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:issues|pull)\/(\d+)/)
-  let repo: string | undefined
-  let num: string | undefined
-  if (gh) {
-    repo = gh[1]
-    num = gh[2]
-  } else {
-    const idx = trimmed.indexOf('#')
-    if (idx < 0) return null
-    repo = trimmed.slice(0, idx)
-    num = trimmed.slice(idx + 1)
-  }
-  if (!repo || !num) return null
-  const number = Number(num)
-  if (!Number.isFinite(number) || number <= 0) return null
-  if (repo.split('/').length !== 2) return null
-  return { repo, number }
-}
 
 /** Claim an issue or adopt a PR — the daemon queues a ticket for it. */
 export function ClaimDialog({
@@ -59,6 +38,7 @@ export function ClaimDialog({
 }) {
   const navigate = useNavigate()
   const { data: info } = useQuery(infoQuery)
+  const web = githubUrl(info?.daemon.github_host)
   const claim = useClaim()
   const [refused, setRefused] = useState<string | null>(null)
   const [resolved, setResolved] = useState<ResolvedRef | null>(null)
@@ -236,7 +216,7 @@ export function ClaimDialog({
                       className="font-medium underline underline-offset-2"
                       onClick={() => {
                         const repo =
-                          resolved?.repo ?? parseRef(form.state.values.issue.trim())?.repo
+                          resolved?.repo ?? parseRef(form.state.values.issue.trim(), web)?.repo
                         if (repo) {
                           const ref = `${repo}#${n}`
                           form.setFieldValue('issue', ref)
@@ -267,7 +247,7 @@ export function ClaimDialog({
                         className="font-medium underline underline-offset-2"
                         onClick={() => {
                           const repo =
-                            resolved?.repo ?? parseRef(form.state.values.issue.trim())?.repo
+                            resolved?.repo ?? parseRef(form.state.values.issue.trim(), web)?.repo
                           if (repo) {
                             const ref = `${repo}#${n}`
                             form.setFieldValue('issue', ref)
@@ -279,7 +259,7 @@ export function ClaimDialog({
                       </button>
                     ) : (
                       <a
-                        href={`https://github.com/${resolved.repo}/pull/${n}`}
+                        href={`${web}/${resolved.repo}/pull/${n}`}
                         target="_blank"
                         rel="noreferrer"
                         className="font-medium underline underline-offset-2"
@@ -400,7 +380,7 @@ export function ClaimDialog({
                       // Agents the project refuses are disabled once the
                       // reference names it; the daemon refuses them anyway. The
                       // resolved repo covers Jira keys, which `parseRef` cannot.
-                      const repo = resolved?.repo ?? parseRef(issue.trim())?.repo
+                      const repo = resolved?.repo ?? parseRef(issue.trim(), web)?.repo
                       const project = repo
                         ? info?.projects.find((p) => p.repo.toLowerCase() === repo.toLowerCase())
                         : undefined

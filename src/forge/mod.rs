@@ -587,13 +587,21 @@ fn word_at_start(text: &str, token: &str) -> bool {
 /// Whether a pull request with this `title` and `body`, opened on `repo`,
 /// addresses `issue`. Pure, so the real forge and the test double share it and
 /// the fake cannot accept what GitHub would refuse. Inputs are matched, never
-/// trusted: they are not put in a prompt.
-pub(crate) fn pr_addresses(title: &str, body: &str, repo: &str, issue: &IssueRef) -> bool {
+/// trusted: they are not put in a prompt. `web` is the GitHub instance's
+/// address, such as `https://github.com`, which issue URLs start with.
+pub(crate) fn pr_addresses(
+    title: &str,
+    body: &str,
+    repo: &str,
+    issue: &IssueRef,
+    web: &str,
+) -> bool {
     let body = body.to_lowercase();
+    let web = web.to_lowercase();
     match issue {
-        IssueRef::GitHub(n) => closes_github(&body, &repo.to_lowercase(), *n),
+        IssueRef::GitHub(n) => closes_github(&body, &repo.to_lowercase(), *n, &web),
         IssueRef::External { repo: from, number } => {
-            tests_external(&body, &from.to_lowercase(), *number)
+            tests_external(&body, &from.to_lowercase(), *number, &web)
         }
         IssueRef::Jira(key) => mentions_jira(&title.to_lowercase(), &body, &key.to_lowercase()),
     }
@@ -602,10 +610,10 @@ pub(crate) fn pr_addresses(title: &str, body: &str, repo: &str, issue: &IssueRef
 /// A GitHub issue of the pull request's own repository: a closing keyword
 /// followed by `#N`, `{repo}#N`, or the issue's URL. The same repository only,
 /// so `other/repo#N` (another repository's issue) is not accepted.
-fn closes_github(body: &str, repo: &str, n: u64) -> bool {
+fn closes_github(body: &str, repo: &str, n: u64, web: &str) -> bool {
     let hash_n = format!("#{n}");
     let repo_ref = format!("{repo}#{n}");
-    let url = format!("https://github.com/{repo}/issues/{n}");
+    let url = format!("{web}/{repo}/issues/{n}");
     let refs = [repo_ref.as_str(), url.as_str(), hash_n.as_str()];
     after_closing_keywords(body)
         .iter()
@@ -614,10 +622,10 @@ fn closes_github(body: &str, repo: &str, n: u64) -> bool {
 
 /// A `tickets_from` issue or pull request of the source repository `from`: a
 /// closing keyword or `Tests for`, followed by `{from}#N` or its URL.
-fn tests_external(body: &str, from: &str, n: u64) -> bool {
+fn tests_external(body: &str, from: &str, n: u64, web: &str) -> bool {
     let repo_ref = format!("{from}#{n}");
-    let issue_url = format!("https://github.com/{from}/issues/{n}");
-    let pull_url = format!("https://github.com/{from}/pull/{n}");
+    let issue_url = format!("{web}/{from}/issues/{n}");
+    let pull_url = format!("{web}/{from}/pull/{n}");
     let refs = [repo_ref.as_str(), issue_url.as_str(), pull_url.as_str()];
     let matches = |after: &str| refs.iter().any(|r| ends_number(after, r));
     after_closing_keywords(body).iter().any(|a| matches(a))
@@ -657,26 +665,51 @@ fn ends_number(after: &str, reference: &str) -> bool {
 mod tests {
     use super::*;
 
+    const GH: &str = "https://github.com";
+
+    /// Whether the pull request addresses `issue` on github.com.
+    fn on_dotcom(title: &str, body: &str, repo: &str, issue: &IssueRef) -> bool {
+        pr_addresses(title, body, repo, issue, GH)
+    }
+
     #[test]
     fn github_prs_match_same_repo_closing_references() {
         let issue = IssueRef::GitHub(5);
-        assert!(pr_addresses("", "Fixes #5", "me/app", &issue));
-        assert!(pr_addresses("", "closes me/app#5", "me/app", &issue));
-        assert!(pr_addresses(
+        assert!(on_dotcom("", "Fixes #5", "me/app", &issue));
+        assert!(on_dotcom("", "closes me/app#5", "me/app", &issue));
+        assert!(on_dotcom(
             "",
             "Resolves https://github.com/me/app/issues/5",
             "me/app",
             &issue
         ));
         // Case-insensitive on the repository.
-        assert!(pr_addresses("", "Fixes ME/App#5", "me/app", &issue));
+        assert!(on_dotcom("", "Fixes ME/App#5", "me/app", &issue));
         // Another repository's issue, or a different number, do not.
-        assert!(!pr_addresses("", "Fixes other/app#5", "me/app", &issue));
-        assert!(!pr_addresses("", "Fixes #50", "me/app", &issue));
-        assert!(!pr_addresses("", "see #5", "me/app", &issue));
+        assert!(!on_dotcom("", "Fixes other/app#5", "me/app", &issue));
+        assert!(!on_dotcom("", "Fixes #50", "me/app", &issue));
+        assert!(!on_dotcom("", "see #5", "me/app", &issue));
         // A keyword inside a word is not a closing keyword.
-        assert!(!pr_addresses("", "hotfix #5", "me/app", &issue));
-        assert!(!pr_addresses("", "hot-fix #5", "me/app", &issue));
+        assert!(!on_dotcom("", "hotfix #5", "me/app", &issue));
+        assert!(!on_dotcom("", "hot-fix #5", "me/app", &issue));
+    }
+
+    #[test]
+    fn issue_urls_are_matched_on_the_configured_github_instance() {
+        let issue = IssueRef::GitHub(5);
+        let ghes = "https://GitHub.Example.com";
+        let on_ghes = "Fixes https://github.example.com/me/app/issues/5";
+        let dotcom = "Fixes https://github.com/me/app/issues/5";
+        assert!(pr_addresses("", on_ghes, "me/app", &issue, ghes));
+        assert!(!pr_addresses("", dotcom, "me/app", &issue, ghes));
+        assert!(!on_dotcom("", on_ghes, "me/app", &issue));
+        let external = IssueRef::External {
+            repo: "org/lib".into(),
+            number: 5,
+        };
+        let tests = "Tests for https://github.example.com/org/lib/pull/5";
+        assert!(pr_addresses("", tests, "org/lib-tests", &external, ghes));
+        assert!(!on_dotcom("", tests, "org/lib-tests", &external));
     }
 
     #[test]
@@ -685,23 +718,23 @@ mod tests {
             repo: "org/lib".into(),
             number: 5,
         };
-        assert!(pr_addresses(
+        assert!(on_dotcom(
             "",
             "Tests for org/lib#5",
             "org/lib-tests",
             &issue
         ));
-        assert!(pr_addresses(
+        assert!(on_dotcom(
             "",
             "Tests for https://github.com/org/lib/pull/5",
             "org/lib-tests",
             &issue
         ));
-        assert!(pr_addresses("", "Fixes org/lib#5", "org/lib-tests", &issue));
+        assert!(on_dotcom("", "Fixes org/lib#5", "org/lib-tests", &issue));
         // A bare `#5` names this repository, not the source one.
-        assert!(!pr_addresses("", "Fixes #5", "org/lib-tests", &issue));
+        assert!(!on_dotcom("", "Fixes #5", "org/lib-tests", &issue));
         // `tests for` must stand on its own word, not end a longer one.
-        assert!(!pr_addresses(
+        assert!(!on_dotcom(
             "",
             "protests for org/lib#5",
             "org/lib-tests",
@@ -712,32 +745,27 @@ mod tests {
     #[test]
     fn jira_prs_match_the_key_in_title_or_closing_reference() {
         let issue = IssueRef::Jira("APP-1".into());
-        assert!(pr_addresses("APP-1: do the thing", "", "me/app", &issue));
-        assert!(pr_addresses("[APP-1] do the thing", "", "me/app", &issue));
-        assert!(pr_addresses(
+        assert!(on_dotcom("APP-1: do the thing", "", "me/app", &issue));
+        assert!(on_dotcom("[APP-1] do the thing", "", "me/app", &issue));
+        assert!(on_dotcom(
             "do the thing",
             "Fixes [APP-1](https://jira/browse/APP-1)",
             "me/app",
             &issue
         ));
-        assert!(pr_addresses(
-            "do the thing",
-            "Closes APP-1",
-            "me/app",
-            &issue
-        ));
+        assert!(on_dotcom("do the thing", "Closes APP-1", "me/app", &issue));
         // A closing keyword followed by a Jira browse URL for the key.
-        assert!(pr_addresses(
+        assert!(on_dotcom(
             "do the thing",
             "Fixes https://issues.apache.org/jira/browse/APP-1",
             "me/app",
             &issue
         ));
         // A longer key, a GitHub-style reference, or a mere mention do not.
-        assert!(!pr_addresses("APP-12: other", "", "me/app", &issue));
-        assert!(!pr_addresses("do the thing", "Fixes #1", "me/app", &issue));
-        assert!(!pr_addresses("see APP-1 for context", "", "me/app", &issue));
-        assert!(!pr_addresses(
+        assert!(!on_dotcom("APP-12: other", "", "me/app", &issue));
+        assert!(!on_dotcom("do the thing", "Fixes #1", "me/app", &issue));
+        assert!(!on_dotcom("see APP-1 for context", "", "me/app", &issue));
+        assert!(!on_dotcom(
             "do the thing",
             "Fixes https://issues.apache.org/jira/browse/APP-12",
             "me/app",

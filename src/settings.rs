@@ -377,6 +377,12 @@ pub struct DaemonSettings {
     /// The GitHub CLI; it reads the bot token from `GH_TOKEN`.
     #[serde(default = "default_gh")]
     pub gh: String,
+    /// The host name of the GitHub instance: `github.com`, a GitHub
+    /// Enterprise Server host such as `github.example.com`, or a
+    /// `<name>.ghe.com` subdomain. Repositories are cloned from
+    /// `https://<host>/`, `gh` gets it as `GH_HOST`, and links point to it.
+    #[serde(default = "default_github_host")]
+    pub github_host: String,
     /// The bot account, used by the assignee selector.
     #[serde(default)]
     pub bot_login: Option<String>,
@@ -399,6 +405,14 @@ pub struct DaemonSettings {
     pub wanaku: WanakuSettings,
 }
 
+impl DaemonSettings {
+    /// The GitHub instance's web address, without a trailing slash:
+    /// `https://github.com`.
+    pub fn github_url(&self) -> String {
+        format!("https://{}", self.github_host)
+    }
+}
+
 impl Default for DaemonSettings {
     fn default() -> Self {
         Self {
@@ -406,6 +420,7 @@ impl Default for DaemonSettings {
             poll_interval: default_poll(),
             max_parallel: default_parallel(),
             gh: default_gh(),
+            github_host: default_github_host(),
             bot_login: None,
             agents: BTreeMap::new(),
             projects: Vec::new(),
@@ -660,6 +675,9 @@ const fn default_parallel() -> usize {
 }
 fn default_gh() -> String {
     "gh".into()
+}
+fn default_github_host() -> String {
+    DEFAULT_GITHUB_HOST.into()
 }
 
 /// Which issues the autonomous mode picks up.
@@ -1027,6 +1045,10 @@ pub const CONFIG_ENV: &str = "AMARU_CONFIG";
 pub const STATE_DIR_ENV: &str = "AMARU_STATE_DIR";
 /// The environment variable that overrides `web.listen`.
 pub const LISTEN_ENV: &str = "AMARU_LISTEN";
+/// The environment variable that overrides `github_host`.
+pub const GITHUB_HOST_ENV: &str = "AMARU_GITHUB_HOST";
+/// The host of public GitHub.
+pub const DEFAULT_GITHUB_HOST: &str = "github.com";
 /// The environment variable that overrides `wanaku.enabled`: `1` or `0`.
 pub const WANAKU_ENV: &str = "AMARU_WANAKU";
 /// The environment variable that overrides `wanaku.ui_url`.
@@ -1054,6 +1076,22 @@ fn is_repo_name(name: &str) -> bool {
 
 /// The project's repository, its fork and the repository its tickets come
 /// from.
+/// A GitHub host is a host name, with an optional port: no scheme, path or
+/// spaces, which would make the clone URLs and links wrong.
+fn validate_github_host(host: &str) -> Result<()> {
+    let valid = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+        && !host.starts_with(['.', '-', ':']);
+    if !valid {
+        bail!(
+            "github_host '{host}' must be a host name such as github.com or github.example.com, without https:// or a path"
+        );
+    }
+    Ok(())
+}
+
 fn validate_repos(project: &ProjectSettings) -> Result<()> {
     let repo = &project.repo;
     if !is_repo_name(repo) {
@@ -1148,6 +1186,10 @@ impl Settings {
             self.daemon.web.listen = listen;
             self.sources.overridden.push(LISTEN_ENV.into());
         }
+        if let Some(host) = env(GITHUB_HOST_ENV) {
+            self.daemon.github_host = host.trim().to_owned();
+            self.sources.overridden.push(GITHUB_HOST_ENV.into());
+        }
         self.validate_daemon()
     }
 
@@ -1237,6 +1279,7 @@ impl Settings {
                 self.daemon.web.listen
             );
         }
+        validate_github_host(&self.daemon.github_host)?;
         self.daemon.wanaku.validate()
     }
 
@@ -1329,6 +1372,41 @@ mod tests {
             project.workspace.keep_blocked,
             Retention::For(Duration::from_secs(604_800))
         );
+        assert_eq!(settings.daemon.github_host, "github.com");
+        assert_eq!(settings.daemon.github_url(), "https://github.com");
+    }
+
+    #[test]
+    fn github_host_names_another_instance() {
+        let daemon = format!("github_host: github.example.com\n{DAEMON}");
+        let settings = load(&daemon, PROJECT).unwrap();
+        assert_eq!(settings.daemon.github_url(), "https://github.example.com");
+        let with_port = format!("github_host: git.corp:8443\n{DAEMON}");
+        assert!(load(&with_port, PROJECT).is_ok());
+        for bad in [
+            "https://github.example.com",
+            "github.example.com/",
+            "''",
+            "a b",
+        ] {
+            let daemon = format!("github_host: {bad}\n{DAEMON}");
+            let error = load(&daemon, PROJECT).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("github_host"),
+                "{bad}: {error:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_environment_sets_the_github_host() {
+        let home = tempfile::tempdir().unwrap();
+        let env = |name: &str| (name == GITHUB_HOST_ENV).then(|| " github.example.com ".to_owned());
+        let settings = Settings::bootstrap(None, home.path(), &env).unwrap();
+        assert_eq!(settings.daemon.github_host, "github.example.com");
+        assert_eq!(settings.sources.overridden, [GITHUB_HOST_ENV]);
+        let bad = |name: &str| (name == GITHUB_HOST_ENV).then(|| "https://x".to_owned());
+        assert!(Settings::bootstrap(None, home.path(), &bad).is_err());
     }
 
     #[test]

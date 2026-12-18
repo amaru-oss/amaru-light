@@ -44,7 +44,7 @@ pub(crate) fn resolve_ref<'a>(svc: &'a Services, reference: &str) -> Result<Ref<
             from_source: false,
         });
     }
-    let parsed = parse_reference(reference)
+    let parsed = parse_reference(reference, &svc.settings.daemon.github_url())
         .context("expected owner/name#number, a GitHub URL, or a Jira key")?;
     if let Some(project) = svc.settings.project(&parsed.repo) {
         check_own_repo(project, &parsed)?;

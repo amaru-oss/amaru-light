@@ -118,14 +118,13 @@ pub(super) struct TicketView {
 pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
     let t = &listed.ticket;
     let jira = svc.settings.project(&t.repo).and_then(|p| p.jira.as_ref());
+    let web = svc.settings.daemon.github_url();
     let issue_url = t
         .subject()
-        .link(&t.repo, jira)
-        .unwrap_or_else(|| format!("https://github.com/{}/issues/{}", t.repo, t.number));
-    let pr_url = t
-        .pr_number
-        .map(|n| format!("https://github.com/{}/pull/{n}", t.repo));
-    let branch_url = branch_url(svc, t);
+        .link(&t.repo, jira, &web)
+        .unwrap_or_else(|| format!("{web}/{}/issues/{}", t.repo, t.number));
+    let pr_url = t.pr_number.map(|n| format!("{web}/{}/pull/{n}", t.repo));
+    let branch_url = branch_url(svc, t, &web);
     let agent = svc
         .settings
         .project(&t.repo)
@@ -143,14 +142,14 @@ pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
 /// Where the daemon pushes the ticket's branch: for a babysit, the adopted
 /// pull request's own head branch, on its own repository; otherwise the
 /// ticket's branch on the project's fork, or on the repository without one.
-fn branch_url(svc: &Services, t: &crate::ticket::Ticket) -> Option<String> {
+fn branch_url(svc: &Services, t: &crate::ticket::Ticket, web: &str) -> Option<String> {
     let push_repo = t
         .push_to
         .clone()
         .or_else(|| svc.settings.project(&t.repo).and_then(|p| p.fork.clone()))
         .unwrap_or_else(|| t.repo.clone());
     let branch = t.head_ref.as_ref().or(t.branch.as_ref())?;
-    Some(format!("https://github.com/{push_repo}/tree/{branch}"))
+    Some(format!("{web}/{push_repo}/tree/{branch}"))
 }
 
 async fn health() -> Json<Value> {
@@ -212,6 +211,7 @@ fn daemon(d: &DaemonSettings) -> Value {
         "poll_interval": span_text(d.poll_interval.0),
         "max_parallel": d.max_parallel,
         "gh": d.gh,
+        "github_host": d.github_host,
         "bot_login": d.bot_login,
         "web": d.web,
         "guard": d.guard,
