@@ -365,13 +365,18 @@ fn cel_runtime_error_is_recorded_and_takes_the_default() {
         ]
     }));
     let mut run = Run::new(g);
-    // `score` is a string, so `> 7` fails at run time: the branch does not
-    // hold, the default edge is taken, and the error is left on the step.
+    // Contract: a CEL evaluation error is NOT logically `false`. `score` is a
+    // string, so `> 7` errors at run time; the conditional edge is skipped,
+    // the error is recorded as `cel_error`, and the default edge is taken and
+    // followed to its end. Because the default edge is chosen on error, it
+    // must be the deliberately safe branch for the condition's purpose.
     run.end("check", completed(&json!({"score": "9"})));
     let cond = run.steps.iter().find(|s| s.node == "cond").unwrap();
     let outputs = &cond.outcome.as_ref().unwrap().outputs;
     assert_eq!(outputs["edge"], "cond-bad");
     assert!(outputs.get("cel_error").is_some());
+    // The run actually advanced down the default edge to its terminal.
+    assert_eq!(run.finished, Some((RunStatus::Failed, None)));
 }
 
 #[test]

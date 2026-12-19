@@ -592,7 +592,14 @@ below). When any edge uses CEL, a node id may not be `steps` or a CEL
 keyword (`true`, `in`, `for`, …), since those cannot be read as a bare
 `<node>` variable; `src/workflow/validate.rs` lists them. An evaluation
 error — a missing field, a type mismatch — counts as "the branch does not
-hold" and is recorded as a `cel_error` output on the condition step. `Edge`
+hold" and is recorded as a `cel_error` output on the condition step; it is
+not treated as logically `false`. Because that error then falls through to
+the default edge, the default edge must be the deliberately safe branch for
+the condition's purpose, especially before a consequential transition such
+as an approval or a publish. The expression is compiled both at publish time
+(validation) and again on each evaluation (`eval_cel` in
+`src/workflow/plan.rs`); reusing a compiled program is a later optimisation,
+left out here. `Edge`
 rejects unknown fields, so a workflow saved with a `cel` edge does not load
 on a binary that predates the field: a downgrade makes that version's page
 and runs fail to load (`versions()` reports a corrupt graph), so roll a

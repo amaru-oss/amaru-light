@@ -319,6 +319,15 @@ fn step_to_cel_map(outcome: &Outcome) -> std::collections::HashMap<String, cel::
 /// identifier, also as a direct variable (`node.field`). A compile or
 /// evaluation error, or a result that is not a boolean, returns `Err`;
 /// the caller treats that as "the branch does not hold".
+///
+/// The expression is compiled here on every evaluation. Validation already
+/// compiled it once at publish time (`src/workflow/validate.rs`), so this is
+/// not the only compile; it is a deliberate first implementation, not a
+/// stored/reused compiled program. A condition evaluates at most once per
+/// visit and compilation is microseconds, so at current expression volumes
+/// the cost is negligible. Caching a compiled program against the published
+/// workflow version is a later optimisation, best done once dispatch rules
+/// share a CEL module (#361), and is intentionally out of scope here.
 fn eval_cel(expr: &str, steps: &[Step]) -> Result<bool, String> {
     let program = cel::Program::compile(expr).map_err(|e| e.to_string())?;
     let mut ctx = cel::Context::default();
