@@ -212,8 +212,13 @@ pub enum Phase {
     Review,
 }
 
-/// The payload of an `EFFORT_ASSESSED` event: the effort a `phase` runs with,
-/// and whether the project's ceiling trimmed it.
+/// The payload of an `EFFORT_ASSESSED` event: the effort a `phase` runs with
+/// and why. It records what the engine applied, not what was recommended:
+/// the `source` names who decided (a default, a user, and later a rule, the
+/// triage role or another provider), `reasons` carries the rationale, and
+/// `ceiling_applied` says project policy trimmed a higher request. A later
+/// provider extends this payload (e.g. confidence, an input fingerprint)
+/// without changing how a level is applied; see `docs/architecture.md`.
 pub fn effort_assessed(
     phase: &str,
     effort: &crate::ticket::Effort,

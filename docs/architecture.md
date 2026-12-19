@@ -527,10 +527,44 @@ then the `effort.agents.<phase>[level]` map, then the agent that phase used
 before. A running session keeps its agent, so a profile change never breaks
 `--resume`. A person sets a ticket's effort at claim (`--effort`,
 `--plan`/`--no-plan`, or the claim API) or, before implementation starts,
-through `POST /api/tickets/{id}/effort`; every decision is recorded as an
-`EFFORT_ASSESSED` event with its reasons. The `Triage` role judges a
-ticket's effort without doing the work (used from #29). The plan phase and
-the adaptive modes arrive in #29–#31; this release lays the foundations.
+through `POST /api/tickets/{id}/effort`. The plan phase and the adaptive
+modes arrive in #29–#31; this release lays the foundations.
+
+### Deciding effort vs applying it
+
+This is execution policy, not a task estimator. The boundary matters as the
+[semantic decision layer](https://github.com/amaru-oss/amaru-light/issues/249)
+(Brain/JEV) takes shape: that layer may *recommend* how much effort a task
+needs; the engine *decides* whether the recommendation is valid and controls
+how it runs.
+
+- **A level reaches the engine from one of several sources**, named by
+  `EffortSource` (`src/ticket.rs`): the project `Default`, a `User` (claim or
+  the web page), a `Rules` verdict (a risky path), the `Triage` role (#29),
+  or a ticket that `Escalated` after struggling (#31). The enum is open: a
+  future provider (JEV, another agent, a deterministic rule) is a new source,
+  not a change to how the level is applied. Nothing here assumes a semantic
+  assessment produced the level — `Default` and `User` never run one.
+- **The engine validates and applies deterministically.** It clamps a level
+  to the project ceiling (except a `User` level), raises only through
+  `raise_effort`, resolves a phase to an allowed, configured agent through
+  `phase_agent`, and keeps a live session's agent. It owns retries, the
+  lifecycle and workflow transitions; a recommender never starts agents or
+  moves a ticket between states.
+- **`Triage` is one assessor, not the owner of the decision.** It is the
+  built-in way to run an assessment with an agent, and it is required only
+  when a project opts a phase into an `adaptive` mode (#29–#30). A level that
+  comes from a user, a default or a rule needs no triage.
+- **The `EFFORT_ASSESSED` event records what happened**, not what was asked
+  for: the applied `level`, its `source`, its `reasons`, and
+  `ceiling_applied` when project policy trimmed a higher request. Emitted for
+  `Default` and `User` today, it is the contract later providers extend
+  (rationale, confidence or an input fingerprint ride in as a provider adds
+  them), and the record a learning pass reads back.
+
+Ticket effort and a profile's model `reasoning_effort` (above) stay two
+independent dimensions: the engine validates each against the profile,
+runtime and driver on its own, and never infers one from the other.
 
 ## Project workflows
 
