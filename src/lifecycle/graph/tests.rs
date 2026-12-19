@@ -1042,6 +1042,7 @@ async fn a_workflow_step_records_its_own_profile_with_its_cost() {
         role: "senior-software-engineer".into(),
         runtime: "claude".into(),
         model: None,
+        reasoning_effort: None,
         account: None,
         resources: vec![],
         mcp_servers: vec![],
@@ -1061,4 +1062,26 @@ async fn a_workflow_step_records_its_own_profile_with_its_cost() {
     let profiles: Vec<_> = costs.iter().map(|c| c.agent_profile.as_deref()).collect();
     assert_eq!(profiles, [None, Some("profile:reviewer")]);
     assert!(costs.iter().all(|c| c.runtime == "claude"));
+}
+
+#[tokio::test]
+async fn a_workflow_keeps_an_explicit_agent_and_maps_an_empty_one() {
+    let extra = "effort:\n  agents:\n    implement: {balanced: other}\n";
+    let fake = Fake::with_project("", extra).await;
+    let flow = json!({
+        "start": "mapped",
+        "nodes": [
+            agent("mapped", &json!({})),
+            agent("explicit", &json!({"agent": "claude"})),
+            end("done", "success"),
+        ],
+        "edges": [edge("mapped", "explicit"), edge("explicit", "done")],
+    });
+    let ticket = run_flow(&fake, &flow).await;
+    assert_eq!(ticket.state, State::Done);
+    let turns = fake.turns();
+    // The node with no agent takes the ticket's implement agent from the map.
+    assert!(turns[0].starts_with("other"), "{turns:?}");
+    // The node that names its agent keeps it.
+    assert!(turns[1].starts_with("claude"), "{turns:?}");
 }

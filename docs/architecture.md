@@ -138,6 +138,20 @@ object, from the endpoint, the turn's MCP servers and the runtime's own
 `env` (`Driver::config_variable`), in that order, so a value of the
 operator's own wins without dropping the rest.
 
+A profile may also set a `reasoning_effort` (`low`, `medium`, `high`,
+`xhigh` or `max`) — how hard the model thinks, separate from the ticket's
+effort `Level` (lite/balanced/max). It rides on the profile next to the
+model (not in the session pin, so a later edit takes effect on the next
+turn, and a resume is unaffected). Each driver turns it into its own flag:
+Claude Code `--effort <level>`, Codex `-c model_reasoning_effort=<level>`
+(which has no level above `high`, so `xhigh` and `max` are capped to
+`high`). Bob and OpenCode have no such option and ignore it; the API marks
+it as having no effect there (`reasoning_effort_applies`). The flag is
+added after the runtime's own `args`, so a profile's effort wins over one a
+runtime set. With this, the effort matrix (`effort.agents`) can keep one
+model across levels and only think harder: the same model at `high` for
+`balanced` and `xhigh` for `max`.
+
 ### MCP servers
 
 MCP servers are shared items (`src/mcp.rs`, tables `mcp_servers`,
@@ -497,6 +511,26 @@ switches `guard.command` to a custom one, points `guard.config` at another
 file, or finds the guard's config file edited, `Live::reload` drops the
 model and checks run the command, which reads the new settings, until the
 next start loads the model again.
+
+## Effort and the agent per phase
+
+A project can scale how much effort it spends on a ticket (`effort` in the
+project file, `EffortSettings` in `src/settings.rs`). A ticket has an effort
+`Level` (`lite < balanced < max`): its own when set, else the project's
+`default`, clamped to `max` unless a person chose it. The level is only ever
+raised, through `Ticket::raise_effort`, and a person's level is final except
+for a rule forcing `max` on a risky path.
+
+Each phase — plan, implement, review — picks its agent with
+`Services::phase_agent`: a person's choice for the ticket (implement only),
+then the `effort.agents.<phase>[level]` map, then the agent that phase used
+before. A running session keeps its agent, so a profile change never breaks
+`--resume`. A person sets a ticket's effort at claim (`--effort`,
+`--plan`/`--no-plan`, or the claim API) or, before implementation starts,
+through `POST /api/tickets/{id}/effort`; every decision is recorded as an
+`EFFORT_ASSESSED` event with its reasons. The `Triage` role judges a
+ticket's effort without doing the work (used from #29). The plan phase and
+the adaptive modes arrive in #29–#31; this release lays the foundations.
 
 ## Project workflows
 
