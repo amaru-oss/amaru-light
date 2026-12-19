@@ -628,6 +628,8 @@ async fn claim_with(
         analyze: false,
         agent: None,
         adopt_mode,
+        effort: None,
+        plan: None,
     };
     crate::actions::claim(&fake.svc, "me/app#1", opts)
         .await
@@ -737,6 +739,8 @@ async fn claim_takeover(fake: &Fake) -> Ticket {
             analyze: false,
             agent: None,
             adopt_mode: Some(crate::ticket::AdoptMode::Takeover),
+            effort: None,
+            plan: None,
         },
     )
     .await
@@ -813,6 +817,8 @@ async fn reclaim_pr_100(fake: &Fake, mode: crate::ticket::AdoptMode) -> crate::a
             analyze: false,
             agent: None,
             adopt_mode: Some(mode),
+            effort: None,
+            plan: None,
         },
     )
     .await
@@ -2185,6 +2191,7 @@ fn work_profile(fake: &Fake) -> (crate::agents::ProfileSpec, crate::agents::Prof
         role: "senior-software-engineer".into(),
         runtime: "claude".into(),
         model: Some("opus".into()),
+        reasoning_effort: None,
         account: Some("work".into()),
         resources: vec![],
         mcp_servers: vec![],
@@ -3022,6 +3029,8 @@ async fn adopt_pr_on(fake: &Fake) -> Ticket {
             analyze: false,
             agent: None,
             adopt_mode: Some(crate::ticket::AdoptMode::Takeover),
+            effort: None,
+            plan: None,
         },
     )
     .await
@@ -3637,6 +3646,7 @@ async fn merging_a_parent_queues_its_dependents_for_maintenance() {
         "dependent not queued: {queued:?}"
     );
 }
+
 async fn run_git(cwd: &Path, args: &[&str]) -> String {
     crate::process::capture("git", args, cwd, std::time::Duration::from_secs(60))
         .await
@@ -3733,6 +3743,8 @@ async fn claim_adopted(fake: &Fake, url: &str, mode: crate::ticket::AdoptMode) -
         analyze: false,
         agent: None,
         adopt_mode: Some(mode),
+        effort: None,
+        plan: None,
     };
     let crate::actions::Claimed::Queued(t) =
         crate::actions::claim(&fake.svc, url, opts).await.unwrap()
@@ -4182,6 +4194,41 @@ async fn remember_lease_reads_the_head_branch_not_the_adopt_branch() {
 }
 
 #[tokio::test]
+async fn phase_agent_follows_precedence() {
+    let extra = "effort:\n  agents:\n    implement: {balanced: other}\n    plan: {balanced: other}\n    review: {max: other}\n";
+    let fake = Fake::with_project("", extra).await;
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let ticket = fake.claim(1).await;
+    // Implement and plan take the balanced entry of their maps.
+    assert_eq!(
+        fake.svc
+            .phase_agent(project, &ticket, Phase::Implement)
+            .unwrap(),
+        "other"
+    );
+    assert_eq!(
+        fake.svc.phase_agent(project, &ticket, Phase::Plan).unwrap(),
+        "other"
+    );
+    // Review has no balanced entry: it falls back to the ticket's own agent.
+    assert_eq!(
+        fake.svc
+            .phase_agent(project, &ticket, Phase::Review)
+            .unwrap(),
+        "claude"
+    );
+    // A person's choice for the ticket wins for implement.
+    crate::actions::choose_agent(&fake.svc, ticket.id, "claude", "test").unwrap();
+    let chosen = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!(
+        fake.svc
+            .phase_agent(project, &chosen, Phase::Implement)
+            .unwrap(),
+        "claude"
+    );
+}
+
+#[tokio::test]
 async fn a_rewritten_stacked_branch_does_not_loop_on_the_push() {
     // A stacked ticket's branch is the daemon's: `freshen` rewrites it with
     // `--onto` when the parent advances. A ticket from before `remote_seen`
@@ -4297,5 +4344,62 @@ async fn catch_up_after_a_base_rebase_does_not_replay_the_base() {
     assert!(
         !subjects.contains("upstream change"),
         "the base's commit was replayed into the diff:\n{subjects}"
+    );
+}
+
+#[tokio::test]
+async fn phase_agent_keeps_the_session_agent() {
+    let extra = "effort:\n  agents:\n    implement: {balanced: other}\n";
+    let fake = Fake::with_project("", extra).await;
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let mut ticket = fake.claim(1).await;
+    ticket.session_id = Some("sess-1".into());
+    ticket.session_agent = Some("claude".into());
+    // A running session keeps its agent, so a profile change cannot break
+    // `--resume`: the effort map does not move it to `other`.
+    assert_eq!(
+        fake.svc
+            .phase_agent(project, &ticket, Phase::Implement)
+            .unwrap(),
+        "claude"
+    );
+}
+
+// The end-to-end drive scenarios (effort agents per phase, and a claimed
+// effort) live in tests/serve.rs, run by `make itest` against simhub.
+
+#[tokio::test]
+async fn the_effort_matrix_runs_a_profile_with_its_reasoning_effort() {
+    use crate::actions::{self, ClaimOpts, Claimed};
+    use crate::agents::ProfileSpec;
+    use crate::settings::{Level, ReasoningEffort};
+    // The matrix maps the max level to a profile that thinks at xhigh.
+    let extra = "effort:\n  agents:\n    implement: {max: \"profile:thinker\"}\n";
+    let fake = Fake::with_project("", extra).await;
+    fake.svc
+        .store
+        .create_profile(&ProfileSpec {
+            name: "Thinker".into(),
+            role: "triage".into(),
+            runtime: "claude".into(),
+            reasoning_effort: Some(ReasoningEffort::Xhigh),
+            ..ProfileSpec::default()
+        })
+        .unwrap();
+    // Claimed at max (a person's level), the implement turn runs the profile.
+    let opts = ClaimOpts {
+        effort: Some(Level::Max),
+        ..ClaimOpts::default()
+    };
+    let Claimed::Queued(ticket) = actions::claim(&fake.svc, "me/app#7", opts).await.unwrap() else {
+        unreachable!("a new issue is queued");
+    };
+    let done = drive(&fake, *ticket).await;
+    assert_eq!(done.state, State::AwaitingReview);
+    // The recorded implement turn carries the profile's reasoning effort.
+    let turns = fake.turns();
+    assert!(
+        turns[0].contains("--effort xhigh"),
+        "implement ran with the profile's effort: {turns:?}"
     );
 }

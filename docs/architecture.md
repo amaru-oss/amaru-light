@@ -138,6 +138,20 @@ object, from the endpoint, the turn's MCP servers and the runtime's own
 `env` (`Driver::config_variable`), in that order, so a value of the
 operator's own wins without dropping the rest.
 
+A profile may also set a `reasoning_effort` (`low`, `medium`, `high`,
+`xhigh` or `max`) — how hard the model thinks, separate from the ticket's
+effort `Level` (lite/balanced/max). It rides on the profile next to the
+model (not in the session pin, so a later edit takes effect on the next
+turn, and a resume is unaffected). Each driver turns it into its own flag:
+Claude Code `--effort <level>`, Codex `-c model_reasoning_effort=<level>`
+(which has no level above `high`, so `xhigh` and `max` are capped to
+`high`). Bob and OpenCode have no such option and ignore it; the API marks
+it as having no effect there (`reasoning_effort_applies`). The flag is
+added after the runtime's own `args`, so a profile's effort wins over one a
+runtime set. With this, the effort matrix (`effort.agents`) can keep one
+model across levels and only think harder: the same model at `high` for
+`balanced` and `xhigh` for `max`.
+
 ### MCP servers
 
 MCP servers are shared items (`src/mcp.rs`, tables `mcp_servers`,
@@ -497,6 +511,60 @@ switches `guard.command` to a custom one, points `guard.config` at another
 file, or finds the guard's config file edited, `Live::reload` drops the
 model and checks run the command, which reads the new settings, until the
 next start loads the model again.
+
+## Effort and the agent per phase
+
+A project can scale how much effort it spends on a ticket (`effort` in the
+project file, `EffortSettings` in `src/settings.rs`). A ticket has an effort
+`Level` (`lite < balanced < max`): its own when set, else the project's
+`default`, clamped to `max` unless a person chose it. The level is only ever
+raised, through `Ticket::raise_effort`, and a person's level is final except
+for a rule forcing `max` on a risky path.
+
+Each phase — plan, implement, review — picks its agent with
+`Services::phase_agent`: a person's choice for the ticket (implement only),
+then the `effort.agents.<phase>[level]` map, then the agent that phase used
+before. A running session keeps its agent, so a profile change never breaks
+`--resume`. A person sets a ticket's effort at claim (`--effort`,
+`--plan`/`--no-plan`, or the claim API) or, before implementation starts,
+through `POST /api/tickets/{id}/effort`. The plan phase and the adaptive
+modes arrive in #29–#31; this release lays the foundations.
+
+### Deciding effort vs applying it
+
+This is execution policy, not a task estimator. The boundary matters as the
+[semantic decision layer](https://github.com/amaru-oss/amaru-light/issues/249)
+(Brain/JEV) takes shape: that layer may *recommend* how much effort a task
+needs; the engine *decides* whether the recommendation is valid and controls
+how it runs.
+
+- **A level reaches the engine from one of several sources**, named by
+  `EffortSource` (`src/ticket.rs`): the project `Default`, a `User` (claim or
+  the web page), a `Rules` verdict (a risky path), the `Triage` role (#29),
+  or a ticket that `Escalated` after struggling (#31). The enum is open: a
+  future provider (JEV, another agent, a deterministic rule) is a new source,
+  not a change to how the level is applied. Nothing here assumes a semantic
+  assessment produced the level — `Default` and `User` never run one.
+- **The engine validates and applies deterministically.** It clamps a level
+  to the project ceiling (except a `User` level), raises only through
+  `raise_effort`, resolves a phase to an allowed, configured agent through
+  `phase_agent`, and keeps a live session's agent. It owns retries, the
+  lifecycle and workflow transitions; a recommender never starts agents or
+  moves a ticket between states.
+- **`Triage` is one assessor, not the owner of the decision.** It is the
+  built-in way to run an assessment with an agent, and it is required only
+  when a project opts a phase into an `adaptive` mode (#29–#30). A level that
+  comes from a user, a default or a rule needs no triage.
+- **The `EFFORT_ASSESSED` event records what happened**, not what was asked
+  for: the applied `level`, its `source`, its `reasons`, and
+  `ceiling_applied` when project policy trimmed a higher request. Emitted for
+  `Default` and `User` today, it is the contract later providers extend
+  (rationale, confidence or an input fingerprint ride in as a provider adds
+  them), and the record a learning pass reads back.
+
+Ticket effort and a profile's model `reasoning_effort` (above) stay two
+independent dimensions: the engine validates each against the profile,
+runtime and driver on its own, and never infers one from the other.
 
 ## Project workflows
 
