@@ -10,7 +10,8 @@ The default installation remains a single Runtime daemon with a local execution 
 
 Keep these concepts separate:
 
-- **Runtime:** the daemon/service that owns orchestration and execution lifecycle.
+- **Amaru Runtime:** the product/execution plane evolving from Amaru Light.
+- **Runtime Coordinator:** the daemon/service process that owns orchestration and execution lifecycle for one Runtime instance.
 - **Execution Host:** a machine/process endpoint on which an Assignment can run. Runtime has a local host and may connect to remote Environment Workers.
 - **Container:** an execution strategy managed by a Host. A container is not a Host; one Host can manage many containers.
 - **Environment Worker:** an optional remote Execution Host connected to one Runtime. It does not run its own scheduler, workflow engine or ticket lifecycle.
