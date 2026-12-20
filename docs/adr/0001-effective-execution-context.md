@@ -12,7 +12,7 @@ These inputs do not yet form one explicit contract:
 
 - A Profile binds an Agent Runtime, Model, Account, Role, Resources and MCP servers.
 - An Agent Runtime key runs with daemon-configured Agent Runtime settings and its default sign-in; it currently has no database-managed Role/Resource/MCP composition.
-- Workflow Agent steps can select a Agent Runtime or Profile, but cannot independently select a Role or narrow Resources and MCP servers.
+- Workflow Agent steps can select an Agent Runtime or Profile, but cannot independently select a Role or narrow Resources and MCP servers.
 - Session pinning preserves Agent Runtime, Account and Model for a Profile-backed session, while other Profile and Role settings may be read again on a later turn.
 - With Wanaku enabled, a shared namespace currently exposes enabled HTTP servers through one gateway entry. Role/Profile links therefore do not provide per-agent isolation in that mode.
 
@@ -56,18 +56,18 @@ An invalid or unavailable explicit higher-precedence reference fails resolution 
 
 ### 2. Profile and Role composition
 
-A Profile selects a Agent Runtime, optional Model, optional Account, a Role, and project-aware Resource/MCP additions or exclusions.
+A Profile selects an Agent Runtime, optional Model, optional Account, a Role, and project-aware Resource/MCP additions or exclusions.
 
 The Role supplies baseline responsibilities and its declared Resource/MCP links. Profile entries may add to that baseline or turn an inherited item off, including for one project.
 
 Role selection is independent from execution backend selection:
 
-- A Agent Runtime can execute with a separately selected Role without requiring a Profile.
+- An Agent Runtime can execute with a separately selected Role without requiring a Profile.
 - A Profile supplies its Role unless a higher-precedence explicit Role binding overrides it.
 - No Role is valid and must be represented explicitly.
 - Role instructions describe responsibilities and boundaries; they do not grant permissions or authorize Engine transitions.
 
-Profiles must not become the only way to compose a Role with a Agent Runtime/Account. This avoids creating a Profile for every role/runtime/account combination.
+Profiles must not become the only way to compose a Role with an Agent Runtime/Account. This avoids creating a Profile for every role/runtime/account combination.
 
 ### 3. Resource and MCP narrowing
 
