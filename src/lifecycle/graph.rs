@@ -137,9 +137,10 @@ fn follow(graph: &Graph, steps: &[StepRun], step: &Step, outcome: &Outcome) -> A
 
 impl Job<'_> {
     /// The run that drives this ticket: its active run, its last run when that
-    /// succeeded, a new run of the same workflow when a person took up a ticket
-    /// whose run ended without success, or the first run of a ticket that an
-    /// older daemon began without one.
+    /// succeeded or when the ticket has not stopped for its end yet, a new run
+    /// of the same workflow when a person took up a ticket whose run ended
+    /// without success, or the first run of a ticket that an older daemon
+    /// began without one.
     pub(super) fn graph_run(&mut self) -> Result<Run> {
         let store = &self.svc.store;
         if let Some(run) = store.active_run(self.ticket.id)? {
@@ -156,6 +157,14 @@ impl Job<'_> {
         // A run that succeeded while the ticket waited (a person answered
         // its last request) ends the ticket the next time it is driven.
         if last.status == RunStatus::Succeeded {
+            return Ok(last);
+        }
+        // A run that ended while no job ran it (a person rejected a step,
+        // or an answer led to an end step) stops the ticket first: the
+        // job's `end_ticket` settles it. Starting over is for a person to
+        // decide, after that.
+        let pending = human::ending(self.svc, &last)?.is_some_and(|e| !e.stopped_since);
+        if pending {
             return Ok(last);
         }
         self.run_again(&last)
@@ -463,7 +472,24 @@ impl Job<'_> {
             Some(node) => self.stopped_state(node),
             None => State::Implementing,
         };
-        self.block_for(&reason, answer).await
+        self.block_for(&reason, answer).await?;
+        Box::pin(self.block_if_rejected(run.id)).await
+    }
+
+    /// A person may have rejected the request while `block` waited on the
+    /// forge, before the ticket was saved as blocked: say why it stays
+    /// blocked now. The run ended, so unblocking starts a new run, from a
+    /// step state.
+    async fn block_if_rejected(&mut self, run: i64) -> Result<()> {
+        let ended = self.svc.store.run(run)?.filter(|r| !r.status.is_active());
+        if let Some(ended) = ended
+            && human::ending(self.svc, &ended)?.is_some_and(|e| e.rejected)
+        {
+            let why = ended.error.unwrap_or_default();
+            self.ticket.state = State::Implementing;
+            return self.block(&why).await;
+        }
+        Ok(())
     }
 
     /// Settle what the run waited for, as far as the ticket says it is over.
@@ -502,9 +528,8 @@ impl Job<'_> {
     }
 
     /// The run ended: so does the ticket, unless the run failed, which
-    /// stops it for a person. A run cancelled while the ticket goes on was
-    /// rejected by a person (the job was driving when they answered): that
-    /// stops the ticket for a person too, with the rejection as the reason.
+    /// stops it for a person. A run a person rejected stops the ticket for a
+    /// person too, with the rejection as the reason (`end_cancelled_run`).
     async fn end_ticket(&mut self, run: &Run) -> Result<()> {
         self.log(&format!(
             "workflow run {} ended: {}",
@@ -531,12 +556,14 @@ impl Job<'_> {
         }
     }
 
-    /// The run was cancelled. A cancelled ticket ends; otherwise a person
-    /// rejected an approval while the job drove the ticket, which stops it
-    /// for them, with the rejection as the reason.
+    /// The run was cancelled. A person who rejected a step stops the ticket
+    /// for a person, with the rejection as the reason; any other cancel
+    /// (the ticket's, or a `cancelled` end step) ends the ticket.
     async fn end_cancelled_run(&mut self, run: &Run) -> Result<()> {
         let stored = self.svc.store.get(self.ticket.id)?;
-        if stored.is_some_and(|t| t.state == State::Cancelled) {
+        let cancelled = stored.is_some_and(|t| t.state == State::Cancelled);
+        let rejected = human::ending(self.svc, run)?.is_some_and(|e| e.rejected);
+        if cancelled || !rejected {
             return Box::pin(self.end_cancelled()).await;
         }
         let why = run
