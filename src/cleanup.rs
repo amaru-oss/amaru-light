@@ -6,7 +6,7 @@ use crate::{
     db::Conflict,
     lifecycle::Services,
     ticket::{State, Ticket},
-    worktree::disk_usage,
+    worktree::{disk_usage, measure_usage},
 };
 use anyhow::Result;
 use serde::Serialize;
@@ -192,11 +192,15 @@ pub async fn survey(svc: &Services) -> Result<Vec<Worktree>> {
     Ok(all)
 }
 
-/// Walks over worktree files at once: more only make the disk seek.
+/// Walks over worktree files at once for [`measure`]: more only make the
+/// disk seek. `sweep` measures what it deletes outside this limit, so that
+/// a cleanup never waits behind the Disk page.
 static MEASURING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 /// The size in bytes of one worktree on disk; `None` when `path` is not one
-/// of the worktrees [`survey`] lists. It walks over every file, so it is
+/// of the worktrees [`survey`] lists, or is gone by the time its walk starts
+/// (a cleanup deleted it). A file that cannot be read fails the measure
+/// rather than giving a partial size. It walks over every file, so it is
 /// slow on large build trees: call it when asked, not on every poll.
 pub async fn measure(svc: &Services, path: &Path) -> Result<Option<u64>> {
     let known = svc
@@ -208,7 +212,12 @@ pub async fn measure(svc: &Services, path: &Path) -> Result<Option<u64>> {
         return Ok(None);
     }
     let measured = path.to_path_buf();
-    Ok(Some(walk(&MEASURING, move || disk_usage(&measured)).await?))
+    match walk(&MEASURING, move || measure_usage(&measured)).await? {
+        Ok(bytes) => Ok(Some(bytes)),
+        // Only the root reports `NotFound`: the worktree is gone.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("measuring {}", path.display()))),
+    }
 }
 
 /// Runs a blocking walk once `limit` has a permit for it. The permit goes

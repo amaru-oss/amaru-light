@@ -733,6 +733,15 @@ async fn measures_the_worktrees_listed_one_by_one() {
     let elsewhere = worktree.parent().unwrap().to_string_lossy().into_owned();
     let (status, _) = call(&app, get(&size_of(&elsewhere))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    // A part that cannot be read fails the measure: no partial size.
+    use std::os::unix::fs::PermissionsExt;
+    let locked = worktree.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (status, body) = call(&app, get(&size_of(&path))).await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(body.get("bytes").is_none());
 }
 
 #[tokio::test]

@@ -33,9 +33,10 @@ export function useWorktreeSizes(worktrees: readonly Worktree[]): Sizes {
 }
 
 /**
- * The bytes known of some worktrees, and whether some are not known: still
- * being measured, or failed (a failed re-measure keeps its old bytes, which
- * no longer count).
+ * A lower bound on the bytes of some worktrees, and whether it is only a
+ * bound. Only sizes measured and settled count: a size being measured again
+ * may have shrunk since (a `cargo clean`), and a failed one is not known, so
+ * their old bytes would overstate "at least".
  */
 export function total(ws: readonly Worktree[], sizes: Sizes): { bytes: number; partial: boolean } {
   let bytes = 0
@@ -43,9 +44,14 @@ export function total(ws: readonly Worktree[], sizes: Sizes): { bytes: number; p
   for (const w of ws) {
     const b = sizes.bytes.get(w.path)
     if (b === undefined || sizes.pending.has(w.path) || sizes.failed.has(w.path)) partial = true
-    if (!sizes.failed.has(w.path)) bytes += b ?? 0
+    else bytes += b
   }
   return { bytes, partial }
+}
+
+/** How many of these worktrees are measured (or failed), out of how many. */
+export function progress(ws: readonly Worktree[], sizes: Sizes): { done: number; of: number } {
+  return { done: ws.filter((w) => !sizes.pending.has(w.path)).length, of: ws.length }
 }
 
 /** Whether some of these worktrees are being measured now. */

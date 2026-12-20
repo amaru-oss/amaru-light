@@ -35,7 +35,7 @@ import type { Worktree, WorktreeUsage } from '@/lib/api/types'
 import { plural, size } from '@/lib/format'
 import { stateLabel } from '@/lib/tickets'
 import { SizeValue } from './size-value'
-import { bySize, measuring, type Sizes, total, useWorktreeSizes } from './sizes'
+import { bySize, measuring, progress, type Sizes, total, useWorktreeSizes } from './sizes'
 
 export const USAGE: Record<WorktreeUsage, { label: string; tone: 'info' | 'warning' | 'muted' }> = {
   active: { label: 'In use', tone: 'info' },
@@ -267,15 +267,19 @@ function Retention() {
 /** How far the measuring has gone, while worktrees are still being measured. */
 function Measuring({ done, of }: { done: number; of: number }) {
   return (
-    <output className="flex flex-col gap-2">
-      <p className="flex items-center gap-2 text-body-sm text-muted-foreground">
-        <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+    <div className="flex flex-col gap-2">
+      {/* Announced once: a count that changes with every size would be read out each time. */}
+      <output className="sr-only">
+        Measuring the sizes of {plural(of, 'worktree', 'worktrees')}.
+      </output>
+      <p className="flex items-center gap-2 text-body-sm text-muted-foreground" aria-hidden="true">
+        <LoaderCircle className="size-4 animate-spin" />
         Measuring the worktrees: {done} of {of}. Sizes appear as they come in.
       </p>
       <div className="h-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-        <Bar share={done / Math.max(1, of)} className="h-full bg-primary transition-[width]" />
+        <Bar share={done / Math.max(1, of)} className="h-full bg-primary" />
       </div>
-    </output>
+    </div>
   )
 }
 
@@ -349,7 +353,7 @@ export function DiskPage() {
           ) : null}
           <CleanCard leftover={leftover} blocked={blocked} sizes={sizes} />
           <Retention />
-          {inProgress ? <Measuring done={all.length - sizes.pending.size} of={all.length} /> : null}
+          {inProgress ? <Measuring {...progress(all, sizes)} /> : null}
           {all.length ? (
             <WorktreeTable worktrees={all} sizes={sizes} />
           ) : (
