@@ -1616,14 +1616,24 @@ impl Settings {
         Ok(())
     }
 
-    /// Check a project against these settings' runtimes.
+    /// Check a project against these settings' runtimes. A profile is left
+    /// for the store to check, as `effort_agents` are (see
+    /// `validate_effort`): these settings cannot read it.
     pub fn validate_project(&self, project: &ProjectSettings) -> Result<()> {
         let repo = &project.repo;
         validate_repos(project)?;
-        self.agent(&project.agent)?;
+        if !project.agent.starts_with(crate::agents::PROFILE_PREFIX) {
+            self.agent(&project.agent)?;
+        }
         if project.review.self_review == SelfReview::OtherAgent {
-            let reviewer = project.review.reviewer_agent.as_deref();
-            self.agent(reviewer.context("review.reviewer_agent is required for other_agent")?)?;
+            let reviewer = project
+                .review
+                .reviewer_agent
+                .as_deref()
+                .context("review.reviewer_agent is required for other_agent")?;
+            if !reviewer.starts_with(crate::agents::PROFILE_PREFIX) {
+                self.agent(reviewer)?;
+            }
         }
         self.validate_effort(project)?;
         if let Some(jira) = &project.jira {
@@ -2005,6 +2015,27 @@ mod tests {
             .is_err()
         );
         assert!(load(DAEMON, "repo: me/demo\nagent: claude\n").is_err());
+    }
+
+    #[test]
+    fn a_fallback_or_reviewer_profile_is_not_checked_against_the_daemon_file() {
+        // These settings cannot read the database, so a profile is left for
+        // the store to check, as `effort_agents` already are.
+        let agent = "repo: me/demo\nagent: profile:eng\nintake: {labels: [a]}\n";
+        let project = load(DAEMON, agent).unwrap().projects.remove(0);
+        assert_eq!(project.agent, "profile:eng");
+
+        let daemon = DAEMON.replace(
+            "  claude:\n    driver: claude\n    command: claude\n",
+            "  claude:\n    driver: claude\n    command: claude\n  other:\n    driver: claude\n    command: other\n",
+        );
+        let reviewer =
+            format!("{PROJECT}review:\n  self: other_agent\n  reviewer_agent: profile:eng\n");
+        let project = load(&daemon, &reviewer).unwrap().projects.remove(0);
+        assert_eq!(
+            project.review.reviewer_agent.as_deref(),
+            Some("profile:eng")
+        );
     }
 
     #[test]
