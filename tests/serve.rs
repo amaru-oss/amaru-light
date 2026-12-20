@@ -2766,12 +2766,22 @@ async fn open_approval(world: &World) -> Value {
     open[0].clone()
 }
 
-/// `a` ran, and the issue says how to answer the approval.
-fn asked_for_approval(world: &World, number: u64) {
-    let item = world.hub.item("me/app", number).unwrap();
-    let asked = bot_comments(&item).last().unwrap().to_owned();
+/// `a` ran, and the issue says how to answer the approval. The ticket is
+/// saved as blocked before the comment is posted: wait for the comment.
+async fn asked_for_approval(world: &World, number: u64) {
     let how = "Approve or reject it on the web page";
-    assert!(asked.contains(how), "{asked}");
+    let asked = |w: &World| {
+        let item = w.hub.item("me/app", number).unwrap();
+        bot_comments(&item)
+            .find(|c| c.contains(how))
+            .map(str::to_owned)
+    };
+    world
+        .until("the issue says how to answer the approval", |w| {
+            asked(w).is_some()
+        })
+        .await;
+    let asked = asked(world).unwrap();
     assert!(!asked.contains("Remove the"), "{asked}");
     assert_eq!(step_turns(world).len(), 1);
 }
@@ -2785,7 +2795,7 @@ async fn a_reviewer_comment_does_not_approve_a_workflow_step() {
     let labelled = issue("Add a feature", &["amaru"]);
     let number = world.hub.open_issue("me/app", labelled).unwrap();
     let ticket = world.wait_for(number, "BLOCKED").await;
-    asked_for_approval(&world, number);
+    asked_for_approval(&world, number).await;
 
     // The reviewer answers on the issue: that is guidance, not an approval.
     let reply = "Not yet: rename this first";
