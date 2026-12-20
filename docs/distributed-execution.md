@@ -14,6 +14,7 @@ Keep these concepts separate:
 - **Execution Host:** a machine/process endpoint on which an Assignment can run. Runtime has a local host and may connect to remote Environment Workers.
 - **Container:** an execution strategy managed by a Host. A container is not a Host; one Host can manage many containers.
 - **Environment Worker:** an optional remote Execution Host connected to one Runtime. It does not run its own scheduler, workflow engine or ticket lifecycle.
+- **Agent Runtime / Agent Driver:** an agent CLI/backend such as Claude Code, Codex or OpenCode. It runs inside the execution environment; it is not the Amaru Runtime product.
 
 ## 2. Container-first execution is the default
 
