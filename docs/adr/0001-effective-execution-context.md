@@ -1,0 +1,215 @@
+# ADR 0001: Effective Execution Context
+
+- **Status:** Proposed
+- **Date:** 2026-12-20
+- **Related:** #409, #411, #412, #413, #415, #416, #317, #342, #365
+
+## Context
+
+Amaru Light has several independent inputs to an agent turn: project and ticket agent selection, workflow Agent-step configuration, Runtimes, Accounts, Profiles, Roles, Resources, MCP servers, and resumable CLI sessions.
+
+These inputs do not yet form one explicit contract:
+
+- A Profile binds a Runtime, Model, Account, Role, Resources and MCP servers.
+- A Runtime agent key runs with daemon-configured Runtime settings and its default sign-in; it currently has no database-managed Role/Resource/MCP composition.
+- Workflow Agent steps can select a Runtime or Profile, but cannot independently select a Role or narrow Resources and MCP servers.
+- Session pinning preserves Runtime, Account and Model for a Profile-backed session, while other Profile and Role settings may be read again on a later turn.
+- With Wanaku enabled, a shared namespace currently exposes enabled HTTP servers through one gateway entry. Role/Profile links therefore do not provide per-agent isolation in that mode.
+
+This ADR defines the target contract and separates configuration precedence from non-overridable security policy.
+
+## Decision
+
+The Engine resolves one immutable **Effective Execution Context** for every agent turn. This is the sole input to agent setup, prompt/resource delivery, MCP selection, session handling and execution observability.
+
+The context has independent dimensions:
+
+| Dimension | Meaning |
+|---|---|
+| Runtime | CLI/backend and its capabilities |
+| Model | Model identifier and supported reasoning settings |
+| Account | Provider identity and credential boundary |
+| Role | Responsibility, boundaries, expected outcomes and evaluation criteria |
+| Profile | Reusable configuration bundle, not an authority boundary |
+| Resources | Versioned instructions, skills, playbooks and knowledge available to the turn |
+| MCP servers | Tools exposed to the turn |
+| Step contract | Task-specific objective, scope, constraints, outputs and completion criteria |
+
+The resolver records requested inputs and the effective result. A component is not considered applied merely because it was selected.
+
+### 1. Selection precedence
+
+Resolve each dimension independently, from highest to lowest:
+
+1. **Hard security/platform policy** — always constrains the result and cannot be overridden.
+2. **Explicit workflow Agent-step binding** — may select Runtime/Profile and Role, and narrow Resources/MCP servers.
+3. **Explicit ticket-level override** — applies when the workflow step does not bind that dimension.
+4. **Project defaults** — the project's configured agent and other defaults.
+5. **Profile composition** — when selected, supplies Runtime, Model, Account, Role and resource/MCP composition.
+6. **Runtime/provider defaults** — daemon configuration and CLI defaults.
+
+A Profile is a bundle of defaults, not an indivisible execution identity. A workflow step may select a Role independently of a Profile. Selecting a Role must not silently change Runtime, Model or Account.
+
+An omitted binding means **inherit the next applicable source**. An explicit empty Resource or MCP allowlist means **none**, not inherit. This distinction must survive serialization, API validation and UI editing.
+
+An invalid or unavailable explicit higher-precedence reference fails resolution with an actionable reason; it must not silently fall back to a less constrained configuration.
+
+### 2. Profile and Role composition
+
+A Profile selects a Runtime, optional Model, optional Account, a Role, and project-aware Resource/MCP additions or exclusions.
+
+The Role supplies baseline responsibilities and its declared Resource/MCP links. Profile entries may add to that baseline or turn an inherited item off, including for one project.
+
+Role selection is independent from execution backend selection:
+
+- A Runtime can execute with a separately selected Role without requiring a Profile.
+- A Profile supplies its Role unless a higher-precedence explicit Role binding overrides it.
+- No Role is valid and must be represented explicitly.
+- Role instructions describe responsibilities and boundaries; they do not grant permissions or authorize Engine transitions.
+
+Profiles must not become the only way to compose a Role with a Runtime/Account. This avoids creating a Profile for every role/runtime/account combination.
+
+### 3. Resource and MCP narrowing
+
+The Role and Profile determine the candidate set. An explicit workflow-step allowlist can only reduce it:
+
+**effective set = candidate set ∩ step allowlist**
+
+An explicit empty allowlist produces an empty set. A step cannot add an item that is not already available through the selected Role/Profile and project scope.
+
+Resource availability is not equivalent to delivery. The resolver records selected Resource versions; the delivery layer records which were actually loaded or delivered. Knowledge resources may be read on demand; instruction and playbook resources may be injected according to their kind.
+
+MCP narrowing must be enforced at the actual tool boundary. Filtering only gateway configuration is insufficient when a shared gateway exposes a broader namespace. Until Wanaku supports enforceable per-profile/per-turn namespaces or tool allowlists, Amaru must report this limitation explicitly and must not claim that Role/Profile or step-level MCP narrowing is enforced through the shared gateway. This is a capability limitation, not a reason to weaken policy silently.
+
+### 4. Session pinning and reproducibility
+
+A resumable CLI session must continue in the execution environment in which it was created. Pin at least:
+
+- Runtime identity and relevant driver configuration identity;
+- Account identity, including the Runtime's default sign-in identity;
+- Model identity;
+- Profile, Role and Resource version references used to construct the session context;
+- Workflow version and Agent-step binding snapshot for workflow sessions.
+
+A later change to project defaults or Profile configuration must not move an existing session to another Runtime, Account or Model, nor silently replace the Role/Resource versions defining its context. A new session uses newly resolved configuration.
+
+Reasoning effort is a separate execution parameter. It may follow the current Profile setting on resume only if the driver/runtime guarantees that changing it does not invalidate or alter the identity of the resumable session; otherwise it must be pinned too. Document actual driver behavior rather than assuming it.
+
+If a pinned reference is unavailable, explain that the session cannot be resumed reproducibly and use the existing fresh-session/context-pack recovery path where safe. Never silently substitute a different identity or newer version.
+
+### 5. Legacy engineer prompt
+
+The legacy prompts/role.md engineer prompt is a built-in lifecycle prompt, not a database Role and not a permission system.
+
+It remains a compatibility layer for the classic lifecycle until an explicit migration decision is made. It must not be merged implicitly into database Roles or create competing Role definitions. The resolver/event record identifies whether a database Role, the legacy engineer prompt, both under an explicitly documented composition rule, or neither was used.
+
+The preferred long-term direction is to express reusable responsibilities through database Roles and keep lifecycle prompts focused on the operation being performed. Removing the legacy prompt is a separate compatibility change and is not implied by this ADR.
+
+### 6. Security invariants
+
+These are hard constraints and are never overridden by project, ticket, workflow, Profile or Role configuration:
+
+- Account/project authorization, including account project allowlists and own_accounts_only.
+- Project/repository scope and configured source-control identity.
+- Secret access and secret-name restrictions.
+- Prompt-guard screening of untrusted external content.
+- Runtime/driver capability constraints.
+- MCP server and tool authorization enforced at the actual execution boundary.
+- Engine ownership of ticket lifecycle, retries, approvals, workflow transitions, publishing and other side effects.
+
+A Role may say that an agent should request approval; it cannot grant approval authority. A workflow contract may describe intended work; it cannot expand account permissions or bypass Engine validation.
+
+A resolution or enforcement failure fails closed for the affected capability. The Engine may continue without an optional Resource/MCP server only when policy explicitly allows omission and the omission is recorded.
+
+### 7. Observability contract
+
+Every agent turn, including Runtime-only turns, emits a structured effective-context record. For each dimension/component, distinguish:
+
+- requested;
+- selected;
+- applied/delivered;
+- excluded (with reason);
+- unavailable (with reason);
+- denied by policy (with reason).
+
+Record stable identifiers and versions, never secret values or credential material. The record must explain why a turn used a particular Runtime, Account, Role, Resource set and MCP set, and support reproduction where version pinning permits it.
+
+## Worked examples
+
+### Example A: Runtime-only classic ticket
+
+- Project default agent is the Claude Runtime.
+- No ticket override or workflow Agent-step binding exists.
+- The Engine selects that Runtime and its default sign-in.
+- No database Profile or Role is selected; database-managed Resources/MCP composition is absent unless an explicit supported binding is added later.
+- Hard account/project, repository and prompt-guard policies still apply.
+- The context record explicitly states that Profile, Role, database Resources and database MCP composition were not selected.
+
+### Example B: Profile-backed classic ticket
+
+- Project default agent is a Senior Engineer Profile.
+- The Profile selects Runtime, Model, Account and Role.
+- Role Resources/MCP servers form the baseline; Profile project-specific entries add or exclude items.
+- Account authorization is checked before the agent starts.
+- The session pins Runtime, Account, Model and the versions of context artifacts used.
+- A later Profile edit affects a new session, not the already pinned session.
+
+### Example C: Role-aware workflow step
+
+- The ticket's selected agent is a general-engineering Profile.
+- A workflow Agent step explicitly selects the Code Reviewer Role and allows only the review playbook and repository-specific review instructions.
+- The step inherits Profile Runtime, Model and Account; it does not need a new Profile.
+- The Resource allowlist intersects with the Role/Profile candidate set and cannot introduce an out-of-scope Resource.
+- The MCP allowlist is enforced by the gateway/transport, not merely represented in the UI. If the gateway cannot enforce it, the system reports the limitation and refuses to claim isolation.
+- The run pins workflow and context artifact versions.
+
+## Consequences
+
+### Positive
+
+- Runtime, identity, responsibility and task scope become independent concepts.
+- Workflow steps can be narrowly scoped without Profile proliferation.
+- Runtime-only execution remains supported and auditable.
+- Session behavior becomes explainable and reproducible.
+- Security boundaries remain outside the agent's authority.
+
+### Costs and migration
+
+- The Engine needs one resolver shared by classic and workflow execution.
+- Profile, Role and Resource version references need persistence and migration work.
+- Workflow Agent-step schema and UI need explicit inherit/none/allowlist semantics.
+- MCP narrowing requires enforcement support in Wanaku or an equivalent per-turn tool boundary.
+- Existing Runtime-only projects and workflow JSON must retain current behavior when new bindings are absent.
+
+## Implementation sequence
+
+1. Land this ADR and use it as the source of truth for #411, #412, #413 and #416.
+2. Define the persisted Effective Execution Context and session snapshot/version references.
+3. Implement one resolver for classic and workflow agent turns, including Runtime-only turns.
+4. Add backwards-compatible Agent-step bindings with explicit omission versus empty semantics.
+5. Enforce Resource/MCP narrowing at delivery and tool-execution boundaries; document unsupported gateway modes.
+6. Expose resolved/applied context and omission reasons in run monitoring.
+7. Update architecture and user documentation; assess migration/removal of the legacy engineer prompt separately.
+
+## Open decisions
+
+Maintainer confirmation is required before marking this ADR Accepted:
+
+- Whether reasoning effort is pinned per session for every supported driver, or may follow the Profile on resume where proven safe.
+- Whether prompts/role.md is retained as a lifecycle prompt or deprecated after database Roles cover its intended responsibilities.
+- Whether MCP narrowing is implemented first through Wanaku namespaces, per-tool allowlists, or a direct per-turn server configuration path. Any option must enforce the boundary at execution time.
+- Whether the first implementation snapshots full context payloads or stores immutable version references plus a content hash. The latter is preferred if every referenced version is retained and retrievable.
+
+## References
+
+- #409 — Make effective execution context explicit and composable
+- #411 — Resolve and record effective context for every agent turn
+- #412 — Enforce per-step Resource and MCP narrowing
+- #413 — Configure and inspect role-aware workflow steps
+- #415 — Define effective execution context and resolution precedence
+- #416 — Add backwards-compatible execution-context bindings to Agent steps
+- #317 — MCP server project/tool restrictions
+- #342 — Semantic role and capability selection
+- #365 — MCP gateway behavior
+- src/agents.rs, src/lifecycle/resolve.rs, src/lifecycle/turn.rs, src/lifecycle/mcp.rs, src/workflow/model.rs
+- docs/architecture.md and docs/configuration-architecture.md
