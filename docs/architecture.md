@@ -117,7 +117,7 @@ running job keeps the one it started with. `SIGHUP` reads the file again. See
 
 ### Distributed execution (target)
 
-The current daemon runs work locally; the target keeps Runtime as the coordinator and extends the existing local container execution model to optional remote Environment Workers. Containerized execution remains the default on local and remote Hosts, with Podman preferred and Docker supported as an alternative. A container is an execution strategy, not a Host. Remote Workers are added only when a workload needs capabilities unavailable locally; they do not own scheduling or ticket lifecycle. This is a target architecture, not a claim that distributed Workers are already shipped. See [distributed execution](distributed-execution.md) and [Epic #270](https://github.com/amaru-oss/amaru-light/issues/270).
+The current daemon spawns agent CLI child processes locally; the target keeps Runtime as the coordinator and migrates each Assignment to container execution, extending the same provider/strategy contract to optional remote Environment Workers. Podman is preferred and Docker is supported as an alternative. A container is an execution strategy, not a Host. Remote Workers are added only when a workload needs capabilities unavailable locally; they do not own scheduling or ticket lifecycle. This is a target architecture, not a claim that distributed Workers are already shipped. See [distributed execution](distributed-execution.md) and [Epic #270](https://github.com/amaru-oss/amaru-light/issues/270).
 
 ### Agent drivers
 
