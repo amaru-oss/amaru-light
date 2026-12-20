@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     ACCOUNT_PROJECTS,
     MCP_SERVERS,
     PROFILE_REASONING,
+    SESSION_TOTALS,
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -233,6 +234,16 @@ const PROFILE_REASONING: &str = "
 ALTER TABLE profiles ADD COLUMN reasoning_effort TEXT;
 ";
 
+/// The session a cost row belongs to and the running totals the CLI
+/// reported for it, so that a resumed turn records only its own share.
+/// Rows saved before this have no session.
+const SESSION_TOTALS: &str = "
+ALTER TABLE session_costs ADD COLUMN session_id TEXT;
+ALTER TABLE session_costs ADD COLUMN session_cost_usd REAL;
+ALTER TABLE session_costs ADD COLUMN session_api_ms INTEGER;
+CREATE INDEX session_costs_session ON session_costs (session_id);
+";
+
 /// Bring the schema up to date.
 pub fn migrate(conn: &Connection) -> Result<()> {
     let applied: usize = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -251,4 +262,51 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 /// How many migrations exist: the version of an up-to-date database.
 pub const fn latest() -> usize {
     MIGRATIONS.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MIGRATIONS;
+    use crate::db::Store;
+    use rusqlite::Connection;
+
+    /// A database at version 9 with one ticket and one cost row.
+    fn version_9(path: &std::path::Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(super::super::SCHEMA).unwrap();
+        for sql in &MIGRATIONS[..9] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch("PRAGMA user_version = 9;").unwrap();
+        conn.execute(
+            "INSERT INTO tickets (repo, number, state, data, created_at, updated_at)
+             VALUES ('me/a', 1, 'QUEUED', '{}', 'x', 'x')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_costs (ticket_id, repo, runtime, cost_usd,
+                                        duration_secs, created_at)
+             VALUES (1, 'me/a', 'claude', 0.5, 12, 'x')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn keeps_cost_rows_from_before_session_totals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        version_9(&path);
+        let store = Store::open(&path).unwrap();
+        let costs = store.ticket_costs(1).unwrap();
+        assert_eq!(
+            costs.iter().map(|c| c.cost_usd).collect::<Vec<_>>(),
+            [Some(0.5)]
+        );
+        let session: Option<String> = store
+            .with(|c| Ok(c.query_row("SELECT session_id FROM session_costs", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(session, None);
+    }
 }
