@@ -10,10 +10,10 @@ Amaru Light has several independent inputs to an agent turn: project and ticket 
 
 These inputs do not yet form one explicit contract:
 
-- A Profile binds a Runtime, Model, Account, Role, Resources and MCP servers.
-- A Runtime agent key runs with daemon-configured Runtime settings and its default sign-in; it currently has no database-managed Role/Resource/MCP composition.
-- Workflow Agent steps can select a Runtime or Profile, but cannot independently select a Role or narrow Resources and MCP servers.
-- Session pinning preserves Runtime, Account and Model for a Profile-backed session, while other Profile and Role settings may be read again on a later turn.
+- A Profile binds a Agent Runtime, Model, Account, Role, Resources and MCP servers.
+- A Agent Runtime agent key runs with daemon-configured Agent Runtime settings and its default sign-in; it currently has no database-managed Role/Resource/MCP composition.
+- Workflow Agent steps can select a Agent Runtime or Profile, but cannot independently select a Role or narrow Resources and MCP servers.
+- Session pinning preserves Agent Runtime, Account and Model for a Profile-backed session, while other Profile and Role settings may be read again on a later turn.
 - With Wanaku enabled, a shared namespace currently exposes enabled HTTP servers through one gateway entry. Role/Profile links therefore do not provide per-agent isolation in that mode.
 
 This ADR defines the target contract and separates configuration precedence from non-overridable security policy.
@@ -26,7 +26,7 @@ The context has independent dimensions:
 
 | Dimension | Meaning |
 |---|---|
-| Runtime | CLI/backend and its capabilities |
+| Agent Runtime | CLI/backend and its capabilities |
 | Model | Model identifier and supported reasoning settings |
 | Account | Provider identity and credential boundary |
 | Role | Responsibility, boundaries, expected outcomes and evaluation criteria |
@@ -42,13 +42,13 @@ The resolver records requested inputs and the effective result. A component is n
 Resolve each dimension independently, from highest to lowest:
 
 1. **Hard security/platform policy** — always constrains the result and cannot be overridden.
-2. **Explicit workflow Agent-step binding** — may select Runtime/Profile and Role, and narrow Resources/MCP servers.
+2. **Explicit workflow Agent-step binding** — may select Agent Runtime/Profile and Role, and narrow Resources/MCP servers.
 3. **Explicit ticket-level override** — applies when the workflow step does not bind that dimension.
 4. **Project defaults** — the project's configured agent and other defaults.
-5. **Profile composition** — when selected, supplies Runtime, Model, Account, Role and resource/MCP composition.
-6. **Runtime/provider defaults** — daemon configuration and CLI defaults.
+5. **Profile composition** — when selected, supplies Agent Runtime, Model, Account, Role and resource/MCP composition.
+6. **Agent Runtime/provider defaults** — daemon configuration and CLI defaults.
 
-A Profile is a bundle of defaults, not an indivisible execution identity. A workflow step may select a Role independently of a Profile. Selecting a Role must not silently change Runtime, Model or Account.
+A Profile is a bundle of defaults, not an indivisible execution identity. A workflow step may select a Role independently of a Profile. Selecting a Role must not silently change Agent Runtime, Model or Account.
 
 An omitted binding means **inherit the next applicable source**. An explicit empty Resource or MCP allowlist means **none**, not inherit. This distinction must survive serialization, API validation and UI editing.
 
@@ -56,18 +56,18 @@ An invalid or unavailable explicit higher-precedence reference fails resolution 
 
 ### 2. Profile and Role composition
 
-A Profile selects a Runtime, optional Model, optional Account, a Role, and project-aware Resource/MCP additions or exclusions.
+A Profile selects a Agent Runtime, optional Model, optional Account, a Role, and project-aware Resource/MCP additions or exclusions.
 
 The Role supplies baseline responsibilities and its declared Resource/MCP links. Profile entries may add to that baseline or turn an inherited item off, including for one project.
 
 Role selection is independent from execution backend selection:
 
-- A Runtime can execute with a separately selected Role without requiring a Profile.
+- A Agent Runtime can execute with a separately selected Role without requiring a Profile.
 - A Profile supplies its Role unless a higher-precedence explicit Role binding overrides it.
 - No Role is valid and must be represented explicitly.
 - Role instructions describe responsibilities and boundaries; they do not grant permissions or authorize Engine transitions.
 
-Profiles must not become the only way to compose a Role with a Runtime/Account. This avoids creating a Profile for every role/runtime/account combination.
+Profiles must not become the only way to compose a Role with a Agent Runtime/Account. This avoids creating a Profile for every role/runtime/account combination.
 
 ### 3. Resource and MCP narrowing
 
@@ -85,13 +85,13 @@ MCP narrowing must be enforced at the actual tool boundary. Filtering only gatew
 
 A resumable CLI session must continue in the execution environment in which it was created. Pin at least:
 
-- Runtime identity and relevant driver configuration identity;
-- Account identity, including the Runtime's default sign-in identity;
+- Agent Runtime identity and relevant driver configuration identity;
+- Account identity, including the Agent Runtime's default sign-in identity;
 - Model identity;
 - Profile, Role and Resource version references used to construct the session context;
 - Workflow version and Agent-step binding snapshot for workflow sessions.
 
-A later change to project defaults or Profile configuration must not move an existing session to another Runtime, Account or Model, nor silently replace the Role/Resource versions defining its context. A new session uses newly resolved configuration.
+A later change to project defaults or Profile configuration must not move an existing session to another Agent Runtime, Account or Model, nor silently replace the Role/Resource versions defining its context. A new session uses newly resolved configuration.
 
 Reasoning effort is a separate execution parameter. It may follow the current Profile setting on resume only if the driver/runtime guarantees that changing it does not invalidate or alter the identity of the resumable session; otherwise it must be pinned too. Document actual driver behavior rather than assuming it.
 
@@ -113,7 +113,7 @@ These are hard constraints and are never overridden by project, ticket, workflow
 - Project/repository scope and configured source-control identity.
 - Secret access and secret-name restrictions.
 - Prompt-guard screening of untrusted external content.
-- Runtime/driver capability constraints.
+- Agent Runtime/driver capability constraints.
 - MCP server and tool authorization enforced at the actual execution boundary.
 - Engine ownership of ticket lifecycle, retries, approvals, workflow transitions, publishing and other side effects.
 
@@ -123,7 +123,7 @@ A resolution or enforcement failure fails closed for the affected capability. Th
 
 ### 7. Observability contract
 
-Every agent turn, including Runtime-only turns, emits a structured effective-context record. For each dimension/component, distinguish:
+Every agent turn, including Agent Runtime-only turns, emits a structured effective-context record. For each dimension/component, distinguish:
 
 - requested;
 - selected;
@@ -132,15 +132,15 @@ Every agent turn, including Runtime-only turns, emits a structured effective-con
 - unavailable (with reason);
 - denied by policy (with reason).
 
-Record stable identifiers and versions, never secret values or credential material. The record must explain why a turn used a particular Runtime, Account, Role, Resource set and MCP set, and support reproduction where version pinning permits it.
+Record stable identifiers and versions, never secret values or credential material. The record must explain why a turn used a particular Agent Runtime, Account, Role, Resource set and MCP set, and support reproduction where version pinning permits it.
 
 ## Worked examples
 
-### Example A: Runtime-only classic ticket
+### Example A: Agent Runtime-only classic ticket
 
-- Project default agent is the Claude Runtime.
+- Project default agent is the Claude Agent Runtime.
 - No ticket override or workflow Agent-step binding exists.
-- The Engine selects that Runtime and its default sign-in.
+- The Engine selects that Agent Runtime and its default sign-in.
 - No database Profile or Role is selected; database-managed Resources/MCP composition is absent unless an explicit supported binding is added later.
 - Hard account/project, repository and prompt-guard policies still apply.
 - The context record explicitly states that Profile, Role, database Resources and database MCP composition were not selected.
@@ -148,17 +148,17 @@ Record stable identifiers and versions, never secret values or credential materi
 ### Example B: Profile-backed classic ticket
 
 - Project default agent is a Senior Engineer Profile.
-- The Profile selects Runtime, Model, Account and Role.
+- The Profile selects Agent Runtime, Model, Account and Role.
 - Role Resources/MCP servers form the baseline; Profile project-specific entries add or exclude items.
 - Account authorization is checked before the agent starts.
-- The session pins Runtime, Account, Model and the versions of context artifacts used.
+- The session pins Agent Runtime, Account, Model and the versions of context artifacts used.
 - A later Profile edit affects a new session, not the already pinned session.
 
 ### Example C: Role-aware workflow step
 
 - The ticket's selected agent is a general-engineering Profile.
 - A workflow Agent step explicitly selects the Code Reviewer Role and allows only the review playbook and repository-specific review instructions.
-- The step inherits Profile Runtime, Model and Account; it does not need a new Profile.
+- The step inherits Profile Agent Runtime, Model and Account; it does not need a new Profile.
 - The Resource allowlist intersects with the Role/Profile candidate set and cannot introduce an out-of-scope Resource.
 - The MCP allowlist is enforced by the gateway/transport, not merely represented in the UI. If the gateway cannot enforce it, the system reports the limitation and refuses to claim isolation.
 - The run pins workflow and context artifact versions.
@@ -167,9 +167,9 @@ Record stable identifiers and versions, never secret values or credential materi
 
 ### Positive
 
-- Runtime, identity, responsibility and task scope become independent concepts.
+- Agent Runtime, identity, responsibility and task scope become independent concepts.
 - Workflow steps can be narrowly scoped without Profile proliferation.
-- Runtime-only execution remains supported and auditable.
+- Agent Runtime-only execution remains supported and auditable.
 - Session behavior becomes explainable and reproducible.
 - Security boundaries remain outside the agent's authority.
 
@@ -179,13 +179,13 @@ Record stable identifiers and versions, never secret values or credential materi
 - Profile, Role and Resource version references need persistence and migration work.
 - Workflow Agent-step schema and UI need explicit inherit/none/allowlist semantics.
 - MCP narrowing requires enforcement support in Wanaku or an equivalent per-turn tool boundary.
-- Existing Runtime-only projects and workflow JSON must retain current behavior when new bindings are absent.
+- Existing Agent Runtime-only projects and workflow JSON must retain current behavior when new bindings are absent.
 
 ## Implementation sequence
 
 1. Land this ADR and use it as the source of truth for #411, #412, #413 and #416.
 2. Define the persisted Effective Execution Context and session snapshot/version references.
-3. Implement one resolver for classic and workflow agent turns, including Runtime-only turns.
+3. Implement one resolver for classic and workflow agent turns, including Agent Runtime-only turns.
 4. Add backwards-compatible Agent-step bindings with explicit omission versus empty semantics.
 5. Enforce Resource/MCP narrowing at delivery and tool-execution boundaries; document unsupported gateway modes.
 6. Expose resolved/applied context and omission reasons in run monitoring.
