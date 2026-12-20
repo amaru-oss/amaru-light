@@ -6,12 +6,12 @@
 
 ## Context
 
-Amaru Light has several independent inputs to an agent turn: project and ticket agent selection, workflow Agent-step configuration, Runtimes, Accounts, Profiles, Roles, Resources, MCP servers, and resumable CLI sessions.
+Amaru Light has several independent inputs to an agent turn: project and ticket agent selection, workflow Agent-step configuration, Agent Runtimes, Accounts, Profiles, Roles, Resources, MCP servers, and resumable CLI sessions.
 
 These inputs do not yet form one explicit contract:
 
-- A Profile binds a Agent Runtime, Model, Account, Role, Resources and MCP servers.
-- A Agent Runtime agent key runs with daemon-configured Agent Runtime settings and its default sign-in; it currently has no database-managed Role/Resource/MCP composition.
+- A Profile binds an Agent Runtime, Model, Account, Role, Resources and MCP servers.
+- An Agent Runtime key runs with daemon-configured Agent Runtime settings and its default sign-in; it currently has no database-managed Role/Resource/MCP composition.
 - Workflow Agent steps can select a Agent Runtime or Profile, but cannot independently select a Role or narrow Resources and MCP servers.
 - Session pinning preserves Agent Runtime, Account and Model for a Profile-backed session, while other Profile and Role settings may be read again on a later turn.
 - With Wanaku enabled, a shared namespace currently exposes enabled HTTP servers through one gateway entry. Role/Profile links therefore do not provide per-agent isolation in that mode.
