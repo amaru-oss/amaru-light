@@ -1296,6 +1296,30 @@ async fn profiles_are_offered_as_agents_and_kept_while_used() {
     );
 }
 
+#[tokio::test]
+async fn a_project_may_be_saved_with_a_profile_as_its_fallback_agent() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let spec = r#"{"name":"Rev","role":"code-reviewer","runtime":"claude"}"#;
+    send(&app, "/api/profiles", spec).await;
+    let web = r#"{"repo":"me/web","agent":"profile:rev","intake":{"labels":["amaru"]}}"#;
+    let (status, body) = send(&app, "/api/projects", web).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, info) = call(&app, get("/api/info")).await;
+    let saved = info["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["repo"] == "me/web")
+        .unwrap();
+    assert_eq!(saved["agent"], "profile:rev");
+    // A profile that does not exist is refused, like `choose_agent` refuses it.
+    let gone = r#"{"repo":"me/other","agent":"profile:nope","intake":{"labels":["amaru"]}}"#;
+    let (status, body) = send(&app, "/api/projects", gone).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("profile:nope"), "{body}");
+}
+
 /// Rename a table behind the store's back, so that reading it fails.
 fn break_table(fake: &Fake, table: &str) {
     let db = fake.svc.settings.state_dir().join("amaru.db");
