@@ -119,6 +119,8 @@ running job keeps the one it started with. `SIGHUP` reads the file again. See
 
 The current daemon spawns agent CLI child processes locally; the target keeps Runtime as the coordinator and migrates each Assignment to container execution, extending the same provider/strategy contract to optional remote Environment Workers. Podman is preferred and Docker is supported as an alternative. A container is an execution strategy, not a Host. Remote Workers are added only when a workload needs capabilities unavailable locally; they do not own scheduling or ticket lifecycle. This is a target architecture, not a claim that distributed Workers are already shipped. See [distributed execution](distributed-execution.md) and [Epic #270](https://github.com/amaru-oss/amaru-light/issues/270).
 
+Terminology: the existing configuration/schema field `runtime` refers to an agent CLI/backend. In architecture prose and new contracts, call that an **Agent Runtime** or **Agent Driver** and reserve **Amaru Runtime** / **Runtime** for the daemon/execution product. Existing persisted names and API fields remain unchanged until an explicit compatibility migration is approved.
+
 ### Agent drivers
 
 | Driver | New session | Resume |
