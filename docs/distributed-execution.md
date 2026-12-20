@@ -69,7 +69,7 @@ Multiple independent Runtime instances may run without Platform. They remain iso
 
 ## 4. When to add an Environment Worker
 
-A Runtime may use zero, one or many Environment Workers. Add a Worker only when a workload requires a capability unavailable on the Runtime's local machine, for example:
+A Runtime may use zero, one or many Environment Workers in Platform-managed mode. Platform-free remote Worker enrollment/Assignment authority remains open under Q89; do not enable or claim that mode until its trust bootstrap is specified. Add a Worker only when a workload requires a capability unavailable on the Runtime's local machine, for example:
 
 - another operating system or architecture;
 - a GUI session or desktop application;
@@ -89,8 +89,8 @@ Runtime remains authoritative for placement, Assignment creation, Lease renewal/
 
 1. A local operator/API/Trigger or, in Platform-managed mode, an authorized Platform dispatch requests an execution.
 2. Runtime validates the request using the active mode's authority model and persists an immutable execution snapshot.
-3. Runtime determines the required capabilities and chooses the local Host or a connected remote Worker that can satisfy them.
-4. Runtime creates and persists an Assignment and Lease before sending the Assignment to the Host.
+3. Runtime determines the required capabilities and chooses the local Host or a remote Worker authorized under the active mode (Platform-managed today; standalone only after Q89) that can satisfy them.
+4. Runtime creates and persists an Assignment and Lease, binding the authority source for the active mode, before sending the Assignment to the Host.
 5. The Host prepares the workspace, mounts only declared inputs, starts the configured container provider (Podman preferred), and runs the agent CLI and project checks within the bounded execution environment.
 6. The Host streams permitted progress and returns a result. Runtime validates the result against the Assignment, attempt and Lease/fencing token.
 7. Runtime commits the accepted state transition and local result/outbox data. In Platform-managed mode, it also sends the durable result report and Artifact/Evidence inputs to Platform for idempotent capture.
