@@ -1,6 +1,6 @@
 # Distributed execution: Runtime coordinator, containers and optional Environment Workers
 
-Status: **target architecture and migration plan**. This document describes the intended evolution of Amaru Light into Amaru Runtime. It does not claim that remote Environment Worker execution is already shipped or validated.
+Status: **target architecture and migration plan**. This document describes the intended evolution of Amaru Light into Amaru Runtime. It does not claim that per-Assignment container isolation or remote Environment Worker execution is already shipped or validated.
 
 ## 1. Core model
 
@@ -17,13 +17,13 @@ Keep these concepts separate:
 
 ## 2. Container-first execution is the default
 
-Runtime runs work in containers by default, including work on its own local host. This preserves the current Amaru Light execution model.
+The target Runtime runs each work Assignment in a container by default, including on its own local host. This is a deliberate migration of the current agent-turn path, not a claim that all current task execution is already containerized.
 
 - **Podman is preferred.** It is the default provider when available and configured.
 - **Docker is supported as an alternative.** Other compatible providers may be added behind the same Runtime-owned provider/strategy interface.
 - Local execution and remote Environment Workers use the same container strategy contract and lifecycle semantics.
 - Native-process, GUI or device access is an explicit capability exception for workloads that cannot be run appropriately in a container. It is not the default and must never be an automatic fallback when no container provider is available.
-- Reuse or deliberately reconcile the existing `bot/` container runner (currently `bot/src/runtime.rs`). Do not create a second independent container lifecycle implementation.
+- The current agent driver starts CLI child processes through `src/process.rs`; `bot/src/runtime.rs` contains the existing Podman/Docker provider code used by the bot/container runner. Reuse or deliberately reconcile that provider code, but do not assume the whole-daemon bot container lifecycle is the same as per-Assignment container isolation. Avoid duplicating provider discovery/command handling.
 
 The Host, not the agent, controls the provider. A workload container must never receive the host's Podman/Docker socket or unrestricted container-runtime API access. Runtime/Host owns image selection, workspace mounts, environment, resource limits, cancellation, timeout handling and cleanup. Mount only the workspace and explicitly required inputs; prevent access to unrelated host files.
 
@@ -116,6 +116,6 @@ The same Assignment and container-strategy semantics apply to local and remote H
 
 ## 8. Current implementation status and non-goals
 
-The current Amaru Light repository contains the local daemon and the `bot/` container runner. The distributed Execution Host/Worker architecture is tracked by [Epic #270](https://github.com/amaru-oss/amaru-light/issues/270); the container strategy work is tracked by [#331](https://github.com/amaru-oss/amaru-light/issues/331), and Runtime deployment modes by [#432](https://github.com/amaru-oss/amaru-light/issues/432). The remote Worker protocol, trust bootstrap and distributed recovery must not be described as shipped until implementation and conformance evidence exist.
+The current Amaru Light repository contains the local daemon, whose agent driver currently spawns CLI child processes through `src/process.rs`, and Podman/Docker provider code in `bot/src/runtime.rs` used by the bot/container runner. Per-Assignment container execution is a target migration. The distributed Execution Host/Worker architecture is tracked by [Epic #270](https://github.com/amaru-oss/amaru-light/issues/270); the container strategy work is tracked by [#331](https://github.com/amaru-oss/amaru-light/issues/331), and Runtime deployment modes by [#432](https://github.com/amaru-oss/amaru-light/issues/432). The remote Worker protocol, trust bootstrap and distributed recovery must not be described as shipped until implementation and conformance evidence exist.
 
 This target does not introduce multi-tenancy/RBAC into standalone Runtime, make Platform mandatory, require a Worker for ordinary work, mandate an external broker, move Runtime Console into Platform, or replace the Web UI with a desktop/Tauri client. SQLite remains the existing standalone persistence path; PostgreSQL is a possible optional Runtime backend in the wider target architecture, not a claim about current Amaru Light support.
