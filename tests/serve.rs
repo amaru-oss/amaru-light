@@ -2798,6 +2798,9 @@ async fn a_reviewer_comment_does_not_approve_a_workflow_step() {
     asked_for_approval(&world, number).await;
 
     // The reviewer answers on the issue: that is guidance, not an approval.
+    // GitHub's times are to the second: answer in a later one than the
+    // block, as a person does, or the comment reads as older than it.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     let reply = "Not yet: rename this first";
     world
         .hub
