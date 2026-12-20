@@ -397,6 +397,136 @@ fn accepts_cel_calling_matches() {
 }
 
 #[test]
+fn rejects_cel_calling_an_unknown_function() {
+    // `sizee` is a typo. It compiles but the runtime registers no such
+    // function, so it is rejected at publish, not left to fail at run time.
+    let g = graph(json!({
+        "start": "review",
+        "nodes": [
+            {"id": "review", "name": "review", "kind": "agent",
+             "contract": {"objective": "Do it"}, "outputs": [{"name": "items"}]},
+            {"id": "c", "name": "c", "kind": "condition"},
+            end("done"),
+            end("other")
+        ],
+        "edges": [
+            edge("review", "c"),
+            {"id": "c1", "from": "c", "to": "done", "cel": "sizee(review.items) > 1"},
+            edge("c", "other")
+        ]
+    }));
+    assert!(has(&g, "does not provide"));
+}
+
+#[test]
+fn accepts_cel_operators_and_stdlib_functions() {
+    // Operators (==, &&, ||, ?:, in, arithmetic, index) and real stdlib
+    // functions (size) must not be mistaken for unknown functions.
+    let g = graph(json!({
+        "start": "review",
+        "nodes": [
+            {"id": "review", "name": "review", "kind": "agent",
+             "contract": {"objective": "Do it"},
+             "outputs": [{"name": "items"}, {"name": "verdict"}]},
+            {"id": "c", "name": "c", "kind": "condition"},
+            end("done"),
+            end("other")
+        ],
+        "edges": [
+            edge("review", "c"),
+            {"id": "c1", "from": "c", "to": "done",
+             "cel": "size(review.items) > 0 && (review.verdict == \"ok\" || \"x\" in review.items) ? true : false"},
+            edge("c", "other")
+        ]
+    }));
+    assert_eq!(messages(&g), Vec::<String>::new());
+}
+
+#[test]
+fn rejects_cel_steps_dot_form_with_an_unknown_id() {
+    // `steps.reveiw` resolves at run time with a correct id, so authors write
+    // it; a misspelled id must be rejected like the index form.
+    let g = graph(json!({
+        "start": "review",
+        "nodes": [
+            agent("review"),
+            {"id": "c", "name": "c", "kind": "condition"},
+            end("done"),
+            end("other")
+        ],
+        "edges": [
+            edge("review", "c"),
+            {"id": "c1", "from": "c", "to": "done", "cel": "steps.reveiw.verdict == \"ok\""},
+            edge("c", "other")
+        ]
+    }));
+    assert!(has(&g, "not a step"));
+}
+
+#[test]
+fn accepts_cel_steps_dot_form_with_a_known_id() {
+    let g = graph(json!({
+        "start": "review",
+        "nodes": [
+            {"id": "review", "name": "review", "kind": "agent",
+             "contract": {"objective": "Do it"}, "outputs": [{"name": "verdict"}]},
+            {"id": "c", "name": "c", "kind": "condition"},
+            end("done"),
+            end("other")
+        ],
+        "edges": [
+            edge("review", "c"),
+            {"id": "c1", "from": "c", "to": "done", "cel": "steps.review.verdict == \"ok\""},
+            edge("c", "other")
+        ]
+    }));
+    assert_eq!(messages(&g), Vec::<String>::new());
+}
+
+#[test]
+fn rejects_cel_steps_dot_form_with_an_unreported_field() {
+    let g = graph(json!({
+        "start": "review",
+        "nodes": [
+            {"id": "review", "name": "review", "kind": "agent",
+             "contract": {"objective": "Do it"}, "outputs": [{"name": "verdict"}]},
+            {"id": "c", "name": "c", "kind": "condition"},
+            end("done"),
+            end("other")
+        ],
+        "edges": [
+            edge("review", "c"),
+            {"id": "c1", "from": "c", "to": "done", "cel": "steps.review.nope == \"ok\""},
+            edge("c", "other")
+        ]
+    }));
+    assert!(has(&g, "Nothing reports review.nope"));
+}
+
+#[test]
+fn accepts_cel_type_names_and_comprehension_variables() {
+    // `list` is a type name, not a step; a comprehension variable may share a
+    // step's id (`review`). Neither is a bad step reference.
+    let g = graph(json!({
+        "start": "review",
+        "nodes": [
+            {"id": "review", "name": "review", "kind": "agent",
+             "contract": {"objective": "Do it"}, "outputs": [{"name": "items"}]},
+            {"id": "c", "name": "c", "kind": "condition"},
+            end("done"),
+            end("other")
+        ],
+        "edges": [
+            edge("review", "c"),
+            {"id": "c1", "from": "c", "to": "done",
+             "cel": "type(steps[\"review\"].items) == list && [{\"ok\": true}].exists(review, review.ok)"},
+            edge("c", "other")
+        ]
+    }));
+    assert_eq!(messages(&g), Vec::<String>::new());
+}
+
+#[test]
 fn rejects_cel_steps_index_with_an_unknown_id() {
     let g = graph(json!({
         "start": "agent-1",

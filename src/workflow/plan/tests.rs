@@ -380,6 +380,64 @@ fn cel_runtime_error_is_recorded_and_takes_the_default() {
 }
 
 #[test]
+fn cel_integer_outputs_work_in_arithmetic() {
+    let g = graph(json!({
+        "start": "check",
+        "nodes": [
+            agent("check", &json!({"outputs": [{"name": "passed"}, {"name": "total"}]})),
+            {"id": "cond", "name": "cond", "kind": "condition"},
+            end("good", "success"),
+            end("bad", "failure")
+        ],
+        "edges": [
+            edge("check", "cond"),
+            {"id": "low", "from": "cond", "to": "bad",
+             "cel": "check.passed * 100 / check.total < 90"},
+            edge("cond", "good")
+        ]
+    }));
+    let mut run = Run::new(g);
+    // 80 * 100 / 100 = 80 < 90, so the conditional (bad) edge is taken. Integer
+    // outputs reach CEL as `int`, so arithmetic with int literals works; as
+    // `uint` (the old behaviour) this errored at run time and took the default.
+    run.end("check", completed(&json!({"passed": 80, "total": 100})));
+    let cond = run.steps.iter().find(|s| s.node == "cond").unwrap();
+    let outputs = &cond.outcome.as_ref().unwrap().outputs;
+    assert_eq!(outputs["edge"], "low");
+    assert!(outputs.get("cel_error").is_none());
+    assert_eq!(run.finished, Some((RunStatus::Failed, None)));
+}
+
+#[test]
+fn cel_iteration_budget_caps_a_huge_comprehension() {
+    // A list long enough that a nested comprehension runs past
+    // CEL_MAX_ITERATIONS (1_010 * 1_010 > 1_000_000).
+    let items: Vec<i64> = (0..1_010).collect();
+    let g = graph(json!({
+        "start": "check",
+        "nodes": [
+            agent("check", &json!({"outputs": [{"name": "items"}]})),
+            {"id": "cond", "name": "cond", "kind": "condition"},
+            end("good", "success"),
+            end("bad", "failure")
+        ],
+        "edges": [
+            edge("check", "cond"),
+            {"id": "hit", "from": "cond", "to": "good",
+             "cel": "check.items.exists(i, check.items.exists(j, i == j && false))"},
+            edge("cond", "bad")
+        ]
+    }));
+    let mut run = Run::new(g);
+    run.end("check", completed(&json!({"items": items})));
+    // Over budget is an evaluation error: recorded as cel_error, default taken.
+    let cond = run.steps.iter().find(|s| s.node == "cond").unwrap();
+    let outputs = &cond.outcome.as_ref().unwrap().outputs;
+    assert_eq!(outputs["edge"], "cond-bad");
+    assert!(outputs.get("cel_error").is_some());
+}
+
+#[test]
 fn cel_steps_map_works_with_hyphenated_ids() {
     let g = graph(json!({
         "start": "agent-1",

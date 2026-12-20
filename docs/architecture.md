@@ -582,9 +582,12 @@ over earlier steps' outputs: either a declarative predicate
 (the edge's `cel` field), for authors who need the list, string or
 arithmetic operations predicates cannot express. A CEL expression reads a
 completed step's latest outputs as `<node>.<field>` (and the kind of its
-end as `<node>.outcome`), or through a `steps` map,
-`steps["<id>"].<field>`, when the id is not a bare identifier (it has a
-hyphen). At most one of `when` and `cel` may be set on an edge; publishing
+end as `<node>.outcome`), or through a `steps` map, `steps["<id>"].<field>`
+or `steps.<id>.<field>`; the index form is required when the id is not a
+bare identifier (it has a hyphen), since `agent-2.field` would parse as a
+subtraction. A whole-number output reaches CEL as an `int` (above `i64::MAX`
+a `uint`) and a fractional one as a `double`, so arithmetic with numeric
+literals works. At most one of `when` and `cel` may be set on an edge; publishing
 rejects an edge with both, a CEL expression that fails to compile, one that
 names a step the graph does not have, one that reads a field no step
 reports, and one that calls a function this build does not provide (see
@@ -596,10 +599,13 @@ hold" and is recorded as a `cel_error` output on the condition step; it is
 not treated as logically `false`. Because that error then falls through to
 the default edge, the default edge must be the deliberately safe branch for
 the condition's purpose, especially before a consequential transition such
-as an approval or a publish. The expression is compiled both at publish time
-(validation) and again on each evaluation (`eval_cel` in
-`src/workflow/plan.rs`); reusing a compiled program is a later optimisation,
-left out here. `Edge`
+as an approval or a publish. A single evaluation is capped at
+`CEL_MAX_ITERATIONS` comprehension iterations (`eval_cel`), since the lists
+an expression iterates are as large as the agent that wrote the output made
+them; over budget is a `cel_error` like any other. The expression is
+compiled both at publish time (validation) and again on each evaluation
+(`eval_cel` in `src/workflow/plan.rs`); reusing a compiled program is a later
+optimisation, left out here. `Edge`
 rejects unknown fields, so a workflow saved with a `cel` edge does not load
 on a binary that predates the field: a downgrade makes that version's page
 and runs fail to load (`versions()` reports a corrupt graph), so roll a
@@ -610,10 +616,12 @@ The `cel` crate is built with its `json` and `regex` features and without
 (`exists`, `all`, `filter`, `map`, `size`, `has`), the type conversions
 (`int`, `double`, `string`, `bool`, …), the string methods (`contains`,
 `startsWith`, `endsWith`, `matches` and the like) and list and map
-literals, but not `timestamp`, `duration` or their accessors. The
-unavailable functions parse, so they are rejected at publish
-(`CEL_OFF_FUNCTIONS` in `src/workflow/validate.rs`) rather than failing a
-run into the default branch.
+literals, but not `timestamp`, `duration` or their accessors. A call parses
+whether or not the build provides the function, so validation checks every
+function an expression calls against the same stdlib env the runtime
+evaluates with (`cel::Env::stdlib` in `src/workflow/validate.rs`): a
+misspelling (`sizee`) or an unavailable function (`timestamp`) is rejected
+at publish rather than failing a run into the default branch.
 
 - **Versions.** Edits make a draft; publishing checks it
   (`src/workflow/validate.rs`) and freezes it. A run pins the version it
