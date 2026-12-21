@@ -41,7 +41,7 @@ The resolver records requested inputs and the effective result. A component is n
 
 Resolve each dimension independently, from highest to lowest:
 
-1. **Hard security/platform policy** — always constrains the result and cannot be overridden.
+1. **Hard security policy** — always constrains the result and cannot be overridden. In Platform-managed mode this includes applicable Platform-issued policy; standalone mode uses Runtime-local operator/security policy and has no Platform dependency.
 2. **Explicit workflow Agent-step binding** — may select Agent Runtime/Profile and Role, and narrow Resources/MCP servers.
 3. **Explicit ticket-level override** — applies when the workflow step does not bind that dimension.
 4. **Project defaults** — the project's configured agent and other defaults.
@@ -109,7 +109,7 @@ The preferred long-term direction is to express reusable responsibilities throug
 
 These are hard constraints and are never overridden by project, ticket, workflow, Profile or Role configuration:
 
-- Account/project authorization, including account project allowlists and own_accounts_only.
+- Account/project authorization, including account project allowlists and own_accounts_only, enforced by Runtime-local authority in standalone mode and additionally constrained by validated Platform authority in managed mode.
 - Project/repository scope and configured source-control identity.
 - Secret access and secret-name restrictions.
 - Prompt-guard screening of untrusted external content.
