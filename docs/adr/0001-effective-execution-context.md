@@ -88,12 +88,13 @@ A resumable CLI session must continue in the execution environment in which it w
 - Agent Runtime identity and relevant driver configuration identity;
 - Account identity, including the Agent Runtime's default sign-in identity;
 - Model identity;
-- Profile, Role and Resource version references used to construct the session context;
+- Profile identity, plus the exact Profile revision used for each turn;
+- Role and Resource version references used to construct the session context;
 - Workflow version and Agent-step binding snapshot for workflow sessions.
 
-A later change to project defaults or Profile configuration must not move an existing session to another Agent Runtime, Account or Model, nor silently replace the Role/Resource versions defining its context. A new session uses newly resolved configuration.
+A later change to project defaults or Profile configuration must not move an existing session to another Agent Runtime, Account or Model, nor silently replace the Role/Resource versions defining its context. A new session uses newly resolved identity and context configuration.
 
-Reasoning effort is a separate execution parameter. It may follow the current Profile setting on resume only if the driver/runtime guarantees that changing it does not invalidate or alter the identity of the resumable session; otherwise it must be pinned too. Document actual driver behavior rather than assuming it.
+**Reasoning effort is intentionally per-turn, not session-pinned.** At the start of each new turn, resolve the current Profile's reasoning_effort (or an explicit `driver_default` marker), and persist the exact value, Profile revision and driver capability/result in that turn's Effective Execution Context. A Profile edit takes effect on the next turn, never changes an in-flight turn, and does not replace the existing Agent Runtime, Account, Model or resumable CLI session. This preserves the behavior approved in PR #419 while keeping every turn auditable and reproducible. Other Profile changes do not inherit this exception unless explicitly defined by an ADR.
 
 If a pinned reference is unavailable, explain that the session cannot be resumed reproducibly and use the existing fresh-session/context-pack recovery path where safe. Never silently substitute a different identity or newer version.
 
@@ -151,8 +152,9 @@ Record stable identifiers and versions, never secret values or credential materi
 - The Profile selects Agent Runtime, Model, Account and Role.
 - Role Resources/MCP servers form the baseline; Profile project-specific entries add or exclude items.
 - Account authorization is checked before the agent starts.
-- The session pins Agent Runtime, Account, Model and the versions of context artifacts used.
-- A later Profile edit affects a new session, not the already pinned session.
+- The session pins Agent Runtime, Account, Model, Role/Resource versions and workflow bindings.
+- A Profile reasoning_effort edit applies only at the next turn boundary and is recorded in that turn's context; it does not change the current turn or session identity.
+- Other Profile changes require a new session unless explicitly defined otherwise.
 
 ### Example C: Role-aware workflow step
 
@@ -195,7 +197,7 @@ Record stable identifiers and versions, never secret values or credential materi
 
 The following defaults are selected for the first implementation. They are deliberate compatibility and security choices, not open-ended implementation options:
 
-1. **Pin reasoning effort for every resumable session.** Reasoning effort is part of the effective execution configuration and can change cost, latency and output behavior. Pin the resolved value (or an explicit `driver_default` marker) with the session. A new session may use a newer Profile value; a resumed session must not silently drift.
+1. **Resolve reasoning effort per turn from the current Profile.** Preserve the behavior approved in Amaru Light PR #419: a Profile edit applies at the next turn boundary without replacing the resumable Agent Runtime/Account/Model session. Persist the exact resolved value (or an explicit `driver_default` marker), Profile revision and driver applicability in each immutable turn context. An in-flight turn never changes.
 2. **Retain `prompts/role.md` as a lifecycle prompt during the compatibility period.** Database Roles remain a separate reusable responsibility model. Do not merge the prompt into Roles or remove it as part of this ADR. Any eventual deprecation requires a separate migration decision, parity evidence and a documented rollout.
 3. **Enforce MCP narrowing through a per-turn tool allowlist at the actual execution boundary.** Prefer a direct per-turn enforcement path that works with the current gateway architecture; do not make a shared Wanaku namespace appear isolated through metadata alone. Until the selected gateway/transport can enforce the exact allowlist, a turn requiring narrowing must fail closed for that MCP capability. A future Wanaku namespace implementation may satisfy the same contract, but is not a prerequisite for defining it.
 4. **Persist immutable version references plus content hashes as the canonical context snapshot.** Every referenced Profile, Role, Resource, workflow and driver configuration version must be immutable and retained/retrievable for the supported session/audit retention period. If a component cannot provide that guarantee, persist its resolved content snapshot instead. Never accept a dangling reference or silently substitute a newer version.
