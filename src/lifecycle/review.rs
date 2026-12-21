@@ -4,7 +4,7 @@ use super::{Job, Phase, Services, StepEnd, WORKING_LABEL, blocked, turn::Session
 use crate::{
     forge::{Feedback, FeedbackKind, PullRequest, Target},
     settings::ProjectSettings,
-    ticket::{BranchName, ReviewRound, State, Ticket},
+    ticket::{ReviewRound, State, Ticket},
 };
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -254,10 +254,12 @@ async fn acknowledge(
 }
 
 /// Mark a ticket whose pull request merged as done, delete its branch from
-/// the remote when the project says so, and let it go.
+/// the remote when the project says so, and let it go. `head` is the pull
+/// request's head commit when it merged: the branch is deleted only while it
+/// still points there.
 /// If undelivered guidance exists, log it: the PR has merged, so
 /// the guidance cannot be delivered to the merged branch.
-pub async fn finish(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+pub async fn finish(svc: &Services, ticket: &mut Ticket, head: &str) -> Result<()> {
     let pending = svc.store.pending_guidance(ticket.id)?;
     if !pending.is_empty() {
         let ids: Vec<i64> = pending.iter().map(|g| g.id).collect();
@@ -268,11 +270,7 @@ pub async fn finish(svc: &Services, ticket: &mut Ticket) -> Result<()> {
         )?;
     }
     ticket.state = State::Done;
-    ticket.branch_to_delete = svc
-        .settings
-        .project(&ticket.repo)
-        .and_then(|p| super::branch::owned_branch(p, ticket))
-        .map(|(_, branch)| BranchName::boxed(branch));
+    ticket.branch_to_delete = super::branch::to_delete(svc, ticket, head);
     svc.store
         .save_with_event(ticket, None, "STATE", &json!({ "to": State::Done }))?;
     // Tickets stacked on this one retarget themselves, each from its own job
@@ -350,7 +348,7 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     let number = ticket.pr_number.context("ticket has no pull request")?;
     let pr = svc.forge.pr(&ticket.repo, number).await?;
     if pr.merged {
-        finish(svc, &mut ticket).await?;
+        finish(svc, &mut ticket, &pr.head_sha).await?;
     } else if !pr.open {
         cancel_closed(svc, &mut ticket).await?;
     } else if ticket.stacked_on.is_some() && stacked_base_moved(svc, project, &ticket).await? {

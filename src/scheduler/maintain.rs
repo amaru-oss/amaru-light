@@ -198,10 +198,12 @@ impl Scheduler {
     /// "Closes #N" closes the issue too, often before the ticket sees the
     /// merge: the ticket is then done, not cancelled.
     async fn closed(&self, mut ticket: Ticket) -> Result<()> {
-        if let Some(number) = ticket.pr_number
-            && self.svc().forge.pr(&ticket.repo, number).await?.merged
-        {
-            finish(&self.svc(), &mut ticket).await?;
+        let pr = match ticket.pr_number {
+            Some(number) => Some(self.svc().forge.pr(&ticket.repo, number).await?),
+            None => None,
+        };
+        if let Some(pr) = pr.filter(|pr| pr.merged) {
+            finish(&self.svc(), &mut ticket, &pr.head_sha).await?;
             log(&format!(
                 "{}: pull request merged; done",
                 ticket.reference()

@@ -633,6 +633,42 @@ async fn keeps_a_merged_base_until_github_accepts_the_retarget() {
     check_invariants(&world);
 }
 
+/// Without a fork, the parent and its stacked child both merge while the
+/// daemon is down: the child lands on the parent's branch, not on main. The
+/// parent's branch then holds a change main lacks, so it stays; the child's
+/// own branch goes.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn keeps_a_merged_branch_a_stacked_pull_request_merged_into() {
+    let mut world = World::new(&DEFAULT).await;
+    same_repository(&world);
+    let second_turn = json!({ "when": "implement", "files": { "second.txt": "two\n" } });
+    world.scenario(&json!({ "turns": [{ "when": "implement" }, second_turn] }));
+    let (first, parent) = world.issue_to_pull_request().await;
+    let parent_branch = parent["branch"].as_str().unwrap().to_owned();
+    let (second, child_pr) = stacked_child(&world, first, &parent_branch).await;
+    world.kill().await;
+    let pr = parent["pr_number"].as_u64().unwrap();
+    world.hub.merge("me/app", pr).await.unwrap();
+    world.hub.merge("me/app", child_pr).await.unwrap();
+    world.start();
+    world.wait_for(first, "DONE").await;
+    let child = world.wait_for(second, "DONE").await;
+    let child_branch = child["branch"].as_str().unwrap();
+    branch_deleted_from(&world, "me/app", child_branch).await;
+    let kept = format!("keeping the merged branch {parent_branch} on me/app: it moved");
+    world.until(&kept, |w| w.log().contains(&kept)).await;
+    let upstream = world.hub.repo_path("me/app");
+    let show = format!("{parent_branch}:second.txt");
+    assert_eq!(git(&upstream, &["show", &show]).await, "two");
+    assert!(
+        !world
+            .log()
+            .contains(&format!("deleted the merged branch {parent_branch}"))
+    );
+    check_invariants(&world);
+}
+
 /// GitHub refuses the next `times` changes of pull request `pr`'s base.
 fn refuse_retargets(world: &World, pr: u64, times: u32) {
     world.hub.fail(Fault {

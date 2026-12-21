@@ -303,9 +303,10 @@ fn encode(segment: &str) -> String {
 }
 
 /// Whether a `gh api` error says the branch to delete is not there: GitHub
-/// answers 404, or 422 "Reference does not exist".
+/// answers 422 "Reference does not exist". A 404 is not taken for that: GitHub
+/// also answers it to a token that may not see the repository.
 fn is_missing_ref(error: &str) -> bool {
-    error.contains("HTTP 404") || error.contains("Reference does not exist")
+    error.contains("Reference does not exist")
 }
 
 fn items(value: &Value) -> &[Value] {
@@ -914,6 +915,15 @@ impl Forge for GitHub {
         let base = format!("base={new_base}");
         self.api(&["-X", "PATCH", &path, "-f", &base]).await?;
         Ok(())
+    }
+
+    async fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>> {
+        let path = format!("repos/{repo}/git/ref/heads/{branch}");
+        match self.api(&[&path]).await {
+            Ok(found) => Ok(Some(text(&found["object"]["sha"])).filter(|s| !s.is_empty())),
+            Err(e) if format!("{e:#}").contains("HTTP 404") => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     async fn delete_branch(&self, repo: &str, branch: &str) -> Result<bool> {

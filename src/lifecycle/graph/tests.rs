@@ -1129,7 +1129,8 @@ async fn babysits_an_upstream_branch_in_a_fork_project() {
 
 #[tokio::test]
 async fn a_merged_workflow_ticket_is_never_reopened() {
-    let fake = Fake::new("").await;
+    // The branch stays after the merge, so a push to it would show.
+    let fake = Fake::with_project("", "delete_merged_branches: false\n").await;
     map(&fake, "", DEFAULT_ID);
     let ticket = fake.drive(fake.claim(1).await).await;
     let branch = ticket.branch.clone().unwrap();

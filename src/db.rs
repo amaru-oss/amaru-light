@@ -576,25 +576,33 @@ impl Store {
     ///   request still has on the forge (`retarget_pending`);
     /// - a cancelled ticket stacked on it with a pull request of its own:
     ///   cancelling leaves that pull request open, and deleting its base
-    ///   would close it;
+    ///   would close it. Not when the branch is in a fork (`in_fork`): no
+    ///   upstream pull request can be based on it;
     /// - a cancelled ticket on the same branch claimed after `merged`: the
     ///   branch holds its unmerged work.
-    pub fn branch_in_use(&self, repo: &str, branch: &str, merged: i64) -> Result<bool> {
+    pub fn branch_in_use(
+        &self,
+        repo: &str,
+        branch: &str,
+        merged: i64,
+        in_fork: bool,
+    ) -> Result<bool> {
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE AND id != ?3 AND (
                (state NOT IN ({terminal}) AND (json_extract(data, '$.branch') = ?2
                   OR json_extract(data, '$.base') = ?2
                   OR json_extract(data, '$.retarget_pending') = ?2))
-               OR (state = ?4 AND json_extract(data, '$.pr_number') IS NOT NULL
+               OR (state = ?4 AND NOT ?5 AND json_extract(data, '$.pr_number') IS NOT NULL
                   AND (json_extract(data, '$.base') = ?2
                        OR json_extract(data, '$.retarget_pending') = ?2))
                OR (state = ?4 AND id > ?3 AND json_extract(data, '$.branch') = ?2)))",
             terminal = terminal_states()
         );
         let cancelled = State::Cancelled.as_str();
-        self.with(
-            |c| Ok(c.query_row(&sql, params![repo, branch, merged, cancelled], |r| r.get(0))?),
-        )
+        self.with(|c| {
+            let args = params![repo, branch, merged, cancelled, in_fork];
+            Ok(c.query_row(&sql, args, |r| r.get(0))?)
+        })
     }
 
     /// The merged tickets whose branch is still to be deleted from the remote.
@@ -1009,7 +1017,7 @@ mod tests {
         let (_dir, store) = store();
         let branch = "amaru/1-fix";
         let (parent, mut child) = merged_and(&store, 2);
-        let in_use = |s: &Store| s.branch_in_use("ME/APP", branch, parent.id).unwrap();
+        let in_use = |s: &Store| s.branch_in_use("ME/APP", branch, parent.id, false).unwrap();
         // Only the merged ticket names it: free to delete.
         assert!(!in_use(&store));
         child.branch = Some("amaru/2-more".into());
@@ -1032,6 +1040,10 @@ mod tests {
         child.state = State::Cancelled;
         store.save(&mut child).unwrap();
         assert!(in_use(&store));
+        // Unless the branch is in a fork: no upstream pull request can be
+        // based on it, so the cancelled one does not keep it forever.
+        let in_fork = store.branch_in_use("me/app", branch, parent.id, true);
+        assert!(!in_fork.unwrap());
         // Without a pull request, nothing would close.
         child.pr_number = None;
         store.save(&mut child).unwrap();
@@ -1051,7 +1063,7 @@ mod tests {
         earlier.state = State::Cancelled;
         store.save(&mut earlier).unwrap();
         let (parent, mut again) = merged_and(&store, 1);
-        let in_use = |s: &Store| s.branch_in_use("me/app", branch, parent.id).unwrap();
+        let in_use = |s: &Store| s.branch_in_use("me/app", branch, parent.id, true).unwrap();
         assert!(!in_use(&store));
         // Claimed again on the same branch: its work is there, live or not.
         again.branch = Some(branch.into());
@@ -1069,7 +1081,11 @@ mod tests {
             .claim("me/app", 1, "Fix", Origin::Manual)
             .unwrap()
             .unwrap();
-        owed.branch_to_delete = Some(crate::ticket::BranchName::boxed("amaru/1-fix"));
+        owed.branch_to_delete = Some(Box::new(crate::ticket::BranchToDelete {
+            branch: "amaru/1-fix".into(),
+            head: "abc".into(),
+            failures: 0,
+        }));
         store.save(&mut owed).unwrap();
         // Not merged yet.
         assert!(store.branches_to_delete().unwrap().is_empty());

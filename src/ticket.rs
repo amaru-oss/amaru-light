@@ -342,9 +342,9 @@ pub struct Effort {
     pub escalations: Vec<Level>,
 }
 
-/// A branch name a ticket rarely holds (`Ticket::branch_to_delete`,
-/// `Ticket::retarget_pending`), kept boxed there: every future that holds a
-/// ticket pays for its size. Stored as a plain string.
+/// A branch name a ticket rarely holds (`Ticket::retarget_pending`), kept
+/// boxed there: every future that holds a ticket pays for its size. Stored as
+/// a plain string.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub struct BranchName(pub String);
@@ -358,6 +358,21 @@ impl BranchName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// The merged branch a ticket still owes the forge a delete for
+/// (`Ticket::branch_to_delete`). Boxed there, like [`BranchName`].
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BranchToDelete {
+    pub branch: String,
+    /// The head commit of the pull request when it merged. The branch is
+    /// deleted only while it still points there: a commit that landed on it
+    /// since (a stacked pull request merged into it, a push during the wait)
+    /// is not in the base, and deleting the branch would lose it.
+    pub head: String,
+    /// The delete attempts that failed so far; see `branch::MAX_ATTEMPTS`.
+    #[serde(default)]
+    pub failures: u8,
 }
 
 /// Where an agent session lives: see `Ticket::session_pin`.
@@ -446,10 +461,10 @@ pub struct Ticket {
     /// The branch still to be deleted from the repository it was pushed to,
     /// once the pull request merged (`delete_merged_branches`). Set while
     /// another ticket still needs it (`Store::branch_in_use`), such as a
-    /// stacked one whose pull request still targets it: a later poll deletes
-    /// it once none does.
+    /// stacked one whose pull request still targets it, or after a failed
+    /// attempt that will be retried: a later poll deletes it then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch_to_delete: Option<Box<BranchName>>,
+    pub branch_to_delete: Option<Box<BranchToDelete>>,
     /// Boxed, like `branch_to_delete`: rarely set, and every future that
     /// holds a ticket pays for its size.
     /// For a ticket retargeted off a merged parent: the parent's branch,
