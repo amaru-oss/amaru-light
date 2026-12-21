@@ -2,7 +2,9 @@
 
 How Amaru Light is built: its principles, components, modules and the
 ticket lifecycle in the code. For using and operating it, see the
-[documentation](../README.md#documentation).
+[documentation](../README.md#documentation). For the target Runtime deployment/execution model, see
+[distributed execution](distributed-execution.md); for cross-product ownership and ADR reconciliation, see the
+[Amaru ecosystem reconciliation](https://github.com/amaru-oss/amaru/pull/587).
 
 Amaru Light is one Rust binary, `amaru`, plus the separate `amaru-guard`
 crate. It is a long-running daemon for one person: it claims GitHub or Jira
