@@ -310,7 +310,7 @@ fn wake_dependents(svc: &Services, ticket: &Ticket) {
 pub(super) async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     // The ticket's end is saved already; the worktree goes either way.
     super::try_unlabel(svc, ticket, WORKING_LABEL).await;
-    super::stack::drop_integration(svc, ticket).await;
+    let mut changed = super::stack::drop_integration(svc, ticket).await;
     if let Some(worktree) = ticket.worktree.take() {
         // The ticket is let go either way: the sweep deletes a worktree
         // no unfinished ticket uses.
@@ -318,6 +318,9 @@ pub(super) async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
             svc.workspace.remove(&ticket.repo, &worktree).await,
             &format!("{}: cannot remove the worktree", ticket.reference()),
         );
+        changed = true;
+    }
+    if changed {
         svc.store.save(ticket)?;
     }
     Ok(())
@@ -363,10 +366,11 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     Ok(ticket)
 }
 
-/// Move the pull request's base off a merged parent's branch again, when the
-/// forge refused it at the retarget (`Ticket::retarget_pending`): until it
-/// accepts, the parent's branch stays on the remote. One forge call per poll,
-/// only while a retarget is pending.
+/// Move the pull request's base off a merged parent's branch, or off the
+/// integration branch, again, when the forge refused it at the retarget
+/// (`Ticket::retarget_pending`): until it accepts, that branch stays on the
+/// remote. Once it does, an integration branch is deleted (a git push). One
+/// forge call per poll, only while a retarget is pending.
 async fn retry_retarget(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     let (Some(_), Some(pr), Some(base)) = (
         &ticket.retarget_pending,
@@ -378,6 +382,12 @@ async fn retry_retarget(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     match svc.forge.retarget_pr(&ticket.repo, pr, &base).await {
         Ok(()) => {
             ticket.retarget_pending = None;
+            if !ticket.is_stacked() {
+                // Best-effort: a failed delete is logged and leaves
+                // `integration` set, so the next publish or the ticket's end
+                // tries again.
+                super::stack::drop_integration(svc, ticket).await;
+            }
             svc.store.save(ticket)
         }
         Err(e) => {
