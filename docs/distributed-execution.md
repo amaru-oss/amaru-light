@@ -89,7 +89,7 @@ Runtime remains authoritative for placement, Assignment creation, Lease renewal/
 
 1. A local operator/API/Trigger or, in Platform-managed mode, an authorized Platform dispatch requests an execution.
 2. Runtime validates the request using the active mode's authority model and persists an immutable execution snapshot.
-3. Runtime determines the required capabilities and chooses the local Host or a remote Worker authorized under the active mode (Platform-managed today; standalone only after Q89) that can satisfy them.
+3. Runtime determines the required capabilities and chooses the local Host or a remote Worker authorized under the active authority mode (Platform-managed or standalone) that can satisfy them.
 4. Runtime creates and persists an Assignment and Lease, binding the authority source for the active mode, before sending the Assignment to the Host.
 5. The Host prepares the workspace, mounts only declared inputs, starts the configured container provider (Podman preferred), and runs the agent CLI and project checks within the bounded execution environment.
 6. The Host streams permitted progress and returns a result. Runtime validates the result against the Assignment, attempt and Lease/fencing token.
