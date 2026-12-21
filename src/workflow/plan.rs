@@ -266,6 +266,146 @@ pub fn lookup(steps: &[Step], node: &str, field: &str) -> Option<Value> {
     outcome.outputs.get(field).cloned()
 }
 
+/// Whether an edge's condition holds: a predicate, a CEL expression, or
+/// neither (the default branch, handled by the caller). A CEL expression
+/// that fails to compile or evaluate returns `Err` with its message: the
+/// edge is not taken, and the caller records the error on the step.
+fn edge_holds(
+    edge: &super::model::Edge,
+    read: &impl Fn(&str, &str) -> Option<Value>,
+    steps: &[Step],
+) -> Result<bool, String> {
+    if let Some(w) = &edge.when {
+        return Ok(w.holds(read));
+    }
+    if let Some(expr) = &edge.cel {
+        return eval_cel(expr, steps);
+    }
+    Ok(false)
+}
+
+fn is_cel_identifier(id: &str) -> bool {
+    let mut chars = id.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Convert a JSON number to a CEL value. `cel::to_value` routes a serde_json
+/// integer through `serialize_u64` (serde_json stores every non-negative
+/// integer as `u64`), so it always becomes a CEL `uint`; and cel 0.16 has no
+/// mixed `uint`/`int` or `uint`/`double` arithmetic, so `output * 100` against
+/// an `int` literal fails at run time though it compiles. Choose the type here
+/// instead: an integer that fits `i64` is an `int`, a larger non-negative
+/// integer a `uint`, anything else a `double`.
+fn number_to_cel(n: &serde_json::Number) -> cel::Value {
+    if let Some(i) = n.as_i64() {
+        cel::Value::Int(i)
+    } else if let Some(u) = n.as_u64() {
+        cel::Value::UInt(u)
+    } else {
+        // Every other JSON number is a float; `as_f64` is `Some` for any JSON
+        // number without the arbitrary-precision feature, which is off.
+        cel::Value::Float(n.as_f64().unwrap_or_default())
+    }
+}
+
+/// Convert a JSON value to a CEL value, recursing into arrays and objects so
+/// nested numbers get [`number_to_cel`]'s typing rather than `cel::to_value`'s
+/// uint-only integers.
+fn json_to_cel(v: &serde_json::Value) -> cel::Value {
+    use serde_json::Value;
+    match v {
+        Value::Null => cel::Value::Null,
+        Value::Bool(b) => cel::Value::Bool(*b),
+        Value::Number(n) => number_to_cel(n),
+        Value::String(s) => cel::Value::String(std::sync::Arc::new(s.clone())),
+        Value::Array(items) => {
+            cel::Value::List(std::sync::Arc::new(items.iter().map(json_to_cel).collect()))
+        }
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(k, val)| (k.clone(), json_to_cel(val)))
+            .collect::<std::collections::HashMap<String, cel::Value>>()
+            .into(),
+    }
+}
+
+fn step_to_cel_map(outcome: &Outcome) -> std::collections::HashMap<String, cel::Value> {
+    let mut map = std::collections::HashMap::<String, cel::Value>::new();
+    if let Ok(kind) = serde_json::to_value(outcome.kind)
+        && let Ok(v) = cel::to_value(&kind)
+    {
+        map.insert("outcome".into(), v);
+    }
+    // Outputs are `serde_json::Value`s read from the agent's result.json;
+    // `json_to_cel` converts them, typing numbers so arithmetic works.
+    for (k, v) in &outcome.outputs {
+        map.insert(k.clone(), json_to_cel(v));
+    }
+    map
+}
+
+/// The comprehension-iteration budget for one CEL evaluation, across all of
+/// its comprehensions. Zero would be unlimited; this bounds a condition over
+/// an arbitrarily large step output. Generous for real outputs (a few hundred
+/// thousand items), small next to what would stall the planner.
+const CEL_MAX_ITERATIONS: u64 = 1_000_000;
+
+/// Evaluate a CEL expression against the step outputs. Each completed
+/// node's latest outputs are available under a `steps` map
+/// (`steps["node-id"].field`) and, when the node id is a valid CEL
+/// identifier, also as a direct variable (`node.field`). A compile or
+/// evaluation error, or a result that is not a boolean, returns `Err`;
+/// the caller treats that as "the branch does not hold".
+///
+/// The expression is compiled here on every evaluation. Validation already
+/// compiled it once at publish time (`src/workflow/validate.rs`), so this is
+/// not the only compile; it is a deliberate first implementation, not a
+/// stored/reused compiled program. A condition evaluates at most once per
+/// visit and compilation is microseconds, so at current expression volumes
+/// the cost is negligible. Caching a compiled program against the published
+/// workflow version is a later optimisation, best done once dispatch rules
+/// share a CEL module (#361), and is intentionally out of scope here.
+fn eval_cel(expr: &str, steps: &[Step]) -> Result<bool, String> {
+    let program = cel::Program::compile(expr).map_err(|e| e.to_string())?;
+    // Agents, not authors, decide how long the lists in step outputs are, and
+    // evaluation runs synchronously. Cap the total comprehension iterations so
+    // a huge output can't stall the planner; over budget surfaces as a
+    // `cel_error` like any other evaluation failure. The limit is generous
+    // enough for realistic outputs and only bites pathological ones.
+    let mut env = cel::Env::stdlib();
+    env.set_options(cel::RuntimeOptions::default().with_max_iterations(CEL_MAX_ITERATIONS));
+    let mut ctx = cel::Context::with_env(std::sync::Arc::new(env));
+    let mut latest: std::collections::HashMap<&str, &Step> = std::collections::HashMap::new();
+    for step in steps.iter().filter(|s| s.status == StepStatus::Done) {
+        let entry = latest.entry(&step.node).or_insert(step);
+        if step.id > entry.id {
+            *entry = step;
+        }
+    }
+    let mut steps_map = std::collections::HashMap::<String, cel::Value>::new();
+    for step in latest.into_values() {
+        if let Some(outcome) = &step.outcome {
+            let map = step_to_cel_map(outcome);
+            steps_map.insert(step.node.clone(), map.clone().into());
+            if is_cel_identifier(&step.node) {
+                ctx.add_variable_from_value(&step.node, map);
+            }
+        }
+    }
+    // `steps` names this map; it is added last so it wins, and validation
+    // rejects a node with that id (or a CEL keyword) when the workflow uses
+    // CEL, so a direct `<node>` variable never clashes with it.
+    ctx.add_variable_from_value("steps", steps_map);
+    match program.execute(&ctx) {
+        Ok(cel::Value::Bool(b)) => Ok(b),
+        Ok(_) => Err("the expression did not evaluate to true or false".to_owned()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 impl Work<'_> {
     /// Whether a failed step gets another attempt; it is created if so.
     fn retry(&mut self, step: &Step, outcome: &Outcome) -> bool {
@@ -384,10 +524,17 @@ impl Work<'_> {
         let steps = &self.steps;
         let read = |n: &str, f: &str| lookup(steps, n, f);
         let edges: Vec<_> = self.graph.outgoing(id).collect();
+        let mut cel_error: Option<String> = None;
         let chosen = edges
             .iter()
-            .find(|e| e.when.as_ref().is_some_and(|w| w.holds(&read)))
-            .or_else(|| edges.iter().find(|e| e.when.is_none()))
+            .find(|e| match edge_holds(e, &read, steps) {
+                Ok(holds) => holds,
+                Err(err) => {
+                    cel_error.get_or_insert(err);
+                    false
+                }
+            })
+            .or_else(|| edges.iter().find(|e| !super::validate::has_condition(e)))
             .map(|e| (e.id.clone(), e.to.clone()));
         let Some((edge, to)) = chosen else {
             self.finish(
@@ -398,6 +545,9 @@ impl Work<'_> {
         };
         let mut outputs = Map::new();
         outputs.insert("edge".into(), json!(edge));
+        if let Some(err) = cel_error {
+            outputs.insert("cel_error".into(), json!(err));
+        }
         self.done(id, visit, outputs);
         self.enter(&to, Some(id));
     }

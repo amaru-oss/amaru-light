@@ -314,7 +314,11 @@ pub struct Edge {
     pub to: String,
     pub on: EdgeOn,
     /// On the edges of a condition node: when the edge is taken. The one
-    /// edge without it is the default.
+    /// edge without `when` or `cel` is the default.
     pub when: Option<Predicate>,
+    /// A CEL expression, alternative to `when`. At most one of `when` and
+    /// `cel` may be set; validation rejects an edge that has both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cel: Option<String>,
     pub label: String,
 }
