@@ -468,3 +468,12 @@ it('shows the request a person may have to look for', () => {
   const wrote = event('PLUGIN_WROTE', { plugin: 'say', request })
   expect(describe(wrote)).toMatchObject({ detail: 'POST slack/api/chat' })
 })
+
+it('reads build output freed, or not', () => {
+  const freed = describe(event('BUILD_CLEANED', { path: '/w/a', bytes: 2048 }))
+  expect(freed.tone).toBe('quiet')
+  expect(freed.text).toContain('2.0 KB')
+  const failed = describe(event('BUILD_CLEAN_FAILED', { path: '/w/a', error: 'exit 3' }))
+  expect(failed.tone).toBe('bad')
+  expect(failed.detail).toBe('exit 3')
+})
