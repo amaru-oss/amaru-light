@@ -17,6 +17,19 @@ Keep these concepts separate:
 - **Environment Worker:** an optional remote Execution Host connected to one Runtime. It does not run its own scheduler, workflow engine or ticket lifecycle.
 - **Agent Runtime / Agent Driver:** an agent CLI/backend such as Claude Code, Codex or OpenCode. It runs inside the execution environment; it is not the Amaru Runtime product.
 
+## Terms used in this document
+
+- **Assignment:** one bounded unit of work dispatched by Runtime to a Host.
+- **Lease:** the time-bounded claim to execute an Assignment; expiry and fencing prevent stale attempts from committing results.
+- **Fencing token:** the monotonically changing attempt/lease identity used to reject results from superseded work.
+- **Execution Dispatch / Authorization Context:** Platform-managed inputs that authorize a Runtime execution; standalone mode uses Runtime-local authority instead.
+- **Worker v2 AssignmentAuthorization:** the existing Platform-managed authorization contract for remote Worker Assignments.
+- **Brain:** the wider Amaru product's semantic/task-intelligence service; it is not required for standalone Runtime execution.
+- **Trigger:** an external or local request that asks Runtime to start work.
+- **Evidence / Artifact:** durable outputs or supporting material associated with an execution.
+- **Q76:** the cross-product transport decision; the selected transports are Platform-to-Runtime outbound mTLS gRPC and Runtime-to-Host WebSocket with Protobuf.
+- **ADR-0112:** the cross-product capability disposition used to classify existing standalone capabilities for preservation, adaptation, replacement, deferral or removal.
+
 ## 2. Container-first execution is the default
 
 The target Runtime runs each work Assignment in a container by default, including on its own local host. This is a deliberate migration of the current agent-turn path, not a claim that all current task execution is already containerized.
