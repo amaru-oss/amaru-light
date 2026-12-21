@@ -70,6 +70,7 @@ review:
   reaction: thumbs_up      # emoji on each comment picked up; off for none
   rerequest: true          # re-request a review from people whose feedback was addressed
   quiet_period: 10m        # a reviewer's single comments wait this long for more before a round starts (an hour at most); 0 starts at the first
+  by: others               # me | others: who reviews pull requests in the project's repository; only changes what the page lists as waiting for you
 
 # Review the pull requests that other people open, and post one review on each.
 # The project's Workflows page says which workflow does it, also one of your own.
