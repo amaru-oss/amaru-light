@@ -4,6 +4,8 @@ How Amaru Light is built: its principles, components, modules and the
 ticket lifecycle in the code. For using and operating it, see the
 [documentation](../README.md#documentation).
 
+Architecture decisions are recorded in the [ADR index](adr/README.md), including the accepted effective execution-context contract.
+
 Amaru Light is one Rust binary, `amaru`, plus the separate `amaru-guard`
 crate. It is a long-running daemon for one person: it claims GitHub or Jira
 issues, works each one in a single agent CLI session, opens a pull request
