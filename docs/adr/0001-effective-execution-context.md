@@ -1,7 +1,8 @@
 # ADR 0001: Effective Execution Context
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-20
+- **Deciders:** Ricardo Lüders (standing delegation)
 - **Related:** #409, #411, #412, #413, #415, #416, #317, #342, #365
 
 ## Context
@@ -202,7 +203,7 @@ The following defaults are selected for the first implementation. They are delib
 3. **Enforce MCP narrowing through a per-turn tool allowlist at the actual execution boundary.** Prefer a direct per-turn enforcement path that works with the current gateway architecture; do not make a shared Wanaku namespace appear isolated through metadata alone. Until the selected gateway/transport can enforce the exact allowlist, a turn requiring narrowing must fail closed for that MCP capability. A future Wanaku namespace implementation may satisfy the same contract, but is not a prerequisite for defining it.
 4. **Persist immutable version references plus content hashes as the canonical context snapshot.** Every referenced Profile, Role, Resource, workflow and driver configuration version must be immutable and retained/retrievable for the supported session/audit retention period. If a component cannot provide that guarantee, persist its resolved content snapshot instead. Never accept a dangling reference or silently substitute a newer version.
 
-These decisions close the design questions for implementation planning. The ADR remains **Proposed** until reviewed and accepted through the repository's normal ADR process.
+These decisions close the design questions for implementation planning. The ADR is **Accepted** under the product owner's standing delegation recorded in the 2026-12-20 project conversation: the reviewer was instructed to analyze and resolve open decisions without waiting for further approval. This ADR establishes the architecture contract; implementation remains tracked by #411–#416.
 
 
 ## References
