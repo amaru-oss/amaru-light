@@ -3,7 +3,8 @@
 // answer fails the screenshot, so add one when a page needs new data.
 
 import { expect, test, type Page } from '@playwright/test'
-import { ANSWERS, READS, NOW, Refused } from './fixtures'
+import { NOW } from './fixtures'
+import { mockApi } from './mock-api'
 
 /** The screens to capture, as hash addresses. Add a screen a change adds or alters. */
 const SCREENS: Screen[] = [
@@ -141,31 +142,6 @@ if (unknown.length) {
 }
 
 /** Answer the page's API requests and return the paths no fixture answers. */
-async function mockApi(page: Page): Promise<Set<string>> {
-  const missing = new Set<string>()
-  await page.route('**/api/**', async (route) => {
-    const url = new URL(route.request().url())
-    // Checks that only read, sent as POST for their body.
-    if (route.request().method() === 'POST' && url.pathname in READS) {
-      return route.fulfill({ json: READS[url.pathname] })
-    }
-    if (route.request().method() !== 'GET') {
-      missing.add(`${route.request().method()} ${url.pathname}`)
-      return route.fulfill({ status: 405, json: { error: 'Not in a screenshot.' } })
-    }
-    if (!(url.pathname in ANSWERS)) {
-      missing.add(url.pathname)
-      return route.fulfill({ status: 404, json: { error: 'No fixture.' } })
-    }
-    const answer = ANSWERS[url.pathname]
-    const json: unknown = typeof answer === 'function' ? answer(url) : answer
-    if (json instanceof Refused)
-      return route.fulfill({ status: json.status, json: { error: json.error } })
-    return route.fulfill({ json })
-  })
-  return missing
-}
-
 async function openClaimDialog(page: Page, reference: string) {
   await page.getByRole('button', { name: 'Claim work' }).click()
   await page.getByPlaceholder('owner/name#42').fill(reference)

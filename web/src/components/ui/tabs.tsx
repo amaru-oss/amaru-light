@@ -16,6 +16,12 @@ export function Tabs({ className, ...props }: ComponentProps<typeof TabsPrimitiv
 
 export function TabsList({ className, ref, ...props }: ComponentProps<typeof TabsPrimitive.List>) {
   const list = useRef<HTMLDivElement | null>(null)
+  // The router restores the scroll position of every element that scrolled,
+  // by its place in the page, onto whatever element holds that place after a
+  // navigation: another page's tab list, after its own reveal. An id of its
+  // own for each list, never used again, keeps every list out of that
+  // restoration, so that the reveal below decides where a list starts.
+  const [restorationId] = useState(() => `tabs-${++lists}`)
   const [hidden, setHidden] = useState({ start: false, end: false })
 
   useLayoutEffect(() => {
@@ -40,9 +46,25 @@ export function TabsList({ className, ref, ...props }: ComponentProps<typeof Tab
     reveal()
     measure()
     el.addEventListener('scroll', measure, { passive: true })
-    const resized = new ResizeObserver(measure)
-    resized.observe(el)
-    const changed = new MutationObserver(reveal)
+    // Reveal again when the list narrows or the selected tab grows (its
+    // count badge arriving with the data), not when another tab changes,
+    // which would undo a scroll by hand. A tab already in view keeps the
+    // position the user scrolled to.
+    const resized = new ResizeObserver((entries) => {
+      const active = el.querySelector('[role="tab"][data-state="active"]')
+      if (entries.some((e) => e.target === el || e.target === active)) reveal()
+    })
+    const watch = () => {
+      resized.disconnect()
+      resized.observe(el)
+      for (const tab of el.querySelectorAll('[role="tab"]')) resized.observe(tab)
+    }
+    watch()
+    // Reveal when the selection moves, and watch the tabs that come and go.
+    const changed = new MutationObserver((records) => {
+      if (records.some((r) => r.type === 'childList' && r.target === el)) watch()
+      if (records.some((r) => r.type === 'attributes' && isTab(r.target))) reveal()
+    })
     changed.observe(el, { subtree: true, childList: true, attributeFilter: ['data-state'] })
     return () => {
       el.removeEventListener('scroll', measure)
@@ -70,6 +92,7 @@ export function TabsList({ className, ref, ...props }: ComponentProps<typeof Tab
     >
       <TabsPrimitive.List
         ref={setRef}
+        data-scroll-restoration-id={restorationId}
         data-slot="tabs-list"
         className="flex w-full min-w-0 [scrollbar-width:none] items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden"
         {...props}
@@ -79,6 +102,11 @@ export function TabsList({ className, ref, ...props }: ComponentProps<typeof Tab
     </div>
   )
 }
+
+const isTab = (node: Node) => node instanceof Element && node.getAttribute('role') === 'tab'
+
+/** How many tab lists have mounted: the source of their restoration ids. */
+let lists = 0
 
 /** Room an edge button covers, kept clear when a tab is brought into view. */
 const EDGE = 40
