@@ -191,14 +191,17 @@ Record stable identifiers and versions, never secret values or credential materi
 6. Expose resolved/applied context and omission reasons in run monitoring.
 7. Update architecture and user documentation; assess migration/removal of the legacy engineer prompt separately.
 
-## Open decisions
+## Resolved design decisions
 
-Maintainer confirmation is required before marking this ADR Accepted:
+The following defaults are selected for the first implementation. They are deliberate compatibility and security choices, not open-ended implementation options:
 
-- Whether reasoning effort is pinned per session for every supported driver, or may follow the Profile on resume where proven safe.
-- Whether prompts/role.md is retained as a lifecycle prompt or deprecated after database Roles cover its intended responsibilities.
-- Whether MCP narrowing is implemented first through Wanaku namespaces, per-tool allowlists, or a direct per-turn server configuration path. Any option must enforce the boundary at execution time.
-- Whether the first implementation snapshots full context payloads or stores immutable version references plus a content hash. The latter is preferred if every referenced version is retained and retrievable.
+1. **Pin reasoning effort for every resumable session.** Reasoning effort is part of the effective execution configuration and can change cost, latency and output behavior. Pin the resolved value (or an explicit `driver_default` marker) with the session. A new session may use a newer Profile value; a resumed session must not silently drift.
+2. **Retain `prompts/role.md` as a lifecycle prompt during the compatibility period.** Database Roles remain a separate reusable responsibility model. Do not merge the prompt into Roles or remove it as part of this ADR. Any eventual deprecation requires a separate migration decision, parity evidence and a documented rollout.
+3. **Enforce MCP narrowing through a per-turn tool allowlist at the actual execution boundary.** Prefer a direct per-turn enforcement path that works with the current gateway architecture; do not make a shared Wanaku namespace appear isolated through metadata alone. Until the selected gateway/transport can enforce the exact allowlist, a turn requiring narrowing must fail closed for that MCP capability. A future Wanaku namespace implementation may satisfy the same contract, but is not a prerequisite for defining it.
+4. **Persist immutable version references plus content hashes as the canonical context snapshot.** Every referenced Profile, Role, Resource, workflow and driver configuration version must be immutable and retained/retrievable for the supported session/audit retention period. If a component cannot provide that guarantee, persist its resolved content snapshot instead. Never accept a dangling reference or silently substitute a newer version.
+
+These decisions close the design questions for implementation planning. The ADR remains **Proposed** until reviewed and accepted through the repository's normal ADR process.
+
 
 ## References
 
