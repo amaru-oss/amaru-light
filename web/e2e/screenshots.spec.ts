@@ -49,6 +49,10 @@ const SCREENS: Screen[] = [
     setup: (page) => page.getByRole('button', { name: 'Add runtime' }).first().click(),
   },
   { name: 'runtimes', path: '/#/agents/runtimes' },
+  { name: 'roles', path: '/#/agents' },
+  // Opened on its last tab: the tab list shows it in view, and that more
+  // tabs are hidden at its start on narrow screens.
+  { name: 'role-profiles', path: '/#/agents/roles/software-architect?tab=profiles' },
   { name: 'mcp-servers', path: '/#/agents/mcp' },
   { name: 'mcp-server', path: '/#/agents/mcp/context7' },
   { name: 'mcp-server-missing-secret', path: '/#/agents/mcp/widgets-search' },

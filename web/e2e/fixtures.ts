@@ -15,9 +15,11 @@ import type {
   Info,
   McpCatalogEntry,
   McpServer,
+  Profile,
   Pending,
   Project,
   ProjectEvents,
+  Role,
   ResolvedRef,
   Ticket,
   TicketCostView,
@@ -639,6 +641,64 @@ const resolveResponses: Record<string, ResolvedRef> = {
   },
 }
 
+// Roles: a built-in one with two profiles, the role page the issue #436
+// screens open on its Profiles tab, and a custom one without profiles.
+const role = (id: string, name: string, description: string, builtin: boolean): Role => ({
+  id,
+  name,
+  description,
+  builtin,
+  responsibilities: [],
+  outcomes: [],
+  boundaries: [],
+  instructions: '',
+  guidelines: '',
+  principles: '',
+  capabilities: [],
+  files: 'read_write',
+  commands: 'project_checks',
+  constraints: [],
+  approvals: [],
+  evaluation: { quality: [], deliverables: [], review: [], success: [] },
+  resources: [],
+  mcp_servers: [],
+  created_at: '2026-11-02T09:00:00Z',
+  updated_at: '2026-11-20T09:00:00Z',
+})
+
+const roles: Role[] = [
+  role(
+    'software-architect',
+    'Software Architect',
+    'Plans changes that span modules, and checks that they fit the design.',
+    true,
+  ),
+  role('release-manager', 'Release Manager', 'Prepares release notes and checks a branch.', false),
+]
+
+const profile = (id: string, name: string, model: string): Profile => ({
+  id,
+  key: `profile:${id}`,
+  name,
+  role: 'software-architect',
+  role_name: 'Software Architect',
+  runtime: 'claude',
+  model,
+  reasoning_effort: null,
+  account: null,
+  account_name: null,
+  resources: [],
+  mcp_servers: [],
+  used_by: [],
+  created_at: '2026-11-02T09:00:00Z',
+  updated_at: '2026-11-20T09:00:00Z',
+})
+
+const profiles: Profile[] = [
+  profile('planner', 'Planner', 'claude-opus-5-5'),
+  profile('planner-lite', 'Planner Lite', 'claude-sonnet-5-5'),
+]
+
 // MCP servers: a catalog one tested, a custom one missing its secret, and a disabled one.
 const mcpServers: McpServer[] = [
   {
@@ -1113,7 +1173,10 @@ export const ANSWERS: Record<string, Answer> = {
   '/api/mcp-servers': mcpServers,
   ...Object.fromEntries(mcpServers.map((s) => [`/api/mcp-servers/${s.id}`, s])),
   '/api/mcp-catalog': mcpCatalog,
-  '/api/roles': [],
+  '/api/roles': roles,
+  ...Object.fromEntries(roles.map((r) => [`/api/roles/${r.id}`, r])),
+  '/api/profiles': profiles,
+  '/api/resources': [],
   '/api/accounts/claude-work/login': signingIn,
   '/api/accounts/claude-work/status': { signed_in: false, detail: 'not signed in' },
   '/api/accounts/default%3Aclaude/status': { signed_in: true, detail: 'signed in' },
