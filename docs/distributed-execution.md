@@ -37,9 +37,9 @@ These are deployment/integration forms of one Runtime product, not separate Runt
 
 ### Standalone Runtime
 
-- Preserves the current self-contained Amaru Light experience.
+- Retains the useful standalone Amaru Light experience as selected capability by capability under ADR-0112; continuity is best-effort, not a blanket API/schema compatibility promise.
 - Accepts local operator/API/Trigger requests using Runtime's local authentication, configuration and authority model.
-- Preserves local Project/workspace context, ticket intake and lifecycle, Forge/Git/PR operations, Workflow definitions/execution, settings, SQLite-backed state, agent sessions/drivers and the Runtime Console/API.
+- Uses the current local Project/workspace context, ticket intake/lifecycle, Forge/Git/PR operations, Workflows, settings, SQLite-backed state, agent sessions/drivers and Runtime Console/API as the capability inventory; each is explicitly classified preserve/adapt/replace/defer/remove under ADR-0112.
 - Constructs and persists its own immutable execution snapshots from local inputs. It does not require a Platform-issued Execution Dispatch or Authorization Context.
 - Runs local containerized work without Platform, Brain, a separately deployed Environment Worker or an external message broker.
 
@@ -69,7 +69,7 @@ Multiple independent Runtime instances may run without Platform. They remain iso
 
 ## 4. When to add an Environment Worker
 
-A Runtime may use zero, one or many Environment Workers in Platform-managed mode. Platform-free remote Worker enrollment/Assignment authority remains open under Q89; do not enable or claim that mode until its trust bootstrap is specified. Add a Worker only when a workload requires a capability unavailable on the Runtime's local machine, for example:
+A Runtime may use zero, one or many Environment Workers in standalone or Platform-managed mode. Accepted ADR-0109 and ADR-0110 settle standalone trust ownership: the local operator approves enrollment, and standalone Runtime issues bounded, mode-specific Assignment authority and owns Worker authorization/revocation. Platform-managed mode retains Platform-governed administrative trust and Platform-issued dispatch authority. Q76 remains open for transport, peer authentication, enrollment handshake, credential lifecycle and wire-contract details; those implementation contracts must be completed before remote Worker delivery is considered ready. Add a Worker only when a workload requires a capability unavailable on the Runtime's local machine, for example:
 
 - another operating system or architecture;
 - a GUI session or desktop application;
@@ -83,7 +83,7 @@ A Worker connects outbound to its Runtime, advertises capabilities and capacity,
 
 Runtime remains authoritative for placement, Assignment creation, Lease renewal/expiry/fencing, retry/recovery, accepted result disposition and operational health. Platform may govern administrative enrollment/trust in Platform-managed mode, but it is not in the live Runtime-to-Worker dispatch path.
 
-**Open trust question:** the current Worker v2 Assignment contract binds authority to Platform Dispatch and Authorization Context. It does not yet prove that a remote Worker can be enrolled and authorized by a standalone Runtime without Platform. Decide whether to add a Runtime-local, operator-approved enrollment/trust mode or initially scope remote Workers to Platform-managed Runtime. Until then, standalone local execution is supported, but Platform-free remote Worker execution must not be claimed as implemented. See the standalone Worker trust question in [Amaru PR #587](https://github.com/amaru-oss/amaru/pull/587) and its proposed ADR-0109.
+**Resolved authority decision:** the current Worker v2 AssignmentAuthorization remains the Platform-managed mode contract. Accepted ADR-0109/0110 add a separately discriminated standalone Runtime-local authority mode; standalone Assignments must not fabricate Platform Dispatch or Authorization Context. Runtime is the sole issuer/enforcer for standalone Assignments and binds each grant to its enrolled Worker, exact attempt, Lease/fencing token, capability/resource scope, immutable input digests and expiry. Q76 remains open for transport, peer authentication, handshake, credential rotation/revocation protocol and wire schemas. See [Amaru ADR-0109](https://github.com/amaru-oss/amaru/blob/architecture/reconciled-implementation-readiness/docs/architecture/adr/0109-runtime-standalone-and-podman-first-environment-workers.md) and [ADR-0110](https://github.com/amaru-oss/amaru/blob/architecture/reconciled-implementation-readiness/docs/architecture/adr/0110-standalone-runtime-issues-bounded-assignment-authority-to-remote-workers.md).
 
 ## 5. Assignment and execution flow
 
