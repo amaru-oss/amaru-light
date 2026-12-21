@@ -53,6 +53,7 @@ export function newProject(agent: string): ProjectSettings {
       reaction: 'thumbs_up',
       rerequest: true,
       quiet_period: '10m',
+      by: 'others',
     },
     workspace: { keep_blocked: '7d' },
   }
