@@ -853,5 +853,8 @@ async fn exclude_amaru(mirror: &Path) -> Result<()> {
     Ok(())
 }
 
+mod integration;
+pub use integration::Merged;
+
 #[cfg(test)]
 mod tests;
