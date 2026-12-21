@@ -162,6 +162,15 @@ it('describes what happened to a merged branch', () => {
     'Could not delete merged branch `amaru/1-fix-bug` from bot/app; left it there',
   )
   expect(failed.detail).toBe('HTTP 403')
+  const retried = describe(
+    event('BRANCH_DELETE_FAILED', { ...at, error: 'HTTP 502', will_retry: true }),
+  )
+  expect(retried.text).toBe(
+    'Could not delete merged branch `amaru/1-fix-bug` from bot/app; will try again',
+  )
+  expect(describe(event('BRANCH_DELETE_SKIPPED', { ...at, head: 'abc', tip: 'def' })).text).toBe(
+    'Kept merged branch `amaru/1-fix-bug` on bot/app: it has commits added since the merge',
+  )
 })
 
 it('shows unknown events as data', () => {

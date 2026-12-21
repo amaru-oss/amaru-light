@@ -236,10 +236,17 @@ export function describe(e: TicketEvent): EventView {
         'quiet',
         `Kept merged branch \`${str(p.branch)}\` on ${str(p.repo)}: a ticket still uses it`,
       )
+    case 'BRANCH_DELETE_SKIPPED':
+      return v(
+        'quiet',
+        `Kept merged branch \`${str(p.branch)}\` on ${str(p.repo)}: it has commits added since the merge`,
+      )
     case 'BRANCH_DELETE_FAILED':
       return v(
         'quiet',
-        `Could not delete merged branch \`${str(p.branch)}\` from ${str(p.repo)}; left it there`,
+        p.will_retry
+          ? `Could not delete merged branch \`${str(p.branch)}\` from ${str(p.repo)}; will try again`
+          : `Could not delete merged branch \`${str(p.branch)}\` from ${str(p.repo)}; left it there`,
         { detail: str(p.error) || undefined },
       )
     case 'SESSION_LOST':
