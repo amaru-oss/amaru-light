@@ -13,7 +13,7 @@ These inputs do not yet form one explicit contract:
 - A Profile binds an Agent Runtime, Model, Account, Role, Resources and MCP servers.
 - An Agent Runtime key runs with daemon-configured Agent Runtime settings and its default sign-in; it currently has no database-managed Role/Resource/MCP composition.
 - Workflow Agent steps can select an Agent Runtime or Profile, but cannot independently select a Role or narrow Resources and MCP servers.
-- Session pinning preserves Agent Runtime, Account and Model for a Profile-backed session, while other Profile and Role settings may be read again on a later turn.
+- Session pinning preserves Agent Runtime, Account, Model, Role/Resource versions and workflow bindings. Reasoning effort is explicitly per-turn; other Profile settings do not silently change for an existing session.
 - With Wanaku enabled, a shared namespace currently exposes enabled HTTP servers through one gateway entry. Role/Profile links therefore do not provide per-agent isolation in that mode.
 
 This ADR defines the target contract and separates configuration precedence from non-overridable security policy.
@@ -88,7 +88,7 @@ A resumable CLI session must continue in the execution environment in which it w
 - Agent Runtime identity and relevant driver configuration identity;
 - Account identity, including the Agent Runtime's default sign-in identity;
 - Model identity;
-- Profile identity, plus the exact Profile revision used for each turn;
+- Profile identity (session-pinned), plus the exact source revision for the per-turn reasoning_effort value;
 - Role and Resource version references used to construct the session context;
 - Workflow version and Agent-step binding snapshot for workflow sessions.
 
