@@ -2726,6 +2726,11 @@ async fn gated_workflow(world: &World, steps: &[Value]) {
     let path = format!("/api/workflows/{id}/versions/{version}/publish");
     let (status, published) = call(world, "POST", &path, &json!({})).await;
     assert_eq!(status, 200, "{published}");
+    map_workflow(world, &created["workflow"]["id"]).await;
+}
+
+/// Make workflow `id` the project's default.
+async fn map_workflow(world: &World, id: &Value) {
     let mapping = json!({"repo": "me/app", "mappings": [{"label": "", "workflow_id": id}]});
     let (status, mapped) = call(world, "PUT", "/api/projects/workflows", &mapping).await;
     assert_eq!(status, 200, "{mapped}");
@@ -2866,5 +2871,33 @@ async fn guidance_at_a_workflow_publish_step_is_checked_before_the_push() {
     let fork = world.hub.repo_path("bot/app");
     let fixed = format!("{}:fixed.txt", done["branch"].as_str().unwrap());
     assert_eq!(git(&fork, &["show", &fixed]).await, "fixed");
+    check_invariants(&world);
+}
+
+/// A ticket the Default workflow stopped on failing checks offers to skip
+/// them, and goes on to its pull request without another agent turn.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn skipping_the_checks_resumes_a_blocked_workflow_ticket() {
+    let mut world = World::new(&Setup {
+        check: "false",
+        ..DEFAULT
+    })
+    .await;
+    let step = json!({ "when": "step", "files": { "feature.txt": "done\n" } });
+    world.scenario(&json!({ "turns": [step] }));
+    world.start();
+    map_workflow(&world, &json!("default")).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "BLOCKED").await;
+    assert_eq!(ticket["blocked_from"], "CHECKING", "{ticket:#}");
+    let turns = world.turns().len();
+    let path = format!("/api/tickets/{}/skip-checks", ticket["id"]);
+    let (status, skipped) = call(&world, "POST", &path, &json!({})).await;
+    assert_eq!(status, 200, "{skipped}");
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(world.turns().len(), turns, "{:#?}", world.turns());
     check_invariants(&world);
 }
