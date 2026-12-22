@@ -30,14 +30,13 @@ fn ended(outputs: &[(&str, serde_json::Value)]) -> Exec {
 
 impl Job<'_> {
     pub(super) async fn system_step(&mut self, action: SystemAction) -> Result<Exec> {
-        let verified = matches!(action, SystemAction::SelfReview | SystemAction::Publish);
-        if verified && self.wants_guidance_turn()? {
-            // Saved before the turn: a restart in the middle of it finds the
-            // guidance delivered, and must not take the branch as checked.
-            self.ticket.recheck = Recheck::Due;
-            self.save()?;
-        }
-        if action != SystemAction::AwaitReview {
+        // A self review or publish step that came back to run remote checks
+        // holds no worker slot. Guidance that came meanwhile stops the job,
+        // and `step_state` then asks for a slot for the turn.
+        let slotless_recheck = self.ticket.recheck.is_due()
+            && self.worker == Some(false)
+            && matches!(action, SystemAction::SelfReview | SystemAction::Publish);
+        if action != SystemAction::AwaitReview && !slotless_recheck {
             // The step's own work follows whatever the guidance changed.
             Box::pin(self.guide()).await?;
         }

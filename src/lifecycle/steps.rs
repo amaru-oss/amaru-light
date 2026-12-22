@@ -622,9 +622,9 @@ impl Job<'_> {
             .prompts
             .render("self_review", &as_refs(&self.issue_vars()));
         let review = self.turn(&reviewer, &prompt, Session::Separate).await?;
-        self.ticket.self_reviewed = true;
         self.event("SELF_REVIEW", &serde_json::json!({ "status": format!("{:?}", review.status), "summary": review.summary }))?;
         if review.status == Status::Done {
+            self.ticket.self_reviewed = true;
             return Ok(StepEnd::ReviewPassed);
         }
         self.ticket.recheck = Recheck::Due;
@@ -637,6 +637,9 @@ impl Job<'_> {
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         self.accept(report).await?;
         self.commit_leftovers("Address the review findings").await?;
+        // Only now: a restart before this reviews the change again, as the
+        // findings are not kept.
+        self.ticket.self_reviewed = true;
         Ok(StepEnd::Changed)
     }
 
