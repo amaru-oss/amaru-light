@@ -646,7 +646,11 @@ at publish rather than failing a run into the default branch.
   into their outcome (`src/lifecycle/graph/system.rs`). The operator's
   guidance is one check and one turn (`src/lifecycle/guide.rs`): system
   steps call them through `Job::guide`, the built-in pipeline in
-  `Job::drive`.
+  `Job::drive`. A self review or publish step whose branch the agent changed
+  (guidance, review findings, a rebase) runs the checks again before it goes
+  on, in `CHECKING`. `Ticket::recheck` remembers that it must, so a step that
+  gave its slot back, was unblocked or restarted never pushes that change
+  unchecked.
 - **Agent steps run under a contract.** The step's objective, scope,
   constraints, criteria, stop conditions and output fields go into the
   prompt, with what earlier steps reported and handed over. A contract can

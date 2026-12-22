@@ -1557,3 +1557,99 @@ async fn a_job_gives_its_slot_to_a_review_round_at_its_next_step() {
     // X asked again at its new step, behind the review round.
     assert!(events.iter().any(|k| k == "WAITING_FOR_SLOT"), "{events:?}");
 }
+
+/// Map the project to `workflow`.
+fn map_workflow(fake: &Fake, workflow: &str) {
+    let mapping = crate::workflow::records::Mapping {
+        label: String::new(),
+        workflow_id: workflow.into(),
+    };
+    fake.svc.store.set_mappings("me/app", &[mapping]).unwrap();
+}
+
+/// Map the project to a workflow of an agent step, an approval and publish.
+fn map_approved_publish(fake: &Fake) {
+    let graph = serde_json::from_value(serde_json::json!({
+        "start": "a",
+        "nodes": [
+            {"id": "a", "name": "a", "kind": "agent", "contract": {"objective": "Do a"}},
+            {"id": "ok", "name": "ok", "kind": "human", "request": "approval", "prompt": "Ship it?"},
+            {"id": "publish", "name": "publish", "kind": "system", "action": "publish"},
+            {"id": "wait", "name": "wait", "kind": "system", "action": "await_review"},
+            {"id": "done", "name": "done", "kind": "terminal", "result": "success"}
+        ],
+        "edges": [
+            {"id": "1", "from": "a", "to": "ok"},
+            {"id": "2", "from": "ok", "to": "publish"},
+            {"id": "3", "from": "publish", "to": "wait"},
+            {"id": "4", "from": "wait", "to": "done"}
+        ]
+    }))
+    .unwrap();
+    let spec = crate::workflow::records::WorkflowSpec {
+        name: "Flow".into(),
+        description: String::new(),
+    };
+    let store = &fake.svc.store;
+    let flow = store.create_workflow("me/app", &spec, &graph).unwrap();
+    store.publish(&flow.id, 1).unwrap();
+    map_workflow(fake, &flow.id);
+}
+
+#[tokio::test]
+async fn a_workflow_frees_the_slot_for_remote_checks_after_a_fix() {
+    let run = "test -f fixed.txt || exit 1; touch ../rechecking; sleep 30";
+    let project = format!("checks:\n  - {{name: ci, run: \"{run}\", remote: true}}\n");
+    let fake = Fake::with_project("", &project).await;
+    map_workflow(&fake, crate::workflow::builtin::DEFAULT_ID);
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    scheduler.tick().await.unwrap();
+    let mut rechecking = false;
+    for _ in 0..200 {
+        let worktree = open(&fake, 1).and_then(|t| t.worktree);
+        rechecking = worktree.is_some_and(|w| w.join("../rechecking").exists());
+        if rechecking {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(rechecking, "the check never ran again after the fix");
+    assert_eq!(open(&fake, 1).unwrap().fix_rounds, 1);
+    let max = fake.svc.settings.daemon.max_parallel;
+    assert_eq!(scheduler.slots.free(), max);
+}
+
+#[tokio::test]
+async fn a_publish_step_that_yields_for_remote_checks_comes_back_to_them() {
+    let run = "test ! -f guided.txt || test -f fixed.txt";
+    let project = format!("checks:\n  - {{name: ci, run: \"{run}\", remote: true}}\n");
+    let fake = Fake::with_project("", &project).await;
+    map_approved_publish(&fake);
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    let ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
+    crate::actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let request = fake
+        .svc
+        .store
+        .interventions(None, None, true)
+        .unwrap()
+        .remove(0);
+    let approved = serde_json::json!({"approved": true});
+    crate::lifecycle::answer(&fake.svc, request.id, &approved, "me")
+        .await
+        .unwrap();
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.fix_rounds, 1);
+    let branch = ticket.branch.unwrap();
+    let show = format!("{branch}:fixed.txt");
+    fake.upstream_git(&["show", &show]).await.unwrap();
+}
