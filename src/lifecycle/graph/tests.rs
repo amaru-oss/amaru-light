@@ -1458,6 +1458,8 @@ async fn unblocking_after_the_last_review_round_gives_fresh_rounds() {
     let mut ticket = Box::pin(review_round(&fake, ticket)).await;
     assert_eq!(ticket.state, State::Blocked);
     assert_eq!(ticket.blocked_from, Some(State::AddressingReview));
+    // Tickets blocked by an older daemon recorded this state instead.
+    ticket.blocked_from = Some(State::Implementing);
     unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
@@ -1496,4 +1498,23 @@ async fn skips_the_checks_a_publish_step_is_blocked_on() {
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert!(pushed(&fake, &ticket, "guided.txt").await.is_some());
+}
+
+#[tokio::test]
+async fn a_publish_step_the_agent_blocked_did_not_stop_on_its_checks() {
+    let fake = Fake::new(GUIDED_NEEDS_FIX).await;
+    let ticket = guided_at(&fake, &["publish", "await_review"]).await;
+    let report = r#"{"status":"blocked","summary":"Stuck","blocker":{"kind":"access","detail":"Add the token"}}"#;
+    std::fs::write(fake.dir.path().join("agent/guided-result"), report).unwrap();
+    let mut ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert!(ticket.reason.clone().unwrap().contains("Add the token"));
+    assert_eq!(ticket.blocked_from, Some(State::Publishing));
+    // Nothing offers to skip the checks, and unblocking runs them.
+    let skipped = actions::skip_checks(&fake.svc, ticket.id, "web").await;
+    assert!(skipped.is_err());
+    unblock(&mut ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(pushed(&fake, &ticket, "fixed.txt").await.is_some());
 }

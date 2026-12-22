@@ -181,6 +181,20 @@ impl Job<'_> {
         Ok(if rechecks { State::Checking } else { own })
     }
 
+    /// The ticket state a step stopped in: its own, or the checks when those
+    /// stopped it. A step may owe a check run (`Ticket::recheck`) and have been
+    /// stopped by the agent before it: there are no failed checks to skip then.
+    fn stopped_state(&self, node: &Node) -> State {
+        match mirror(node) {
+            State::SelfReview | State::Publishing
+                if self.ticket.recheck.is_due() && self.ticket.state == State::Checking =>
+            {
+                State::Checking
+            }
+            own => own,
+        }
+    }
+
     async fn next_step(&mut self, run: &Run, graph: &Graph, step: &Step) -> Result<Flow> {
         let node = graph
             .node(&step.node)
@@ -399,7 +413,7 @@ impl Job<'_> {
         // go by: the state of the step that waits, not of the last one to
         // run, which may be on another branch.
         self.ticket.state = match graph.node(&first.node) {
-            Some(node) => self.step_state(node)?,
+            Some(node) => self.stopped_state(node),
             None => State::Implementing,
         };
         self.block_for(&reason, answer).await
