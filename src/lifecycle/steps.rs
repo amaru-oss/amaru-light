@@ -6,7 +6,7 @@ use crate::{
     contract::Status,
     forge::{NewPullRequest, PullRequest, Target},
     settings::GuardInput,
-    ticket::{Goal, IssueRef, Kind, State, Subject, slug},
+    ticket::{Goal, IssueRef, Kind, Recheck, State, Subject, slug},
 };
 use anyhow::{Context, Result};
 
@@ -466,6 +466,14 @@ impl Job<'_> {
     /// restarted in the middle does not run again the checks that passed on
     /// the same commit, and sends a failure the agent was fixing back to it.
     pub(super) async fn check(&mut self) -> Result<StepEnd> {
+        let end = Box::pin(self.check_commit()).await?;
+        if end == StepEnd::ChecksPassed {
+            self.ticket.recheck = Recheck::NotNeeded;
+        }
+        Ok(end)
+    }
+
+    async fn check_commit(&mut self) -> Result<StepEnd> {
         if self.skip_checks()? {
             self.ticket.checks = None;
             return Ok(StepEnd::ChecksPassed);
@@ -619,6 +627,8 @@ impl Job<'_> {
         if review.status == Status::Done {
             return Ok(StepEnd::ReviewPassed);
         }
+        self.ticket.recheck = Recheck::Due;
+        self.save()?;
         let prompt = self
             .svc
             .prompts

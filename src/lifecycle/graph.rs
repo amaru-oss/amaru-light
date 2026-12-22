@@ -166,21 +166,32 @@ impl Job<'_> {
         }
     }
 
+    /// The ticket state a step starts in: its own, or the checks when a self
+    /// review or publish step has to run them first (`Ticket::recheck`).
+    const fn step_state(&self, node: &Node) -> State {
+        match &node.kind {
+            NodeKind::System(s)
+                if self.ticket.recheck.is_due()
+                    && matches!(s.action, SystemAction::SelfReview | SystemAction::Publish) =>
+            {
+                State::Checking
+            }
+            _ => mirror(node),
+        }
+    }
+
     async fn next_step(&mut self, run: &Run, graph: &Graph, step: &Step) -> Result<Flow> {
         let node = graph
             .node(&step.node)
             .with_context(|| format!("no step {} in the workflow", step.node))?;
-        let state = mirror(node);
+        let state = self.step_state(node);
         let moved = state != self.ticket.state;
         if moved {
             self.transition(state)?;
         }
         // A review wait does no work: any job marks it waiting at once, so
         // that the next poll's feedback or guidance can end it.
-        let slot_mismatch = self
-            .worker
-            .is_some_and(|held| held != self.project.ticket_uses_worker(&self.ticket));
-        if state.needs_slot() && slot_mismatch {
+        if state.needs_slot() && !self.slot_fits() {
             return Ok(Flow::Stop);
         }
         // A waiting ticket nearer done gets the slot first; this one starts

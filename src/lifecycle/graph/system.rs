@@ -8,7 +8,7 @@
 use super::Exec;
 use crate::{
     lifecycle::{Job, StepEnd, analyze::read_analysis, blocked},
-    ticket::State,
+    ticket::{Recheck, State},
     workflow::{
         model::SystemAction,
         plan::{Outcome, OutcomeKind},
@@ -30,6 +30,13 @@ fn ended(outputs: &[(&str, serde_json::Value)]) -> Exec {
 
 impl Job<'_> {
     pub(super) async fn system_step(&mut self, action: SystemAction) -> Result<Exec> {
+        let verified = matches!(action, SystemAction::SelfReview | SystemAction::Publish);
+        if verified && self.wants_guidance_turn()? {
+            // Saved before the turn: a restart in the middle of it finds the
+            // guidance delivered, and must not take the branch as checked.
+            self.ticket.recheck = Recheck::Due;
+            self.save()?;
+        }
         if action != SystemAction::AwaitReview {
             // The step's own work follows whatever the guidance changed.
             Box::pin(self.guide()).await?;
@@ -44,46 +51,69 @@ impl Job<'_> {
         }
     }
 
-    /// Run the checks, with the agent fixing failures, until they pass.
+    /// Put the ticket in `state`, which the page shows and the scheduler
+    /// picks a worker slot by. False when the job must stop here because its
+    /// slot does not fit that state.
+    fn enter(&mut self, state: State) -> Result<bool> {
+        self.ticket.state = state;
+        self.save()?;
+        Ok(self.slot_fits())
+    }
+
+    /// Run the checks, with the agent fixing failures, until they pass. Each
+    /// check run and each fix takes the slot it needs, and no more: remote
+    /// checks hold none while they run.
     async fn checks_until_green(&mut self) -> Result<Exec> {
-        loop {
-            // Shown on the page, and what the scheduler holds a slot by.
-            self.ticket.state = State::Checking;
+        while self.enter(State::Checking)? {
             let end = Box::pin(self.check()).await?;
             self.save()?;
             if end == StepEnd::ChecksPassed {
                 return Ok(ended(&[("passed", json!(true))]));
             }
-            if self.worker == Some(false) {
-                // The agent fixes the failure once the ticket has a slot.
-                return Ok(Exec::Yield);
-            }
         }
+        Ok(Exec::Yield)
+    }
+
+    /// Run the checks this step owes, if any. False when the step has to
+    /// yield first; `Ticket::recheck` brings it back here.
+    async fn settle_recheck(&mut self) -> Result<bool> {
+        if !self.ticket.recheck.is_due() {
+            return Ok(true);
+        }
+        let ran = Box::pin(self.checks_until_green()).await?;
+        Ok(!matches!(ran, Exec::Yield))
     }
 
     /// A second look at the change, as the project's `review.self` says.
     async fn review_step(&mut self) -> Result<Exec> {
-        if !self.project.review.self_review.is_on() || self.ticket.self_reviewed {
-            return Ok(ended(&[("changed", json!(false))]));
+        let mut changed = self.ticket.recheck.is_due();
+        if !self.settle_recheck().await? {
+            return Ok(Exec::Yield);
         }
-        if Box::pin(self.self_review()).await? == StepEnd::Changed {
-            Box::pin(self.checks_until_green()).await?;
-            return Ok(ended(&[("changed", json!(true))]));
+        if self.project.review.self_review.is_on() && !self.ticket.self_reviewed {
+            if !self.enter(State::SelfReview)? {
+                return Ok(Exec::Yield);
+            }
+            changed |= Box::pin(self.self_review()).await? == StepEnd::Changed;
+            if !self.settle_recheck().await? {
+                return Ok(Exec::Yield);
+            }
         }
-        Ok(ended(&[("changed", json!(false))]))
+        Ok(ended(&[("changed", json!(changed))]))
     }
 
-    /// Push and open or update the pull request. A branch the push
-    /// preparation changed goes through the checks again first.
+    /// Push and open or update the pull request. A branch that guidance or
+    /// the push preparation changed goes through the checks again first.
     async fn publish_step(&mut self) -> Result<Exec> {
         for _ in 0..MAX_PUBLISH_ROUNDS {
-            self.ticket.state = State::Publishing;
+            if !self.settle_recheck().await? || !self.enter(State::Publishing)? {
+                return Ok(Exec::Yield);
+            }
             if let StepEnd::Published(pr) = Box::pin(self.publish()).await? {
                 return Ok(ended(&[("pull_request", json!(pr))]));
             }
-            if let Exec::Yield = Box::pin(self.checks_until_green()).await? {
-                return Ok(Exec::Yield);
-            }
+            self.ticket.recheck = Recheck::Due;
+            self.save()?;
         }
         Err(blocked("the branch kept changing on the way to the push"))
     }

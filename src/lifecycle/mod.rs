@@ -581,14 +581,18 @@ impl<'a> Job<'a> {
         release(self.svc, &mut self.ticket).await
     }
 
+    /// Whether the job holds a worker slot exactly when the ticket needs one.
+    /// Always so for a job that the scheduler does not run.
+    fn slot_fits(&self) -> bool {
+        self.worker
+            .is_none_or(|held| held == self.project.ticket_uses_worker(&self.ticket))
+    }
+
     /// Whether the job stops here and leaves the ticket to the scheduler:
     /// its need for a slot changed, or it entered a new step (`at` is the
     /// last one seen) that a waiting ticket nearer done outranks.
     fn hands_back(&self, at: &mut State) -> bool {
-        if self
-            .worker
-            .is_some_and(|held| held != self.project.ticket_uses_worker(&self.ticket))
-        {
+        if !self.slot_fits() {
             return true;
         }
         if self.ticket.state != *at {

@@ -1310,3 +1310,72 @@ async fn a_workflow_keeps_an_explicit_agent_and_maps_an_empty_one() {
     // The node that names its agent keeps it.
     assert!(turns[1].starts_with("claude"), "{turns:?}");
 }
+
+/// Drive issue #1 through agent `a`, an approval and the system steps in
+/// `actions`, with guidance given while the approval waits: the first system
+/// step is the next one that hands it to the agent.
+async fn guided_at(fake: &Fake, actions: &[&str]) -> Ticket {
+    let mut nodes = vec![agent("a", &json!({})), approval("approve")];
+    let mut edges = vec![edge("a", "approve")];
+    let mut last = "approve";
+    for action in actions {
+        nodes.push(json!({"id": action, "name": action, "kind": "system", "action": action}));
+        edges.push(edge(last, action));
+        last = action;
+    }
+    nodes.push(end("done", "success"));
+    edges.push(edge(last, "done"));
+    let graph = json!({"start": "a", "nodes": nodes, "edges": edges});
+    let ticket = run_flow(fake, &graph).await;
+    actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let request = open_request(fake, &last_run(fake, &ticket));
+    answer(&fake.svc, request.id, &json!({"approved": true}), "me")
+        .await
+        .unwrap();
+    fake.svc.store.get(ticket.id).unwrap().unwrap()
+}
+
+/// Fails once guidance changed the branch, until the agent fixes it.
+const GUIDED_NEEDS_FIX: &str = "test ! -f guided.txt || test -f fixed.txt";
+
+#[tokio::test]
+async fn guidance_before_publishing_goes_through_the_checks() {
+    let fake = Fake::new(GUIDED_NEEDS_FIX).await;
+    let ticket = guided_at(&fake, &["publish", "await_review"]).await;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(pushed(&fake, &ticket, "guided.txt").await.is_some());
+    assert!(pushed(&fake, &ticket, "fixed.txt").await.is_some());
+    assert!(!ticket.recheck.is_due());
+}
+
+#[tokio::test]
+async fn guidance_before_a_self_review_goes_through_the_checks() {
+    // The project's self review is off: the step has only the checks to run.
+    let fake = Fake::new(GUIDED_NEEDS_FIX).await;
+    let ticket = guided_at(&fake, &["self_review", "publish", "await_review"]).await;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(pushed(&fake, &ticket, "fixed.txt").await.is_some());
+    let run = last_run(&fake, &ticket);
+    let outcomes = fake.svc.store.steps(run.id).unwrap();
+    let review = outcomes.iter().find(|s| s.node == "self_review").unwrap();
+    let outputs = &review.outcome.as_ref().unwrap().outputs;
+    assert_eq!(outputs["changed"], json!(true));
+}
+
+#[tokio::test]
+async fn unblocking_a_publish_step_does_not_skip_its_failing_checks() {
+    // Nothing the agent does gets this check to pass after the guidance.
+    let fake = Fake::new("test ! -f guided.txt").await;
+    let ticket = guided_at(&fake, &["publish", "await_review"]).await;
+    let mut ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    unblock(&mut ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
+    assert!(ticket.reason.unwrap().contains("still fails"));
+    assert!(fake.forge.state().prs.is_empty());
+}

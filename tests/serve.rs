@@ -2705,20 +2705,19 @@ async fn call(world: &World, method: &str, path: &str, body: &Value) -> (u16, Va
     panic!("the daemon never answered {path}\n{}", world.log());
 }
 
-/// Publish a workflow of agent `a`, an approval and agent `b`, and make it
-/// the project's default.
-async fn approval_workflow(world: &World) {
-    let step = |id: &str| json!({"id": id, "name": id, "kind": "agent", "contract": {"objective": format!("Do {id}")}});
-    let graph = json!({
-        "start": "a",
-        "nodes": [step("a"),
-                  {"id": "approve", "name": "approve", "kind": "human", "request": "approval", "prompt": "Ship it?"},
-                  step("b"),
-                  {"id": "done", "name": "done", "kind": "terminal", "result": "success"}],
-        "edges": [{"id": "e1", "from": "a", "to": "approve"},
-                  {"id": "e2", "from": "approve", "to": "b"},
-                  {"id": "e3", "from": "b", "to": "done"}]
-    });
+/// Publish a workflow of agent `a`, an approval and then `steps`, and make
+/// it the project's default.
+async fn gated_workflow(world: &World, steps: &[Value]) {
+    let approval = json!({"id": "approve", "name": "approve", "kind": "human", "request": "approval", "prompt": "Ship it?"});
+    let mut nodes = vec![agent_step("a"), approval];
+    nodes.extend_from_slice(steps);
+    nodes.push(json!({"id": "done", "name": "done", "kind": "terminal", "result": "success"}));
+    let edges: Vec<Value> = nodes
+        .windows(2)
+        .enumerate()
+        .map(|(n, pair)| json!({"id": format!("e{n}"), "from": pair[0]["id"], "to": pair[1]["id"]}))
+        .collect();
+    let graph = json!({"start": "a", "nodes": nodes, "edges": edges});
     let body = json!({"name": "Gate", "repo": "me/app", "graph": graph});
     let (status, created) = call(world, "POST", "/api/workflows", &body).await;
     assert_eq!(status, 200, "{created}");
@@ -2730,6 +2729,11 @@ async fn approval_workflow(world: &World) {
     let mapping = json!({"repo": "me/app", "mappings": [{"label": "", "workflow_id": id}]});
     let (status, mapped) = call(world, "PUT", "/api/projects/workflows", &mapping).await;
     assert_eq!(status, 200, "{mapped}");
+}
+
+fn agent_step(id: &str) -> Value {
+    let objective = format!("Do {id}");
+    json!({"id": id, "name": id, "kind": "agent", "contract": {"objective": objective}})
 }
 
 fn step_turns(world: &World) -> Vec<Value> {
@@ -2791,7 +2795,7 @@ async fn asked_for_approval(world: &World, number: u64) {
 async fn a_reviewer_comment_does_not_approve_a_workflow_step() {
     let mut world = World::new(&DEFAULT).await;
     world.start();
-    approval_workflow(&world).await;
+    gated_workflow(&world, &[agent_step("b")]).await;
     let labelled = issue("Add a feature", &["amaru"]);
     let number = world.hub.open_issue("me/app", labelled).unwrap();
     let ticket = world.wait_for(number, "BLOCKED").await;
@@ -2821,5 +2825,42 @@ async fn a_reviewer_comment_does_not_approve_a_workflow_step() {
     let steps = step_turns(&world);
     assert_eq!(steps.len(), 2, "{steps:#?}");
     assert!(steps[1]["prompt"].as_str().unwrap().contains(reply));
+    check_invariants(&world);
+}
+
+/// Guidance that waits for a workflow's publish step changes the branch: the
+/// checks run on it, and the agent fixes them, before anything is pushed.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn guidance_at_a_workflow_publish_step_is_checked_before_the_push() {
+    let check = "test ! -f guided.txt || test -f fixed.txt";
+    let mut world = World::new(&Setup { check, ..DEFAULT }).await;
+    world.scenario(&json!({ "turns": [
+        { "when": "step", "files": { "feature.txt": "done\n" } },
+        { "when": "guidance", "files": { "guided.txt": "guided\n" } },
+        { "when": "fix_checks", "files": { "fixed.txt": "fixed\n" } },
+    ] }));
+    world.start();
+    let system =
+        |action: &str| json!({"id": action, "name": action, "kind": "system", "action": action});
+    gated_workflow(&world, &[system("publish"), system("await_review")]).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "BLOCKED").await;
+    asked_for_approval(&world, number).await;
+    let path = format!("/api/tickets/{}/guide", ticket["id"]);
+    let guide = json!({"text": "Add guided.txt"});
+    let (status, guided) = call(&world, "POST", &path, &guide).await;
+    assert_eq!(status, 200, "{guided}");
+    let approval = open_approval(&world).await;
+    let path = format!("/api/interventions/{}/answer", approval["id"]);
+    let (status, answered) = call(&world, "POST", &path, &json!({"approved": true})).await;
+    assert_eq!(status, 200, "{answered}");
+
+    let done = world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(kinds(&world), ["step", "guidance", "fix_checks"]);
+    let fork = world.hub.repo_path("bot/app");
+    let fixed = format!("{}:fixed.txt", done["branch"].as_str().unwrap());
+    assert_eq!(git(&fork, &["show", &fixed]).await, "fixed");
     check_invariants(&world);
 }

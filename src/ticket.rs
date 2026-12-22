@@ -548,10 +548,30 @@ pub struct Ticket {
     /// restarted daemon resumes them rather than running them all again.
     #[serde(default)]
     pub checks: Option<Box<crate::checks::Progress>>,
+    /// The agent changed the branch inside a workflow's self review or
+    /// publish step, and the checks have not passed since: the step runs them
+    /// before it goes on, also after a pause or a restart.
+    #[serde(default)]
+    pub recheck: Recheck,
     /// What belongs to the change and what does not; boxed, as every step
     /// moves the ticket around.
     #[serde(default)]
     pub scope: Box<Scope>,
+}
+
+/// Whether a workflow step has to run the checks again before it goes on.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Recheck {
+    #[default]
+    NotNeeded,
+    Due,
+}
+
+impl Recheck {
+    pub const fn is_due(self) -> bool {
+        matches!(self, Self::Due)
+    }
 }
 
 /// The files of a ticket's change, as the agent reported them.
