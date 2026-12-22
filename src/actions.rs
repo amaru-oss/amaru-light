@@ -713,7 +713,9 @@ pub async fn skip_checks(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
 /// agent committed its work but reported that it could not go on, or a
 /// later step stopped. The ticket runs the checks (unless the operator skips
 /// them), then pushes the branch and opens or updates the pull request,
-/// without another agent turn or a self-review.
+/// without another agent turn or a self-review. In a workflow, the stopped
+/// step counts as done and the run goes on from there; a workflow that needs
+/// another agent step first is refused.
 #[allow(clippy::too_many_lines)]
 pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
     let mut ticket = svc.store.get(id)?.context("no such ticket")?;
@@ -732,6 +734,7 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
         bail!("ticket {id} stopped before its work was committed: it has nothing to publish");
     }
     refuse_page_wait(svc, id)?;
+    crate::lifecycle::publish_stopped(svc, &mut ticket, by)?;
     unblock(&mut ticket);
     ticket.state = State::Checking;
     ticket.self_reviewed = true;

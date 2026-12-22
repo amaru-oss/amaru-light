@@ -2,7 +2,7 @@
 //! steps that stopped with no edge for their outcome. Also where a run
 //! learns what happened to its pull request.
 
-use super::{plan_steps, run_graph};
+use super::{follow, run_graph};
 use crate::{
     db::Finish,
     lifecycle::{Answer, BLOCKED_LABEL, Services, unblock},
@@ -312,14 +312,7 @@ fn settle_waiting(
     step: &StepRun,
     outcome: &Outcome,
 ) -> Result<()> {
-    let mut planned = plan_steps(&svc.store.steps(run.id)?);
-    let mut ended = step.plan();
-    ended.status = StepStatus::Done;
-    ended.outcome = Some(outcome.clone());
-    if let Some(s) = planned.iter_mut().find(|s| s.id == step.id) {
-        *s = ended.clone();
-    }
-    let next = plan::advance(graph, &planned, &ended);
+    let next = follow(graph, &svc.store.steps(run.id)?, &step.plan(), outcome);
     let status = if outcome.kind == OutcomeKind::Failed {
         StepStatus::Failed
     } else {

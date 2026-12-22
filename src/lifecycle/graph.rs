@@ -9,6 +9,7 @@
 
 mod agent;
 mod human;
+mod publish;
 mod system;
 
 use super::{Blocked, Cancelled, Job, Services, blocked, review::release};
@@ -25,6 +26,7 @@ use anyhow::{Context, Result};
 use serde_json::json;
 
 pub use human::{answer, sync_run, waits_on_page};
+pub use publish::publish_stopped;
 
 /// What running a step came to.
 enum Exec {
@@ -91,6 +93,18 @@ pub fn start(svc: &Services, ticket: i64, workflow: &str, version: i64) -> Resul
 /// The steps of a run as the planner sees them.
 fn plan_steps(steps: &[StepRun]) -> Vec<Step> {
     steps.iter().map(StepRun::plan).collect()
+}
+
+/// What follows when `step` ends with `outcome`.
+fn follow(graph: &Graph, steps: &[StepRun], step: &Step, outcome: &Outcome) -> Advance {
+    let mut ended = step.clone();
+    ended.status = StepStatus::Done;
+    ended.outcome = Some(outcome.clone());
+    let mut planned = plan_steps(steps);
+    if let Some(s) = planned.iter_mut().find(|s| s.id == step.id) {
+        *s = ended.clone();
+    }
+    plan::advance(graph, &planned, &ended)
 }
 
 impl Job<'_> {
@@ -331,14 +345,7 @@ impl Job<'_> {
         outcome: &Outcome,
     ) -> Result<Flow> {
         let steps = self.svc.store.steps(run.id)?;
-        let mut ended = step.clone();
-        ended.status = StepStatus::Done;
-        ended.outcome = Some(outcome.clone());
-        let mut planned = plan_steps(&steps);
-        if let Some(s) = planned.iter_mut().find(|s| s.id == step.id) {
-            *s = ended.clone();
-        }
-        let next = plan::advance(graph, &planned, &ended);
+        let next = follow(graph, &steps, step, outcome);
         let status = match (next.suspend, outcome.kind) {
             (true, _) => StepStatus::Waiting,
             (false, OutcomeKind::Failed) => StepStatus::Failed,

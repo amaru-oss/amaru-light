@@ -2901,3 +2901,29 @@ async fn skipping_the_checks_resumes_a_blocked_workflow_ticket() {
     assert_eq!(world.turns().len(), turns, "{:#?}", world.turns());
     check_invariants(&world);
 }
+
+/// The operator publishes what an agent committed before it got stuck: the
+/// workflow goes on to its pull request without another agent turn.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn publishing_a_blocked_workflow_ticket_opens_its_pull_request() {
+    let mut world = World::new(&DEFAULT).await;
+    let blocker = json!({"kind": "access", "detail": "Add the token"});
+    let stuck =
+        json!({"contract": 2, "outcome": "blocked", "summary": "Stuck", "blocker": blocker});
+    let step = json!({"when": "step", "files": {"feature.txt": "done\n"}, "result": stuck});
+    world.scenario(&json!({ "turns": [step] }));
+    world.start();
+    map_workflow(&world, &json!("default")).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "BLOCKED").await;
+    assert_eq!(ticket["blocked_from"], "IMPLEMENTING", "{ticket:#}");
+    let path = format!("/api/tickets/{}/publish", ticket["id"]);
+    let (status, published) = call(&world, "POST", &path, &json!({})).await;
+    assert_eq!(status, 200, "{published}");
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(kinds(&world), ["step"]);
+    check_invariants(&world);
+}
