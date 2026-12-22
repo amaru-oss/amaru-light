@@ -4,7 +4,7 @@
 //! the rest; a person is the last resort.
 
 use super::{Job, blocked, turn::Session};
-use crate::settings::GuardInput;
+use crate::{settings::GuardInput, ticket::Recheck};
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::path::Path;
@@ -387,6 +387,9 @@ impl Job<'_> {
         self.record_branch_files().await?;
         self.ticket.remote_seen = Some(tip.to_owned());
         self.ticket.lease = Some(tip.to_owned());
+        // Saved with the tip: from here on a restart no longer finds these
+        // commits to take in, and must not push them unchecked.
+        self.ticket.recheck = Recheck::Due;
         self.save()
     }
 

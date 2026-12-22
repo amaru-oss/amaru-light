@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     actions,
     db::RunQuery,
-    lifecycle::{poll_review, unblock},
+    lifecycle::{StepEnd, poll_review, unblock},
     testing::Fake,
     ticket::Ticket,
     workflow::{
@@ -1378,4 +1378,70 @@ async fn unblocking_a_publish_step_does_not_skip_its_failing_checks() {
     assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
     assert!(ticket.reason.unwrap().contains("still fails"));
     assert!(fake.forge.state().prs.is_empty());
+}
+
+/// The ticket as a restarted daemon finds it.
+fn stored(fake: &Fake, id: i64) -> Ticket {
+    fake.svc.store.get(id).unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn a_delivered_guidance_turn_always_owes_the_checks() {
+    let fake = Fake::new(GUIDED_NEEDS_FIX).await;
+    let mut ticket = guided_at(&fake, &["publish", "await_review"]).await;
+    let id = ticket.id;
+    ticket.state = State::Publishing;
+    // The guidance turn itself records it, whatever its caller read before;
+    // the daemon stops right after the turn.
+    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    Box::pin(job.guide()).await.unwrap().unwrap();
+    drop(job);
+    assert!(fake.svc.store.pending_guidance(id).unwrap().is_empty());
+    assert!(stored(&fake, id).recheck.is_due());
+}
+
+#[tokio::test]
+async fn a_restart_after_a_catch_up_checks_the_branch_before_the_push() {
+    let fake = Fake::new("test ! -f other.txt || test -f fixed.txt").await;
+    let ticket = adopt_babysit(&fake).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let id = ticket.id;
+    fake.push_commit("fix-branch", "other.txt", "theirs\n")
+        .await;
+    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    let end = Box::pin(job.publish()).await.unwrap();
+    assert_eq!(end, StepEnd::Changed);
+    // The daemon stops here: only what was saved survives.
+    drop(job);
+    let mut job = crate::lifecycle::Job::new(&fake.svc, stored(&fake, id), None).unwrap();
+    let exec = Box::pin(job.system_step(SystemAction::Publish))
+        .await
+        .unwrap();
+    assert!(matches!(exec, Exec::Ended(_)), "the publish step ends");
+    let ticket = job.into_ticket();
+    assert!(pushed(&fake, &ticket, "fixed.txt").await.is_some());
+}
+
+#[tokio::test]
+async fn a_self_review_whose_findings_were_not_addressed_runs_again() {
+    let review = "review: {reviewers: [me], self: same_agent}\n";
+    let fake = Fake::with_project("", review).await;
+    map(&fake, "", DEFAULT_ID);
+    let agent = fake.dir.path().join("agent");
+    std::fs::write(agent.join("findings"), "").unwrap();
+    std::fs::write(agent.join("fail-address"), "").unwrap();
+    let ticket = fake.claim(1).await;
+    let id = ticket.id;
+    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    Box::pin(job.drive()).await.unwrap_err();
+    drop(job);
+    let ticket = stored(&fake, id);
+    assert!(!ticket.self_reviewed);
+    assert!(ticket.recheck.is_due());
+    // The next review finds the same problem, and the agent fixes it.
+    std::fs::write(agent.join("findings"), "").unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(ticket.self_reviewed);
+    assert!(pushed(&fake, &ticket, "second.txt").await.is_some());
 }

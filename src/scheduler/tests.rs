@@ -1620,36 +1620,79 @@ async fn a_workflow_frees_the_slot_for_remote_checks_after_a_fix() {
     assert_eq!(scheduler.slots.free(), max);
 }
 
+/// A remote check that fails once guidance changed the branch, until the
+/// agent fixes it.
+const GUIDED_NEEDS_REMOTE_FIX: &str =
+    "checks:\n  - {name: ci, run: \"test ! -f guided.txt || test -f fixed.txt\", remote: true}\n";
+
+/// Answer the one open approval.
+async fn approve(fake: &Fake) {
+    let open = fake.svc.store.interventions(None, None, true).unwrap();
+    let approved = serde_json::json!({"approved": true});
+    crate::lifecycle::answer(&fake.svc, open[0].id, &approved, "me")
+        .await
+        .unwrap();
+}
+
+async fn guide(fake: &Fake, id: i64) {
+    crate::actions::guide(&fake.svc, id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+}
+
+/// Ticket 1 has its pull request, with the guided change fixed on it.
+async fn assert_pushed_fixed(fake: &Fake) {
+    let ticket = open(fake, 1).unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.fix_rounds, 1);
+    let show = format!("{}:fixed.txt", ticket.branch.unwrap());
+    fake.upstream_git(&["show", &show]).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_publish_step_that_yields_for_remote_checks_comes_back_to_them() {
-    let run = "test ! -f guided.txt || test -f fixed.txt";
-    let project = format!("checks:\n  - {{name: ci, run: \"{run}\", remote: true}}\n");
-    let fake = Fake::with_project("", &project).await;
+    let fake = Fake::with_project("", GUIDED_NEEDS_REMOTE_FIX).await;
     map_approved_publish(&fake);
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(&fake, Intake::Autonomous);
     settle(&scheduler).await;
     let ticket = open(&fake, 1).unwrap();
     assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
-    crate::actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
-        .await
-        .unwrap();
-    let request = fake
-        .svc
-        .store
-        .interventions(None, None, true)
-        .unwrap()
-        .remove(0);
-    let approved = serde_json::json!({"approved": true});
-    crate::lifecycle::answer(&fake.svc, request.id, &approved, "me")
-        .await
-        .unwrap();
+    guide(&fake, ticket.id).await;
+    approve(&fake).await;
     settle(&scheduler).await;
     settle(&scheduler).await;
-    let ticket = open(&fake, 1).unwrap();
-    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
-    assert_eq!(ticket.fix_rounds, 1);
-    let branch = ticket.branch.unwrap();
-    let show = format!("{branch}:fixed.txt");
-    fake.upstream_git(&["show", &show]).await.unwrap();
+    assert_pushed_fixed(&fake).await;
+}
+
+/// Leave ticket `id` as a step that gave its slot back for remote checks.
+fn owe_checks(fake: &Fake, id: i64) {
+    let mut ticket = fake.svc.store.get(id).unwrap().unwrap();
+    ticket.state = State::Checking;
+    ticket.recheck = crate::ticket::Recheck::Due;
+    fake.svc.store.save(&mut ticket).unwrap();
+}
+
+#[tokio::test]
+async fn guidance_for_a_step_waiting_on_remote_checks_takes_a_worker_slot() {
+    let (fake, scheduler) = one_slot("", GUIDED_NEEDS_REMOTE_FIX).await;
+    map_approved_publish(&fake);
+    fake.forge.update_issue(1, |_| {});
+    let id = fake.claim(1).await.id;
+    settle(&scheduler).await;
+    approve(&fake).await;
+    // The guidance came before the ticket was started again.
+    owe_checks(&fake, id);
+    guide(&fake, id).await;
+    let (_, slot) = hold_slot(&fake, &scheduler, 9).await;
+    scheduler.dispatch().unwrap();
+    eventually(|| scheduler.slots.waiting() == 1).await;
+    let marker = "stepped in on your work";
+    let guided = || fake.prompts().iter().any(|p| p.contains(marker));
+    assert_eq!(scheduler.slots.waiting(), 1);
+    assert!(!guided(), "the agent ran without a worker slot");
+    drop(slot);
+    eventually(|| open(&fake, 1).is_some_and(|t| t.state == State::AwaitingReview)).await;
+    assert!(guided());
+    assert_pushed_fixed(&fake).await;
 }

@@ -168,23 +168,24 @@ impl Job<'_> {
 
     /// The ticket state a step starts in: its own, or the checks when a self
     /// review or publish step has to run them first (`Ticket::recheck`).
-    const fn step_state(&self, node: &Node) -> State {
-        match &node.kind {
-            NodeKind::System(s)
-                if self.ticket.recheck.is_due()
-                    && matches!(s.action, SystemAction::SelfReview | SystemAction::Publish) =>
-            {
-                State::Checking
-            }
-            _ => mirror(node),
-        }
+    /// Guidance goes before those checks, in the step's own state: its turn
+    /// needs a worker slot, which remote checks do not take.
+    fn step_state(&self, node: &Node) -> Result<State> {
+        let own = mirror(node);
+        let NodeKind::System(s) = &node.kind else {
+            return Ok(own);
+        };
+        let rechecks = self.ticket.recheck.is_due()
+            && matches!(s.action, SystemAction::SelfReview | SystemAction::Publish)
+            && self.pending_guidance()?.is_empty();
+        Ok(if rechecks { State::Checking } else { own })
     }
 
     async fn next_step(&mut self, run: &Run, graph: &Graph, step: &Step) -> Result<Flow> {
         let node = graph
             .node(&step.node)
             .with_context(|| format!("no step {} in the workflow", step.node))?;
-        let state = self.step_state(node);
+        let state = self.step_state(node)?;
         let moved = state != self.ticket.state;
         if moved {
             self.transition(state)?;

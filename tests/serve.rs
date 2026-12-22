@@ -2817,6 +2817,10 @@ async fn a_reviewer_comment_does_not_approve_a_workflow_step() {
     assert_eq!(step_turns(&world).len(), 1, "{:#?}", world.turns());
     let approval = open_approval(&world).await;
 
+    // The workflow ends with the issue open: without its label, the bot
+    // does not claim it again.
+    world.hub.remove_label("me/app", number, "amaru").unwrap();
+
     // The approval on the web page lets it go on, with the comment for `b`.
     let path = format!("/api/interventions/{}/answer", approval["id"]);
     let (status, answered) = call(&world, "POST", &path, &json!({"approved": true})).await;

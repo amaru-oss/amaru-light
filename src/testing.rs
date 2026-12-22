@@ -79,6 +79,14 @@ case "$prompt" in
     if [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Needs a product decision","blocker":{"kind":"decision","detail":"Choose the API"}}' > .amaru/result.json
     elif [ -f "$dir/block" ]; then cp "$dir/block" .amaru/result.json
     else echo '{"status":"done","summary":"Added the feature","complete":true,"assumptions":["Kept the old name"]}' > .amaru/result.json; fi ;;
+  *"Do not modify any file"*) if [ -f "$dir/findings" ]; then rm "$dir/findings"
+      echo '{"status":"blocked","summary":"The name is wrong"}' > .amaru/result.json
+    else echo '{"status":"done","summary":"Looks good"}' > .amaru/result.json; fi ;;
+  *"A reviewer found these problems"*) if [ -f "$dir/fail-address" ]; then rm "$dir/fail-address"
+      echo '{"type":"result","is_error":true,"result":"API overloaded","session_id":"sess-1"}'; exit 2
+    fi
+    touch second.txt; c add second.txt; c commit -qm address
+    echo '{"status":"done","summary":"Addressed"}' > .amaru/result.json ;;
   *"project check"*) touch fixed.txt; c add fixed.txt; c commit -qm fix
     echo '{"status":"done","summary":"Fixed"}' > .amaru/result.json ;;
   *"pushed new commits to the branch"*) c rebase --abort 2>/dev/null; c cherry-pick --abort 2>/dev/null
