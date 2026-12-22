@@ -1445,3 +1445,55 @@ async fn a_self_review_whose_findings_were_not_addressed_runs_again() {
     assert!(ticket.self_reviewed);
     assert!(pushed(&fake, &ticket, "second.txt").await.is_some());
 }
+
+#[tokio::test]
+async fn unblocking_after_the_last_review_round_gives_fresh_rounds() {
+    let review = "review: {reviewers: [me], max_rounds: 1}\n";
+    let fake = Fake::with_project("", review).await;
+    map(&fake, "", DEFAULT_ID);
+    let mut ticket = fake.drive(fake.claim(1).await).await;
+    // The one round the project allows is used up.
+    ticket.review_rounds = 1;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let mut ticket = Box::pin(review_round(&fake, ticket)).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.blocked_from, Some(State::AddressingReview));
+    unblock(&mut ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.review_rounds, 1);
+    let renamed = pushed(&fake, &ticket, "feature.txt").await;
+    assert_eq!(renamed.as_deref(), Some("renamed\n"));
+}
+
+#[tokio::test]
+async fn skips_the_checks_a_workflow_ticket_is_blocked_on() {
+    let fake = Fake::new("false").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.blocked_from, Some(State::Checking));
+    let turns = fake.prompts().len();
+    let ticket = actions::skip_checks(&fake.svc, ticket.id, "web")
+        .await
+        .unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(fake.prompts().len(), turns, "no agent turn was needed");
+    assert!(pushed(&fake, &ticket, "feature.txt").await.is_some());
+}
+
+#[tokio::test]
+async fn skips_the_checks_a_publish_step_is_blocked_on() {
+    let fake = Fake::new("test ! -f guided.txt").await;
+    let ticket = guided_at(&fake, &["publish", "await_review"]).await;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.blocked_from, Some(State::Checking));
+    let ticket = actions::skip_checks(&fake.svc, ticket.id, "web")
+        .await
+        .unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(pushed(&fake, &ticket, "guided.txt").await.is_some());
+}

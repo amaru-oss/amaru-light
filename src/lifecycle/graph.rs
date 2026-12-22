@@ -395,8 +395,13 @@ impl Job<'_> {
             .store
             .set_run_status(run.id, RunStatus::Suspended, None)?;
         let reason = human::reason(first);
-        // Unblocking resumes the workflow: it goes back to a step state.
-        self.ticket.state = State::Implementing;
+        // Where unblocking resumes, and what the actions on a blocked ticket
+        // go by: the state of the step that waits, not of the last one to
+        // run, which may be on another branch.
+        self.ticket.state = match graph.node(&first.node) {
+            Some(node) => self.step_state(node)?,
+            None => State::Implementing,
+        };
         self.block_for(&reason, answer).await
     }
 

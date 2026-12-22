@@ -664,8 +664,10 @@ at publish rather than failing a run into the default branch.
 - **People step in through requests.** An approval, a form, an agent's
   essential question or a stopped step opens an intervention: the ticket
   blocks with its reason on the issue, and the answer on the web page
-  resumes the run (`src/lifecycle/graph/human.rs`). An approval or a form
-  with required fields is answered only there: guidance, a reviewer's
+  resumes the run (`src/lifecycle/graph/human.rs`). The blocked
+  ticket records the state of the step that waits (`blocked_from`), as the
+  built-in pipeline records its own, so skipping the checks works on both.
+  An approval or a form with required fields is answered only there: guidance, a reviewer's
   comment, `amaru unblock` or removing the label never approve it, and
   guidance given meanwhile waits for the next agent step. This holds while
   the run is suspended for such requests only; a ticket blocked for

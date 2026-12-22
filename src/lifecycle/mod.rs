@@ -895,9 +895,9 @@ pub fn unblock(ticket: &mut Ticket) {
     // A person who unblocks the ticket starts from a clean slate: the
     // comments offered again are no longer tracked as skipped.
     ticket.unanswered_feedback.clear();
-    if ticket.state == State::AddressingReview {
-        ticket.review_rounds = 0;
-    }
+    // Whatever state it stopped in: a workflow can stop on its review rounds
+    // in one step and be resumed at another.
+    ticket.review_rounds = 0;
 }
 
 #[cfg(test)]
