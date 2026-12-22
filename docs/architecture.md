@@ -674,6 +674,13 @@ at publish rather than failing a run into the default branch.
   another reason (an error) unblocks as usual and the approval stays
   open. A question, a stopped step or a form with nothing required also
   resumes when the ticket is unblocked in any of those ways.
+  Publishing a blocked ticket (`src/lifecycle/graph/publish.rs`) counts the
+  stopped agent step as done, with what it reported, and owes the branch a
+  check run (`Ticket::recheck`); a stopped system step runs again. The run
+  then goes on to its publish step with no further agent step and no self
+  review; an approval on the way still asks. It is refused, with the reason,
+  when another agent step comes before a publish step, when a parallel
+  branch is not finished, and when the run has ended.
   Non-essential questions are posted on the issue and the run goes on.
 
 The web page draws a workflow with React Flow: a designer under the

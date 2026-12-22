@@ -37,7 +37,7 @@ use std::{
 };
 use tokio::sync::Notify;
 
-pub use graph::{answer, run_graph, start as start_run, sync_run, waits_on_page};
+pub use graph::{answer, publish_stopped, run_graph, start as start_run, sync_run, waits_on_page};
 pub use mcp::McpChoice;
 pub use resolve::Resolved;
 use review::release;
