@@ -281,10 +281,17 @@ export const mcpCatalogQuery = queryOptions({
   queryFn: () => api.get<McpCatalogEntry[]>('/api/mcp-catalog'),
 })
 
-/** The worktrees on disk, without their sizes: quick. */
+/**
+ * The worktrees on disk, without their sizes: quick, so it polls like the
+ * other lists. The daemon deletes left-over worktrees on every poll and
+ * frees space by itself; a page left open has to show that, not the state
+ * it was opened on. The sizes below do not follow: measuring walks every
+ * file.
+ */
 export const worktreesQuery = queryOptions({
   queryKey: [...keys.worktrees, 'list'] as const,
   queryFn: () => api.get<Worktrees>('/api/worktrees'),
+  refetchInterval: POLL.list,
 })
 
 /**
