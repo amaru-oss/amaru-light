@@ -1085,12 +1085,14 @@ async fn a_stop_for_checks_already_skipped_does_not_cancel() {
 
 #[tokio::test]
 async fn a_silent_agent_is_stopped_and_retried_in_its_session() {
-    let fake = Fake::with_project("", "idle_timeout: 1s\n").await;
+    // Long enough for the resumed turn, which prints only once it is done,
+    // on a busy machine.
+    let fake = Fake::with_project("", "idle_timeout: 5s\n").await;
     std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
     let ticket = fake.claim(1).await;
     let mut job = Job::new(&fake.svc, ticket, None).unwrap();
     let error = job.drive().await.unwrap_err();
-    assert!(format!("{error:#}").contains("made no progress for 1s"));
+    assert!(format!("{error:#}").contains("made no progress for 5s"));
     let id = job.into_ticket().id;
     let stored = fake.svc.store.get(id).unwrap().unwrap();
     assert_eq!(stored.state, State::Implementing);
