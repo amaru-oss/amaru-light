@@ -70,7 +70,8 @@ case "$prompt" in
   *"You are a second engineer"*) echo "${FAKE_AGENT:-claude}" > second.txt; c add second.txt; c commit -qm second
     echo '{"status":"done","summary":"Looked again"}' > .amaru/result.json ;;
   *"stepped in on your work"*) touch guided.txt; c add guided.txt; c commit -qm guided
-    echo '{"status":"done","summary":"Followed the guidance"}' > .amaru/result.json ;;
+    if [ -f "$dir/guided-result" ]; then cp "$dir/guided-result" .amaru/result.json; rm "$dir/guided-result"
+    else echo '{"status":"done","summary":"Followed the guidance"}' > .amaru/result.json; fi ;;
   *"You are analyzing issue"*) if [ ! -f "$dir/no-analysis" ]; then printf 'Root cause: the parser.\n' > .amaru/analysis.md; fi
     echo '{"status":"done","summary":"Analyzed"}' > .amaru/result.json ;;
   *"You are writing tests"*) echo tested >> tests.txt; c add tests.txt; c commit -qm tests
