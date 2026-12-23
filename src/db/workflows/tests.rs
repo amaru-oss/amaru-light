@@ -302,7 +302,7 @@ fn as_an_older_build_left_it(store: &Store, id: &str) -> Graph {
     store
         .with(|c| {
             c.execute(
-                "UPDATE workflow_versions SET graph = ?2 WHERE workflow_id = ?1",
+                "UPDATE workflow_versions SET graph = ?2 WHERE workflow_id = ?1 AND version = 1",
                 params![id, json(&old)?],
             )?;
             Ok(())
@@ -334,4 +334,26 @@ fn a_new_build_publishes_a_new_version_of_a_changed_builtin_workflow() {
         assert_eq!(graph(builtin::DEFAULT_ID, 1), old);
         assert_eq!(graph(&copy.id, 1), old);
     }
+}
+
+/// The draft is not what runs: a published graph that is up to date needs no
+/// new version, and one that is not gets it above the draft.
+#[test]
+fn a_draft_of_a_builtin_workflow_does_not_decide_its_next_version() {
+    let (dir, store) = store();
+    let id = builtin::DEFAULT_ID;
+    let mut edited = builtin::default_graph();
+    edited.nodes[0].name = "Edited".into();
+    store.save_draft(id, &edited, &[], "").unwrap();
+    drop(store);
+    let path = dir.path().join("state/amaru.db");
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.versions(id).unwrap().len(), 2, "nothing to publish");
+    as_an_older_build_left_it(&store, id);
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let newest = store.versions(id).unwrap().remove(0);
+    assert_eq!(newest.version, 3);
+    assert!(newest.published_at.is_some());
+    assert_eq!(newest.graph, builtin::default_graph());
 }

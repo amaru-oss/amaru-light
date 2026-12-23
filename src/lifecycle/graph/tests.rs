@@ -1715,6 +1715,28 @@ async fn work_handed_back_to_an_implement_step_carries_its_context() {
     assert!(prompts[2].contains("- **review**: Wrong name"));
     assert!(prompts[2].contains("Rename foo to bar"));
 }
+
+/// A cancelled ticket that is retried gets a new run. The session and the
+/// report on the ticket are the old run's: nothing stopped in this one.
+#[tokio::test]
+async fn a_new_run_of_a_retried_ticket_starts_from_the_issue() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    flag(&fake, "report-blocked");
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let old = last_run(&fake, &ticket);
+    actions::cancel(&fake.svc, ticket.id).unwrap();
+    unflag(&fake, "report-blocked");
+    let turns = fake.prompts().len();
+    let retried = actions::retry(&fake.svc, ticket.id).unwrap();
+    assert!(retried.session_id.is_some() && retried.summary.is_some());
+    let ticket = fake.drive(retried).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_ne!(last_run(&fake, &ticket).id, old.id);
+    let first = fake.prompts().swap_remove(turns);
+    assert!(first.contains("You are working on issue"), "{first}");
+}
 #[tokio::test]
 async fn the_default_workflow_writes_tests_for_an_item_of_another_repository() {
     let fake = Fake::with_project("", "tickets_from: org/lib\n").await;

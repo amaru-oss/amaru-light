@@ -341,8 +341,8 @@ impl Job<'_> {
     }
 
     /// What the run tells its implement step, on top of the issue. The step
-    /// goes on from where it stopped only when no other agent step ran since,
-    /// and what the ticket says it reported is its own.
+    /// goes on from where it stopped only when it stopped in this run, no other
+    /// agent step ran since, and what the ticket says it reported is its own.
     pub(super) fn brief(&self, t: &Task<'_>) -> Result<Brief> {
         let mut turns = self.svc.store.steps(t.run.id)?;
         turns.retain(|s| {
@@ -357,9 +357,11 @@ impl Job<'_> {
             kind == Some(OutcomeKind::Completed)
         };
         let reported = self.ticket.summary.is_some() || turns.iter().all(own);
-        let first = turns
-            .last()
-            .is_some_and(|last| completed(last) || !own(last) || !reported);
+        let first = match turns.last() {
+            // A new run of a ticket that ran before: the report is the old run's.
+            None => self.ticket.summary.is_some(),
+            Some(last) => completed(last) || !own(last) || !reported,
+        };
         let reports = self.reports(t)?;
         let before = if reports.is_empty() {
             String::new()
