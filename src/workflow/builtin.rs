@@ -25,7 +25,11 @@ fn node(id: &str, name: &str, kind: NodeKind) -> Node {
 }
 
 const fn system(action: SystemAction, max_visits: Option<u32>) -> NodeKind {
-    NodeKind::System(SystemStep { action, max_visits })
+    NodeKind::System(SystemStep {
+        action,
+        max_visits,
+        contract: None,
+    })
 }
 
 fn edge(from: &str, to: &str, when: Option<Predicate>) -> Edge {
@@ -191,6 +195,16 @@ mod tests {
     #[test]
     fn the_default_workflow_is_valid() {
         assert_eq!(validate(&default_graph(), &|_| true), vec![]);
+    }
+
+    /// The builds that know the implement step but not its contract can read
+    /// it, and nobody gets a new version of it.
+    #[test]
+    fn the_default_implement_step_is_stored_without_a_contract() {
+        let graph = serde_json::to_value(default_graph()).unwrap();
+        let step = &graph["nodes"][0];
+        assert_eq!(step["action"], "implement");
+        assert!(step.get("contract").is_none(), "{step}");
     }
 
     #[test]

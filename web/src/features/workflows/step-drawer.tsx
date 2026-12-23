@@ -213,7 +213,7 @@ function ContractText({ label, value }: { label: string; value: string | undefin
   ) : null
 }
 
-/** What the step was asked to do: an agent step's contract, read-only. */
+/** What the step was asked to do: its contract, read-only. */
 function ContractView({ contract }: { contract: Partial<Contract> }) {
   return (
     <>
@@ -326,7 +326,7 @@ export function StepDrawer({
     enabled: step !== undefined,
   })
   const retry = useRetryStep(runId)
-  const contract = node.kind === 'agent' ? node.contract : undefined
+  const contract = node.kind === 'agent' || node.kind === 'system' ? node.contract : undefined
   const shown: StepTab[] = [
     'outcome',
     'attempts',

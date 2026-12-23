@@ -43,6 +43,8 @@ export interface Contract {
   handover: string[]
 }
 
+export type ImplementContract = Partial<Pick<Contract, 'scope' | 'constraints' | 'criteria'>>
+
 export interface Test {
   path: string
   op: Op
@@ -81,6 +83,8 @@ export interface SystemNode extends NodeBase {
   kind: 'system'
   action: SystemAction
   max_visits?: number | null
+  /** An implement step's own boundaries, on top of the built-in prompt. */
+  contract?: ImplementContract
 }
 
 export interface ConditionNode extends NodeBase {

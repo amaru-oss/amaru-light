@@ -5,6 +5,7 @@ import type { Edge, Node } from '@xyflow/react'
 import type {
   EdgeOn,
   Graph,
+  ImplementContract,
   Issue,
   NodeKind,
   Op,
@@ -13,6 +14,7 @@ import type {
   StepRun,
   StepStatus,
   SystemAction,
+  SystemNode,
   Test,
   WorkflowEdge,
   WorkflowNode,
@@ -287,6 +289,23 @@ export function newNode(kind: NodeKind, id: string, position = { x: 0, y: 0 }): 
     default:
       return { ...base, kind } as WorkflowNode
   }
+}
+
+/** An implement step with other boundaries: none at all when every field is blank. */
+export function withContract(node: SystemNode, contract: ImplementContract): SystemNode {
+  const { contract: _, ...rest } = node
+  const texts = [
+    contract.scope ?? '',
+    ...(contract.constraints ?? []),
+    ...(contract.criteria ?? []),
+  ]
+  return texts.some((t) => t.trim()) ? { ...rest, contract } : rest
+}
+
+/** A system step with another action. Only an implement step has boundaries of its own. */
+export function withAction(node: SystemNode, action: SystemAction): SystemNode {
+  const { contract, ...rest } = node
+  return action === 'implement' && contract ? { ...rest, action, contract } : { ...rest, action }
 }
 
 /** The outcome a new connection from a node follows: the first one free. */

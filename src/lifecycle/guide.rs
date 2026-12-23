@@ -60,12 +60,14 @@ impl Job<'_> {
     /// act on in the ticket's state: one turn in its session. `None` when
     /// there was none to give. The workflow engine calls this before a
     /// system step's own work; the classic lifecycle makes the same check
-    /// and turn in `Job::drive`, in place of the state's step.
-    pub(super) async fn guide(&mut self) -> Result<Option<StepEnd>> {
+    /// and turn in `Job::drive`, in place of the state's step. `notes` goes
+    /// on the end of the prompt: what an implement step, whose turn this is,
+    /// adds to it.
+    pub(super) async fn guide(&mut self, notes: &str) -> Result<Option<StepEnd>> {
         if !self.wants_guidance_turn()? {
             return Ok(None);
         }
-        Box::pin(self.follow_guidance()).await.map(Some)
+        Box::pin(self.follow_guidance(notes)).await.map(Some)
     }
 
     /// Mark the guidance as given to the agent, before its turn starts: newer
@@ -156,13 +158,13 @@ impl Job<'_> {
 
     /// Resume the agent's session with the operator's guidance, then verify
     /// the result as after any other change: the checks run again.
-    pub(super) async fn follow_guidance(&mut self) -> Result<StepEnd> {
+    pub(super) async fn follow_guidance(&mut self, notes: &str) -> Result<StepEnd> {
         let guidance = self.pending_guidance()?;
         Box::pin(self.prepare_guidance_context()).await?;
         let mut vars = self.issue_vars();
         vars.push(("guidance".into(), directions(&guidance)));
         vars.push(("situation".into(), self.situation(&guidance)));
-        let prompt = self.svc.prompts.render("guide", &as_refs(&vars));
+        let prompt = self.svc.prompts.render("guide", &as_refs(&vars)) + notes;
         self.log("giving the agent the operator's guidance");
         // Saved before the guidance counts as delivered: a restart in the
         // middle of the turn must not take the branch as checked.

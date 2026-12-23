@@ -2943,13 +2943,19 @@ async fn gated_workflow(world: &World, steps: &[Value]) {
     let approval = json!({"id": "approve", "name": "approve", "kind": "human", "request": "approval", "prompt": "Ship it?"});
     let mut nodes = vec![agent_step("a"), approval];
     nodes.extend_from_slice(steps);
+    publish_line(world, nodes).await;
+}
+
+/// Publish a workflow of `nodes`, one after the other, and make it the
+/// project's default.
+async fn publish_line(world: &World, mut nodes: Vec<Value>) {
     nodes.push(json!({"id": "done", "name": "done", "kind": "terminal", "result": "success"}));
     let edges: Vec<Value> = nodes
         .windows(2)
         .enumerate()
         .map(|(n, pair)| json!({"id": format!("e{n}"), "from": pair[0]["id"], "to": pair[1]["id"]}))
         .collect();
-    let graph = json!({"start": "a", "nodes": nodes, "edges": edges});
+    let graph = json!({"start": nodes[0]["id"], "nodes": nodes, "edges": edges});
     let body = json!({"name": "Gate", "repo": "me/app", "graph": graph});
     let (status, created) = call(world, "POST", "/api/workflows", &body).await;
     assert_eq!(status, 200, "{created}");
@@ -3222,5 +3228,33 @@ async fn an_answer_lets_a_blocked_implement_step_go_on() {
     assert_eq!(kinds(&world), ["implement", "continue"]);
     let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
     assert!(prompt.contains("The REST one"), "{prompt}");
+    check_invariants(&world);
+}
+
+/// A workflow's implement step sends the agent the built-in prompt with the
+/// boundaries the project set on the step.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_implement_step_tells_the_agent_the_boundaries_of_the_project() {
+    let mut world = World::new(&DEFAULT).await;
+    let turn = json!({ "when": "implement", "files": { "feature.txt": "done\n" } });
+    world.scenario(&json!({ "turns": [turn] }));
+    world.start();
+    let step =
+        |action: &str| json!({"id": action, "name": action, "kind": "system", "action": action});
+    let mut implement = step("implement");
+    implement["contract"] = json!({"constraints": ["Add no dependency"]});
+    let nodes = vec![implement, step("publish"), step("await_review")];
+    publish_line(&world, nodes).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(kinds(&world), ["implement"]);
+    let prompt = world.turns()[0]["prompt"].as_str().unwrap().to_owned();
+    assert!(
+        prompt.contains("**Constraints:**\n\n- Add no dependency"),
+        "{prompt}"
+    );
     check_invariants(&world);
 }

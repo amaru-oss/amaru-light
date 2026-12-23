@@ -7,11 +7,13 @@ import type {
   AgentNode,
   Contract,
   HumanNode,
+  ImplementContract,
   SystemAction,
+  SystemNode,
   WorkflowEdge,
   WorkflowNode,
 } from '@/lib/api/workflow-types'
-import { EDGE_LABEL, KIND_LABEL, SYSTEM_LABEL } from '@/lib/workflows'
+import { EDGE_LABEL, KIND_LABEL, SYSTEM_LABEL, withAction, withContract } from '@/lib/workflows'
 import { Drawer, Problems } from './drawer'
 import { FieldList } from './field-list'
 import { ChoiceField, LinesField, NumberField, Row, TextField } from './form-bits'
@@ -85,6 +87,36 @@ function ContractTab({ node, onChange, readOnly }: Props<AgentNode>) {
         onChange={(handover) => set({ handover })}
         disabled={readOnly}
         hint="One per line. Draw a Handover connection to the agent step that takes over."
+      />
+    </>
+  )
+}
+
+/** An implement step's own boundaries; the built-in prompt covers the rest. */
+function ImplementFields({ node, onChange, readOnly }: Props<SystemNode>) {
+  const set = (next: ImplementContract) =>
+    onChange(withContract(node, { ...node.contract, ...next }))
+  return (
+    <>
+      <TextField
+        label="Scope"
+        multiline
+        value={node.contract?.scope ?? ''}
+        onChange={(scope) => set({ scope })}
+        disabled={readOnly}
+        hint="Added to the built-in prompt, which already has the issue."
+      />
+      <LinesField
+        label="Constraints"
+        value={node.contract?.constraints}
+        onChange={(constraints) => set({ constraints })}
+        disabled={readOnly}
+      />
+      <LinesField
+        label="Done when"
+        value={node.contract?.criteria}
+        onChange={(criteria) => set({ criteria })}
+        disabled={readOnly}
       />
     </>
   )
@@ -227,9 +259,12 @@ function KindFields(props: Props & { agents: AgentOption[]; edges: WorkflowEdge[
             label="Action"
             value={node.action}
             options={SYSTEM_ACTIONS}
-            onChange={(action) => onChange({ ...node, action })}
+            onChange={(action) => onChange(withAction(node, action))}
             disabled={readOnly}
           />
+          {node.action === 'implement' ? (
+            <ImplementFields node={node} onChange={onChange} readOnly={readOnly} />
+          ) : null}
           <NumberField
             label="Visits"
             optional

@@ -41,7 +41,7 @@ impl Job<'_> {
         let guides = !matches!(action, SystemAction::Implement | SystemAction::AwaitReview);
         if guides && !slotless_recheck {
             // The step's own work follows whatever the guidance changed.
-            Box::pin(self.guide()).await?;
+            Box::pin(self.guide("")).await?;
         }
         match action {
             SystemAction::Implement => Box::pin(self.implement_step(t)).await,
@@ -68,7 +68,7 @@ impl Job<'_> {
             self.ticket.summary = None;
             self.save()?;
         }
-        if brief.first || Box::pin(self.guide()).await?.is_none() {
+        if brief.first || Box::pin(self.guide(&brief.notes)).await?.is_none() {
             Box::pin(self.implement(&brief)).await?;
         }
         Ok(self.implemented())
@@ -169,7 +169,7 @@ impl Job<'_> {
     /// Answer review feedback in the ticket's session.
     async fn address_step(&mut self) -> Result<Exec> {
         if Box::pin(self.address_review()).await? == StepEnd::NoFeedback {
-            Box::pin(self.guide()).await?;
+            Box::pin(self.guide("")).await?;
         }
         Ok(ended(&[]))
     }
