@@ -688,24 +688,24 @@ at publish rather than failing a run into the default branch.
 - **One set of step bodies.** The implement, checks, self review, publish
   and address review steps (`src/lifecycle/steps.rs`, `review.rs`) return a
   `StepEnd` (checks passed, review passed, branch changed, fix needs a slot,
-  published, no feedback), never a next state. The built-in pipeline turns it
-  into the ticket's next state (`Job::next_state`); system steps turn it into
-  their outcome (`src/lifecycle/graph/system.rs`). The operator's guidance
-  is one check and one turn (`src/lifecycle/guide.rs`): system steps call
-  them through `Job::guide`, the built-in pipeline in `Job::drive`. On an
-  implement step that already began, that turn is the step's own; when it
-  starts from the issue the guidance goes into the prompt. An implement step
-  (`Implement issue` in the designer) has no full contract, only an optional
-  scope, constraints and criteria, which can name earlier outputs as an
-  agent step's contract does: it sends the built-in prompts, with those,
-  what earlier steps reported or handed over and what people answered,
-  and later steps read what it reported. It continues from where it stopped
-  only when it stopped in the same run and no other agent step ran since;
-  otherwise, and in the new run of a retried ticket, it starts from the
-  issue. A self review or publish step whose branch the agent changed
-  (guidance, review findings, a rebase) runs the checks again before it
-  goes on, in `CHECKING`. `Ticket::recheck` remembers that it must, so a
-  step that gave its slot back, was unblocked or restarted never pushes
+  published, no feedback), never a next state. The built-in pipeline turns
+  it into the ticket's next state (`Job::next_state`); system steps turn
+  it into their outcome (`src/lifecycle/graph/system.rs`). The operator's
+  guidance is one check and one turn (`src/lifecycle/guide.rs`): system steps
+  call them through `Job::guide`, the built-in pipeline in `Job::drive`. On
+  an implement step that already began, that turn is the step's own; when
+  it starts from the issue the guidance goes into the prompt. An implement
+  step (`Implement issue` in the designer) has no full contract, only an
+  optional scope, constraints and criteria, which can name earlier outputs
+  as an agent step's contract does. It sends the built-in prompts, with
+  those, what earlier steps reported or handed over and what people
+  answered, and later steps read what it reported. It continues
+  from where it stopped only when it stopped in the same run and no other
+  agent step ran since; otherwise, and in the new run of a retried ticket,
+  it starts from the issue. A self review or publish step whose branch the
+  agent changed (guidance, review findings, a rebase) runs the checks again
+  before it goes on, in `CHECKING`. `Ticket::recheck` remembers that it must,
+  so a step that gave its slot back, was unblocked or restarted never pushes
   that change unchecked.
 - **A stacked branch follows its base during the review wait.** When the base
   moved or merged, the poll puts the ticket in `PUBLISHING` and records that

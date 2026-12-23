@@ -154,12 +154,13 @@ async function openClaimDialog(page: Page, reference: string) {
   await page.waitForLoadState('networkidle')
 }
 
-/** Open the drawer of the condition branch that uses a CEL expression. */
+/** Open the drawer of the implement step. */
 async function openImplementStep(page: Page) {
   await page.locator('.react-flow__node[data-id="fix"]').click()
   await page.getByRole('textbox', { name: 'Scope' }).waitFor()
 }
 
+/** Open the drawer of the condition branch that uses a CEL expression. */
 async function openConditionEdge(page: Page) {
   // The condition's branches fan out from one point, so their click targets
   // overlap; dispatch a bubbling click straight at the CEL edge's path, which

@@ -1776,6 +1776,34 @@ async fn a_guidance_turn_of_an_implement_step_carries_its_contract() {
 }
 
 #[tokio::test]
+async fn an_implement_step_that_continues_still_has_its_contract() {
+    let fake = Fake::new("").await;
+    flag(&fake, "report-blocked");
+    let mut implement = system("implement");
+    implement["contract"] = json!({"constraints": ["Add no dependency"]});
+    let mut ticket = run_flow(&fake, &chain(vec![implement])).await;
+    assert_eq!(ticket.state, State::Blocked);
+    unblock(&mut ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let prompt = fake.prompts().pop().unwrap();
+    assert!(prompt.contains("Continue your work on issue"), "{prompt}");
+    assert!(prompt.contains("- Add no dependency"), "{prompt}");
+}
+
+#[tokio::test]
+async fn an_implement_step_that_writes_tests_has_its_contract() {
+    let fake = Fake::with_project("", "tickets_from: org/lib\n").await;
+    let mut implement = system("implement");
+    implement["contract"] = json!({"criteria": ["Every endpoint has a test"]});
+    let ticket = run_flow(&fake, &chain(vec![implement])).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let prompt = &fake.prompts()[0];
+    assert!(prompt.contains("You are writing tests"), "{prompt}");
+    assert!(prompt.contains("- Every endpoint has a test"), "{prompt}");
+}
+
+#[tokio::test]
 async fn an_implement_contract_names_an_earlier_output() {
     let fake = Fake::new("").await;
     let planned =

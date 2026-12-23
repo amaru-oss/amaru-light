@@ -1,7 +1,9 @@
 //! Whether a graph can run: every problem the designer shows and that
 //! stops a version from being published.
 
-use super::model::{AgentStep, EdgeOn, Field, FieldType, Graph, Node, NodeKind, SystemAction};
+use super::model::{
+    AgentStep, EdgeOn, Field, FieldType, Graph, Node, NodeKind, SystemAction, says_nothing,
+};
 use cel::common::ast::{EntryExpr, Expr, IdedEntryExpr, IdedExpr, LiteralValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -136,7 +138,9 @@ fn node_fields(node: &Node, agent_known: &dyn Fn(&str) -> bool) -> Vec<Issue> {
             }
             messages.extend(fields(&h.fields, "field"));
         }
-        NodeKind::System(s) if s.contract.is_some() && s.action != SystemAction::Implement => {
+        NodeKind::System(s)
+            if s.action != SystemAction::Implement && !says_nothing(&s.contract) =>
+        {
             messages.push("Only an implement step has a scope, constraints and criteria.".into());
         }
         _ => {}

@@ -657,12 +657,15 @@ fn a_contract_that_says_nothing_is_not_stored() {
 
 #[test]
 fn only_an_implement_step_has_a_contract() {
-    let with = |action: &str| {
+    let with = |action: &str, scope: &str| {
         let step = json!({"id": "s", "name": "s", "kind": "system", "action": action,
-                          "contract": {"scope": "Only the parser"}});
+                          "contract": {"scope": scope}});
         let nodes = json!([step, end("done")]);
         graph(json!({"start": "s", "nodes": nodes, "edges": [edge("s", "done")]}))
     };
-    assert!(has(&with("run_checks"), "Only an implement step"));
-    assert!(!has(&with("implement"), "Only an implement step"));
+    let refused = "Only an implement step";
+    assert!(has(&with("run_checks", "Only the parser"), refused));
+    assert!(!has(&with("implement", "Only the parser"), refused));
+    // A blank one is not stored, so it is not a problem either.
+    assert!(!has(&with("run_checks", " "), refused));
 }
