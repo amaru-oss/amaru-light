@@ -1067,7 +1067,8 @@ pub struct ProjectSettings {
     pub tickets_work: TicketsWork,
     #[serde(default)]
     pub intake: IntakeSettings,
-    /// Name of the agent in the daemon file.
+    /// The project's fallback agent: a runtime of the daemon file, or a
+    /// profile (`profile:<id>`).
     pub agent: String,
     #[serde(default = "default_step_timeout")]
     pub step_timeout: Span,
