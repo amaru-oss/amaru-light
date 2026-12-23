@@ -90,6 +90,15 @@ impl NodeKind {
         }
     }
 
+    /// An agent does the step's work and reports on it.
+    pub const fn is_agent_turn(&self) -> bool {
+        match self {
+            Self::Agent(_) => true,
+            Self::System(s) => matches!(s.action, SystemAction::Implement),
+            _ => false,
+        }
+    }
+
     /// Nodes the engine settles at once, without a worker or a person.
     pub const fn is_instant(&self) -> bool {
         matches!(
@@ -216,6 +225,9 @@ pub struct HumanStep {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SystemAction {
+    /// Have the ticket's agent implement the issue (or write its tests, for a
+    /// tests repository), with the prompts and rules of the built-in pipeline.
+    Implement,
     /// Run the project's checks; the agent of the last agent step fixes
     /// failures. Outputs `passed`.
     RunChecks,

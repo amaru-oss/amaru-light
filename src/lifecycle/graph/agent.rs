@@ -10,7 +10,7 @@ use super::Exec;
 use crate::{
     contract::{StepOutcome, StepReport},
     lifecycle::{
-        Job,
+        Brief, Job,
         settle::{MAX_CHALLENGES, objection},
         turn::{Session, as_refs},
     },
@@ -19,7 +19,7 @@ use crate::{
             AgentStep, Contract, EdgeOn, Field, FieldType, Graph, Node, NodeKind, SessionMode,
         },
         plan::{Artifact, Handover, Outcome, OutcomeKind, Question, Step, StepStatus},
-        records::{Intervention, InterventionStatus, Run},
+        records::{Intervention, InterventionStatus, Run, StepRun},
     },
 };
 use anyhow::{Context, Result};
@@ -31,7 +31,6 @@ pub(super) struct Task<'a> {
     pub run: &'a Run,
     pub graph: &'a Graph,
     pub node: &'a Node,
-    pub spec: &'a AgentStep,
     pub step: &'a Step,
 }
 
@@ -237,18 +236,17 @@ const fn session(mode: SessionMode) -> Session {
 }
 
 impl Job<'_> {
-    pub(super) async fn agent_step(&mut self, t: &Task<'_>) -> Result<Exec> {
-        self.timeout = t
-            .spec
+    pub(super) async fn agent_step(&mut self, t: &Task<'_>, spec: &AgentStep) -> Result<Exec> {
+        self.timeout = spec
             .timeout_minutes
             .map(|m| Duration::from_secs(u64::from(m) * 60));
         let agent = self.step_agent(t.node)?.context("the step has no agent")?;
-        let mode = session(t.spec.session);
+        let mode = session(spec.session);
         Box::pin(self.prepare_agent_input()).await?;
-        let prompt = self.step_prompt(t)?;
+        let prompt = self.step_prompt(t, spec)?;
         let prompt = self.with_guidance(prompt)?;
         let report = self.step_turn(&agent, &prompt, mode).await?;
-        let (report, invalid) = Box::pin(self.challenge(t, &agent, report)).await?;
+        let (report, invalid) = Box::pin(self.challenge((t, spec), &agent, report)).await?;
         self.commit_leftovers("Complete the agent's changes")
             .await?;
         if let Some(why) = invalid {
@@ -263,13 +261,13 @@ impl Job<'_> {
     /// the last report and why it still does not fit, if it does not.
     async fn challenge(
         &mut self,
-        t: &Task<'_>,
+        (t, spec): (&Task<'_>, &AgentStep),
         agent: &str,
         mut report: StepReport,
     ) -> Result<(StepReport, Option<String>)> {
         let tests_for = self.project.tests_for().map(str::to_owned);
         for round in 1..=MAX_CHALLENGES + 1 {
-            let why = step_error(t.graph, t.node, t.spec, &report)
+            let why = step_error(t.graph, t.node, spec, &report)
                 .or_else(|| objection(&report.legacy(), tests_for.as_deref()));
             let Some(why) = why else {
                 return Ok((report, None));
@@ -286,11 +284,11 @@ impl Job<'_> {
             let prompt = self.svc.prompts.with_step_contract(
                 "step_challenge",
                 &[("why", &why)],
-                &outputs_shape(&t.spec.outputs),
-                &handover_text(t.graph, t.node, &t.spec.contract.handover),
+                &outputs_shape(&spec.outputs),
+                &handover_text(t.graph, t.node, &spec.contract.handover),
             );
             report = self
-                .step_turn(agent, &prompt, session(t.spec.session))
+                .step_turn(agent, &prompt, session(spec.session))
                 .await?;
         }
         Ok((report, None))
@@ -324,11 +322,11 @@ impl Job<'_> {
         self.svc.source.comment(&repo, number, &body).await
     }
 
-    fn step_prompt(&self, t: &Task<'_>) -> Result<String> {
+    fn step_prompt(&self, t: &Task<'_>, spec: &AgentStep) -> Result<String> {
         let mut vars = self.issue_vars();
         vars.push(("workflow".into(), t.run.workflow_name.clone()));
         vars.push(("step".into(), t.node.name.clone()));
-        vars.extend(contract_vars(&t.spec.contract));
+        vars.extend(contract_vars(&spec.contract));
         vars.push(("before".into(), self.before(t)?));
         vars.push(("handover".into(), self.handed_over(t)?));
         vars.push(("answers".into(), self.answers(t)?));
@@ -337,13 +335,51 @@ impl Job<'_> {
         vars.extend(self.prior_outputs(t)?);
         Ok(self.svc.prompts.render_step(
             &as_refs(&vars),
-            &outputs_shape(&t.spec.outputs),
-            &handover_text(t.graph, t.node, &t.spec.contract.handover),
+            &outputs_shape(&spec.outputs),
+            &handover_text(t.graph, t.node, &spec.contract.handover),
         ))
     }
 
-    /// What the earlier agent steps of the run reported.
+    /// What the run tells its implement step, on top of the issue. The step
+    /// goes on from where it stopped only when no other agent step ran since,
+    /// and what the ticket says it reported is its own.
+    pub(super) fn brief(&self, t: &Task<'_>) -> Result<Brief> {
+        let mut turns = self.svc.store.steps(t.run.id)?;
+        turns.retain(|s| {
+            let node = t.graph.node(&s.node);
+            s.id != t.step.id
+                && !s.status.is_active()
+                && node.is_some_and(|n| n.kind.is_agent_turn())
+        });
+        let own = |s: &StepRun| s.node == t.node.id;
+        let completed = |s: &StepRun| {
+            let kind = s.outcome.as_ref().map(|o| o.kind);
+            kind == Some(OutcomeKind::Completed)
+        };
+        let reported = self.ticket.summary.is_some() || turns.iter().all(own);
+        let first = turns
+            .last()
+            .is_some_and(|last| completed(last) || !own(last) || !reported);
+        let reports = self.reports(t)?;
+        let before = if reports.is_empty() {
+            String::new()
+        } else {
+            format!("\n## What came before\n\n{reports}\n")
+        };
+        let notes = format!("{before}{}{}", self.handed_over(t)?, self.answers(t)?);
+        Ok(Brief { first, notes })
+    }
+
     fn before(&self, t: &Task<'_>) -> Result<String> {
+        let reports = self.reports(t)?;
+        if reports.is_empty() {
+            return Ok("Nothing yet: this is the first step of the run.".into());
+        }
+        Ok(reports)
+    }
+
+    /// What the earlier agent steps of the run reported.
+    fn reports(&self, t: &Task<'_>) -> Result<String> {
         let lines: Vec<String> = self
             .svc
             .store
@@ -352,18 +388,15 @@ impl Job<'_> {
             .filter(|s| s.status == StepStatus::Done && s.id != t.step.id)
             .filter_map(|s| {
                 let node = t.graph.node(&s.node)?;
-                let NodeKind::Agent(_) = node.kind else {
+                if !node.kind.is_agent_turn() {
                     return None;
-                };
+                }
                 // A summary is Markdown and may hold a list: indent its
                 // later lines so they stay inside this step's item.
                 let summary = s.outcome?.summary.trim().replace('\n', "\n  ");
                 Some(format!("- **{}**: {summary}", node.name))
             })
             .collect();
-        if lines.is_empty() {
-            return Ok("Nothing yet: this is the first step of the run.".into());
-        }
         Ok(lines.join("\n"))
     }
 

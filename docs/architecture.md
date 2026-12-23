@@ -664,29 +664,39 @@ at publish rather than failing a run into the default branch.
   started with, so later edits never change it.
 - **Runs are ticket-bound.** An issue's first label with a mapping picks
   the workflow, else the project's default mapping; with no mapping the
-  ticket takes the built-in pipeline above. A run can also start from the
-  web page. The built-in Default workflow (`src/workflow/builtin.rs`)
-  reproduces that pipeline as a graph. The built-in Adopt workflow does the
-  same for adopted PRs: it runs `run_checks`, review and publish steps,
-  skipping `implement` and `self_review` since the code already exists.
+  ticket takes the built-in pipeline above. A run can also start from
+  the web page. The built-in Default workflow (`src/workflow/builtin.rs`)
+  reproduces that pipeline as a graph. When a new build changes a built-in
+  workflow, the daemon publishes the change as its next version when it
+  starts. The built-in Adopt workflow does the same for adopted PRs: it
+  runs `run_checks`, review and publish steps, skipping `implement` and
+  `self_review` since the code already exists.
 - **The engine decides.** `src/workflow/plan.rs` computes, as pure
   functions, which steps follow a step that ended. `src/lifecycle/graph.rs`
   runs them in the ticket's job, so steps on parallel branches run one at
   a time and a restart runs an interrupted step again. Each transition is
   one transaction.
-- **One set of step bodies.** The checks, self review, publish and address
-  review steps (`src/lifecycle/steps.rs`, `review.rs`) return a `StepEnd`
-  (checks passed, review passed, branch changed, fix needs a slot,
+- **One set of step bodies.** The implement, checks, self review, publish
+  and address review steps (`src/lifecycle/steps.rs`, `review.rs`) return a
+  `StepEnd` (checks passed, review passed, branch changed, fix needs a slot,
   published, no feedback), never a next state. The built-in pipeline turns
-  it into the ticket's next state (`Job::next_state`); system steps turn it
-  into their outcome (`src/lifecycle/graph/system.rs`). The operator's
-  guidance is one check and one turn (`src/lifecycle/guide.rs`): system
-  steps call them through `Job::guide`, the built-in pipeline in
-  `Job::drive`. A self review or publish step whose branch the agent changed
-  (guidance, review findings, a rebase) runs the checks again before it goes
-  on, in `CHECKING`. `Ticket::recheck` remembers that it must, so a step that
-  gave its slot back, was unblocked or restarted never pushes that change
-  unchecked.
+  it into the ticket's next state (`Job::next_state`); system steps turn
+  it into their outcome (`src/lifecycle/graph/system.rs`). The operator's
+  guidance is one check and one turn (`src/lifecycle/guide.rs`): system steps
+  call them through `Job::guide`, the built-in pipeline in `Job::drive`. On
+  an implement step that already began, that turn is the step's own; when
+  it starts from the issue the guidance goes into the prompt. An implement
+  step (`Implement issue` in the designer) has no contract: it sends the
+  built-in prompts, with what earlier steps reported or handed over and what
+  people answered, and later steps read what it reported. It starts from the
+  issue again, rather than from where it stopped, when it completed before
+  or another agent step ran since. A binary that predates it cannot read a
+  workflow that uses it, the Default workflow included: after a downgrade,
+  that workflow's page and runs fail to load. A self review or publish
+  step whose branch the agent changed (guidance, review findings, a rebase)
+  runs the checks again before it goes on, in `CHECKING`. `Ticket::recheck`
+  remembers that it must, so a step that gave its slot back, was unblocked
+  or restarted never pushes that change unchecked.
 - **A stacked branch follows its base during the review wait.** When the base
   moved or merged, the poll puts the ticket in `PUBLISHING` and records that
   the branch owes a refresh (`Ticket::refresh`). The step that waits for the
@@ -718,8 +728,8 @@ at publish rather than failing a run into the default branch.
   open. A question, a stopped step or a form with nothing required also
   resumes when the ticket is unblocked in any of those ways.
   Publishing a blocked ticket (`src/lifecycle/graph/publish.rs`) counts the
-  stopped agent step as done, with what it reported, and owes the branch a
-  check run (`Ticket::recheck`); a stopped system step runs again. The run
+  stopped agent or implement step as done, with what it reported, and owes
+  the branch a check run (`Ticket::recheck`); a stopped system step runs again. The run
   then goes on to its publish step with no further agent step and no self
   review; an approval or a form on the way still asks, before the checks
   when it comes before the step that runs them. It is refused, with the

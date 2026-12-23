@@ -626,3 +626,17 @@ fn refuses_unknown_node_fields() {
     let back: Node = serde_json::from_value(serde_json::to_value(&roundtrip).unwrap()).unwrap();
     assert_eq!(back, roundtrip);
 }
+
+#[test]
+fn work_can_be_handed_back_to_an_implement_step() {
+    let implement = json!({"id": "i", "name": "i", "kind": "system", "action": "implement"});
+    let g = graph(json!({
+        "start": "i",
+        "nodes": [implement, agent("review"), end("done")],
+        "edges": [
+            edge("i", "review"), edge("review", "done"),
+            {"id": "back", "from": "review", "to": "i", "on": "handover"}
+        ]
+    }));
+    assert!(!has(&g, "handed"), "{:?}", messages(&g));
+}

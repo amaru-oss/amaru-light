@@ -80,6 +80,7 @@ const KINDS: &[(&str, &str)] = &[
     ("stepped in on your work", "guidance"),
     ("You are analyzing issue", "analyze"),
     ("You are writing tests", "tests"),
+    ("Continue your work on issue", "continue"),
     ("You are working on issue", "implement"),
     ("project check", "fix_checks"),
     // Before "Rebase": a conflict in the feedback asks for a rebase too.

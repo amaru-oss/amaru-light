@@ -129,26 +129,41 @@ struct Seed {
     graph: Graph,
 }
 
+/// Add a built-in workflow, or publish a new version of it when this build's
+/// graph differs from the newest one. Runs keep the version they started with.
 fn seed_one(c: &Connection, s: &Seed, at: &str) -> Result<()> {
-    let added = c.execute(
+    c.execute(
         "INSERT OR IGNORE INTO workflows (id, repo, name, description, builtin,
          created_at, updated_at) VALUES (?1, '', ?2, ?3, 1, ?4, ?4)",
         params![s.id, s.name, s.description, at],
     )?;
-    if added > 0 {
-        c.execute(
-            "INSERT INTO workflow_versions (workflow_id, version, graph, issues, note,
-             created_at, updated_at, published_at)
-             VALUES (?1, 1, ?2, '[]', 'Built in', ?3, ?3, ?3)",
-            params![s.id, json(&s.graph)?, at],
-        )?;
-    }
+    let newest: Option<(i64, String)> = c
+        .query_row(
+            "SELECT version, graph FROM workflow_versions WHERE workflow_id = ?1
+             ORDER BY version DESC LIMIT 1",
+            [s.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    // A graph this build cannot read is another build's: it needs its own.
+    let current = |graph: &str| serde_json::from_str::<Graph>(graph).is_ok_and(|g| g == s.graph);
+    let version = match newest {
+        Some((_, graph)) if current(&graph) => return Ok(()),
+        Some((version, _)) => version + 1,
+        None => 1,
+    };
+    c.execute(
+        "INSERT INTO workflow_versions (workflow_id, version, graph, issues, note,
+         created_at, updated_at, published_at)
+         VALUES (?1, ?2, ?3, '[]', 'Built in', ?4, ?4, ?4)",
+        params![s.id, version, json(&s.graph)?, at],
+    )?;
     Ok(())
 }
 
 // Definitions and versions.
 impl Store {
-    /// Add the built-in workflows a new database starts with.
+    /// Add the built-in workflows, and bring those of an older build up to date.
     pub(super) fn seed_workflows(&self) -> Result<()> {
         let seeds = [
             Seed {

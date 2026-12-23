@@ -293,6 +293,17 @@ impl fmt::Display for ContributorMoved {
 
 impl std::error::Error for ContributorMoved {}
 
+/// What a workflow adds to the implement prompt; nothing in the classic
+/// lifecycle.
+#[derive(Debug, Default)]
+struct Brief {
+    /// Other steps ran, or this one completed, since it last stopped: it
+    /// starts from the issue rather than continuing from a stop.
+    first: bool,
+    /// What earlier steps reported or handed over, and what people answered.
+    notes: String,
+}
+
 /// How a step that both engines run ended. The step does its work and
 /// says what came of it; it never picks the next state. The classic
 /// lifecycle turns this into the ticket's next state (`Job::next_state`),
@@ -701,7 +712,7 @@ impl<'a> Job<'a> {
             State::Queued => return self.prepare().await,
             State::Preparing => return self.create_worktree().await,
             State::Analyzing => return Box::pin(self.analyze()).await,
-            State::Implementing => return self.implement().await,
+            State::Implementing => Box::pin(self.implement(&Brief::default())).await?,
             State::Checking => Box::pin(self.check()).await?,
             State::SelfReview => Box::pin(self.self_review()).await?,
             State::Publishing => Box::pin(self.publish()).await?,

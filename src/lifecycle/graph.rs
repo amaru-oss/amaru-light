@@ -49,6 +49,7 @@ enum Flow {
 /// whether it needs a worker slot.
 const fn mirror(action: SystemAction) -> State {
     match action {
+        SystemAction::Implement => State::Implementing,
         SystemAction::RunChecks => State::Checking,
         SystemAction::SelfReview => State::SelfReview,
         SystemAction::Publish | SystemAction::PostAnalysis => State::Publishing,
@@ -288,18 +289,15 @@ impl Job<'_> {
         node: &Node,
         step: &Step,
     ) -> Result<Exec> {
+        let task = agent::Task {
+            run,
+            graph,
+            node,
+            step,
+        };
         match &node.kind {
-            NodeKind::Agent(spec) => {
-                let task = agent::Task {
-                    run,
-                    graph,
-                    node,
-                    spec,
-                    step,
-                };
-                Box::pin(self.agent_step(&task)).await
-            }
-            NodeKind::System(s) => Box::pin(self.system_step(s.action)).await,
+            NodeKind::Agent(spec) => Box::pin(self.agent_step(&task, spec)).await,
+            NodeKind::System(s) => Box::pin(self.system_step(&task, s.action)).await,
             _ => Ok(Exec::Ended(Box::default())),
         }
     }
@@ -508,11 +506,15 @@ impl Job<'_> {
         }
     }
 
-    /// The agent of an agent step: its own, else the ticket's implement agent.
+    /// The agent that works on a step: an agent step's own, else the ticket's
+    /// implement agent. None for a step the daemon runs itself.
     fn step_agent(&self, node: &Node) -> Result<Option<String>> {
         match &node.kind {
             NodeKind::Agent(a) if !a.agent.is_empty() => Ok(Some(a.agent.clone())),
             NodeKind::Agent(_) => self.phase_agent(super::Phase::Implement).map(Some),
+            NodeKind::System(s) if s.action == SystemAction::Implement => {
+                self.phase_agent(super::Phase::Implement).map(Some)
+            }
             _ => Ok(None),
         }
     }

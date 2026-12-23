@@ -9,7 +9,7 @@ use crate::{
     lifecycle::Services,
     ticket::{Owed, Ticket},
     workflow::{
-        model::{AgentStep, Edge, EdgeOn, Graph, Node, NodeKind, SystemAction},
+        model::{Edge, EdgeOn, Graph, Node, NodeKind, SystemAction},
         plan::{Advance, Outcome, OutcomeKind, StepStatus},
         records::{Run, StepRun},
     },
@@ -34,19 +34,19 @@ pub async fn publish_stopped(svc: &Services, ticket: &mut Ticket, by: &str) -> R
     let node = graph
         .node(&stopped.node)
         .with_context(|| format!("no step {} in the workflow", stopped.node))?;
+    if node.kind.is_agent_turn() {
+        let outcome = taken_as_done(node, stopped, ticket);
+        let next = follow(&graph, &steps, &stopped.plan(), &outcome);
+        check_next(&graph, node, &next)?;
+        check_outputs(&graph, node, &outcome)?;
+        check_work(svc, ticket).await?;
+        // Saved before the run moves on: were the daemon to stop in between,
+        // the branch would be pushed without the check run it owes.
+        ticket.recheck = Owed::Due;
+        svc.store.save(ticket)?;
+        return count_as_done(svc, &run, stopped, (&outcome, &next), by);
+    }
     match &node.kind {
-        NodeKind::Agent(spec) => {
-            let outcome = taken_as_done(stopped);
-            let next = follow(&graph, &steps, &stopped.plan(), &outcome);
-            check_next(&graph, node, &next)?;
-            check_outputs(&graph, node, spec, &outcome)?;
-            check_work(svc, ticket).await?;
-            // Saved before the run moves on: were the daemon to stop in between,
-            // the branch would be pushed without the check run it owes.
-            ticket.recheck = Owed::Due;
-            svc.store.save(ticket)?;
-            count_as_done(svc, &run, stopped, (&outcome, &next), by)
-        }
         // Unblocking the ticket runs it again. A review step that refreshes a
         // stacked branch pushes by itself.
         NodeKind::System(s) if s.action == SystemAction::AwaitReview && ticket.refresh.is_due() => {
@@ -117,8 +117,12 @@ fn only_active<'a>(graph: &Graph, steps: &'a [StepRun]) -> Result<&'a StepRun> {
 }
 
 /// How a stopped agent step ends when its work is published as it is.
-fn taken_as_done(step: &StepRun) -> Outcome {
-    let reported = step.outcome.clone().unwrap_or_default();
+fn taken_as_done(node: &Node, step: &StepRun, ticket: &Ticket) -> Outcome {
+    let mut reported = step.outcome.clone().unwrap_or_default();
+    // The implement step keeps its report on the ticket.
+    if matches!(node.kind, NodeKind::System(_)) {
+        reported.summary = ticket.summary.clone().unwrap_or_default();
+    }
     Outcome {
         kind: OutcomeKind::Completed,
         error: None,
@@ -212,7 +216,10 @@ fn is_publish(node: &Node) -> bool {
 
 /// A stopped step may leave out outputs its contract requires. A condition
 /// that reads one would take its default edge, and could pass by an approval.
-fn check_outputs(graph: &Graph, stopped: &Node, spec: &AgentStep, outcome: &Outcome) -> Result<()> {
+fn check_outputs(graph: &Graph, stopped: &Node, outcome: &Outcome) -> Result<()> {
+    let NodeKind::Agent(spec) = &stopped.kind else {
+        return Ok(());
+    };
     let conditions: Vec<&Node> = before_publish(graph, &followers(graph, stopped))
         .into_iter()
         .filter(|n| matches!(n.kind, NodeKind::Condition))
@@ -250,11 +257,9 @@ fn reads(edge: &Edge, node: &str, field: &str) -> bool {
 
 /// Whether running the node always takes an agent turn.
 fn needs_agent(node: &Node) -> bool {
-    match &node.kind {
-        NodeKind::Agent(_) => true,
-        NodeKind::System(s) => s.action == SystemAction::AddressReview,
-        _ => false,
-    }
+    let addresses = matches!(&node.kind, NodeKind::System(s)
+        if s.action == SystemAction::AddressReview);
+    addresses || node.kind.is_agent_turn()
 }
 
 /// End the stopped step and close its request. The step goes first: were the

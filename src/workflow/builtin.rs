@@ -3,8 +3,8 @@
 
 use super::{
     model::{
-        AgentStep, Contract, Edge, EdgeOn, Graph, Node, NodeKind, Position, SystemAction,
-        SystemStep, TerminalResult, TerminalStep,
+        Edge, EdgeOn, Graph, Node, NodeKind, Position, SystemAction, SystemStep, TerminalResult,
+        TerminalStep,
     },
     predicate::{Op, Predicate, Test},
 };
@@ -48,26 +48,11 @@ fn review_is(value: &str) -> Option<Predicate> {
     }))
 }
 
-fn implement() -> NodeKind {
-    NodeKind::Agent(Box::new(AgentStep {
-        contract: Contract {
-            objective: "Implement the issue, with tests, so it can be merged.".into(),
-            scope: "The change the issue asks for, and the code it needs to touch.".into(),
-            criteria: vec![
-                "The issue is resolved.".into(),
-                "Tests cover the change and pass.".into(),
-            ],
-            artifacts: vec!["Commits on the ticket's branch.".into()],
-            ..Contract::default()
-        },
-        ..AgentStep::default()
-    }))
-}
-
-/// The steps after implementing, in order.
-const fn pipeline() -> [(&'static str, &'static str, NodeKind); 6] {
-    use SystemAction::{AddressReview, AwaitReview, Publish, RunChecks, SelfReview};
+/// The steps up to the end of the review, in order.
+const fn pipeline() -> [(&'static str, &'static str, NodeKind); 7] {
+    use SystemAction::{AddressReview, AwaitReview, Implement, Publish, RunChecks, SelfReview};
     [
+        ("implement", "Implement", system(Implement, None)),
         ("run_checks", "Run checks", system(RunChecks, None)),
         ("self_review", "Self review", system(SelfReview, None)),
         ("publish", "Publish", system(Publish, None)),
@@ -100,10 +85,8 @@ fn place(id: &str) -> Position {
 
 fn nodes() -> Vec<Node> {
     let end = |result| NodeKind::Terminal(TerminalStep { result });
-    let mut nodes = vec![node("implement", "Implement", implement())];
-    for (id, name, kind) in pipeline() {
-        nodes.push(node(id, name, kind));
-    }
+    let steps = pipeline().into_iter();
+    let mut nodes: Vec<Node> = steps.map(|(id, name, kind)| node(id, name, kind)).collect();
     nodes.push(node("merged", "Merged", end(TerminalResult::Success)));
     nodes.push(node("closed", "Closed", end(TerminalResult::Cancelled)));
     nodes
