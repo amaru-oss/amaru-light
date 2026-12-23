@@ -102,7 +102,8 @@ limit. The one call with no ETag, the GraphQL `reviewThreads` query, is skipped
 while the pull request's `updated_at`, head commit and line-comment count are
 unchanged (and the last read is younger than a ten-minute refresh), so an idle
 tick makes no full-cost call. The gate never skips a REST call: comments,
-reviews, checks and conflicts are still read every tick, as before. The ETag
+reviews, checks and conflicts are still read every tick, as before. A list of
+comments, reviews or checks takes one GET for every 100 items. The ETag
 cache stores each response as its raw JSON text and is bounded by both a fixed
 entry cap and a byte budget (least-recently-used eviction), and a pull request's
 gate entry is dropped once it is seen closed or merged, so a long-running daemon
