@@ -1,10 +1,12 @@
 //! Prompt templates: built in, and overridable per installation.
 //!
 //! A file `<prompts dir>/<name>.md` replaces the built-in template of the
-//! same name. Placeholders are written `{{name}}`.
+//! same name; one that cannot be read is logged, and the built-in one used.
+//! Placeholders are written `{{name}}`.
 
 use crate::contract;
-use std::path::PathBuf;
+use anyhow::{Context, Result};
+use std::{io::ErrorKind, path::PathBuf};
 
 const BUILT_IN: [(&str, &str); 21] = [
     ("role", include_str!("../prompts/role.md")),
@@ -62,11 +64,26 @@ impl Prompts {
         Self { overrides }
     }
 
+    /// The installation's own template, `None` when it has none.
+    fn custom(&self, name: &str) -> Result<Option<String>> {
+        let Some(dir) = &self.overrides else {
+            return Ok(None);
+        };
+        let file = dir.join(format!("{name}.md"));
+        match std::fs::read_to_string(&file) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("cannot read {}", file.display())),
+        }
+    }
+
     fn template(&self, name: &str) -> String {
-        let custom = self
-            .overrides
-            .as_ref()
-            .and_then(|dir| std::fs::read_to_string(dir.join(format!("{name}.md"))).ok());
+        // The built-in prompt does the same job, so the turn goes on with it;
+        // the log says that the installation's own rules are not in it.
+        let custom = self.custom(name).unwrap_or_else(|e| {
+            amaru_support::log(&format!("using the built-in {name} prompt: {e:#}"));
+            None
+        });
         custom.unwrap_or_else(|| {
             BUILT_IN
                 .iter()
@@ -170,5 +187,21 @@ mod tests {
         let prompts = Prompts::new(Some(dir.path().to_path_buf()));
         assert_eq!(prompts.text("implement", &[("title", "X")]), "Do X");
         assert!(prompts.text("fix_checks", &[]).contains("failed"));
+    }
+
+    #[test]
+    fn an_override_that_cannot_be_read_is_an_error_and_a_missing_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        // Not UTF-8, as an editor with another encoding would save it.
+        std::fs::write(dir.path().join("implement.md"), b"caf\xe9").unwrap();
+        let prompts = Prompts::new(Some(dir.path().to_path_buf()));
+        let error = format!("{:#}", prompts.custom("implement").unwrap_err());
+        assert!(error.contains("implement.md"), "{error}");
+        assert!(prompts.custom("fix_checks").unwrap().is_none());
+        // The turn still gets a whole prompt.
+        assert_eq!(
+            prompts.text("implement", &[]),
+            Prompts::default().text("implement", &[])
+        );
     }
 }

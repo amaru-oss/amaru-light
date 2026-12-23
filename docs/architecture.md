@@ -931,7 +931,7 @@ project's Workflows tab, and a live monitor for each run.
 The prompts in `prompts/` are compiled into the binary. An installation can
 override one by putting a file with the same name in a `prompts/` directory
 next to the daemon file (or in the daemon's home directory when there is no
-file).
+file). One that cannot be read is logged, and the built-in prompt is used.
 
 Configuration lives in `src/settings.rs`; `examples/amaru.yaml`,
 `examples/daemon.yaml` and `examples/project.yaml` are loaded by the tests, so
