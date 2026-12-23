@@ -427,6 +427,25 @@ async fn an_issue_is_analyzed_once_even_when_its_label_stays() {
     assert_eq!(states(&fake), [(1, State::Done)]);
 }
 
+/// The issue stays open after its analysis, and is not analyzed again. It is
+/// implemented once it maps to a workflow that opens a pull request.
+#[tokio::test]
+async fn an_issue_runs_a_workflow_without_a_pull_request_once() {
+    let fake = Fake::new("").await;
+    map_workflow(&fake, crate::workflow::builtin::ANALYSIS_ID);
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Done)]);
+    assert_eq!(fake.prompts().len(), 1);
+    default_workflow(&fake);
+    settle(&scheduler).await;
+    let open = open(&fake, 1).unwrap();
+    assert_eq!(open.state, State::AwaitingReview);
+}
+
 #[tokio::test]
 async fn tests_for_another_repository_outlive_its_closed_item() {
     let fake = Fake::with_project("", "tickets_from: org/lib\n").await;

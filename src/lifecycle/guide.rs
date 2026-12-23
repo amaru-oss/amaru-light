@@ -6,7 +6,7 @@ use crate::{
     db::Guidance,
     forge::{Feedback, FeedbackKind},
     settings::GuardInput,
-    ticket::{Owed, State},
+    ticket::{Goal, Owed, State},
 };
 use anyhow::Result;
 use serde_json::json;
@@ -41,19 +41,25 @@ impl Job<'_> {
     ///
     /// Exception: `Implementing` without a session is the first turn, where
     /// `implement()` folds the guidance into the implementation prompt via
-    /// `with_guidance()` — better context for a cold start.
+    /// `with_guidance()` — better context for a cold start. `analyze()` does
+    /// the same, except with guidance on a change that is not an answer to
+    /// what stopped the analysis: that goes to the session of the change.
     pub(super) fn wants_guidance_turn(&self) -> Result<bool> {
+        let guidance = self.pending_guidance()?;
         let guidable = matches!(
             self.ticket.state,
             State::Implementing
+                | State::Analyzing
                 | State::Checking
                 | State::SelfReview
                 | State::Publishing
                 | State::AddressingReview
         );
-        let first_turn =
-            self.ticket.state == State::Implementing && self.ticket.session_id.is_none();
-        Ok(guidable && !first_turn && !self.pending_guidance()?.is_empty())
+        let first_turn = self.ticket.session_id.is_none()
+            && matches!(self.ticket.state, State::Implementing | State::Analyzing);
+        let for_analysis = self.ticket.state == State::Analyzing
+            && (self.ticket.goal == Goal::Analyze || guidance.iter().any(|g| g.stopped.is_some()));
+        Ok(guidable && !for_analysis && !first_turn && !guidance.is_empty())
     }
 
     /// Give the agent the operator's guidance, when there is some it can

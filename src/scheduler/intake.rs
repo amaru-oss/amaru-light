@@ -47,6 +47,13 @@ fn skip_by_label_or_history(
     if stays_open && store.was_done(&project.repo, &kind, issue.number)? {
         return Ok(true);
     }
+    // Nor does anything close an issue whose workflow, such as Analysis, ended
+    // without a pull request: claiming it again would repeat the work.
+    if let Some(workflow) = store.workflow_for(&project.repo, &issue.labels)?
+        && store.ended_without_pr(&project.repo, &kind, issue.number, &workflow)?
+    {
+        return Ok(true);
+    }
     let skipped = project
         .intake
         .skip_labels

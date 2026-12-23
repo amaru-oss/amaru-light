@@ -28,6 +28,14 @@ fn ended(outputs: &[(&str, serde_json::Value)]) -> Exec {
     Exec::Ended(Box::new(outcome))
 }
 
+/// The agent did its work: what it reported goes to later steps.
+fn reported(summary: String) -> Exec {
+    Exec::Ended(Box::new(Outcome {
+        summary,
+        ..Outcome::of(OutcomeKind::Completed)
+    }))
+}
+
 impl Job<'_> {
     pub(super) async fn system_step(&mut self, t: &Task<'_>, step: SystemAction) -> Result<Exec> {
         let action = self.acting(step);
@@ -45,6 +53,11 @@ impl Job<'_> {
         }
         match action {
             SystemAction::Implement => Box::pin(self.implement_step(t)).await,
+            SystemAction::Analyze => {
+                let brief = self.brief(t)?;
+                let summary = Box::pin(self.analyze(&brief.notes)).await?;
+                Ok(reported(summary))
+            }
             SystemAction::RunChecks => Box::pin(self.checks_until_green()).await,
             SystemAction::SelfReview => Box::pin(self.review_step()).await,
             SystemAction::Publish if step == SystemAction::AwaitReview => {
@@ -75,15 +88,7 @@ impl Job<'_> {
         // nothing about it must not make the work complete.
         self.ticket.partial_in = (!self.ticket.complete).then_some(t.run.id);
         self.save()?;
-        Ok(self.implemented())
-    }
-
-    /// The agent committed its work: what it reported goes to later steps.
-    fn implemented(&self) -> Exec {
-        Exec::Ended(Box::new(Outcome {
-            summary: self.ticket.summary.clone().unwrap_or_default(),
-            ..Outcome::of(OutcomeKind::Completed)
-        }))
+        Ok(reported(self.ticket.summary.clone().unwrap_or_default()))
     }
 
     /// Put the ticket in `state`, which the page shows and the scheduler
@@ -192,9 +197,7 @@ impl Job<'_> {
                 "there is no analysis to post: no agent step wrote one",
             ));
         }
-        let body = format!("Amaru's analysis of this issue:\n\n{}", text.trim());
-        let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
-        self.svc.source.comment(&repo, number, &body).await?;
+        self.comment_analysis(&text).await?;
         Ok(ended(&[]))
     }
 }

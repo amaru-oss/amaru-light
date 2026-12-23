@@ -487,7 +487,8 @@ until then they match any kind.
 An issue claimed for analysis (`intake.analyze_label` or `--analyze`) takes
 `PREPARING -> ANALYZING -> DONE`: the agent writes `.amaru/analysis.md`,
 the daemon posts it on the issue, and nothing is pushed
-(`src/lifecycle/analyze.rs`).
+(`src/lifecycle/analyze.rs`). The `analyze` step of a workflow runs the same
+turn.
 
 A worker slot (`max_parallel`, at most 4) is held for agent work and for
 local checks: a ticket in `AWAITING_REVIEW` does not use one, nor does one
@@ -610,7 +611,7 @@ agent owns the implementation.
 A workflow is a graph of steps (`src/workflow/model.rs`): agent steps,
 human steps (an approval or a form), system steps that wrap the built-in
 pipeline's work (run checks, self review, publish, await and address the
-review, post an analysis), conditions, parallel splits and joins, and ends.
+review, analyze the issue, post an analysis), conditions, parallel splits and joins, and ends.
 Connections follow an outcome: `completed`, `failed`, `blocked`,
 `needs_input` or `handover`. A condition's connections carry a condition
 over earlier steps' outputs: either a declarative predicate
@@ -665,11 +666,23 @@ at publish rather than failing a run into the default branch.
 - **Runs are ticket-bound.** An issue's first label with a mapping picks
   the workflow, else the project's default mapping; with no mapping the
   ticket takes the built-in pipeline above. A run can also start from
-  the web page. The built-in Default workflow (`src/workflow/builtin.rs`)
+  the web page. A ticket that was done and is opened again gets a new run of
+  its workflow. The built-in Default workflow (`src/workflow/builtin.rs`)
   reproduces that pipeline as a graph. The built-in Adopt workflow does
   the same for adopted PRs: it runs `run_checks`, review and publish steps,
   skipping `implement` and `self_review` since the code already exists.
-- **Built-in workflows follow the build.** When it starts, the daemon
+  The built-in Analysis workflow is one `analyze` step, which posts the
+  analysis itself (`post_analysis` is for a workflow whose own agent step
+  wrote it). A ticket whose workflow does nothing else
+  (`Graph::only_analyzes`) is an analysis ticket, as one claimed for analysis
+  is. A ticket claimed for analysis takes a mapping only to such a workflow,
+  and otherwise runs without one. Nothing closes an issue whose
+  workflow ended without a pull request, so it is not claimed again while it
+  maps to that workflow (`src/scheduler/intake.rs`). In a workflow that also changes code, the
+  `analyze` step has a session of its own and leaves the ticket's report on
+  the change alone.
+- **Built-in workflows follow the build.** One whose id a person's workflow
+  already has is left out. When it starts, the daemon
   compares each built-in workflow's newest published version with its own
   graph (`seed_one` in `src/db/workflows.rs`) and publishes its own as the
   next version when they differ. A graph it cannot read differs too, so

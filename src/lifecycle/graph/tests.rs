@@ -6,9 +6,9 @@ use crate::{
     db::RunQuery,
     lifecycle::{Job, StepEnd, poll_review, unblock},
     testing::Fake,
-    ticket::Ticket,
+    ticket::{Goal, Ticket},
     workflow::{
-        builtin::DEFAULT_ID,
+        builtin::{ANALYSIS_ID, DEFAULT_ID},
         records::{InterventionKind, Mapping, WorkflowSpec},
     },
 };
@@ -1904,6 +1904,176 @@ async fn partial_work_stays_partial_until_a_step_finishes_it() {
     assert!(prompts[1].contains(PART_LEFT_OUT), "{}", prompts[1]);
     let (_fake, body) = pull_request_after(&[LEFT_OUT, FINISHED, ""]).await;
     assert!(body.starts_with("Closes #1"), "{body}");
+}
+
+/// A label or a project can map to the Analysis workflow: the ticket analyzes
+/// its issue as one claimed for analysis does.
+#[tokio::test]
+async fn an_issue_mapped_to_the_analysis_workflow_is_analyzed() {
+    let fake = Fake::new("false").await;
+    // An analysis changes no code: an open pull request is not adopted.
+    fake.forge
+        .add_external_pr(1, crate::lifecycle::tests::jira_pr(50, "contributor/app"));
+    map(&fake, "", ANALYSIS_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 1);
+    // Without the role of the engineer who implements the issue.
+    assert!(prompts[0].starts_with("You are analyzing issue"));
+    assert_eq!(ticket.goal, Goal::Analyze);
+    assert_eq!(ticket.summary.as_deref(), Some("Analyzed"));
+    let comments = fake.forge.state().comments.clone();
+    assert_eq!(comments.len(), 2, "{comments:?}");
+    assert!(comments[0].1.contains("analyzing this issue"));
+    assert!(comments[1].1.contains("Root cause: the parser."));
+}
+
+/// Guidance on a finished analysis has it analyzed again, with a new run.
+#[tokio::test]
+async fn guidance_on_a_finished_analysis_runs_it_again() {
+    let fake = Fake::new("").await;
+    map(&fake, "", ANALYSIS_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let ticket = actions::guide(&fake.svc, ticket.id, "Look at the lexer", "me").await;
+    let ticket = fake.drive(ticket.unwrap()).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("You are analyzing issue"));
+    assert!(prompts[1].contains("Look at the lexer"));
+    assert_eq!(runs(&fake, &ticket).len(), 2);
+}
+
+/// A run of Analysis started from the web page makes it an analysis ticket too.
+#[tokio::test]
+async fn an_analysis_started_by_hand_is_an_analysis_ticket() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.claim(1).await;
+    start(&fake.svc, ticket.id, ANALYSIS_ID, 1).unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    assert_eq!(ticket.goal, Goal::Analyze);
+    let comments = fake.forge.state().comments.clone();
+    assert!(comments[0].1.contains("analyzing this issue"));
+}
+
+/// An issue claimed for analysis is not implemented by the workflow it maps to.
+#[tokio::test]
+async fn an_issue_claimed_for_analysis_does_not_run_a_workflow_that_implements() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let mut ticket = fake.claim(1).await;
+    ticket.goal = Goal::Analyze;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    assert!(runs(&fake, &ticket).is_empty());
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+/// The mapping counts when the ticket starts, not when it began to wait.
+#[tokio::test]
+async fn a_ticket_that_waits_takes_the_mapping_of_when_it_starts() {
+    let fake = Fake::new("").await;
+    map(&fake, "", ANALYSIS_ID);
+    fake.forge.set_blocked_by(1, vec![2]);
+    let mut ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Waiting);
+    map(&fake, "", DEFAULT_ID);
+    fake.forge.set_blocked_by(1, vec![]);
+    ticket.state = State::Queued;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+}
+
+/// Beside a change, the analysis is an independent look: the pull request
+/// still says what the implement step reported. An answer to what stopped the
+/// analysis goes to it, other guidance to the session that made the change.
+#[tokio::test]
+async fn an_analyze_step_after_the_change_says_nothing_about_it() {
+    for answers in [false, true] {
+        Box::pin(analyzes_after_the_change(answers)).await;
+    }
+}
+
+async fn analyzes_after_the_change(answers: bool) {
+    let fake = Fake::new("").await;
+    let nodes = vec![system("implement"), system("analyze"), system("publish")];
+    flag(&fake, "no-analysis");
+    let mut ticket = run_flow(&fake, &chain(nodes)).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.blocked_from, Some(State::Analyzing));
+    let refused = actions::publish(&fake.svc, ticket.id, "me").await;
+    let why = format!("{:#}", refused.unwrap_err());
+    assert!(why.contains("a step that analyzes its issue"), "{why}");
+    std::fs::remove_file(fake.dir.path().join("agent/no-analysis")).unwrap();
+    let guided = r#"{"status":"done","summary":"Renamed it","complete":true}"#;
+    std::fs::write(fake.dir.path().join("agent/guided-result"), guided).unwrap();
+    if answers {
+        let guided = actions::guide(&fake.svc, ticket.id, "Rename it", "me").await;
+        ticket = guided.unwrap();
+    } else {
+        let store = &fake.svc.store;
+        store
+            .add_guidance(ticket.id, "me", "Rename it", None)
+            .unwrap();
+        unblock(&mut ticket);
+    }
+    let session = ticket.session_id.clone();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    assert_eq!(ticket.session_id, session);
+    assert_guided(&fake, answers);
+}
+
+/// Who got the guidance: the analysis when it answers it, else the change.
+fn assert_guided(fake: &Fake, answers: bool) {
+    let prompts = fake.prompts();
+    let last = prompts.last().unwrap();
+    assert!(last.starts_with("You are analyzing issue"));
+    assert_eq!(last.contains("Rename it"), answers, "{last}");
+    assert_eq!(prompts.len(), if answers { 3 } else { 4 }, "{prompts:#?}");
+    assert_eq!(prompts[2].contains("stepped in on your work"), !answers);
+    let body = fake.forge.state().prs[0].body.clone();
+    assert!(body.starts_with("Closes #1"), "{body}");
+    let summary = if answers {
+        "Added the feature"
+    } else {
+        "Renamed it"
+    };
+    assert!(body.contains(summary), "{body}");
+}
+
+/// In a longer workflow the analyze step reads what came before it, and the
+/// implement step starts from the issue with the analysis's report.
+#[tokio::test]
+async fn an_analyze_step_passes_its_report_on() {
+    let fake = Fake::new("").await;
+    let over = r#"{"contract":2,"outcome":"handover","summary":"Looked",
+        "handover":{"to":"analyze","reason":"Unclear","context":"Check the parser"}}"#;
+    fake.step_results(&[over]);
+    let nodes = vec![
+        agent("a", &json!({})),
+        system("analyze"),
+        system("implement"),
+    ];
+    let mut graph = chain(nodes);
+    let to_analyze = json!({"id": "over", "from": "a", "to": "analyze", "on": "handover"});
+    graph["edges"].as_array_mut().unwrap().push(to_analyze);
+    let ticket = run_flow(&fake, &graph).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[1].starts_with("You are analyzing issue"));
+    assert!(prompts[1].contains("Check the parser"), "{}", prompts[1]);
+    assert!(prompts[2].contains("You are working on issue"));
+    assert!(
+        prompts[2].contains("- **analyze**: Analyzed"),
+        "{}",
+        prompts[2]
+    );
 }
 
 /// The built-in implement step reports partial work too.

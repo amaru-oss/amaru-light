@@ -3284,3 +3284,27 @@ async fn an_agent_step_that_leaves_part_out_keeps_the_issue_open() {
     assert!(body.starts_with(&format!("Part of #{number}")), "{body}");
     check_invariants(&world);
 }
+
+/// An issue of a project that maps to the built-in Analysis workflow gets the
+/// analysis as a comment: nothing is pushed and no pull request is opened.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn the_analysis_workflow_posts_the_analysis_and_finishes() {
+    let mut world = World::new(&DEFAULT).await;
+    let files = json!({ ".amaru/analysis.md": "The parser drops the last line.\n" });
+    world.scenario(&json!({ "turns": [{ "when": "analyze", "files": files }] }));
+    world.start();
+    map_workflow(&world, &json!("builtin_analysis")).await;
+    let labelled = issue("Fix the parser", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "DONE").await;
+    assert_eq!(kinds(&world), ["analyze"]);
+    assert_eq!(ticket["pr_number"], Value::Null);
+    assert!(world.hub.pulls("me/app").is_empty());
+    let item = world.hub.item("me/app", number).unwrap();
+    let posted: Vec<&str> = bot_comments(&item)
+        .filter(|b| b.contains("The parser drops the last line."))
+        .collect();
+    assert_eq!(posted.len(), 1, "{posted:#?}");
+    check_invariants(&world);
+}

@@ -37,7 +37,8 @@ person only at real boundaries, and always reaches an end step.
    implement-execution-contract.
 3. **System steps.** Use the daemon's own work instead of asking an agent
    to push or open pull requests: `run_checks`, `self_review`, `publish`,
-   `await_review`, `address_review`, `post_analysis`.
+   `await_review`, `address_review`, `analyze` (posts its analysis itself),
+   `post_analysis` (posts what an agent step wrote).
 4. **Human steps.** `approval` (reject takes `failed`) or `input` (a form
    of `fields`). Add them only where a person must decide.
 5. **Branches.** A `condition` with edges whose `when` predicates or `cel`
