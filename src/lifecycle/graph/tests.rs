@@ -2001,6 +2001,24 @@ async fn only_a_step_that_ended_leaves_part_out() {
     assert!(!ticket.complete);
 }
 
+/// Step `b` finishes what `a` left out, and hands over to a step that says
+/// nothing about it.
+#[tokio::test]
+async fn a_step_that_hands_over_can_finish_what_was_left_out() {
+    let fake = Fake::new("").await;
+    let half = r#"{"contract":2,"outcome":"completed","complete":false,"summary":"Half"}"#;
+    let rest = r#"{"contract":2,"outcome":"handover","complete":true,"summary":"The rest",
+        "handover":{"to":"c","reason":"Yours","context":"Review it"}}"#;
+    fake.step_results(&[half, rest]);
+    let [a, b, c] = ["a", "b", "c"].map(|id| agent(id, &json!({})));
+    let mut graph = chain(vec![a, b, c]);
+    let to_c = json!({"id": "over", "from": "b", "to": "c", "on": "handover"});
+    graph["edges"].as_array_mut().unwrap().push(to_c);
+    let ticket = run_flow(&fake, &graph).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    assert!(ticket.complete);
+}
+
 /// A new run of the ticket starts from the issue: what the old run left out
 /// says nothing about it.
 #[tokio::test]
