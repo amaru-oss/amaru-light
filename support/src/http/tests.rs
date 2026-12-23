@@ -22,6 +22,9 @@ fn the_curl_config_quotes_what_it_holds() {
     assert!(!config.contains("connect-timeout"));
     request.connect_timeout = Some(Duration::from_secs(3));
     assert!(super::config(&request).contains("connect-timeout = 3\n"));
+    // Whole seconds would make this 0, which is no limit to curl.
+    request.connect_timeout = Some(Duration::from_millis(500));
+    assert!(super::config(&request).contains("connect-timeout = 0.5\n"));
 }
 
 #[test]
@@ -43,6 +46,21 @@ fn reads_the_headers_of_the_last_answer() {
     assert_eq!(answer.header("etag"), None);
     assert_eq!(answer.body, "{}");
     assert!(Response::new("", String::new()).is_err());
+}
+
+#[test]
+fn says_why_curl_failed() {
+    let failed = |exit, stderr: &str| {
+        let stderr = stderr.to_owned();
+        failure(&process::Output { exit, stderr })
+    };
+    let head = "HTTP/1.1 200 OK\r\nSet-Cookie: hidden\r\n";
+    let said = "curl: (18) transfer closed\nMore details here";
+    let after = format!("{head}\r\n{said}\n");
+    assert_eq!(failed(Exit::Code(18), &after), said);
+    // Killed before it could say anything, maybe with headers dumped.
+    assert_eq!(failed(Exit::Signal, ""), "curl failed: Signal");
+    assert_eq!(failed(Exit::Signal, head), "curl failed: Signal");
 }
 
 #[test]

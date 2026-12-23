@@ -143,7 +143,7 @@ fn config(request: &Request) -> String {
         "suppress-connect-headers".to_owned(),
     ];
     if let Some(connect) = request.connect_timeout {
-        lines.push(format!("connect-timeout = {}", connect.as_secs()));
+        lines.push(format!("connect-timeout = {}", connect.as_secs_f64()));
     }
     for (name, value) in &request.headers {
         lines.push(format!("header = {}", quoted(&format!("{name}: {value}"))));
@@ -155,6 +155,21 @@ fn config(request: &Request) -> String {
         lines.push(format!("data-raw = {}", quoted(body)));
     }
     lines.join("\n") + "\n"
+}
+
+/// Why curl got no answer: what it says after any header it already dumped,
+/// which may hold a secret, or how it ended when it said nothing.
+fn failure(output: &process::Output) -> String {
+    let said: Vec<_> = output
+        .stderr
+        .lines()
+        .skip_while(|line| !line.starts_with("curl: "))
+        .collect();
+    if said.is_empty() {
+        format!("curl failed: {:?}", output.exit)
+    } else {
+        said.join("\n").trim_end().to_owned()
+    }
 }
 
 #[async_trait]
@@ -178,10 +193,7 @@ impl HttpClient for Curl {
             bail!("no answer within {}s", request.timeout.as_secs());
         }
         if !output.success() {
-            let stderr = output.stderr.trim();
-            // What curl says comes after any header it already dumped.
-            let from = stderr.rfind("curl: (").unwrap_or(0);
-            bail!("{}", &stderr[from..]);
+            bail!("{}", failure(&output));
         }
         Response::new(&output.stderr, body)
     }
