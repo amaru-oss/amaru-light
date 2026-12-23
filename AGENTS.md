@@ -13,10 +13,12 @@ built in Rust with a React/TypeScript web interface.
 
 | Directory | What it holds |
 | --- | --- |
-| `src/` | Rust daemon: scheduler, lifecycle, agent drivers, forge, store, settings, web API |
+| `src/` | Rust daemon: scheduler, lifecycle, agent drivers, store, settings, web API |
 | `web/` | React/TypeScript web page (TanStack Router, Query, Tailwind CSS, Radix UI) |
+| `forge/` | `amaru-forge` crate: the issue trackers (GitHub, another repository, Jira) and GitHub pull requests |
 | `guard/` | `amaru-guard` crate: prompt injection classifier (ONNX Runtime) |
 | `bot/` | `amaru-bot` crate: runs coding bots in containers |
+| `support/` | `amaru-support` crate: what the crates share: child processes, the log, locks |
 | `simhub/` | `simhub` crate (tests only): a stand-in for the GitHub and Jira APIs and `simhub-agent`, a scripted agent CLI, that `make itest` runs `amaru serve` against |
 | `prompts/` | Prompt templates compiled into the binary |
 | `docs/` | Developer documentation (architecture, development, releasing) |
@@ -92,7 +94,7 @@ cd web && npm run format      # fix web formatting (Prettier)
 - Outside `src/settings.rs` and the settings API (`src/web/api.rs`), never
   read `project.jira` or `project.tickets_from` to decide what to do.
   Ask the project's issue provider (`ProjectSettings::provider()`, the
-  `IssueProvider` trait in `src/forge/provider.rs`) about the project's
+  `IssueProvider` trait in `forge/src/provider.rs`) about the project's
   tracker, and `Ticket::subject()` about one ticket: its project may have
   moved to another tracker since. When neither answers your question, add a
   method there. How to add a tracker is in

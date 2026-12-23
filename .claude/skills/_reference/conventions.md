@@ -28,21 +28,27 @@ and CI commands are in [validation.md](validation.md); the layout is in
 - **Tests** live next to the code: `mod tests;` in a sibling `tests.rs`
   or a `tests/` directory. Shared doubles are in `src/testing.rs`.
 
-## Issue trackers (`src/forge/`)
+## Issue trackers (`forge/src/`)
 
+- The trackers are a crate of their own, `amaru-forge`, which the daemon uses
+  as `crate::forge`. It depends on `amaru-support` (child processes, the log,
+  locks) and never on the daemon: pass it what it needs, and keep what reads
+  a ticket or a project in `src/`.
 - Two traits describe a tracker. `IssueProvider` (`provider.rs`) answers
   from the settings, without a call: the kind of the tickets, how an issue
   is numbered and linked, where issues live, the account it needs.
-  `TicketSource` (`mod.rs`) makes the calls: list, read, comment, label,
+  `TicketSource` (`lib.rs`) makes the calls: list, read, comment, label,
   check access. `IssueProvider::connect` ties the two together.
-- `Subject` and `IssueRef` (`src/ticket.rs`) say how one ticket's item is
-  named, linked and closed. They work from the ticket's stored `kind`, so
-  they stay right when its project moves to another tracker.
+- `Subject` (`src/ticket.rs`) and `IssueRef` (`forge/src/issue.rs`) say how
+  one ticket's item is named, linked and closed. They work from the ticket's
+  stored `kind`, so they stay right when its project moves to another
+  tracker.
 - The rest of the daemon asks these, and never which tracker it is.
   `src/settings.rs` chooses the provider and validates the settings; the
   settings API shows them.
-- To add a tracker: its settings and an arm in `ProjectSettings::provider`,
-  an `IssueProvider` and a `TicketSource` in `src/forge/`, then a `Kind` and
+- To add a tracker: its settings (next to its client, as `JiraSettings` in
+  `forge/src/jira/settings.rs`) and an arm in `ProjectSettings::provider`, an
+  `IssueProvider` and a `TicketSource` in `forge/src/`, then a `Kind` and
   an `IssueRef` variant with every match arm the compiler asks for. If its
   answers can be read, implement `TicketSource::comments_since`, so that a
   reviewer's comment resumes a blocked ticket, and make `reads_answers` say

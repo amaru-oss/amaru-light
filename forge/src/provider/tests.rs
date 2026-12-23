@@ -1,30 +1,19 @@
 use super::*;
-use crate::{
-    forge::{NotAnIssue, TicketSource, jira::Auth},
-    settings::ProjectSettings,
-};
+use crate::{NotAnIssue, TicketSource, jira::Auth};
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-const GITHUB: &str = "repo: me/app\nagent: claude\n";
-const EXTERNAL: &str = "repo: me/app\nagent: claude\ntickets_from: Org/Lib\n";
-const JIRA: &str =
-    "repo: me/app\nagent: claude\njira: {url: 'https://jira.example.org/', project: APP}\n";
-
-const JIRA_NO_TOKEN: &str = "repo: me/app\nagent: claude\njira: {url: 'https://jira.example.org/', project: APP, token_env: AMARU_TEST_NO_SUCH_TOKEN}\n";
-
-fn project(yaml: &str) -> ProjectSettings {
-    serde_yaml::from_str(yaml).unwrap()
+fn jira_settings(token_env: &str) -> JiraSettings {
+    let url = "https://jira.example.org/";
+    serde_json::from_value(json!({ "url": url, "project": "APP", "token_env": token_env })).unwrap()
 }
 
 #[test]
 fn a_projects_own_issues() {
-    let project = project(GITHUB);
-    let own = project.provider();
+    let own = OwnIssues;
     assert_eq!(own.kind(), Kind::GitHub);
     assert_eq!(own.issue(7), IssueRef::GitHub(7));
-    assert_eq!(project.issue_name(7), "me/app#7");
     assert_eq!(own.elsewhere(), None);
     assert_eq!(own.parse("APP-7"), None);
     assert!(own.reads_answers());
@@ -33,15 +22,13 @@ fn a_projects_own_issues() {
 
 #[test]
 fn the_issues_of_another_repository() {
-    let project = project(EXTERNAL);
-    let external = project.provider();
+    let external = ExternalIssues { from: "Org/Lib" };
     assert_eq!(external.kind(), Kind::External("Org/Lib".into()));
     let issue = IssueRef::External {
         repo: "Org/Lib".into(),
         number: 7,
     };
     assert_eq!(external.issue(7), issue);
-    assert_eq!(project.issue_name(7), "Org/Lib#7");
     assert_eq!(external.elsewhere(), Some("Org/Lib"));
     assert_eq!(external.parse("Org/Lib#7"), None);
     assert!(external.reads_answers());
@@ -50,11 +37,10 @@ fn the_issues_of_another_repository() {
 
 #[test]
 fn the_issues_of_a_jira_project() {
-    let project = project(JIRA);
-    let jira = project.provider();
+    let settings = jira_settings("JIRA_TOKEN");
+    let jira = JiraIssues(&settings);
     assert_eq!(jira.kind(), Kind::Jira);
     assert_eq!(jira.issue(7), IssueRef::Jira("APP-7".into()));
-    assert_eq!(project.issue_name(7), "APP-7");
     assert_eq!(jira.elsewhere(), Some("Jira"));
     assert_eq!(jira.parse("app-7"), Some(7));
     assert_eq!(jira.parse("KAFKA-7"), None);
@@ -98,20 +84,21 @@ async fn connects_each_project_to_its_tracker() {
         github: Arc::new(GitHub::new(gh.to_string_lossy().into_owned())),
         http: Arc::new(Server),
     };
-    let connected = |yaml: &str| {
+    let connected = |provider: &dyn IssueProvider| {
         let github = Arc::clone(&clients.github) as Arc<dyn TicketSource>;
         let trackers = Trackers::new(github);
-        project(yaml)
-            .provider()
-            .connect(trackers, "me/app", &clients)
+        provider.connect(trackers, "me/app", &clients)
     };
     // The project's own pull requests are not issues.
-    let own = connected(GITHUB).issue("me/app", 7).await.unwrap_err();
+    let own = connected(&OwnIssues).issue("me/app", 7).await.unwrap_err();
     assert!(own.is::<NotAnIssue>());
     // Those of another repository are tickets too, read there.
-    let external = connected(EXTERNAL).issue("me/app", 7).await.unwrap();
+    let external = connected(&ExternalIssues { from: "Org/Lib" })
+        .issue("me/app", 7)
+        .await
+        .unwrap();
     assert!(external.title.contains("repos/Org/Lib/issues/7"));
-    let jira = connected(JIRA_NO_TOKEN);
+    let jira = connected(&JiraIssues(&jira_settings("AMARU_TEST_NO_SUCH_TOKEN")));
     let access = jira.check_access("me/app").await.unwrap().unwrap();
     assert!(access.starts_with("Jira 9.12"), "{access}");
 }

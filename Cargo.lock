@@ -42,6 +42,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "amaru-forge"
+version = "0.2.0-dev"
+dependencies = [
+ "amaru-support",
+ "anyhow",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "amaru-guard"
 version = "0.2.0-dev"
 dependencies = [
@@ -64,7 +78,9 @@ dependencies = [
 name = "amaru-light"
 version = "0.2.0-dev"
 dependencies = [
+ "amaru-forge",
  "amaru-guard",
+ "amaru-support",
  "anyhow",
  "async-trait",
  "axum",
@@ -82,6 +98,16 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "amaru-support"
+version = "0.2.0-dev"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "nix",
+ "tokio",
 ]
 
 [[package]]

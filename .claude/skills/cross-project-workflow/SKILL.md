@@ -19,7 +19,7 @@ What exists today (verify before relying on it):
 - `tickets_from` (`src/settings.rs`): a project that takes its issues from
   another repository, such as a tests repository for a library.
 - Issue dependencies: `depends on #N` / `blocked by #N` in an issue body
-  (`body_dependencies`, `src/forge/mod.rs`) and the `WAITING` state
+  (`body_dependencies`, `forge/src/lib.rs`) and the `WAITING` state
   (`src/scheduler/intake.rs`): a ticket waits until its dependency has a
   pull request, and can stack its branch on it (`Ticket::stacked_on`).
   These are within one repository.

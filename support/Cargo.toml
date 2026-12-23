@@ -1,0 +1,18 @@
+[package]
+name = "amaru-support"
+version = "0.2.0-dev"
+edition = "2024"
+description = "What the crates of Amaru Light share: child processes, the log and locks"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+nix = { version = "0.32.0", features = ["signal", "process"] }
+tokio = { version = "1.54.1", features = ["macros", "process", "io-util", "time", "sync", "rt"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

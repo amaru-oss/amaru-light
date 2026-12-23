@@ -1,15 +1,20 @@
+#![cfg_attr(
+    test,
+    allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)
+)]
 //! Where tickets come from and where pull requests go.
 //!
 //! `TicketSource` and `Forge` are separate so a ticket from one system (for
 //! example Jira) can still end as a pull request on another (GitHub).
 
 pub mod github;
+mod issue;
 pub mod jira;
 pub mod provider;
 
+pub use issue::{IssueRef, Kind};
 pub use provider::{Clients, IssueProvider};
 
-use crate::ticket::IssueRef;
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -620,13 +625,7 @@ fn word_at_start(text: &str, token: &str) -> bool {
 /// the fake cannot accept what GitHub would refuse. Inputs are matched, never
 /// trusted: they are not put in a prompt. `web` is the GitHub instance's
 /// address, such as `https://github.com`, which issue URLs start with.
-pub(crate) fn pr_addresses(
-    title: &str,
-    body: &str,
-    repo: &str,
-    issue: &IssueRef,
-    web: &str,
-) -> bool {
+pub fn pr_addresses(title: &str, body: &str, repo: &str, issue: &IssueRef, web: &str) -> bool {
     let body = body.to_lowercase();
     let web = web.to_lowercase();
     match issue {
