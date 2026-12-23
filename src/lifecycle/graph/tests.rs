@@ -1672,7 +1672,7 @@ async fn a_new_run_of_a_retried_ticket_continues_the_implementation() {
     let ticket = fake.drive(fake.claim(1).await).await;
     assert_eq!(ticket.state, State::Blocked);
     let old = last_run(&fake, &ticket);
-    actions::cancel(&fake.svc, ticket.id).unwrap();
+    actions::cancel(&fake.svc, ticket.id).await.unwrap();
     unflag(&fake, "report-blocked");
     let turns = fake.prompts().len();
     let retried = actions::retry(&fake.svc, ticket.id).unwrap();
