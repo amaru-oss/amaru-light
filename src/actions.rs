@@ -36,7 +36,7 @@ pub(crate) struct Ref<'a> {
 /// it, so both treat a reference's kind the same way.
 pub(crate) fn resolve_ref<'a>(svc: &'a Services, reference: &str) -> Result<Ref<'a>> {
     let reference = reference.trim();
-    if let Some((project, number)) = svc.settings.jira_issue(reference) {
+    if let Some((project, number)) = svc.settings.issue_by_key(reference) {
         return Ok(Ref {
             project,
             number,
@@ -81,13 +81,10 @@ fn check_own_repo(project: &ProjectSettings, parsed: &ParsedRef) -> Result<()> {
 }
 
 fn check_tickets_from(project: &ProjectSettings, repo: &str, number: u64) -> Result<()> {
-    if let Some(from) = &project.tickets_from {
-        bail!("{repo} takes its tickets from {from}: claim {from}#{number} instead");
-    }
-    if let Some(jira) = &project.jira {
+    if let Some(from) = project.provider().elsewhere() {
         bail!(
-            "{repo} takes its tickets from Jira: claim {} instead",
-            jira.key(number)
+            "{repo} takes its tickets from {from}: claim {} instead",
+            project.issue_name(number)
         );
     }
     Ok(())
@@ -96,7 +93,7 @@ fn check_tickets_from(project: &ProjectSettings, repo: &str, number: u64) -> Res
 /// Refuse to adopt a pull request for a project whose tickets live in an
 /// external tracker: the daemon would have no issue to tie the adoption to.
 fn check_adopt_supported(project: &ProjectSettings) -> Result<()> {
-    if project.tickets_from.is_some() || project.jira.is_some() {
+    if project.provider().elsewhere().is_some() {
         bail!(
             "{} uses an external issue tracker; adopting a pull request is not supported",
             project.repo
@@ -160,7 +157,7 @@ async fn claim_new(svc: &Services, r: &Ref<'_>, opts: &ClaimOpts<'_>) -> Result<
 /// The unfinished ticket for what the reference names: the pull request,
 /// the issue, or either when the reference does not tell.
 fn claimed_already(svc: &Services, r: &Ref<'_>) -> Result<Option<Ticket>> {
-    let issue = Kind::issues_of(r.project);
+    let issue = r.project.provider().kind();
     let kinds = match r.hint {
         RefHint::PullRequest => vec![Kind::PullRequest],
         RefHint::Issue => vec![issue],
@@ -439,7 +436,7 @@ fn enqueue(
     opts: &ClaimOpts<'_>,
     agent: Option<&str>,
 ) -> Result<Claimed> {
-    let (repo, kind) = (&project.repo, Kind::issues_of(project));
+    let (repo, kind) = (&project.repo, project.provider().kind());
     match svc.store.claim_issue(repo, &kind, issue, Origin::Manual)? {
         Some(mut ticket) => {
             if let Some(mode) = opts.adopt_mode {

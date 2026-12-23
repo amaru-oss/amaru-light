@@ -5,7 +5,7 @@ use crate::{
     forge::{Issue, Selector},
     lifecycle::{BLOCKED_LABEL, Services, WORKING_LABEL},
     settings::ProjectSettings,
-    ticket::{Kind, Origin},
+    ticket::Origin,
 };
 use anyhow::Result;
 
@@ -19,7 +19,7 @@ async fn dependency_has_pr(
     let repo = &project.repo;
     let parent = svc
         .store
-        .open_ticket(repo, &Kind::issues_of(project), dependency)?;
+        .open_ticket(repo, &project.provider().kind(), dependency)?;
     if parent.is_some_and(|p| p.pr_number.is_some()) {
         return Ok(true);
     }
@@ -42,7 +42,7 @@ fn skip_by_label_or_history(
         .analyze_label
         .as_deref()
         .is_some_and(|l| has_label(issue, l));
-    let kind = Kind::issues_of(project);
+    let kind = project.provider().kind();
     let stays_open = kind.stays_open() || analyzed;
     if stays_open && store.was_done(&project.repo, &kind, issue.number)? {
         return Ok(true);
@@ -104,7 +104,7 @@ impl Scheduler {
             Intake::Milestone { .. } => Origin::Milestone,
             _ => Origin::Autonomous,
         };
-        let kind = Kind::issues_of(project);
+        let kind = project.provider().kind();
         for issue in issues {
             // Skipping an issue that cannot be checked is safer than starting
             // it (it may have a pull request already), and must not stop the
@@ -141,7 +141,7 @@ impl Scheduler {
         if !issue.open
             || svc
                 .store
-                .open_ticket(&project.repo, &Kind::issues_of(project), issue.number)?
+                .open_ticket(&project.repo, &project.provider().kind(), issue.number)?
                 .is_some()
         {
             return Ok(false);

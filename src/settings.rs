@@ -9,8 +9,11 @@ mod stored;
 pub use stored::{Policy, Sources, Stored};
 
 use crate::{
-    forge::Reaction,
-    ticket::{State, Ticket},
+    forge::{
+        IssueProvider, Reaction,
+        provider::{ExternalIssues, JiraIssues, OwnIssues},
+    },
+    ticket::{IssueRef, State, Subject, Ticket},
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -940,10 +943,6 @@ impl JiraSettings {
         format!("{}-{number}", self.project)
     }
 
-    pub fn browse_url(&self, number: u64) -> String {
-        self.browse(&self.key(number))
-    }
-
     /// The web page of the issue with this key.
     pub fn browse(&self, key: &str) -> String {
         format!("{}/browse/{key}", self.url.trim_end_matches('/'))
@@ -1280,30 +1279,25 @@ impl ProjectSettings {
         }
     }
 
-    /// How people name an issue: `CAMEL-12345` or `owner/name#42`.
-    pub fn issue_name(&self, number: u64) -> String {
-        match &self.jira {
-            Some(jira) => jira.key(number),
-            None => format!("{}#{number}", self.tickets_repo()),
+    /// The tracker the project takes its issues from. Code whose behaviour
+    /// depends on the tracker asks it, instead of reading the two settings.
+    pub fn provider(&self) -> Box<dyn IssueProvider + '_> {
+        match (&self.jira, &self.tickets_from) {
+            (Some(jira), _) => Box::new(JiraIssues(jira)),
+            (None, Some(from)) => Box::new(ExternalIssues { from }),
+            (None, None) => Box::new(OwnIssues),
         }
     }
 
-    /// The kind-aware reference to the project's issue `number`: a Jira key, an
-    /// issue of the `tickets_from` repository, or a GitHub issue of the
-    /// project's own repository. The one place that turns a bare number into
-    /// the thing the project's tracker knows it by.
-    pub fn issue_ref(&self, number: u64) -> crate::ticket::IssueRef {
-        use crate::ticket::IssueRef;
-        if let Some(jira) = &self.jira {
-            IssueRef::Jira(jira.key(number))
-        } else if let Some(from) = &self.tickets_from {
-            IssueRef::External {
-                repo: from.clone(),
-                number,
-            }
-        } else {
-            IssueRef::GitHub(number)
-        }
+    /// How people name an issue: `CAMEL-12345` or `owner/name#42`.
+    pub fn issue_name(&self, number: u64) -> String {
+        Subject::Issue(self.issue_ref(number)).display(&self.repo)
+    }
+
+    /// The reference to the project's issue `number`, as its tracker knows
+    /// it.
+    pub fn issue_ref(&self, number: u64) -> IssueRef {
+        self.provider().issue(number)
     }
 }
 
@@ -1538,10 +1532,11 @@ impl Settings {
         })
     }
 
-    /// The project and issue number of a Jira key or browse URL.
-    pub fn jira_issue(&self, text: &str) -> Option<(&ProjectSettings, u64)> {
+    /// The project and issue number of a reference that only one tracker
+    /// understands, such as a Jira key or browse URL.
+    pub fn issue_by_key(&self, text: &str) -> Option<(&ProjectSettings, u64)> {
         self.projects.iter().find_map(|p| {
-            let number = p.jira.as_ref()?.parse(text)?;
+            let number = p.provider().parse(text)?;
             Some((p, number))
         })
     }
@@ -2075,7 +2070,7 @@ mod tests {
         assert!(config.comment);
         assert_eq!(project.issue_name(12_345), "CAMEL-12345");
         assert_eq!(
-            config.browse_url(7),
+            config.browse(&config.key(7)),
             "https://issues.apache.org/jira/browse/CAMEL-7"
         );
         for text in [
@@ -2083,11 +2078,11 @@ mod tests {
             " camel-12345 ",
             "https://issues.apache.org/jira/browse/CAMEL-12345",
         ] {
-            let (found, number) = settings.jira_issue(text).unwrap();
+            let (found, number) = settings.issue_by_key(text).unwrap();
             assert_eq!((found.repo.as_str(), number), ("apache/camel", 12_345));
         }
-        assert!(settings.jira_issue("KAFKA-1").is_none());
-        assert!(settings.jira_issue("CAMEL-x").is_none());
+        assert!(settings.issue_by_key("KAFKA-1").is_none());
+        assert!(settings.issue_by_key("CAMEL-x").is_none());
         let bad = jira.replace("CAMEL", "CAMEL KAFKA");
         assert!(load(DAEMON, &bad).is_err());
     }

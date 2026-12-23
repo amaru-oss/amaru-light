@@ -31,7 +31,9 @@ Each finding is something the author can act on.
      no secrets in logs or API responses, commands built without a shell
      where input is untrusted, pushes only to daemon branches.
    - *Architecture*: authority stays with the engine; handlers thin;
-     shared actions in `actions.rs`; no new abstraction without need.
+     shared actions in `actions.rs`; no new abstraction without need; no
+     check of `project.jira` or `tickets_from` where the issue provider or
+     the ticket's `Subject` should answer.
    - *Rust rules*: no `unwrap`/`expect`/`panic` outside tests, function
      size, `Box::pin` for large futures, `deny_unknown_fields`,
      migrations append-only.

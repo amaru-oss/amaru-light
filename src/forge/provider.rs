@@ -1,0 +1,179 @@
+//! What each issue tracker answers about its issues.
+//!
+//! The daemon asks a project's [`IssueProvider`]
+//! ([`crate::settings::ProjectSettings::provider`]) instead of looking at
+//! which tracker the project uses. Nothing here goes over the network: the
+//! calls are [`super::TicketSource`]'s, which [`IssueProvider::connect`] sets up.
+
+use super::{
+    Trackers,
+    github::GitHub,
+    jira::{Http, Jira},
+};
+use crate::{
+    settings::JiraSettings,
+    ticket::{IssueRef, Kind},
+};
+use std::{fmt, sync::Arc};
+
+/// What the trackers are reached through.
+#[derive(Clone, Debug)]
+pub struct Clients {
+    pub github: Arc<GitHub>,
+    pub http: Arc<dyn Http>,
+}
+
+/// A server a tracker signs in to by itself, apart from GitHub's `gh`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Account<'a> {
+    /// What the access checks call it, such as `jira`.
+    pub id: &'static str,
+    /// The tracker's name, such as `Jira`.
+    pub tracker: &'static str,
+    /// The project on that server, such as `CAMEL`.
+    pub project: &'a str,
+    /// The environment variable that holds the token.
+    pub token_env: &'a str,
+}
+
+impl Account<'_> {
+    /// How people read it: `Jira CAMEL`.
+    pub fn label(&self) -> String {
+        format!("{} {}", self.tracker, self.project)
+    }
+}
+
+/// The tracker one project takes its issues from.
+pub trait IssueProvider: Send + Sync + fmt::Debug {
+    /// The kind of the tickets made from its issues.
+    fn kind(&self) -> Kind;
+
+    /// Its issue with this number.
+    fn issue(&self, number: u64) -> IssueRef;
+
+    /// Where the issues live when that is not the project's own repository:
+    /// `Jira`, or `owner/name`.
+    fn elsewhere(&self) -> Option<&str> {
+        None
+    }
+
+    /// The number of the issue `text` names in the tracker's own way, such
+    /// as a Jira key. `owner/name#42` and GitHub URLs are not: they name a
+    /// repository, which tells the project.
+    fn parse(&self, _text: &str) -> Option<u64> {
+        None
+    }
+
+    /// The web page of the issue with this key, for a tracker with keys.
+    fn page(&self, _key: &str) -> Option<String> {
+        None
+    }
+
+    /// Whether [`super::TicketSource::comments_since`] reads the answers people
+    /// leave on an issue, so that one can resume its ticket.
+    fn reads_answers(&self) -> bool {
+        true
+    }
+
+    /// The account the tracker needs of its own.
+    fn account(&self) -> Option<Account<'_>> {
+        None
+    }
+
+    /// Send the ticket calls of the project `repo` to this tracker. The
+    /// issues of the project's own repository need nothing: they are what
+    /// `trackers` reads by default.
+    fn connect(&self, trackers: Trackers, _repo: &str, _clients: &Clients) -> Trackers {
+        trackers
+    }
+}
+
+/// The issues of the project's own GitHub repository.
+#[derive(Clone, Copy, Debug)]
+pub struct OwnIssues;
+
+impl IssueProvider for OwnIssues {
+    fn kind(&self) -> Kind {
+        Kind::GitHub
+    }
+
+    fn issue(&self, number: u64) -> IssueRef {
+        IssueRef::GitHub(number)
+    }
+}
+
+/// The issues and pull requests of another GitHub repository.
+#[derive(Clone, Copy, Debug)]
+pub struct ExternalIssues<'a> {
+    /// `owner/name`.
+    pub from: &'a str,
+}
+
+impl IssueProvider for ExternalIssues<'_> {
+    fn kind(&self) -> Kind {
+        Kind::External(self.from.to_owned())
+    }
+
+    fn issue(&self, number: u64) -> IssueRef {
+        IssueRef::External {
+            repo: self.from.to_owned(),
+            number,
+        }
+    }
+
+    fn elsewhere(&self) -> Option<&str> {
+        Some(self.from)
+    }
+
+    fn connect(&self, trackers: Trackers, repo: &str, clients: &Clients) -> Trackers {
+        let source = (*clients.github).clone().with_pull_requests();
+        trackers.redirect(repo, self.from, Arc::new(source))
+    }
+}
+
+/// The issues of a Jira project.
+#[derive(Clone, Copy, Debug)]
+pub struct JiraIssues<'a>(pub &'a JiraSettings);
+
+impl IssueProvider for JiraIssues<'_> {
+    fn kind(&self) -> Kind {
+        Kind::Jira
+    }
+
+    fn issue(&self, number: u64) -> IssueRef {
+        IssueRef::Jira(self.0.key(number))
+    }
+
+    fn elsewhere(&self) -> Option<&str> {
+        Some("Jira")
+    }
+
+    fn parse(&self, text: &str) -> Option<u64> {
+        self.0.parse(text)
+    }
+
+    fn page(&self, key: &str) -> Option<String> {
+        Some(self.0.browse(key))
+    }
+
+    fn reads_answers(&self) -> bool {
+        false
+    }
+
+    fn account(&self) -> Option<Account<'_>> {
+        Some(Account {
+            id: "jira",
+            tracker: "Jira",
+            project: &self.0.project,
+            token_env: &self.0.token_env,
+        })
+    }
+
+    fn connect(&self, trackers: Trackers, repo: &str, clients: &Clients) -> Trackers {
+        let source = Jira::new(self.0.clone(), Arc::clone(&clients.http));
+        trackers.with(repo, Arc::new(source))
+    }
+}
+
+#[cfg(test)]
+mod tests;

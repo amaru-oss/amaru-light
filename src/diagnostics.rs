@@ -4,7 +4,7 @@
 //! `amaru doctor` prints these checks; the web page's setup shows them.
 
 use crate::{
-    forge::jira::{Curl, Jira},
+    forge::{Clients, TicketSource, Trackers, github::GitHub, jira::Curl},
     login, process,
     settings::Settings,
 };
@@ -78,7 +78,7 @@ pub async fn run(settings: &Settings) -> Vec<Check> {
     checks.extend(github(settings).await);
     checks.extend(runtimes(settings).await);
     checks.push(projects(settings));
-    checks.extend(jira(settings).await);
+    checks.extend(trackers(settings).await);
     checks.push(guard(settings).await);
     for problem in &settings.sources.problems {
         checks.push(Check::new(
@@ -148,19 +148,28 @@ fn projects(settings: &Settings) -> Check {
     }
 }
 
-/// Reach every Jira server the projects use, with their tokens.
-async fn jira(settings: &Settings) -> Vec<Check> {
-    let http = Arc::new(Curl::default());
+/// Reach every server, apart from GitHub, that the projects' trackers sign
+/// in to.
+async fn trackers(settings: &Settings) -> Vec<Check> {
+    let clients = Clients {
+        github: Arc::new(GitHub::new(settings.daemon.gh.clone())),
+        http: Arc::new(Curl::default()),
+    };
     let mut checks = Vec::new();
-    for config in settings.projects.iter().filter_map(|p| p.jira.clone()) {
-        let id = format!("jira:{}", config.project);
-        let label = format!("Jira {}", config.project);
-        let basic = crate::access::sends_basic(&config);
-        let result = Jira::new(config, http.clone())
-            .check()
-            .await
-            .map_err(|e| crate::access::with_hint(&format!("{e:#}"), basic));
-        checks.push(outcome(&id, &label, result));
+    for project in &settings.projects {
+        let provider = project.provider();
+        let Some(account) = provider.account() else {
+            continue;
+        };
+        let id = format!("{}:{}", account.id, account.project);
+        let github = Arc::clone(&clients.github) as Arc<dyn TicketSource>;
+        // The project's own tracker, whatever else reads the same repository.
+        let source = provider.connect(Trackers::new(github), &project.repo, &clients);
+        let result = match source.check_access(&project.repo).await {
+            Ok(found) => Ok(found.unwrap_or_default()),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        checks.push(outcome(&id, &account.label(), result));
     }
     checks
 }
@@ -196,5 +205,32 @@ mod tests {
         assert_eq!(status("projects"), Some(Status::Fail));
         assert_eq!(status("guard"), Some(Status::Off));
         assert!(!ready(&checks));
+    }
+
+    /// Each project's own server is reached, also when two projects share a
+    /// repository, and a project on GitHub adds no check.
+    #[tokio::test]
+    async fn reaches_the_jira_server_of_every_project() {
+        let home = tempfile::tempdir().unwrap();
+        let mut settings = Settings::empty(home.path());
+        let jira = |key: &str| {
+            format!(
+                "repo: me/app\nagent: a\njira: {{url: 'http://127.0.0.1:1/{key}', project: {key}, token_env: AMARU_TEST_NO_SUCH_TOKEN}}\n"
+            )
+        };
+        let projects = [jira("ONE"), "repo: me/lib\nagent: a\n".into(), jira("TWO")];
+        settings.projects = projects
+            .iter()
+            .map(|yaml| serde_yaml::from_str(yaml).unwrap())
+            .collect();
+        let checks = trackers(&settings).await;
+        let ids: Vec<&str> = checks.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["jira:ONE", "jira:TWO"]);
+        assert_eq!(checks[0].label, "Jira ONE");
+        for (check, key) in checks.iter().zip(["ONE", "TWO"]) {
+            assert_eq!(check.status, Status::Fail);
+            let server = format!("http://127.0.0.1:1/{key}/rest");
+            assert!(check.detail.contains(&server), "{}", check.detail);
+        }
     }
 }

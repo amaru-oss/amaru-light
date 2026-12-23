@@ -790,7 +790,7 @@ fn block_comment(
     };
     let answer = if choosing {
         ""
-    } else if project.jira.is_none() && !project.review.reviewers.is_empty() {
+    } else if project.provider().reads_answers() && !project.review.reviewers.is_empty() {
         " Or answer here: a comment from one of the project's reviewers resumes it, with the comment as directions for the agent."
     } else {
         ""

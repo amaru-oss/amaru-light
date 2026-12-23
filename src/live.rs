@@ -14,7 +14,6 @@ use crate::{
     process,
     scheduler::log,
     settings::{ProjectSettings, Settings},
-    ticket::Kind,
 };
 use anyhow::{Result, anyhow};
 use std::sync::{Arc, Mutex, RwLock};
@@ -82,7 +81,7 @@ impl Live {
             log(&format!("settings: {problem}"));
         }
         for project in &settings.projects {
-            let kind = Kind::issues_of(project);
+            let kind = project.provider().kind();
             now.store.settle_kinds(&project.repo, &kind)?;
         }
         let classifier = kept_classifier(&now, &settings);

@@ -70,6 +70,7 @@ lifecycle, one ticket at a time.
 | Lifecycle | One ticket's steps, its session and review rounds | `src/lifecycle/` |
 | Workflows | Versioned step graphs per project, and the runs that follow them | `src/workflow/`, `src/lifecycle/graph.rs`, `src/db/workflows.rs` |
 | Ticket source | List, claim, comment on and label issues; dependencies | GitHub through `gh`, Jira through its REST API and `curl` (`src/forge/`) |
+| Issue provider | What a project's tracker answers without a call: the kind of its tickets, how its issues are named and linked, where they live, which account it needs, and which ticket source serves it | The project's own issues, another repository's, and Jira (`src/forge/provider.rs`) |
 | Forge | Push branches, open pull requests, read reviews and checks (through ETag-conditional GETs), reply and resolve review threads, re-request reviews | GitHub through `gh` (`src/forge/github.rs`) |
 | Agent drivers | Start and resume sessions, stream events, cancel | Claude Code, Codex, IBM Bob and OpenCode (`src/agent/`) |
 | Workspace | Mirror clone, one worktree per ticket, retention | Git worktrees (`src/worktree.rs`, `src/cleanup.rs`) |
@@ -467,6 +468,12 @@ adopted pull request. `Ticket::subject()` turns the two into a `Subject`,
 which names the item in logs and prompts, links it, and says how the pull
 request refers to it (`Closes`, `Fixes`, `Tests for` or `Part of`).
 
+Code that depends on where a project's issues live asks the project's issue
+provider (`ProjectSettings::provider()`, the `IssueProvider` trait in
+`src/forge/provider.rs`) instead of checking `jira` or `tickets_from`. Code
+that depends on what one ticket works on asks its `Subject`: a ticket keeps
+its kind when its project moves to another tracker.
+
 A `tickets_from` project does one of two kinds of work with the other
 repository's items, set by `tickets_work`. With `tests` (the default) it
 writes the tests an issue or pull request asks for: the `test` prompt, a
@@ -836,7 +843,7 @@ project's Workflows tab, and a live monitor for each run.
 | `lifecycle/` | Steps, turns, review rounds, analysis, guidance, screening |
 | `workflow/`, `db/workflows.rs`, `lifecycle/graph.rs`, `lifecycle/graph/` | Workflow graphs, their checks and planning; versions, runs and requests in the store; running a ticket through its workflow |
 | `agent/` | Claude Code, Codex, IBM Bob and OpenCode drivers |
-| `forge/` | GitHub issues and pull requests through `gh`, Jira issues through `curl`, their wiki markup turned into Markdown |
+| `forge/` | GitHub issues and pull requests through `gh`, Jira issues through `curl`, their wiki markup turned into Markdown; the issue providers |
 | `contract.rs`, `prompts.rs` | The result file and the prompts |
 | `worktree.rs`, `cleanup.rs` | Mirror clone, worktrees, disk retention and `amaru clean` |
 | `checks.rs`, `process.rs` | Project checks and child processes |

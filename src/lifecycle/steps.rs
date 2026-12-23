@@ -9,7 +9,7 @@ use crate::{
     contract::Status,
     forge::{NewPullRequest, PullRequest, Target},
     settings::GuardInput,
-    ticket::{Goal, IssueRef, Kind, Owed, State, Subject, slug},
+    ticket::{Goal, Owed, State, Subject, slug},
 };
 use anyhow::{Context, Result};
 
@@ -69,17 +69,14 @@ impl Job<'_> {
     /// referenced. A failed lookup fails the turn: implementing from scratch
     /// could open a second pull request.
     async fn any_pr_for_issue(&self, number: u64) -> Result<Option<crate::forge::PullRequest>> {
-        // What the ticket works on, as its kind names it (`Ticket::subject`).
-        // A Jira ticket that somehow has no key yet falls back to the project,
-        // which derives the key from the number.
-        let issue = match self.ticket.subject() {
-            Subject::Issue(IssueRef::GitHub(_)) if self.ticket.kind == Kind::Jira => {
-                self.project.issue_ref(number)
-            }
-            Subject::Issue(reference) => reference,
-            // An adopted pull-request ticket never reaches `prepare_issue`.
-            Subject::PullRequest(_) => self.project.issue_ref(number),
-        };
+        // What the ticket works on, as its kind names it. A Jira ticket that
+        // somehow has no key yet falls back to the project, which derives the
+        // key from the number. (An adopted pull-request ticket never reaches
+        // `prepare_issue`.)
+        let issue = self
+            .ticket
+            .issue()
+            .unwrap_or_else(|| self.project.issue_ref(number));
         let prs = self
             .svc
             .forge
@@ -312,7 +309,7 @@ impl Job<'_> {
         for &dependency in blocked_by {
             let parent = self.svc.store.open_ticket(
                 &self.ticket.repo,
-                &Kind::issues_of(self.project),
+                &self.project.provider().kind(),
                 dependency,
             )?;
             if let Some(branch) = parent.and_then(|p| p.branch.filter(|_| p.pr_number.is_some())) {
@@ -833,21 +830,15 @@ impl Job<'_> {
         if self.tested_repo().is_some() {
             return format!("Tests for {}: {}", subject.short(), t.title);
         }
-        match subject.jira_key() {
-            Some(key) if !t.title.starts_with(key) => format!("{key}: {}", t.title),
-            _ => t.title.clone(),
-        }
+        subject.pr_title(&t.title)
     }
 
     /// How the pull request names another issue of the project, such as
     /// the one it stacks on: `#42`, `owner/name#42` in the repository the
     /// tickets come from, or a link to Jira.
     fn issue_link(&self, number: u64) -> String {
-        match (&self.project.jira, &self.project.tickets_from) {
-            (Some(jira), _) => format!("[{}]({})", jira.key(number), jira.browse_url(number)),
-            (None, Some(from)) => format!("{from}#{number}"),
-            (None, None) => format!("#{number}"),
-        }
+        let provider = self.project.provider();
+        Subject::Issue(provider.issue(number)).markdown(Some(&*provider))
     }
 
     fn pr_body(&self, log: &str) -> String {
@@ -878,7 +869,7 @@ impl Job<'_> {
         let decisions = decisions(&t.assumptions);
         format!(
             "{link} {}{supersedes}{stacked}\n\n## Summary\n{summary}{decisions}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
-            subject.markdown(self.project.jira.as_ref()),
+            subject.markdown(Some(&*self.project.provider())),
             self.verification(),
         )
     }
@@ -934,9 +925,9 @@ pub async fn waiting_for(
     blocked_by: &[u64],
 ) -> Result<Option<String>> {
     for &dependency in blocked_by {
-        let parent = svc
-            .store
-            .open_ticket(&project.repo, &Kind::issues_of(project), dependency)?;
+        let parent =
+            svc.store
+                .open_ticket(&project.repo, &project.provider().kind(), dependency)?;
         if parent
             .as_ref()
             .is_some_and(|p| p.branch.is_some() && p.pr_number.is_some())

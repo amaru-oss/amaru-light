@@ -5,6 +5,9 @@
 
 pub mod github;
 pub mod jira;
+pub mod provider;
+
+pub use provider::{Clients, IssueProvider};
 
 use crate::ticket::IssueRef;
 use anyhow::Result;
@@ -288,7 +291,8 @@ pub trait TicketSource: Send + Sync {
     }
     /// Sign in to the tracker of `repo` and describe the account, or `None`
     /// when it has nothing to check (GitHub, checked through the forge).
-    /// Used by the access check on the web page, never per turn.
+    /// Used by the access check on the web page, its setup and `amaru doctor`,
+    /// never per turn.
     async fn check_access(&self, _repo: &str) -> Result<Option<String>> {
         Ok(None)
     }

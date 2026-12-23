@@ -562,7 +562,7 @@ impl Job<'_> {
     /// `{{context_manifest}}` tells the agent what files to read.
     fn latest(&self) -> String {
         let t = &self.ticket;
-        if t.subject().jira_key().is_some() {
+        if t.subject().body_has_comments() {
             return format!(
                 "The issue as it reads now, with its comments:\n\n{}",
                 t.body
@@ -592,11 +592,9 @@ impl Job<'_> {
         let t = &self.ticket;
         let subject = t.subject();
         let latest = self.latest();
-        let conventions = subject.jira_key().map_or_else(String::new, |key| {
-            format!(
-                "\n- The issue is {key} in Jira. Start the subject of every commit message with `{key}: `, as the project requires."
-            )
-        });
+        let conventions = subject
+            .commit_rule()
+            .map_or_else(String::new, |rule| format!("\n- {rule}"));
         let context_manifest = super::context::manifest(&self.context_files);
         vec![
             ("repo".into(), t.repo.clone()),
