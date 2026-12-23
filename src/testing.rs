@@ -1028,7 +1028,7 @@ impl Fake {
     pub async fn claim(&self, number: u64) -> Ticket {
         let project = self.svc.settings.project("me/app").unwrap();
         let issue = self.forge.lookup(number);
-        let kind = crate::ticket::Kind::issues_of(project);
+        let kind = project.provider().kind();
         self.svc
             .store
             .claim_issue("me/app", &kind, &issue, Origin::Manual)

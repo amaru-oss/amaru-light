@@ -26,7 +26,7 @@ pub struct AccessReport {
 /// Check one project's access now.
 pub async fn check(svc: &Services, project: &ProjectSettings) -> AccessReport {
     let mut checks = github(svc, project).await;
-    if let Some(check) = jira(svc, project).await {
+    if let Some(check) = tracker(svc, project).await {
         checks.push(check);
     }
     AccessReport {
@@ -201,58 +201,19 @@ fn bot_check(bot: &str, login: anyhow::Result<String>) -> Check {
     }
 }
 
-async fn jira(svc: &Services, project: &ProjectSettings) -> Option<Check> {
-    let config = project.jira.as_ref()?;
-    let label = format!("Jira {}", config.project);
+/// The tracker's own server, when it signs in to one apart from GitHub.
+async fn tracker(svc: &Services, project: &ProjectSettings) -> Option<Check> {
+    let provider = project.provider();
+    let account = provider.account()?;
+    let label = account.label();
     Some(match svc.source.check_access(&project.repo).await {
-        Ok(Some(text)) => Check::new("jira", label, Status::Ok, &text),
-        Ok(None) => Check::new(
-            "jira",
-            label,
-            Status::Warn,
-            "the Jira tracker is not loaded",
-        ),
-        Err(e) => {
-            let detail = with_hint(&error_text(&e), sends_basic(config));
-            Check::new("jira", label, Status::Fail, &detail)
+        Ok(Some(text)) => Check::new(account.id, label, Status::Ok, &text),
+        Ok(None) => {
+            let detail = format!("the {} tracker is not loaded", account.tracker);
+            Check::new(account.id, label, Status::Warn, &detail)
         }
+        Err(e) => Check::new(account.id, label, Status::Fail, &error_text(&e)),
     })
-}
-
-/// A Jira error, with what to do when it refused a sign-in sent as Basic
-/// auth (`basic`: a user and a token were set). Jira Server and Data Center,
-/// such as the ASF's, take a personal access token only as a bearer token;
-/// Jira Cloud takes an API token only as a Basic auth password, so the hint
-/// is a condition, not an order. The hint goes on the first line, which is
-/// what a [`Check`] shows; without it the error is left as it is.
-pub fn with_hint(error: &str, basic: bool) -> String {
-    if !(basic && refused(error)) {
-        return error.to_owned();
-    }
-    let first = error.lines().next().unwrap_or_default().trim();
-    format!(
-        "{first} (if the token is a personal access token, remove jira.user: \
-         Jira Server and Data Center take it as a bearer token)"
-    )
-}
-
-/// Whether the client signs in to Jira with Basic auth: it does only with a
-/// user and a token. Without a token it reads anonymously.
-pub fn sends_basic(config: &crate::settings::JiraSettings) -> bool {
-    config.user.is_some() && config.token().is_some()
-}
-
-/// Whether a Jira error says the server refused the credentials.
-fn refused(error: &str) -> bool {
-    error.contains("AUTHENTICATION_DENIED")
-        || ["401", "403"].iter().any(|code| {
-            error.match_indices(code).any(|(at, _)| {
-                let before = error[..at].chars().next_back();
-                let after = error[at + code.len()..].chars().next();
-                !before.is_some_and(|c| c.is_ascii_alphanumeric())
-                    && !after.is_some_and(|c| c.is_ascii_alphanumeric())
-            })
-        })
 }
 
 #[cfg(test)]
@@ -393,26 +354,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_basic_sign_in_hints_at_the_bearer_token() {
+    async fn a_refused_jira_sign_in_fails_the_check() {
         let fake = Fake::new("").await;
-        let error = "https://jira.example.org/rest/api/2/myself: curl: (22) The requested URL returned error: 403 AUTHENTICATION_DENIED";
-        let svc = with_tracker(&fake, Err(error.into()));
-        let hinted = |yaml: String| {
-            let svc = &svc;
-            async move {
-                let report = check(svc, &project(&yaml)).await;
-                assert_eq!(status(&report, "jira"), Some(Status::Fail));
-                assert!(detail(&report, "jira").contains("403"));
-                detail(&report, "jira").contains("remove jira.user")
-            }
-        };
-        // A user and a token (`PATH` is always set): Basic auth was sent.
-        assert!(hinted(format!("{JIRA}  user: bot\n  token_env: PATH\n")).await);
-        // A user without a token signs in anonymously: no Basic auth.
-        let no_token = format!("{JIRA}  user: bot\n  token_env: AMARU_TEST_NO_SUCH_TOKEN\n");
-        assert!(!hinted(no_token).await);
-        // A bearer token refused has no such hint.
-        assert!(!hinted(format!("{JIRA}  token_env: PATH\n")).await);
+        let svc = with_tracker(&fake, Err("error: 403\nbody".into()));
+        let report = check(&svc, &project(JIRA)).await;
+        assert_eq!(status(&report, "jira"), Some(Status::Fail));
+        assert_eq!(detail(&report, "jira"), "error: 403");
+    }
+
+    #[tokio::test]
+    async fn a_jira_project_saved_before_its_tracker_loads_gets_a_warning() {
+        let fake = Fake::new("").await;
+        let report = check(&fake.svc, &project(JIRA)).await;
+        assert_eq!(status(&report, "jira"), Some(Status::Warn));
+        assert_eq!(detail(&report, "jira"), "the Jira tracker is not loaded");
     }
 
     fn report(at: &str) -> AccessReport {
@@ -447,17 +402,5 @@ mod tests {
         assert!(!reports.finish("org/other", other, Some("w"), report("x")));
         let after = reports.start("w".into());
         assert!(reports.finish("org/other", after, Some("w"), report("y")));
-    }
-
-    #[test]
-    fn only_refused_credentials_get_the_hint() {
-        assert!(with_hint("returned error: 401", true).contains("jira.user"));
-        assert!(with_hint("HTTP 403 Forbidden", true).contains("jira.user"));
-        assert!(!with_hint("returned error: 404", true).contains("jira.user"));
-        assert!(!with_hint("issue APP-4031 not found", true).contains("jira.user"));
-        assert!(!with_hint("returned error: 403", false).contains("jira.user"));
-        // Without the hint the error is left whole; a check shows its first
-        // line, as before.
-        assert_eq!(with_hint("error: 500\nbody", true), "error: 500\nbody");
     }
 }

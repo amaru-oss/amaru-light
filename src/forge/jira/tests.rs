@@ -8,6 +8,8 @@ struct FakeHttp {
     gets: Mutex<Vec<(String, Auth)>>,
     posts: Mutex<Vec<(String, Value)>>,
     refuse_posts: bool,
+    /// What every GET fails with.
+    refuse_gets: Option<&'static str>,
 }
 
 #[async_trait]
@@ -17,6 +19,9 @@ impl Http for FakeHttp {
             .lock()
             .unwrap()
             .push((url.to_owned(), auth.clone()));
+        if let Some(error) = self.refuse_gets {
+            bail!("{error}");
+        }
         self.answers
             .iter()
             .find(|(part, _)| url.contains(part))
@@ -257,6 +262,61 @@ async fn checks_access_with_the_sign_in_it_claims_with() {
     let refused = Arc::new(FakeHttp::default());
     let error = jira(&refused, token).check_access("apache/camel").await;
     assert!(format!("{:#}", error.unwrap_err()).contains("no answer for"));
+}
+
+/// `PATH` stands in for a token, as it is always set.
+#[test]
+fn signs_in_as_the_settings_say() {
+    let auth = |user: Option<&str>, token_env: &str| {
+        let settings = JiraSettings {
+            user: user.map(str::to_owned),
+            token_env: token_env.into(),
+            ..settings()
+        };
+        Jira::new(settings, Arc::new(FakeHttp::default())).auth
+    };
+    assert!(matches!(auth(Some("bot"), "PATH"), Auth::Basic { user, .. } if user == "bot"));
+    assert!(matches!(auth(None, "PATH"), Auth::Bearer(_)));
+    // A user without a token reads anonymously.
+    let unset = "AMARU_TEST_NO_SUCH_TOKEN";
+    assert_eq!(auth(Some("bot"), unset), Auth::Anonymous);
+    assert_eq!(auth(None, unset), Auth::Anonymous);
+}
+
+/// Jira refused a personal access token sent as a Basic auth password.
+#[tokio::test]
+async fn a_refused_basic_sign_in_hints_at_the_bearer_token() {
+    let denied = "https://jira.example.org/rest/api/2/myself: curl: (22) The requested URL returned error: 403 AUTHENTICATION_DENIED\n<html>";
+    let failed = async |error: &'static str, auth: Auth| {
+        let http = Arc::new(FakeHttp {
+            refuse_gets: Some(error),
+            ..FakeHttp::default()
+        });
+        let found = jira(&http, auth).check_access("apache/camel").await;
+        format!("{:#}", found.unwrap_err())
+    };
+    let basic = || Auth::Basic {
+        user: "bot".into(),
+        token: "t".into(),
+    };
+    // The hint goes on the first line, the one the checks show.
+    let hinted = failed(denied, basic()).await;
+    assert!(hinted.contains("403 AUTHENTICATION_DENIED (if the token"));
+    assert!(hinted.contains("remove jira.user"));
+    assert!(!hinted.contains('\n'));
+    for refused in ["returned error: 401", "HTTP 403 Forbidden"] {
+        assert!(failed(refused, basic()).await.contains("jira.user"));
+    }
+    // Any other error is left whole, and so is one of another sign-in.
+    for other in [
+        "returned error: 404",
+        "issue APP-4031 not found",
+        "error: 500\nbody",
+    ] {
+        assert_eq!(failed(other, basic()).await, other);
+    }
+    assert_eq!(failed(denied, Auth::Bearer("t".into())).await, denied);
+    assert_eq!(failed(denied, Auth::Anonymous).await, denied);
 }
 
 #[test]

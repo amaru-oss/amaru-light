@@ -236,8 +236,8 @@ async fn save_policy(State(web): State<Web>, Json(policy): Json<Policy>) -> ApiR
 fn suggested(web: &Web) -> Vec<String> {
     let mut names = vec!["GH_TOKEN".to_owned()];
     for project in &web.svc.settings.projects {
-        if let Some(jira) = &project.jira {
-            names.push(jira.token_env.clone());
+        if let Some(account) = project.provider().account() {
+            names.push(account.token_env.to_owned());
         }
     }
     names.extend(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "BOB_API_KEY"].map(String::from));

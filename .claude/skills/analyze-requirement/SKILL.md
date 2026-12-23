@@ -30,8 +30,8 @@ the next skill, can act on it without re-reading the issue thread.
    sections). Record each relevant file with one line on what it does
    today. Note behaviour that already covers part of the request.
 3. **Map the impact** by layer: settings, store and migrations, lifecycle
-   or engine, agent drivers and prompts, forge, API, web page, Pencil and
-   design-system docs, user docs, CI and packaging.
+   or engine, agent drivers and prompts, issue providers and forge, API,
+   web page, Pencil and design-system docs, user docs, CI and packaging.
 4. **Check the principles** each layer must keep (engine owns lifecycle,
    typed config, store-before-side-effect, Pencil first, every stop
    explained). Flag a request that conflicts with a non-goal.

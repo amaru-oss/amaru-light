@@ -367,7 +367,7 @@ impl Jira {
     }
 
     /// Reach the server, and sign in when a token is set; describes the result.
-    pub async fn check(&self) -> Result<String> {
+    async fn check(&self) -> Result<String> {
         if self.auth == Auth::Anonymous {
             let info = self.http.get(&self.api("serverInfo"), &self.auth).await?;
             return Ok(format!(
@@ -471,8 +471,39 @@ impl TicketSource for Jira {
     }
 
     async fn check_access(&self, _: &str) -> Result<Option<String>> {
-        self.check().await.map(Some)
+        let basic = matches!(self.auth, Auth::Basic { .. });
+        match self.check().await {
+            Err(e) if basic && refused(&format!("{e:#}")) => Err(with_hint(&e)),
+            result => result.map(Some),
+        }
     }
+}
+
+/// The error of a refused sign-in that was sent as Basic auth, with what to
+/// do. Jira Server and Data Center, such as the ASF's, take a personal access
+/// token only as a bearer token; Jira Cloud takes an API token only as a
+/// Basic auth password, so the hint is a condition, not an order. The hint
+/// goes on the first line, which is what the checks show.
+fn with_hint(error: &anyhow::Error) -> anyhow::Error {
+    let error = format!("{error:#}");
+    let first = error.lines().next().unwrap_or_default().trim();
+    anyhow::anyhow!(
+        "{first} (if the token is a personal access token, remove jira.user: \
+         Jira Server and Data Center take it as a bearer token)"
+    )
+}
+
+/// Whether a Jira error says the server refused the credentials.
+fn refused(error: &str) -> bool {
+    error.contains("AUTHENTICATION_DENIED")
+        || ["401", "403"].iter().any(|code| {
+            error.match_indices(code).any(|(at, _)| {
+                let before = error[..at].chars().next_back();
+                let after = error[at + code.len()..].chars().next();
+                !before.is_some_and(|c| c.is_ascii_alphanumeric())
+                    && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+            })
+        })
 }
 
 #[cfg(test)]

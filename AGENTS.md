@@ -89,6 +89,13 @@ cd web && npm run format      # fix web formatting (Prettier)
   number)`).
   Never compare `number` with `pr_number`, and never pass it to a call
   that only accepts one kind.
+- Never read `project.jira` or `project.tickets_from` to decide what to do.
+  Ask the project's issue provider (`ProjectSettings::provider()`, the
+  `IssueProvider` trait in `src/forge/provider.rs`) about the project's
+  tracker, and `Ticket::subject()` about one ticket: its project may have
+  moved to another tracker since. When neither answers your question, add a
+  method there. How to add a tracker is in
+  [conventions.md](.claude/skills/_reference/conventions.md#issue-trackers).
 - A change to the lifecycle must work on every path that reaches the same
   code. Check each of these and say in the pull request which ones apply:
   - the built-in workflows (Default, Adopt, Analysis) and a workflow of the

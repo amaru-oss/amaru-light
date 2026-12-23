@@ -122,11 +122,11 @@ pub(super) struct TicketView {
 
 pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
     let t = &listed.ticket;
-    let jira = svc.settings.project(&t.repo).and_then(|p| p.jira.as_ref());
+    let provider = svc.settings.project(&t.repo).map(ProjectSettings::provider);
     let web = svc.settings.daemon.github_url();
     let issue_url = t
         .subject()
-        .link(&t.repo, jira, &web)
+        .link(&t.repo, provider.as_deref(), &web)
         .unwrap_or_else(|| format!("{web}/{}/issues/{}", t.repo, t.number));
     let pr_url = t.pr_number.map(|n| format!("{web}/{}/pull/{n}", t.repo));
     let branch_url = branch_url(svc, t, &web);
@@ -538,7 +538,7 @@ async fn enrich(
     }
     let kind = match r.kind {
         RefKind::PullRequest => crate::ticket::Kind::PullRequest,
-        RefKind::Issue => crate::ticket::Kind::issues_of(project),
+        RefKind::Issue => project.provider().kind(),
     };
     match web.svc.store.open_ticket(repo, &kind, number) {
         Ok(Some(t)) => {

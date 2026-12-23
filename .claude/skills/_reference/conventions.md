@@ -28,6 +28,24 @@ and CI commands are in [validation.md](validation.md); the layout is in
 - **Tests** live next to the code: `mod tests;` in a sibling `tests.rs`
   or a `tests/` directory. Shared doubles are in `src/testing.rs`.
 
+## Issue trackers (`src/forge/`)
+
+- Two traits describe a tracker. `IssueProvider` (`provider.rs`) answers
+  from the settings, without a call: the kind of the tickets, how an issue
+  is numbered and linked, where issues live, the account it needs.
+  `TicketSource` (`mod.rs`) makes the calls: list, read, comment, label,
+  check access. `IssueProvider::connect` ties the two together.
+- `Subject` and `IssueRef` (`src/ticket.rs`) say how one ticket's item is
+  named, linked and closed. They work from the ticket's stored `kind`, so
+  they stay right when its project moves to another tracker.
+- The rest of the daemon asks these, and never which tracker it is.
+  `src/settings.rs` chooses the provider and validates the settings; the
+  settings API shows them.
+- To add a tracker: its settings and an arm in `ProjectSettings::provider`,
+  an `IssueProvider` and a `TicketSource` in `src/forge/`, then a `Kind` and
+  an `IssueRef` variant with every match arm the compiler asks for. Give
+  simhub its API and add a scenario to `tests/serve.rs`.
+
 ## Store (SQLite, `src/db.rs`, `src/db/`)
 
 - `SCHEMA` in `src/db.rs` only creates what is missing. Every later change

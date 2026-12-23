@@ -2,11 +2,7 @@
 
 use crate::{
     db::Store,
-    forge::{
-        TicketSource, Trackers,
-        github::GitHub,
-        jira::{Curl, Jira},
-    },
+    forge::{Clients, TicketSource, Trackers, github::GitHub, jira::Curl},
     lifecycle::Services,
     live::{Live, MakeSource},
     prompts::Prompts,
@@ -48,10 +44,11 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
     let web = file.daemon.github_url();
     crate::process::share_github_host(&file.daemon.github_host);
     let github = Arc::new(GitHub::new(file.daemon.gh.clone()).with_web(web.clone()));
-    let http = Arc::new(Curl::default());
-    let tracker_github = Arc::clone(&github);
-    let make_source: MakeSource =
-        Box::new(move |settings| trackers(settings, &tracker_github, &http));
+    let clients = Clients {
+        github: Arc::clone(&github),
+        http: Arc::new(Curl::default()),
+    };
+    let make_source: MakeSource = Box::new(move |settings| Arc::new(trackers(settings, &clients)));
     let svc = Services {
         store: Arc::new(Store::open(&state.join("amaru.db"))?),
         workspace: Workspace::new(&state).with_url_base(&format!("{web}/")),
@@ -74,22 +71,15 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
     Ok(live)
 }
 
-/// The ticket trackers of the projects: Jira where a project has it, the
-/// tests' source repository where tickets come from another one, else
-/// GitHub.
-fn trackers(settings: &Settings, github: &Arc<GitHub>, http: &Arc<Curl>) -> Arc<dyn TicketSource> {
-    let mut trackers = Trackers::new(Arc::clone(github) as Arc<dyn TicketSource>);
-    for project in &settings.projects {
-        if let Some(jira) = &project.jira {
-            let source = Arc::new(Jira::new(jira.clone(), http.clone()));
-            trackers = trackers.with(&project.repo, source);
-        }
-        if let Some(from) = &project.tickets_from {
-            let source = Arc::new((**github).clone().with_pull_requests());
-            trackers = trackers.redirect(&project.repo, from, source);
-        }
-    }
-    Arc::new(trackers)
+/// The ticket trackers of the projects: each project's own, else GitHub.
+fn trackers(settings: &Settings, clients: &Clients) -> Trackers {
+    let github = Arc::clone(&clients.github) as Arc<dyn TicketSource>;
+    settings
+        .projects
+        .iter()
+        .fold(Trackers::new(github), |trackers, project| {
+            project.provider().connect(trackers, &project.repo, clients)
+        })
 }
 
 /// What kind of reference the user typed, when the URL makes it clear.

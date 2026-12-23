@@ -2,8 +2,8 @@
 
 use crate::{
     contract::Reply,
-    forge::Feedback,
-    settings::{JiraSettings, Level, ProjectSettings},
+    forge::{Feedback, IssueProvider},
+    settings::{Level, ProjectSettings},
 };
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf};
@@ -151,15 +151,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The kind of the issues a project takes its tickets from.
-    pub fn issues_of(project: &ProjectSettings) -> Self {
-        match (&project.jira, &project.tickets_from) {
-            (Some(_), _) => Self::Jira,
-            (None, Some(from)) => Self::External(from.clone()),
-            (None, None) => Self::GitHub,
-        }
-    }
-
     /// How the store names it: `github`, `jira`, `pull_request`, or
     /// `external:owner/name` in lower case, so that the issues of another
     /// `tickets_from` repository are other items.
@@ -243,12 +234,18 @@ impl Subject {
     }
 
     /// Its web page, on the GitHub instance at `web` (`https://github.com`).
-    /// A Jira issue has one only with the project's Jira settings.
-    pub fn link(&self, repo: &str, jira: Option<&JiraSettings>, web: &str) -> Option<String> {
+    /// An issue with a key has one only when the project's `provider` knows
+    /// where: not when the project left that tracker.
+    pub fn link(
+        &self,
+        repo: &str,
+        provider: Option<&dyn IssueProvider>,
+        web: &str,
+    ) -> Option<String> {
         Some(match self {
             Self::Issue(IssueRef::GitHub(n)) => format!("{web}/{repo}/issues/{n}"),
             Self::PullRequest(n) => format!("{web}/{repo}/pull/{n}"),
-            Self::Issue(IssueRef::Jira(key)) => jira?.browse(key),
+            Self::Issue(IssueRef::Jira(key)) => provider?.page(key)?,
             Self::Issue(IssueRef::External { repo, number }) => {
                 format!("{web}/{repo}/issues/{number}")
             }
@@ -257,21 +254,45 @@ impl Subject {
 
     /// How a pull request body links it: [`Subject::short`], as a Markdown
     /// link for Jira, whose keys GitHub does not link.
-    pub fn markdown(&self, jira: Option<&JiraSettings>) -> String {
-        match (self, jira) {
-            (Self::Issue(IssueRef::Jira(key)), Some(jira)) => {
-                format!("[{key}]({})", jira.browse(key))
-            }
+    pub fn markdown(&self, provider: Option<&dyn IssueProvider>) -> String {
+        match self {
+            Self::Issue(IssueRef::Jira(key)) => provider
+                .and_then(|p| p.page(key))
+                .map_or_else(|| key.clone(), |page| format!("[{key}]({page})")),
             _ => self.short(),
         }
     }
 
     /// The Jira key: commit subjects and pull request titles start with it.
-    pub fn jira_key(&self) -> Option<&str> {
+    fn jira_key(&self) -> Option<&str> {
         match self {
             Self::Issue(IssueRef::Jira(key)) => Some(key),
             _ => None,
         }
+    }
+
+    /// The title of its pull request, from its own `title`: a Jira issue's
+    /// starts with its key, as projects such as Apache Camel require.
+    pub fn pr_title(&self, title: &str) -> String {
+        match self.jira_key() {
+            Some(key) if !title.starts_with(key) => format!("{key}: {title}"),
+            _ => title.to_owned(),
+        }
+    }
+
+    /// What its tracker asks of commit messages, for prompts.
+    pub fn commit_rule(&self) -> Option<String> {
+        self.jira_key().map(|key| {
+            format!(
+                "The issue is {key} in Jira. Start the subject of every commit message with `{key}: `, as the project requires."
+            )
+        })
+    }
+
+    /// Whether the ticket's body already holds the issue's comments, as
+    /// Jira's does. For the others, the agent reads them from files.
+    pub fn body_has_comments(&self) -> bool {
+        self.jira_key().is_some()
     }
 
     /// The other repository whose issue or pull request the ticket works on,
@@ -702,18 +723,24 @@ impl Ticket {
 
     /// What the ticket works on.
     pub fn subject(&self) -> Subject {
-        let n = self.number;
+        if self.kind == Kind::PullRequest {
+            return Subject::PullRequest(self.number);
+        }
+        // A Jira issue has a key: without one, the number is a GitHub issue's.
+        Subject::Issue(self.issue().unwrap_or(IssueRef::GitHub(self.number)))
+    }
+
+    /// The issue the ticket works on. `None` for a pull request, and for a
+    /// Jira ticket without the key that names its issue.
+    pub fn issue(&self) -> Option<IssueRef> {
         match &self.kind {
-            Kind::Jira => match &self.key {
-                Some(key) => Subject::Issue(IssueRef::Jira(key.clone())),
-                None => Subject::Issue(IssueRef::GitHub(n)),
-            },
-            Kind::GitHub => Subject::Issue(IssueRef::GitHub(n)),
-            Kind::External(repo) => Subject::Issue(IssueRef::External {
+            Kind::GitHub => Some(IssueRef::GitHub(self.number)),
+            Kind::Jira => self.key.clone().map(IssueRef::Jira),
+            Kind::External(repo) => Some(IssueRef::External {
                 repo: repo.clone(),
-                number: n,
+                number: self.number,
             }),
-            Kind::PullRequest => Subject::PullRequest(n),
+            Kind::PullRequest => None,
         }
     }
 
@@ -792,6 +819,7 @@ pub fn slug(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{forge::provider::JiraIssues, settings::JiraSettings};
 
     #[test]
     fn slugs_and_base_refs() {
@@ -821,11 +849,12 @@ mod tests {
     /// How a ticket's subject reads: in logs, in prompts, as a link, and
     /// in a pull request body.
     fn names(t: &Ticket) -> [String; 4] {
-        let jira: JiraSettings = serde_json::from_value(serde_json::json!({
+        let settings: JiraSettings = serde_json::from_value(serde_json::json!({
             "url": "https://jira.example.com/",
             "project": "APP",
         }))
         .unwrap();
+        let jira = JiraIssues(&settings);
         let s = t.subject();
         let link = s
             .link(&t.repo, Some(&jira), "https://github.com")
@@ -873,7 +902,10 @@ mod tests {
         let subject = t.subject();
         assert_eq!(subject.link("me/app", None, "https://github.com"), None);
         assert_eq!(subject.markdown(None), "APP-12");
-        assert_eq!(subject.jira_key(), Some("APP-12"));
+        assert_eq!(subject.pr_title("Fix it"), "APP-12: Fix it");
+        assert_eq!(subject.pr_title("APP-12 Fix it"), "APP-12 Fix it");
+        assert!(subject.commit_rule().unwrap().contains("`APP-12: `"));
+        assert!(subject.body_has_comments());
     }
 
     #[test]
