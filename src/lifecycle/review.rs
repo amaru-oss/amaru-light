@@ -4,7 +4,7 @@ use super::{Job, Phase, Services, StepEnd, WORKING_LABEL, blocked, turn::Session
 use crate::{
     forge::{Feedback, FeedbackKind, PullRequest, Target},
     settings::ProjectSettings,
-    ticket::{ReviewRound, State, Ticket},
+    ticket::{Owed, ReviewRound, State, Ticket},
 };
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -395,8 +395,12 @@ async fn stall(
 /// The base this branch is stacked on merged or advanced: publish again so
 /// `freshen` rebases (and retargets, when the parent merged) and pushes with a
 /// lease. Driving it through the real publish path keeps idle stacked pull
-/// requests up to date without a reviewer.
+/// requests up to date without a reviewer. In a workflow, the step that waits
+/// for the review does it (`Ticket::refresh`): the run stays where it is.
 fn republish_stacked(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    if svc.store.active_run(ticket.id)?.is_some() {
+        ticket.refresh = Owed::Due;
+    }
     ticket.state = State::Publishing;
     let to = json!({ "from": State::AwaitingReview, "to": State::Publishing });
     svc.store.save_with_event(ticket, None, "STATE", &to)
@@ -434,18 +438,12 @@ async fn handle_feedback(
 /// advance is read from the project's push repository, with the worktree
 /// (recreated on demand) as the point of comparison; without one, only a
 /// merge is detected.
-///
-/// Only for the built-in pipeline: a workflow-driven ticket's state belongs to
-/// its run, so forcing it to `PUBLISHING` here would fight the graph driver.
 async fn stacked_base_moved(
     svc: &Services,
     project: &ProjectSettings,
     ticket: &Ticket,
 ) -> Result<bool> {
     if ticket.stacked_on.is_none() {
-        return Ok(false);
-    }
-    if svc.store.active_run(ticket.id)?.is_some() {
         return Ok(false);
     }
     let Some(parent_branch) = ticket.base.clone() else {

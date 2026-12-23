@@ -7,7 +7,7 @@ use crate::{
     agents::InUse,
     db::{Finish, RunQuery},
     lifecycle::Services,
-    ticket::{Recheck, Ticket},
+    ticket::{Owed, Ticket},
     workflow::{
         model::{AgentStep, Edge, EdgeOn, Graph, Node, NodeKind, SystemAction},
         plan::{Advance, Outcome, OutcomeKind, StepStatus},
@@ -43,11 +43,15 @@ pub async fn publish_stopped(svc: &Services, ticket: &mut Ticket, by: &str) -> R
             check_work(svc, ticket).await?;
             // Saved before the run moves on: were the daemon to stop in between,
             // the branch would be pushed without the check run it owes.
-            ticket.recheck = Recheck::Due;
+            ticket.recheck = Owed::Due;
             svc.store.save(ticket)?;
             count_as_done(svc, &run, stopped, (&outcome, &next), by)
         }
-        // Unblocking the ticket runs it again.
+        // Unblocking the ticket runs it again. A review step that refreshes a
+        // stacked branch pushes by itself.
+        NodeKind::System(s) if s.action == SystemAction::AwaitReview && ticket.refresh.is_due() => {
+            Ok(())
+        }
         NodeKind::System(_) => check_way(&graph, node, &[&node.id]),
         _ => bail!("the workflow waits for an answer at step {}", node.name),
     }

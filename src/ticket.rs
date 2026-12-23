@@ -552,23 +552,29 @@ pub struct Ticket {
     /// publish step, and the checks have not passed since: the step runs them
     /// before it goes on, also after a pause or a restart.
     #[serde(default)]
-    pub recheck: Recheck,
+    pub recheck: Owed,
+    /// The branch this one is stacked on moved or merged while a workflow
+    /// waits for the review: its review step rebases and pushes this branch
+    /// before it waits again.
+    #[serde(default)]
+    pub refresh: Owed,
     /// What belongs to the change and what does not; boxed, as every step
     /// moves the ticket around.
     #[serde(default)]
     pub scope: Box<Scope>,
 }
 
-/// Whether a workflow step has to run the checks again before it goes on.
+/// Whether a workflow step still has work of the daemon's own to do, which a
+/// pause or a restart must not lose.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum Recheck {
+pub enum Owed {
     #[default]
     NotNeeded,
     Due,
 }
 
-impl Recheck {
+impl Owed {
     pub const fn is_due(self) -> bool {
         matches!(self, Self::Due)
     }

@@ -2927,3 +2927,37 @@ async fn publishing_a_blocked_workflow_ticket_opens_its_pull_request() {
     assert_eq!(kinds(&world), ["step"]);
     check_invariants(&world);
 }
+
+/// A stacked ticket the Default workflow drives follows its parent's branch
+/// while it waits for review, without another agent turn or review round.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_stacked_workflow_ticket_follows_its_parent_while_it_waits_for_review() {
+    let mut world = World::new(&DEFAULT).await;
+    let child_turn = json!({ "when": "step", "files": { "child.txt": "child\n" } });
+    let parent_turn = json!({ "when": "step", "files": { "feature.txt": "done\n" } });
+    world.scenario(&json!({ "turns": [parent_turn, child_turn] }));
+    world.start();
+    map_workflow(&world, &json!("default")).await;
+    let parent = issue("Add a feature", &["amaru"]);
+    let parent = world.hub.open_issue("me/app", parent).unwrap();
+    let first = world.wait_for(parent, "AWAITING_REVIEW").await;
+    let child = Item {
+        body: format!("Blocked by #{parent}"),
+        ..issue("Add more", &["amaru"])
+    };
+    let child = world.hub.open_issue("me/app", child).unwrap();
+    let second = world.wait_for(child, "AWAITING_REVIEW").await;
+    assert_eq!(second["stacked_on"], parent, "{second:#?}");
+
+    let parent_branch = first["branch"].as_str().unwrap();
+    let more = [("more.txt", "more\n")];
+    let pushed = world.hub.push("bot/app", parent_branch, &more);
+    let pushed = pushed.await.unwrap();
+    let child_branch = second["branch"].as_str().unwrap();
+    let rebased = until_contains(&world, "bot/app", child_branch, &pushed).await;
+    assert!(rebased, "not rebased onto its parent\n{}", world.log());
+    world.wait_for(child, "AWAITING_REVIEW").await;
+    assert_eq!(kinds(&world), ["step", "step"]);
+    check_invariants(&world);
+}

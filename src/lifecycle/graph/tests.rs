@@ -1851,3 +1851,159 @@ async fn refuses_to_publish_from_checks_that_fork_to_an_agent() {
     assert_eq!(ticket.blocked_from, Some(State::Checking));
     refuses_to_publish(&fake, &ticket, "without another agent step").await;
 }
+
+/// Issues #1 and #2 in review on the Default workflow, #2 stacked on #1.
+async fn stacked_pair(fake: &Fake) -> (Ticket, Ticket) {
+    map(fake, "", DEFAULT_ID);
+    let first = fake.drive(fake.claim(1).await).await;
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = fake.drive(fake.claim(2).await).await;
+    assert_eq!(second.stacked_on, Some(1));
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    (first, second)
+}
+
+/// Poll the review of `ticket`, whose base moved, as the scheduler does.
+async fn poll_moved(fake: &Fake, ticket: Ticket) -> Ticket {
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    sync_run(&fake.svc, &ticket).unwrap();
+    assert_eq!(ticket.state, State::Publishing);
+    ticket
+}
+
+/// The ticket is back at the one review step of its run.
+fn waits_for_review(fake: &Fake, ticket: &Ticket) {
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(!ticket.refresh.is_due());
+    let run = last_run(fake, ticket);
+    assert_eq!(run.status, RunStatus::Running);
+    let steps = steps(fake, &run);
+    let active: Vec<_> = steps.iter().filter(|s| s.1.is_active()).collect();
+    assert_eq!(active, [&("await_review".into(), StepStatus::Waiting)]);
+    assert!(!steps.iter().any(|s| s.0 == "address_review"), "{steps:?}");
+}
+
+#[tokio::test]
+async fn a_stacked_ticket_follows_its_base_during_the_review_wait() {
+    let fake = Fake::new("").await;
+    let (first, second) = stacked_pair(&fake).await;
+    let run = last_run(&fake, &second);
+    let before = names(&fake, &run);
+    let turns = fake.prompts().len();
+    let base = first.branch.unwrap();
+    fake.push_commit(&base, "parent.txt", "parent\n").await;
+    let second = Box::pin(poll_moved(&fake, second)).await;
+    let second = fake.drive(second).await;
+    waits_for_review(&fake, &second);
+    assert_eq!(names(&fake, &run), before, "no new step");
+    assert_eq!(fake.prompts().len(), turns, "no agent turn");
+    let parent = pushed(&fake, &second, "parent.txt").await;
+    assert_eq!(parent.as_deref(), Some("parent\n"));
+    // Nothing moved since: the next poll leaves it alone.
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::AwaitingReview);
+}
+
+#[tokio::test]
+async fn a_stacked_ticket_retargets_during_the_review_wait() {
+    let fake = Fake::new("").await;
+    let (first, second) = stacked_pair(&fake).await;
+    fake.forge.merge_at(0).await;
+    let first = poll_review(&fake.svc, first).await.unwrap();
+    assert_eq!(first.state, State::Done);
+    let second = Box::pin(poll_moved(&fake, second)).await;
+    let second = fake.drive(second).await;
+    waits_for_review(&fake, &second);
+    assert!(second.stacked_on.is_none());
+    assert_eq!(second.base.as_deref(), Some("main"));
+    let retargeted = (second.pr_number.unwrap(), "main".to_owned());
+    assert_eq!(fake.forge.state().retargets, [retargeted]);
+    // The review still ends the run.
+    fake.forge.merge().await;
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    sync_run(&fake.svc, &second).unwrap();
+    assert_eq!(second.state, State::Done);
+    assert_eq!(last_run(&fake, &second).status, RunStatus::Succeeded);
+}
+
+/// #2's base got a commit that conflicts with it, and `check` fails on what
+/// the agent makes of the conflict: the refresh stops on its checks.
+async fn refresh_stopped_on_checks(fake: &Fake) -> Ticket {
+    let (first, second) = stacked_pair(fake).await;
+    let base = first.branch.unwrap();
+    fake.push_commit(&base, "feature.txt", "parent\n").await;
+    let second = Box::pin(poll_moved(fake, second)).await;
+    let second = fake.drive(second).await;
+    assert_eq!(second.state, State::Blocked);
+    assert_eq!(second.blocked_from, Some(State::Checking));
+    let head = pushed(fake, &second, "feature.txt").await;
+    assert_ne!(head.as_deref(), Some("both\n"), "pushed unchecked");
+    second
+}
+
+/// Fails on the branch once the agent resolved a conflict, unless `ok` is
+/// there.
+const RESOLVED_FAILS: &str = "test -f ../ok || ! grep -q both feature.txt";
+
+#[tokio::test]
+async fn a_stopped_refresh_goes_on_when_the_ticket_is_unblocked() {
+    let fake = Fake::new(RESOLVED_FAILS).await;
+    let mut second = Box::pin(refresh_stopped_on_checks(&fake)).await;
+    // Still failing: it stops again rather than go to an address step.
+    unblock(&mut second);
+    let mut second = fake.drive(second).await;
+    assert_eq!(second.state, State::Blocked);
+    let ok = second.worktree.as_ref().unwrap().parent().unwrap();
+    std::fs::write(ok.join("ok"), "").unwrap();
+    unblock(&mut second);
+    let second = fake.drive(second).await;
+    waits_for_review(&fake, &second);
+    let resolved = pushed(&fake, &second, "feature.txt").await;
+    assert_eq!(resolved.as_deref(), Some("both\n"));
+}
+
+#[tokio::test]
+async fn a_stopped_refresh_skips_its_checks_or_publishes() {
+    for skip in [true, false] {
+        let fake = Fake::new(RESOLVED_FAILS).await;
+        let second = Box::pin(refresh_stopped_on_checks(&fake)).await;
+        let second = if skip {
+            actions::skip_checks(&fake.svc, second.id, "web").await
+        } else {
+            let ok = second.worktree.as_ref().unwrap().parent().unwrap();
+            std::fs::write(ok.join("ok"), "").unwrap();
+            actions::publish(&fake.svc, second.id, "web").await
+        };
+        let second = fake.drive(second.unwrap()).await;
+        waits_for_review(&fake, &second);
+        let resolved = pushed(&fake, &second, "feature.txt").await;
+        assert_eq!(resolved.as_deref(), Some("both\n"));
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_follows_guidance_and_survives_a_restart() {
+    let fake = Fake::new(GUIDED_NEEDS_FIX).await;
+    let (first, second) = stacked_pair(&fake).await;
+    let base = first.branch.unwrap();
+    fake.push_commit(&base, "parent.txt", "parent\n").await;
+    let second = Box::pin(poll_moved(&fake, second)).await;
+    actions::guide(&fake.svc, second.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    // The daemon stopped while the step ran.
+    let run = last_run(&fake, &second);
+    let step = fake.svc.store.steps(run.id).unwrap().pop().unwrap();
+    let store = &fake.svc.store;
+    assert_eq!(step.node, "await_review");
+    assert!(
+        store
+            .move_step(step.id, StepStatus::Waiting, StepStatus::Running)
+            .unwrap()
+    );
+    let second = fake.drive(stored(&fake, second.id)).await;
+    waits_for_review(&fake, &second);
+    for file in ["parent.txt", "guided.txt", "fixed.txt"] {
+        assert!(pushed(&fake, &second, file).await.is_some(), "{file}");
+    }
+}

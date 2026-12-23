@@ -45,18 +45,15 @@ enum Flow {
     Stop,
 }
 
-/// The ticket state that shows a step on the page and tells the scheduler
+/// The ticket state that shows a system step on the page and tells the scheduler
 /// whether it needs a worker slot.
-const fn mirror(node: &Node) -> State {
-    match &node.kind {
-        NodeKind::System(s) => match s.action {
-            SystemAction::RunChecks => State::Checking,
-            SystemAction::SelfReview => State::SelfReview,
-            SystemAction::Publish | SystemAction::PostAnalysis => State::Publishing,
-            SystemAction::AwaitReview => State::AwaitingReview,
-            SystemAction::AddressReview => State::AddressingReview,
-        },
-        _ => State::Implementing,
+const fn mirror(action: SystemAction) -> State {
+    match action {
+        SystemAction::RunChecks => State::Checking,
+        SystemAction::SelfReview => State::SelfReview,
+        SystemAction::Publish | SystemAction::PostAnalysis => State::Publishing,
+        SystemAction::AwaitReview => State::AwaitingReview,
+        SystemAction::AddressReview => State::AddressingReview,
     }
 }
 
@@ -93,6 +90,18 @@ pub fn start(svc: &Services, ticket: i64, workflow: &str, version: i64) -> Resul
 /// The steps of a run as the planner sees them.
 fn plan_steps(steps: &[StepRun]) -> Vec<Step> {
     steps.iter().map(StepRun::plan).collect()
+}
+
+/// The steps that wait for the pull request's review.
+fn waiting_reviews<'a>(
+    graph: &'a Graph,
+    steps: &'a [StepRun],
+) -> impl Iterator<Item = &'a StepRun> {
+    steps.iter().filter(|s| {
+        s.status == StepStatus::Waiting
+            && matches!(graph.node(&s.node).map(|n| &n.kind),
+                        Some(NodeKind::System(sys)) if sys.action == SystemAction::AwaitReview)
+    })
 }
 
 /// What follows when `step` ends with `outcome`.
@@ -152,13 +161,7 @@ impl Job<'_> {
     pub(super) async fn drive_graph(&mut self, run: Run) -> Result<()> {
         let graph = run_graph(self.svc, &run)?;
         self.svc.store.requeue_running(run.id)?;
-        sync_run(self.svc, &self.ticket)?;
-        human::resume(self.svc, &run, &graph)?;
-        if run.status == RunStatus::Suspended {
-            self.svc
-                .store
-                .set_run_status(run.id, RunStatus::Running, None)?;
-        }
+        self.take_up(&run, &graph)?;
         loop {
             if self.is_cancelled() {
                 return Box::pin(self.halt()).await;
@@ -180,17 +183,37 @@ impl Job<'_> {
         }
     }
 
+    /// What a system step does now. A step that waits for the review publishes
+    /// the branch first when its base moved (`Ticket::refresh`).
+    const fn acting(&self, action: SystemAction) -> SystemAction {
+        match action {
+            SystemAction::AwaitReview if self.ticket.refresh.is_due() => SystemAction::Publish,
+            own => own,
+        }
+    }
+
+    /// The ticket state that shows what a step does now.
+    const fn mirror(&self, node: &Node) -> State {
+        match &node.kind {
+            NodeKind::System(s) => mirror(self.acting(s.action)),
+            _ => State::Implementing,
+        }
+    }
+
     /// The ticket state a step starts in: its own, or the checks when a self
     /// review or publish step has to run them first (`Ticket::recheck`).
     /// Guidance goes before those checks, in the step's own state: its turn
     /// needs a worker slot, which remote checks do not take.
     fn step_state(&self, node: &Node) -> Result<State> {
-        let own = mirror(node);
+        let own = self.mirror(node);
         let NodeKind::System(s) = &node.kind else {
             return Ok(own);
         };
         let rechecks = self.ticket.recheck.is_due()
-            && matches!(s.action, SystemAction::SelfReview | SystemAction::Publish)
+            && matches!(
+                self.acting(s.action),
+                SystemAction::SelfReview | SystemAction::Publish
+            )
             && self.pending_guidance()?.is_empty();
         Ok(if rechecks { State::Checking } else { own })
     }
@@ -199,7 +222,7 @@ impl Job<'_> {
     /// stopped it. A step may owe a check run (`Ticket::recheck`) and have been
     /// stopped by the agent before it: there are no failed checks to skip then.
     fn stopped_state(&self, node: &Node) -> State {
-        match mirror(node) {
+        match self.mirror(node) {
             State::SelfReview | State::Publishing
                 if self.ticket.recheck.is_due() && self.ticket.state == State::Checking =>
             {
@@ -394,21 +417,16 @@ impl Job<'_> {
 
     /// Nothing is ready to run: wait for the review, or for a person.
     async fn rest(&mut self, run: &Run, graph: &Graph, steps: &[StepRun]) -> Result<()> {
-        let waiting: Vec<&StepRun> = steps
-            .iter()
-            .filter(|s| s.status == StepStatus::Waiting)
-            .collect();
-        let reviewing = waiting.iter().any(|s| {
-            matches!(graph.node(&s.node).map(|n| &n.kind),
-                     Some(NodeKind::System(sys)) if sys.action == SystemAction::AwaitReview)
-        });
+        let open = self.svc.store.interventions(None, Some(run.id), true)?;
+        // A review step that stopped on the way to a push waits for a person.
+        let reviewing =
+            waiting_reviews(graph, steps).any(|s| !open.iter().any(|i| i.step_id == s.id));
         if reviewing {
             if self.ticket.state != State::AwaitingReview {
                 self.transition(State::AwaitingReview)?;
             }
             return Ok(());
         }
-        let open = self.svc.store.interventions(None, Some(run.id), true)?;
         let Some((first, answer)) = human::blocking(&open) else {
             anyhow::bail!("run {} has nothing to run and nothing to wait for", run.id);
         };
@@ -424,6 +442,36 @@ impl Job<'_> {
             None => State::Implementing,
         };
         self.block_for(&reason, answer).await
+    }
+
+    /// Settle what the run waited for, as far as the ticket says it is over.
+    fn take_up(&self, run: &Run, graph: &Graph) -> Result<()> {
+        sync_run(self.svc, &self.ticket)?;
+        self.start_refresh(run, graph)?;
+        human::resume(self.svc, run, graph)?;
+        if run.status == RunStatus::Suspended {
+            self.svc
+                .store
+                .set_run_status(run.id, RunStatus::Running, None)?;
+        }
+        Ok(())
+    }
+
+    /// The base of a stacked branch moved during the review wait: the step that
+    /// waits runs again, to publish the branch and wait on. One that stopped on
+    /// the way has a request, and `human::resume` tries it again.
+    fn start_refresh(&self, run: &Run, graph: &Graph) -> Result<()> {
+        if !self.ticket.refresh.is_due() {
+            return Ok(());
+        }
+        let store = &self.svc.store;
+        let open = store.interventions(None, Some(run.id), true)?;
+        for step in waiting_reviews(graph, &store.steps(run.id)?) {
+            if !open.iter().any(|i| i.step_id == step.id) {
+                store.move_step(step.id, StepStatus::Waiting, StepStatus::Pending)?;
+            }
+        }
+        Ok(())
     }
 
     /// The run ended: so does the ticket, unless the run failed, which

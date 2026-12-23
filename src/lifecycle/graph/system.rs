@@ -8,7 +8,7 @@
 use super::Exec;
 use crate::{
     lifecycle::{Job, StepEnd, analyze::read_analysis, blocked},
-    ticket::{Recheck, State},
+    ticket::{Owed, State},
     workflow::{
         model::SystemAction,
         plan::{Outcome, OutcomeKind},
@@ -29,7 +29,8 @@ fn ended(outputs: &[(&str, serde_json::Value)]) -> Exec {
 }
 
 impl Job<'_> {
-    pub(super) async fn system_step(&mut self, action: SystemAction) -> Result<Exec> {
+    pub(super) async fn system_step(&mut self, step: SystemAction) -> Result<Exec> {
+        let action = self.acting(step);
         // A self review or publish step that came back to run remote checks
         // holds no worker slot. Guidance that came meanwhile stops the job,
         // and `step_state` then asks for a slot for the turn.
@@ -43,6 +44,9 @@ impl Job<'_> {
         match action {
             SystemAction::RunChecks => Box::pin(self.checks_until_green()).await,
             SystemAction::SelfReview => Box::pin(self.review_step()).await,
+            SystemAction::Publish if step == SystemAction::AwaitReview => {
+                Box::pin(self.refresh_step()).await
+            }
             SystemAction::Publish => Box::pin(self.publish_step()).await,
             SystemAction::AwaitReview => Ok(Exec::Wait),
             SystemAction::AddressReview => Box::pin(self.address_step()).await,
@@ -109,12 +113,23 @@ impl Job<'_> {
                 return Ok(Exec::Yield);
             }
             if let StepEnd::Published(pr) = Box::pin(self.publish()).await? {
+                self.ticket.refresh = Owed::NotNeeded;
                 return Ok(ended(&[("pull_request", json!(pr))]));
             }
-            self.ticket.recheck = Recheck::Due;
+            self.ticket.recheck = Owed::Due;
             self.save()?;
         }
         Err(blocked("the branch kept changing on the way to the push"))
+    }
+
+    /// Publish a stacked branch again after its base moved, then go back to
+    /// waiting for the review: the run stays at this step throughout.
+    async fn refresh_step(&mut self) -> Result<Exec> {
+        if let Exec::Yield = Box::pin(self.publish_step()).await? {
+            return Ok(Exec::Yield);
+        }
+        self.transition(State::AwaitingReview)?;
+        Ok(Exec::Wait)
     }
 
     /// Answer review feedback in the ticket's session.
