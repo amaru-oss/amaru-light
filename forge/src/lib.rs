@@ -273,8 +273,13 @@ pub trait TicketSource: Send + Sync {
     async fn all_comments(&self, _repo: &str, _number: u64) -> Result<Vec<IssueComment>> {
         Ok(Vec::new())
     }
-    /// Comments on the issue made after `since`, an RFC 3339 time, oldest
-    /// first. A tracker that cannot tell who wrote a comment returns none.
+    /// Comments on the issue made or updated at or after `since`, an RFC
+    /// 3339 time, oldest first: the comment at `since` itself is included,
+    /// as GitHub's `since` does. Callers filter on `created_at` themselves,
+    /// and the reviewer-comment cursor (`answers` in
+    /// `src/scheduler/maintain.rs`) needs the comments made in the same
+    /// second as `since`. A tracker that cannot tell who wrote a comment
+    /// returns none.
     async fn comments_since(
         &self,
         _repo: &str,

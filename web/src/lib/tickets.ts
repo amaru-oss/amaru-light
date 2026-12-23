@@ -118,8 +118,7 @@ function isRetryableActive(state: TicketState): boolean {
 export function guideHint(t: Pick<Ticket, 'state' | 'pr_number' | 'answer_on_page'>): string {
   switch (t.state) {
     case 'BLOCKED':
-      if (t.answer_on_page)
-        return 'The ticket stays blocked until the workflow request is answered; the next agent step gets your directions.'
+      if (t.answer_on_page) return 'The ticket stays blocked and keeps your directions.'
       return 'The ticket continues with your directions.'
     case 'AWAITING_REVIEW':
       return 'The agent follows them, the checks run, and the branch is pushed again.'
@@ -143,7 +142,7 @@ export function guideHint(t: Pick<Ticket, 'state' | 'pr_number' | 'answer_on_pag
  */
 export function guideDelivery(t: Pick<Ticket, 'state' | 'answer_on_page'>): string {
   if (t.state === 'BLOCKED' && t.answer_on_page)
-    return 'Your directions wait until the workflow request is answered on this page.'
+    return 'The next agent step gets them once the workflow request is answered on this page.'
   return 'The daemon picks them up at its next poll.'
 }
 
