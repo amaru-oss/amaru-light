@@ -25,8 +25,8 @@ impl Job<'_> {
     /// Get the issue ready for an agent turn: fetch it with what it links
     /// to, screen the text with the guard, and write what passes to
     /// `.amaru/context/`, listing the files in `self.context_files`. Every
-    /// turn that works on the issue goes through here, in the classic
-    /// lifecycle and in workflow agent steps. A rejected issue stops the
+    /// turn that works on the issue goes through here, in the built-in steps
+    /// and in workflow agent steps. A rejected issue stops the
     /// ticket, as on every other path. A comment or referenced issue that
     /// is rejected, or that the guard cannot check, is left out, so that a
     /// third party cannot stop the work with a comment on GitHub. A Jira

@@ -293,8 +293,7 @@ impl fmt::Display for ContributorMoved {
 
 impl std::error::Error for ContributorMoved {}
 
-/// What a workflow adds to the implement prompt; nothing in the classic
-/// lifecycle.
+/// What a workflow adds to the implement prompt.
 #[derive(Debug, Default)]
 struct Brief {
     /// Other steps ran, or this one completed, since it last stopped: it
@@ -305,11 +304,9 @@ struct Brief {
     notes: String,
 }
 
-/// How a step that both engines run ended. The step does its work and
-/// says what came of it; it never picks the next state. The classic
-/// lifecycle turns this into the ticket's next state (`Job::next_state`),
-/// and the workflow engine into the outcome of the system step that ran it
-/// (`graph/system.rs`).
+/// How a built-in step ended. The step does its work and says what came of
+/// it; it never picks what follows. The workflow engine turns this into the
+/// outcome of the system step that ran it (`graph/system.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StepEnd {
     /// The checks passed, or the operator skipped them.
@@ -702,7 +699,8 @@ impl<'a> Job<'a> {
 
     /// One step of the classic lifecycle, and the state it leads to: a
     /// guidance turn when `guided`, else the state's own step. Every ticket has
-    /// a workflow run after `PREPARING`, so only the steps up to there are used.
+    /// a workflow run after `PREPARING`, so only the steps up to there are used;
+    /// #230 removes the others.
     async fn step(&mut self, guided: bool) -> Result<State> {
         if guided {
             let end = Box::pin(self.follow_guidance("")).await?;
