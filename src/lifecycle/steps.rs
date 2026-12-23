@@ -6,7 +6,7 @@ use crate::{
     contract::Status,
     forge::{NewPullRequest, PullRequest, Target},
     settings::GuardInput,
-    ticket::{Goal, IssueRef, Kind, Recheck, State, Subject, slug},
+    ticket::{Goal, IssueRef, Kind, Owed, State, Subject, slug},
 };
 use anyhow::{Context, Result};
 
@@ -468,7 +468,7 @@ impl Job<'_> {
     pub(super) async fn check(&mut self) -> Result<StepEnd> {
         let end = Box::pin(self.check_commit()).await?;
         if end == StepEnd::ChecksPassed {
-            self.ticket.recheck = Recheck::NotNeeded;
+            self.ticket.recheck = Owed::NotNeeded;
         }
         Ok(end)
     }
@@ -627,7 +627,7 @@ impl Job<'_> {
             self.ticket.self_reviewed = true;
             return Ok(StepEnd::ReviewPassed);
         }
-        self.ticket.recheck = Recheck::Due;
+        self.ticket.recheck = Owed::Due;
         self.save()?;
         let prompt = self
             .svc

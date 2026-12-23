@@ -3526,33 +3526,6 @@ async fn stacked_ticket_freshens_after_a_babysit_moved_origin() {
 }
 
 #[tokio::test]
-async fn a_workflow_driven_stacked_ticket_is_left_to_its_run() {
-    use crate::workflow::{builtin, plan};
-    let fake = Fake::new("").await;
-    let first = drive(&fake, fake.claim(1).await).await;
-    assert_eq!(first.state, State::AwaitingReview);
-    fake.forge.set_blocked_by(2, vec![1]);
-    let second = drive(&fake, fake.claim(2).await).await;
-    assert_eq!(second.stacked_on, Some(1));
-    // Put the dependent under a workflow run, as a workflow-driven ticket is.
-    let graph = builtin::default_graph();
-    fake.svc
-        .store
-        .start_run(second.id, builtin::DEFAULT_ID, 1, &plan::start(&graph))
-        .unwrap();
-    // Merge the parent: without the run this would move the dependent to
-    // PUBLISHING (see retargets_stacked_ticket_when_base_merges).
-    fake.forge.merge_at(0).await;
-    let first = poll_review(&fake.svc, first).await.unwrap();
-    assert_eq!(first.state, State::Done);
-    // The run owns the dependent's state, so poll_review leaves it alone: the
-    // graph driver, not this path, decides when it republishes.
-    let second = poll_review(&fake.svc, second).await.unwrap();
-    assert_eq!(second.state, State::AwaitingReview);
-    assert_eq!(second.stacked_on, Some(1));
-}
-
-#[tokio::test]
 async fn a_given_up_stacked_rebase_is_not_republished_every_poll() {
     let fake = Fake::new("").await;
     let first = drive(&fake, fake.claim(1).await).await;

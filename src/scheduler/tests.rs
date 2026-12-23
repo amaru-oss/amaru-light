@@ -1669,7 +1669,7 @@ async fn a_publish_step_that_yields_for_remote_checks_comes_back_to_them() {
 fn owe_checks(fake: &Fake, id: i64) {
     let mut ticket = fake.svc.store.get(id).unwrap().unwrap();
     ticket.state = State::Checking;
-    ticket.recheck = crate::ticket::Recheck::Due;
+    ticket.recheck = crate::ticket::Owed::Due;
     fake.svc.store.save(&mut ticket).unwrap();
 }
 

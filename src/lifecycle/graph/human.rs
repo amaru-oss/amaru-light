@@ -2,13 +2,13 @@
 //! steps that stopped with no edge for their outcome. Also where a run
 //! learns what happened to its pull request.
 
-use super::{follow, run_graph};
+use super::{follow, run_graph, waiting_reviews};
 use crate::{
     db::Finish,
     lifecycle::{Answer, BLOCKED_LABEL, Services, unblock},
     ticket::{State, Ticket},
     workflow::{
-        model::{EdgeOn, Graph, HumanKind, NodeKind, SystemAction},
+        model::{EdgeOn, Graph, HumanKind, NodeKind},
         plan::{self, Advance, NewStep, Outcome, OutcomeKind, RunStatus, StepStatus},
         records::{Intervention, InterventionKind, Run, StepRun},
     },
@@ -362,10 +362,12 @@ fn retry(svc: &Services, run: &Run, step: &StepRun) -> Result<()> {
 }
 
 /// What the review wait of a run turned into, by the ticket's state.
-const fn review_result(state: State) -> Option<&'static str> {
-    match state {
+const fn review_result(ticket: &Ticket) -> Option<&'static str> {
+    match ticket.state {
         State::Done => Some("merged"),
         State::Cancelled => Some("closed"),
+        // The review step runs these checks itself, on the way to its push.
+        State::Checking if ticket.refresh.is_due() => None,
         // New feedback, or the operator's guidance.
         State::AddressingReview | State::Checking => Some("changes"),
         _ => None,
@@ -380,15 +382,11 @@ pub fn sync_run(svc: &Services, ticket: &Ticket) -> Result<()> {
         return Ok(());
     };
     let graph = run_graph(svc, &run)?;
-    if let Some(result) = review_result(ticket.state) {
-        for step in svc.store.steps(run.id)? {
-            let awaiting = matches!(graph.node(&step.node).map(|n| &n.kind),
-                Some(NodeKind::System(s)) if s.action == SystemAction::AwaitReview);
-            if awaiting && step.status == StepStatus::Waiting {
-                let mut outcome = Outcome::of(OutcomeKind::Completed);
-                outcome.outputs.insert("result".into(), json!(result));
-                settle_waiting(svc, &run, &graph, &step, &outcome)?;
-            }
+    if let Some(result) = review_result(ticket) {
+        for step in waiting_reviews(&graph, &svc.store.steps(run.id)?) {
+            let mut outcome = Outcome::of(OutcomeKind::Completed);
+            outcome.outputs.insert("result".into(), json!(result));
+            settle_waiting(svc, &run, &graph, step, &outcome)?;
         }
     }
     end_with_ticket(svc, ticket, &run)

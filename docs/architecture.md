@@ -651,6 +651,13 @@ at publish rather than failing a run into the default branch.
   on, in `CHECKING`. `Ticket::recheck` remembers that it must, so a step that
   gave its slot back, was unblocked or restarted never pushes that change
   unchecked.
+- **A stacked branch follows its base during the review wait.** When the base
+  moved or merged, the poll puts the ticket in `PUBLISHING` and records that
+  the branch owes a refresh (`Ticket::refresh`). The step that waits for the
+  review then does what a publish step does (rebase, checks after a conflict,
+  push) and waits again: the run takes no edge and adds no review round. A
+  refresh that stops blocks the ticket like a publish step, and unblocking
+  tries it again.
 - **Agent steps run under a contract.** The step's objective, scope,
   constraints, criteria, stop conditions and output fields go into the
   prompt, with what earlier steps reported and handed over. A contract can
