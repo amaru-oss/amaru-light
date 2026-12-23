@@ -18,7 +18,7 @@ built in Rust with a React/TypeScript web interface.
 | `forge/` | `amaru-forge` crate: the issue trackers (GitHub, another repository, Jira) and GitHub pull requests |
 | `guard/` | `amaru-guard` crate: prompt injection classifier (ONNX Runtime) |
 | `bot/` | `amaru-bot` crate: runs coding bots in containers |
-| `support/` | `amaru-support` crate: what the crates share: child processes, the log, locks |
+| `support/` | `amaru-support` crate: what the crates share: child processes, HTTP, the log, locks |
 | `simhub/` | `simhub` crate (tests only): a stand-in for the GitHub and Jira APIs and `simhub-agent`, a scripted agent CLI, that `make itest` runs `amaru serve` against |
 | `prompts/` | Prompt templates compiled into the binary |
 | `docs/` | Developer documentation (architecture, development, releasing) |
@@ -127,6 +127,9 @@ cd web && npm run format      # fix web formatting (Prettier)
 - Run processes through `process::run` / `process::capture` (they have
   timeouts and cancellation), and git through the existing async helpers.
   Never call `std::process::Command` from async code.
+- Call a server that has no command-line tool of its own through `HttpClient`
+  (`support/src/http.rs`): it keeps tokens off the command line, and a test can
+  answer in its place. Do not run `curl` anywhere else.
 - Ask Git, not GitHub, about what was just pushed: GitHub updates a pull
   request's head asynchronously, so use the worktree's `HEAD`. Never
   force-push over commits that are not in the worktree, and after a

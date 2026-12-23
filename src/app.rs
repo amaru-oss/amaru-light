@@ -2,13 +2,14 @@
 
 use crate::{
     db::Store,
-    forge::{Clients, TicketSource, Trackers, github::GitHub, jira::Curl},
+    forge::{Clients, TicketSource, Trackers, github::GitHub},
     lifecycle::Services,
     live::{Live, MakeSource},
     prompts::Prompts,
     settings::Settings,
     worktree::Workspace,
 };
+use amaru_support::http::Curl;
 use anyhow::Result;
 use std::{
     path::{Path, PathBuf},
@@ -46,7 +47,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
     let github = Arc::new(GitHub::new(file.daemon.gh.clone()).with_web(web.clone()));
     let clients = Clients {
         github: Arc::clone(&github),
-        http: Arc::new(Curl::default()),
+        http: Arc::new(Curl),
     };
     let make_source: MakeSource = Box::new(move |settings| Arc::new(trackers(settings, &clients)));
     let svc = Services {

@@ -2,8 +2,10 @@
     test,
     allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)
 )]
-//! What the crates of Amaru Light share: child processes, the log and locks.
+//! What the crates of Amaru Light share: child processes, HTTP, the log and
+//! locks.
 
+pub mod http;
 pub mod process;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

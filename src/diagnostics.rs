@@ -4,10 +4,11 @@
 //! `amaru doctor` prints these checks; the web page's setup shows them.
 
 use crate::{
-    forge::{Clients, TicketSource, Trackers, github::GitHub, jira::Curl},
+    forge::{Clients, TicketSource, Trackers, github::GitHub},
     login, process,
     settings::Settings,
 };
+use amaru_support::http::Curl;
 use serde::Serialize;
 use std::{sync::Arc, time::Duration};
 
@@ -153,7 +154,7 @@ fn projects(settings: &Settings) -> Check {
 async fn trackers(settings: &Settings) -> Vec<Check> {
     let clients = Clients {
         github: Arc::new(GitHub::new(settings.daemon.gh.clone())),
-        http: Arc::new(Curl::default()),
+        http: Arc::new(Curl),
     };
     let mut checks = Vec::new();
     for project in &settings.projects {

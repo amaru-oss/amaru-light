@@ -31,9 +31,9 @@ and CI commands are in [validation.md](validation.md); the layout is in
 ## Issue trackers (`forge/src/`)
 
 - The trackers are a crate of their own, `amaru-forge`, which the daemon uses
-  as `crate::forge`. It depends on `amaru-support` (child processes, the log,
-  locks) and never on the daemon: pass it what it needs, and keep what reads
-  a ticket or a project in `src/`.
+  as `crate::forge`. It depends on `amaru-support` (child processes,
+  `HttpClient`, the log, locks) and never on the daemon: pass it what it needs,
+  and keep what reads a ticket or a project in `src/`.
 - Two traits describe a tracker. `IssueProvider` (`provider.rs`) answers
   from the settings, without a call: the kind of the tickets, how an issue
   is numbered and linked, where issues live, the account it needs.
