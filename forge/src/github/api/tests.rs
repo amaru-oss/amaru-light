@@ -59,6 +59,15 @@ fn reads_the_status_of_a_refused_call() {
             "gh: Not Found (HTTP 404)\nIt needs the \"repo\" scope.",
             Some(404),
         ),
+        (
+            "gh: Validation Failed\nReference does not exist (HTTP 422)",
+            Some(422),
+        ),
+        (
+            "gh: Not Found (HTTP 404)\nThis needs HTTP access.",
+            Some(404),
+        ),
+        ("proxy: no HTTP 404 page", None),
         ("error connecting to api.github.com", None),
         ("", None),
     ] {
