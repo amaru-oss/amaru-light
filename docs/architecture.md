@@ -272,7 +272,8 @@ PUBLISHING -> AWAITING_REVIEW -> DONE (a human merged the pull request)
               ADDRESSING_REVIEW
 AWAITING_REVIEW -> PUBLISHING (a stacked ticket whose base branch moved or
                    merged: freshen rebases, or retargets onto the base, and
-                   pushes; `src/lifecycle/review.rs`)
+                   pushes; `src/lifecycle/review.rs`; a workflow ticket
+                   does it in the step that waits, see "Workflows")
 QUEUED -> WAITING (a dependency has no pull request yet) -> QUEUED
 any state -> BLOCKED (reason posted on the issue) | CANCELLED (issue closed)
 ```
@@ -657,7 +658,7 @@ at publish rather than failing a run into the default branch.
   review then does what a publish step does (rebase, checks after a conflict,
   push) and waits again: the run takes no edge and adds no review round. A
   refresh that stops blocks the ticket like a publish step, and unblocking
-  tries it again.
+  tries it again. Requests that parallel branches wait for stay open.
 - **Agent steps run under a contract.** The step's objective, scope,
   constraints, criteria, stop conditions and output fields go into the
   prompt, with what earlier steps reported and handed over. A contract can

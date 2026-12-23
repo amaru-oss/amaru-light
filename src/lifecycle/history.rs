@@ -512,6 +512,10 @@ impl Job<'_> {
             ("command", command.as_str()),
         ];
         let prompt = self.svc.prompts.render("rebase", &vars);
+        // Owed from before the turn: one that stops, or a daemon that does,
+        // after the rebase would leave a branch that looks up to date.
+        self.ticket.recheck = Owed::Due;
+        self.save()?;
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
         self.accept(report).await?;
         Box::pin(self.repair_history()).await?;

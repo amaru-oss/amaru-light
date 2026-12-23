@@ -319,7 +319,8 @@ impl Job<'_> {
             Ok(Exec::Ended(outcome)) => self.settle_step(run, graph, step, &outcome),
             Ok(Exec::Wait) => {
                 store.move_step(step.id, StepStatus::Running, StepStatus::Waiting)?;
-                Ok(Flow::Stop)
+                // Steps on parallel branches may still be ready to run.
+                Ok(Flow::Next)
             }
             Ok(Exec::Yield) => {
                 store.move_step(step.id, StepStatus::Running, StepStatus::Pending)?;
@@ -447,8 +448,11 @@ impl Job<'_> {
     /// Settle what the run waited for, as far as the ticket says it is over.
     fn take_up(&self, run: &Run, graph: &Graph) -> Result<()> {
         sync_run(self.svc, &self.ticket)?;
-        self.start_refresh(run, graph)?;
-        human::resume(self.svc, run, graph)?;
+        // A moved base starts a refresh by itself: nobody answered what a
+        // parallel branch asks.
+        if !self.refreshes_unasked(run, graph)? {
+            human::resume(self.svc, run, graph)?;
+        }
         if run.status == RunStatus::Suspended {
             self.svc
                 .store
@@ -458,20 +462,22 @@ impl Job<'_> {
     }
 
     /// The base of a stacked branch moved during the review wait: the step that
-    /// waits runs again, to publish the branch and wait on. One that stopped on
-    /// the way has a request, and `human::resume` tries it again.
-    fn start_refresh(&self, run: &Run, graph: &Graph) -> Result<()> {
+    /// waits runs again, to publish the branch and wait on. False when no refresh
+    /// is owed, or when a person unblocked one that stopped on the way: that
+    /// step has a request, and `human::resume` tries it again.
+    fn refreshes_unasked(&self, run: &Run, graph: &Graph) -> Result<bool> {
         if !self.ticket.refresh.is_due() {
-            return Ok(());
+            return Ok(false);
         }
         let store = &self.svc.store;
         let open = store.interventions(None, Some(run.id), true)?;
         for step in waiting_reviews(graph, &store.steps(run.id)?) {
-            if !open.iter().any(|i| i.step_id == step.id) {
-                store.move_step(step.id, StepStatus::Waiting, StepStatus::Pending)?;
+            if open.iter().any(|i| i.step_id == step.id) {
+                return Ok(false);
             }
+            store.move_step(step.id, StepStatus::Waiting, StepStatus::Pending)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// The run ended: so does the ticket, unless the run failed, which

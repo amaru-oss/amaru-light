@@ -2007,3 +2007,104 @@ async fn a_refresh_follows_guidance_and_survives_a_restart() {
         assert!(pushed(&fake, &second, file).await.is_some(), "{file}");
     }
 }
+
+/// #2 stacked on #1 and in review, on a workflow that runs `beside` on a
+/// branch parallel to its pull request.
+async fn stacked_beside(fake: &Fake, beside: &[Value]) -> (Ticket, Ticket) {
+    let first = fake.drive(fake.claim(1).await).await;
+    fake.forge.set_blocked_by(2, vec![1]);
+    let pipeline = [system("publish"), system("await_review")];
+    let mut nodes = vec![
+        agent("s", &json!({})),
+        json!({"id": "f", "name": "f", "kind": "fork"}),
+    ];
+    let mut edges = vec![edge("s", "f")];
+    for branch in [&pipeline, beside] {
+        let mut last = "f";
+        for node in branch {
+            let id = node["id"].as_str().unwrap();
+            nodes.push(node.clone());
+            edges.push(edge(last, id));
+            last = id;
+        }
+        edges.push(edge(last, "j"));
+    }
+    nodes.push(json!({"id": "j", "name": "j", "kind": "join", "policy": "all"}));
+    nodes.push(end("done", "success"));
+    edges.push(edge("j", "done"));
+    let flow = publish(fake, &json!({"start": "s", "nodes": nodes, "edges": edges}));
+    map(fake, "", &flow);
+    let second = fake.drive(fake.claim(2).await).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    let base = first.branch.clone().unwrap();
+    fake.push_commit(&base, "parent.txt", "parent\n").await;
+    (first, second)
+}
+
+#[tokio::test]
+async fn a_refresh_leaves_the_request_of_a_parallel_step_open() {
+    let fake = Fake::new("").await;
+    let done = r#"{"contract":2,"outcome":"completed","summary":"Did it"}"#;
+    fake.step_results(&[done, STUCK]);
+    let (_, second) = stacked_beside(&fake, &[agent("b", &json!({}))]).await;
+    let request = open_request(&fake, &last_run(&fake, &second));
+    let turns = fake.prompts().len();
+    let second = Box::pin(poll_moved(&fake, second)).await;
+    let second = fake.drive(second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(pushed(&fake, &second, "parent.txt").await.is_some());
+    let still = open_request(&fake, &last_run(&fake, &second));
+    assert_eq!((still.id, still.node.as_str()), (request.id, "b"));
+    assert_eq!(fake.prompts().len(), turns, "no agent turn");
+}
+
+#[tokio::test]
+async fn a_parallel_step_that_is_ready_runs_after_a_refresh() {
+    let fake = Fake::new("").await;
+    let beside = [approval("approve"), agent("b", &json!({}))];
+    let (_, second) = stacked_beside(&fake, &beside).await;
+    let request = open_request(&fake, &last_run(&fake, &second));
+    let second = Box::pin(poll_moved(&fake, second)).await;
+    answer(&fake.svc, request.id, &json!({"approved": true}), "me")
+        .await
+        .unwrap();
+    let second = fake.drive(stored(&fake, second.id)).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    let steps = steps(&fake, &last_run(&fake, &second));
+    assert!(steps.contains(&("b".into(), StepStatus::Done)), "{steps:?}");
+    assert!(pushed(&fake, &second, "parent.txt").await.is_some());
+}
+
+#[tokio::test]
+async fn a_refresh_leaves_a_merged_pull_request_alone() {
+    let fake = Fake::new("").await;
+    let (first, second) = stacked_pair(&fake).await;
+    let base = first.branch.unwrap();
+    fake.push_commit(&base, "parent.txt", "parent\n").await;
+    let second = Box::pin(poll_moved(&fake, second)).await;
+    // Merged while the refresh waits for a worker slot.
+    fake.forge.merge().await;
+    let second = fake.drive(second).await;
+    waits_for_review(&fake, &second);
+    assert!(pushed(&fake, &second, "parent.txt").await.is_none());
+    assert_eq!(fake.forge.state().prs.len(), 2, "no new pull request");
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Done);
+}
+
+#[tokio::test]
+async fn a_rebase_the_agent_stopped_after_is_checked_before_the_push() {
+    let fake = Fake::new("test -f fixed.txt || ! grep -q both feature.txt").await;
+    let (first, second) = stacked_pair(&fake).await;
+    let base = first.branch.unwrap();
+    fake.push_commit(&base, "feature.txt", "parent\n").await;
+    std::fs::write(fake.dir.path().join("agent/rebase-stuck"), "").unwrap();
+    let second = Box::pin(poll_moved(&fake, second)).await;
+    let mut second = fake.drive(second).await;
+    assert_eq!(second.state, State::Blocked);
+    assert_eq!(second.blocked_from, Some(State::Publishing));
+    unblock(&mut second);
+    let second = fake.drive(second).await;
+    waits_for_review(&fake, &second);
+    assert!(pushed(&fake, &second, "fixed.txt").await.is_some());
+}

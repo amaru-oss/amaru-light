@@ -14,7 +14,7 @@ use crate::{
         plan::{Outcome, OutcomeKind},
     },
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::json;
 
 /// How many times publishing may send the branch back to the checks.
@@ -124,8 +124,14 @@ impl Job<'_> {
 
     /// Publish a stacked branch again after its base moved, then go back to
     /// waiting for the review: the run stays at this step throughout.
+    /// A pull request that was merged or closed meanwhile is left as it is, for
+    /// the next poll to end the ticket.
     async fn refresh_step(&mut self) -> Result<Exec> {
-        if let Exec::Yield = Box::pin(self.publish_step()).await? {
+        let number = self.ticket.pr_number;
+        let number = number.context("ticket has no pull request")?;
+        if !self.svc.forge.pr(&self.ticket.repo, number).await?.open {
+            self.ticket.refresh = Owed::NotNeeded;
+        } else if let Exec::Yield = Box::pin(self.publish_step()).await? {
             return Ok(Exec::Yield);
         }
         self.transition(State::AwaitingReview)?;

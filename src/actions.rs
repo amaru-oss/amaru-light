@@ -614,6 +614,8 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
     ticket.reason = None;
     ticket.state = next;
     ticket.fix_rounds = 0;
+    // The review wait that owed it is over.
+    ticket.refresh = crate::ticket::Owed::NotNeeded;
     // A fresh review round must not be suppressed by a stale guard from
     // before the ticket reached its terminal state.
     ticket.addressing_feedback.clear();
