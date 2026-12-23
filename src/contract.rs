@@ -119,6 +119,7 @@ root (create the directory if needed; it is ignored by git) with exactly this JS
   "contract": 2,
   "outcome": "completed" | "needs_input" | "blocked" | "failed" | "handover",
   "summary": "what you did and why, in Markdown (see below)",
+  "complete": true or false, only when it applies (see below),
   "outputs": {{outputs}},
   "artifacts": [{"kind": "file" | "report" | "commit" | "other", "path": "where it is", "description": "what it is"}],
   "assumptions": ["each decision you made that the step left open"],
@@ -145,6 +146,10 @@ root (create the directory if needed; it is ignored by git) with exactly this JS
   when there is more to say, follow with a blank line and a "- " bullet list of the main
   changes or findings, one per line, using `code` for paths and names. No headings. In the JSON
   string, write each line break as \n.
+- "complete": whether the issue may be closed when the pull request merges. Say false when your
+  step was to do something the issue asks for and left part of it out. Say true when an earlier
+  step left part of the issue out and your step finished it. Otherwise leave it out: work that a
+  later step of the workflow does is not left out.
 - "outputs": the values this step reports; the workflow's conditions read them.
 - "files": the paths of every file that belongs to the change. Amaru commits only these files.
 
@@ -196,6 +201,9 @@ pub struct StepReport {
     pub contract: u8,
     pub outcome: StepOutcome,
     pub summary: String,
+    /// Whether every requirement of the issue is met, when the step says so.
+    #[serde(default)]
+    pub complete: Option<bool>,
     #[serde(default)]
     pub outputs: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
@@ -232,7 +240,7 @@ impl StepReport {
         Report {
             status,
             summary: self.summary.clone(),
-            complete: self.outcome == StepOutcome::Completed,
+            complete: self.outcome == StepOutcome::Completed && self.complete != Some(false),
             assumptions: self.assumptions.clone(),
             files: self.files.clone(),
             blocker: self.blocker.clone(),
@@ -331,6 +339,7 @@ mod tests {
         let legacy = report.legacy();
         assert_eq!(legacy.status, Status::NeedsClarification);
         assert_eq!(legacy.question.as_deref(), Some("Which API?"));
+        assert!(!legacy.complete);
         write(dir.path(), r#"{"status":"done","summary":"x"}"#);
         assert!(read_step(dir.path()).is_err());
         write(
@@ -343,6 +352,24 @@ mod tests {
             r#"{"status":"done","summary":"legacy still reads"}"#,
         );
         assert!(read(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn a_completed_step_is_complete_unless_it_says_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        for (said, complete) in [
+            ("", true),
+            (r#""complete":true,"#, true),
+            (r#""complete":false,"#, false),
+        ] {
+            let text = format!(r#"{{"contract":2,"outcome":"completed",{said}"summary":"x"}}"#);
+            write(dir.path(), &text);
+            assert_eq!(
+                read_step(dir.path()).unwrap().legacy().complete,
+                complete,
+                "{text}"
+            );
+        }
     }
 
     #[test]

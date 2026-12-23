@@ -178,6 +178,13 @@ impl Job<'_> {
     pub(super) async fn conclude(&mut self, report: Report, challenges: u32) -> Result<()> {
         self.ticket.summary = Some(report.summary.clone());
         self.ticket.complete = report.complete;
+        if report.status == Status::Done {
+            self.ticket.partial_in = if report.complete {
+                None
+            } else {
+                self.svc.store.active_run(self.ticket.id)?.map(|r| r.id)
+            };
+        }
         for assumption in &report.assumptions {
             if !self.ticket.assumptions.contains(assumption) {
                 self.ticket.assumptions.push(assumption.clone());

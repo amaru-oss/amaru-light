@@ -528,6 +528,11 @@ pub struct Ticket {
     /// Whether the agent claims every requirement of the issue is met.
     #[serde(default)]
     pub complete: bool,
+    /// The workflow run in which an agent last said that part of the issue is
+    /// left out, until one says that the rest is done. A step of that run
+    /// that says nothing about it does not make the work complete.
+    #[serde(default)]
+    pub partial_in: Option<i64>,
     /// Choices the agent made where the issue was silent, for the reviewer.
     #[serde(default)]
     pub assumptions: Vec<String>,

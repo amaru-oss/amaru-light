@@ -1862,6 +1862,85 @@ async fn the_default_workflow_reports_partial_work() {
     assert!(forge.prs[0].body.starts_with("Part of #1"));
 }
 
+/// The pull request of a workflow whose agent steps, one after another,
+/// report `complete` as given.
+async fn pull_request_after(said: &[&str]) -> (Fake, String) {
+    let fake = Fake::new("").await;
+    let results: Vec<String> = said
+        .iter()
+        .map(|s| format!(r#"{{"contract":2,"outcome":"completed",{s}"summary":"Did it"}}"#))
+        .collect();
+    fake.step_results(&results.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut nodes: Vec<Value> = (0..said.len())
+        .map(|n| agent(&format!("s{n}"), &json!({})))
+        .collect();
+    nodes.push(system("publish"));
+    let ticket = run_flow(&fake, &chain(nodes)).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let body = fake.forge.state().prs[0].body.clone();
+    (fake, body)
+}
+
+const LEFT_OUT: &str = r#""complete":false,"#;
+const FINISHED: &str = r#""complete":true,"#;
+
+#[tokio::test]
+async fn an_agent_step_that_leaves_part_out_does_not_close_the_issue() {
+    let (_fake, body) = pull_request_after(&[LEFT_OUT]).await;
+    assert!(body.starts_with("Part of #1"), "{body}");
+    let (_fake, body) = pull_request_after(&[""]).await;
+    assert!(body.starts_with("Closes #1"), "{body}");
+}
+
+/// A later step that says nothing about it, such as a review, does not make
+/// the work complete; one that says the rest is done does.
+#[tokio::test]
+async fn partial_work_stays_partial_until_a_step_finishes_it() {
+    let (fake, body) = pull_request_after(&[LEFT_OUT, ""]).await;
+    assert!(body.starts_with("Part of #1"), "{body}");
+    let prompts = fake.prompts();
+    let note = "part of the issue is left out";
+    assert!(!prompts[0].contains(note), "{}", prompts[0]);
+    assert!(prompts[1].contains(note), "{}", prompts[1]);
+    let (_fake, body) = pull_request_after(&[LEFT_OUT, FINISHED, ""]).await;
+    assert!(body.starts_with("Closes #1"), "{body}");
+}
+
+/// The built-in implement step reports partial work too.
+#[tokio::test]
+async fn an_agent_step_keeps_what_the_implement_step_left_out() {
+    let fake = Fake::new("").await;
+    let partial = r#"{"status":"done","summary":"Half of it","complete":false}"#;
+    std::fs::write(fake.dir.path().join("agent/block"), partial).unwrap();
+    let review = agent("review", &json!({}));
+    let graph = chain(vec![system("implement"), review, system("publish")]);
+    let ticket = run_flow(&fake, &graph).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let body = fake.forge.state().prs[0].body.clone();
+    assert!(body.starts_with("Part of #1"), "{body}");
+}
+
+/// A new run of the ticket starts from the issue: what the old run left out
+/// says nothing about it.
+#[tokio::test]
+async fn a_new_run_forgets_what_the_old_one_left_out() {
+    let fake = Fake::new("").await;
+    let partial = r#"{"contract":2,"outcome":"completed","complete":false,"summary":"Half"}"#;
+    fake.step_results(&[partial]);
+    let graph = chain(vec![agent("a", &json!({})), system("publish")]);
+    let id = publish(&fake, &graph);
+    map(&fake, "", &id);
+    let mut ticket = fake.drive(fake.claim(1).await).await;
+    assert!(!ticket.complete);
+    ticket.state = State::Queued;
+    fake.svc.store.save(&mut ticket).unwrap();
+    start(&fake.svc, ticket.id, &id, 1).unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    assert_eq!(runs(&fake, &ticket).len(), 2);
+    assert!(ticket.complete);
+}
+
 #[tokio::test]
 async fn publishes_the_committed_work_of_a_blocked_workflow_ticket() {
     let fake = Fake::with_project("", "review: {self: same_agent}\n").await;

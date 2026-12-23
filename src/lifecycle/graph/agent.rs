@@ -269,7 +269,7 @@ impl Job<'_> {
             let error = format!("the agent's result was not valid: {why}");
             return Ok(Exec::Ended(Box::new(Outcome::failed(error))));
         }
-        self.record_report(&report).await?;
+        self.record_report(t.run.id, &report).await?;
         Ok(Exec::Ended(Box::new(outcome(&report))))
     }
 
@@ -312,9 +312,13 @@ impl Job<'_> {
 
     /// Keep what the agent reported on the ticket, and post the questions
     /// it went on without.
-    async fn record_report(&mut self, report: &StepReport) -> Result<()> {
+    async fn record_report(&mut self, run: i64, report: &StepReport) -> Result<()> {
         self.ticket.summary = Some(report.summary.clone());
-        self.ticket.complete = report.outcome == StepOutcome::Completed;
+        let completed = report.outcome == StepOutcome::Completed;
+        if let Some(complete) = report.complete.filter(|_| completed) {
+            self.ticket.partial_in = (!complete).then_some(run);
+        }
+        self.ticket.complete = completed && self.ticket.partial_in != Some(run);
         for assumption in &report.assumptions {
             if !self.ticket.assumptions.contains(assumption) {
                 self.ticket.assumptions.push(assumption.clone());
@@ -397,6 +401,11 @@ impl Job<'_> {
         let reports = self.reports(t)?;
         if reports.is_empty() {
             return Ok("Nothing yet: this is the first step of the run.".into());
+        }
+        if self.ticket.partial_in == Some(t.run.id) {
+            return Ok(format!(
+                "{reports}\n\nAn earlier step reported that part of the issue is left out."
+            ));
         }
         Ok(reports)
     }
