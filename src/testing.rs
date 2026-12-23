@@ -5,7 +5,8 @@ use crate::{
     db::Store,
     forge::{
         Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, NotAnIssue, PullRequest,
-        Reaction, RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes, pr_addresses,
+        Reaction, RefKind, Repository, ResolvedRef, Selector, Target, TicketSource, body_closes,
+        pr_addresses,
     },
     lifecycle::Services,
     process,
@@ -481,6 +482,16 @@ impl FakeForge {
     }
 }
 
+/// What GitHub answers for something it does not have.
+fn not_found() -> anyhow::Error {
+    let message = "Not Found (HTTP 404)".to_owned();
+    crate::forge::Refused {
+        status: 404,
+        message,
+    }
+    .into()
+}
+
 #[async_trait]
 impl TicketSource for FakeForge {
     async fn eligible(&self, _: &str, _: &Selector) -> Result<Vec<Issue>> {
@@ -500,10 +511,9 @@ impl TicketSource for FakeForge {
             .collect())
     }
     async fn issue(&self, repo: &str, number: u64) -> Result<Issue> {
-        anyhow::ensure!(
-            !self.state().missing.contains(&number),
-            "Not Found (HTTP 404)"
-        );
+        if self.state().missing.contains(&number) {
+            return Err(not_found());
+        }
         if !self.state().pull_requests && self.is_pr(number) {
             return Err(NotAnIssue(format!("{repo}#{number}")).into());
         }
@@ -540,7 +550,9 @@ impl TicketSource for FakeForge {
     }
     async fn all_comments(&self, _: &str, number: u64) -> Result<Vec<IssueComment>> {
         let state = self.state();
-        anyhow::ensure!(!state.missing.contains(&number), "Not Found (HTTP 404)");
+        if state.missing.contains(&number) {
+            return Err(not_found());
+        }
         let on = state.issue_comments.iter().filter(|(n, _)| *n == number);
         Ok(on.map(|(_, c)| c.clone()).collect())
     }
@@ -597,6 +609,17 @@ impl Forge for FakeForge {
         Ok(Some(
             state.pushable_repos.is_empty() || has(&state.pushable_repos),
         ))
+    }
+    async fn repository(&self, repo: &str) -> Result<Repository> {
+        let access = self.repo_access(repo).await?;
+        let push = access.ok_or_else(not_found)?;
+        Ok(Repository {
+            name: repo.into(),
+            default_branch: Some("main".into()),
+            permission: Some(if push { "WRITE" } else { "READ" }.into()),
+            private: false,
+            url: format!("https://github.com/{repo}"),
+        })
     }
     async fn login(&self) -> Result<String> {
         let mut state = self.state();

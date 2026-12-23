@@ -12,6 +12,7 @@ mod issue;
 pub mod jira;
 pub mod provider;
 
+pub use github::{Refused, is_not_found};
 pub use issue::{IssueRef, Kind};
 pub use provider::{Clients, IssueProvider};
 
@@ -338,6 +339,19 @@ impl std::fmt::Display for NotAnIssue {
 
 impl std::error::Error for NotAnIssue {}
 
+/// A repository as the authenticated user sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repository {
+    /// `owner/name`, as the forge spells it.
+    pub name: String,
+    /// `None` when the forge names none.
+    pub default_branch: Option<String>,
+    /// `ADMIN`, `MAINTAIN`, `WRITE`, `TRIAGE` or `READ`.
+    pub permission: Option<String>,
+    pub private: bool,
+    pub url: String,
+}
+
 #[async_trait]
 pub trait Forge: Send + Sync {
     /// Whether the authenticated user can push to `repo`.
@@ -349,6 +363,10 @@ pub trait Forge: Send + Sync {
     /// push to it. The default sees every repository and pushes to all.
     async fn repo_access(&self, _repo: &str) -> Result<Option<bool>> {
         Ok(Some(true))
+    }
+    /// Look a repository up; fails when the user cannot see it.
+    async fn repository(&self, repo: &str) -> Result<Repository> {
+        anyhow::bail!("this forge cannot look up {repo}")
     }
     /// The login the forge acts as.
     async fn login(&self) -> Result<String> {

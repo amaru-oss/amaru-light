@@ -1,18 +1,22 @@
-//! GitHub through the `gh` CLI, authenticated by the `GH_TOKEN` of the bot.
+//! GitHub through its API, as the bot. [`GitHubApi`] carries the calls.
 
 use super::{
     Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, NotAnIssue,
-    PullRequest, Reaction, RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes,
-    body_dependencies, pr_addresses,
+    PullRequest, Reaction, RefKind, Repository, ResolvedRef, Selector, Target, TicketSource,
+    body_closes, body_dependencies, pr_addresses,
 };
 use crate::IssueRef;
-use amaru_support::{lock, process};
+use amaru_support::lock;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+mod api;
+use api::is_missing_ref;
+pub use api::{Answer, GhCli, GitHubApi, Method, Refused, Request, is_not_found};
 
 /// How many conditional-GET responses the ETag cache keeps, and the total size
 /// of the bodies it holds, before it evicts the least recently used one. A
@@ -29,11 +33,10 @@ const CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// long any change the `updated_at`/head gate might miss can go unseen.
 const THREAD_REFRESH: Duration = Duration::from_secs(600);
 
-/// Talks to GitHub with `gh api`.
+/// The issues and pull requests of GitHub.
 #[derive(Clone, Debug)]
 pub struct GitHub {
-    program: String,
-    timeout: Duration,
+    api: Arc<dyn GitHubApi>,
     /// How long to wait for a new fork, which GitHub creates in the
     /// background, and how often to look.
     fork_wait: Duration,
@@ -70,7 +73,7 @@ struct EtagCache {
     bytes: usize,
 }
 
-/// One cached response: the raw JSON text as `gh` returned it, parsed only on
+/// One cached response: the raw JSON text as GitHub returned it, parsed only on
 /// a hit. Storing the text rather than a parsed `serde_json::Value` keeps the
 /// footprint close to the wire size, which a `Value` would multiply, and makes
 /// the byte budget an accurate bound.
@@ -90,7 +93,7 @@ impl CacheEntry {
 impl EtagCache {
     /// The cached `(etag, body)` for `key`, marked most recently used. The
     /// caller carries both into the request, so a 304 can return the body
-    /// even if a concurrent `store` evicts this entry while `gh` runs.
+    /// even if a concurrent `store` evicts this entry meanwhile.
     fn peek(&mut self, key: &str) -> Option<(String, String)> {
         self.tick += 1;
         let used = self.tick;
@@ -241,7 +244,7 @@ fn gql_author(author: &Value) -> String {
 /// The `reviewThreads` query. Values go through GraphQL variables rather than
 /// being spliced into the text; `state` and `__typename` let the daemon skip
 /// the viewer's unsubmitted comments and restore a bot's `[bot]` suffix.
-const REVIEW_THREADS_QUERY: &str = "query=query($owner: String!, $name: String!, $number: Int!) \
+const REVIEW_THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) \
     { repository(owner: $owner, name: $name) { pullRequest(number: $number) \
     { reviewThreads(first: 100) { nodes { id isResolved comments(first: 100) \
     { nodes { databaseId id body path line state author { __typename login } } } } } } } }";
@@ -264,6 +267,20 @@ fn thread_feedback(thread: &Value) -> Vec<Feedback> {
         .filter(|c| c["state"] != "PENDING")
         .map(|c| line_feedback(thread_id, resolved, c))
         .collect()
+}
+
+/// The highest of the permissions GitHub lists for the account.
+fn permission(permissions: &Value) -> Option<&'static str> {
+    [
+        ("admin", "ADMIN"),
+        ("maintain", "MAINTAIN"),
+        ("push", "WRITE"),
+        ("triage", "TRIAGE"),
+        ("pull", "READ"),
+    ]
+    .iter()
+    .find(|(key, _)| permissions[key] == true)
+    .map(|(_, name)| *name)
 }
 
 /// Accept `repo` as the fork `fork` only when GitHub says it is a fork of
@@ -301,65 +318,25 @@ fn encode(segment: &str) -> String {
         .collect()
 }
 
-/// Whether a `gh api` error says the branch to delete is not there: GitHub
-/// answers 422 "Reference does not exist". A 404 is not taken for that: GitHub
-/// also answers it to a token that may not see the repository.
-fn is_missing_ref(error: &str) -> bool {
-    error.contains("Reference does not exist")
+/// Read the JSON GitHub answered `request` with.
+fn parse(request: &Request, body: &str) -> Result<Value> {
+    serde_json::from_str(body)
+        .with_context(|| format!("{}: GitHub answered with invalid JSON", request.path))
 }
 
 fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
-/// The HTTP status code from the first line of `gh api --include` output, for
-/// example `304` from `HTTP/2.0 304 Not Modified`. `gh` prints only the final
-/// response's headers, so there is a single status line to read.
-fn status_code(output: &str) -> Option<u16> {
-    let mut parts = output.lines().next()?.split_whitespace();
-    if !parts.next()?.starts_with("HTTP/") {
-        return None;
-    }
-    parts.next()?.parse().ok()
-}
-
-/// Split `gh api --include` output into its `ETag` header, if any, and the
-/// body after the blank line that ends the headers. `gh` ends each header with
-/// `\r\n`, but `process::run`'s line reader and `str::lines` both strip the
-/// trailing `\r`, so lines here carry none.
-fn split_headers(output: &str) -> (Option<String>, String) {
-    let mut etag = None;
-    let mut lines = output.lines();
-    for line in lines.by_ref() {
-        if line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("etag")
-        {
-            etag = Some(value.trim().to_owned());
-        }
-    }
-    (etag, lines.collect::<Vec<_>>().join("\n"))
-}
-
-/// The error for a `gh api` call that neither returned a 2xx nor a 304: `gh`'s
-/// own stderr, or its exit when stderr is empty.
-fn gh_failed(key: &str, output: &process::Output) -> anyhow::Error {
-    let stderr = output.stderr.trim();
-    let detail = if stderr.is_empty() {
-        format!("{:?}", output.exit)
-    } else {
-        stderr.to_owned()
-    };
-    anyhow::anyhow!("gh api {key} failed: {detail}")
-}
-
 impl GitHub {
+    /// GitHub through the `gh` command `program`.
     pub fn new(program: String) -> Self {
+        Self::with_api(Arc::new(GhCli::new(program)))
+    }
+
+    pub fn with_api(api: Arc<dyn GitHubApi>) -> Self {
         Self {
-            program,
-            timeout: Duration::from_secs(120),
+            api,
             fork_wait: Duration::from_secs(300),
             fork_poll: Duration::from_secs(5),
             pull_requests: false,
@@ -395,10 +372,10 @@ impl GitHub {
     }
 
     /// A repository, or `None` when GitHub says it does not exist.
-    async fn repository(&self, repo: &str) -> Result<Option<Value>> {
-        match self.api(&[&format!("repos/{repo}")]).await {
+    async fn raw_repository(&self, repo: &str) -> Result<Option<Value>> {
+        match self.send(Request::get(format!("repos/{repo}"))).await {
             Ok(value) => Ok(Some(value)),
-            Err(e) if format!("{e:#}").contains("HTTP 404") => Ok(None),
+            Err(e) if is_not_found(&e) => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -407,17 +384,14 @@ impl GitHub {
     /// organization that owns `fork`.
     async fn create_fork(&self, upstream: &str, fork: &str) -> Result<()> {
         let (owner, name) = fork.split_once('/').context("fork is not owner/name")?;
-        let me = self.api(&["user"]).await?;
+        let me = self.send(Request::get("user")).await?;
         let login = text(&me["login"]);
-        let path = format!("repos/{upstream}/forks");
-        let name_field = format!("name={name}");
-        let org_field = format!("organization={owner}");
-        let mut args = vec!["-X", "POST", path.as_str(), "-f", name_field.as_str()];
+        let mut request = Request::post(format!("repos/{upstream}/forks")).field("name", name);
         if !owner.eq_ignore_ascii_case(&login) {
-            args.extend(["-f", org_field.as_str()]);
+            request = request.field("organization", owner);
         }
         let created = self
-            .api(&args)
+            .send(request)
             .await
             .with_context(|| format!("cannot create the fork {fork} of {upstream}"))?;
         // GitHub answers with the fork the account already has, under its
@@ -436,7 +410,7 @@ impl GitHub {
     async fn wait_for_fork(&self, fork: &str) -> Result<Value> {
         let start = tokio::time::Instant::now();
         loop {
-            if let Some(repo) = self.repository(fork).await? {
+            if let Some(repo) = self.raw_repository(fork).await? {
                 return Ok(repo);
             }
             if start.elapsed() >= self.fork_wait {
@@ -449,128 +423,72 @@ impl GitHub {
         }
     }
 
-    async fn api(&self, args: &[&str]) -> Result<Value> {
-        let mut full = vec!["api"];
-        full.extend_from_slice(args);
-        let out =
-            process::capture(&self.program, &full, &std::env::temp_dir(), self.timeout).await?;
-        if out.trim().is_empty() {
-            return Ok(Value::Null);
+    /// Send a request and read the JSON it answers, `null` when it has none.
+    async fn send(&self, request: Request) -> Result<Value> {
+        match self.api.send(&request).await? {
+            Answer::Fresh { body, .. } if body.trim().is_empty() => Ok(Value::Null),
+            Answer::Fresh { body, .. } => parse(&request, &body),
+            Answer::NotModified => bail!("{}: 304 Not Modified to a plain request", request.path),
         }
-        serde_json::from_str(&out).context("gh api returned invalid JSON")
     }
 
-    /// Run `gh` capturing stdout and the tail of stderr, without failing on a
-    /// non-zero exit: `get` reads a 304 from the response itself, which `gh`
-    /// reports with exit status 1.
-    async fn run_raw(&self, args: &[&str]) -> Result<(process::Output, String)> {
-        let spec = process::Spec {
-            program: self.program.clone(),
-            args: args.iter().map(|a| (*a).to_owned()).collect(),
-            cwd: std::env::temp_dir(),
-            timeout: self.timeout,
-            ..process::Spec::default()
-        };
-        let mut stdout = String::new();
-        let output = process::run(&spec, None, &mut |line| {
-            stdout.push_str(line);
-            stdout.push('\n');
-        })
-        .await?;
-        Ok((output, stdout))
-    }
-
-    /// A GET through `gh api --include`, cached by ETag. Sends
-    /// `If-None-Match` when the argument list is already cached; on a 304 it
-    /// returns the cached body, on a 200 it stores the new ETag and body. A
-    /// 304 on an authenticated request does not count against GitHub's
-    /// primary rate limit, so an idle poll is almost free.
+    /// A GET, cached by ETag. Sends the ETag when the request is already
+    /// cached; when GitHub says that it still holds it returns the cached
+    /// body, else it stores the new ETag and body. A 304 on an authenticated
+    /// request does not count against GitHub's primary rate limit, so an idle
+    /// poll is almost free.
     ///
-    /// Writes, GraphQL and `repository()` keep using [`Self::api`]: the fork
-    /// wait loop needs a fresh answer, not a cached one.
-    async fn get(&self, args: &[&str]) -> Result<Value> {
-        let key = args.join(" ");
+    /// Writes, GraphQL and `raw_repository()` keep using [`Self::send`]: the
+    /// fork wait loop needs a fresh answer, not a cached one.
+    async fn get(&self, mut request: Request) -> Result<Value> {
+        let key = request.key();
         // Take the ETag and its body together, up front: a 304 returns this
-        // body whatever the cache holds by the time `gh` comes back, so a
+        // body whatever the cache holds by the time the answer comes, so a
         // concurrent `store` that evicted the entry cannot turn a 304 into an
         // error.
         let cached = lock(&self.cache).peek(&key);
-        let mut full = vec!["api".to_owned(), "--include".to_owned()];
-        full.extend(args.iter().map(|a| (*a).to_owned()));
-        if let Some((etag, _)) = &cached {
-            full.push("-H".to_owned());
-            full.push(format!("If-None-Match: {etag}"));
-        }
-        let argv: Vec<&str> = full.iter().map(String::as_str).collect();
-        let (output, stdout) = self.run_raw(&argv).await?;
-        self.interpret(key, cached, &output, &stdout)
-    }
-
-    /// Turn a `gh api --include` result into a value, updating the cache: a 304
-    /// parses and returns the body text captured before the request (an error
-    /// when none was cached) and re-stores it to keep the entry warm, a 2xx
-    /// stores the fresh ETag and body text, and anything else surfaces `gh`'s
-    /// own error.
-    fn interpret(
-        &self,
-        key: String,
-        cached: Option<(String, String)>,
-        output: &process::Output,
-        stdout: &str,
-    ) -> Result<Value> {
-        match status_code(stdout) {
-            Some(304) => {
+        request.cached = true;
+        request.etag = cached.as_ref().map(|(etag, _)| etag.clone());
+        let (etag, body) = match self.api.send(&request).await? {
+            Answer::NotModified => {
                 let (etag, body) = cached.with_context(|| {
-                    format!("gh api {key}: 304 Not Modified but the cache has no body")
+                    format!(
+                        "{}: 304 Not Modified but the cache has no body",
+                        request.path
+                    )
                 })?;
-                // Parse the cached text on the hit; it was validated when it was
-                // stored, so this does not reject a response the cache accepted.
-                let value: Value = serde_json::from_str(&body)
-                    .context("a cached gh api response is not valid JSON")?;
-                // Re-store so a long-lived, frequently-revalidated entry is not
-                // the one a later `store` evicts.
-                lock(&self.cache).store(key, etag, body);
-                Ok(value)
+                (Some(etag), body)
             }
-            // A 2xx only when `gh` exited 0. GitHub prints the status line and
-            // headers before the body, so a connection dropped (or a timeout
-            // fired) after the headers leaves a 200 status line with no body and
-            // a non-zero exit. Caching that as `null` would serve it on every
-            // later 304, hiding a failing check or a blocker until the resource
-            // changes; so it must surface as an error instead, exactly as
-            // `api()` (through `process::capture`) did before this cache.
-            Some(code) if (200..300).contains(&code) && output.success() => {
-                let (etag, body) = split_headers(stdout);
-                // A successful GET through `get` always returns JSON (an object
-                // or an array); an empty body is a truncated response, never a
-                // real answer, so it is never cached.
-                if body.trim().is_empty() {
-                    bail!("gh api {key}: {code} with an empty body");
-                }
-                let value: Value =
-                    serde_json::from_str(&body).context("gh api returned invalid JSON")?;
-                if let Some(etag) = etag {
-                    lock(&self.cache).store(key, etag, body);
-                }
-                Ok(value)
+            // A successful GET always returns JSON (an object or an array);
+            // an empty body is a truncated response, never a real answer, so
+            // it is never cached: every later 304 would serve it, hiding a
+            // failing check or a blocker until the resource changes.
+            Answer::Fresh { body, .. } if body.trim().is_empty() => {
+                bail!("{}: GitHub answered with an empty body", request.path);
             }
-            _ => Err(gh_failed(&key, output)),
+            Answer::Fresh { etag, body } => (etag, body),
+        };
+        let value = parse(&request, &body)?;
+        // Stored again after a 304 too, so a long-lived entry that is often
+        // revalidated is not the one a later `store` evicts.
+        if let Some(etag) = etag {
+            lock(&self.cache).store(key, etag, body);
         }
+        Ok(value)
     }
 
-    async fn list_issues(&self, repo: &str, filter: &[&str]) -> Result<Vec<Value>> {
-        let path = format!("repos/{repo}/issues");
-        let mut args = vec![
-            "-X",
-            "GET",
-            path.as_str(),
-            "-f",
-            "state=open",
-            "-f",
-            "per_page=100",
-        ];
-        args.extend_from_slice(filter);
-        Ok(items(&self.get(&args).await?).to_vec())
+    /// The open issues whose `filter` is `value`.
+    async fn list_issues(
+        &self,
+        repo: &str,
+        filter: &'static str,
+        value: &str,
+    ) -> Result<Vec<Value>> {
+        let request = Request::get(format!("repos/{repo}/issues"))
+            .field("state", "open")
+            .field("per_page", "100")
+            .field(filter, value);
+        Ok(items(&self.get(request).await?).to_vec())
     }
 
     /// Open issues this one is blocked by, from GitHub and from its body.
@@ -583,9 +501,9 @@ impl GitHub {
         // Older GitHub servers have no dependency API: a 404 means "no linked
         // blockers", the body still counts. Any other error propagates, so a
         // failed call never silently reads as unblocked.
-        let linked = match self.get(&[path.as_str()]).await {
+        let linked = match self.get(Request::get(path)).await {
             Ok(value) => value,
-            Err(e) if format!("{e:#}").contains("HTTP 404") => Value::Null,
+            Err(e) if is_not_found(&e) => Value::Null,
             Err(e) => return Err(e),
         };
         let mut open: Vec<u64> = items(&linked)
@@ -602,7 +520,8 @@ impl GitHub {
     }
 
     async fn raw_issue(&self, repo: &str, number: u64) -> Result<Value> {
-        self.get(&[&format!("repos/{repo}/issues/{number}")]).await
+        self.get(Request::get(format!("repos/{repo}/issues/{number}")))
+            .await
     }
 
     async fn complete(&self, repo: &str, raw: Vec<Value>) -> Result<Vec<Issue>> {
@@ -617,10 +536,10 @@ impl GitHub {
     }
 
     async fn milestone_number(&self, repo: &str, wanted: &str) -> Result<String> {
-        let path = format!("repos/{repo}/milestones");
-        let list = self
-            .api(&["-X", "GET", &path, "-f", "state=open", "-f", "per_page=100"])
-            .await?;
+        let request = Request::get(format!("repos/{repo}/milestones"))
+            .field("state", "open")
+            .field("per_page", "100");
+        let list = self.send(request).await?;
         let found = items(&list).iter().find(|m| {
             let title = m["title"].as_str().unwrap_or_default();
             title.eq_ignore_ascii_case(wanted) || wanted.parse::<u64>().ok() == m["number"].as_u64()
@@ -637,25 +556,17 @@ impl TicketSource for GitHub {
     async fn eligible(&self, repo: &str, selector: &Selector) -> Result<Vec<Issue>> {
         let mut raw = Vec::new();
         for label in &selector.labels {
-            raw.extend(
-                self.list_issues(repo, &["-f", &format!("labels={label}")])
-                    .await?,
-            );
+            raw.extend(self.list_issues(repo, "labels", label).await?);
         }
         if let Some(login) = &selector.assignee {
-            raw.extend(
-                self.list_issues(repo, &["-f", &format!("assignee={login}")])
-                    .await?,
-            );
+            raw.extend(self.list_issues(repo, "assignee", login).await?);
         }
         self.complete(repo, raw).await
     }
 
     async fn milestone(&self, repo: &str, milestone: &str) -> Result<Vec<Issue>> {
         let number = self.milestone_number(repo, milestone).await?;
-        let raw = self
-            .list_issues(repo, &["-f", &format!("milestone={number}")])
-            .await?;
+        let raw = self.list_issues(repo, "milestone", &number).await?;
         self.complete(repo, raw).await
     }
 
@@ -691,31 +602,31 @@ impl TicketSource for GitHub {
 
     async fn comment(&self, repo: &str, number: u64, body: &str) -> Result<()> {
         let path = format!("repos/{repo}/issues/{number}/comments");
-        self.api(&[&path, "-f", &format!("body={body}")]).await?;
+        self.send(Request::post(path).field("body", body)).await?;
         Ok(())
     }
 
     async fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
         let path = format!("repos/{repo}/issues/{number}/labels");
-        self.api(&[&path, "-f", &format!("labels[]={label}")])
+        self.send(Request::post(path).field("labels", vec![label]))
             .await?;
         Ok(())
     }
 
     async fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
         let path = format!("repos/{repo}/issues/{number}/labels/{}", encode(label));
-        match self.api(&["-X", "DELETE", &path]).await {
+        match self.send(Request::delete(path)).await {
             Ok(_) => Ok(()),
             // Removing a label that is not there is not an error for the daemon.
-            Err(e) if format!("{e:#}").contains("HTTP 404") => Ok(()),
+            Err(e) if is_not_found(&e) => Ok(()),
             Err(e) => Err(e),
         }
     }
 
     async fn all_comments(&self, repo: &str, number: u64) -> Result<Vec<IssueComment>> {
         let path = format!("repos/{repo}/issues/{number}/comments");
-        let args = ["-X", "GET", path.as_str(), "-f", "per_page=100"];
-        Ok(items(&self.api(&args).await?)
+        let request = Request::get(path).field("per_page", "100");
+        Ok(items(&self.send(request).await?)
             .iter()
             .map(|c| IssueComment {
                 id: c["id"].to_string(),
@@ -733,17 +644,10 @@ impl TicketSource for GitHub {
         since: &str,
     ) -> Result<Vec<IssueComment>> {
         let path = format!("repos/{repo}/issues/{number}/comments");
-        let since = format!("since={since}");
-        let args = [
-            "-X",
-            "GET",
-            path.as_str(),
-            "-f",
-            since.as_str(),
-            "-f",
-            "per_page=100",
-        ];
-        Ok(items(&self.api(&args).await?)
+        let request = Request::get(path)
+            .field("since", since)
+            .field("per_page", "100");
+        Ok(items(&self.send(request).await?)
             .iter()
             .map(|c| IssueComment {
                 id: c["id"].to_string(),
@@ -762,15 +666,26 @@ impl Forge for GitHub {
     // push to.
     async fn repo_access(&self, repo: &str) -> Result<Option<bool>> {
         Ok(self
-            .repository(repo)
+            .raw_repository(repo)
             .await?
             .map(|v| v["permissions"]["push"].as_bool().unwrap_or(false)))
     }
 
+    async fn repository(&self, repo: &str) -> Result<Repository> {
+        let raw = self.send(Request::get(format!("repos/{repo}"))).await?;
+        Ok(Repository {
+            name: text(&raw["full_name"]),
+            default_branch: raw["default_branch"].as_str().map(str::to_owned),
+            permission: permission(&raw["permissions"]).map(str::to_owned),
+            private: raw["private"] == true,
+            url: text(&raw["html_url"]),
+        })
+    }
+
     async fn login(&self) -> Result<String> {
-        let me = self.api(&["user"]).await?;
+        let me = self.send(Request::get("user")).await?;
         let login = text(&me["login"]);
-        anyhow::ensure!(!login.is_empty(), "gh api user gave no login");
+        anyhow::ensure!(!login.is_empty(), "GitHub gave no login");
         Ok(login)
     }
 
@@ -778,7 +693,7 @@ impl Forge for GitHub {
         let Some(fork) = &target.fork else {
             return Ok(());
         };
-        let repo = match self.repository(fork).await? {
+        let repo = match self.raw_repository(fork).await? {
             Some(repo) => repo,
             None => {
                 amaru_support::log(&format!("creating the fork {fork} of {}", target.upstream));
@@ -791,30 +706,28 @@ impl Forge for GitHub {
 
     async fn find_pr(&self, target: &Target, branch: &str) -> Result<Option<PullRequest>> {
         let path = format!("repos/{}/pulls", target.upstream);
-        let head = format!("head={}", target.head(branch));
-        let list = self
-            .api(&["-X", "GET", &path, "-f", &head, "-f", "state=all"])
-            .await?;
+        let request = Request::get(path)
+            .field("head", target.head(branch))
+            .field("state", "all");
+        let list = self.send(request).await?;
         items(&list).first().map(to_pr).transpose()
     }
 
     async fn open_pr(&self, target: &Target, pr: &NewPullRequest) -> Result<PullRequest> {
-        let path = format!("repos/{}/pulls", target.upstream);
-        let fields = [
-            format!("title={}", pr.title),
-            format!("head={}", target.head(&pr.branch)),
-            format!("base={}", pr.base),
-            format!("body={}", pr.body),
-        ];
-        let mut args = vec![path.as_str()];
-        for field in &fields {
-            args.extend(["-f", field.as_str()]);
-        }
-        to_pr(&self.api(&args).await?)
+        let request = Request::post(format!("repos/{}/pulls", target.upstream))
+            .field("title", pr.title.as_str())
+            .field("head", target.head(&pr.branch))
+            .field("base", pr.base.as_str())
+            .field("body", pr.body.as_str());
+        to_pr(&self.send(request).await?)
     }
 
     async fn pr(&self, repo: &str, number: u64) -> Result<PullRequest> {
-        let pr = to_pr(&self.get(&[&format!("repos/{repo}/pulls/{number}")]).await?)?;
+        let pr = to_pr(
+            &self
+                .get(Request::get(format!("repos/{repo}/pulls/{number}")))
+                .await?,
+        )?;
         // Once a pull request is closed or merged it is no longer polled, so
         // drop its review-threads gate entry: the map then holds only the open
         // pull requests still being watched, and a long-running daemon stays
@@ -844,14 +757,13 @@ impl Forge for GitHub {
     }
 
     async fn reply(&self, repo: &str, pr: u64, to: &Feedback, body: &str) -> Result<()> {
-        let body = format!("body={body}");
-        if let (FeedbackKind::LineComment, Some(id)) = (to.kind, to.id.strip_prefix("line-")) {
-            let path = format!("repos/{repo}/pulls/{pr}/comments/{id}/replies");
-            self.api(&[&path, "-f", &body]).await?;
-        } else {
-            let path = format!("repos/{repo}/issues/{pr}/comments");
-            self.api(&[&path, "-f", &body]).await?;
-        }
+        let path = match (to.kind, to.id.strip_prefix("line-")) {
+            (FeedbackKind::LineComment, Some(id)) => {
+                format!("repos/{repo}/pulls/{pr}/comments/{id}/replies")
+            }
+            _ => format!("repos/{repo}/issues/{pr}/comments"),
+        };
+        self.send(Request::post(path).field("body", body)).await?;
         Ok(())
     }
 
@@ -862,16 +774,10 @@ impl Forge for GitHub {
     }
 
     async fn resolve_thread(&self, thread_node_id: &str) -> Result<()> {
-        let query = "query=mutation($threadId: ID!) \
+        let query = "mutation($threadId: ID!) \
             { resolveReviewThread(input: {threadId: $threadId}) { thread { id isResolved } } }";
-        self.api(&[
-            "graphql",
-            "-f",
-            query,
-            "-f",
-            &format!("threadId={thread_node_id}"),
-        ])
-        .await?;
+        self.send(Request::graphql(query).field("threadId", thread_node_id))
+            .await?;
         Ok(())
     }
 
@@ -885,10 +791,9 @@ impl Forge for GitHub {
             .with_context(|| format!("{} has no node id to react to", to.id))?;
         // GraphQL, because reviews have no REST endpoint for reactions.
         let query = format!(
-            "query=mutation($id: ID!) {{ addReaction(input: {{subjectId: $id, content: {content}}}) {{ reaction {{ content }} }} }}"
+            "mutation($id: ID!) {{ addReaction(input: {{subjectId: $id, content: {content}}}) {{ reaction {{ content }} }} }}"
         );
-        self.api(&["graphql", "-f", &query, "-f", &format!("id={id}")])
-            .await?;
+        self.send(Request::graphql(&query).field("id", id)).await?;
         Ok(())
     }
 
@@ -897,48 +802,40 @@ impl Forge for GitHub {
             return Ok(());
         }
         let path = format!("repos/{repo}/pulls/{pr}/requested_reviewers");
-        let fields: Vec<String> = reviewers
-            .iter()
-            .map(|login| format!("reviewers[]={login}"))
-            .collect();
-        let mut args = vec!["-X", "POST", path.as_str()];
-        for field in &fields {
-            args.extend(["-f", field.as_str()]);
-        }
-        self.api(&args).await?;
+        let request = Request::post(path).field("reviewers", reviewers.to_vec());
+        self.send(request).await?;
         Ok(())
     }
 
     async fn retarget_pr(&self, repo: &str, pr_number: u64, new_base: &str) -> Result<()> {
         let path = format!("repos/{repo}/pulls/{pr_number}");
-        let base = format!("base={new_base}");
-        self.api(&["-X", "PATCH", &path, "-f", &base]).await?;
+        self.send(Request::patch(path).field("base", new_base))
+            .await?;
         Ok(())
     }
 
     async fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>> {
         let path = format!("repos/{repo}/git/ref/heads/{branch}");
-        match self.api(&[&path]).await {
+        match self.send(Request::get(path)).await {
             Ok(found) => Ok(Some(text(&found["object"]["sha"])).filter(|s| !s.is_empty())),
-            Err(e) if format!("{e:#}").contains("HTTP 404") => Ok(None),
+            Err(e) if is_not_found(&e) => Ok(None),
             Err(e) => Err(e),
         }
     }
 
     async fn delete_branch(&self, repo: &str, branch: &str) -> Result<bool> {
         let path = format!("repos/{repo}/git/refs/heads/{branch}");
-        match self.api(&["-X", "DELETE", &path]).await {
+        match self.send(Request::delete(path)).await {
             Ok(_) => Ok(true),
-            Err(e) if is_missing_ref(&format!("{e:#}")) => Ok(false),
+            Err(e) if is_missing_ref(&e) => Ok(false),
             Err(e) => Err(e),
         }
     }
 
     async fn prs_for_issue(&self, repo: &str, issue: &IssueRef) -> Result<Vec<PullRequest>> {
         let query = search_query(repo, issue);
-        let result = self
-            .api(&["-X", "GET", "search/issues", "-f", &query])
-            .await?;
+        let request = Request::get("search/issues").field("q", query);
+        let result = self.send(request).await?;
         let mut prs = Vec::new();
         for item in items(&result["items"]) {
             let title = text(&item["title"]);
@@ -946,7 +843,9 @@ impl Forge for GitHub {
             if pr_addresses(&title, &body, repo, issue, &self.web) {
                 let number = item["number"].as_u64().unwrap_or(0);
                 if number > 0 {
-                    let raw = self.api(&[&format!("repos/{repo}/pulls/{number}")]).await?;
+                    let raw = self
+                        .send(Request::get(format!("repos/{repo}/pulls/{number}")))
+                        .await?;
                     // A pull request GitHub describes oddly is left out;
                     // the others can still be used.
                     match to_pr(&raw) {
@@ -963,7 +862,9 @@ impl Forge for GitHub {
 
     async fn pr_labels(&self, repo: &str, pr_number: u64) -> Result<Vec<String>> {
         let result = self
-            .get(&[&format!("repos/{repo}/issues/{pr_number}/labels")])
+            .get(Request::get(format!(
+                "repos/{repo}/issues/{pr_number}/labels"
+            )))
             .await?;
         Ok(items(&result)
             .iter()
@@ -978,17 +879,19 @@ impl Forge for GitHub {
 /// precisely.
 fn search_query(repo: &str, issue: &IssueRef) -> String {
     match issue {
-        IssueRef::GitHub(n) => format!("q=repo:{repo} type:pr is:open {n} in:body"),
+        IssueRef::GitHub(n) => format!("repo:{repo} type:pr is:open {n} in:body"),
         IssueRef::External { number, .. } => {
-            format!("q=repo:{repo} type:pr is:open {number} in:body")
+            format!("repo:{repo} type:pr is:open {number} in:body")
         }
-        IssueRef::Jira(key) => format!("q=repo:{repo} type:pr is:open {key} in:title,body"),
+        IssueRef::Jira(key) => format!("repo:{repo} type:pr is:open {key} in:title,body"),
     }
 }
 
 impl GitHub {
     async fn list(&self, path: &str) -> Result<Vec<Value>> {
-        let value = self.get(&[&format!("{path}?per_page=100")]).await?;
+        let value = self
+            .get(Request::get(format!("{path}?per_page=100")))
+            .await?;
         Ok(items(&value).to_vec())
     }
 
@@ -1050,19 +953,11 @@ impl GitHub {
     /// `reviewThreads(first: 100)` covers all but the largest pull requests.
     async fn review_threads(&self, repo: &str, pr: u64) -> Result<Vec<Feedback>> {
         let (owner, name) = repo.split_once('/').context("repo is not owner/name")?;
-        let value = self
-            .api(&[
-                "graphql",
-                "-f",
-                REVIEW_THREADS_QUERY,
-                "-f",
-                &format!("owner={owner}"),
-                "-f",
-                &format!("name={name}"),
-                "-F",
-                &format!("number={pr}"),
-            ])
-            .await?;
+        let request = Request::graphql(REVIEW_THREADS_QUERY)
+            .field("owner", owner)
+            .field("name", name)
+            .field("number", pr);
+        let value = self.send(request).await?;
         let threads = &value["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"];
         Ok(items(threads).iter().flat_map(thread_feedback).collect())
     }
@@ -1072,9 +967,9 @@ impl GitHub {
             return Ok(Vec::new());
         }
         let runs = self
-            .get(&[&format!(
+            .get(Request::get(format!(
                 "repos/{repo}/commits/{sha}/check-runs?per_page=100"
-            )])
+            )))
             .await?;
         Ok(items(&runs["check_runs"])
             .iter()
