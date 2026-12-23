@@ -563,7 +563,11 @@ newest unfinished ticket of an item.
 A ticket's goal (implement or analyze) is stored once, as the tag of its
 payload (`TicketData`), which holds the fields only that goal uses:
 `ImplementationData` keeps the adoption mode, the pull request awaiting a
-mode and the one a takeover supersedes. `Ticket::goal()` reads it.
+mode and the one a takeover supersedes. `Ticket::goal()` reads it. The
+migration that moved these fields (`TICKET_DATA`) has no way back: a binary
+that predates it reads the adoption fields as unset and every ticket as an
+implementation, so back up `amaru.db` before upgrading if a downgrade may be
+needed.
 
 An issue claimed for analysis (`intake.analyze_label` or `--analyze`) takes
 `PREPARING -> ANALYZING -> DONE`: the agent writes `.amaru/analysis.md`,
