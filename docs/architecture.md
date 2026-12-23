@@ -437,9 +437,9 @@ from a terminal state builds it again before its worktree is made, and
 rebases its branch `--onto` the new tip from the old one at once. Parents that conflict with each other leave a ticket without
 a worktree `WAITING`, and a published one with its pull request as it is and
 a `STACK_CONFLICT` event; neither is tried again until one of their tips
-moves, and no agent turn is spent on such a conflict. The refresh in review
-is for the built-in pipeline only: a workflow-driven ticket is stacked when
-it is prepared, but its run decides when it publishes again.
+moves, and no agent turn is spent on such a conflict. A workflow-driven
+ticket is stacked the same way when it is prepared, and its step that waits
+for the review runs the same refresh (see "Workflows").
 
 Takeover works on a bot-owned branch and opens its own pull request. Its
 body supersedes the original (`Ticket::supersedes`); a takeover that came
