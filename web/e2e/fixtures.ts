@@ -438,6 +438,19 @@ const workflows: Workflow[] = [
     updated_at: at(60 * 24 * 30),
   },
   {
+    id: 'builtin_analysis',
+    repo: '',
+    name: 'Analysis',
+    description:
+      'Analyze the issue and post the analysis on it. No code changes and no pull request.',
+    builtin: true,
+    archived: false,
+    published: 1,
+    draft: null,
+    created_at: at(60 * 24 * 30),
+    updated_at: at(60 * 24 * 30),
+  },
+  {
     id: 'review-then-ship',
     repo: REPO,
     name: 'Review then ship',
@@ -893,7 +906,7 @@ export type Answer = unknown | ((url: URL) => unknown)
 
 // The "Review then ship" workflow open in the designer: the run's graph as its draft.
 const workflowDetail: WorkflowDetail = {
-  workflow: workflows[1]!,
+  workflow: workflows[2]!,
   versions: [3, 4].map((version) => ({
     workflow_id: 'review-then-ship',
     version,

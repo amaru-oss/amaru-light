@@ -160,11 +160,19 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
   )
 }
 
+/** Whose session an implement or analyze step runs in. */
+function sessionOf(node: WorkflowNode) {
+  return node.kind === 'system' && node.action === 'analyze'
+    ? "The ticket's session, or one of its own when the workflow also changes code"
+    : "The ticket's session"
+}
+
 /** Every attempt of this visit, newest first, with why one did not count. */
 function Attempts({ attempts, node }: { attempts: StepRun[]; node: WorkflowNode }) {
-  // An implement step takes an agent turn too, with the ticket agent's settings.
-  const implement = node.kind === 'system' && node.action === 'implement'
-  const turn: Partial<AgentNode> | null = node.kind === 'agent' ? node : implement ? {} : null
+  // Implement and analyze steps take an agent turn too, with the ticket agent's settings.
+  const builtIn =
+    node.kind === 'system' && (node.action === 'implement' || node.action === 'analyze')
+  const turn: Partial<AgentNode> | null = node.kind === 'agent' ? node : builtIn ? {} : null
   return (
     <>
       <ol className="flex flex-col gap-2">
@@ -190,8 +198,8 @@ function Attempts({ attempts, node }: { attempts: StepRun[]; node: WorkflowNode 
           <KeyValue label="Session">
             {turn.session === 'fresh'
               ? 'A fresh session: the agent sees only its contract'
-              : implement
-                ? "The ticket's session"
+              : builtIn
+                ? sessionOf(node)
                 : "Continued the ticket's session"}
           </KeyValue>
           <KeyValue label="Timeout">

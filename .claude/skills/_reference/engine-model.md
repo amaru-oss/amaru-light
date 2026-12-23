@@ -46,9 +46,9 @@ a condition over earlier outputs: either a `when` predicate
 CEL string, evaluated, not arbitrary code); the one edge without `when` or
 `cel` is the default.
 
-System actions (`SystemAction`): `implement`, `run_checks`, `self_review`,
-`publish`, `await_review`, `address_review`, `post_analysis`. `implement` is an
-agent turn (`NodeKind::is_agent_turn`) with the built-in prompts. `publish`,
+System actions (`SystemAction`): `implement`, `analyze`, `run_checks`, `self_review`,
+`publish`, `await_review`, `address_review`, `post_analysis`. `implement` and
+`analyze` are agent turns (`NodeKind::is_agent_turn`) with the built-in prompts. `publish`,
 `await_review` and `address_review` touch the pull request and may never sit
 on a parallel branch (`is_exclusive`). What a system action reports to
 conditions is `SystemAction::outputs`.

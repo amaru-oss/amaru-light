@@ -50,6 +50,7 @@ enum Flow {
 const fn mirror(action: SystemAction) -> State {
     match action {
         SystemAction::Implement => State::Implementing,
+        SystemAction::Analyze => State::Analyzing,
         SystemAction::RunChecks => State::Checking,
         SystemAction::SelfReview => State::SelfReview,
         SystemAction::Publish | SystemAction::PostAnalysis => State::Publishing,
@@ -507,7 +508,7 @@ impl Job<'_> {
     }
 
     /// The agent that works on a step: an agent step's own, else the ticket's
-    /// implement agent. None for a step the daemon runs itself.
+    /// agent for that work. None for a step the daemon runs itself.
     fn step_agent(&self, node: &Node) -> Result<Option<String>> {
         match &node.kind {
             NodeKind::Agent(a) if !a.agent.is_empty() => Ok(Some(a.agent.clone())),
@@ -515,6 +516,7 @@ impl Job<'_> {
             NodeKind::System(s) if s.action == SystemAction::Implement => {
                 self.phase_agent(super::Phase::Implement).map(Some)
             }
+            NodeKind::System(s) if s.action == SystemAction::Analyze => self.agent().map(Some),
             _ => Ok(None),
         }
     }

@@ -3,6 +3,7 @@
 use super::{
     Brief, Job, Phase, StepEnd, WORKING_LABEL, blocked, try_label, turn::Session, turn::as_refs,
 };
+use crate::workflow::{model::Graph, plan::RunStatus, records::Run};
 use crate::{
     checks::{self, Progress},
     contract::Status,
@@ -27,12 +28,10 @@ impl Job<'_> {
         if !issue.open {
             return Ok(State::Cancelled);
         }
-        self.choose_goal(&issue.labels);
+        let analyzes = self.choose_goal(&issue.labels)?;
         // An analysis changes no code, so a pull request does not stand in
         // its way; any other claim, manual or autonomous, adopts it.
-        if self.ticket.goal != Goal::Analyze
-            && let Some(state) = self.try_adopt_existing(number).await?
-        {
+        if !analyzes && let Some(state) = self.try_adopt_existing(number).await? {
             return Ok(state);
         }
         self.ticket.title = issue.title;
@@ -46,6 +45,10 @@ impl Job<'_> {
             return Ok(State::Waiting);
         }
         self.choose_base(&issue.blocked_by)?;
+        // Not before: the mapping may change while the ticket waits.
+        if analyzes {
+            self.ticket.goal = Goal::Analyze;
+        }
         self.start_mapped(&issue.labels)?;
         try_label(self.svc, &mut self.ticket, WORKING_LABEL).await;
         self.announce_issue(&repo, number).await?;
@@ -234,26 +237,48 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// Analyze the issue instead of implementing it, when its labels say so.
-    fn choose_goal(&mut self, labels: &[String]) {
+    /// Whether to analyze the issue instead of implementing it: it was claimed
+    /// for that, its labels say so, or its workflow does nothing else.
+    fn choose_goal(&mut self, labels: &[String]) -> Result<bool> {
         let label = self.project.intake.analyze_label.as_deref();
         if label.is_some_and(|a| labels.iter().any(|l| l.eq_ignore_ascii_case(a))) {
             self.ticket.goal = Goal::Analyze;
         }
+        let graph = match self.last_run()? {
+            Some(run) => Some(super::run_graph(self.svc, &run)?),
+            None => self.mapped_graph(labels)?,
+        };
+        Ok(self.ticket.goal == Goal::Analyze || graph.is_some_and(|g| g.only_analyzes()))
     }
 
-    /// Start the workflow the project maps to the issue's labels, once.
-    fn start_mapped(&self, labels: &[String]) -> Result<()> {
-        let store = &self.svc.store;
+    fn last_run(&self) -> Result<Option<Run>> {
         let query = crate::db::RunQuery {
             ticket: Some(self.ticket.id),
             limit: 1,
             ..crate::db::RunQuery::default()
         };
-        if self.ticket.goal != Goal::Implement || store.runs(&query)?.1 > 0 {
+        Ok(self.svc.store.runs(&query)?.0.pop())
+    }
+
+    fn mapped_graph(&self, labels: &[String]) -> Result<Option<Graph>> {
+        self.svc.store.mapped_graph(&self.ticket.repo, labels)
+    }
+
+    /// Start the workflow the project maps to the issue's labels, once. A
+    /// ticket claimed for analysis takes only one that does nothing else. A
+    /// ticket that was done and is opened again starts its workflow anew.
+    fn start_mapped(&self, labels: &[String]) -> Result<()> {
+        if let Some(last) = self.last_run()? {
+            if last.status == RunStatus::Succeeded {
+                self.start_run(&last.workflow_id)?;
+            }
             return Ok(());
         }
-        if let Some(workflow) = store.workflow_for(&self.ticket.repo, labels)? {
+        let fits = self.ticket.goal == Goal::Implement
+            || self
+                .mapped_graph(labels)?
+                .is_some_and(|g| g.only_analyzes());
+        if fits && let Some(workflow) = self.svc.store.workflow_for(&self.ticket.repo, labels)? {
             self.start_run(&workflow)?;
         }
         Ok(())

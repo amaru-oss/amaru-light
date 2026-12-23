@@ -189,6 +189,11 @@ impl Job<'_> {
             }
         }
         self.save()?;
+        self.verdict(report, challenges).await
+    }
+
+    /// An error when the report's status stops the ticket.
+    pub(super) async fn verdict(&self, report: Report, challenges: u32) -> Result<()> {
         match report.status {
             Status::Done => Ok(()),
             Status::Blocked => Err(blocked(reason(&report, challenges))),

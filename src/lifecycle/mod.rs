@@ -712,7 +712,11 @@ impl<'a> Job<'a> {
         let end = match self.ticket.state {
             State::Queued => return self.prepare().await,
             State::Preparing => return self.create_worktree().await,
-            State::Analyzing => return Box::pin(self.analyze()).await,
+            State::Analyzing => {
+                Box::pin(self.analyze("")).await?;
+                release(self.svc, &mut self.ticket).await?;
+                return Ok(State::Done);
+            }
             State::Implementing => Box::pin(self.implement(&Brief::default())).await?,
             State::Checking => Box::pin(self.check()).await?,
             State::SelfReview => Box::pin(self.self_review()).await?,

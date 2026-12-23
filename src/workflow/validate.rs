@@ -235,7 +235,7 @@ fn kind_edges(graph: &Graph, node: &Node, all: usize, completed: usize) -> Vec<I
     issues
 }
 
-/// Handovers go to agent and implement steps; only conditions have conditions.
+/// Handovers go to steps that take an agent turn; only conditions have conditions.
 fn edge_kinds(graph: &Graph, node: &Node) -> Vec<Issue> {
     let mut issues = Vec::new();
     for e in graph.outgoing(&node.id) {
@@ -243,7 +243,7 @@ fn edge_kinds(graph: &Graph, node: &Node) -> Vec<Issue> {
         if e.on == EdgeOn::Handover && !to_agent {
             issues.push(Issue::edge(
                 &e.id,
-                "Work can only be handed to an agent step or an implement step.",
+                "Work can only be handed to an agent, implement or analyze step.",
             ));
         }
         if has_condition(e) && !matches!(node.kind, NodeKind::Condition) {

@@ -187,6 +187,29 @@ pub fn adopt_graph() -> Graph {
     }
 }
 
+/// Not a slug, so that no workflow a person already named "Analysis" has it.
+pub const ANALYSIS_ID: &str = "builtin_analysis";
+pub const ANALYSIS_NAME: &str = "Analysis";
+pub const ANALYSIS_DESCRIPTION: &str =
+    "Analyze the issue and post the analysis on it. No code changes and no pull request.";
+
+/// The built-in Analysis workflow: one agent turn whose analysis is posted on
+/// the issue, as for an issue claimed for analysis.
+pub fn analysis_graph() -> Graph {
+    let done = NodeKind::Terminal(TerminalStep {
+        result: TerminalResult::Success,
+    });
+    let mut analyze = node("analyze", "Analyze", system(SystemAction::Analyze, None));
+    let mut done = node("done", "Done", done);
+    analyze.position = Position { x: 0.0, y: 0.0 };
+    done.position = Position { x: 300.0, y: 0.0 };
+    Graph {
+        start: "analyze".into(),
+        nodes: vec![analyze, done],
+        edges: vec![edge("analyze", "done", None)],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +228,14 @@ mod tests {
         let step = &graph["nodes"][0];
         assert_eq!(step["action"], "implement");
         assert!(step.get("contract").is_none(), "{step}");
+    }
+
+    #[test]
+    fn the_analysis_workflow_is_valid() {
+        assert_eq!(validate(&analysis_graph(), &|_| true), vec![]);
+        assert!(analysis_graph().only_analyzes());
+        assert!(!default_graph().only_analyzes());
+        assert!(!adopt_graph().only_analyzes());
     }
 
     #[test]

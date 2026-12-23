@@ -77,6 +77,26 @@ pub enum NodeKind {
     Terminal(TerminalStep),
 }
 
+impl Graph {
+    /// Whether all the work of the workflow is analyzing the issue: it changes
+    /// no code, so its tickets are analysis tickets.
+    pub fn only_analyzes(&self) -> bool {
+        let action = |n: &Node| match &n.kind {
+            NodeKind::System(s) => Some(s.action),
+            _ => None,
+        };
+        let changes = |n: &Node| match &n.kind {
+            NodeKind::Agent(_) => true,
+            NodeKind::System(s) => s.action != SystemAction::Analyze,
+            _ => false,
+        };
+        self.nodes
+            .iter()
+            .any(|n| action(n) == Some(SystemAction::Analyze))
+            && !self.nodes.iter().any(changes)
+    }
+}
+
 impl NodeKind {
     pub const fn name(&self) -> &'static str {
         match self {
@@ -94,7 +114,7 @@ impl NodeKind {
     pub const fn is_agent_turn(&self) -> bool {
         match self {
             Self::Agent(_) => true,
-            Self::System(s) => matches!(s.action, SystemAction::Implement),
+            Self::System(s) => matches!(s.action, SystemAction::Implement | SystemAction::Analyze),
             _ => false,
         }
     }
@@ -242,6 +262,9 @@ pub enum SystemAction {
     AddressReview,
     /// Post the agent's analysis on the issue.
     PostAnalysis,
+    /// Have the ticket's agent analyze the issue without changing code, and
+    /// post what it wrote on the issue, as an analysis ticket does.
+    Analyze,
 }
 
 impl SystemAction {

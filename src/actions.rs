@@ -728,6 +728,9 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
         bail!("ticket {id} analyzes its issue: it has no branch to publish");
     }
     let from = ticket.blocked_from;
+    if from == Some(State::Analyzing) {
+        bail!("ticket {id} stopped at a step that analyzes its issue: unblock it to go on");
+    }
     let publishable = matches!(
         from,
         Some(State::Implementing | State::Checking | State::SelfReview | State::Publishing)

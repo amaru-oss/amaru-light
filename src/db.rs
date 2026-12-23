@@ -548,6 +548,28 @@ impl Store {
         })
     }
 
+    /// Whether a ticket for the item ran `workflow` to its end and is done
+    /// without a pull request.
+    pub fn ended_without_pr(
+        &self,
+        repo: &str,
+        kind: &Kind,
+        number: u64,
+        workflow: &str,
+    ) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM tickets t JOIN workflow_runs r ON r.ticket_id = t.id
+                 WHERE t.repo = ?1 COLLATE NOCASE AND (t.kind = ?2 OR t.kind IS NULL)
+                 AND t.number = ?3 AND t.state = ?4
+                 AND json_extract(t.data, '$.pr_number') IS NULL
+                 AND r.status = 'succeeded' AND r.workflow_id = ?5)",
+                params![repo, kind.name(), number, State::Done.as_str(), workflow],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     /// Whether the ticket that owns `branch` merged: a DONE ticket has this
     /// branch and no unfinished one does. Identifies the specific parent a
     /// stacked branch sits on, so a sibling ticket for the same issue (a

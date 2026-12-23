@@ -8,6 +8,7 @@ export type FieldType = 'text' | 'number' | 'boolean' | 'choice'
 export type SessionMode = 'continue' | 'fresh'
 export type SystemAction =
   | 'implement'
+  | 'analyze'
   | 'run_checks'
   | 'self_review'
   | 'publish'
