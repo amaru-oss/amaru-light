@@ -7,10 +7,11 @@
     clippy::disallowed_methods
 )]
 
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU16, Ordering};
 
 const TOKEN: &str = "bot-token-0123456789";
 
@@ -27,7 +28,10 @@ impl Fake {
         std::fs::create_dir_all(dir.path().join("containers")).unwrap();
         let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake/podman");
         for runtime in runtimes {
-            std::fs::copy(&fake, bin.join(runtime)).unwrap();
+            // A link, not a copy: a process another test starts meanwhile
+            // would hold the copy open for writing, and running it would
+            // fail with "Text file busy".
+            std::os::unix::fs::symlink(&fake, bin.join(runtime)).unwrap();
         }
         // Only the tools the fake needs, so that a real runtime is never found.
         for tool in ["sh", "awk", "rm", "basename"] {
@@ -100,16 +104,23 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
 
-/// A port where it and the next two are free; the middle one is then held,
-/// so the second bot must skip it.
+/// The ports one call of `ports` keeps for its test: its bots' web ports and
+/// the Wanaku ones, 100 above them.
+const PORT_BLOCK: u16 = 200;
+/// The next block. Below the ports the system picks by itself.
+static NEXT_BLOCK: AtomicU16 = AtomicU16::new(20_000);
+
+/// A port where it and the next two are free, and so are their Wanaku ports;
+/// the middle one is then held, so the second bot must skip it. No two calls
+/// return ports of the same block: amaru-bot binds a port to see if it is
+/// free, so tests sharing one would now and then find it in use.
 fn ports() -> (u16, TcpListener) {
-    // Start somewhere the system picks, so that tests running at the same
-    // time do not try the same ports.
-    for _ in 0..100 {
-        let any = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let first = any.local_addr().unwrap().port().min(u16::MAX - 3);
-        drop(any);
-        let all_free = (first..first + 3).all(|p| TcpListener::bind(("127.0.0.1", p)).is_ok());
+    // Not by binding the port: a process another test starts meanwhile would
+    // inherit the socket and keep the port in use for a moment longer.
+    let free = |port: u16| TcpStream::connect(("127.0.0.1", port)).is_err();
+    for _ in 0..50 {
+        let first = NEXT_BLOCK.fetch_add(PORT_BLOCK, Ordering::Relaxed) + 1;
+        let all_free = (first - 1..first + 3).all(|p| free(p) && free(p + 100));
         if all_free && let Ok(held) = TcpListener::bind(("127.0.0.1", first + 1)) {
             return (first, held);
         }
@@ -138,7 +149,8 @@ fn started(fake: &Fake, args: &[&str]) -> String {
 #[test]
 fn run_without_a_token_fails() {
     let fake = Fake::new(&["podman"]);
-    fake.config("image = x/{bot}\n");
+    let port = ports().0;
+    fake.config(&format!("image = x/{{bot}}\nfirst_port = {port}\n"));
     assert!(
         fake.fails(&["run", "saci"])
             .contains("no GitHub token for saci")
@@ -549,29 +561,27 @@ fn run_sets_the_config_files_variables_in_the_container() {
 #[test]
 fn run_refuses_a_bad_variable() {
     let fake = Fake::new(&["podman"]);
-    fake.config(&format!(
-        "gh_token = {TOKEN}\nimage = x/{{bot}}\nenv.GH_TOKEN.value = other\n"
-    ));
+    // Not the default port: another test may be trying it at the same time,
+    // and this bot would then find its own port in use.
+    let port = ports().0;
+    let start = format!("gh_token = {TOKEN}\nimage = x/{{bot}}\nfirst_port = {port}\n");
+    fake.config(&format!("{start}env.GH_TOKEN.value = other\n"));
     let error = fake.fails(&["run", "saci"]);
     assert!(
         error.contains("env.GH_TOKEN: set gh_token instead"),
         "{error}"
     );
-    fake.config(&format!(
-        "gh_token = {TOKEN}\nimage = x/{{bot}}\nenv.LLM-KEY.value = x\n"
-    ));
-    assert!(fake.fails(&["run", "saci"]).contains("not a variable name"));
-    fake.config(&format!(
-        "gh_token = {TOKEN}\nimage = x/{{bot}}\nenv.KEY.value = x\nenv.KEY.vlaue = y\n"
-    ));
+    fake.config(&format!("{start}env.LLM-KEY.value = x\n"));
+    let error = fake.fails(&["run", "saci"]);
+    assert!(error.contains("not a variable name"), "{error}");
+    fake.config(&format!("{start}env.KEY.value = x\nenv.KEY.vlaue = y\n"));
     let error = fake.fails(&["run", "saci"]);
     assert!(
         error.contains("env.KEY.vlaue: 'vlaue' is not a source"),
         "{error}"
     );
-    fake.config(&format!(
-        "gh_token = {TOKEN}\nimage = x/{{bot}}\nenv.KEY.command = true\n"
-    ));
-    assert!(fake.fails(&["run", "saci"]).contains("env.KEY is empty"));
+    fake.config(&format!("{start}env.KEY.command = true\n"));
+    let error = fake.fails(&["run", "saci"]);
+    assert!(error.contains("env.KEY is empty"), "{error}");
     assert!(!fake.read("argv").contains("run --rm"));
 }
