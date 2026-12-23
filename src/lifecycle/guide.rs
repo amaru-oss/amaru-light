@@ -65,10 +65,8 @@ impl Job<'_> {
     /// Give the agent the operator's guidance, when there is some it can
     /// act on in the ticket's state: one turn in its session. `None` when
     /// there was none to give. The workflow engine calls this before a
-    /// system step's own work; the classic lifecycle makes the same check
-    /// and turn in `Job::drive`, in place of the state's step. `notes` goes
-    /// on the end of the prompt: what an implement step, whose turn this is,
-    /// adds to it.
+    /// system step's own work. `notes` goes on the end of the prompt: what an
+    /// implement step, whose turn this is, adds to it.
     pub(super) async fn guide(&mut self, notes: &str) -> Result<Option<StepEnd>> {
         if !self.wants_guidance_turn()? {
             return Ok(None);

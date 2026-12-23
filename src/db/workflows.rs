@@ -446,8 +446,8 @@ impl Store {
     }
 
     /// The workflow that runs an issue with these labels: the first label
-    /// with a mapping, else the project's default. `None` keeps the
-    /// built-in pipeline.
+    /// with a mapping, else the project's default. `None` means
+    /// the built-in one that fits the ticket, Default or Analysis.
     pub fn workflow_for(&self, repo: &str, labels: &[String]) -> Result<Option<String>> {
         let mappings = self.mappings(repo)?;
         let labelled = labels.iter().find_map(|l| {

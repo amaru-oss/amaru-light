@@ -3,6 +3,7 @@ import type { AgentNode, Graph, StepRun, SystemNode } from './api/workflow-types
 import {
   conditionPaths,
   edgeLabel,
+  fallbackOf,
   freshId,
   fromFlow,
   issuesBy,
@@ -183,6 +184,14 @@ describe('conditions', () => {
     expect(edgeLabel({ id: 'e', from: 'a', to: 'b', cel: 'a.x == true', label: 'custom' })).toBe(
       'custom',
     )
+  })
+})
+
+describe('fallbackOf', () => {
+  it('is the mapping without a label, else the built-in Default', () => {
+    const bug = { label: 'bug', workflow_id: 'triage' }
+    expect(fallbackOf([bug])).toBe('default')
+    expect(fallbackOf([bug, { label: '', workflow_id: 'plan-first' }])).toBe('plan-first')
   })
 })
 

@@ -429,7 +429,8 @@ const workflows: Workflow[] = [
     id: 'default',
     repo: '',
     name: 'Default',
-    description: 'The built-in pipeline: implement, checks, self review, publish, review.',
+    description:
+      'Implement the issue, run the checks, open a pull request and follow its review: what Amaru runs for an issue that no label maps to another workflow.',
     builtin: true,
     archived: false,
     published: 1,

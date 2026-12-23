@@ -125,6 +125,11 @@ const SCREENS: Screen[] = [
     path: '/#/projects/acme/widgets/workflows/wf-review',
     setup: openImplementStep,
   },
+  {
+    name: 'workflow-labels',
+    path: '/#/projects/acme/widgets/workflows',
+    setup: openLabels,
+  },
 ]
 
 interface Screen {
@@ -158,6 +163,12 @@ async function openClaimDialog(page: Page, reference: string) {
 async function openImplementStep(page: Page) {
   await page.locator('.react-flow__node[data-id="fix"]').click()
   await page.getByRole('textbox', { name: 'Scope' }).waitFor()
+}
+
+/** Open the dialog that maps labels to workflows, with a new row. */
+async function openLabels(page: Page) {
+  await page.getByRole('button', { name: 'Labels' }).click()
+  await page.getByRole('button', { name: 'Add a label' }).click()
 }
 
 /** Open the drawer of the condition branch that uses a CEL expression. */

@@ -3,7 +3,7 @@
 use super::{
     Brief, Job, Phase, StepEnd, WORKING_LABEL, blocked, try_label, turn::Session, turn::as_refs,
 };
-use crate::workflow::{model::Graph, plan::RunStatus, records::Run};
+use crate::workflow::{builtin, model::Graph, plan::RunStatus, records::Run};
 use crate::{
     checks::{self, Progress},
     contract::Status,
@@ -264,23 +264,35 @@ impl Job<'_> {
         self.svc.store.mapped_graph(&self.ticket.repo, labels)
     }
 
-    /// Start the workflow the project maps to the issue's labels, once. A
-    /// ticket claimed for analysis takes only one that does nothing else. A
-    /// ticket that was done and is opened again starts its workflow anew.
+    /// Start the workflow the project maps to the issue's labels, once, or the
+    /// Default one. A ticket claimed for analysis takes only one that does
+    /// nothing else, or the built-in Analysis. A ticket that was done and is
+    /// opened again starts its workflow anew. One whose issue was labelled for
+    /// analysis after its run ended does not go on with a workflow that changes
+    /// code.
     fn start_mapped(&self, labels: &[String]) -> Result<()> {
         if let Some(last) = self.last_run()? {
             if last.status == RunStatus::Succeeded {
                 self.start_run(&last.workflow_id)?;
+                return Ok(());
             }
-            return Ok(());
+            let goes_on = last.status.is_active()
+                || self.ticket.goal == Goal::Implement
+                || super::run_graph(self.svc, &last)?.only_analyzes();
+            if goes_on {
+                return Ok(());
+            }
         }
         let fits = self.ticket.goal == Goal::Implement
             || self
                 .mapped_graph(labels)?
                 .is_some_and(|g| g.only_analyzes());
-        if fits && let Some(workflow) = self.svc.store.workflow_for(&self.ticket.repo, labels)? {
-            self.start_run(&workflow)?;
-        }
+        let mapped = self.svc.store.workflow_for(&self.ticket.repo, labels)?;
+        let built_in = match self.ticket.goal {
+            Goal::Implement => builtin::DEFAULT_ID,
+            Goal::Analyze => builtin::ANALYSIS_ID,
+        };
+        self.start_run(mapped.as_deref().filter(|_| fits).unwrap_or(built_in))?;
         Ok(())
     }
 

@@ -663,33 +663,37 @@ at publish rather than failing a run into the default branch.
 - **Versions.** Edits make a draft; publishing checks it
   (`src/workflow/validate.rs`) and freezes it. A run pins the version it
   started with, so later edits never change it.
-- **Runs are ticket-bound.** An issue's first label with a mapping picks
-  the workflow, else the project's default mapping; with no mapping the
-  ticket takes the built-in pipeline above. A run can also start from
-  the web page. A ticket that was done and is opened again gets a new run of
-  its workflow. So does a retried or reopened ticket whose run ended without
-  success, and that run starts at the step that matches the state the ticket
-  goes on in (`src/lifecycle/graph/entry.rs`): one reopened by guidance with a
-  pull request at `address_review`, one that was blocked on its checks at
-  `run_checks`. It starts at the workflow's first step instead when the ticket
-  goes on in `QUEUED` or `IMPLEMENTING`, when the earlier runs did not come that
-  far, when an approval before that step was not given or is asked in each
-  review round, when a newer version has a step before it that did not run, or
-  when a later step reads what an earlier one reported
-  (`src/workflow/entry.rs`). The built-in Default workflow
-  (`src/workflow/builtin.rs`) reproduces that pipeline as a graph. The built-in Adopt workflow does
-  the same for adopted PRs: it runs `run_checks`, review and publish steps,
-  skipping `implement` and `self_review` since the code already exists.
-  The built-in Analysis workflow is one `analyze` step, which posts the
-  analysis itself (`post_analysis` is for a workflow whose own agent step
-  wrote it). A ticket whose workflow does nothing else
+- **Runs are ticket-bound.** An issue's first label with a mapping picks the
+  workflow, else the project's default mapping, else the built-in Default
+  workflow (Analysis for a ticket claimed for analysis, Adopt for an adopted
+  pull request). So every ticket has a run once it is prepared. A run can also
+  start from the web page. A ticket that was done and is opened again gets a
+  new run of its workflow. So does a retried or reopened ticket whose run ended
+  without success, and that run starts at the step that matches the state the
+  ticket goes on in (`src/lifecycle/graph/entry.rs`): one reopened by guidance
+  with a pull request at `address_review`, one that was blocked on its checks
+  at `run_checks`. It starts at the workflow's first step instead when the
+  ticket goes on in `QUEUED` or `IMPLEMENTING`, when the earlier runs did not
+  come that far, when an approval before that step was not given or is asked in
+  each review round, when a newer version has a step before it that did not
+  run, or when a later step reads what an earlier one reported
+  (`src/workflow/entry.rs`). A ticket that an older daemon ran without a
+  workflow gets its first run the next time it has work to do, at the step of
+  the built-in workflow that matches its state. One that waits for its review
+  gets it when there is feedback, at `address_review`. The built-in Default
+  workflow (`src/workflow/builtin.rs`) is the lifecycle above as a graph. The
+  built-in Adopt workflow is the same for adopted PRs: it runs `run_checks`,
+  review and publish steps, skipping `implement` and `self_review` since the
+  code already exists. The built-in Analysis workflow is one `analyze` step,
+  which posts the analysis itself (`post_analysis` is for a workflow whose own
+  agent step wrote it). A ticket whose workflow does nothing else
   (`Graph::only_analyzes`) is an analysis ticket, as one claimed for analysis
   is. A ticket claimed for analysis takes a mapping only to such a workflow,
-  and otherwise runs without one. Nothing closes an issue whose
+  and otherwise runs the built-in Analysis. Nothing closes an issue whose
   workflow ended without a pull request, so it is not claimed again while it
-  maps to that workflow (`src/scheduler/intake.rs`). In a workflow that also changes code, the
-  `analyze` step has a session of its own and leaves the ticket's report on
-  the change alone.
+  maps to that workflow (`src/scheduler/intake.rs`). In a workflow that also
+  changes code, the `analyze` step has a session of its own and leaves the
+  ticket's report on the change alone.
 - **Built-in workflows follow the build.** One whose id a person's workflow
   already has is left out. When it starts, the daemon
   compares each built-in workflow's newest published version with its own
@@ -707,28 +711,27 @@ at publish rather than failing a run into the default branch.
   runs them in the ticket's job, so steps on parallel branches run one at
   a time and a restart runs an interrupted step again. Each transition is
   one transaction.
-- **One set of step bodies.** The implement, checks, self review, publish
-  and address review steps (`src/lifecycle/steps.rs`, `review.rs`) return a
+- **One set of step bodies.** The implement, checks, self review, publish and
+  address review steps (`src/lifecycle/steps.rs`, `review.rs`) return a
   `StepEnd` (checks passed, review passed, branch changed, fix needs a slot,
-  published, no feedback), never a next state. The built-in pipeline turns
-  it into the ticket's next state (`Job::next_state`); system steps turn
-  it into their outcome (`src/lifecycle/graph/system.rs`). The operator's
-  guidance is one check and one turn (`src/lifecycle/guide.rs`): system steps
-  call them through `Job::guide`, the built-in pipeline in `Job::drive`. On
-  an implement step that already began, that turn is the step's own; when
-  it starts from the issue the guidance goes into the prompt. An implement
-  step (`Implement issue` in the designer) has no full contract, only an
-  optional scope, constraints and criteria, which can name earlier outputs
-  as an agent step's contract does. It sends the built-in prompts, with
-  those, what earlier steps reported or handed over and what people
-  answered, and later steps read what it reported. It continues
-  from where it stopped when that was the agent's last step in the run, or in
-  the run before it when no agent worked in this one yet. Otherwise it starts
-  from the issue. A self review or publish step whose branch the
-  agent changed (guidance, review findings, a rebase) runs the checks again
-  before it goes on, in `CHECKING`. `Ticket::recheck` remembers that it must,
-  so a step that gave its slot back, was unblocked or restarted never pushes
-  that change unchecked.
+  published, no feedback), never a next state: system steps turn it into their
+  outcome (`src/lifecycle/graph/system.rs`). The operator's guidance is one
+  check and one turn (`src/lifecycle/guide.rs`): system steps call them through
+  `Job::guide`. The older path without a workflow (`Job::step`,
+  `Job::next_state`) now only prepares the ticket; the rest of it is unused and
+  will be removed. On an implement step that already began, that turn is the
+  step's own; when it starts from the issue the guidance goes into the prompt.
+  An implement step (`Implement issue` in the designer) has no full contract,
+  only an optional scope, constraints and criteria, which can name earlier
+  outputs as an agent step's contract does. It sends the built-in prompts, with
+  those, what earlier steps reported or handed over and what people answered,
+  and later steps read what it reported. It continues from where it stopped
+  when that was the agent's last step in the run, or in the run before it when
+  no agent worked in this one yet. Otherwise it starts from the issue. A self
+  review or publish step whose branch the agent changed (guidance, review
+  findings, a rebase) runs the checks again before it goes on, in `CHECKING`.
+  `Ticket::recheck` remembers that it must, so a step that gave its slot back,
+  was unblocked or restarted never pushes that change unchecked.
 - **A stacked branch follows its base during the review wait.** When the base
   moved or merged, the poll puts the ticket in `PUBLISHING` and records that
   the branch owes a refresh (`Ticket::refresh`). The step that waits for the
@@ -753,14 +756,13 @@ at publish rather than failing a run into the default branch.
   completed step counts as complete. The implement step sets it from its own
   report; the other built-in turns, such as a check fix, only lift it for
   later steps. After the last agent step, what such a turn reports still
-  decides the pull request's wording, as in the built-in pipeline.
+  decides the pull request's wording.
 - **People step in through requests.** An approval, a form, an agent's
   essential question or a stopped step opens an intervention: the ticket
   blocks with its reason on the issue, and the answer on the web page
   resumes the run (`src/lifecycle/graph/human.rs`). The blocked
-  ticket records the state of the step that waits (`blocked_from`), as the
-  built-in pipeline records its own, so skipping the checks works on both.
-  An approval or a form with required fields is answered only there: guidance, a reviewer's
+  ticket records the state of the step that waits (`blocked_from`), so that
+  skipping the checks works. An approval or a form with required fields is answered only there: guidance, a reviewer's
   comment, `amaru unblock` or removing the label never approve it, and
   guidance given meanwhile waits for the next agent step. This holds while
   the run is suspended for such requests only; a ticket blocked for
