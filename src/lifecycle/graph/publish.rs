@@ -9,7 +9,7 @@ use crate::{
     lifecycle::Services,
     ticket::{Recheck, Ticket},
     workflow::{
-        model::{EdgeOn, Graph, Node, NodeKind, SystemAction},
+        model::{AgentStep, Edge, EdgeOn, Graph, Node, NodeKind, SystemAction},
         plan::{Advance, Outcome, OutcomeKind, StepStatus},
         records::{Run, StepRun},
     },
@@ -23,8 +23,8 @@ use serde_json::json;
 /// turn or an answer. A ticket no workflow drives stays as it is.
 ///
 /// The agent did not say that this work is ready, so the branch owes a check
-/// run, also in a workflow without a checks step. The caller saves the ticket.
-pub fn publish_stopped(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> {
+/// run, also in a workflow without a checks step.
+pub async fn publish_stopped(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> {
     let Some(run) = svc.store.active_run(ticket.id)? else {
         return refuse_ended(svc, ticket.id);
     };
@@ -35,18 +35,40 @@ pub fn publish_stopped(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<
         .node(&stopped.node)
         .with_context(|| format!("no step {} in the workflow", stopped.node))?;
     match &node.kind {
-        NodeKind::Agent(_) => {
+        NodeKind::Agent(spec) => {
             let outcome = taken_as_done(stopped);
             let next = follow(&graph, &steps, &stopped.plan(), &outcome);
             check_next(&graph, node, &next)?;
-            count_as_done(svc, &run, stopped, (&outcome, &next), by)?;
+            check_outputs(&graph, node, spec, &outcome)?;
+            check_work(svc, ticket).await?;
+            // Saved before the run moves on: were the daemon to stop in between,
+            // the branch would be pushed without the check run it owes.
             ticket.recheck = Recheck::Due;
-            Ok(())
+            svc.store.save(ticket)?;
+            count_as_done(svc, &run, stopped, (&outcome, &next), by)
         }
         // Unblocking the ticket runs it again.
         NodeKind::System(_) => check_way(&graph, node, &[&node.id]),
         _ => bail!("the workflow waits for an answer at step {}", node.name),
     }
+}
+
+/// The branch has work on it. Without any, the stopped step would count as done
+/// and unblocking the ticket could never give the agent another turn at it.
+async fn check_work(svc: &Services, ticket: &Ticket) -> Result<()> {
+    let (Some(worktree), Some(base)) = (&ticket.worktree, ticket.base_ref()) else {
+        return Ok(());
+    };
+    if ticket.pr_number.is_some() || !worktree.exists() {
+        return Ok(());
+    }
+    if !svc.workspace.has_work(worktree, &base).await? {
+        bail!(
+            "the agent changed nothing on the branch of ticket {}: there is nothing to publish",
+            ticket.id
+        );
+    }
+    Ok(())
 }
 
 /// A run that ended starts again from its first step, which needs the agent.
@@ -131,31 +153,95 @@ fn check_next(graph: &Graph, stopped: &Node, next: &Advance) -> Result<()> {
     check_way(graph, stopped, &ids)
 }
 
-/// A publish step can be reached from one of `starts` without an agent step
-/// on the way.
+/// A publish step can be reached from `starts` without an agent step on the
+/// way, and no fork on the way starts one beside it.
 fn check_way(graph: &Graph, stopped: &Node, starts: &[&str]) -> Result<()> {
-    let mut open: Vec<&str> = starts.to_vec();
-    let mut seen: Vec<&str> = Vec::new();
+    let way = before_publish(graph, starts);
+    let forks_agent = way
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Fork))
+        .any(|f| {
+            let branches = before_publish(graph, &followers(graph, f));
+            branches.iter().any(|n| needs_agent(n))
+        });
+    if forks_agent || !way.iter().any(|n| is_publish(n)) {
+        bail!(
+            "the workflow reaches no publish step after step {} without another agent step. \
+             Unblock the ticket to continue the workflow",
+            stopped.name
+        );
+    }
+    Ok(())
+}
+
+/// The nodes the run can go through from `starts`, up to and with the first
+/// publish or agent step on each way.
+fn before_publish<'a>(graph: &'a Graph, starts: &[&'a str]) -> Vec<&'a Node> {
+    let mut open = starts.to_vec();
+    let mut seen: Vec<&Node> = Vec::new();
     while let Some(id) = open.pop() {
-        let Some(node) = graph.node(id).filter(|n| !seen.contains(&n.id.as_str())) else {
+        let Some(node) = graph.node(id) else {
             continue;
         };
-        if matches!(&node.kind, NodeKind::System(s) if s.action == SystemAction::Publish) {
-            return Ok(());
+        if seen.iter().any(|n| n.id == node.id) {
+            continue;
         }
-        seen.push(&node.id);
-        if !needs_agent(node) {
-            let completed = graph
-                .outgoing(&node.id)
-                .filter(|e| e.on == EdgeOn::Completed);
-            open.extend(completed.map(|e| e.to.as_str()));
+        seen.push(node);
+        if !is_publish(node) && !needs_agent(node) {
+            open.extend(followers(graph, node));
         }
     }
-    bail!(
-        "the workflow reaches no publish step after step {} without another agent step. Unblock \
-         the ticket to continue the workflow",
-        stopped.name
-    )
+    seen
+}
+
+fn followers<'a>(graph: &'a Graph, node: &'a Node) -> Vec<&'a str> {
+    graph
+        .outgoing(&node.id)
+        .filter(|e| e.on == EdgeOn::Completed)
+        .map(|e| e.to.as_str())
+        .collect()
+}
+
+fn is_publish(node: &Node) -> bool {
+    matches!(&node.kind, NodeKind::System(s) if s.action == SystemAction::Publish)
+}
+
+/// A stopped step may leave out outputs its contract requires. A condition
+/// that reads one would take its default edge, and could pass by an approval.
+fn check_outputs(graph: &Graph, stopped: &Node, spec: &AgentStep, outcome: &Outcome) -> Result<()> {
+    let conditions: Vec<&Node> = before_publish(graph, &followers(graph, stopped))
+        .into_iter()
+        .filter(|n| matches!(n.kind, NodeKind::Condition))
+        .collect();
+    let missing = spec
+        .outputs
+        .iter()
+        .filter(|f| f.required && !outcome.outputs.contains_key(&f.name))
+        .find(|f| {
+            conditions
+                .iter()
+                .flat_map(|c| graph.outgoing(&c.id))
+                .any(|e| reads(e, &stopped.id, &f.name))
+        });
+    if let Some(field) = missing {
+        bail!(
+            "step {} stopped before it reported {}, which a condition before the publish step \
+             reads. Unblock the ticket to continue the workflow",
+            stopped.name,
+            field.name
+        );
+    }
+    Ok(())
+}
+
+/// Whether the edge's condition reads `field` of `node`. A CEL expression
+/// that only mentions the field counts too: that refuses rather than skips.
+fn reads(edge: &Edge, node: &str, field: &str) -> bool {
+    let tested = edge
+        .when
+        .as_ref()
+        .is_some_and(|p| p.tests().iter().any(|t| t.target() == Some((node, field))));
+    tested || edge.cel.as_ref().is_some_and(|c| c.contains(field))
 }
 
 /// Whether running the node always takes an agent turn.
@@ -197,7 +283,5 @@ fn count_as_done(
     let payload = json!({ "node": step.node, "attempt": step.attempt, "outcome": outcome.kind,
                           "summary": outcome.summary, "published_by": by });
     svc.store
-        .run_event(run.ticket_id, at, "STEP_FINISHED", &payload)?;
-    // An approval on the way to the pull request still asks.
-    super::human::open_for_new_steps(svc, run, &run_graph(svc, run)?)
+        .run_event(run.ticket_id, at, "STEP_FINISHED", &payload)
 }

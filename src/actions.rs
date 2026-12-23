@@ -734,7 +734,7 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
         bail!("ticket {id} stopped before its work was committed: it has nothing to publish");
     }
     refuse_page_wait(svc, id)?;
-    crate::lifecycle::publish_stopped(svc, &mut ticket, by)?;
+    crate::lifecycle::publish_stopped(svc, &mut ticket, by).await?;
     unblock(&mut ticket);
     ticket.state = State::Checking;
     ticket.self_reviewed = true;
