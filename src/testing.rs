@@ -270,6 +270,8 @@ pub struct ForgeState {
     /// Issues that do not exist: fetching them or their comments fails, as
     /// GitHub answers 404.
     pub missing: Vec<u64>,
+    /// Issues the intake's list leaves out, as GitHub's does past its limit.
+    pub unlisted: Vec<u64>,
     /// When set, `open_pr` opens the pull request and then waits for a
     /// permit, so a test can act between the pull request and what the
     /// job does next.
@@ -500,11 +502,11 @@ fn not_found() -> anyhow::Error {
 #[async_trait]
 impl TicketSource for FakeForge {
     async fn eligible(&self, _: &str, _: &Selector) -> Result<Vec<Issue>> {
-        Ok(self
-            .state()
+        let state = self.state();
+        Ok(state
             .issues
             .iter()
-            .filter(|i| i.open)
+            .filter(|i| i.open && !state.unlisted.contains(&i.number))
             .cloned()
             .collect())
     }

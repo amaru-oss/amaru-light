@@ -112,7 +112,9 @@ enum Command {
     /// Choose the agent new tickets of a project get, instead of the one in
     /// the project file; without an agent, go back to that one.
     DefaultAgent { repo: String, agent: Option<String> },
-    /// Stop working on a ticket.
+    /// Stop working on a ticket. Its issue is not claimed again by itself:
+    /// retry or guide the ticket, claim the issue, or take its label off and,
+    /// after the next poll, put it on again.
     Cancel { ticket: i64 },
     /// Delete the worktrees, build output and all, that no unfinished ticket
     /// uses. The daemon does this on every poll; this does it now, also

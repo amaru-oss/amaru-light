@@ -2,10 +2,10 @@
 
 use super::{Intake, Scheduler, has_label, log, rank};
 use crate::{
-    forge::{Issue, Selector},
-    lifecycle::{BLOCKED_LABEL, Services, WORKING_LABEL},
+    forge::{Issue, Selector, is_not_found},
+    lifecycle::{BLOCKED_LABEL, Services, WORKING_LABEL, try_unlabel},
     settings::ProjectSettings,
-    ticket::Origin,
+    ticket::{Origin, Ticket},
 };
 use anyhow::Result;
 
@@ -43,6 +43,11 @@ fn skip_by_label_or_history(
         .as_deref()
         .is_some_and(|l| has_label(issue, l));
     let kind = project.provider().kind();
+    // The operator cancelled its last ticket, which leaves the label on: only a
+    // person starts it again.
+    if store.is_held(&project.repo, &kind, issue.number)? {
+        return Ok(true);
+    }
     let stays_open = kind.stays_open() || analyzed;
     if stays_open && store.was_done(&project.repo, &kind, issue.number)? {
         return Ok(true);
@@ -60,6 +65,41 @@ fn skip_by_label_or_history(
         .iter()
         .any(|l| has_label(issue, l));
     Ok(skipped || has_label(issue, WORKING_LABEL) || has_label(issue, BLOCKED_LABEL))
+}
+
+/// Whether an issue missing from the intake's list left the intake: it closed,
+/// or lost the labels and the assignee that select it. The list alone does not
+/// tell, as it holds only so many issues.
+fn left_intake(project: &ProjectSettings, issue: &Issue) -> bool {
+    let intake = &project.intake;
+    let mut labels = intake.labels.iter().chain(&intake.analyze_label);
+    let assigned = intake.assignee.as_ref().is_some_and(|login| {
+        issue
+            .assignees
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(login))
+    });
+    !issue.open || !(assigned || labels.any(|l| has_label(issue, l)))
+}
+
+/// Let go of the issue of the cancelled `ticket` if it left the intake.
+async fn release_if_left(svc: &Services, project: &ProjectSettings, ticket: &Ticket) -> Result<()> {
+    let issue = match svc.source.issue(&project.repo, ticket.number).await {
+        Ok(issue) if left_intake(project, &issue) => Some(issue),
+        Ok(_) => return Ok(()),
+        // Deleted, or moved to another repository.
+        Err(e) if is_not_found(&e) => None,
+        Err(e) => return Err(e),
+    };
+    // Cancelling an idle ticket leaves these on, and each would keep the issue
+    // out of the intake.
+    for label in [WORKING_LABEL, BLOCKED_LABEL] {
+        let on = issue.as_ref().is_some_and(|i| has_label(i, label));
+        if on && ticket.labels.iter().any(|l| l == label) {
+            try_unlabel(svc, ticket, label).await;
+        }
+    }
+    svc.store.release_held(ticket.id)
 }
 
 impl Scheduler {
@@ -80,8 +120,35 @@ impl Scheduler {
                 Intake::Milestone { .. } | Intake::Manual => continue,
             };
             match found {
-                Ok(issues) => self.claim_ready(project, issues).await?,
+                Ok(issues) => {
+                    // A milestone's list says nothing about the labels.
+                    if self.intake == Intake::Autonomous {
+                        self.release_held(project, &issues).await?;
+                    }
+                    self.claim_ready(project, issues).await?;
+                }
                 Err(e) => log(&format!("{}: cannot list issues: {e:#}", project.repo)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Let go of the issues of cancelled tickets that left the intake: when one
+    /// comes back, as when a person puts its label on again, it is claimed.
+    /// Reads only a held issue that is not in `listed`, and as a rule once.
+    async fn release_held(&self, project: &ProjectSettings, listed: &[Issue]) -> Result<()> {
+        let svc = self.svc();
+        let kind = project.provider().kind();
+        for ticket in svc.store.held(&project.repo, &kind)? {
+            if listed.iter().any(|i| i.number == ticket.number) {
+                continue;
+            }
+            if let Err(e) = release_if_left(&svc, project, &ticket).await {
+                // It stays held, and the next poll asks again.
+                log(&format!(
+                    "{}: cannot tell whether it left the intake: {e:#}",
+                    ticket.reference()
+                ));
             }
         }
         Ok(())

@@ -123,10 +123,10 @@ fn refusal(error: &anyhow::Error) -> Option<&Refused> {
     error.chain().find_map(|e| e.downcast_ref())
 }
 
-/// Whether GitHub answered 404: there is no such thing, or the token may not
-/// see it.
+/// Whether GitHub answered 404, there is no such thing or the token may not
+/// see it, or 410, as for a deleted issue.
 pub fn is_not_found(error: &anyhow::Error) -> bool {
-    refusal(error).is_some_and(|r| r.status == 404)
+    refusal(error).is_some_and(|r| matches!(r.status, 404 | 410))
 }
 
 /// Whether GitHub says the branch to delete is not there: it answers 422

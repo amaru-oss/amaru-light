@@ -3360,6 +3360,10 @@ async fn guidance_reopens_a_cancelled_workflow_ticket_at_its_review() {
     let path = format!("/api/tickets/{}", ticket["id"]);
     let (status, cancelled) = call(&world, "POST", &format!("{path}/cancel"), &json!({})).await;
     assert_eq!(status, 200, "{cancelled}");
+    // A few polls pass before the guidance: the issue still has its label,
+    // and is not claimed as a new ticket.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(world.tickets().await.len(), 1);
     let guide = json!({"text": "Add guided.txt"});
     let (status, guided) = call(&world, "POST", &format!("{path}/guide"), &guide).await;
     assert_eq!(status, 200, "{guided}");
@@ -3371,6 +3375,44 @@ async fn guidance_reopens_a_cancelled_workflow_ticket_at_its_review() {
     let pushed = format!("{}:guided.txt", done["branch"].as_str().unwrap());
     assert_eq!(git(&fork, &["show", &pushed]).await, "guided");
     check_invariants(&world);
+}
+
+/// A cancelled ticket's issue is left alone while it keeps its label. A person
+/// who takes the label off and puts it on again gets a new ticket.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_cancelled_issue_is_claimed_again_when_its_label_comes_back() {
+    let mut world = World::new(&DEFAULT).await;
+    // The bot may label: the blocked label it leaves on must not keep the
+    // issue out once a person puts `amaru` back.
+    world.hub.grant("me/app", "bot").unwrap();
+    // The agent stops for a person, so there is no pull request to adopt.
+    let blocker = json!({"kind": "access", "detail": "Add the token"});
+    let stuck =
+        json!({"status": "blocked", "summary": "Stuck", "complete": false, "blocker": blocker});
+    let turn = json!({ "when": "implement", "result": stuck });
+    world.scenario(&json!({ "turns": [turn, turn] }));
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.start();
+    let labels = || world.hub.item("me/app", number).unwrap().labels;
+    let first = world.wait_for(number, "BLOCKED").await;
+    let path = format!("/api/tickets/{}/cancel", first["id"]);
+    let (status, cancelled) = call(&world, "POST", &path, &json!({})).await;
+    assert_eq!(status, 200, "{cancelled}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(world.tickets().await.len(), 1);
+    assert_eq!(labels(), ["amaru", "amaru:blocked"]);
+
+    world.hub.remove_label("me/app", number, "amaru").unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(world.tickets().await.len(), 1);
+    assert!(labels().is_empty(), "{:?}", labels());
+    world.hub.add_label("me/app", number, "amaru").unwrap();
+    let second = world.wait_for(number, "BLOCKED").await;
+    assert_ne!(second["id"], first["id"]);
+    assert_eq!(world.tickets().await.len(), 2);
+    world.hub.check_no_unknown().unwrap();
 }
 
 /// A ticket the Default workflow stopped on failing checks offers to skip

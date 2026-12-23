@@ -259,18 +259,22 @@ impl std::fmt::Display for Conflict {
 impl std::error::Error for Conflict {}
 
 /// Write the ticket's row if it is still at the version the ticket was
-/// read at, moving it to the next version.
+/// read at, moving it to the next version. A ticket that is not cancelled
+/// any more, because a person retried or guided it, holds its issue no longer
+/// (see [`Store::cancel`]).
 fn write_ticket(c: &Connection, ticket: &Ticket) -> Result<()> {
     let data = serde_json::to_string(ticket)?;
     let changed = c.execute(
-        "UPDATE tickets SET state = ?1, data = ?2, updated_at = ?3, version = version + 1
+        "UPDATE tickets SET state = ?1, data = ?2, updated_at = ?3, version = version + 1,
+         held = held AND ?1 = ?6
          WHERE id = ?4 AND version = ?5",
         params![
             ticket.state.as_str(),
             data,
             now(),
             ticket.id,
-            ticket.version
+            ticket.version,
+            State::Cancelled.as_str()
         ],
     )?;
     if changed == 0 {
@@ -493,6 +497,70 @@ impl Store {
         })?;
         ticket.version += 1;
         Ok(())
+    }
+
+    /// Save the ticket as cancelled by the operator, with an event about it,
+    /// and hold its issue: the intake does not claim it again while it stays
+    /// listed (see [`Store::is_held`] and [`Store::release_held`]).
+    pub fn cancel(&self, ticket: &mut Ticket, payload: &Value) -> Result<()> {
+        ticket.state = State::Cancelled;
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            write_ticket(&tx, ticket)?;
+            tx.execute("UPDATE tickets SET held = 1 WHERE id = ?1", [ticket.id])?;
+            insert_event(&tx, ticket.id, None, "CANCELLED", payload)?;
+            tx.commit()?;
+            Ok(())
+        })?;
+        ticket.version += 1;
+        Ok(())
+    }
+
+    /// Whether the item's latest ticket is one the operator cancelled, and
+    /// the item is still held. An unsettled ticket matches any kind, as in
+    /// [`Store::open_ticket`].
+    pub fn is_held(&self, repo: &str, kind: &Kind, number: u64) -> Result<bool> {
+        self.with(|c| {
+            let held: Option<bool> = c
+                .query_row(
+                    "SELECT held FROM tickets WHERE repo = ?1 COLLATE NOCASE
+                     AND (kind = ?2 OR kind IS NULL) AND number = ?3
+                     ORDER BY id DESC LIMIT 1",
+                    params![repo, kind.name(), number],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(held.unwrap_or(false))
+        })
+    }
+
+    /// The cancelled tickets that hold an item of this kind in `repo`: the
+    /// latest ticket of each, as in [`Store::is_held`].
+    pub fn held(&self, repo: &str, kind: &Kind) -> Result<Vec<Ticket>> {
+        let rows: Vec<(String, i64)> = self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT data, version FROM tickets t WHERE held = 1
+                 AND repo = ?1 COLLATE NOCASE AND (kind = ?2 OR kind IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM tickets n WHERE n.id > t.id
+                   AND n.repo = ?1 COLLATE NOCASE AND n.number = t.number
+                   AND (n.kind = ?2 OR n.kind IS NULL))
+                 ORDER BY id",
+            )?;
+            let rows =
+                stmt.query_map(params![repo, kind.name()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        rows.iter().map(|(d, v)| decode(d, *v)).collect()
+    }
+
+    /// Stop holding the item of a cancelled ticket: the intake may claim it
+    /// when it is listed again. The ticket itself does not change, so its
+    /// version stays.
+    pub fn release_held(&self, id: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE tickets SET held = 0 WHERE id = ?1", [id])?;
+            Ok(())
+        })
     }
 
     pub fn get(&self, id: i64) -> Result<Option<Ticket>> {
@@ -1524,6 +1592,27 @@ mod tests {
     fn event_kinds(store: &Store, ticket: i64) -> Vec<String> {
         let events = store.events(ticket, 0).unwrap();
         events.into_iter().map(|e| e.kind).collect()
+    }
+
+    #[test]
+    fn a_reopened_ticket_holds_its_issue_no_longer() {
+        let (_dir, store) = store();
+        let mut ticket = store
+            .claim("me/demo", 1, "T", Origin::Autonomous)
+            .unwrap()
+            .unwrap();
+        let held = || store.is_held("ME/demo", &Kind::GitHub, 1).unwrap();
+        store.cancel(&mut ticket, &json!({})).unwrap();
+        assert!(held());
+        assert!(!store.is_held("me/demo", &Kind::PullRequest, 1).unwrap());
+        store.save(&mut ticket).unwrap();
+        assert!(held(), "a save of the cancelled ticket let go of the issue");
+        ticket.state = State::Queued;
+        store.save(&mut ticket).unwrap();
+        // Cancelled another way, as when its pull request is closed.
+        ticket.state = State::Cancelled;
+        store.save(&mut ticket).unwrap();
+        assert!(!held());
     }
 
     #[test]
