@@ -280,8 +280,9 @@ PUBLISHING -> AWAITING_REVIEW -> DONE (a human merged the pull request)
               ADDRESSING_REVIEW
 AWAITING_REVIEW -> PUBLISHING (a stacked ticket whose base branch moved or
                    merged: freshen rebases, or retargets onto the base, and
-                   pushes; `src/lifecycle/review.rs`; a workflow ticket
-                   does it in the step that waits, see "Workflows")
+                   pushes; `src/lifecycle/review.rs`; the workflow step
+                   that waits does it, if the ticket has a run, see
+                   "Workflows")
 QUEUED -> WAITING (a dependency has no pull request yet) -> QUEUED
 any state -> BLOCKED (reason posted on the issue) | CANCELLED (issue closed)
 ```
@@ -711,15 +712,13 @@ at publish rather than failing a run into the default branch.
   runs them in the ticket's job, so steps on parallel branches run one at
   a time and a restart runs an interrupted step again. Each transition is
   one transaction.
-- **One set of step bodies.** The implement, checks, self review, publish and
-  address review steps (`src/lifecycle/steps.rs`, `review.rs`) return a
+- **Built-in step bodies.** The checks, self review, publish and address
+  review steps (`src/lifecycle/steps.rs`, `review.rs`) return a
   `StepEnd` (checks passed, review passed, branch changed, fix needs a slot,
   published, no feedback), never a next state: system steps turn it into their
   outcome (`src/lifecycle/graph/system.rs`). The operator's guidance is one
   check and one turn (`src/lifecycle/guide.rs`): system steps call them through
-  `Job::guide`. The older path without a workflow (`Job::step`,
-  `Job::next_state`) now only prepares the ticket; the rest of it is unused and
-  #230 removes it. On an implement step that already began, that turn is the
+  `Job::guide`. On an implement step that already began, that turn is the
   step's own; when it starts from the issue the guidance goes into the prompt.
   An implement step (`Implement issue` in the designer) has no full contract,
   only an optional scope, constraints and criteria, which can name earlier

@@ -433,8 +433,9 @@ async fn stall(
 /// The base this branch is stacked on merged or advanced: publish again so
 /// `freshen` rebases (and retargets, when the parent merged) and pushes with a
 /// lease. Driving it through the real publish path keeps idle stacked pull
-/// requests up to date without a reviewer. In a workflow, the step that waits
-/// for the review does it (`Ticket::refresh`): the run stays where it is.
+/// requests up to date without a reviewer. The step that waits for the
+/// review does it (`Ticket::refresh`): the run stays where it is. A ticket
+/// that has no run yet starts one at its publish step.
 fn republish_stacked(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     if svc.store.active_run(ticket.id)?.is_some() {
         ticket.refresh = Owed::Due;

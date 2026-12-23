@@ -72,8 +72,8 @@ impl Past {
             .rfind(|s| s.action.is_some_and(|a| shows(a, state, rechecks)));
         let (id, came) = match came {
             Some(step) => (graph.node(&step.node)?.id.as_str(), true),
-            // No workflow ran the ticket yet: the built-in pipeline brought it
-            // to its state. That one ran the checks it owed as a step.
+            // No workflow ran the ticket yet: an older daemon's pipeline
+            // brought it to its state. That one ran the checks it owed as a step.
             None if self.graphs.is_empty() => (only(graph, |a| shows(a, state, false))?, false),
             None => (self.first_review(graph, state)?, false),
         };

@@ -80,7 +80,7 @@ conditions is `SystemAction::outputs`.
 
 ## Two result contracts
 
-| | Built-in pipeline | Workflow agent step |
+| | Built-in steps | Workflow agent step |
 | --- | --- | --- |
 | Shape | `Report` (`src/contract.rs`, `INSTRUCTIONS`) | `StepReport` with `"contract": 2` (`INSTRUCTIONS_V2`) |
 | Status | `done`, `blocked`, `needs_clarification` | `completed`, `needs_input`, `blocked`, `failed`, `handover` |
