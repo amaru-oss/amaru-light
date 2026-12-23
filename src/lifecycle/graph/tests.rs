@@ -812,6 +812,114 @@ async fn retrying_a_cancelled_workflow_ticket_starts_a_new_run() {
     assert_eq!(ticket.state, State::Blocked);
 }
 
+/// A ticket an operator cancelled before runs marked a pending end: the
+/// rows are as the earlier code wrote them, a `CANCELLED` event and then a
+/// `RUN_FINISHED` with no marker. Retrying it starts a new run.
+#[tokio::test]
+async fn retrying_a_ticket_cancelled_before_the_pending_marker_starts_a_new_run() {
+    let fake = Fake::new("").await;
+    let mut ticket = run_flow(&fake, &approve_then_b()).await;
+    let run = last_run(&fake, &ticket);
+    ticket.state = State::Cancelled;
+    let by = json!({ "by": "operator" });
+    let store = &fake.svc.store;
+    store
+        .save_with_event(&mut ticket, None, "CANCELLED", &by)
+        .unwrap();
+    let why = "the ticket is CANCELLED";
+    store
+        .end_run(run.id, RunStatus::Cancelled, Some(why))
+        .unwrap();
+    let legacy = json!({ "status": "cancelled", "why": why });
+    let at = (run.id, None);
+    store
+        .run_event(ticket.id, at, "RUN_FINISHED", &legacy)
+        .unwrap();
+    let retried = actions::retry(&fake.svc, ticket.id).unwrap();
+    let ticket = fake.drive(retried).await;
+    assert_ne!(last_run(&fake, &ticket).id, run.id, "the retry did nothing");
+    assert_eq!(fake.prompts().len(), 2);
+    assert_eq!(ticket.state, State::Blocked);
+}
+
+/// A rejection takes a `failed` edge to a `failure` end step: the ticket
+/// stops for a person, and the workflow does not start over.
+#[tokio::test]
+async fn a_rejection_down_a_failed_edge_to_a_failure_end_blocks_the_ticket() {
+    let fake = Fake::new("").await;
+    let flow = json!({
+        "start": "a",
+        "nodes": [agent("a", &json!({})), approval("approve"), agent("b", &json!({})),
+                  end("done", "success"), end("broken", "failure")],
+        "edges": [edge("a", "approve"), edge("approve", "b"), edge("b", "done"),
+                  {"id": "no", "from": "approve", "to": "broken", "on": "failed"}]
+    });
+    let ticket = run_flow(&fake, &flow).await;
+    let run = last_run(&fake, &ticket);
+    let answered = reject(&fake, &run).await;
+    let ticket = fake.drive(answered).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.clone().unwrap();
+    assert!(reason.contains("ended in failure"), "{reason}");
+    assert_eq!(runs(&fake, &ticket).len(), 1, "the workflow restarted");
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+/// Let `add_label` calls through until the job has suspended the run and
+/// waits on the label of the block, then reject the approval there.
+async fn reject_while_the_job_labels(fake: &Fake, ticket_id: i64) {
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    // Calls made before the gate did not wait at it.
+    let mut let_through = {
+        let mut state = fake.forge.state();
+        state.label_gate = Some(gate.clone());
+        state.label_waits
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        assert!(std::time::Instant::now() < deadline, "never blocked");
+        // Read the calls first: the run is suspended before the block's.
+        let waits = fake.forge.state().label_waits;
+        let run = fake.svc.store.active_run(ticket_id).unwrap();
+        let suspended = run.is_some_and(|r| r.status == RunStatus::Suspended);
+        if suspended && waits > let_through {
+            break;
+        }
+        gate.add_permits(waits - let_through);
+        let_through = waits;
+        tokio::task::yield_now().await;
+    }
+    let run = fake.svc.store.active_run(ticket_id).unwrap().unwrap();
+    let stored = fake.svc.store.get(ticket_id).unwrap().unwrap();
+    assert_ne!(stored.state, State::Blocked, "not saved as blocked yet");
+    let response = json!({"approved": false, "comment": "Not this way"});
+    let request = open_request(fake, &run).id;
+    answer(&fake.svc, request, &response, "me").await.unwrap();
+    gate.add_permits(1000);
+}
+
+/// The person rejects while the job, blocking the ticket on the approval,
+/// waits on the forge: the ticket ends blocked on the rejection, not on
+/// the stale "waits for an approval".
+#[tokio::test]
+async fn a_rejection_while_the_job_blocks_the_ticket_is_the_reason() {
+    let fake = Fake::new("").await;
+    let id = publish(&fake, &approve_then_b());
+    map(&fake, "", &id);
+    let ticket = fake.claim(1).await;
+    let ticket_id = ticket.id;
+    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    let person = reject_while_the_job_labels(&fake, ticket_id);
+    let (driven, ()) = tokio::join!(Box::pin(job.drive()), person);
+    driven.unwrap();
+    let stored = fake.svc.store.get(ticket_id).unwrap().unwrap();
+    assert_eq!(stored.state, State::Blocked);
+    let reason = stored.reason.clone().unwrap();
+    assert!(reason.contains("rejected: Not this way"), "{reason}");
+    assert_eq!(runs(&fake, &stored).len(), 1);
+    assert!(commented(&fake, "rejected: Not this way"));
+}
+
 /// The ticket is not blocked when the person rejects: it was unblocked
 /// and waits for its next job, which must stop it rather than start the
 /// workflow over.

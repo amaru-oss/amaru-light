@@ -294,6 +294,11 @@ pub struct ForgeState {
     /// The errors `delete_branch` fails with, one per call, as for a token
     /// that may not push to the repository or a GitHub outage.
     pub delete_branch_errors: Vec<String>,
+    /// When set, `add_label` waits for a permit before it answers, so a
+    /// test can act while a job blocks a ticket.
+    pub label_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    /// Calls to `add_label` waiting at the gate, or past it.
+    pub label_waits: usize,
 }
 
 /// A pull request the forge knows about, opened outside Amaru, with the title
@@ -532,6 +537,14 @@ impl TicketSource for FakeForge {
         Ok(())
     }
     async fn add_label(&self, _: &str, number: u64, label: &str) -> Result<()> {
+        let gate = {
+            let mut state = self.state();
+            state.label_waits += 1;
+            state.label_gate.clone()
+        };
+        if let Some(gate) = gate {
+            gate.acquire().await?.forget();
+        }
         let mut state = self.state();
         anyhow::ensure!(
             !state.denied.labels,
