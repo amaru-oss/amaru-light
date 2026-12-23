@@ -376,7 +376,8 @@ fn complete_human(
 /// A person rejected a human step with no `failed` edge: the run ends,
 /// cancelled, with the rejection and its comment as the reason. `rejected`
 /// in its `RUN_FINISHED` event tells it from a run that ended on a
-/// `cancelled` end step.
+/// `cancelled` end step, and `pending` says the ticket still has to stop
+/// for it.
 fn end_rejected(svc: &Services, run: &Run, approval: bool, response: &Value) -> Result<Resolved> {
     let comment = response["comment"].as_str().unwrap_or_default().trim();
     let what = if approval {
@@ -395,7 +396,7 @@ fn end_rejected(svc: &Services, run: &Run, approval: bool, response: &Value) -> 
         run.ticket_id,
         (run.id, None),
         "RUN_FINISHED",
-        &json!({ "status": status, "why": reason, "rejected": true }),
+        &json!({ "status": status, "why": reason, "rejected": true, "pending": true }),
     )?;
     Ok(Resolved::Rejected { reason })
 }
@@ -404,13 +405,17 @@ fn end_rejected(svc: &Services, run: &Run, approval: bool, response: &Value) -> 
 pub(super) struct Ending {
     /// A person rejected a human step that had no `failed` edge.
     pub rejected: bool,
-    /// The ticket stopped for a person since the run ended (or had ended
-    /// already), so driving it again means that a person let it go on.
+    /// The ticket stopped for a person since the run ended, or nothing
+    /// waited for it to stop: driving it again means that a person let it
+    /// go on.
     pub stopped_since: bool,
 }
 
 /// How `run` ended, from its `RUN_FINISHED` event; `None` when it has none
-/// (an end the job saw at once, or a run from before these events).
+/// (an end the job saw at once). Only an event marked `pending` (an end no
+/// job saw: an answer or a rejection) waits for the ticket to stop; any
+/// other, including every event written before the marker existed, lets
+/// the next drive start a new run as it always did.
 pub(super) fn ending(svc: &Services, run: &Run) -> Result<Option<Ending>> {
     let Some(end) = svc
         .store
@@ -419,8 +424,8 @@ pub(super) fn ending(svc: &Services, run: &Run) -> Result<Option<Ending>> {
         return Ok(None);
     };
     let rejected = end.payload["rejected"].as_bool() == Some(true);
-    let settled = end.payload["settled"].as_bool() == Some(true);
-    let stopped_since = settled
+    let pending = end.payload["pending"].as_bool() == Some(true);
+    let stopped_since = !pending
         || svc
             .store
             .stop_events(run.ticket_id, end.id)?
@@ -471,7 +476,7 @@ fn settle_waiting(
             run.ticket_id,
             (run.id, None),
             "RUN_FINISHED",
-            &json!({ "status": status, "why": why }),
+            &json!({ "status": status, "why": why, "pending": true }),
         )?;
     }
     open_for_new_steps(svc, run, graph)
@@ -559,8 +564,7 @@ fn end_with_ticket(svc: &Services, ticket: &Ticket, run: &Run) -> Result<()> {
             ticket.id,
             (run.id, None),
             "RUN_FINISHED",
-            // The ticket ended already: nothing waits to be stopped.
-            &json!({ "status": status, "why": why, "settled": true }),
+            &json!({ "status": status, "why": why }),
         )?;
     }
     Ok(())

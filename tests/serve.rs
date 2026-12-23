@@ -3397,6 +3397,18 @@ async fn a_ticket_from_before_workflows_goes_on_with_its_review() {
     check_invariants(&world);
 }
 
+/// Ticket `id` keeps its one run, and the agent its one step turn, for a
+/// few of the daemon's one-second polls.
+async fn stays_one_run(world: &World, id: &Value) {
+    let path = format!("/api/tickets/{id}/runs");
+    for _ in 0..8 {
+        let (_, runs) = call(world, "GET", &path, &Value::Null).await;
+        assert_eq!(runs.as_array().map(Vec::len), Some(1), "{runs:#}");
+        assert_eq!(step_turns(world).len(), 1, "{:#?}", world.turns());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 /// A person rejects a workflow's approval: the ticket stops for them, says
 /// why on the issue, and the workflow does not start over by itself.
 #[tokio::test]
@@ -3420,10 +3432,10 @@ async fn a_rejected_approval_stops_the_ticket_for_a_person() {
             bot_comments(&item).any(|b| b.contains("rejected: Not this way"))
         })
         .await;
-    // A few polls later it is still blocked on the rejection, and the agent
-    // was not asked again.
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    // Over a few polls, no second run starts and the agent is not asked
+    // again; a restart fails at once.
     let ticket = world.wait_for(number, "BLOCKED").await;
+    stays_one_run(&world, &ticket["id"]).await;
     let reason = ticket["reason"].as_str().unwrap_or_default();
     assert!(reason.contains("Not this way"), "{reason}");
     // The bot cannot label here (it works from a fork): the comment says how
@@ -3431,9 +3443,6 @@ async fn a_rejected_approval_stops_the_ticket_for_a_person() {
     let item = world.hub.item("me/app", number).unwrap();
     let said = bot_comments(&item).find(|b| b.contains("rejected: Not this way"));
     assert!(said.unwrap().contains("amaru unblock"), "{item:#?}");
-    assert_eq!(step_turns(&world).len(), 1, "{:#?}", world.turns());
-    let runs = format!("/api/tickets/{}/runs", ticket["id"]);
-    let (_, runs) = call(&world, "GET", &runs, &Value::Null).await;
-    assert_eq!(runs.as_array().map(Vec::len), Some(1), "{runs:#}");
+    world.wait_for(number, "BLOCKED").await;
     check_invariants(&world);
 }

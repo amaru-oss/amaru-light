@@ -485,7 +485,9 @@ impl Job<'_> {
         if let Some(ended) = ended
             && human::ending(self.svc, &ended)?.is_some_and(|e| e.rejected)
         {
-            let why = ended.error.unwrap_or_default();
+            let why = ended
+                .error
+                .unwrap_or_else(|| "the workflow run was cancelled".into());
             self.ticket.state = State::Implementing;
             return self.block(&why).await;
         }

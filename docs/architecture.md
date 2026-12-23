@@ -804,8 +804,9 @@ at publish rather than failing a run into the default branch.
   generally, a run that ends without success while no job runs it (an
   answer that leads to an end step, or a rejection) is settled by the next
   job as `end_ticket` would settle it (blocked, or cancelled for a
-  `cancelled` end step) before any new run starts; the `RUN_FINISHED`
-  event and the stop events after it tell the two apart.
+  `cancelled` end step) before any new run starts. Such an end is marked
+  `pending` in its `RUN_FINISHED` event, and the stop events after it say
+  whether the ticket has stopped for it since.
   Non-essential questions are posted on the issue and the run goes on.
 
 The web page draws a workflow with React Flow: a designer under the
