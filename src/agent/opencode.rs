@@ -50,10 +50,9 @@ pub(super) const CLI: Cli = Cli {
     ],
     // OpenCode stores credentials from its own sign-in flow.
     key_login: &[],
-    // `opencode auth list` exits 0 even with no credentials, so we read its
-    // output and treat "no authenticated integrations" as signed out (see
-    // login::status).
+    // Exits 0 even with no credentials: only its output tells.
     status: &["auth", "list", "--standalone"],
+    signed_out: Some("no authenticated integrations"),
     // Signing out needs an interactive choice of credential.
     logout: &[],
     // Its credentials and config sit under ~/.local and ~/.config.

@@ -25,6 +25,9 @@ pub struct Cli {
     pub key_login: &'static [&'static str],
     /// Reports whether it is signed in.
     pub status: &'static [&'static str],
+    /// What the status output holds, in lower case, when nobody is signed in
+    /// although the command ends well. None when its exit code tells.
+    pub signed_out: Option<&'static str>,
     /// Signs out.
     pub logout: &'static [&'static str],
     /// The variable that points it at an account's directory.

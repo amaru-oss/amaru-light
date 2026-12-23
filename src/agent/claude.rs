@@ -19,6 +19,7 @@ pub(super) const CLI: Cli = Cli {
     // It reads a key from `ANTHROPIC_API_KEY` instead.
     key_login: &[],
     status: &["auth", "status", "--text"],
+    signed_out: None,
     logout: &["auth", "logout"],
     account_variable: "CLAUDE_CONFIG_DIR",
     instructions: Instructions {

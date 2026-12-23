@@ -25,13 +25,13 @@ driver's defaults; the lifecycle never branches on the provider.
   state across lines).
 - `src/agent/cli.rs`: `Cli`, the facts the daemon asks about a CLI through
   `DriverKind::cli()` (name, vendor, package, install notice, sign-in,
-  status and sign-out arguments, account variable, instructions file,
-  whether it takes a reasoning effort or an endpoint). Each driver's file
-  holds its own `CLI`.
+  status and sign-out arguments, the status text that means signed out,
+  account variable, instructions file, whether it takes a reasoning effort
+  or an endpoint). Each driver's file holds its own `CLI`.
 - `DriverKind` and `DriverKind::ALL` in `src/settings.rs`.
 - Places the compiler does not point at: `RESERVED` in `src/configure.rs`
-  (variables that move a CLI's directory), the suggested secrets in
-  `src/web/config.rs`, and the status text read in `src/login.rs`.
+  (variables that move a CLI's directory) and the suggested secrets in
+  `src/web/config.rs`.
 - On the page: `Driver` in `web/src/lib/api/types.ts`, the driver tables
   and order in `web/src/lib/setup.ts`, `DRIVERS` in
   `web/src/features/setup/dialogs.tsx`, and the `'opencode'` checks that

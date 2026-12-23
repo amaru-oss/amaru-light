@@ -121,9 +121,16 @@ async fn reports_the_status() {
     let no = status(&shell("true", "echo not signed in >&2; exit 1")).await;
     assert_eq!(no.signed_in, Some(false));
     assert_eq!(no.detail, "not signed in");
-    let opencode_none = status(&shell("true", "echo 'No authenticated integrations'")).await;
-    assert_eq!(opencode_none.signed_in, Some(false));
-    assert_eq!(opencode_none.detail, "No authenticated integrations");
+    // OpenCode's status ends well either way, and says it in words. The same
+    // words from another CLI mean nothing.
+    for driver in DriverKind::ALL {
+        let mut agent = shell("true", "echo 'No authenticated integrations'");
+        agent.driver = driver;
+        let found = status(&agent).await;
+        let signed_in = driver != DriverKind::OpenCode;
+        assert_eq!(found.signed_in, Some(signed_in), "{driver:?}");
+        assert_eq!(found.detail, "No authenticated integrations");
+    }
     let mut missing = shell("true", "true");
     missing.command = "/nonexistent/agent".to_owned();
     assert_eq!(status(&missing).await.signed_in, None);
@@ -211,7 +218,9 @@ async fn an_agent_is_ready_only_when_signed_in() {
     let signed_out = readiness(&shell("true", "echo 'Not logged in'; exit 1")).await;
     assert!(!signed_out.ready);
     assert_eq!(signed_out.detail, "Not logged in");
-    let opencode_none = readiness(&shell("true", "echo 'No authenticated integrations'")).await;
+    let mut opencode = shell("true", "echo 'No authenticated integrations'");
+    opencode.driver = DriverKind::OpenCode;
+    let opencode_none = readiness(&opencode).await;
     assert!(!opencode_none.ready);
     assert_eq!(opencode_none.detail, "No authenticated integrations");
     let mut missing = shell("true", "true");

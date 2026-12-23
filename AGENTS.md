@@ -122,8 +122,7 @@ cd web && npm run format      # fix web formatting (Prettier)
 - Do not match on `DriverKind` outside `src/agent/`: ask `DriverKind::cli()`
   (`src/agent/cli.rs`), and add a field there for a new fact about an agent
   CLI. Comparing two drivers with `==`, such as an account's with its
-  runtime's, is fine. One known leftover: `src/login.rs` reads OpenCode's
-  sign-in status text for every driver (#485).
+  runtime's, is fine.
 - Run processes through `process::run` / `process::capture` (they have
   timeouts and cancellation), and git through the existing async helpers.
   Never call `std::process::Command` from async code.

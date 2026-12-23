@@ -15,6 +15,7 @@ pub(super) const CLI: Cli = Cli {
     login: &["login", "--device-auth"],
     key_login: &["login", "--with-api-key"],
     status: &["login", "status"],
+    signed_out: None,
     logout: &["logout"],
     account_variable: "CODEX_HOME",
     instructions: Instructions {
