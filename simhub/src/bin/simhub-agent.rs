@@ -272,7 +272,8 @@ fn log_turn(
         .create(true)
         .append(true)
         .open(&log)?;
-    writeln!(file, "{entry}")?;
+    // In one write, so that a test never reads half a line.
+    file.write_all(format!("{entry}\n").as_bytes())?;
     Ok(nth)
 }
 

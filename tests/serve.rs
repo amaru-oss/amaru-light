@@ -113,7 +113,9 @@ impl World {
     fn turns(&self) -> Vec<Value> {
         let log = self.root().join("agent/turns.jsonl");
         let text = std::fs::read_to_string(log).unwrap_or_default();
-        text.lines()
+        // A last line with no end yet is still being written.
+        text.split_inclusive('\n')
+            .filter(|l| l.ends_with('\n'))
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
     }
