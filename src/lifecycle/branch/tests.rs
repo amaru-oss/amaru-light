@@ -173,7 +173,7 @@ async fn stacked_parent_merged(fake: &Fake) -> (Ticket, Ticket) {
 #[tokio::test]
 async fn waits_for_a_stacked_ticket_to_retarget() {
     let fake = Fake::new("").await;
-    let (first, second) = stacked_parent_merged(&fake).await;
+    let (first, second) = Box::pin(stacked_parent_merged(&fake)).await;
     // The dependent still targets the branch: deleting it would close its
     // pull request.
     assert!(deleted(&fake).is_empty());
@@ -199,7 +199,7 @@ async fn waits_for_a_stacked_ticket_to_retarget() {
 #[tokio::test]
 async fn an_owed_delete_is_dropped_when_the_setting_is_turned_off() {
     let fake = Fake::new("").await;
-    let (first, _second) = stacked_parent_merged(&fake).await;
+    let (first, _second) = Box::pin(stacked_parent_merged(&fake)).await;
     let mut settings = (*fake.svc.settings).clone();
     settings.projects[0].delete_merged_branches = false;
     let svc = Services {
@@ -244,7 +244,7 @@ async fn retargeted(fake: &Fake, child: Ticket) -> Ticket {
 #[tokio::test]
 async fn keeps_the_branch_while_the_forge_refuses_the_retarget() {
     let fake = Fake::new("").await;
-    let (first, second) = stacked_parent_merged(&fake).await;
+    let (first, second) = Box::pin(stacked_parent_merged(&fake)).await;
     fake.forge.state().retarget_error = Some("Bad Gateway (HTTP 502)".into());
     let second = retargeted(&fake, second).await;
     // The pull request still targets the parent's branch on the forge.
@@ -272,7 +272,7 @@ async fn keeps_the_branch_while_the_forge_refuses_the_retarget() {
 #[tokio::test]
 async fn keeps_the_branch_while_the_retarget_call_is_in_flight() {
     let fake = Fake::new("").await;
-    let (first, second) = stacked_parent_merged(&fake).await;
+    let (first, second) = Box::pin(stacked_parent_merged(&fake)).await;
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     fake.forge.state().retarget_gate = Some(gate.clone());
     let id = second.id;
@@ -298,9 +298,9 @@ async fn keeps_the_branch_while_the_retarget_call_is_in_flight() {
 #[tokio::test]
 async fn a_cancelled_stacked_ticket_keeps_the_branch_its_pull_request_targets() {
     let fake = Fake::new("").await;
-    let (first, second) = stacked_parent_merged(&fake).await;
+    let (first, second) = Box::pin(stacked_parent_merged(&fake)).await;
     // Cancelling leaves the child's pull request open, still on the branch.
-    crate::actions::cancel(&fake.svc, second.id).unwrap();
+    crate::actions::cancel(&fake.svc, second.id).await.unwrap();
     delete_owed(&fake.svc, &[]).await.unwrap();
     assert!(deleted(&fake).is_empty());
     assert_eq!(owed(&fake, &first).as_deref(), Some(BRANCH));
@@ -309,12 +309,12 @@ async fn a_cancelled_stacked_ticket_keeps_the_branch_its_pull_request_targets() 
 #[tokio::test]
 async fn a_cancelled_claim_on_the_same_branch_keeps_its_work() {
     let fake = Fake::new("").await;
-    let (first, child) = stacked_parent_merged(&fake).await;
+    let (first, child) = Box::pin(stacked_parent_merged(&fake)).await;
     // The issue is claimed again on the merged branch, then cancelled.
     let mut again = fake.claim(1).await;
     again.branch = Some(BRANCH.into());
     fake.svc.store.save(&mut again).unwrap();
-    crate::actions::cancel(&fake.svc, again.id).unwrap();
+    crate::actions::cancel(&fake.svc, again.id).await.unwrap();
     // The stacked child no longer holds it, the cancelled claim does.
     retargeted(&fake, child).await;
     delete_owed(&fake.svc, &[]).await.unwrap();
@@ -333,7 +333,7 @@ async fn a_tickets_from_ticket_deletes_its_branch_too() {
 #[tokio::test]
 async fn keeps_a_branch_a_stacked_pull_request_merged_into() {
     let fake = Fake::new("").await;
-    let (first, second) = stacked_parent_merged(&fake).await;
+    let (first, second) = Box::pin(stacked_parent_merged(&fake)).await;
     // The child's pull request merges too before it retargets: it lands on
     // the parent's branch, not on main.
     fake.forge.merge_at(1).await;
@@ -354,9 +354,9 @@ async fn keeps_a_branch_a_stacked_pull_request_merged_into() {
 #[tokio::test]
 async fn a_cancelled_stacked_ticket_does_not_keep_a_fork_branch() {
     let fake = Fake::with_project("", "fork: bot/app\n").await;
-    let (first, second) = stacked_parent_merged(&fake).await;
+    let (first, second) = Box::pin(stacked_parent_merged(&fake)).await;
     // Its pull request is based on upstream main, not on the fork branch.
-    crate::actions::cancel(&fake.svc, second.id).unwrap();
+    crate::actions::cancel(&fake.svc, second.id).await.unwrap();
     delete_owed(&fake.svc, &[]).await.unwrap();
     assert_eq!(deleted(&fake), pair("bot/app", BRANCH));
     assert_eq!(owed(&fake, &first), None);
