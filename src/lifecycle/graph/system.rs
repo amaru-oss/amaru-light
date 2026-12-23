@@ -80,7 +80,7 @@ impl Job<'_> {
             self.ticket.summary = None;
             self.save()?;
         }
-        if brief.first || Box::pin(self.guide(&brief.notes)).await?.is_none() {
+        if brief.first || !Box::pin(self.guide(&brief.notes)).await? {
             Box::pin(self.implement(&brief)).await?;
         }
         // Saved with the ticket when the step ends: a later step that says

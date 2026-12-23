@@ -294,7 +294,7 @@ impl fmt::Display for ContributorMoved {
 impl std::error::Error for ContributorMoved {}
 
 /// What a workflow adds to the implement prompt.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Brief {
     /// Other steps ran, or this one completed, since it last stopped: it
     /// starts from the issue rather than continuing from a stop.
@@ -616,6 +616,7 @@ impl<'a> Job<'a> {
         false
     }
 
+    /// Prepare a new ticket, then drive its workflow run.
     async fn run_steps(&mut self) -> Result<()> {
         let mut at = self.ticket.state;
         while self.ticket.state.needs_slot() {
@@ -625,16 +626,12 @@ impl<'a> Job<'a> {
             if self.is_cancelled() {
                 return Box::pin(self.halt()).await;
             }
-            if Box::pin(self.drive_workflow()).await? {
-                return Ok(());
-            }
-            if let Err(e) = self.ensure_worktree().await {
-                return self.stop(e).await;
-            }
-            // Checked outside the step, so a store error here is never
-            // mistaken for a cancelled step.
-            let guided = self.wants_guidance_turn()?;
-            match Box::pin(self.step(guided)).await {
+            let next = match self.ticket.state {
+                State::Queued => Box::pin(self.prepare()).await,
+                State::Preparing => Box::pin(self.create_worktree()).await,
+                _ => return Box::pin(self.drive_workflow()).await,
+            };
+            match next {
                 Ok(next) => self.transition(next)?,
                 Err(_) if self.is_cancelled() => return Box::pin(self.halt()).await,
                 Err(e) => self.stop(e).await?,
@@ -643,19 +640,14 @@ impl<'a> Job<'a> {
         Ok(())
     }
 
-    /// Drive the ticket's workflow run; false while the ticket is still being
-    /// prepared, which no workflow does.
-    async fn drive_workflow(&mut self) -> Result<bool> {
-        if matches!(self.ticket.state, State::Queued | State::Preparing) {
-            return Ok(false);
-        }
+    async fn drive_workflow(&mut self) -> Result<()> {
         let run = self.graph_run()?;
         match Box::pin(self.drive_graph(run)).await {
             Ok(()) => {}
             Err(_) if self.is_cancelled() => Box::pin(self.halt()).await?,
             Err(e) => self.stop(e).await?,
         }
-        Ok(true)
+        Ok(())
     }
 
     /// The job was told to stop. Either the ticket was cancelled, or new
@@ -688,40 +680,12 @@ impl<'a> Job<'a> {
 
     /// Recreate a missing worktree (after cleanup or on a new machine).
     async fn ensure_worktree(&mut self) -> Result<()> {
-        let needs = !matches!(self.ticket.state, State::Queued | State::Preparing);
         let present = self.ticket.worktree.as_ref().is_some_and(|p| p.exists());
-        if needs && !present {
+        if !present {
             self.create_worktree().await?;
             self.save()?;
         }
         Ok(())
-    }
-
-    /// One step of the classic lifecycle, and the state it leads to: a
-    /// guidance turn when `guided`, else the state's own step. Every ticket has
-    /// a workflow run after `PREPARING`, so only the steps up to there are used;
-    /// #230 removes the others.
-    async fn step(&mut self, guided: bool) -> Result<State> {
-        if guided {
-            let end = Box::pin(self.follow_guidance("")).await?;
-            return Ok(self.next_state(end));
-        }
-        let end = match self.ticket.state {
-            State::Queued => return self.prepare().await,
-            State::Preparing => return self.create_worktree().await,
-            State::Analyzing => {
-                Box::pin(self.analyze("")).await?;
-                release(self.svc, &mut self.ticket).await?;
-                return Ok(State::Done);
-            }
-            State::Implementing => Box::pin(self.implement(&Brief::default())).await?,
-            State::Checking => Box::pin(self.check()).await?,
-            State::SelfReview => Box::pin(self.self_review()).await?,
-            State::Publishing => Box::pin(self.publish()).await?,
-            State::AddressingReview => Box::pin(self.address_review()).await?,
-            other => return Ok(other),
-        };
-        Ok(self.next_state(end))
     }
 
     /// Turn a step error into a blocked or cancelled ticket; pass others on.

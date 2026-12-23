@@ -396,7 +396,7 @@ impl Job<'_> {
     }
 
     /// Have the agent work on the issue, in its session when it already began.
-    pub(super) async fn implement(&mut self, brief: &Brief) -> Result<StepEnd> {
+    pub(super) async fn implement(&mut self, brief: &Brief) -> Result<()> {
         let resumed =
             !brief.first && self.ticket.session_id.is_some() && self.ticket.summary.is_some();
         Box::pin(self.prepare_agent_input()).await?;
@@ -419,8 +419,7 @@ impl Job<'_> {
         self.accept(report).await?;
         self.commit_leftovers("Complete the agent's changes")
             .await?;
-        self.require_commits().await?;
-        Ok(StepEnd::Changed)
+        self.require_commits().await
     }
 
     /// Stop the ticket when its branch has nothing on top of the base.
@@ -435,17 +434,6 @@ impl Job<'_> {
             return Err(blocked("the agent finished without committing any change"));
         }
         Ok(())
-    }
-
-    /// The classic lifecycle's next state after a built-in step ended. Unused
-    /// since every ticket has a workflow run; #230 removes it.
-    pub(super) const fn next_state(&self, end: StepEnd) -> State {
-        match end {
-            StepEnd::ChecksPassed => self.after_checks(),
-            StepEnd::ReviewPassed => State::Publishing,
-            StepEnd::Changed | StepEnd::NeedsFix => State::Checking,
-            StepEnd::Published(_) | StepEnd::NoFeedback => State::AwaitingReview,
-        }
     }
 
     /// On the ticket's first implement turn with no effort set yet, record
@@ -467,16 +455,6 @@ impl Job<'_> {
         )?;
         self.ticket.effort = Some(Box::new(effort));
         self.save()
-    }
-
-    /// The state after the checks pass.
-    const fn after_checks(&self) -> State {
-        let review = self.project.review.self_review.is_on();
-        if review && !self.ticket.self_reviewed {
-            State::SelfReview
-        } else {
-            State::Publishing
-        }
     }
 
     /// Whether the fix rounds counted so far are more than the budget.

@@ -396,8 +396,8 @@ impl Job<'_> {
         Ok(runs.into_iter().find(|r| r.id < run.id))
     }
 
-    /// Whether the built-in pipeline, before every ticket had a run, finished
-    /// the implementation: what the ticket says is then its report, not why it
+    /// Whether an older daemon's pipeline, before every ticket had a run,
+    /// finished the implementation: what the ticket says is then its report, not why it
     /// stopped. A ticket without a report, as every new one, needs no look at
     /// its events.
     fn pipeline_implemented(&self) -> Result<bool> {
@@ -416,8 +416,8 @@ impl Job<'_> {
     /// Whether the implement step starts from the issue. It goes on from where
     /// it stopped when it stopped last, in this run or, when no agent worked in
     /// this one yet, in the run before it, and what the ticket says it reported
-    /// is its own. On a ticket no workflow ran before, that is a stop of the
-    /// built-in pipeline.
+    /// is its own. On a ticket no workflow ran before, that is a stop of an
+    /// older daemon's pipeline.
     fn starts_from_issue(&self, t: &Task<'_>) -> Result<bool> {
         let mut turns = self.agent_turns(t.run, t.graph, t.step.id)?;
         if turns.is_empty() {

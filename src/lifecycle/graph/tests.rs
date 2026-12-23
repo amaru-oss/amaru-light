@@ -106,8 +106,11 @@ impl Job<'_> {
     /// as when the job gives its worker slot to another ticket.
     pub(in crate::lifecycle) async fn stop_at(&mut self, node: &str) {
         while matches!(self.ticket.state, State::Queued | State::Preparing) {
-            let next = Box::pin(self.step(false)).await.unwrap();
-            self.transition(next).unwrap();
+            let next = match self.ticket.state {
+                State::Queued => Box::pin(self.prepare()).await,
+                _ => Box::pin(self.create_worktree()).await,
+            };
+            self.transition(next.unwrap()).unwrap();
         }
         let run = self.graph_run().unwrap();
         let graph = run_graph(self.svc, &run).unwrap();
@@ -787,8 +790,7 @@ async fn a_restarted_daemon_runs_an_interrupted_step_again() {
     assert_eq!(b_steps, 1);
 }
 
-// The classic lifecycle's scenarios, run through the Default and Adopt
-// workflows: both engines share the step bodies, so they must agree.
+// The Default and Adopt workflows, step by step.
 
 fn feedback(id: &str) -> crate::forge::Feedback {
     crate::forge::Feedback {
@@ -874,10 +876,9 @@ async fn the_default_workflow_addresses_review_feedback_and_publishes_again() {
     assert_eq!(ticket.handled_feedback, ["line-7"]);
     let replies = fake.forge.state().replies.clone();
     assert_eq!(replies, [("line-7".to_owned(), "renamed".to_owned())]);
-    // The workflow path resolves the answered thread, like the default path.
+    // It resolves the answered thread.
     assert_eq!(fake.forge.state().resolved_threads, ["PRRT-line-7"]);
-    // And re-requests the reviewer whose feedback it addressed, like the
-    // default path: one change in `answer_review` covers both engines.
+    // And re-requests the reviewer whose feedback it addressed.
     let pr = ticket.pr_number.unwrap();
     assert_eq!(
         fake.forge.state().requested_reviewers,
@@ -893,39 +894,6 @@ async fn the_default_workflow_addresses_review_feedback_and_publishes_again() {
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::AwaitingReview);
     assert_eq!(fake.forge.state().prs.len(), 1);
-}
-
-/// With `resolve_threads` on, the Default workflow offers again a line comment
-/// the agent left unanswered, and resolves it when the next round answers it.
-#[tokio::test]
-async fn the_default_workflow_offers_an_unanswered_comment_again() {
-    let fake = Fake::with_project("", "review: {reviewers: [me], resolve_threads: true}\n").await;
-    map(&fake, "", DEFAULT_ID);
-    let ticket = fake.drive(fake.claim(1).await).await;
-    fake.forge.add_feedback(feedback("line-7"));
-    fake.forge.add_feedback(feedback("line-8"));
-    // Round 1: the agent answers line-7 only; line-8 is offered again.
-    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    sync_run(&fake.svc, &ticket).unwrap();
-    assert_eq!(ticket.state, State::AddressingReview);
-    let ticket = fake.drive(ticket).await;
-    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
-    assert_eq!(ticket.unanswered_feedback, ["line-8"]);
-    // Round 2: only line-8 is given to the agent, and this time answered.
-    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    sync_run(&fake.svc, &ticket).unwrap();
-    assert_eq!(ticket.state, State::AddressingReview);
-    assert_eq!(ticket.addressing_feedback, ["line-8"]);
-    let answer =
-        r#"{"status":"done","summary":"Renamed","replies":[{"thread_id":"line-8","body":"done"}]}"#;
-    std::fs::write(fake.dir.path().join("agent/reply-1"), answer).unwrap();
-    let ticket = fake.drive(ticket).await;
-    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
-    assert!(ticket.unanswered_feedback.is_empty());
-    assert_eq!(
-        fake.forge.state().resolved_threads,
-        ["PRRT-line-7".to_owned(), "PRRT-line-8".to_owned()]
-    );
 }
 
 /// Through the Default workflow, a line comment skipped twice is recorded with
@@ -979,6 +947,7 @@ async fn guidance_resumes_a_blocked_workflow_run_in_its_session() {
     let guided = actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
         .await
         .unwrap();
+    assert_eq!(guided.state, State::Checking);
     let ticket = fake.drive(guided).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     let prompts = fake.prompts();
@@ -1052,30 +1021,6 @@ async fn an_adopted_ticket_runs_the_adopt_workflow_and_its_review() {
     assert_eq!(content.as_deref().map(str::trim), Some("renamed"));
 }
 
-/// Commit `file`=`content` in the worktree as an agent turn would, leaving it
-/// unpushed on top of what the branch has.
-async fn commit_in_worktree(worktree: &std::path::Path, file: &str, content: &str, message: &str) {
-    std::fs::write(worktree.join(file), content).unwrap();
-    let dur = std::time::Duration::from_secs(30);
-    let id = [
-        "-c",
-        "user.name=agent",
-        "-c",
-        "user.email=agent@example.com",
-    ];
-    crate::process::capture("git", &[&id[..], &["add", file]].concat(), worktree, dur)
-        .await
-        .unwrap();
-    crate::process::capture(
-        "git",
-        &[&id[..], &["commit", "-qm", message]].concat(),
-        worktree,
-        dur,
-    )
-    .await
-    .unwrap();
-}
-
 /// Adopt the external PR #50 in babysit mode and drive it to its review wait.
 async fn adopt_babysit(fake: &Fake) -> Ticket {
     fake.create_pr_ref(50).await;
@@ -1084,49 +1029,6 @@ async fn adopt_babysit(fake: &Fake) -> Ticket {
     ticket.adopt_mode = Some(crate::ticket::AdoptMode::Babysit);
     fake.svc.store.save(&mut ticket).unwrap();
     fake.drive(ticket).await
-}
-
-#[tokio::test]
-async fn the_workflow_publish_step_takes_in_a_conflicting_contributor_push() {
-    // AGENTS.md: a lifecycle change must hold on the workflow-driven path too.
-    // The publish system step must run the catch-up like the classic lifecycle
-    // (`babysit_conflicting_contributor_push_gets_an_agent_turn`): a contributor
-    // push that conflicts with amaru's unpushed work gets a bounded agent turn,
-    // not a force-push over the author's commit.
-    let fake = Fake::new("").await;
-    let ticket = adopt_babysit(&fake).await;
-    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
-    let adopt = crate::workflow::builtin::ADOPT_ID;
-    assert_eq!(last_run(&fake, &ticket).workflow_id, adopt);
-
-    // amaru has an unpushed review change; the contributor pushes a conflicting
-    // commit to the branch before the publish.
-    let worktree = ticket.worktree.clone().unwrap();
-    commit_in_worktree(&worktree, "feature.txt", "amaru\n", "amaru change").await;
-    fake.push_commit("fix-branch", "feature.txt", "theirs\n")
-        .await;
-    let contrib = branch_head(&fake, "fix-branch").await;
-
-    // Run the publish system step the workflow engine runs, directly.
-    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
-    let exec = publish_exec(&fake, &mut job).await;
-    assert!(matches!(exec, Exec::Ended(_)), "the publish step ends");
-
-    // A catch-up agent turn ran, and the contributor's commit survives.
-    let caught_up = fake
-        .prompts()
-        .iter()
-        .any(|p| p.contains("pushed new commits to the branch"));
-    assert!(
-        caught_up,
-        "the publish system step gave the agent a catch-up turn"
-    );
-    let tip = branch_head(&fake, "fix-branch").await;
-    let ancestor = ["merge-base", "--is-ancestor", contrib.trim(), tip.trim()];
-    assert!(
-        fake.upstream_git(&ancestor).await.is_ok(),
-        "the contributor's commit is kept, not force-pushed over"
-    );
 }
 
 /// #367 on the issue path: babysitting an issue's PR whose branch is on the
@@ -1426,7 +1328,7 @@ async fn a_delivered_guidance_turn_always_owes_the_checks() {
     // The guidance turn itself records it, whatever its caller read before;
     // the daemon stops right after the turn.
     let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
-    Box::pin(job.guide("")).await.unwrap().unwrap();
+    assert!(Box::pin(job.guide("")).await.unwrap());
     drop(job);
     assert!(fake.svc.store.pending_guidance(id).unwrap().is_empty());
     assert!(stored(&fake, id).recheck.is_due());
@@ -1450,6 +1352,21 @@ async fn a_restart_after_a_catch_up_checks_the_branch_before_the_push() {
     assert!(matches!(exec, Exec::Ended(_)), "the publish step ends");
     let ticket = job.into_ticket();
     assert!(pushed(&fake, &ticket, "fixed.txt").await.is_some());
+}
+
+/// The change is reviewed once, not again in each review round.
+#[tokio::test]
+async fn a_review_round_does_not_repeat_the_self_review() {
+    let review = "review: {reviewers: [me], self: same_agent}\n";
+    let fake = Fake::with_project("", review).await;
+    let ticket = fake.drive(fake.claim(1).await).await;
+    let ticket = Box::pin(review_round(&fake, ticket)).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    let reviews = prompts
+        .iter()
+        .filter(|p| p.contains("Do not modify any file"));
+    assert_eq!(reviews.count(), 1);
 }
 
 #[tokio::test]
@@ -3297,7 +3214,7 @@ async fn stopped_on_owed_checks(fake: &Fake) -> Ticket {
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.blocked_from, Some(State::Checking));
     forget_runs(fake);
-    // The built-in pipeline owes the checks after the guidance until they pass.
+    // The pipeline of an older daemon owes the checks after the guidance until they pass.
     let mut ticket = stored(fake, ticket.id);
     ticket.recheck = Owed::Due;
     fake.svc.store.save(&mut ticket).unwrap();

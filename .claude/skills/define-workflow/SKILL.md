@@ -64,8 +64,8 @@ person only at real boundaries, and always reaches an end step.
 - Never edit a published version; publish a new one.
 - A workflow describes orchestration. Do not put instructions that belong
   to a role or a project's AGENTS.md into every contract.
-- Changing `builtin.rs` changes every project that uses the Default
-  workflow: keep it equal to the pipeline in `src/lifecycle/steps.rs`.
+- Changing `builtin.rs` changes every ticket that no mapping sends to
+  another workflow, and publishes a new version of the built-in one.
 - Handover edges go only to agent steps.
 
 ## Validation

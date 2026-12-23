@@ -262,17 +262,6 @@ pub(super) fn jira_pr(number: u64, head_repo: &str) -> crate::forge::PullRequest
 }
 
 #[tokio::test]
-async fn fixes_failing_checks_in_the_same_session() {
-    let fake = Fake::new("test -f fixed.txt").await;
-    let ticket = drive(&fake, fake.claim(1).await).await;
-    assert_eq!(ticket.state, State::AwaitingReview);
-    assert_eq!(ticket.fix_rounds, 1);
-    let prompts = fake.prompts();
-    assert!(prompts[1].contains("test -f fixed.txt"));
-    assert!(fake.resumed_every_turn_after_the_first());
-}
-
-#[tokio::test]
 async fn a_resumed_turn_records_its_own_cost() {
     let fake = Fake::new("test -f fixed.txt").await;
     // Claude Code reports the session's running totals on `--resume`.
@@ -1235,35 +1224,6 @@ async fn blocks_before_any_agent_turn_when_the_fork_is_unusable() {
     assert!(ticket.reason.unwrap_or_default().contains("not a fork"));
     assert!(fake.prompts().is_empty());
     assert!(!fake.repo_has("bot/app", "amaru/1-add-a-feature").await);
-}
-
-#[tokio::test]
-async fn guidance_resumes_a_blocked_ticket_in_its_session() {
-    let fake = Fake::new("test -f guided.txt").await;
-    let ticket = drive(&fake, fake.claim(1).await).await;
-    assert_eq!(ticket.state, State::Blocked);
-    let guided = crate::actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
-        .await
-        .unwrap();
-    assert_eq!(guided.state, State::Checking);
-    let ticket = drive(&fake, guided).await;
-    assert_eq!(ticket.state, State::AwaitingReview);
-    let prompts = fake.prompts();
-    let turn = prompts
-        .iter()
-        .find(|p| p.contains("Add guided.txt"))
-        .unwrap();
-    assert!(turn.contains("stepped in on your work"));
-    assert!(turn.contains("still fails after 3 fix rounds"));
-    assert!(fake.resumed_every_turn_after_the_first());
-    assert!(
-        fake.svc
-            .store
-            .pending_guidance(ticket.id)
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(fake.forge.state().prs.len(), 1);
 }
 
 #[tokio::test]
@@ -2786,33 +2746,6 @@ async fn guidance_writes_context_files() {
     let worktree = ticket.worktree.clone().unwrap();
     assert!(!file(&worktree, ".amaru/context/issue.md").is_empty());
     assert!(file(&worktree, ".amaru/context/issue-comments.md").contains("The plan"));
-}
-
-#[tokio::test]
-async fn each_step_end_leads_to_its_classic_state() {
-    let fake = Fake::new("").await;
-    let job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
-    let table = [
-        (StepEnd::ChecksPassed, State::Publishing),
-        (StepEnd::ReviewPassed, State::Publishing),
-        (StepEnd::Changed, State::Checking),
-        (StepEnd::NeedsFix, State::Checking),
-        (StepEnd::Published(100), State::AwaitingReview),
-        (StepEnd::NoFeedback, State::AwaitingReview),
-    ];
-    for (end, state) in table {
-        assert_eq!(job.next_state(end), state, "{end:?}");
-    }
-}
-
-#[tokio::test]
-async fn passed_checks_lead_to_a_self_review_once() {
-    let review = "review: {reviewers: [me], self: same_agent}\n";
-    let fake = Fake::with_project("", review).await;
-    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
-    assert_eq!(job.next_state(StepEnd::ChecksPassed), State::SelfReview);
-    job.ticket.self_reviewed = true;
-    assert_eq!(job.next_state(StepEnd::ChecksPassed), State::Publishing);
 }
 
 fn skipped(fake: &Fake, ticket: &Ticket) -> Vec<String> {

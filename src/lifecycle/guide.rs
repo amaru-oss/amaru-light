@@ -1,7 +1,7 @@
 //! Guidance from the operator: free-form directions that a ticket's agent
 //! receives in its own session, to get it past a point where it is stuck.
 
-use super::{Job, Phase, StepEnd, turn::Session, turn::as_refs};
+use super::{Job, Phase, turn::Session, turn::as_refs};
 use crate::{
     db::Guidance,
     forge::{Feedback, FeedbackKind},
@@ -63,15 +63,16 @@ impl Job<'_> {
     }
 
     /// Give the agent the operator's guidance, when there is some it can
-    /// act on in the ticket's state: one turn in its session. `None` when
+    /// act on in the ticket's state: one turn in its session. False when
     /// there was none to give. The workflow engine calls this before a
     /// system step's own work. `notes` goes on the end of the prompt: what an
     /// implement step, whose turn this is, adds to it.
-    pub(super) async fn guide(&mut self, notes: &str) -> Result<Option<StepEnd>> {
+    pub(super) async fn guide(&mut self, notes: &str) -> Result<bool> {
         if !self.wants_guidance_turn()? {
-            return Ok(None);
+            return Ok(false);
         }
-        Box::pin(self.follow_guidance(notes)).await.map(Some)
+        Box::pin(self.follow_guidance(notes)).await?;
+        Ok(true)
     }
 
     /// Mark the guidance as given to the agent, before its turn starts: newer
@@ -162,7 +163,7 @@ impl Job<'_> {
 
     /// Resume the agent's session with the operator's guidance, then verify
     /// the result as after any other change: the checks run again.
-    pub(super) async fn follow_guidance(&mut self, notes: &str) -> Result<StepEnd> {
+    async fn follow_guidance(&mut self, notes: &str) -> Result<()> {
         let guidance = self.pending_guidance()?;
         Box::pin(self.prepare_guidance_context()).await?;
         let mut vars = self.issue_vars();
@@ -189,7 +190,6 @@ impl Job<'_> {
         self.conclude(report, challenges).await?;
         self.commit_leftovers("Follow the operator's guidance")
             .await?;
-        self.require_commits().await?;
-        Ok(StepEnd::Changed)
+        self.require_commits().await
     }
 }

@@ -25,8 +25,8 @@ engine can check. Nothing is read from prose.
 - Result side: `StepReport`, `read_step`, `StepReport::legacy`
   (`src/contract.rs`); judging: `step_error`, `kind_of`, `outcome` and
   `challenge` in `agent.rs`, `objection` for blockers.
-- The legacy pipeline's `Report` / `INSTRUCTIONS` is a separate contract;
-  change it only when the pipeline needs it.
+- The built-in steps' `Report` / `INSTRUCTIONS` is a separate contract;
+  change it only when those steps need it.
 
 ## Procedure
 

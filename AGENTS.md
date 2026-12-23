@@ -91,8 +91,8 @@ cd web && npm run format      # fix web formatting (Prettier)
   that only accepts one kind.
 - A change to the lifecycle must work on every path that reaches the same
   code. Check each of these and say in the pull request which ones apply:
-  - workflow-driven tickets (`src/lifecycle/graph/`), not only the classic
-    lifecycle;
+  - the built-in workflows (Default, Adopt, Analysis) and a workflow of the
+    project's own (`src/lifecycle/graph/`);
   - Jira, `tickets_from` and adopted tickets, not only GitHub issues;
   - tickets in a terminal state (`State::is_terminal`): DONE
     normally means the pull request merged, so never push to its branch
