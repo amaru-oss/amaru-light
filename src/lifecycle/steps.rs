@@ -437,7 +437,8 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// The classic lifecycle's next state after a shared step ended.
+    /// The classic lifecycle's next state after a built-in step ended. Unused
+    /// since every ticket has a workflow run; #230 removes it.
     pub(super) const fn next_state(&self, end: StepEnd) -> State {
         match end {
             StepEnd::ChecksPassed => self.after_checks(),

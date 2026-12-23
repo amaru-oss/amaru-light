@@ -1,6 +1,6 @@
 //! System steps: the daemon's own pipeline steps, run as workflow steps.
 //!
-//! Each one calls the step the built-in pipeline runs, and turns the
+//! Each one calls the built-in step of the lifecycle, and turns the
 //! `StepEnd` that step returns into an outcome. Their loops stay theirs:
 //! checks still go back to the agent to fix, up to the project's fix
 //! rounds.
@@ -71,8 +71,7 @@ impl Job<'_> {
     }
 
     /// Have the agent work on the issue. Guidance on a step that already
-    /// began takes its turn, as in the built-in pipeline; a fresh
-    /// start takes it into the prompt.
+    /// began takes its turn; a fresh start takes it into the prompt.
     async fn implement_step(&mut self, t: &Task<'_>) -> Result<Exec> {
         let brief = self.brief(t)?;
         if brief.first {

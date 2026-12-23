@@ -241,7 +241,7 @@ pub struct HumanStep {
     pub fields: Vec<Field>,
 }
 
-/// The daemon's own work, as the built-in pipeline does it.
+/// The daemon's own work.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SystemAction {

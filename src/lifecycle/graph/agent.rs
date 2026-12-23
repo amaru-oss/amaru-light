@@ -398,8 +398,12 @@ impl Job<'_> {
 
     /// Whether the built-in pipeline, before every ticket had a run, finished
     /// the implementation: what the ticket says is then its report, not why it
-    /// stopped.
+    /// stopped. A ticket without a report, as every new one, needs no look at
+    /// its events.
     fn pipeline_implemented(&self) -> Result<bool> {
+        if self.ticket.summary.is_none() {
+            return Ok(false);
+        }
         let events = self.svc.store.events(self.ticket.id, 0)?;
         Ok(events.iter().any(|e| {
             e.kind == "STATE"

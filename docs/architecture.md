@@ -719,7 +719,7 @@ at publish rather than failing a run into the default branch.
   check and one turn (`src/lifecycle/guide.rs`): system steps call them through
   `Job::guide`. The older path without a workflow (`Job::step`,
   `Job::next_state`) now only prepares the ticket; the rest of it is unused and
-  will be removed. On an implement step that already began, that turn is the
+  #230 removes it. On an implement step that already began, that turn is the
   step's own; when it starts from the issue the guidance goes into the prompt.
   An implement step (`Implement issue` in the designer) has no full contract,
   only an optional scope, constraints and criteria, which can name earlier
