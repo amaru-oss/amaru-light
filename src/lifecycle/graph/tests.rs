@@ -6,7 +6,7 @@ use crate::{
     db::RunQuery,
     lifecycle::{Job, StepEnd, poll_review, unblock},
     testing::Fake,
-    ticket::{Goal, Ticket},
+    ticket::{Goal, Owed, Ticket},
     workflow::{
         builtin::{ANALYSIS_ID, DEFAULT_ID},
         records::{InterventionKind, Mapping, WorkflowSpec},
@@ -49,6 +49,13 @@ fn publish(fake: &Fake, graph: &Value) -> String {
         .unwrap();
     fake.svc.store.publish(&flow.id, 1).unwrap();
     flow.id
+}
+
+/// Publish `graph` as version 2 of a workflow.
+fn publish_again(fake: &Fake, id: &str, graph: &Value) {
+    let graph: Graph = serde_json::from_value(graph.clone()).unwrap();
+    fake.svc.store.save_draft(id, &graph, &[], "v2").unwrap();
+    fake.svc.store.publish(id, 2).unwrap();
 }
 
 fn map(fake: &Fake, label: &str, workflow: &str) {
@@ -155,9 +162,7 @@ async fn a_label_picks_the_workflow_and_a_run_keeps_its_version() {
     let ticket = fake.drive(fake.claim(1).await).await;
     assert_eq!(ticket.state, State::Blocked);
     assert!(ticket.reason.unwrap().contains("approval: Ship it?"));
-    let graph: Graph = serde_json::from_value(line()).unwrap();
-    fake.svc.store.save_draft(&id, &graph, &[], "v2").unwrap();
-    fake.svc.store.publish(&id, 2).unwrap();
+    publish_again(&fake, &id, &line());
     let run = last_run(&fake, &fake.svc.store.get(1).unwrap().unwrap());
     let request = open_request(&fake, &run);
     assert_eq!(request.kind, InterventionKind::Approval);
@@ -1719,7 +1724,7 @@ async fn work_handed_back_to_an_implement_step_carries_its_context() {
 /// A cancelled ticket that is retried gets a new run. The session and the
 /// report on the ticket are the old run's: nothing stopped in this one.
 #[tokio::test]
-async fn a_new_run_of_a_retried_ticket_starts_from_the_issue() {
+async fn a_new_run_of_a_retried_ticket_continues_the_implementation() {
     let fake = Fake::new("").await;
     map(&fake, "", DEFAULT_ID);
     flag(&fake, "report-blocked");
@@ -1735,7 +1740,316 @@ async fn a_new_run_of_a_retried_ticket_starts_from_the_issue() {
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_ne!(last_run(&fake, &ticket).id, old.id);
     let first = fake.prompts().swap_remove(turns);
+    assert!(first.contains("Continue your work"), "{first}");
+    assert!(first.contains("Needs a product decision"), "{first}");
+}
+
+/// Cancel the ticket and retry it in `state`, as when it was blocked there.
+async fn retried_in(fake: &Fake, id: i64, state: State) -> Ticket {
+    let mut ticket = actions::cancel(&fake.svc, id).unwrap();
+    ticket.blocked_from = Some(state);
+    fake.svc.store.save(&mut ticket).unwrap();
+    let retried = actions::retry(&fake.svc, id).unwrap();
+    assert_eq!(retried.state, state);
+    fake.drive(retried).await
+}
+
+#[tokio::test]
+async fn a_new_run_starts_at_the_step_that_matches_the_state() {
+    for (state, step) in [
+        (State::Implementing, "implement"),
+        (State::Checking, "run_checks"),
+        (State::SelfReview, "self_review"),
+        (State::Publishing, "publish"),
+        // The first run waited for a review and never addressed one.
+        (State::AddressingReview, "address_review"),
+    ] {
+        let fake = Fake::new("").await;
+        map(&fake, "", DEFAULT_ID);
+        let ticket = fake.drive(fake.claim(1).await).await;
+        let turns = fake.prompts().len();
+        let ticket = Box::pin(retried_in(&fake, ticket.id, state)).await;
+        assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+        assert_eq!(runs(&fake, &ticket).len(), 2);
+        assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], step);
+        let implemented = fake.prompts().len() > turns;
+        assert_eq!(implemented, state == State::Implementing, "{state}");
+        assert_eq!(fake.forge.state().prs.len(), 1);
+    }
+}
+
+/// Guidance on a ticket cancelled during its review goes to the agent, and the
+/// issue is not implemented again.
+#[tokio::test]
+async fn guidance_reopens_a_cancelled_run_at_its_review() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    actions::cancel(&fake.svc, ticket.id).unwrap();
+    let turns = fake.prompts().len();
+    let guided = actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let ticket = fake.drive(guided).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let later = fake.prompts().split_off(turns);
+    assert_eq!(later.len(), 1, "{later:#?}");
+    assert!(later[0].contains("Add guided.txt"));
+    let run = last_run(&fake, &ticket);
+    assert_eq!(names(&fake, &run), REVIEW_ROUND[1..]);
+    assert!(pushed(&fake, &ticket, "guided.txt").await.is_some());
+}
+
+/// A run that started midway stops and starts midway again, though it never ran
+/// the steps before it.
+#[tokio::test]
+async fn a_third_run_goes_on_from_the_second() {
+    let review = [State::Publishing, State::AddressingReview];
+    let checks = [State::Publishing, State::Checking];
+    for (states, step) in [(review, "address_review"), (checks, "run_checks")] {
+        let fake = Fake::new("").await;
+        map(&fake, "", DEFAULT_ID);
+        let ticket = fake.drive(fake.claim(1).await).await;
+        let turns = fake.prompts().len();
+        for state in states {
+            Box::pin(retried_in(&fake, ticket.id, state)).await;
+        }
+        let ticket = stored(&fake, ticket.id);
+        assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], step);
+        assert_eq!(fake.prompts().len(), turns);
+    }
+}
+
+/// The checks a publish step owes are its own, also without a checks step.
+#[tokio::test]
+async fn a_publish_step_that_owed_its_checks_is_retried_itself() {
+    let fake = Fake::new("").await;
+    let nodes = vec![
+        system("implement"),
+        system("publish"),
+        system("await_review"),
+    ];
+    let id = publish(&fake, &chain(nodes));
+    map(&fake, "", &id);
+    let mut ticket = fake.drive(fake.claim(1).await).await;
+    ticket.recheck = Owed::Due;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let ticket = Box::pin(retried_in(&fake, ticket.id, State::Checking)).await;
+    assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], "publish");
+}
+
+/// The run waited at an approval between the review and its feedback.
+#[tokio::test]
+async fn reopening_a_ticket_does_not_pass_by_an_approval_after_the_review() {
+    let fake = Fake::new("").await;
+    let nodes = vec![
+        system("implement"),
+        system("publish"),
+        system("await_review"),
+        approval("ok"),
+        system("address_review"),
+    ];
+    let id = publish(&fake, &chain(nodes));
+    map(&fake, "", &id);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let ticket = Box::pin(review_round(&fake, ticket)).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let ticket = Box::pin(retried_in(&fake, ticket.id, State::AddressingReview)).await;
+    assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], "implement");
+}
+
+/// A workflow whose review rounds each ask for an approval.
+fn approved_rounds() -> Value {
+    let test = json!({"path": "await_review.result", "op": "eq", "value": "changes"});
+    let mut changes = edge("which", "ok");
+    changes["when"] = json!({ "test": test });
+    let nodes = json!([
+        system("implement"),
+        system("publish"),
+        system("await_review"),
+        {"id": "which", "name": "which", "kind": "condition"},
+        approval("ok"),
+        system("address_review"),
+        end("done", "success")
+    ]);
+    let edges = json!([
+        edge("implement", "publish"),
+        edge("publish", "await_review"),
+        edge("await_review", "which"),
+        changes,
+        edge("which", "done"),
+        edge("ok", "address_review"),
+        edge("address_review", "publish")
+    ]);
+    json!({"start": "implement", "nodes": nodes, "edges": edges})
+}
+
+/// The approval of one round does not count for the next. Only a ticket that
+/// stopped right after it goes on without another one.
+#[tokio::test]
+async fn an_approval_counts_for_its_own_review_round() {
+    for (stopped, first) in [(false, "implement"), (true, "address_review")] {
+        let review = "review: {reviewers: [me], max_rounds: 1}\n";
+        let fake = Fake::with_project("", review).await;
+        let id = publish(&fake, &approved_rounds());
+        map(&fake, "", &id);
+        let mut ticket = fake.drive(fake.claim(1).await).await;
+        // With its one round used up, the address step stops.
+        ticket.review_rounds = u32::from(stopped);
+        fake.svc.store.save(&mut ticket).unwrap();
+        let ticket = Box::pin(review_round(&fake, ticket)).await;
+        let request = open_request(&fake, &last_run(&fake, &ticket));
+        let yes = json!({"approved": true});
+        answer(&fake.svc, request.id, &yes, "me").await.unwrap();
+        let mut ticket = stored(&fake, ticket.id);
+        ticket.review_rounds = u32::from(stopped);
+        let ticket = fake.drive(ticket).await;
+        assert_eq!(ticket.state == State::Blocked, stopped, "{ticket:?}");
+        let ticket = Box::pin(retried_in(&fake, ticket.id, State::AddressingReview)).await;
+        assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], first);
+    }
+}
+
+/// A version published meanwhile may ask for more before the step.
+#[tokio::test]
+async fn a_new_run_does_not_pass_by_a_step_of_a_newer_version() {
+    let old = [
+        system("implement"),
+        system("publish"),
+        system("await_review"),
+    ];
+    let look = agent("look", &json!({}));
+    let mut named = system("await_review");
+    named["name"] = json!("Wait");
+    for (extra, last, first) in [
+        (Some(approval("ok")), system("await_review"), "implement"),
+        (Some(look), system("await_review"), "implement"),
+        (None, named, "publish"),
+    ] {
+        let fake = Fake::new("").await;
+        let id = publish(&fake, &chain(old.to_vec()));
+        map(&fake, "", &id);
+        let ticket = fake.drive(fake.claim(1).await).await;
+        let mut nodes = vec![system("implement")];
+        nodes.extend(extra);
+        nodes.extend([system("publish"), last]);
+        publish_again(&fake, &id, &chain(nodes));
+        let ticket = Box::pin(retried_in(&fake, ticket.id, State::Publishing)).await;
+        let run = last_run(&fake, &ticket);
+        assert_eq!(run.version, 2);
+        assert_eq!(names(&fake, &run)[0], first);
+    }
+}
+
+/// Nor by a step that the old version had, but the run never came to.
+#[tokio::test]
+async fn a_new_run_does_not_pass_by_a_step_that_moved_to_the_front() {
+    let fake = Fake::new("").await;
+    let look = agent("look", &json!({}));
+    let mut nodes = vec![system("implement"), system("publish")];
+    nodes.extend([system("await_review"), look.clone()]);
+    let id = publish(&fake, &chain(nodes.clone()));
+    map(&fake, "", &id);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    nodes.pop();
+    nodes.insert(1, look);
+    publish_again(&fake, &id, &chain(nodes));
+    let ticket = Box::pin(retried_in(&fake, ticket.id, State::Publishing)).await;
+    assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], "implement");
+}
+
+/// A version this build cannot read says nothing: the newest one starts over.
+#[tokio::test]
+async fn a_new_run_starts_over_when_the_old_version_cannot_be_read() {
+    let fake = Fake::new("").await;
+    let graph = chain(vec![system("implement"), system("await_review")]);
+    let id = publish(&fake, &graph);
+    map(&fake, "", &id);
+    flag(&fake, "report-blocked");
+    let ticket = fake.drive(fake.claim(1).await).await;
+    unflag(&fake, "report-blocked");
+    publish_again(&fake, &id, &graph);
+    let db = fake.svc.settings.state_dir().join("amaru.db");
+    let changed = rusqlite::Connection::open(db).unwrap().execute(
+        "UPDATE workflow_versions SET graph = '{\"new\": 1}' WHERE workflow_id = ?1 AND version = 1",
+        [&id],
+    );
+    assert_eq!(changed.unwrap(), 1);
+    // Cancelling reads the graph too, so the ticket is reopened by hand.
+    let store = &fake.svc.store;
+    let run = last_run(&fake, &ticket);
+    store.end_run(run.id, RunStatus::Cancelled, None).unwrap();
+    let mut ticket = stored(&fake, ticket.id);
+    unblock(&mut ticket);
+    let turns = fake.prompts().len();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let first = fake.prompts().swap_remove(turns);
     assert!(first.contains("You are working on issue"), "{first}");
+}
+
+/// The nodes the second run went through, for a ticket whose first run of the
+/// chain was retried in `CHECKING`.
+async fn retried_at_checks(fake: &Fake, nodes: Vec<Value>) -> Vec<String> {
+    let id = publish(fake, &chain(nodes));
+    map(fake, "", &id);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    let ticket = Box::pin(retried_in(fake, ticket.id, State::Checking)).await;
+    let all = names(fake, &last_run(fake, &ticket));
+    assert_eq!(runs(fake, &ticket).len(), 2);
+    all
+}
+
+/// An approval the last run waited for is not passed by: it never came to the
+/// step after it.
+#[tokio::test]
+async fn a_new_run_does_not_pass_by_an_approval() {
+    let fake = Fake::new("").await;
+    let nodes = vec![approval("ok"), system("run_checks"), system("publish")];
+    assert_eq!(retried_at_checks(&fake, nodes).await, ["ok"]);
+    assert!(fake.prompts().is_empty());
+}
+
+/// A later step that reads what an earlier one reported needs it to run again.
+#[tokio::test]
+async fn a_new_run_starts_over_when_a_step_reads_what_came_before() {
+    for (objective, first) in [("Look at {{a.size}}", "a"), ("Look", "run_checks")] {
+        let fake = Fake::new("").await;
+        let out = json!({"outputs": [{"name": "size", "type": "text"}]});
+        let look = agent("b", &json!({"contract": {"objective": objective}}));
+        let nodes = vec![
+            agent("a", &out),
+            system("run_checks"),
+            look,
+            system("await_review"),
+        ];
+        let all = Box::pin(retried_at_checks(&fake, nodes)).await;
+        assert_eq!(all[0], first, "{objective}");
+        let last = fake.prompts().pop().unwrap();
+        let told = last.contains("An earlier run did the work so far");
+        assert_eq!(told, first == "run_checks", "{last}");
+    }
+}
+
+/// What the first run left out stays left out in the run that goes on.
+#[tokio::test]
+async fn a_new_run_midway_remembers_what_was_left_out() {
+    let fake = Fake::new("").await;
+    let partial = r#"{"contract":2,"outcome":"completed","complete":false,"summary":"Half"}"#;
+    fake.step_results(&[partial]);
+    let nodes = vec![
+        agent("a", &json!({})),
+        system("run_checks"),
+        agent("b", &json!({})),
+        system("await_review"),
+    ];
+    let all = Box::pin(retried_at_checks(&fake, nodes)).await;
+    assert_eq!(all[0], "run_checks");
+    let told = fake.prompts().pop().unwrap();
+    assert!(told.contains(crate::lifecycle::turn::LEFT_OUT), "{told}");
+    let ticket = stored(&fake, 1);
+    assert!(!ticket.complete);
 }
 
 /// The step's own boundaries go on top of the built-in prompt.

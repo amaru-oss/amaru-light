@@ -399,7 +399,12 @@ fn end_with_ticket(svc: &Services, ticket: &Ticket, run: &Run) -> Result<()> {
         State::Cancelled => RunStatus::Cancelled,
         _ => return Ok(()),
     };
-    let still = svc.store.run(run.id)?.is_some_and(|r| r.status.is_active());
+    // Ending the review wait may have led to a successful end, in a workflow
+    // that does not tell a closed pull request apart. Its ticket was cancelled
+    // all the same, and must get a new run when a person reopens it.
+    let still = svc.store.run(run.id)?.is_some_and(|r| {
+        r.status.is_active() || (status == RunStatus::Cancelled && r.status == RunStatus::Succeeded)
+    });
     if still {
         let why = format!("the ticket is {}", ticket.state);
         svc.store.end_run(run.id, status, Some(&why))?;

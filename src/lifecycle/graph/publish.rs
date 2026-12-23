@@ -75,7 +75,7 @@ async fn check_work(svc: &Services, ticket: &Ticket) -> Result<()> {
     Ok(())
 }
 
-/// A run that ended starts again from its first step, which needs the agent.
+/// No step is left to publish from: a new run may need the agent first.
 fn refuse_ended(svc: &Services, ticket: i64) -> Result<()> {
     let query = RunQuery {
         ticket: Some(ticket),

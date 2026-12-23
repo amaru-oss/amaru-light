@@ -8,6 +8,7 @@
 //! the next step.
 
 mod agent;
+mod entry;
 mod human;
 mod publish;
 mod system;
@@ -68,25 +69,41 @@ pub fn run_graph(svc: &Services, run: &Run) -> Result<Graph> {
     Ok(version.graph)
 }
 
-/// Start a run of a published version on a ticket, with its first steps.
+/// Start a run of a published version on a ticket, from its first step.
 pub fn start(svc: &Services, ticket: i64, workflow: &str, version: i64) -> Result<Run> {
+    start_at(svc, ticket, (workflow, version), &|_| None).map(|(run, _)| run)
+}
+
+/// Picks the step of a graph a run starts at; none for its first step.
+type Entry<'a> = &'a dyn Fn(&Graph) -> Option<String>;
+
+/// Start a run at the step `at` picks, and say whether it picked one.
+fn start_at(
+    svc: &Services,
+    ticket: i64,
+    (workflow, version): (&str, i64),
+    at: Entry<'_>,
+) -> Result<(Run, bool)> {
     let graph = svc
         .store
         .version(workflow, version)?
         .filter(|v| v.published_at.is_some())
         .with_context(|| format!("{workflow} has no published version {version}"))?
         .graph;
+    let picked = at(&graph);
+    let first = picked.as_ref().unwrap_or(&graph.start);
     let run = svc
         .store
-        .start_run(ticket, workflow, version, &plan::start(&graph))?;
+        .start_run(ticket, workflow, version, &plan::start_at(&graph, first))?;
     svc.store.run_event(
         ticket,
         (run.id, None),
         "RUN_STARTED",
-        &json!({ "workflow": workflow, "name": run.workflow_name, "version": version }),
+        &json!({ "workflow": workflow, "name": run.workflow_name, "version": version,
+                 "node": first }),
     )?;
     human::open_for_new_steps(svc, &run, &graph)?;
-    Ok(run)
+    Ok((run, picked.is_some()))
 }
 
 /// The steps of a run as the planner sees them.
@@ -121,8 +138,8 @@ fn follow(graph: &Graph, steps: &[StepRun], step: &Step, outcome: &Outcome) -> A
 impl Job<'_> {
     /// The run that drives this ticket, if a workflow does: its active run,
     /// its last run when that succeeded, or a new run of the same workflow
-    /// when a person unblocked a ticket whose run ended without success.
-    pub(super) fn graph_run(&self) -> Result<Option<Run>> {
+    /// when a person took up a ticket whose run ended without success.
+    pub(super) fn graph_run(&mut self) -> Result<Option<Run>> {
         let store = &self.svc.store;
         if let Some(run) = store.active_run(self.ticket.id)? {
             return Ok(Some(run));
@@ -140,11 +157,15 @@ impl Job<'_> {
         if last.status == RunStatus::Succeeded {
             return Ok(Some(last));
         }
-        self.start_run(&last.workflow_id).map(Some)
+        self.run_again(&last).map(Some)
     }
 
     /// Start a run of the workflow's newest published version.
     pub(super) fn start_run(&self, workflow: &str) -> Result<Run> {
+        self.start_run_at(workflow, &|_| None).map(|(run, _)| run)
+    }
+
+    fn start_run_at(&self, workflow: &str, at: Entry<'_>) -> Result<(Run, bool)> {
         let flow = self
             .svc
             .store
@@ -153,9 +174,9 @@ impl Job<'_> {
         let version = flow
             .published
             .with_context(|| format!("{} has no published version", flow.name))?;
-        let run = start(self.svc, self.ticket.id, workflow, version)?;
+        let started = start_at(self.svc, self.ticket.id, (workflow, version), at)?;
         self.log(&format!("runs workflow {} v{version}", flow.name));
-        Ok(run)
+        Ok(started)
     }
 
     /// Run the workflow's steps until the run waits, ends or needs another

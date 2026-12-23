@@ -3112,6 +3112,37 @@ async fn guidance_at_a_workflow_publish_step_is_checked_before_the_push() {
     check_invariants(&world);
 }
 
+/// Guidance on a ticket cancelled during its review reopens it at the review:
+/// the agent gets one turn, and the same pull request gets its commit.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn guidance_reopens_a_cancelled_workflow_ticket_at_its_review() {
+    let mut world = World::new(&DEFAULT).await;
+    world.scenario(&json!({ "turns": [
+        { "when": "implement", "files": { "feature.txt": "done\n" } },
+        { "when": "guidance", "files": { "guided.txt": "guided\n" } },
+    ] }));
+    world.start();
+    map_workflow(&world, &json!("default")).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    let path = format!("/api/tickets/{}", ticket["id"]);
+    let (status, cancelled) = call(&world, "POST", &format!("{path}/cancel"), &json!({})).await;
+    assert_eq!(status, 200, "{cancelled}");
+    let guide = json!({"text": "Add guided.txt"});
+    let (status, guided) = call(&world, "POST", &format!("{path}/guide"), &guide).await;
+    assert_eq!(status, 200, "{guided}");
+
+    let done = world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(kinds(&world), ["implement", "guidance"]);
+    assert_eq!(world.hub.pulls("me/app").len(), 1);
+    let fork = world.hub.repo_path("bot/app");
+    let pushed = format!("{}:guided.txt", done["branch"].as_str().unwrap());
+    assert_eq!(git(&fork, &["show", &pushed]).await, "guided");
+    check_invariants(&world);
+}
+
 /// A ticket the Default workflow stopped on failing checks offers to skip
 /// them, and goes on to its pull request without another agent turn.
 #[tokio::test]
