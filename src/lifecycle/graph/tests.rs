@@ -1940,7 +1940,7 @@ async fn a_new_run_of_a_retried_ticket_continues_the_implementation() {
 
 /// Cancel the ticket and retry it in `state`, as when it was blocked there.
 async fn retried_in(fake: &Fake, id: i64, state: State) -> Ticket {
-    let mut ticket = actions::cancel(&fake.svc, id).unwrap();
+    let mut ticket = actions::cancel(&fake.svc, id).await.unwrap();
     ticket.blocked_from = Some(state);
     fake.svc.store.save(&mut ticket).unwrap();
     let retried = actions::retry(&fake.svc, id).unwrap();
@@ -1979,7 +1979,7 @@ async fn guidance_reopens_a_cancelled_run_at_its_review() {
     let fake = Fake::new("").await;
     map(&fake, "", DEFAULT_ID);
     let ticket = fake.drive(fake.claim(1).await).await;
-    actions::cancel(&fake.svc, ticket.id).unwrap();
+    actions::cancel(&fake.svc, ticket.id).await.unwrap();
     let turns = fake.prompts().len();
     let guided = actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
         .await
@@ -2220,7 +2220,7 @@ async fn guidance_reopens_a_cancelled_adopted_ticket_at_its_review() {
     let fake = Fake::new("").await;
     let ticket = adopt_babysit(&fake).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
-    actions::cancel(&fake.svc, ticket.id).unwrap();
+    actions::cancel(&fake.svc, ticket.id).await.unwrap();
     let guided = actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
         .await
         .unwrap();
