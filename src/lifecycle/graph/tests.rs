@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     actions,
     db::RunQuery,
-    lifecycle::{StepEnd, poll_review, unblock},
+    lifecycle::{Job, StepEnd, poll_review, unblock},
     testing::Fake,
     ticket::Ticket,
     workflow::{
@@ -110,7 +110,7 @@ async fn the_default_workflow_runs_the_pipeline_to_the_merge() {
     assert_eq!(ticket.state, State::AwaitingReview);
     assert_eq!(ticket.pr_number, Some(100));
     assert!(fake.upstream_has("amaru/1-add-a-feature").await);
-    assert!(fake.prompts()[0].contains("**Implement**"));
+    assert!(fake.prompts()[0].contains("You are working on issue"));
     let run = last_run(&fake, &ticket);
     assert_eq!((run.workflow_id.as_str(), run.version), (DEFAULT_ID, 1));
     let names: Vec<String> = steps(&fake, &run).into_iter().map(|s| s.0).collect();
@@ -823,7 +823,7 @@ async fn the_default_workflow_fixes_failing_checks_in_the_same_session() {
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_eq!(ticket.fix_rounds, 1);
     let prompts = fake.prompts();
-    assert!(prompts[0].contains("**Implement**"));
+    assert!(prompts[0].contains("You are working on issue"));
     assert!(prompts[1].contains("test -f fixed.txt"));
     assert!(fake.resumed_every_turn_after_the_first());
     assert!(pushed(&fake, &ticket, "fixed.txt").await.is_some());
@@ -1080,9 +1080,7 @@ async fn the_workflow_publish_step_takes_in_a_conflicting_contributor_push() {
 
     // Run the publish system step the workflow engine runs, directly.
     let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
-    let exec = Box::pin(job.system_step(SystemAction::Publish))
-        .await
-        .unwrap();
+    let exec = publish_exec(&fake, &mut job).await;
     assert!(matches!(exec, Exec::Ended(_)), "the publish step ends");
 
     // A catch-up agent turn ran, and the contributor's commit survives.
@@ -1182,20 +1180,24 @@ fn context(ticket: &Ticket, name: &str) -> String {
 #[tokio::test]
 async fn a_workflow_agent_step_gets_the_issue_context() {
     let fake = Fake::new("").await;
-    map(&fake, "", DEFAULT_ID);
     fake.forge
         .update_issue(1, |i| i.body = "Please add it. See #2.".into());
     fake.forge
         .update_issue(2, |i| i.title = "Background".into());
     let plan = comment("c1", "alice", "Here is the plan");
     fake.forge.state().issue_comments.push((1, plan));
-    let ticket = fake.drive(fake.claim(1).await).await;
+    let nodes = vec![
+        agent("a", &json!({})),
+        system("publish"),
+        system("await_review"),
+    ];
+    let ticket = run_flow(&fake, &chain(nodes)).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert!(context(&ticket, "issue.md").contains("See #2"));
     assert!(context(&ticket, "issue-comments.md").contains("Here is the plan"));
     assert!(context(&ticket, "referenced-issues/2.md").contains("Background"));
     let prompt = &fake.prompts()[0];
-    assert!(prompt.contains("**Implement**"), "{prompt}");
+    assert!(prompt.contains("**a**"), "{prompt}");
     assert!(prompt.contains("- issue.md"), "{prompt}");
     assert!(prompt.contains("- issue-comments.md"), "{prompt}");
     assert!(prompt.contains("- referenced-issues/2.md"), "{prompt}");
@@ -1415,9 +1417,7 @@ async fn a_restart_after_a_catch_up_checks_the_branch_before_the_push() {
     // The daemon stops here: only what was saved survives.
     drop(job);
     let mut job = crate::lifecycle::Job::new(&fake.svc, stored(&fake, id), None).unwrap();
-    let exec = Box::pin(job.system_step(SystemAction::Publish))
-        .await
-        .unwrap();
+    let exec = publish_exec(&fake, &mut job).await;
     assert!(matches!(exec, Exec::Ended(_)), "the publish step ends");
     let ticket = job.into_ticket();
     assert!(pushed(&fake, &ticket, "fixed.txt").await.is_some());
@@ -1557,11 +1557,204 @@ fn system(action: &str) -> Value {
     json!({"id": action, "name": action, "kind": "system", "action": action})
 }
 
+/// Run the publish step of the ticket's last run, as the engine does.
+async fn publish_exec(fake: &Fake, job: &mut Job<'_>) -> Exec {
+    let query = RunQuery {
+        limit: 1,
+        ..RunQuery::default()
+    };
+    let run = fake.svc.store.runs(&query).unwrap().0.remove(0);
+    let graph = run_graph(&fake.svc, &run).unwrap();
+    let node = graph.node("publish").unwrap();
+    let step = fake.svc.store.steps(run.id).unwrap()[0].plan();
+    let task = agent::Task {
+        run: &run,
+        graph: &graph,
+        node,
+        step: &step,
+    };
+    Box::pin(job.system_step(&task, SystemAction::Publish))
+        .await
+        .unwrap()
+}
+
+/// Turn on one of the fake agent's behaviours.
+fn flag(fake: &Fake, name: &str) {
+    std::fs::write(fake.dir.path().join("agent").join(name), "").unwrap();
+}
+
+fn unflag(fake: &Fake, name: &str) {
+    std::fs::remove_file(fake.dir.path().join("agent").join(name)).unwrap();
+}
+
+#[tokio::test]
+async fn a_blocked_implement_step_continues_with_the_answer() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    flag(&fake, "report-blocked");
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.blocked_from, Some(State::Implementing));
+    let request = open_request(&fake, &last_run(&fake, &ticket));
+    let response = json!({"answer": "Use the REST one"});
+    answer(&fake.svc, request.id, &response, "me")
+        .await
+        .unwrap();
+    unflag(&fake, "report-blocked");
+    let ticket = fake.drive(stored(&fake, ticket.id)).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    let last = prompts.iter().find(|p| p.contains("Continue your work"));
+    let last = last.unwrap();
+    assert!(last.contains("Needs a product decision"), "{last}");
+    assert!(last.contains("Use the REST one"), "{last}");
+    assert!(fake.resumed_every_turn_after_the_first());
+}
+
+#[tokio::test]
+async fn an_implement_step_that_commits_nothing_blocks() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    flag(&fake, "no-commit");
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.blocked_from, Some(State::Implementing));
+    let reason = ticket.reason.clone().unwrap();
+    assert!(reason.contains("without committing any change"), "{reason}");
+    assert!(fake.forge.state().prs.is_empty());
+}
+
+#[tokio::test]
+async fn guidance_is_the_turn_of_a_blocked_implement_step() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    flag(&fake, "report-blocked");
+    let ticket = fake.drive(fake.claim(1).await).await;
+    let turns = fake.prompts().len();
+    let guided = actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let ticket = fake.drive(guided).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let later = fake.prompts().split_off(turns);
+    assert_eq!(later.len(), 1, "one turn, not two: {later:#?}");
+    assert!(later[0].contains("Add guided.txt"));
+}
+
+#[tokio::test]
+async fn guidance_before_the_first_turn_goes_into_the_implement_prompt() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.claim(1).await;
+    fake.svc
+        .store
+        .add_guidance(ticket.id, "web", "Keep it small", None)
+        .unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 1, "{prompts:#?}");
+    assert!(prompts[0].contains("You are working on issue"));
+    assert!(prompts[0].contains("Keep it small"));
+}
+
+/// The session and the summary on the ticket belong to the plan step: the
+/// implement step still starts with the issue, not with "you stopped".
+#[tokio::test]
+async fn an_implement_step_after_another_agent_step_gets_the_issue_and_its_report() {
+    let fake = Fake::new("").await;
+    let planned = r#"{"contract":2,"outcome":"completed","summary":"Split the parser"}"#;
+    fake.step_results(&[planned]);
+    let after = agent("after", &json!({}));
+    let graph = chain(vec![agent("plan", &json!({})), system("implement"), after]);
+    let ticket = run_flow(&fake, &graph).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 3, "{prompts:#?}");
+    assert!(prompts[1].contains("You are working on issue"));
+    assert!(prompts[1].contains("- **plan**: Split the parser"));
+    assert!(prompts[2].contains("- **implement**: Added the feature"));
+}
+
+/// The implement step stopped before it reported anything: the summary on
+/// the ticket was the plan step's, and is not a reason it stopped for.
+#[tokio::test]
+async fn an_implement_step_that_never_reported_starts_from_the_issue_again() {
+    let fake = Fake::new("").await;
+    let planned = r#"{"contract":2,"outcome":"completed","summary":"Split the parser"}"#;
+    fake.step_results(&[planned]);
+    flag(&fake, "mute");
+    let graph = chain(vec![agent("plan", &json!({})), system("implement")]);
+    let mut ticket = run_flow(&fake, &graph).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.blocked_from, Some(State::Implementing));
+    unblock(&mut ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let prompt = fake.prompts().pop().unwrap();
+    assert!(prompt.contains("You are working on issue"), "{prompt}");
+    assert!(prompt.contains("- **plan**: Split the parser"), "{prompt}");
+}
+
+/// A review step hands the work back: the implement step gets what it said.
+#[tokio::test]
+async fn work_handed_back_to_an_implement_step_carries_its_context() {
+    let fake = Fake::new("").await;
+    let back = r#"{"contract":2,"outcome":"handover","summary":"Wrong name",
+        "handover":{"to":"implement","reason":"Not done","context":"Rename foo to bar"}}"#;
+    fake.step_results(&[back]);
+    let mut graph = chain(vec![system("implement"), agent("review", &json!({}))]);
+    let mut again = edge("review", "implement");
+    again["on"] = json!("handover");
+    graph["edges"].as_array_mut().unwrap().push(again);
+    let ticket = run_flow(&fake, &graph).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 4, "{prompts:#?}");
+    assert!(prompts[2].contains("You are working on issue"));
+    assert!(prompts[2].contains("- **review**: Wrong name"));
+    assert!(prompts[2].contains("Rename foo to bar"));
+}
+#[tokio::test]
+async fn the_default_workflow_writes_tests_for_an_item_of_another_repository() {
+    let fake = Fake::with_project("", "tickets_from: org/lib\n").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(fake.prompts()[0].contains("This repository holds the tests for org/lib"));
+    assert!(pushed(&fake, &ticket, "tests.txt").await.is_some());
+    let forge = fake.forge.state();
+    assert_eq!(forge.prs[0].title, "Tests for org/lib#1: Add a feature");
+}
+
+#[tokio::test]
+async fn the_default_workflow_implements_an_issue_of_another_repository() {
+    let fake = Fake::with_project("", "tickets_from: org/issues\ntickets_work: implement\n").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(fake.prompts()[0].contains("its change belongs in me/app"));
+    let forge = fake.forge.state();
+    assert!(forge.prs[0].body.starts_with("Closes org/issues#1\n"));
+}
+
+#[tokio::test]
+async fn the_default_workflow_reports_partial_work() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let partial = r#"{"status":"done","summary":"Half of it","complete":false}"#;
+    std::fs::write(fake.dir.path().join("agent/block"), partial).unwrap();
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let forge = fake.forge.state();
+    assert!(forge.prs[0].body.starts_with("Part of #1"));
+}
+
 #[tokio::test]
 async fn publishes_the_committed_work_of_a_blocked_workflow_ticket() {
     let fake = Fake::with_project("", "review: {self: same_agent}\n").await;
     map(&fake, "", DEFAULT_ID);
-    fake.step_results(&[STUCK]);
+    std::fs::write(fake.dir.path().join("agent/report-blocked"), "").unwrap();
     let ticket = fake.drive(fake.claim(1).await).await;
     assert_eq!(ticket.state, State::Blocked);
     assert_eq!(ticket.blocked_from, Some(State::Implementing));
@@ -1578,7 +1771,10 @@ async fn publishes_the_committed_work_of_a_blocked_workflow_ticket() {
         (done.node.as_str(), done.status),
         ("implement", StepStatus::Done)
     );
-    assert_eq!(done.outcome.as_ref().unwrap().summary, "Stuck");
+    assert_eq!(
+        done.outcome.as_ref().unwrap().summary,
+        "Needs a product decision"
+    );
     let open = fake.svc.store.interventions(None, Some(run.id), true);
     assert!(open.unwrap().is_empty());
     assert!(actions::publish(&fake.svc, ticket.id, "web").await.is_err());
@@ -1588,7 +1784,7 @@ async fn publishes_the_committed_work_of_a_blocked_workflow_ticket() {
 async fn publishes_the_work_of_a_step_that_never_reported() {
     let fake = Fake::new("").await;
     map(&fake, "", DEFAULT_ID);
-    fake.step_results(&[STUCK]);
+    std::fs::write(fake.dir.path().join("agent/report-blocked"), "").unwrap();
     let mut ticket = fake.drive(fake.claim(1).await).await;
     // The next attempt ends with an error the scheduler gives up on: its
     // step stays in the queue, with no request.
@@ -2047,7 +2243,7 @@ async fn a_refresh_leaves_the_request_of_a_parallel_step_open() {
     let fake = Fake::new("").await;
     let done = r#"{"contract":2,"outcome":"completed","summary":"Did it"}"#;
     fake.step_results(&[done, STUCK]);
-    let (_, second) = stacked_beside(&fake, &[agent("b", &json!({}))]).await;
+    let (_, second) = Box::pin(stacked_beside(&fake, &[agent("b", &json!({}))])).await;
     let request = open_request(&fake, &last_run(&fake, &second));
     let turns = fake.prompts().len();
     let second = Box::pin(poll_moved(&fake, second)).await;
@@ -2063,7 +2259,7 @@ async fn a_refresh_leaves_the_request_of_a_parallel_step_open() {
 async fn a_parallel_step_that_is_ready_runs_after_a_refresh() {
     let fake = Fake::new("").await;
     let beside = [approval("approve"), agent("b", &json!({}))];
-    let (_, second) = stacked_beside(&fake, &beside).await;
+    let (_, second) = Box::pin(stacked_beside(&fake, &beside)).await;
     let request = open_request(&fake, &last_run(&fake, &second));
     let second = Box::pin(poll_moved(&fake, second)).await;
     answer(&fake.svc, request.id, &json!({"approved": true}), "me")

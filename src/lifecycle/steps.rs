@@ -1,6 +1,8 @@
 //! The steps from a laimed issue to an open pull request.
 
-use super::{Job, Phase, StepEnd, WORKING_LABEL, blocked, try_label, turn::Session, turn::as_refs};
+use super::{
+    Brief, Job, Phase, StepEnd, WORKING_LABEL, blocked, try_label, turn::Session, turn::as_refs,
+};
 use crate::{
     checks::{self, Progress},
     contract::Status,
@@ -356,8 +358,10 @@ impl Job<'_> {
         Ok(worktree)
     }
 
-    pub(super) async fn implement(&mut self) -> Result<State> {
-        let resumed = self.ticket.session_id.is_some() && self.ticket.summary.is_some();
+    /// Have the agent work on the issue, in its session when it already began.
+    pub(super) async fn implement(&mut self, brief: &Brief) -> Result<StepEnd> {
+        let resumed =
+            !brief.first && self.ticket.session_id.is_some() && self.ticket.summary.is_some();
         Box::pin(self.prepare_agent_input()).await?;
         let mut vars = self.issue_vars();
         let tests = self.tested_repo().is_some();
@@ -370,7 +374,7 @@ impl Job<'_> {
             "reason".into(),
             self.ticket.summary.clone().unwrap_or_default(),
         ));
-        let prompt = self.svc.prompts.render(name, &as_refs(&vars));
+        let prompt = self.svc.prompts.render(name, &as_refs(&vars)) + &brief.notes;
         let prompt = self.with_guidance(prompt)?;
         self.assess_default_effort()?;
         let agent = self.phase_agent(Phase::Implement)?;
@@ -379,7 +383,7 @@ impl Job<'_> {
         self.commit_leftovers("Complete the agent's changes")
             .await?;
         self.require_commits().await?;
-        Ok(State::Checking)
+        Ok(StepEnd::Changed)
     }
 
     /// Stop the ticket when its branch has nothing on top of the base.

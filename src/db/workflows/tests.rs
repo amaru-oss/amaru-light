@@ -294,3 +294,44 @@ fn keeps_run_events_and_lists_runs() {
         .unwrap();
     assert_eq!((runs.len(), total), (1, 1));
 }
+
+/// Put a built-in workflow back to what an older build seeded.
+fn as_an_older_build_left_it(store: &Store, id: &str) -> Graph {
+    let mut old = store.version(id, 1).unwrap().unwrap().graph;
+    old.nodes[0].name = "Older".into();
+    store
+        .with(|c| {
+            c.execute(
+                "UPDATE workflow_versions SET graph = ?2 WHERE workflow_id = ?1",
+                params![id, json(&old)?],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    old
+}
+
+#[test]
+fn a_new_build_publishes_a_new_version_of_a_changed_builtin_workflow() {
+    let (dir, store) = store();
+    let old = as_an_older_build_left_it(&store, builtin::DEFAULT_ID);
+    let copy = store
+        .create_workflow("me/app", &spec("Copy"), &old)
+        .unwrap();
+    drop(store);
+    let path = dir.path().join("state/amaru.db");
+    // The second start finds its own version and adds nothing.
+    for _ in 0..2 {
+        let store = Store::open(&path).unwrap();
+        let all = store.workflows(None).unwrap();
+        let default = all.iter().find(|w| w.id == builtin::DEFAULT_ID).unwrap();
+        assert_eq!((default.published, default.draft), (Some(2), None));
+        let adopt = all.iter().find(|w| w.id == builtin::ADOPT_ID).unwrap();
+        assert_eq!(adopt.published, Some(1));
+        let graph = |id: &str, v| store.version(id, v).unwrap().unwrap().graph;
+        assert_eq!(graph(builtin::DEFAULT_ID, 2), builtin::default_graph());
+        // A run on version 1 and a copy of it keep the old graph.
+        assert_eq!(graph(builtin::DEFAULT_ID, 1), old);
+        assert_eq!(graph(&copy.id, 1), old);
+    }
+}

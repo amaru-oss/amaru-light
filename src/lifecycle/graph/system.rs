@@ -5,7 +5,7 @@
 //! checks still go back to the agent to fix, up to the project's fix
 //! rounds.
 
-use super::Exec;
+use super::{Exec, agent::Task};
 use crate::{
     lifecycle::{Job, StepEnd, analyze::read_analysis, blocked},
     ticket::{Owed, State},
@@ -29,7 +29,7 @@ fn ended(outputs: &[(&str, serde_json::Value)]) -> Exec {
 }
 
 impl Job<'_> {
-    pub(super) async fn system_step(&mut self, step: SystemAction) -> Result<Exec> {
+    pub(super) async fn system_step(&mut self, t: &Task<'_>, step: SystemAction) -> Result<Exec> {
         let action = self.acting(step);
         // A self review or publish step that came back to run remote checks
         // holds no worker slot. Guidance that came meanwhile stops the job,
@@ -37,11 +37,14 @@ impl Job<'_> {
         let slotless_recheck = self.ticket.recheck.is_due()
             && self.worker == Some(false)
             && matches!(action, SystemAction::SelfReview | SystemAction::Publish);
-        if action != SystemAction::AwaitReview && !slotless_recheck {
+        // The implement step decides itself whether guidance takes a turn.
+        let guides = !matches!(action, SystemAction::Implement | SystemAction::AwaitReview);
+        if guides && !slotless_recheck {
             // The step's own work follows whatever the guidance changed.
             Box::pin(self.guide()).await?;
         }
         match action {
+            SystemAction::Implement => Box::pin(self.implement_step(t)).await,
             SystemAction::RunChecks => Box::pin(self.checks_until_green()).await,
             SystemAction::SelfReview => Box::pin(self.review_step()).await,
             SystemAction::Publish if step == SystemAction::AwaitReview => {
@@ -52,6 +55,31 @@ impl Job<'_> {
             SystemAction::AddressReview => Box::pin(self.address_step()).await,
             SystemAction::PostAnalysis => Box::pin(self.post_analysis()).await,
         }
+    }
+
+    /// Have the agent work on the issue. Guidance on a step that already
+    /// began takes its turn, as in the built-in pipeline; a fresh
+    /// start takes it into the prompt.
+    async fn implement_step(&mut self, t: &Task<'_>) -> Result<Exec> {
+        let brief = self.brief(t)?;
+        if brief.first {
+            // Another step's report: a stop before this step reports must not
+            // be taken for it.
+            self.ticket.summary = None;
+            self.save()?;
+        }
+        if brief.first || Box::pin(self.guide()).await?.is_none() {
+            Box::pin(self.implement(&brief)).await?;
+        }
+        Ok(self.implemented())
+    }
+
+    /// The agent committed its work: what it reported goes to later steps.
+    fn implemented(&self) -> Exec {
+        Exec::Ended(Box::new(Outcome {
+            summary: self.ticket.summary.clone().unwrap_or_default(),
+            ..Outcome::of(OutcomeKind::Completed)
+        }))
     }
 
     /// Put the ticket in `state`, which the page shows and the scheduler

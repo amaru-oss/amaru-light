@@ -20,6 +20,7 @@ import { toast } from '@/components/ui/toast'
 import { EventRow } from '@/features/tickets/timeline'
 import { stepQuery, useRetryStep } from '@/lib/api/workflow-queries'
 import type {
+  AgentNode,
   Contract,
   Intervention,
   Outcome,
@@ -161,6 +162,9 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
 
 /** Every attempt of this visit, newest first, with why one did not count. */
 function Attempts({ attempts, node }: { attempts: StepRun[]; node: WorkflowNode }) {
+  // An implement step takes an agent turn too, with the ticket agent's settings.
+  const implement = node.kind === 'system' && node.action === 'implement'
+  const turn: Partial<AgentNode> | null = node.kind === 'agent' ? node : implement ? {} : null
   return (
     <>
       <ol className="flex flex-col gap-2">
@@ -181,16 +185,16 @@ function Attempts({ attempts, node }: { attempts: StepRun[]; node: WorkflowNode 
           </li>
         ))}
       </ol>
-      {node.kind === 'agent' ? (
+      {turn ? (
         <dl className="flex flex-col gap-2">
           <KeyValue label="Session">
-            {node.session === 'fresh'
+            {turn.session === 'fresh'
               ? 'A fresh session: the agent sees only its contract'
               : "Continued the ticket's session"}
           </KeyValue>
           <KeyValue label="Timeout">
-            {node.timeout_minutes
-              ? `${node.timeout_minutes} min per attempt`
+            {turn.timeout_minutes
+              ? `${turn.timeout_minutes} min per attempt`
               : "The ticket agent's timeout"}
           </KeyValue>
         </dl>

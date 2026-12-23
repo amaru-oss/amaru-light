@@ -1,4 +1,4 @@
-//! Whether a graph can run: every problem the designer shows and that
+//! Whether a graph calet to_agent = graph.node(&e.to).is_some_and(|n| n.kind.is_agent_turn()); run: every problem the designer shows and that
 //! stops a version from being published.
 
 use super::model::{AgentStep, EdgeOn, Field, FieldType, Graph, Node, NodeKind};
@@ -228,15 +228,15 @@ fn kind_edges(graph: &Graph, node: &Node, all: usize, completed: usize) -> Vec<I
     issues
 }
 
-/// Handovers go to agents; only conditions have conditions.
+/// Handovers go to agent and implement steps; only conditions have conditions.
 fn edge_kinds(graph: &Graph, node: &Node) -> Vec<Issue> {
     let mut issues = Vec::new();
     for e in graph.outgoing(&node.id) {
-        let to_agent = matches!(graph.node(&e.to).map(|n| &n.kind), Some(NodeKind::Agent(_)));
+        let to_agent = graph.node(&e.to).is_some_and(|n| n.kind.is_agent_turn());
         if e.on == EdgeOn::Handover && !to_agent {
             issues.push(Issue::edge(
                 &e.id,
-                "Work can only be handed to an agent step.",
+                "Work can only be handed to an agent step or an implement step.",
             ));
         }
         if has_condition(e) && !matches!(node.kind, NodeKind::Condition) {

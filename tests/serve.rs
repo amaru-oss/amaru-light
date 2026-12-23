@@ -3116,7 +3116,7 @@ async fn skipping_the_checks_resumes_a_blocked_workflow_ticket() {
         ..DEFAULT
     })
     .await;
-    let step = json!({ "when": "step", "files": { "feature.txt": "done\n" } });
+    let step = json!({ "when": "implement", "files": { "feature.txt": "done\n" } });
     world.scenario(&json!({ "turns": [step] }));
     world.start();
     map_workflow(&world, &json!("default")).await;
@@ -3142,8 +3142,8 @@ async fn publishing_a_blocked_workflow_ticket_opens_its_pull_request() {
     let mut world = World::new(&DEFAULT).await;
     let blocker = json!({"kind": "access", "detail": "Add the token"});
     let stuck =
-        json!({"contract": 2, "outcome": "blocked", "summary": "Stuck", "blocker": blocker});
-    let step = json!({"when": "step", "files": {"feature.txt": "done\n"}, "result": stuck});
+        json!({"status": "blocked", "summary": "Stuck", "complete": false, "blocker": blocker});
+    let step = json!({"when": "implement", "files": {"feature.txt": "done\n"}, "result": stuck});
     world.scenario(&json!({ "turns": [step] }));
     world.start();
     map_workflow(&world, &json!("default")).await;
@@ -3156,7 +3156,7 @@ async fn publishing_a_blocked_workflow_ticket_opens_its_pull_request() {
     assert_eq!(status, 200, "{published}");
     let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
     opened_from_the_fork(&world, number, &ticket).await;
-    assert_eq!(kinds(&world), ["step"]);
+    assert_eq!(kinds(&world), ["implement"]);
     check_invariants(&world);
 }
 
@@ -3166,8 +3166,8 @@ async fn publishing_a_blocked_workflow_ticket_opens_its_pull_request() {
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_stacked_workflow_ticket_follows_its_parent_while_it_waits_for_review() {
     let mut world = World::new(&DEFAULT).await;
-    let child_turn = json!({ "when": "step", "files": { "child.txt": "child\n" } });
-    let parent_turn = json!({ "when": "step", "files": { "feature.txt": "done\n" } });
+    let child_turn = json!({ "when": "implement", "files": { "child.txt": "child\n" } });
+    let parent_turn = json!({ "when": "implement", "files": { "feature.txt": "done\n" } });
     world.scenario(&json!({ "turns": [parent_turn, child_turn] }));
     world.start();
     map_workflow(&world, &json!("default")).await;
@@ -3190,6 +3190,37 @@ async fn a_stacked_workflow_ticket_follows_its_parent_while_it_waits_for_review(
     let rebased = until_contains(&world, "bot/app", child_branch, &pushed).await;
     assert!(rebased, "not rebased onto its parent\n{}", world.log());
     world.wait_for(child, "AWAITING_REVIEW").await;
-    assert_eq!(kinds(&world), ["step", "step"]);
+    assert_eq!(kinds(&world), ["implement", "implement"]);
+    check_invariants(&world);
+}
+
+/// The agent of a Default ticket stops with a question; the answer on the
+/// web page goes to it in the same step, which then ends in a pull request.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_answer_lets_a_blocked_implement_step_go_on() {
+    let mut world = World::new(&DEFAULT).await;
+    let blocker = json!({"kind": "decision", "detail": "Which API?"});
+    let stuck =
+        json!({"status": "blocked", "summary": "Stuck", "complete": false, "blocker": blocker});
+    let first = json!({"when": "implement", "result": stuck});
+    let second = json!({"when": "continue", "files": {"feature.txt": "done\n"}});
+    world.scenario(&json!({ "turns": [first, second] }));
+    world.start();
+    map_workflow(&world, &json!("default")).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "BLOCKED").await;
+    assert_eq!(ticket["blocked_from"], "IMPLEMENTING", "{ticket:#}");
+    let (_, open) = call(&world, "GET", "/api/interventions", &Value::Null).await;
+    let id = &open[0]["id"];
+    let path = format!("/api/interventions/{id}/answer");
+    let (status, answered) = call(&world, "POST", &path, &json!({"answer": "The REST one"})).await;
+    assert_eq!(status, 200, "{open:#} {answered}");
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(kinds(&world), ["implement", "continue"]);
+    let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
+    assert!(prompt.contains("The REST one"), "{prompt}");
     check_invariants(&world);
 }

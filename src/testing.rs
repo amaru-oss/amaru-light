@@ -76,8 +76,11 @@ case "$prompt" in
     echo '{"status":"done","summary":"Analyzed"}' > .amaru/result.json ;;
   *"You are writing tests"*) echo tested >> tests.txt; c add tests.txt; c commit -qm tests
     echo '{"status":"done","summary":"Added the tests","complete":true}' > .amaru/result.json ;;
-  *"You are working on issue"*) echo done >> feature.txt; c add feature.txt; c commit -qm feature
-    if [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Needs a product decision","blocker":{"kind":"decision","detail":"Choose the API"}}' > .amaru/result.json
+  *"Continue your work on issue"*) echo more >> feature.txt; c add feature.txt; c commit -qm more
+    echo '{"status":"done","summary":"Finished","complete":true}' > .amaru/result.json ;;
+  *"You are working on issue"*) if [ ! -f "$dir/no-commit" ]; then echo done >> feature.txt; c add feature.txt; c commit -qm feature; fi
+    if [ -f "$dir/mute" ]; then rm "$dir/mute"
+    elif [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Needs a product decision","blocker":{"kind":"decision","detail":"Choose the API"}}' > .amaru/result.json
     elif [ -f "$dir/block" ]; then cp "$dir/block" .amaru/result.json
     else echo '{"status":"done","summary":"Added the feature","complete":true,"assumptions":["Kept the old name"]}' > .amaru/result.json; fi ;;
   *"Do not modify any file"*) if [ -f "$dir/findings" ]; then rm "$dir/findings"
