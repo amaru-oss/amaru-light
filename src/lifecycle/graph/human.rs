@@ -369,7 +369,13 @@ fn complete_human(
         summary: response["comment"].as_str().unwrap_or_default().to_owned(),
         ..Outcome::of(kind)
     };
-    settle_waiting(svc, run, graph, step, &outcome)?;
+    // A person answered a ticket that goes on.
+    let settle = Settle {
+        step,
+        outcome: &outcome,
+        pending: true,
+    };
+    settle_waiting(svc, run, graph, &settle)?;
     Ok(Resolved::Goes)
 }
 
@@ -448,14 +454,21 @@ fn stopped(e: &crate::db::Event) -> bool {
     }
 }
 
-/// End a waiting step with `outcome` and apply what follows.
-fn settle_waiting(
-    svc: &Services,
-    run: &Run,
-    graph: &Graph,
-    step: &StepRun,
-    outcome: &Outcome,
-) -> Result<()> {
+/// A waiting step to end, and how.
+struct Settle<'a> {
+    step: &'a StepRun,
+    outcome: &'a Outcome,
+    /// The ticket goes on, so a run this ends still has to stop it.
+    pending: bool,
+}
+
+/// End a waiting step with its outcome and apply what follows.
+fn settle_waiting(svc: &Services, run: &Run, graph: &Graph, settle: &Settle<'_>) -> Result<()> {
+    let Settle {
+        step,
+        outcome,
+        pending,
+    } = *settle;
     let next = follow(graph, &svc.store.steps(run.id)?, &step.plan(), outcome);
     let status = if outcome.kind == OutcomeKind::Failed {
         StepStatus::Failed
@@ -470,13 +483,15 @@ fn settle_waiting(
     };
     let finished = svc.store.finish_step(run.id, &finish, &next)?;
     // An answer that ends the run ends it while no job runs it: the event
-    // lets the next job stop the ticket for it rather than start over.
+    // lets the next job stop the ticket for it rather than start over. A
+    // ticket that ended already (its review wait closed by a cancel) has
+    // nothing left to stop, and a person who reopens it gets a new run.
     if let Some((status, why)) = next.finish.as_ref().filter(|_| finished) {
         svc.store.run_event(
             run.ticket_id,
             (run.id, None),
             "RUN_FINISHED",
-            &json!({ "status": status, "why": why, "pending": true }),
+            &json!({ "status": status, "why": why, "pending": pending }),
         )?;
     }
     open_for_new_steps(svc, run, graph)
@@ -538,7 +553,12 @@ pub fn sync_run(svc: &Services, ticket: &Ticket) -> Result<()> {
         for step in waiting_reviews(&graph, &svc.store.steps(run.id)?) {
             let mut outcome = Outcome::of(OutcomeKind::Completed);
             outcome.outputs.insert("result".into(), json!(result));
-            settle_waiting(svc, &run, &graph, step, &outcome)?;
+            let settle = Settle {
+                step,
+                outcome: &outcome,
+                pending: !ticket.state.is_terminal(),
+            };
+            settle_waiting(svc, &run, &graph, &settle)?;
         }
     }
     end_with_ticket(svc, ticket, &run)
