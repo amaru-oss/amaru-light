@@ -6,7 +6,7 @@
 
 use super::Services;
 use crate::{
-    agents::{AgentKey, DEFAULT_ACCOUNT_PREFIX, Profile, Role, account_dir, account_variable},
+    agents::{AgentKey, DEFAULT_ACCOUNT_PREFIX, Profile, Role, account_dir},
     settings::{AgentSettings, ProjectSettings},
     ticket::SessionPin,
 };
@@ -134,7 +134,7 @@ impl Services {
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;
         settings.env.insert(
-            account_variable(settings.driver).to_owned(),
+            settings.driver.cli().account_variable.to_owned(),
             dir.display().to_string(),
         );
         Ok(())

@@ -198,3 +198,15 @@ async fn secrets_are_named_like_variables() {
     delete_secret(svc, "GH_TOKEN").unwrap();
     assert!(delete_secret(svc, "GH_TOKEN").is_err());
 }
+
+/// A secret must not move a CLI away from its account or its instructions.
+#[test]
+fn a_secret_cannot_set_a_directory_a_driver_uses() {
+    for driver in DriverKind::ALL {
+        let cli = driver.cli();
+        for name in [Some(cli.account_variable), cli.instructions.variable] {
+            let free = name.filter(|n| !RESERVED.contains(n));
+            assert_eq!(free, None, "of {}", cli.name);
+        }
+    }
+}

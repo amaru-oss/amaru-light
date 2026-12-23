@@ -112,6 +112,9 @@ cd web && npm run format      # fix web formatting (Prettier)
   `?`, or log the error and say in a comment why going on is safe. An
   optional fetch (extra context, a referenced issue) logs and continues
   instead of failing the whole turn.
+- Do not match on `DriverKind` outside `src/agent/`: ask `DriverKind::cli()`
+  (`src/agent/cli.rs`), and add a field there for a new fact about an agent
+  CLI.
 - Run processes through `process::run` / `process::capture` (they have
   timeouts and cancellation), and git through the existing async helpers.
   Never call `std::process::Command` from async code.

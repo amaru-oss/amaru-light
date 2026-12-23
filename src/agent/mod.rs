@@ -6,14 +6,17 @@
 
 mod bob;
 mod claude;
+mod cli;
 mod codex;
 pub mod mcp;
 mod opencode;
 
+pub use cli::{Cli, Instructions};
+
 use crate::{
     mcp::{McpArgs, McpSet},
     process::{self, Cancel, Exit, Spec},
-    settings::{AgentSettings, DriverKind},
+    settings::AgentSettings,
 };
 use anyhow::{Context, Result};
 use std::{collections::BTreeMap, path::Path, time::Duration};
@@ -150,12 +153,7 @@ pub struct Workplace<'a> {
 
 impl Agent {
     pub fn new(settings: AgentSettings) -> Self {
-        let driver: Box<dyn Driver> = match settings.driver {
-            DriverKind::Claude => Box::new(claude::Claude),
-            DriverKind::Codex => Box::new(codex::Codex),
-            DriverKind::Bob => Box::<bob::Bob>::default(),
-            DriverKind::OpenCode => Box::new(opencode::OpenCode),
-        };
+        let driver = (settings.driver.cli().driver)();
         Self { settings, driver }
     }
 
@@ -376,6 +374,7 @@ async fn remove_files(cwd: &Path, files: &[(String, String)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::DriverKind;
     use std::collections::BTreeMap;
 
     /// A fake CLI that echoes its arguments and prompt as Claude stream-json.

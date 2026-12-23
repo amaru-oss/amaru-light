@@ -8,7 +8,6 @@ use super::{
     config,
 };
 use crate::{
-    agents::provider,
     install,
     login::LoginView,
     settings::{AgentSettings, DriverKind},
@@ -48,13 +47,6 @@ pub(super) fn settings<'a>(web: &'a Web, name: &str) -> Result<&'a AgentSettings
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("no runtime {name}")))
 }
 
-const KNOWN: [DriverKind; 4] = [
-    DriverKind::Claude,
-    DriverKind::Codex,
-    DriverKind::Bob,
-    DriverKind::OpenCode,
-];
-
 async fn runtimes(State(web): State<Web>) -> Json<Value> {
     let agents = &web.svc.settings.daemon.agents;
     let mut configured = Vec::new();
@@ -78,22 +70,13 @@ async fn runtimes(State(web): State<Web>) -> Json<Value> {
 /// and uninstalled from the page.
 fn unconfigured(web: &Web) -> Vec<(&'static str, AgentSettings)> {
     let agents = &web.svc.settings.daemon.agents;
-    KNOWN
+    DriverKind::ALL
         .into_iter()
         .filter(|d| !agents.values().any(|a| a.driver == *d))
-        .map(|d| (driver_name(d), d))
+        .map(|d| (d.cli().name, d))
         .filter(|(name, _)| !agents.contains_key(*name))
         .map(|(name, d)| (name, AgentSettings::bare(d, name)))
         .collect()
-}
-
-const fn driver_name(driver: DriverKind) -> &'static str {
-    match driver {
-        DriverKind::Claude => "claude",
-        DriverKind::Codex => "codex",
-        DriverKind::Bob => "bob",
-        DriverKind::OpenCode => "opencode",
-    }
 }
 
 /// The CLI `name` stands for: a runtime of the daemon file, or a known CLI
@@ -122,7 +105,7 @@ async fn describe(web: &Web, name: &str, a: &AgentSettings) -> Value {
     json!({
         "name": name,
         "driver": a.driver,
-        "provider": provider(a.driver),
+        "provider": a.driver.cli().vendor,
         "command": a.command,
         "path": install::path(a),
         "installed": install::installed(a),
@@ -131,7 +114,7 @@ async fn describe(web: &Web, name: &str, a: &AgentSettings) -> Value {
         "uninstall_command": line(a.uninstall_command()),
         "install": install,
         "diagnosis": diagnosis,
-        "install_notice": install::notice(a),
+        "install_notice": a.driver.cli().notice,
         "used_by": users(web, name),
         "source": source(web, name),
         "config": {
