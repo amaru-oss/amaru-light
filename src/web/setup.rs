@@ -6,7 +6,7 @@ use super::{
     Web,
     api::{ApiError, ApiResult},
 };
-use crate::{diagnostics, process};
+use crate::{diagnostics, settings::is_repo_name};
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -76,6 +76,9 @@ async fn complete(State(web): State<Web>, Json(body): Json<Complete>) -> ApiResu
     ))
 }
 
+/// How long the page waits for a repository.
+const LOOKUP: Duration = Duration::from_secs(30);
+
 #[derive(Deserialize)]
 struct RepoQuery {
     name: String,
@@ -85,25 +88,21 @@ struct RepoQuery {
 /// branch and the account's permission, or why it cannot be read.
 async fn repo(State(web): State<Web>, Query(q): Query<RepoQuery>) -> ApiResult<Value> {
     let name = q.name.trim();
-    if name.split('/').filter(|p| !p.is_empty()).count() != 2 || name.starts_with('-') {
+    if !is_repo_name(name) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "a repository is owner/name".into(),
         ));
     }
-    let fields = "nameWithOwner,defaultBranchRef,viewerPermission,isPrivate,url";
-    let args = ["repo", "view", name, "--json", fields];
-    let cwd = std::env::temp_dir();
-    let gh = &web.svc.settings.daemon.gh;
-    let out = process::capture(gh, &args, &cwd, Duration::from_secs(30))
+    let found = tokio::time::timeout(LOOKUP, web.svc.forge.repository(name))
         .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("GitHub did not answer in time")))
         .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))?;
-    let found: Value = serde_json::from_str(&out).map_err(anyhow::Error::from)?;
     Ok(Json(json!({
-        "repo": found["nameWithOwner"],
-        "default_branch": found["defaultBranchRef"]["name"],
-        "permission": found["viewerPermission"],
-        "private": found["isPrivate"],
-        "url": found["url"],
+        "repo": found.name,
+        "default_branch": found.default_branch,
+        "permission": found.permission,
+        "private": found.private,
+        "url": found.url,
     })))
 }

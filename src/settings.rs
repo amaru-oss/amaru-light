@@ -1250,7 +1250,8 @@ fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     serde_yaml::from_str(&text).with_context(|| format!("invalid {}", path.display()))
 }
 
-fn is_repo_name(name: &str) -> bool {
+/// Whether `name` is `owner/name`, and safe to put in a path.
+pub(crate) fn is_repo_name(name: &str) -> bool {
     name.split_once('/').is_some_and(|(owner, repo)| {
         [owner, repo].iter().all(|part| {
             !part.is_empty()

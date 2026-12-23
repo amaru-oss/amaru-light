@@ -503,19 +503,12 @@ async fn gh_login(web: &Web) -> Option<String> {
     static LOGIN: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
     LOGIN
         .get_or_try_init(|| async {
-            let gh = &web.svc.settings.daemon.gh;
-            let cwd = std::env::temp_dir();
-            crate::process::capture(
-                gh,
-                &["api", "user", "--jq", ".login"],
-                &cwd,
-                std::time::Duration::from_secs(10),
-            )
-            .await
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .ok_or(())
+            let login = web.svc.forge.login();
+            tokio::time::timeout(std::time::Duration::from_secs(10), login)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or(())
         })
         .await
         .ok()

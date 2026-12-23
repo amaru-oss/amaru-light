@@ -285,13 +285,7 @@ async fn try_issue(
 }
 
 fn is_not_found(result: &Result<Claimed>) -> bool {
-    match result {
-        Err(e) => {
-            let msg = format!("{e:#}");
-            msg.contains("HTTP 404") || msg.contains("Not Found (HTTP")
-        }
-        Ok(_) => false,
-    }
+    result.as_ref().is_err_and(crate::forge::is_not_found)
 }
 
 #[allow(clippy::too_many_lines)]

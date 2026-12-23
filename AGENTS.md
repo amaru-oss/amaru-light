@@ -99,6 +99,10 @@ cd web && npm run format      # fix web formatting (Prettier)
   moved to another tracker since. When neither answers your question, add a
   method there. How to add a tracker is in
   [conventions.md](.claude/skills/_reference/conventions.md#issue-trackers).
+- Call GitHub through `Forge` or `TicketSource`, never by running `gh`: only
+  `GhCli` (`forge/src/github/api.rs`) runs it, behind the `GitHubApi` trait
+  (`src/diagnostics.rs` checks `gh` itself). Tell a missing thing from another
+  failure with `forge::is_not_found`, not by searching the error's text.
 - A change to the lifecycle must work on every path that reaches the same
   code. Check each of these and say in the pull request which ones apply:
   - the built-in workflows (Default, Adopt, Analysis) and a workflow of the

@@ -39,6 +39,11 @@ and CI commands are in [validation.md](validation.md); the layout is in
   is numbered and linked, where issues live, the account it needs.
   `TicketSource` (`lib.rs`) makes the calls: list, read, comment, label,
   check access. `IssueProvider::connect` ties the two together.
+- `GitHub` (`github.rs`) decides what to ask GitHub and reads the answers;
+  `GitHubApi` (`github/api.rs`) carries a `Request` there and back. What only
+  the `gh` command knows (flags, headers in its output, where it writes the
+  status) stays in `GhCli`. Another way to reach GitHub is another
+  implementation of that trait.
 - `Subject` (`src/ticket.rs`) and `IssueRef` (`forge/src/issue.rs`) say how
   one ticket's item is named, linked and closed. They work from the ticket's
   stored `kind`, so they stay right when its project moves to another

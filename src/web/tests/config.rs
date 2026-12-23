@@ -273,8 +273,33 @@ async fn finishes_the_setup_once() {
     let (_, first) = call(&app, post("/api/setup/complete", r#"{"how":"skipped"}"#)).await;
     let (_, again) = call(&app, post("/api/setup/complete", r#"{"how":"finished"}"#)).await;
     assert_eq!(first, again);
-    let (status, _) = call(&app, get("/api/setup/repo?name=bad")).await;
+    for bad in [
+        "bad",
+        "../user",
+        "me//app",
+        "me/app%3Fx=1",
+        "%7Bowner%7D/%7Brepo%7D",
+    ] {
+        let (status, _) = call(&app, get(&format!("/api/setup/repo?name={bad}"))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+}
+
+/// The page looks a repository up before it makes a project of it.
+#[tokio::test]
+async fn looks_a_repository_up() {
+    let fake = Fake::new("").await;
+    fake.forge.state().unreadable_repos = vec!["me/hidden".into()];
+    let app = router(Arc::clone(&fake.svc), None);
+    let (status, found) = call(&app, get("/api/setup/repo?name=me/app")).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["repo"], "me/app");
+    assert_eq!(found["default_branch"], "main");
+    assert_eq!(found["permission"], "WRITE");
+    assert_eq!(found["private"], false);
+    let (status, error) = call(&app, get("/api/setup/repo?name=me/hidden")).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(error["error"].as_str().unwrap().contains("404"), "{error}");
 }
 
 /// The access check runs on demand, answers with its checks, and the

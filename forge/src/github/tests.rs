@@ -343,7 +343,7 @@ async fn get_stores_the_etag_then_revalidates_and_reuses_the_body() {
     let dir = tempfile::tempdir().unwrap();
     let gh = scripted(dir.path(), ETAG);
     // A 200 stores the ETag and returns the body.
-    let first = gh.get(&["repos/me/app/pulls/1"]).await.unwrap();
+    let first = gh.get(Request::get("repos/me/app/pulls/1")).await.unwrap();
     assert_eq!(first["n"], 1);
     let log = calls(dir.path());
     let lines: Vec<&str> = log.lines().collect();
@@ -353,7 +353,7 @@ async fn get_stores_the_etag_then_revalidates_and_reuses_the_body() {
         "first is unconditional: {log}"
     );
     // The next call sends If-None-Match and, on a 304, returns the cached body.
-    let second = gh.get(&["repos/me/app/pulls/1"]).await.unwrap();
+    let second = gh.get(Request::get("repos/me/app/pulls/1")).await.unwrap();
     assert_eq!(second["n"], 1);
     let log = calls(dir.path());
     assert!(
@@ -369,7 +369,10 @@ async fn get_stores_the_etag_then_revalidates_and_reuses_the_body() {
 async fn get_fails_on_a_304_with_nothing_cached() {
     let dir = tempfile::tempdir().unwrap();
     let gh = scripted(dir.path(), ALWAYS_304);
-    let error = gh.get(&["repos/me/app/pulls/1"]).await.unwrap_err();
+    let error = gh
+        .get(Request::get("repos/me/app/pulls/1"))
+        .await
+        .unwrap_err();
     assert!(
         format!("{error:#}").contains("304 Not Modified but the cache has no body"),
         "{error:#}"
@@ -382,10 +385,13 @@ async fn get_does_not_cache_a_response_cut_off_after_its_headers() {
     let gh = scripted(dir.path(), CUT_OFF);
     // A 200 status line with no body and a non-zero exit is an error, not a
     // cached `null` that every later 304 would serve.
-    let error = gh.get(&["repos/me/app/pulls/1"]).await.unwrap_err();
+    let error = gh
+        .get(Request::get("repos/me/app/pulls/1"))
+        .await
+        .unwrap_err();
     assert!(format!("{error:#}").contains("unexpected EOF"), "{error:#}");
     // Nothing was cached, so the next call is still unconditional.
-    assert!(gh.get(&["repos/me/app/pulls/1"]).await.is_err());
+    assert!(gh.get(Request::get("repos/me/app/pulls/1")).await.is_err());
     let log = calls(dir.path());
     assert!(
         !log.contains("If-None-Match"),
@@ -463,27 +469,30 @@ fn a_response_over_the_byte_budget_is_not_cached_and_keeps_the_others() {
 
 /// `get` reads the cached `(etag, body)` while it builds the request, so a 304
 /// returns that body even when a concurrent `get` evicts the entry before the
-/// 304 comes back. `interpret` is driven directly with the snapshot and an
-/// empty cache to stand in for that eviction.
-#[test]
-fn a_304_returns_the_captured_body_even_after_its_entry_was_evicted() {
-    let dir = tempfile::tempdir().unwrap();
-    let gh = scripted(dir.path(), ALWAYS_304);
-    let key = "repos/me/app/pulls/1".to_owned();
-    let cached = Some(("\"v1\"".to_owned(), "7".to_owned()));
-    let output = process::Output {
-        exit: process::Exit::Code(1),
-        stderr: "gh: HTTP 304".to_owned(),
-    };
-    let stdout = "HTTP/2.0 304 Not Modified\r\nETag: \"v1\"\r\n\r\n";
-    // The cache is empty (the entry was evicted), yet the 304 returns the body.
-    let body = gh.interpret(key.clone(), cached, &output, stdout).unwrap();
-    assert_eq!(body, Value::from(7));
-    // And it was re-stored, so the warm entry survives the churn.
-    assert_eq!(
-        lock(&gh.cache).peek(&key),
-        Some(("\"v1\"".to_owned(), "7".to_owned()))
-    );
+/// 304 comes back.
+#[tokio::test]
+async fn a_304_returns_the_captured_body_even_after_its_entry_was_evicted() {
+    /// Empties the cache, then answers 304.
+    #[derive(Debug)]
+    struct Evicts(Arc<Mutex<EtagCache>>);
+    #[async_trait]
+    impl GitHubApi for Evicts {
+        async fn send(&self, request: &Request) -> Result<Answer> {
+            assert_eq!(request.etag.as_deref(), Some("\"v1\""));
+            *lock(&self.0) = EtagCache::default();
+            Ok(Answer::NotModified)
+        }
+    }
+    let cache = Arc::new(Mutex::new(EtagCache::default()));
+    let mut gh = GitHub::with_api(Arc::new(Evicts(Arc::clone(&cache))));
+    gh.cache = Arc::clone(&cache);
+    let request = Request::get("repos/me/app/pulls/1");
+    let key = request.key();
+    let held = ("\"v1\"".to_owned(), "7".to_owned());
+    lock(&cache).store(key.clone(), held.0.clone(), held.1.clone());
+    assert_eq!(gh.get(request).await.unwrap(), Value::from(7));
+    // And it was stored again, so the warm entry survives the churn.
+    assert_eq!(lock(&cache).peek(&key), Some(held));
 }
 
 /// A pull request with the head and `updated_at` that drive the thread gate.
@@ -722,4 +731,33 @@ async fn reads_the_commit_a_branch_points_at() {
         log.contains("api repos/bot/app/git/ref/heads/amaru/7-fix"),
         "{log}"
     );
+}
+
+#[tokio::test]
+async fn looks_a_repository_up_with_the_highest_permission() {
+    /// Answers every request with this JSON.
+    #[derive(Debug)]
+    struct Says(Value);
+    #[async_trait]
+    impl GitHubApi for Says {
+        async fn send(&self, request: &Request) -> Result<Answer> {
+            assert_eq!(*request, Request::get("repos/me/app"));
+            let body = self.0.to_string();
+            Ok(Answer::Fresh { etag: None, body })
+        }
+    }
+    let gh = GitHub::with_api(Arc::new(Says(serde_json::json!({
+        "full_name": "Me/App",
+        "default_branch": "main",
+        "private": true,
+        "html_url": "https://github.com/Me/App",
+        "permissions": { "admin": false, "push": true, "triage": true, "pull": true },
+    }))));
+    let found = gh.repository("me/app").await.unwrap();
+    assert_eq!(found.name, "Me/App");
+    assert_eq!(found.default_branch.as_deref(), Some("main"));
+    assert_eq!(found.permission.as_deref(), Some("WRITE"));
+    assert!(found.private);
+    assert_eq!(found.url, "https://github.com/Me/App");
+    assert_eq!(permission(&Value::Null), None);
 }
