@@ -313,13 +313,14 @@ impl Job<'_> {
     /// Whether the work is complete now, and what the run's later steps go by.
     fn note_complete(&mut self, run: i64, report: &StepReport) {
         let completed = report.outcome == StepOutcome::Completed;
-        let handed_over = report.outcome == StepOutcome::Handover;
-        match report.complete {
-            // A step that stopped is not over: what it still has to do is
-            // not left out.
-            Some(false) if completed || handed_over => self.ticket.partial_in = Some(run),
-            Some(true) if completed => self.ticket.partial_in = None,
-            _ => {}
+        // A step that stopped is not over: what it still has to do is not
+        // left out.
+        let over = matches!(
+            kind_of(report).0,
+            OutcomeKind::Completed | OutcomeKind::Handover
+        );
+        if let Some(complete) = report.complete.filter(|_| over) {
+            self.ticket.partial_in = (!complete).then_some(run);
         }
         self.ticket.complete = completed && self.ticket.partial_in != Some(run);
     }
