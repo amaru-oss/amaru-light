@@ -106,8 +106,29 @@ impl Past {
 }
 
 impl Job<'_> {
+    /// The graph of an earlier run, or none when this build cannot read it:
+    /// after a downgrade, a version may have a step this build does not know.
+    /// Trying again would not help then, so the caller starts over. Any other
+    /// error goes to the scheduler, which tries again.
+    pub(super) fn readable_graph(&self, run: &Run) -> Result<Option<Graph>> {
+        match run_graph(self.svc, run) {
+            Ok(graph) => Ok(Some(graph)),
+            Err(e)
+                if e.chain()
+                    .any(|c| c.downcast_ref::<serde_json::Error>().is_some()) =>
+            {
+                self.log(&format!(
+                    "cannot read the workflow of run {}, so its work starts over: {e:#}",
+                    run.id
+                ));
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// What the ticket's run `last` did, with the runs before it that it went
-    /// on from.
+    /// on from. Nothing when this build cannot read one of them.
     fn past(&self, last: &Run) -> Result<Past> {
         let query = RunQuery {
             ticket: Some(self.ticket.id),
@@ -117,7 +138,9 @@ impl Job<'_> {
         };
         let mut past = Past::default();
         for run in self.svc.store.runs(&query)?.0 {
-            let graph = run_graph(self.svc, &run)?;
+            let Some(graph) = self.readable_graph(&run)? else {
+                return Ok(Past::default());
+            };
             let steps = self.svc.store.steps(run.id)?;
             let midway = steps.first().is_some_and(|s| s.node != graph.start);
             let steps = steps.into_iter().map(|s| PastStep {
@@ -137,13 +160,7 @@ impl Job<'_> {
     /// Start a new run of the workflow whose run `last` ended without success,
     /// at the step that matches the ticket's state.
     pub(super) fn run_again(&mut self, last: &Run) -> Result<Run> {
-        let past = self.past(last).unwrap_or_else(|e| {
-            self.log(&format!(
-                "cannot read run {}, so its workflow starts over: {e:#}",
-                last.id
-            ));
-            Past::default()
-        });
+        let past = self.past(last)?;
         let (state, rechecks) = (self.ticket.state, self.ticket.recheck.is_due());
         let at = |graph: &Graph| past.entry(graph, state, rechecks).map(str::to_owned);
         let (run, picked) = self.start_run_at(&last.workflow_id, &at)?;

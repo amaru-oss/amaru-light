@@ -405,8 +405,7 @@ impl Job<'_> {
             let Some(before) = self.run_before(t.run)? else {
                 return Ok(self.ticket.summary.is_some());
             };
-            // `run_again` logs a graph this build cannot read.
-            let Ok(graph) = crate::lifecycle::run_graph(self.svc, &before) else {
+            let Some(graph) = self.readable_graph(&before)? else {
                 return Ok(true);
             };
             turns = self.agent_turns(&before, &graph, t.step.id)?;
