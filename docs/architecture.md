@@ -726,9 +726,10 @@ at publish rather than failing a run into the default branch.
   (`prompts/step_challenge.md`) before it fails the step.
   The optional `complete` says whether the issue may close when the pull
   request merges. A step that says `false` makes the pull request say
-  `Part of`, until a later step of the run says `true`
-  (`Ticket::partial_in`). When no step says anything, a completed step
-  counts as complete.
+  `Part of`, until a later step or turn of the run, which is told so,
+  reports `true` (`Ticket::partial_in`). When no step says anything, a
+  completed step counts as complete. The implement step sets it from its own
+  report; the other built-in turns, such as a check fix, only lift it.
 - **People step in through requests.** An approval, a form, an agent's
   essential question or a stopped step opens an intervention: the ticket
   blocks with its reason on the issue, and the answer on the web page

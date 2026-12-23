@@ -12,7 +12,7 @@ use crate::{
     lifecycle::{
         Brief, Job,
         settle::{MAX_CHALLENGES, objection},
-        turn::{Session, as_refs},
+        turn::{LEFT_OUT, Session, as_refs},
     },
     prompts::fill,
     workflow::{
@@ -310,15 +310,25 @@ impl Job<'_> {
         Ok((report, None))
     }
 
+    /// Whether the work is complete now, and what the run's later steps go by.
+    fn note_complete(&mut self, run: i64, report: &StepReport) {
+        let completed = report.outcome == StepOutcome::Completed;
+        let handed_over = report.outcome == StepOutcome::Handover;
+        match report.complete {
+            // A step that stopped is not over: what it still has to do is
+            // not left out.
+            Some(false) if completed || handed_over => self.ticket.partial_in = Some(run),
+            Some(true) if completed => self.ticket.partial_in = None,
+            _ => {}
+        }
+        self.ticket.complete = completed && self.ticket.partial_in != Some(run);
+    }
+
     /// Keep what the agent reported on the ticket, and post the questions
     /// it went on without.
     async fn record_report(&mut self, run: i64, report: &StepReport) -> Result<()> {
         self.ticket.summary = Some(report.summary.clone());
-        let completed = report.outcome == StepOutcome::Completed;
-        if let Some(complete) = report.complete.filter(|_| completed) {
-            self.ticket.partial_in = (!complete).then_some(run);
-        }
-        self.ticket.complete = completed && self.ticket.partial_in != Some(run);
+        self.note_complete(run, report);
         for assumption in &report.assumptions {
             if !self.ticket.assumptions.contains(assumption) {
                 self.ticket.assumptions.push(assumption.clone());
@@ -403,9 +413,7 @@ impl Job<'_> {
             return Ok("Nothing yet: this is the first step of the run.".into());
         }
         if self.ticket.partial_in == Some(t.run.id) {
-            return Ok(format!(
-                "{reports}\n\nAn earlier step reported that part of the issue is left out."
-            ));
+            return Ok(format!("{reports}\n\n{LEFT_OUT}"));
         }
         Ok(reports)
     }

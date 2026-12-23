@@ -71,6 +71,10 @@ impl Job<'_> {
         if brief.first || Box::pin(self.guide(&brief.notes)).await?.is_none() {
             Box::pin(self.implement(&brief)).await?;
         }
+        // Saved with the ticket when the step ends: a later step that says
+        // nothing about it must not make the work complete.
+        self.ticket.partial_in = (!self.ticket.complete).then_some(t.run.id);
+        self.save()?;
         Ok(self.implemented())
     }
 

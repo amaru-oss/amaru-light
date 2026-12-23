@@ -84,7 +84,7 @@ conditions is `SystemAction::outputs`.
 | --- | --- | --- |
 | Shape | `Report` (`src/contract.rs`, `INSTRUCTIONS`) | `StepReport` with `"contract": 2` (`INSTRUCTIONS_V2`) |
 | Status | `done`, `blocked`, `needs_clarification` | `completed`, `needs_input`, `blocked`, `failed`, `handover` |
-| Whole issue done | `complete`, false when left out | `complete`, optional: left out, it keeps what the run's earlier steps said |
+| Whole issue done | `complete`; a turn that leaves it out says nothing for later steps, except in the implement step, where it means false | `complete`, optional: left out, it keeps what the run's earlier steps said |
 | Extra | `replies` | `outputs`, `artifacts`, `questions` (`essential`), `handover` |
 
 `StepReport::legacy` maps a step report to a `Report` so the same blocker

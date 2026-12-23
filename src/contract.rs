@@ -146,10 +146,10 @@ root (create the directory if needed; it is ignored by git) with exactly this JS
   when there is more to say, follow with a blank line and a "- " bullet list of the main
   changes or findings, one per line, using `code` for paths and names. No headings. In the JSON
   string, write each line break as \n.
-- "complete": whether the issue may be closed when the pull request merges. Say false when your
-  step was to do something the issue asks for and left part of it out. Say true when an earlier
-  step left part of the issue out and your step finished it. Otherwise leave it out: work that a
-  later step of the workflow does is not left out.
+- "complete": whether the issue may be closed when the pull request merges; only with "completed"
+  or "handover". Say false when your step left out, or decided to leave out, part of what the
+  issue asks for. Work that a later step of the workflow does is not left out. Say true when an
+  earlier step left part of the issue out and that part is now done. Otherwise leave it out.
 - "outputs": the values this step reports; the workflow's conditions read them.
 - "files": the paths of every file that belongs to the change. Amaru commits only these files.
 
