@@ -674,9 +674,10 @@ at publish rather than failing a run into the default branch.
   `run_checks`. It starts at the workflow's first step instead when the ticket
   goes on in `QUEUED` or `IMPLEMENTING`, when the earlier runs did not come that
   far, when an approval before that step was not given or is asked in each
-  review round, when a newer version has a step before it that did not run, or when a later step reads what an earlier one
-  reported (`src/workflow/entry.rs`). The built-in Default workflow (`src/workflow/builtin.rs`)
-  reproduces that pipeline as a graph. The built-in Adopt workflow does
+  review round, when a newer version has a step before it that did not run, or
+  when a later step reads what an earlier one reported
+  (`src/workflow/entry.rs`). The built-in Default workflow
+  (`src/workflow/builtin.rs`) reproduces that pipeline as a graph. The built-in Adopt workflow does
   the same for adopted PRs: it runs `run_checks`, review and publish steps,
   skipping `implement` and `self_review` since the code already exists.
   The built-in Analysis workflow is one `analyze` step, which posts the

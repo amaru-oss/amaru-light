@@ -1959,34 +1959,86 @@ async fn a_new_run_does_not_pass_by_a_step_that_moved_to_the_front() {
     assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], "implement");
 }
 
+/// A ticket whose implement step stopped, on a version whose `column` was then
+/// set to `value`. Its run ended, a newer version is there, and a person
+/// unblocked it.
+async fn stopped_on_a_broken_version(fake: &Fake, column: &str, value: &str) -> Ticket {
+    let graph = chain(vec![system("implement"), system("await_review")]);
+    let id = publish(fake, &graph);
+    map(fake, "", &id);
+    flag(fake, "report-blocked");
+    let ticket = fake.drive(fake.claim(1).await).await;
+    unflag(fake, "report-blocked");
+    publish_again(fake, &id, &graph);
+    let db = fake.svc.settings.state_dir().join("amaru.db");
+    let sql = format!(
+        "UPDATE workflow_versions SET {column} = {value} WHERE workflow_id = ?1 AND version = 1"
+    );
+    let changed = rusqlite::Connection::open(db).unwrap().execute(&sql, [&id]);
+    assert_eq!(changed.unwrap(), 1);
+    // Cancelling reads the graph too, so the ticket is reopened by hand.
+    let store = &fake.svc.store;
+    let run = last_run(fake, &ticket);
+    store.end_run(run.id, RunStatus::Cancelled, None).unwrap();
+    let mut ticket = stored(fake, ticket.id);
+    unblock(&mut ticket);
+    store.save(&mut ticket).unwrap();
+    ticket
+}
+
 /// A version this build cannot read says nothing: the newest one starts over.
 #[tokio::test]
 async fn a_new_run_starts_over_when_the_old_version_cannot_be_read() {
     let fake = Fake::new("").await;
-    let graph = chain(vec![system("implement"), system("await_review")]);
-    let id = publish(&fake, &graph);
-    map(&fake, "", &id);
-    flag(&fake, "report-blocked");
-    let ticket = fake.drive(fake.claim(1).await).await;
-    unflag(&fake, "report-blocked");
-    publish_again(&fake, &id, &graph);
-    let db = fake.svc.settings.state_dir().join("amaru.db");
-    let changed = rusqlite::Connection::open(db).unwrap().execute(
-        "UPDATE workflow_versions SET graph = '{\"new\": 1}' WHERE workflow_id = ?1 AND version = 1",
-        [&id],
-    );
-    assert_eq!(changed.unwrap(), 1);
-    // Cancelling reads the graph too, so the ticket is reopened by hand.
-    let store = &fake.svc.store;
-    let run = last_run(&fake, &ticket);
-    store.end_run(run.id, RunStatus::Cancelled, None).unwrap();
-    let mut ticket = stored(&fake, ticket.id);
-    unblock(&mut ticket);
+    let ticket = stopped_on_a_broken_version(&fake, "graph", "'{\"new\": 1}'").await;
     let turns = fake.prompts().len();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     let first = fake.prompts().swap_remove(turns);
     assert!(first.contains("You are working on issue"), "{first}");
+}
+
+/// Any other error is not a reason to implement the issue again: the scheduler
+/// tries again later.
+#[tokio::test]
+async fn a_new_run_waits_for_a_store_that_fails() {
+    let fake = Fake::new("").await;
+    let ticket = stopped_on_a_broken_version(&fake, "created_at", "x'00'").await;
+    let (id, turns) = (ticket.id, fake.prompts().len());
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    let error = Box::pin(job.drive()).await.unwrap_err();
+    assert!(!error.is::<Blocked>(), "{error:#}");
+    assert_eq!(fake.prompts().len(), turns);
+    assert_eq!(runs(&fake, &stored(&fake, id)).len(), 1);
+
+    // The same error in the run itself stops its implement step.
+    let run = last_run(&fake, &stored(&fake, id));
+    start(&fake.svc, id, &run.workflow_id, 2).unwrap();
+    let mut job = Job::new(&fake.svc, stored(&fake, id), None).unwrap();
+    Box::pin(job.drive()).await.unwrap_err();
+    assert_eq!(fake.prompts().len(), turns);
+}
+
+/// Guidance on a cancelled ticket that babysits a pull request goes on with its
+/// review too, on the pull request it adopted.
+#[tokio::test]
+async fn guidance_reopens_a_cancelled_adopted_ticket_at_its_review() {
+    let fake = Fake::new("").await;
+    let ticket = adopt_babysit(&fake).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    actions::cancel(&fake.svc, ticket.id).unwrap();
+    let guided = actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let ticket = fake.drive(guided).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let run = last_run(&fake, &ticket);
+    assert_eq!(run.workflow_id, crate::workflow::builtin::ADOPT_ID);
+    assert_eq!(names(&fake, &run)[0], "address_review");
+    assert_eq!(fake.prompts().len(), 1, "{:#?}", fake.prompts());
+    assert!(pushed(&fake, &ticket, "guided.txt").await.is_some());
+    assert_eq!(ticket.pr_number, Some(50));
+    assert!(opened_none(&fake));
 }
 
 /// The nodes the second run went through, for a ticket whose first run of the
