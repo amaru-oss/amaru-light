@@ -270,6 +270,28 @@ pub struct SystemStep {
     pub action: SystemAction,
     #[serde(default)]
     pub max_visits: Option<u32>,
+    /// What an implement step adds to the built-in prompt. Left out when it
+    /// says nothing, so that builds without the field still read the graph.
+    #[serde(default, skip_serializing_if = "says_nothing")]
+    pub contract: Option<Box<ImplementContract>>,
+}
+
+/// The project's own boundaries for an implement step. The objective is the
+/// issue, so there is none here.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImplementContract {
+    pub scope: String,
+    pub constraints: Vec<String>,
+    /// When the work counts as complete.
+    pub criteria: Vec<String>,
+}
+
+fn says_nothing(contract: &Option<Box<ImplementContract>>) -> bool {
+    contract.as_ref().is_none_or(|c| {
+        let mut texts = c.constraints.iter().chain(&c.criteria);
+        c.scope.trim().is_empty() && texts.all(|t| t.trim().is_empty())
+    })
 }
 
 /// How many branches a join waits for.

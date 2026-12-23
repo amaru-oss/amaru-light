@@ -14,9 +14,11 @@ use crate::{
         settle::{MAX_CHALLENGES, objection},
         turn::{Session, as_refs},
     },
+    prompts::fill,
     workflow::{
         model::{
-            AgentStep, Contract, EdgeOn, Field, FieldType, Graph, Node, NodeKind, SessionMode,
+            AgentStep, Contract, EdgeOn, Field, FieldType, Graph, ImplementContract, Node,
+            NodeKind, SessionMode,
         },
         plan::{Artifact, Handover, Outcome, OutcomeKind, Question, Step, StepStatus},
         records::{Intervention, InterventionStatus, Run, StepRun},
@@ -65,6 +67,20 @@ fn contract_vars(c: &Contract) -> Vec<(String, String)> {
         ("criteria".into(), list("Done when", &c.criteria)),
         ("stop".into(), list("Stop and report when", &c.stop)),
     ]
+}
+
+/// The boundaries the workflow sets on top of the issue; empty for none.
+fn own_contract(c: &ImplementContract) -> String {
+    let set = [
+        line("Scope", &c.scope),
+        list("Constraints", &c.constraints),
+        list("Done when", &c.criteria),
+    ]
+    .concat();
+    if set.is_empty() {
+        return set;
+    }
+    format!("\n## This project's workflow also asks\n{set}")
 }
 
 /// The `outputs` object the agent fills in, as an example.
@@ -368,7 +384,12 @@ impl Job<'_> {
         } else {
             format!("\n## What came before\n\n{reports}\n")
         };
-        let notes = format!("{before}{}{}", self.handed_over(t)?, self.answers(t)?);
+        let own = match &t.node.kind {
+            NodeKind::System(s) => s.contract.as_deref().map(own_contract).unwrap_or_default(),
+            _ => String::new(),
+        };
+        let own = fill(&own, &as_refs(&self.prior_outputs(t)?));
+        let notes = format!("{own}{before}{}{}", self.handed_over(t)?, self.answers(t)?);
         Ok(Brief { first, notes })
     }
 

@@ -640,3 +640,29 @@ fn work_can_be_handed_back_to_an_implement_step() {
     }));
     assert!(!has(&g, "handed"), "{:?}", messages(&g));
 }
+
+#[test]
+fn a_contract_that_says_nothing_is_not_stored() {
+    let stored = |contract: Value| {
+        let step = json!({"id": "s", "name": "s", "kind": "system", "action": "implement",
+                          "contract": contract});
+        let g = graph(json!({"start": "s", "nodes": [step], "edges": []}));
+        serde_json::to_value(g).unwrap()["nodes"][0]
+            .get("contract")
+            .cloned()
+    };
+    assert_eq!(stored(json!({"scope": " ", "criteria": [""]})), None);
+    assert!(stored(json!({"criteria": ["It is fast"]})).is_some());
+}
+
+#[test]
+fn only_an_implement_step_has_a_contract() {
+    let with = |action: &str| {
+        let step = json!({"id": "s", "name": "s", "kind": "system", "action": action,
+                          "contract": {"scope": "Only the parser"}});
+        let nodes = json!([step, end("done")]);
+        graph(json!({"start": "s", "nodes": nodes, "edges": [edge("s", "done")]}))
+    };
+    assert!(has(&with("run_checks"), "Only an implement step"));
+    assert!(!has(&with("implement"), "Only an implement step"));
+}

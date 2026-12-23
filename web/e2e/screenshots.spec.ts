@@ -120,6 +120,11 @@ const SCREENS: Screen[] = [
     path: '/#/projects/acme/widgets/workflows/wf-review',
     setup: openConditionEdge,
   },
+  {
+    name: 'workflow-implement-step',
+    path: '/#/projects/acme/widgets/workflows/wf-review',
+    setup: openImplementStep,
+  },
 ]
 
 interface Screen {
@@ -150,6 +155,11 @@ async function openClaimDialog(page: Page, reference: string) {
 }
 
 /** Open the drawer of the condition branch that uses a CEL expression. */
+async function openImplementStep(page: Page) {
+  await page.locator('.react-flow__node[data-id="fix"]').click()
+  await page.getByRole('textbox', { name: 'Scope' }).waitFor()
+}
+
 async function openConditionEdge(page: Page) {
   // The condition's branches fan out from one point, so their click targets
   // overlap; dispatch a bubbling click straight at the CEL edge's path, which

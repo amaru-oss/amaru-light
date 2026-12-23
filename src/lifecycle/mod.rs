@@ -300,7 +300,8 @@ struct Brief {
     /// Other steps ran, or this one completed, since it last stopped: it
     /// starts from the issue rather than continuing from a stop.
     first: bool,
-    /// What earlier steps reported or handed over, and what people answered.
+    /// The step's own scope, constraints and criteria, what earlier steps
+    /// reported or handed over, and what people answered.
     notes: String,
 }
 
@@ -705,7 +706,7 @@ impl<'a> Job<'a> {
     /// guidance turn when `guided`, else the state's own step.
     async fn step(&mut self, guided: bool) -> Result<State> {
         if guided {
-            let end = Box::pin(self.follow_guidance()).await?;
+            let end = Box::pin(self.follow_guidance("")).await?;
             return Ok(self.next_state(end));
         }
         let end = match self.ticket.state {

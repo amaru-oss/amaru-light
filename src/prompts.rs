@@ -50,7 +50,8 @@ pub struct Prompts {
     overrides: Option<PathBuf>,
 }
 
-fn fill(template: &str, vars: &[(&str, &str)]) -> String {
+/// `template` with each `{{key}}` replaced by its value.
+pub fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     vars.iter().fold(template.to_owned(), |text, (key, value)| {
         text.replace(&format!("{{{{{key}}}}}"), value)
     })

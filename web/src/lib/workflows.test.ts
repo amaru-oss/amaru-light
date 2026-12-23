@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentNode, Graph, StepRun } from './api/workflow-types'
+import type { AgentNode, Graph, StepRun, SystemNode } from './api/workflow-types'
 import {
   conditionPaths,
   edgeLabel,
@@ -16,6 +16,8 @@ import {
   rowsPredicate,
   toFlow,
   valueText,
+  withAction,
+  withContract,
 } from './workflows'
 
 const graph: Graph = {
@@ -103,6 +105,21 @@ describe('editing', () => {
     const agent = graph.nodes[0]!
     expect(nextEdgeOn(agent, graph)).toBe('failed')
     expect(nextEdgeOn(newNode('fork', 'f'), graph)).toBe('completed')
+  })
+
+  it('keeps the boundaries of an implement step only', () => {
+    const contract = { scope: 'Only the parser' }
+    const bare: SystemNode = { id: 's', name: 's', kind: 'system', action: 'implement' }
+    const implement = withContract(bare, contract)
+    expect(implement).toEqual({ ...bare, contract })
+    expect(withAction(implement, 'implement')).toEqual(implement)
+    expect(withAction(implement, 'publish')).toEqual({ ...bare, action: 'publish' })
+  })
+
+  it('leaves out boundaries that say nothing', () => {
+    const bare: SystemNode = { id: 's', name: 's', kind: 'system', action: 'implement' }
+    const implement = withContract(bare, { scope: 'Only the parser' })
+    expect(withContract(implement, { scope: ' ', constraints: [] })).toStrictEqual(bare)
   })
 
   it('finds what keeps a graph from running', () => {

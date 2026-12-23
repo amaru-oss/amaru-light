@@ -845,9 +845,13 @@ const reviewVersion: WorkflowVersion = {
       {
         id: 'fix',
         name: 'Fix',
-        kind: 'agent',
-        agent: 'claude',
-        contract: { objective: 'Address the review.' },
+        kind: 'system',
+        action: 'implement',
+        contract: {
+          scope: 'Only what the review asks for.',
+          constraints: ['Add no dependency'],
+          criteria: ['Every finding is fixed or answered'],
+        },
         max_visits: 3,
         position: { x: 260, y: 140 },
       },

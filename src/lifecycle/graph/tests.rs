@@ -1397,7 +1397,7 @@ async fn a_delivered_guidance_turn_always_owes_the_checks() {
     // The guidance turn itself records it, whatever its caller read before;
     // the daemon stops right after the turn.
     let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
-    Box::pin(job.guide()).await.unwrap().unwrap();
+    Box::pin(job.guide("")).await.unwrap().unwrap();
     drop(job);
     assert!(fake.svc.store.pending_guidance(id).unwrap().is_empty());
     assert!(stored(&fake, id).recheck.is_due());
@@ -1736,6 +1736,68 @@ async fn a_new_run_of_a_retried_ticket_starts_from_the_issue() {
     assert_ne!(last_run(&fake, &ticket).id, old.id);
     let first = fake.prompts().swap_remove(turns);
     assert!(first.contains("You are working on issue"), "{first}");
+}
+
+/// The step's own boundaries go on top of the built-in prompt.
+#[tokio::test]
+async fn an_implement_step_adds_its_contract_to_the_built_in_prompt() {
+    let fake = Fake::new("").await;
+    let mut implement = system("implement");
+    implement["contract"] = json!({"scope": "Only the parser",
+        "constraints": ["Add no dependency"], "criteria": ["The benchmark still passes"]});
+    let ticket = run_flow(&fake, &chain(vec![implement])).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let prompt = &fake.prompts()[0];
+    assert!(prompt.contains("You are working on issue"), "{prompt}");
+    let own = "## This project's workflow also asks\n\n**Scope:** Only the parser\n\n\
+               **Constraints:**\n\n- Add no dependency\n\n\
+               **Done when:**\n\n- The benchmark still passes";
+    assert!(prompt.contains(own), "{prompt}");
+}
+
+/// The step's one turn may be a guidance turn, in a session that never had
+/// the contract: another agent's, or one the CLI lost.
+#[tokio::test]
+async fn a_guidance_turn_of_an_implement_step_carries_its_contract() {
+    let fake = Fake::new("").await;
+    flag(&fake, "report-blocked");
+    let mut implement = system("implement");
+    implement["contract"] = json!({"constraints": ["Add no dependency"]});
+    let ticket = run_flow(&fake, &chain(vec![implement])).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let guided = actions::guide(&fake.svc, ticket.id, "Go on", "web")
+        .await
+        .unwrap();
+    let ticket = fake.drive(guided).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let prompt = fake.prompts().pop().unwrap();
+    assert!(prompt.contains("stepped in on your work"), "{prompt}");
+    assert!(prompt.contains("- Add no dependency"), "{prompt}");
+}
+
+#[tokio::test]
+async fn an_implement_contract_names_an_earlier_output() {
+    let fake = Fake::new("").await;
+    let planned =
+        r#"{"contract":2,"outcome":"completed","summary":"Planned","outputs":{"plan":"split it"}}"#;
+    fake.step_results(&[planned]);
+    let outputs = json!({"outputs": [{"name": "plan", "type": "text"}]});
+    let mut implement = system("implement");
+    implement["contract"] = json!({"constraints": ["Follow the plan: {{a.plan}}"]});
+    let ticket = run_flow(&fake, &chain(vec![agent("a", &outputs), implement])).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let prompt = &fake.prompts()[1];
+    assert!(prompt.contains("Follow the plan: split it"), "{prompt}");
+}
+
+#[tokio::test]
+async fn an_implement_step_without_a_contract_sends_the_built_in_prompt_alone() {
+    let fake = Fake::new("").await;
+    let mut implement = system("implement");
+    implement["contract"] = json!({"scope": " ", "constraints": [""]});
+    run_flow(&fake, &chain(vec![implement])).await;
+    let prompt = &fake.prompts()[0];
+    assert!(!prompt.contains("also asks"), "{prompt}");
 }
 #[tokio::test]
 async fn the_default_workflow_writes_tests_for_an_item_of_another_repository() {
