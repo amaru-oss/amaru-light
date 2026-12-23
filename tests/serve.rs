@@ -1386,6 +1386,39 @@ fn check_answers(world: &World, pr: u64, review: u64, on_line: u64, resolved: bo
     );
 }
 
+/// An agent that starts its commit subject with the issue's number and
+/// resolves a conflict by hand: `git rebase --continue` cleans the message up,
+/// and must not take the subject for a comment.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn keeps_a_subject_with_an_issue_number_through_a_conflict() {
+    let mut world = World::new(&DEFAULT).await;
+    let implement = json!({ "when": "implement", "files": { "feature.txt": "done\n" },
+        "run": ["git add feature.txt && git commit -qm '#12: add the feature'"] });
+    let rebase = json!({ "when": "address_review", "run": [
+        "! git rebase upstream/main",
+        "echo both > feature.txt && git add feature.txt",
+        "GIT_EDITOR=true git rebase --continue",
+    ] });
+    world.scenario(&json!({ "turns": [implement, rebase] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let theirs = world
+        .hub
+        .push("me/app", "main", &[("feature.txt", "theirs\n")])
+        .await
+        .unwrap();
+    world.answered(pr).await;
+
+    let fork = world.hub.repo_path("bot/app");
+    let branch = ticket["branch"].as_str().unwrap();
+    let range = format!("{theirs}..{branch}");
+    let subjects = git(&fork, &["log", "--format=%s", &range]).await;
+    assert_eq!(subjects, "#12: add the feature");
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    check_invariants(&world);
+}
+
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn rebases_a_pull_request_that_conflicts_with_main() {

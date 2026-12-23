@@ -390,6 +390,27 @@ async fn sees_an_unfinished_rebase() {
     assert_eq!(ws.unfinished(&wt).await.unwrap(), None);
 }
 
+/// An agent that resolves a conflict goes on with `git rebase --continue`,
+/// which cleans the commit's message up.
+#[tokio::test]
+async fn a_subject_that_starts_with_an_issue_number_survives_a_conflict() {
+    let (Fixture { dir: _dir, ws, .. }, wt, _) = pushed_branch().await;
+    run(
+        &wt,
+        &["checkout", "--quiet", "-b", "other", "upstream/main"],
+    )
+    .await;
+    std::fs::write(wt.join("fix.txt"), "theirs\n").unwrap();
+    let subject = "#342: read the attribute";
+    ws.commit_leftovers(&wt, subject, |_| true).await.unwrap();
+    assert!(git(&wt, &["rebase", "amaru/1-fix"]).await.is_err());
+    std::fs::write(wt.join("fix.txt"), "both\n").unwrap();
+    run(&wt, &["add", "fix.txt"]).await;
+    run(&wt, &["-c", "core.editor=true", "rebase", "--continue"]).await;
+    let last = run(&wt, &["log", "-1", "--format=%s"]).await;
+    assert_eq!(last.trim(), subject);
+}
+
 #[tokio::test]
 async fn counts_merge_commits_on_the_branch() {
     let (Fixture { dir: _dir, ws, .. }, wt, _) = pushed_branch().await;
