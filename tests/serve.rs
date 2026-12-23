@@ -3339,3 +3339,39 @@ async fn the_analysis_workflow_posts_the_analysis_and_finishes() {
     assert_eq!(posted.len(), 1, "{posted:#?}");
     check_invariants(&world);
 }
+
+/// Make every ticket one that an older daemon ran: its work is there, but no
+/// workflow run.
+fn forget_runs(world: &World) {
+    let db = rusqlite::Connection::open(world.root().join("state/amaru.db")).unwrap();
+    let sql = "UPDATE events SET run_id = NULL, step_id = NULL;
+               DELETE FROM interventions; DELETE FROM step_runs; DELETE FROM workflow_runs;";
+    db.execute_batch(sql).unwrap();
+}
+
+/// A ticket an older daemon left waiting for its review goes on after the
+/// upgrade: its feedback starts the Default workflow at the review round.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_ticket_from_before_workflows_goes_on_with_its_review() {
+    let mut world = World::new(&DEFAULT).await;
+    let docs = json!({ "when": "address_review", "files": { "docs.txt": "docs\n" } });
+    world.scenario(&json!({ "turns": [docs] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = ticket["pr_number"].as_u64().unwrap();
+    world.kill().await;
+    forget_runs(&world);
+    review(&world, pr);
+    world.start();
+    world.answered(pr).await;
+
+    let done = world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(kinds(&world), ["implement", "address_review"]);
+    assert_eq!(world.hub.pulls("me/app").len(), 1);
+    let path = format!("/api/tickets/{}/runs", done["id"]);
+    let (status, runs) = call(&world, "GET", &path, &Value::Null).await;
+    assert_eq!(status, 200, "{runs}");
+    assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
+    assert_eq!(runs[0]["workflow_id"], "default");
+    check_invariants(&world);
+}

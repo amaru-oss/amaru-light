@@ -23,9 +23,7 @@ import { toast } from '@/components/ui/toast'
 import { useProject } from '@/features/projects/project-context'
 import { useSetMappings } from '@/lib/api/workflow-queries'
 import type { Mapping, Workflow } from '@/lib/api/workflow-types'
-
-/** Radix Select needs a value; this one stands for the built-in pipeline. */
-const LEGACY = '__legacy'
+import { DEFAULT_WORKFLOW, fallbackOf } from '@/lib/workflows'
 
 function WorkflowSelect({
   value,
@@ -33,22 +31,21 @@ function WorkflowSelect({
   workflows,
   label,
   id,
+  className,
 }: {
   value: string
   onChange: (value: string) => void
   workflows: Workflow[]
   label: string
   id?: string
+  className?: string
 }) {
   return (
-    <Select value={value || LEGACY} onValueChange={(v) => onChange(v === LEGACY ? '' : v)}>
-      <SelectTrigger id={id} aria-label={label} className="min-w-0 flex-1">
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger id={id} aria-label={label} className={className}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={LEGACY} description="As tickets ran before workflows">
-          Built-in pipeline
-        </SelectItem>
         {workflows.map((w) => (
           <SelectItem
             key={w.id}
@@ -78,17 +75,16 @@ export function MappingDialog({
 }) {
   const { project } = useProject()
   const save = useSetMappings(project.repo)
-  const [fallback, setFallback] = useState(mappings.find((m) => !m.label)?.workflow_id ?? '')
+  const [fallback, setFallback] = useState(fallbackOf(mappings))
   const [rows, setRows] = useState(mappings.filter((m) => m.label))
   const [refused, setRefused] = useState<string | null>(null)
   const update = (i: number, next: Partial<Mapping>) =>
     setRows((list) => list.map((r, j) => (j === i ? { ...r, ...next } : r)))
 
   const submit = async () => {
-    const labelled = rows
-      .map((r) => ({ ...r, label: r.label.trim() }))
-      .filter((r) => r.label && r.workflow_id)
-    const all = fallback ? [{ label: '', workflow_id: fallback }, ...labelled] : labelled
+    const labelled = rows.map((r) => ({ ...r, label: r.label.trim() })).filter((r) => r.label)
+    const all =
+      fallback === DEFAULT_WORKFLOW ? labelled : [{ label: '', workflow_id: fallback }, ...labelled]
     try {
       await save.mutateAsync(all)
       toast.success('Saved the labels', 'New tickets pick their workflow by them.')
@@ -142,6 +138,7 @@ export function MappingDialog({
                   value={r.workflow_id}
                   onChange={(workflow_id) => update(i, { workflow_id })}
                   workflows={workflows}
+                  className="min-w-0 flex-1"
                   label={`Workflow for label ${r.label || i + 1}`}
                 />
                 <Button
@@ -158,7 +155,9 @@ export function MappingDialog({
               size="sm"
               variant="ghost"
               className="self-start"
-              onClick={() => setRows((list) => [...list, { label: '', workflow_id: '' }])}
+              onClick={() =>
+                setRows((list) => [...list, { label: '', workflow_id: DEFAULT_WORKFLOW }])
+              }
             >
               <Plus />
               Add a label

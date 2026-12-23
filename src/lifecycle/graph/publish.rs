@@ -20,7 +20,8 @@ use serde_json::json;
 /// Let a stopped run go on to its publish step. A stopped agent step counts
 /// as done, with what it reported; a stopped system step runs again. Refuses,
 /// changing nothing, when the way to the pull request needs another agent
-/// turn or an answer. A ticket no workflow drives stays as it is.
+/// turn or an answer. A ticket that never had a run needs nothing here: its
+/// first one starts at the checks the caller sends it to.
 ///
 /// The agent did not say that this work is ready, so the branch owes a check
 /// run, also in a workflow without a checks step.

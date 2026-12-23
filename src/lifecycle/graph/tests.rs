@@ -101,6 +101,30 @@ fn open_request(fake: &Fake, run: &Run) -> crate::workflow::records::Interventio
     open.remove(0)
 }
 
+impl Job<'_> {
+    /// Drive the ticket until its run comes to the step `node`, and stop there
+    /// as when the job gives its worker slot to another ticket.
+    pub(in crate::lifecycle) async fn stop_at(&mut self, node: &str) {
+        while matches!(self.ticket.state, State::Queued | State::Preparing) {
+            let next = Box::pin(self.step(false)).await.unwrap();
+            self.transition(next).unwrap();
+        }
+        let run = self.graph_run().unwrap();
+        let graph = run_graph(self.svc, &run).unwrap();
+        self.take_up(&run, &graph).unwrap();
+        loop {
+            let planned = plan_steps(&self.svc.store.steps(run.id).unwrap());
+            let next = (*plan::eligible(&planned).first().unwrap()).clone();
+            if next.node == node {
+                let state = self.step_state(graph.node(node).unwrap()).unwrap();
+                return self.transition(state).unwrap();
+            }
+            let flow = Box::pin(self.next_step(&run, &graph, &next)).await.unwrap();
+            assert!(matches!(flow, Flow::Next), "stopped at {}", next.node);
+        }
+    }
+}
+
 fn line() -> Value {
     json!({
         "start": "a",
@@ -141,11 +165,11 @@ async fn the_default_workflow_runs_the_pipeline_to_the_merge() {
 }
 
 #[tokio::test]
-async fn without_a_workflow_the_pipeline_runs_as_before() {
+async fn an_issue_no_mapping_fits_runs_the_default_workflow() {
     let fake = Fake::new("").await;
     let ticket = fake.drive(fake.claim(1).await).await;
     assert_eq!(ticket.state, State::AwaitingReview);
-    assert!(runs(&fake, &ticket).is_empty());
+    assert_eq!(last_run(&fake, &ticket).workflow_id, DEFAULT_ID);
 }
 
 #[tokio::test]
@@ -2335,7 +2359,7 @@ async fn an_issue_claimed_for_analysis_does_not_run_a_workflow_that_implements()
     ticket.goal = Goal::Analyze;
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
-    assert!(runs(&fake, &ticket).is_empty());
+    assert_eq!(last_run(&fake, &ticket).workflow_id, ANALYSIS_ID);
     assert_eq!(fake.prompts().len(), 1);
 }
 
@@ -3130,4 +3154,204 @@ async fn a_rebase_the_agent_stopped_after_is_checked_before_the_push() {
     let second = fake.drive(second).await;
     waits_for_review(&fake, &second);
     assert!(pushed(&fake, &second, "fixed.txt").await.is_some());
+}
+
+// Tickets that an older daemon ran without a workflow.
+
+/// Make the ticket one that an older daemon ran: its work is there, but no run.
+fn forget_runs(fake: &Fake) {
+    let db = fake.svc.settings.state_dir().join("amaru.db");
+    let sql = "UPDATE events SET run_id = NULL, step_id = NULL;
+               DELETE FROM interventions; DELETE FROM step_runs; DELETE FROM workflow_runs;";
+    let db = rusqlite::Connection::open(db).unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+/// Its first run starts where the ticket is, and does nothing twice.
+#[tokio::test]
+async fn a_ticket_without_a_run_goes_on_where_it_is() {
+    for (state, node) in [
+        (State::Checking, "run_checks"),
+        (State::SelfReview, "self_review"),
+        (State::Publishing, "publish"),
+    ] {
+        let fake = Fake::new("").await;
+        let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+        Box::pin(job.stop_at(node)).await;
+        let ticket = job.into_ticket();
+        assert_eq!(ticket.state, state);
+        forget_runs(&fake);
+        let ticket = fake.drive(ticket).await;
+        assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+        let run = last_run(&fake, &ticket);
+        assert_eq!(run.workflow_id, DEFAULT_ID);
+        assert_eq!(names(&fake, &run)[0], node);
+        assert_eq!(fake.prompts().len(), 1, "{state}");
+        assert_eq!(fake.forge.state().prs.len(), 1);
+    }
+}
+
+/// One that waits for its review needs no run until there is something to do.
+#[tokio::test]
+async fn a_ticket_without_a_run_waits_for_its_review() {
+    for adopted in [false, true] {
+        let fake = Fake::new("").await;
+        let ticket = if adopted {
+            Box::pin(adopt_babysit(&fake)).await
+        } else {
+            fake.drive(fake.claim(1).await).await
+        };
+        assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+        forget_runs(&fake);
+        let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+        assert_eq!(ticket.state, State::AwaitingReview);
+        assert!(runs(&fake, &ticket).is_empty());
+        let turns = fake.prompts().len();
+        let ticket = Box::pin(review_round(&fake, ticket)).await;
+        assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+        assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], "address_review");
+        assert_eq!(fake.prompts().len(), turns + 1);
+    }
+}
+
+#[tokio::test]
+async fn a_merge_finishes_a_ticket_without_a_run() {
+    let fake = Fake::new("").await;
+    let ticket = fake.drive(fake.claim(1).await).await;
+    forget_runs(&fake);
+    fake.forge.merge().await;
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    sync_run(&fake.svc, &ticket).unwrap();
+    assert_eq!(ticket.state, State::Done);
+    assert!(runs(&fake, &ticket).is_empty());
+}
+
+/// Its agent had stopped: the implement step goes on with that work.
+#[tokio::test]
+async fn a_stopped_ticket_without_a_run_continues_its_implementation() {
+    let fake = Fake::new("").await;
+    flag(&fake, "report-blocked");
+    let mut ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    unflag(&fake, "report-blocked");
+    forget_runs(&fake);
+    unblock(&mut ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let told = fake.prompts().pop().unwrap();
+    assert!(told.contains("Needs a product decision"), "{told}");
+}
+
+/// The report of an implementation that was done is not a reason it stopped.
+#[tokio::test]
+async fn an_implemented_ticket_without_a_run_starts_from_the_issue_when_told_to() {
+    let fake = Fake::new("").await;
+    let mut ticket = fake.drive(fake.claim(1).await).await;
+    forget_runs(&fake);
+    ticket.state = State::Implementing;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let told = fake.prompts().pop().unwrap();
+    assert!(told.contains("You are working on issue"), "{told}");
+}
+
+#[tokio::test]
+async fn guidance_reaches_a_ticket_without_a_run() {
+    let fake = Fake::new("").await;
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    Box::pin(job.stop_at("run_checks")).await;
+    let ticket = job.into_ticket();
+    forget_runs(&fake);
+    let ticket = actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(fake.prompts().len(), 2);
+    assert!(pushed(&fake, &ticket, "guided.txt").await.is_some());
+}
+
+/// Publishing what the agent left takes no other turn.
+#[tokio::test]
+async fn a_stopped_ticket_without_a_run_is_published() {
+    let fake = Fake::new("").await;
+    flag(&fake, "report-blocked");
+    let ticket = fake.drive(fake.claim(1).await).await;
+    forget_runs(&fake);
+    let ticket = publish_work(&fake, &ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], "run_checks");
+    assert_eq!(fake.prompts().len(), 1);
+    assert_eq!(fake.forge.state().prs.len(), 1);
+    assert!(!ticket.complete, "the agent did not call the work complete");
+}
+
+/// A ticket without a run that stopped on its checks after guidance, so that it
+/// owes a check run.
+async fn stopped_on_owed_checks(fake: &Fake) -> Ticket {
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.blocked_from, Some(State::Checking));
+    let ticket = actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.blocked_from, Some(State::Checking));
+    forget_runs(fake);
+    // The built-in pipeline owes the checks after the guidance until they pass.
+    let mut ticket = stored(fake, ticket.id);
+    ticket.recheck = Owed::Due;
+    fake.svc.store.save(&mut ticket).unwrap();
+    ticket
+}
+
+/// The checks it owes are its next step, not a reason to implement again.
+#[tokio::test]
+async fn a_ticket_without_a_run_that_owes_checks_goes_on_at_them() {
+    let fake = Fake::new("false").await;
+    let ticket = stopped_on_owed_checks(&fake).await;
+    let turns = fake.prompts().len();
+    let ticket = actions::skip_checks(&fake.svc, ticket.id, "web")
+        .await
+        .unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], "run_checks");
+    assert_eq!(fake.prompts().len(), turns);
+}
+
+/// The label came after the run ended: no code is written for the issue.
+#[tokio::test]
+async fn a_retried_ticket_labelled_for_analysis_is_analyzed() {
+    let extra = "intake: {labels: [amaru], analyze_label: \"amaru:analyze\"}\n";
+    let fake = Fake::with_project("", extra).await;
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    Box::pin(job.stop_at("implement")).await;
+    let ticket = job.into_ticket();
+    actions::cancel(&fake.svc, ticket.id).unwrap();
+    fake.forge
+        .update_issue(1, |i| i.labels.push("amaru:analyze".into()));
+    let ticket = actions::retry(&fake.svc, ticket.id).unwrap();
+    assert_eq!(ticket.state, State::Queued);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    assert_eq!(last_run(&fake, &ticket).workflow_id, ANALYSIS_ID);
+    assert!(fake.forge.state().prs.is_empty());
+}
+
+/// An analysis ticket never comes to a workflow that implements.
+#[tokio::test]
+async fn an_analysis_without_a_run_goes_on_as_an_analysis() {
+    let fake = Fake::new("").await;
+    flag(&fake, "no-analysis");
+    let mut ticket = fake.claim(1).await;
+    ticket.goal = Goal::Analyze;
+    let mut ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.blocked_from, Some(State::Analyzing));
+    unflag(&fake, "no-analysis");
+    forget_runs(&fake);
+    unblock(&mut ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    assert_eq!(last_run(&fake, &ticket).workflow_id, ANALYSIS_ID);
+    assert!(fake.forge.state().prs.is_empty());
 }

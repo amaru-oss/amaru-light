@@ -136,13 +136,14 @@ fn follow(graph: &Graph, steps: &[StepRun], step: &Step, outcome: &Outcome) -> A
 }
 
 impl Job<'_> {
-    /// The run that drives this ticket, if a workflow does: its active run,
-    /// its last run when that succeeded, or a new run of the same workflow
-    /// when a person took up a ticket whose run ended without success.
-    pub(super) fn graph_run(&mut self) -> Result<Option<Run>> {
+    /// The run that drives this ticket: its active run, its last run when that
+    /// succeeded, a new run of the same workflow when a person took up a ticket
+    /// whose run ended without success, or the first run of a ticket that an
+    /// older daemon began without one.
+    pub(super) fn graph_run(&mut self) -> Result<Run> {
         let store = &self.svc.store;
         if let Some(run) = store.active_run(self.ticket.id)? {
-            return Ok(Some(run));
+            return Ok(run);
         }
         let query = crate::db::RunQuery {
             ticket: Some(self.ticket.id),
@@ -150,14 +151,14 @@ impl Job<'_> {
             ..crate::db::RunQuery::default()
         };
         let Some(last) = store.runs(&query)?.0.pop() else {
-            return Ok(None);
+            return self.run_first();
         };
         // A run that succeeded while the ticket waited (a person answered
         // its last request) ends the ticket the next time it is driven.
         if last.status == RunStatus::Succeeded {
-            return Ok(Some(last));
+            return Ok(last);
         }
-        self.run_again(&last).map(Some)
+        self.run_again(&last)
     }
 
     /// Start a run of the workflow's newest published version.

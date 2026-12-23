@@ -15,6 +15,7 @@ use crate::{
         turn::{LEFT_OUT, Session, as_refs},
     },
     prompts::fill,
+    ticket::State,
     workflow::{
         model::{
             AgentStep, Contract, EdgeOn, Field, FieldType, Graph, ImplementContract, Node,
@@ -395,15 +396,29 @@ impl Job<'_> {
         Ok(runs.into_iter().find(|r| r.id < run.id))
     }
 
+    /// Whether the built-in pipeline, before every ticket had a run, finished
+    /// the implementation: what the ticket says is then its report, not why it
+    /// stopped.
+    fn pipeline_implemented(&self) -> Result<bool> {
+        let events = self.svc.store.events(self.ticket.id, 0)?;
+        Ok(events.iter().any(|e| {
+            e.kind == "STATE"
+                && e.run_id.is_none()
+                && e.payload["from"] == json!(State::Implementing)
+                && e.payload["to"] == json!(State::Checking)
+        }))
+    }
+
     /// Whether the implement step starts from the issue. It goes on from where
     /// it stopped when it stopped last, in this run or, when no agent worked in
     /// this one yet, in the run before it, and what the ticket says it reported
-    /// is its own.
+    /// is its own. On a ticket no workflow ran before, that is a stop of the
+    /// built-in pipeline.
     fn starts_from_issue(&self, t: &Task<'_>) -> Result<bool> {
         let mut turns = self.agent_turns(t.run, t.graph, t.step.id)?;
         if turns.is_empty() {
             let Some(before) = self.run_before(t.run)? else {
-                return Ok(self.ticket.summary.is_some());
+                return self.pipeline_implemented();
             };
             let Some(graph) = self.readable_graph(&before)? else {
                 return Ok(true);

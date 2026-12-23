@@ -36,6 +36,7 @@ import {
 } from '@/lib/api/workflow-queries'
 import type { Mapping, Workflow } from '@/lib/api/workflow-types'
 import { relative, stamp } from '@/lib/format'
+import { fallbackOf } from '@/lib/workflows'
 import { MappingDialog } from './mapping-dialog'
 import { NewWorkflowDialog } from './new-workflow-dialog'
 import { RenameWorkflowDialog } from './rename-workflow-dialog'
@@ -43,7 +44,8 @@ import { StartRunDialog } from './start-run-dialog'
 
 /** Labels that pick a workflow; the empty label is the project's default. */
 function labelsOf(id: string, mappings: Mapping[]): string[] {
-  return mappings.filter((m) => m.workflow_id === id).map((m) => m.label)
+  const labels = mappings.filter((m) => m.label && m.workflow_id === id).map((m) => m.label)
+  return fallbackOf(mappings) === id ? ['', ...labels] : labels
 }
 
 type RowAction = 'duplicate' | 'rename' | 'archive'
@@ -204,7 +206,7 @@ function WorkflowsCard() {
             <WorkflowRow
               key={f.id}
               flow={f}
-              labels={labelsOf(f.id, mappings.data ?? [])}
+              labels={mappings.data ? labelsOf(f.id, mappings.data) : []}
               running={running(f.id)}
               onAction={(action) => setActing({ action, flow: f })}
             />

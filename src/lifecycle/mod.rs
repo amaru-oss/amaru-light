@@ -646,15 +646,13 @@ impl<'a> Job<'a> {
         Ok(())
     }
 
-    /// Drive the ticket's workflow run, when a workflow drives the ticket;
-    /// false when none does and the built-in pipeline goes on.
+    /// Drive the ticket's workflow run; false while the ticket is still being
+    /// prepared, which no workflow does.
     async fn drive_workflow(&mut self) -> Result<bool> {
         if matches!(self.ticket.state, State::Queued | State::Preparing) {
             return Ok(false);
         }
-        let Some(run) = self.graph_run()? else {
-            return Ok(false);
-        };
+        let run = self.graph_run()?;
         match Box::pin(self.drive_graph(run)).await {
             Ok(()) => {}
             Err(_) if self.is_cancelled() => Box::pin(self.halt()).await?,
@@ -703,7 +701,8 @@ impl<'a> Job<'a> {
     }
 
     /// One step of the classic lifecycle, and the state it leads to: a
-    /// guidance turn when `guided`, else the state's own step.
+    /// guidance turn when `guided`, else the state's own step. Every ticket has
+    /// a workflow run after `PREPARING`, so only the steps up to there are used.
     async fn step(&mut self, guided: bool) -> Result<State> {
         if guided {
             let end = Box::pin(self.follow_guidance("")).await?;

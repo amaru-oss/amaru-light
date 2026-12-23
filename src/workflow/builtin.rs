@@ -12,7 +12,7 @@ use serde_json::json;
 
 pub const DEFAULT_ID: &str = "default";
 pub const DEFAULT_NAME: &str = "Default";
-pub const DEFAULT_DESCRIPTION: &str = "Implement the issue, run the checks, open a pull request and follow its review: the pipeline Amaru runs without a workflow.";
+pub const DEFAULT_DESCRIPTION: &str = "Implement the issue, run the checks, open a pull request and follow its review: what Amaru runs for an issue that no label maps to another workflow.";
 
 fn node(id: &str, name: &str, kind: NodeKind) -> Node {
     Node {

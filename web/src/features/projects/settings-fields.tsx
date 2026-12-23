@@ -502,7 +502,7 @@ export function AgentFields({
         hint={
           chosen && chosen !== p.agent
             ? `New tickets get ${optionLabel(options, chosen)}, chosen for this project. Saving another agent here replaces that choice.`
-            : 'For steps that name no agent, tickets without a workflow and cron jobs.'
+            : 'For steps that name no agent and cron jobs.'
         }
       >
         <AgentSelect

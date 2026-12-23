@@ -7,6 +7,7 @@ import type {
   Graph,
   ImplementContract,
   Issue,
+  Mapping,
   NodeKind,
   Op,
   Predicate,
@@ -19,6 +20,14 @@ import type {
   WorkflowEdge,
   WorkflowNode,
 } from './api/workflow-types'
+
+/** The built-in workflow that runs a ticket when no mapping picks another. */
+export const DEFAULT_WORKFLOW = 'default'
+
+/** The workflow of a ticket whose labels pick none. */
+export function fallbackOf(mappings: Mapping[]): string {
+  return mappings.find((m) => !m.label)?.workflow_id ?? DEFAULT_WORKFLOW
+}
 
 export type Tone = 'info' | 'primary' | 'warning' | 'success' | 'destructive' | 'muted' | 'neutral'
 

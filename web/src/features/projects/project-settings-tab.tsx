@@ -81,7 +81,7 @@ const AREAS: {
     title: 'Fallback agent',
     icon: Bot,
     description: () =>
-      'Runs workflow steps that name no agent, tickets with no workflow mapping, and cron agent jobs. A step with its own agent ignores it.',
+      'Runs workflow steps that name no agent, and cron agent jobs. A step with its own agent ignores it.',
   },
   {
     key: 'accounts',

@@ -57,7 +57,7 @@ person only at real boundaries, and always reaches an end step.
    publish. Publishing freezes the version; running tickets keep theirs.
 9. **Map it.** Set label mappings (`PUT /api/projects/workflows`): the
    issue's first mapped label picks the workflow; an empty label is the
-   project default. Without a mapping, tickets take the built-in pipeline.
+   project default. Without a mapping, tickets run the built-in Default.
 
 ## Architectural constraints
 
