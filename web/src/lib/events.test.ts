@@ -274,3 +274,21 @@ it('writes ordinals', () => {
     '103rd',
   ])
 })
+
+it('describes how a ticket on several dependencies follows them', () => {
+  const conflict = describe(
+    event('STACK_CONFLICT', { parents: [1, 2], tips: ['a', 'b'], reason: '#1 and #2 conflict' }),
+  )
+  expect(conflict.text).toBe('The dependencies it builds on conflict with each other')
+  expect(conflict.detail).toBe('#1 and #2 conflict')
+  expect(describe(event('INTEGRATION_REBUILT', { tip: 'abcdef123', parents: [1, 2] })).text).toBe(
+    'Rebuilt the integration branch on #1 and #2 at abcdef1',
+  )
+  expect(describe(event('PARENT_MERGED', { merged: [1], left: [2] })).text).toBe(
+    '#1 merged; still builds on #2',
+  )
+  const moved = describe(
+    event('RETARGETED', { from: 'amaru/3-base', to: 'main', because: '#1 and #2 merged' }),
+  )
+  expect(moved.text).toBe('Moved the pull request from `amaru/3-base` to `main`: #1 and #2 merged')
+})
