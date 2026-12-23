@@ -69,9 +69,9 @@ lifecycle, one ticket at a time.
 | Scheduler | Intake, the ticket queue, worker slots, polling pull requests, retention | `src/scheduler.rs`, `src/scheduler/` |
 | Lifecycle | One ticket's steps, its session and review rounds | `src/lifecycle/` |
 | Workflows | Versioned step graphs per project, and the runs that follow them | `src/workflow/`, `src/lifecycle/graph.rs`, `src/db/workflows.rs` |
-| Ticket source | List, claim, comment on and label issues; dependencies | GitHub through `gh`, Jira through its REST API and `curl` (`src/forge/`) |
-| Issue provider | What a project's tracker answers without a call: the kind of its tickets, how its issues are named and linked, where they live, which account it needs, and which ticket source serves it | The project's own issues, another repository's, and Jira (`src/forge/provider.rs`) |
-| Forge | Push branches, open pull requests, read reviews and checks (through ETag-conditional GETs), reply and resolve review threads, re-request reviews | GitHub through `gh` (`src/forge/github.rs`) |
+| Ticket source | List, claim, comment on and label issues; dependencies | GitHub through `gh`, Jira through its REST API and `curl` (`forge/src/`) |
+| Issue provider | What a project's tracker answers without a call: the kind of its tickets, how its issues are named and linked, where they live, which account it needs, and which ticket source serves it | The project's own issues, another repository's, and Jira (`forge/src/provider.rs`) |
+| Forge | Push branches, open pull requests, read reviews and checks (through ETag-conditional GETs), reply and resolve review threads, re-request reviews | GitHub through `gh` (`forge/src/github.rs`) |
 | Agent drivers | Start and resume sessions, stream events, cancel | Claude Code, Codex, IBM Bob and OpenCode (`src/agent/`) |
 | Workspace | Mirror clone, one worktree per ticket, retention | Git worktrees (`src/worktree.rs`, `src/cleanup.rs`) |
 | Checks | The project's commands, with timeouts | `sh -c` (`src/checks.rs`) |
@@ -458,7 +458,7 @@ origin, so a labelled issue with a pull request is not passed over in
 silence. Analysis tickets change no code and ignore the pull request.
 
 The search for that PR (`Forge::prs_for_issue`, matched by `pr_addresses` in
-`src/forge/mod.rs`) respects the issue's kind: a GitHub issue is found by a
+`forge/src/lib.rs`) respects the issue's kind: a GitHub issue is found by a
 closing keyword and `#N` of its own repository, a `tickets_from` issue by
 `Tests for owner/name#N` or a closing keyword and `owner/name#N`, and a Jira issue by its key in the pull request's
 title or after a closing keyword — never by a bare `#N`, which would be an
@@ -469,7 +469,7 @@ the claim dialog or on the CLI) stays a GitHub-only feature: for a Jira or
 ### What a ticket works on
 
 A ticket's `number` names what its `kind` says (`Kind` in
-`src/ticket.rs`): a GitHub issue of the project, a Jira issue (with its key
+`forge/src/issue.rs`): a GitHub issue of the project, a Jira issue (with its key
 in `key`), an issue or pull request of the `tickets_from` repository, or an
 adopted pull request. `Ticket::subject()` turns the two into a `Subject`,
 which names the item in logs and prompts, links it, and says how the pull
@@ -477,7 +477,7 @@ request refers to it (`Closes`, `Fixes`, `Tests for` or `Part of`).
 
 Code that depends on where a project's issues live asks the project's issue
 provider (`ProjectSettings::provider()`, the `IssueProvider` trait in
-`src/forge/provider.rs`) instead of checking `jira` or `tickets_from`. Code
+`forge/src/provider.rs`) instead of checking `jira` or `tickets_from`. Code
 that depends on what one ticket works on asks its `Subject`: a ticket keeps
 its kind when its project moves to another tracker.
 
@@ -850,10 +850,9 @@ project's Workflows tab, and a live monitor for each run.
 | `lifecycle/` | Steps, turns, review rounds, analysis, guidance, screening |
 | `workflow/`, `db/workflows.rs`, `lifecycle/graph.rs`, `lifecycle/graph/` | Workflow graphs, their checks and planning; versions, runs and requests in the store; running a ticket through its workflow |
 | `agent/` | Claude Code, Codex, IBM Bob and OpenCode drivers |
-| `forge/` | GitHub issues and pull requests through `gh`, Jira issues through `curl`, their wiki markup turned into Markdown; the issue providers |
 | `contract.rs`, `prompts.rs` | The result file and the prompts |
 | `worktree.rs`, `cleanup.rs` | Mirror clone, worktrees, disk retention and `amaru clean` |
-| `checks.rs`, `process.rs` | Project checks and child processes |
+| `checks.rs` | Project checks |
 | `db.rs`, `ticket.rs`, `settings.rs` | State, ticket states and configuration |
 | `settings/stored.rs`, `db/config.rs`, `configure.rs`, `live.rs` | Settings set on the web page: provenance, storage, validated changes and the live snapshot |
 | `diagnostics.rs` | The checks `amaru doctor` prints and the setup shows |
@@ -865,6 +864,8 @@ project's Workflows tab, and a live monitor for each run.
 | `login.rs`, `setup.rs`, `install.rs` | Signing agent CLIs in, running their setup steps, installing them |
 | `init.rs` | Process 1 in a container: reaping orphaned processes |
 | `testing.rs` | Test doubles: an in-memory forge, a scripted agent CLI and local Git remotes |
+| `forge/` (crate `amaru-forge`) | GitHub issues and pull requests through `gh`, Jira issues through `curl`, their wiki markup turned into Markdown; the issue providers. It knows nothing of the daemon, which uses it as `crate::forge` |
+| `support/` (crate `amaru-support`) | What the crates share: child processes (`process.rs`), the log line and locks |
 | `guard/` (crate `amaru-guard`) | The prompt guard: model download and ONNX inference |
 | `bot/` (crate `amaru-bot`) | A host command that runs coding bots in Podman or Docker containers (one container, volume and host port each) and writes new bot folders from `bot/templates/` |
 

@@ -41,8 +41,8 @@ at a `libonnxruntime.so` 1.20 at run time:
 ```sh
 cargo build -p amaru-light --no-default-features --features load-dynamic
 cargo build -p amaru-guard --no-default-features --features load-dynamic
-# Tests: both crates at once, with the features of each.
-cargo test -p amaru-light -p amaru-guard --no-default-features \
+# Tests: the daemon and its crates at once, with the features of each.
+cargo test -p amaru-light -p amaru-forge -p amaru-support -p amaru-guard --no-default-features \
   --features amaru-light/load-dynamic,amaru-guard/load-dynamic
 ```
 

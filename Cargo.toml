@@ -6,6 +6,10 @@ description = "Personal daemon that turns GitHub issues into pull requests with 
 license = "Apache-2.0"
 
 [dependencies]
+# The issue trackers and GitHub.
+amaru-forge = { path = "forge" }
+# Child processes, the log and locks, shared with amaru-forge.
+amaru-support = { path = "support" }
 # The prompt guard's classifier, loaded in the daemon instead of spawned for
 # each check. How ONNX Runtime is linked is chosen by this crate's features.
 amaru-guard = { path = "guard", default-features = false }
@@ -49,7 +53,7 @@ tower = { version = "0.5", features = ["util"] }
 workspace = true
 
 [workspace]
-members = [".", "bot", "guard", "simhub"]
+members = [".", "bot", "forge", "guard", "simhub", "support"]
 
 # Lint levels copied from the workspace lints of wanaku-ai/wanaku (156f7697).
 # `from_iter_instead_of_collect` is left out: Rust 1.98 removed it.

@@ -78,7 +78,7 @@ repository settings of `amaru-oss/amaru-light`:
 - After the release, the branch moves to the next development version, such
   as `0.2.1-dev` on the release branch and `0.3.0-dev` on `main`.
 
-A version change updates `Cargo.toml`, `guard/Cargo.toml`, `bot/Cargo.toml`
+A version change updates the `Cargo.toml` of every crate
 and `Cargo.lock` together. `cargo set-version` from
 [cargo-edit](https://github.com/killercup/cargo-edit) does all of them:
 

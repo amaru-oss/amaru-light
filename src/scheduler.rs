@@ -1,6 +1,8 @@
 //! The daemon loop: claim work, keep tickets moving, watch pull requests.
 
-use crate::{db::now, forge::Issue, lifecycle::Services, live::Live};
+use crate::{forge::Issue, lifecycle::Services, live::Live};
+pub(crate) use amaru_support::lock;
+pub use amaru_support::log;
 use anyhow::Result;
 use std::{
     collections::HashMap,
@@ -35,10 +37,6 @@ pub enum Intake {
     Milestone { repo: String, milestone: String },
     /// Only tickets claimed by hand.
     Manual,
-}
-
-pub fn log(message: &str) {
-    eprintln!("{} {message}", now());
 }
 
 /// Log the failure of a step whose loss the caller can go on without,
@@ -91,15 +89,6 @@ fn rank(issue: &Issue, priority: &[String]) -> (usize, String, String) {
         .unwrap_or(priority.len());
     let due = issue.milestone_due.clone().unwrap_or_else(|| "~".into());
     (level, due, issue.created_at.clone())
-}
-
-/// Lock a mutex, taking it back from a holder that panicked: these hold
-/// plain maps and lists that one update cannot leave half-changed, and
-/// failing every later lock would stop the scheduler for good.
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Scheduler {

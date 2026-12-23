@@ -12,16 +12,15 @@
 //! labelled.
 
 use super::{Issue, Selector, TicketSource};
-use crate::{
-    process::{self, Spec},
-    settings::JiraSettings,
-};
+use amaru_support::process::{self, Spec};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::{fmt, sync::Arc, time::Duration};
 
+mod settings;
 mod wiki;
+pub use settings::JiraSettings;
 use wiki::from_wiki;
 
 /// The fields the daemon reads from an issue.
@@ -76,7 +75,7 @@ impl Default for Curl {
 }
 
 /// A double-quoted value of a curl config file.
-pub(crate) fn quoted(value: &str) -> String {
+pub fn quoted(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for c in value.chars() {
@@ -454,7 +453,7 @@ impl TicketSource for Jira {
         let payload = json!({ "body": to_wiki(body) });
         if let Err(e) = self.http.post(&url, &self.auth, &payload).await {
             // The work goes on without the note on the issue.
-            crate::scheduler::log(&format!("{key}: cannot comment: {e:#}"));
+            amaru_support::log(&format!("{key}: cannot comment: {e:#}"));
         }
         Ok(())
     }

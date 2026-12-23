@@ -48,6 +48,9 @@ fn pick(own: Option<String>, shared: Option<&String>) -> Option<String> {
         .or_else(|| shared.filter(|v| set(v)).cloned())
 }
 
+/// The host of public GitHub.
+pub const DEFAULT_GITHUB_HOST: &str = "github.com";
+
 /// The GitHub instance that every `gh` the daemon or an agent starts talks
 /// to, when it is not github.com. Set once, at the start, from
 /// `github_host`.
@@ -55,8 +58,7 @@ static GITHUB_HOST: RwLock<Option<String>> = RwLock::new(None);
 
 /// Point every `gh` that child processes run at `host`.
 pub fn share_github_host(host: &str) {
-    let host =
-        (!host.eq_ignore_ascii_case(crate::settings::DEFAULT_GITHUB_HOST)).then(|| host.to_owned());
+    let host = (!host.eq_ignore_ascii_case(DEFAULT_GITHUB_HOST)).then(|| host.to_owned());
     *GITHUB_HOST.write().unwrap_or_else(PoisonError::into_inner) = host;
 }
 
@@ -97,14 +99,14 @@ fn is_enterprise_server(host: &str) -> bool {
 
 /// What every child process gets on top of the daemon's environment: the
 /// shared variables, then what `gh` needs for the GitHub instance.
-pub(crate) fn child_env() -> BTreeMap<String, String> {
+pub fn child_env() -> BTreeMap<String, String> {
     let mut env = shared_env();
     env.extend(github_env());
     env
 }
 
 /// The shared variables the daemon's environment does not already set.
-pub(crate) fn shared_env() -> BTreeMap<String, String> {
+fn shared_env() -> BTreeMap<String, String> {
     SHARED_ENV
         .read()
         .unwrap_or_else(PoisonError::into_inner)
@@ -173,7 +175,7 @@ pub fn tail(text: &str, limit: usize) -> String {
     text[start..].to_owned()
 }
 
-pub(crate) fn kill_group(child: &Child) {
+pub fn kill_group(child: &Child) {
     if let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) {
         let group = nix::unistd::Pid::from_raw(pid);
         // The group may already be gone; there is nothing to do then.

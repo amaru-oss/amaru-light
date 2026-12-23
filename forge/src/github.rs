@@ -5,9 +5,8 @@ use super::{
     PullRequest, Reaction, RefKind, ResolvedRef, Selector, Target, TicketSource, body_closes,
     body_dependencies, pr_addresses,
 };
-use crate::process;
-use crate::scheduler::lock;
-use crate::ticket::IssueRef;
+use crate::IssueRef;
+use amaru_support::{lock, process};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -782,7 +781,7 @@ impl Forge for GitHub {
         let repo = match self.repository(fork).await? {
             Some(repo) => repo,
             None => {
-                crate::scheduler::log(&format!("creating the fork {fork} of {}", target.upstream));
+                amaru_support::log(&format!("creating the fork {fork} of {}", target.upstream));
                 self.create_fork(&target.upstream, fork).await?;
                 self.wait_for_fork(fork).await?
             }
@@ -952,7 +951,7 @@ impl Forge for GitHub {
                     // the others can still be used.
                     match to_pr(&raw) {
                         Ok(pr) => prs.push(pr),
-                        Err(e) => crate::scheduler::log(&format!(
+                        Err(e) => amaru_support::log(&format!(
                             "{repo}#{number}: cannot read the pull request: {e:#}"
                         )),
                     }

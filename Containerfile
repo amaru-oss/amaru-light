@@ -17,6 +17,8 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
 COPY guard/ guard/
+COPY forge/ forge/
+COPY support/ support/
 # Workspace members: cargo reads their manifests, the image ships neither.
 COPY bot/ bot/
 COPY simhub/ simhub/

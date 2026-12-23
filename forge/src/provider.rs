@@ -1,18 +1,14 @@
 //! What each issue tracker answers about its issues.
 //!
 //! The daemon asks a project's [`IssueProvider`]
-//! ([`crate::settings::ProjectSettings::provider`]) instead of looking at
+//! (`ProjectSettings::provider` in the daemon) instead of looking at
 //! which tracker the project uses. Nothing here goes over the network: the
 //! calls are [`super::TicketSource`]'s, which [`IssueProvider::connect`] sets up.
 
 use super::{
-    Trackers,
+    IssueRef, Kind, Trackers,
     github::GitHub,
-    jira::{Http, Jira},
-};
-use crate::{
-    settings::JiraSettings,
-    ticket::{IssueRef, Kind},
+    jira::{Http, Jira, JiraSettings},
 };
 use std::{fmt, sync::Arc};
 

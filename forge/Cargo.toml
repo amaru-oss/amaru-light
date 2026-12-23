@@ -1,0 +1,22 @@
+[package]
+name = "amaru-forge"
+version = "0.2.0-dev"
+edition = "2024"
+description = "The issue trackers and the GitHub pull requests Amaru Light works with"
+license = "Apache-2.0"
+
+[dependencies]
+amaru-support = { path = "../support" }
+anyhow = "1"
+async-trait = "0.1.92"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.54.1", features = ["time"] }
+
+[dev-dependencies]
+serde_yaml = "0.9"
+tempfile = "3"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

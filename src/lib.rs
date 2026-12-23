@@ -5,6 +5,9 @@
 //! Amaru Light: a personal daemon that turns GitHub issues into pull requests
 //! by driving agent CLIs, then follows up on reviews.
 
+pub use amaru_forge as forge;
+pub use amaru_support::process;
+
 pub mod access;
 pub mod actions;
 pub mod agent;
@@ -17,7 +20,6 @@ pub mod contract;
 pub mod cron;
 pub mod db;
 pub mod diagnostics;
-pub mod forge;
 pub mod guard;
 pub mod init;
 pub mod install;
@@ -25,7 +27,6 @@ pub mod lifecycle;
 pub mod live;
 pub mod login;
 pub mod mcp;
-pub mod process;
 pub mod prompts;
 pub mod scheduler;
 pub mod settings;

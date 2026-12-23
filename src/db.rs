@@ -206,7 +206,7 @@ pub struct AdoptPr {
 }
 
 pub fn now() -> String {
-    chrono::Utc::now().to_rfc3339()
+    amaru_support::now()
 }
 
 /// Thread-safe handle to the daemon database.

@@ -34,7 +34,7 @@ have a safe default, and be documented by example.
    file is loaded, with a message naming the key.
 4. **Use it** where the behaviour lives; pass the value down rather than
    reading settings deep inside unrelated code. What a tracker setting
-   means goes in its issue provider (`src/forge/provider.rs`).
+   means goes in its issue provider (`forge/src/provider.rs`).
 5. **Examples** — add the key, commented, to `examples/daemon.yaml` or
    `examples/project.yaml`, with its default.
 6. **Web** — if the Settings page or project tab lists that section, add

@@ -128,7 +128,7 @@ Check before you build on these; none is in the code today:
   tickets. A run belongs to one ticket of one project. The only links
   between projects are `tickets_from` (a project that takes its issues from
   another repository) and issue dependencies (`depends on #N`,
-  `blocked by #N`, `src/forge/mod.rs`).
+  `blocked by #N`, `forge/src/lib.rs`).
 - Metrics or traces. Observability is the per-ticket event log, stderr
   lines from `scheduler::log`, and the web page.
 - A plugin interface for agent drivers outside the binary.

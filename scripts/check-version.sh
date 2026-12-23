@@ -1,8 +1,8 @@
 #!/bin/sh
 # Check a version before the early-access or release workflow publishes it:
-# it must equal the version of every package, amaru-light (Cargo.toml),
-# amaru-guard (guard/Cargo.toml) and amaru-bot (bot/Cargo.toml), fit in a
-# container tag, and be a plain X.Y.Z for a release.
+# it must equal the version of every package the release is built
+# from (every crate but simhub, which only tests use), fit in a container
+# tag, and be a plain X.Y.Z for a release.
 #
 # Usage: scripts/check-version.sh early-access|release VERSION
 set -eu
@@ -11,7 +11,7 @@ version=${2:?Usage: scripts/check-version.sh early-access|release VERSION}
 fail() { printf 'check-version: %s\n' "$1" >&2; exit 1; }
 
 metadata=$(cargo metadata --locked --no-deps --format-version 1)
-for name in amaru-light amaru-guard amaru-bot; do
+for name in amaru-light amaru-forge amaru-support amaru-guard amaru-bot; do
     package=$(printf '%s' "$metadata" \
         | jq -r --arg name "$name" '.packages[] | select(.name == $name) | .version')
     [ "$version" = "$package" ] \
