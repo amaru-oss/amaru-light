@@ -451,9 +451,9 @@ tip from the old one at once.
 Parents that conflict with each other leave a ticket without a worktree
 `WAITING`, and a published one with its pull request as it is and a
 `STACK_CONFLICT` event; neither is tried again until one of their tips
-moves, and no agent turn is spent on such a conflict. A workflow-driven
-ticket is stacked the same way when it is prepared, and its step that waits
-for the review runs the same refresh (see "Workflows").
+moves, and no agent turn is spent on such a conflict. A ticket is stacked
+when it is prepared, and on a workflow the step that waits for the review
+runs this refresh (see "Project workflows").
 
 Takeover works on a bot-owned branch and opens its own pull request. Its
 body supersedes the original (`Ticket::supersedes`); a takeover that came

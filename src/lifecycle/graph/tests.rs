@@ -3244,7 +3244,7 @@ async fn a_retried_ticket_labelled_for_analysis_is_analyzed() {
     let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
     Box::pin(job.stop_at("implement")).await;
     let ticket = job.into_ticket();
-    actions::cancel(&fake.svc, ticket.id).unwrap();
+    actions::cancel(&fake.svc, ticket.id).await.unwrap();
     fake.forge
         .update_issue(1, |i| i.labels.push("amaru:analyze".into()));
     let ticket = actions::retry(&fake.svc, ticket.id).unwrap();
