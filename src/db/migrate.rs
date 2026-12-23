@@ -21,6 +21,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     PROFILE_REASONING,
     SESSION_TOTALS,
     COMMENT_CURSORS,
+    TICKET_HELD,
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -259,6 +260,13 @@ CREATE TABLE comment_cursors (
     at TEXT NOT NULL,
     ids TEXT NOT NULL
 );
+";
+
+/// Whether the operator cancelled the ticket and its issue stays out of the
+/// intake (`Store::cancel`). Apart from the ticket's data, which a job that
+/// stops saves its own copy of over the operator's.
+const TICKET_HELD: &str = "
+ALTER TABLE tickets ADD COLUMN held INTEGER NOT NULL DEFAULT 0;
 ";
 
 /// Bring the schema up to date.

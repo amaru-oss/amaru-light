@@ -300,6 +300,18 @@ impl Simhub {
         Ok(())
     }
 
+    /// Put `label` on issue or pull request `number`, as a person does.
+    pub fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
+        let mut state = self.hub.lock();
+        let item = state.repo_mut(repo).and_then(|r| r.item_mut(number));
+        let item = item.context("no such issue or pull request")?;
+        if !item.labels.iter().any(|l| l == label) {
+            item.labels.push(label.to_owned());
+        }
+        item.touch();
+        Ok(())
+    }
+
     /// Remove `label` from issue or pull request `number`, as a person does.
     pub fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
         let mut state = self.hub.lock();

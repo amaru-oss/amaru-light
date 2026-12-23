@@ -115,7 +115,7 @@ export function TicketActions({ ticket }: { ticket: Ticket }) {
       {isOpen(ticket) ? (
         <Confirm
           title={`Cancel ticket ${ticket.id}?`}
-          description="A running agent is stopped. The branch and the pull request stay."
+          description="A running agent is stopped. The branch and the pull request stay. It is not picked up again by itself: retry or guide this ticket to go on."
           confirm="Cancel ticket"
           destructive
           onConfirm={() => run('cancel')}

@@ -1217,10 +1217,86 @@ async fn cancelling_a_running_ticket_stops_its_job_cancelled() {
     let stored = fake.svc.store.get(id).unwrap().unwrap();
     assert_eq!(stored.state, State::Cancelled);
     assert!(stored.worktree.is_none());
+    // The job saved its own copy of the ticket last: the issue is held still.
+    assert!(fake.svc.store.is_held("me/app", &Kind::GitHub, 1).unwrap());
     let events = fake.svc.store.events(id, 0).unwrap();
     let to = |e: &crate::db::Event| e.kind == "STATE" && e.payload["to"] == "CANCELLED";
     assert!(events.iter().any(to), "no cancel recorded by the job");
     assert!(fake.forge.state().prs.is_empty());
+}
+
+/// The operator cancels the ticket of issue 1 during its review; the issue
+/// stays open with its label on.
+async fn cancelled_in_review(fake: &Fake, scheduler: &Arc<Scheduler>) -> i64 {
+    fake.forge
+        .update_issue(1, |i| i.labels = vec!["amaru".into()]);
+    settle(scheduler).await;
+    assert_eq!(states(fake), [(1, State::AwaitingReview)]);
+    let id = open(fake, 1).unwrap().id;
+    Box::pin(crate::actions::cancel(&fake.svc, id))
+        .await
+        .unwrap();
+    settle(scheduler).await;
+    id
+}
+
+#[tokio::test]
+async fn a_cancelled_ticket_is_guided_after_polls_that_list_its_issue() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let id = cancelled_in_review(&fake, &scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Cancelled)]);
+    guide(&fake, id).await;
+    assert_eq!(open(&fake, 1).unwrap().id, id);
+}
+
+/// GitHub lists only so many issues: a cancelled one that is missing from the
+/// list with its label on, or still assigned to the bot, stays held.
+#[tokio::test]
+async fn a_cancelled_issue_the_list_left_out_stays_held() {
+    stays_held_unlisted(Fake::new("").await).await;
+    let fake = Fake::with_project("", "intake: {assignee: bot}\n").await;
+    fake.forge
+        .update_issue(1, |i| i.assignees = vec!["Bot".into()]);
+    stays_held_unlisted(fake).await;
+}
+
+async fn stays_held_unlisted(fake: Fake) {
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    cancelled_in_review(&fake, &scheduler).await;
+    fake.forge.state().unlisted = vec![1];
+    settle(&scheduler).await;
+    fake.forge.state().unlisted.clear();
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Cancelled)]);
+}
+
+#[tokio::test]
+async fn a_cancelled_issue_that_left_the_intake_is_claimed_when_it_returns() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let id = cancelled_in_review(&fake, &scheduler).await;
+    fake.forge.update_issue(1, |i| i.open = false);
+    settle(&scheduler).await;
+    fake.forge.update_issue(1, |i| i.open = true);
+    scheduler.claim_new().await.unwrap();
+    assert_ne!(open(&fake, 1).unwrap().id, id);
+}
+
+#[tokio::test]
+async fn a_milestone_does_not_claim_a_cancelled_issue_again() {
+    let fake = Fake::new("").await;
+    fake.forge
+        .update_issue(1, |i| i.milestone = Some("1.0".into()));
+    let intake = Intake::Milestone {
+        repo: "me/app".into(),
+        milestone: "1.0".into(),
+    };
+    let scheduler = scheduler(&fake, intake);
+    cancelled_in_review(&fake, &scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Cancelled)]);
 }
 
 /// Leave `line-7` open on the guard of `ticket`, as a round that did not

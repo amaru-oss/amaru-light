@@ -866,6 +866,7 @@ pub async fn drop_pr(svc: &Services, repo: &str, pr_number: u64) -> Result<Ticke
 }
 
 /// Stop working on a ticket; a running daemon stops its agent at once. The
+/// issue keeps its label, but the intake leaves it alone (`Store::cancel`). The
 /// cancel is saved first; then its integration branch, if it has one, is
 /// deleted unless its open pull request targets it
 /// (`drop_unused_integration`), since a ticket no job holds (waiting for
@@ -875,10 +876,8 @@ pub async fn cancel(svc: &Services, id: i64) -> Result<Ticket> {
     if ticket.state.is_terminal() {
         bail!("ticket {id} is already {}", ticket.state);
     }
-    ticket.state = State::Cancelled;
     let cancelled = serde_json::json!({ "by": "operator" });
-    svc.store
-        .save_with_event(&mut ticket, None, "CANCELLED", &cancelled)?;
+    svc.store.cancel(&mut ticket, &cancelled)?;
     crate::lifecycle::sync_run(svc, &ticket)?;
     svc.wake.notify_one();
     if crate::lifecycle::drop_unused_integration(svc, &mut ticket).await {

@@ -84,7 +84,7 @@ fn reads_the_status_of_a_refused_call() {
 
 /// The status is GitHub's, not a number in what was sent or said.
 #[test]
-fn only_a_404_answer_is_not_found() {
+fn only_a_404_or_410_answer_is_not_found() {
     let refused = |status, message: &str| {
         let message = message.to_owned();
         anyhow::Error::from(Refused { status, message })
@@ -92,6 +92,7 @@ fn only_a_404_answer_is_not_found() {
     assert!(is_not_found(
         &refused(404, "gone").context("cannot read it")
     ));
+    assert!(is_not_found(&refused(410, "This issue was deleted")));
     assert!(!is_not_found(&refused(502, "after an HTTP 404")));
     assert!(!is_not_found(&anyhow::anyhow!("HTTP 404")));
     assert!(is_missing_ref(&refused(422, "Reference does not exist")));
