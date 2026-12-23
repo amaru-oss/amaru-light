@@ -45,7 +45,7 @@ pub use mcp::McpChoice;
 pub use resolve::Resolved;
 use review::release;
 pub use review::{finish, poll_review};
-pub use stack::{drop_integration, stack_conflict_holds};
+pub use stack::{drop_integration, drop_unused_integration, stack_conflict_holds};
 pub use steps::waiting_for;
 
 /// Marks an issue the daemon is working on.
