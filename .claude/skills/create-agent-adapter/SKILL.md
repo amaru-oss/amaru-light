@@ -23,13 +23,19 @@ driver's defaults; the lifecycle never branches on the provider.
 - Existing drivers to copy: `claude.rs` (simplest), `codex.rs`,
   `opencode.rs` (sets a config directory through `env`), `bob.rs` (keeps
   state across lines).
-- Every place a driver kind is listed — find them with
-  `grep -rn DriverKind src`: `DriverKind` and its defaults in
-  `src/settings.rs` (package, install, login, login status, logout),
-  `provider` and `account_variable` in `src/agents.rs`, the config
-  directory and instructions file in `src/setup.rs`, `src/install.rs`,
-  `src/web/runtimes.rs`, `src/web/profiles.rs`, `src/db/agents.rs`;
-  `Driver` in `web/src/lib/api/types.ts` and the runtime card.
+- `src/agent/cli.rs`: `Cli`, the facts the daemon asks about a CLI through
+  `DriverKind::cli()` (name, vendor, package, install notice, sign-in,
+  status and sign-out arguments, account variable, instructions file,
+  whether it takes a reasoning effort or an endpoint). Each driver's file
+  holds its own `CLI`.
+- `DriverKind` and `DriverKind::ALL` in `src/settings.rs`.
+- Places the compiler does not point at: `RESERVED` in `src/configure.rs`
+  (variables that move a CLI's directory), the suggested secrets in
+  `src/web/config.rs`, and the status text read in `src/login.rs`.
+- On the page: `Driver` in `web/src/lib/api/types.ts`, the driver tables
+  and order in `web/src/lib/setup.ts`, `DRIVERS` in
+  `web/src/features/setup/dialogs.tsx`, and the `'opencode'` checks that
+  show the endpoint form (`setup.ts`, `features/agents/runtime-*.tsx`).
 - The CLI's own documentation for its headless/JSON mode, resume flag,
   sign-in and where it keeps credentials. Fetch current docs; do not rely
   on memory.
@@ -52,14 +58,15 @@ driver's defaults; the lifecycle never branches on the provider.
    exit code is recorded by `Agent::run`. Do not swallow stderr.
 5. **Accounts** — find the variable or flag that moves the CLI's config
    directory, so two accounts never share credentials
-   (`account_variable`, `setup.rs`). If none exists, accounts for that
+   (`Cli::account_variable`). If none exists, accounts for that
    driver must be refused, not shared.
-6. **Kind and defaults** — add the `DriverKind` variant and every match
-   arm the compiler asks for: npm package or install command, login,
-   login status, logout, provider name, instructions file name.
-7. **Web** — add it to `Driver` in `types.ts` and anything that lists
-   drivers on the Runtimes page. Use create-ui-component if the card needs
-   a new state.
+6. **Kind and facts** — add the `DriverKind` variant, list it in
+   `DriverKind::ALL`, and write the driver's `CLI`: the compiler asks for
+   every field and for the arm in `DriverKind::cli`. Do not match on
+   `DriverKind` anywhere else.
+   Then go through the places above that the compiler does not check.
+7. **Web** — the places on the page listed above. Use create-ui-component
+   if the card needs a new state.
 8. **Docs and examples** — the drivers table in `docs/architecture.md`, a
    commented runtime in `examples/daemon.yaml`.
 

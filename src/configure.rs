@@ -82,7 +82,7 @@ impl RuntimeSpec {
     /// The runtime, with blank items left out.
     pub fn clean(self) -> AgentSettings {
         let command = match self.command.trim() {
-            "" => default_command(self.driver).to_owned(),
+            "" => self.driver.cli().name.to_owned(),
             given => given.to_owned(),
         };
         let mut runtime = AgentSettings::bare(self.driver, &command);
@@ -112,16 +112,6 @@ fn non_blank(items: Vec<String>) -> Vec<String> {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .collect()
-}
-
-/// The usual executable of a driver's CLI.
-pub const fn default_command(driver: DriverKind) -> &'static str {
-    match driver {
-        DriverKind::Claude => "claude",
-        DriverKind::Codex => "codex",
-        DriverKind::Bob => "bob",
-        DriverKind::OpenCode => "opencode",
-    }
 }
 
 fn check_name(name: &str) -> Result<()> {

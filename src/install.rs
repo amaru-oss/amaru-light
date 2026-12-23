@@ -9,7 +9,7 @@
 
 use crate::{
     login::{self, Login, LoginView, Logins, Then},
-    settings::{AgentSettings, DriverKind},
+    settings::AgentSettings,
     setup,
 };
 use anyhow::{Result, bail};
@@ -87,23 +87,6 @@ fn variable(agent: &AgentSettings, name: &str) -> Option<OsString> {
         .map(OsString::from)
         .or_else(|| std::env::var_os(name))
         .filter(|v| !v.is_empty())
-}
-
-/// What the operator accepts by installing the CLI, shown next to the
-/// Install button when the terms are not plainly open source.
-pub const fn notice(agent: &AgentSettings) -> Option<&'static str> {
-    match agent.driver {
-        DriverKind::Bob => Some(
-            "IBM Bob Shell is IBM's program, licensed under IBM's International License \
-             Agreement for Non-Warranted Programs. Installing it downloads it for you and \
-             accepts that license; do not publish an image that contains it.",
-        ),
-        DriverKind::Claude => Some(
-            "Claude Code is Anthropic's software; its use is subject to Anthropic's terms \
-             (https://code.claude.com/docs/en/legal-and-compliance).",
-        ),
-        DriverKind::Codex | DriverKind::OpenCode => None,
-    }
 }
 
 /// Whether the agent's `command` can be found: as a path, or on the `PATH`
@@ -256,6 +239,7 @@ fn executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::DriverKind;
     use std::{collections::BTreeMap, time::Duration};
 
     fn agent(dir: &Path, install: Option<Vec<String>>) -> AgentSettings {
@@ -308,7 +292,8 @@ mod tests {
             a.install_command().last().map(String::as_str),
             Some("@opencode/cli")
         );
-        assert_eq!(notice(&a), None);
+        assert_eq!(a.driver.cli().notice, None);
+        assert!(DriverKind::Bob.cli().notice.unwrap().contains("license"));
     }
 
     #[tokio::test]

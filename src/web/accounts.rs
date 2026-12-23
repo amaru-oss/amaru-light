@@ -10,10 +10,7 @@ use super::{
     runtimes,
 };
 use crate::{
-    agents::{
-        Account, AccountSpec, DEFAULT_ACCOUNT_PREFIX, MAX_NAME, account_dir, account_variable,
-        provider,
-    },
+    agents::{Account, AccountSpec, DEFAULT_ACCOUNT_PREFIX, MAX_NAME, account_dir},
     login::{self, LoginStatus, LoginView},
     settings::AgentSettings,
 };
@@ -105,10 +102,10 @@ fn view(web: &Web, id: &str) -> Result<Value, ApiError> {
         "name": name,
         "builtin": account.is_none(),
         "driver": a.driver,
-        "provider": provider(a.driver),
+        "provider": a.driver.cli().vendor,
         "method": account.as_ref().map(|acc| acc.method),
         "runtime": runtime,
-        "variable": account.as_ref().map(|_| account_variable(a.driver)),
+        "variable": account.as_ref().map(|_| a.driver.cli().account_variable),
         "login_command": command_line(&a, &a.login_args()),
         "key_login_command": command_line(&a, &a.key_login_args()),
         "logout_command": command_line(&a, &a.logout_args()),

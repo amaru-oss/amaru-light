@@ -417,33 +417,12 @@ pub struct Account {
     pub created_at: String,
 }
 
-/// Who makes a driver's CLI, for the page.
-pub const fn provider(driver: DriverKind) -> &'static str {
-    match driver {
-        DriverKind::Claude => "Anthropic",
-        DriverKind::Codex => "OpenAI",
-        DriverKind::Bob => "IBM",
-        DriverKind::OpenCode => "OpenCode",
-    }
-}
-
 /// The directory that holds an account's credentials and sessions.
 pub fn account_dir(state_dir: &Path, id: &str) -> Result<PathBuf> {
     if !is_slug(id) {
         bail!("invalid account id {id:?}");
     }
     Ok(state_dir.join("accounts").join(id))
-}
-
-/// The variable that points a CLI at an account's directory.
-pub const fn account_variable(driver: DriverKind) -> &'static str {
-    match driver {
-        DriverKind::Claude => "CLAUDE_CONFIG_DIR",
-        DriverKind::Codex => "CODEX_HOME",
-        // Bob keeps everything under its home directory; so does OpenCode,
-        // whose credentials and config sit under ~/.local and ~/.config.
-        DriverKind::Bob | DriverKind::OpenCode => "HOME",
-    }
 }
 
 /// A lower-case id from a name: `Code Reviewer` becomes `code-reviewer`.

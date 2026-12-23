@@ -16,7 +16,7 @@
 //! configuration. The key stays a `{env:NAME}` reference that OpenCode fills
 //! in from its environment, so the configuration never holds it.
 
-use super::{AgentEvent, Driver, Turn, TurnResult};
+use super::{AgentEvent, Cli, Driver, Instructions, Turn, TurnResult};
 use crate::mcp::{McpArgs, McpSet};
 use crate::settings::{AgentSettings, EndpointSettings};
 use serde_json::{Map, Value, json};
@@ -29,6 +29,46 @@ pub(super) const CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 const OPENAI_COMPATIBLE: &str = "aisdk:@ai-sdk/openai-compatible";
 
 pub struct OpenCode;
+
+pub(super) const CLI: Cli = Cli {
+    name: "opencode",
+    vendor: "OpenCode",
+    package: "@opencode/cli",
+    notice: None,
+    // OpenCode v2 requires an integration target and method in
+    // non-interactive mode; "opencode" is its own provider and the device
+    // flow prints a code/URL and waits, which the web page can show.
+    // `--standalone` avoids the shared background service so each account
+    // HOME can sign in independently.
+    login: &[
+        "auth",
+        "login",
+        "opencode",
+        "--method",
+        "device",
+        "--standalone",
+    ],
+    // OpenCode stores credentials from its own sign-in flow.
+    key_login: &[],
+    // `opencode auth list` exits 0 even with no credentials, so we read its
+    // output and treat "no authenticated integrations" as signed out (see
+    // login::status).
+    status: &["auth", "list", "--standalone"],
+    // Signing out needs an interactive choice of credential.
+    logout: &[],
+    // Its credentials and config sit under ~/.local and ~/.config.
+    account_variable: "HOME",
+    // OpenCode reads user-wide rules from AGENTS.md in its config
+    // directory, which OPENCODE_CONFIG_DIR can move.
+    instructions: Instructions {
+        variable: Some("OPENCODE_CONFIG_DIR"),
+        dir: ".config/opencode",
+        file: "AGENTS.md",
+    },
+    reasoning_effort: false,
+    endpoint: true,
+    driver: || Box::new(OpenCode),
+};
 
 /// The provider an endpoint stands for, as OpenCode's `providers` entry.
 fn provider(endpoint: &EndpointSettings) -> Value {

@@ -28,8 +28,11 @@ fn account_dirs_stay_under_the_state_dir() {
     assert_eq!(dir, Path::new("/state/accounts/claude-work"));
     assert!(account_dir(Path::new("/state"), "../home").is_err());
     assert!(account_dir(Path::new("/state"), "default:claude").is_err());
-    assert_eq!(account_variable(DriverKind::Claude), "CLAUDE_CONFIG_DIR");
-    assert_eq!(account_variable(DriverKind::Codex), "CODEX_HOME");
+    assert_eq!(
+        DriverKind::Claude.cli().account_variable,
+        "CLAUDE_CONFIG_DIR"
+    );
+    assert_eq!(DriverKind::Codex.cli().account_variable, "CODEX_HOME");
 }
 
 #[test]

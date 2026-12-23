@@ -8,8 +8,9 @@
 //! plugin can still work, and the next start tries again.
 
 use crate::{
+    agent::Instructions,
     process::{self, Exit, Spec},
-    settings::{AgentSettings, DriverKind, Settings},
+    settings::{AgentSettings, Settings},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -112,16 +113,11 @@ fn install_instructions(agent: &AgentSettings, source: &Path) -> Result<PathBuf>
 /// The CLI's user-wide instructions file. The agent's `env` wins over the
 /// daemon's environment, as it does for the CLI itself.
 pub fn instructions_path(agent: &AgentSettings) -> Result<PathBuf> {
-    let (variable, dir, file) = match agent.driver {
-        DriverKind::Claude => (Some("CLAUDE_CONFIG_DIR"), ".claude", "CLAUDE.md"),
-        DriverKind::Codex => (Some("CODEX_HOME"), ".codex", "AGENTS.md"),
-        // Bob reads AGENTS.md only from the workspace; every file in
-        // ~/.bob/rules is a user-wide rule.
-        DriverKind::Bob => (None, ".bob/rules", "amaru.md"),
-        // OpenCode reads user-wide rules from AGENTS.md in its config
-        // directory, which OPENCODE_CONFIG_DIR can move.
-        DriverKind::OpenCode => (Some("OPENCODE_CONFIG_DIR"), ".config/opencode", "AGENTS.md"),
-    };
+    let Instructions {
+        variable,
+        dir,
+        file,
+    } = agent.driver.cli().instructions;
     let dir = match variable.and_then(|v| variable_of(agent, v)) {
         Some(dir) => dir,
         None => home(agent)

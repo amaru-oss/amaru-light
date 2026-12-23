@@ -1,11 +1,35 @@
 //! Claude Code: `claude -p --output-format stream-json`.
 
-use super::{AgentEvent, Driver, Turn, TurnResult};
+use super::{AgentEvent, Cli, Driver, Instructions, Turn, TurnResult};
 use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
 
 pub struct Claude;
+
+pub(super) const CLI: Cli = Cli {
+    name: "claude",
+    vendor: "Anthropic",
+    package: "@anthropic-ai/claude-code",
+    notice: Some(
+        "Claude Code is Anthropic's software; its use is subject to Anthropic's terms \
+         (https://code.claude.com/docs/en/legal-and-compliance).",
+    ),
+    login: &["auth", "login"],
+    // It reads a key from `ANTHROPIC_API_KEY` instead.
+    key_login: &[],
+    status: &["auth", "status", "--text"],
+    logout: &["auth", "logout"],
+    account_variable: "CLAUDE_CONFIG_DIR",
+    instructions: Instructions {
+        variable: Some("CLAUDE_CONFIG_DIR"),
+        dir: ".claude",
+        file: "CLAUDE.md",
+    },
+    reasoning_effort: true,
+    endpoint: false,
+    driver: || Box::new(Claude),
+};
 
 fn tool_input_summary(name: &str, input: &Value) -> String {
     match name {

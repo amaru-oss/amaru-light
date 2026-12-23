@@ -1,11 +1,31 @@
 //! Codex: `codex exec --json`, resumed with `codex exec resume <id>`.
 
-use super::{AgentEvent, Driver, Turn, TurnResult};
+use super::{AgentEvent, Cli, Driver, Instructions, Turn, TurnResult};
 use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
 
 pub struct Codex;
+
+pub(super) const CLI: Cli = Cli {
+    name: "codex",
+    vendor: "OpenAI",
+    package: "@openai/codex",
+    notice: None,
+    login: &["login", "--device-auth"],
+    key_login: &["login", "--with-api-key"],
+    status: &["login", "status"],
+    logout: &["logout"],
+    account_variable: "CODEX_HOME",
+    instructions: Instructions {
+        variable: Some("CODEX_HOME"),
+        dir: ".codex",
+        file: "AGENTS.md",
+    },
+    reasoning_effort: true,
+    endpoint: false,
+    driver: || Box::new(Codex),
+};
 
 fn is_retry(message: &Value) -> bool {
     message["message"]

@@ -124,6 +124,13 @@ running job keeps the one it started with. `SIGHUP` reads the file again. See
 | `bob` | `bob run --format stream-json --trust` | `--resume <session>` |
 | `opencode` | `opencode run --standalone --format json` | `--session <session>` |
 
+A driver's file in `src/agent/` holds two things: its `Driver`, which runs
+a turn, and its `Cli` (`src/agent/cli.rs`), the facts the daemon needs
+between turns: the package to install, the sign-in commands, the variable
+that moves an account's directory, where the CLI reads its instructions,
+and whether it takes a reasoning effort or an endpoint. Code outside
+`src/agent/` asks `DriverKind::cli()` instead of matching on the driver.
+
 Each turn saves its cost, tokens and API time as one row of
 `session_costs`, which the Costs page and the ticket's Costs card sum.
 Claude Code reports a resumed session's cost and API time as running

@@ -4,7 +4,7 @@
 //! the driver joins them into whole messages. Its only session id, the task
 //! id, comes with the final `result` event.
 
-use super::{AgentEvent, Driver, Turn, TurnResult};
+use super::{AgentEvent, Cli, Driver, Instructions, Turn, TurnResult};
 use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
@@ -13,6 +13,38 @@ use std::{collections::BTreeMap, sync::Mutex};
 /// The environment variable that picks Bob's model tier: fast, premium or
 /// ultra. Bob's `--model` flag exists only for IBM's own developers.
 pub const MODEL_TIER_ENV: &str = "BOB_SHELL_MODEL_TIER";
+
+pub(super) const CLI: Cli = Cli {
+    name: "bob",
+    vendor: "IBM",
+    package: "@ibm/bob",
+    notice: Some(
+        "IBM Bob Shell is IBM's program, licensed under IBM's International License \
+         Agreement for Non-Warranted Programs. Installing it downloads it for you and \
+         accepts that license; do not publish an image that contains it.",
+    ),
+    // Bob signs in through a browser in its own terminal UI only; its
+    // headless runs read `BOB_API_KEY` instead.
+    login: &[],
+    key_login: &[],
+    // Bob has no status command; readiness trusts the install and the
+    // failure surfaces on the first turn.
+    status: &[],
+    // Signing out needs an interactive choice.
+    logout: &[],
+    // Bob keeps everything under its home directory.
+    account_variable: "HOME",
+    // Bob reads AGENTS.md only from the workspace; every file in
+    // ~/.bob/rules is a user-wide rule.
+    instructions: Instructions {
+        variable: None,
+        dir: ".bob/rules",
+        file: "amaru.md",
+    },
+    reasoning_effort: false,
+    endpoint: false,
+    driver: || Box::<Bob>::default(),
+};
 
 #[derive(Default)]
 pub struct Bob {
