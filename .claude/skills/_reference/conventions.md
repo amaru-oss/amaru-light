@@ -43,7 +43,10 @@ and CI commands are in [validation.md](validation.md); the layout is in
   settings API shows them.
 - To add a tracker: its settings and an arm in `ProjectSettings::provider`,
   an `IssueProvider` and a `TicketSource` in `src/forge/`, then a `Kind` and
-  an `IssueRef` variant with every match arm the compiler asks for. Give
+  an `IssueRef` variant with every match arm the compiler asks for. If its
+  answers can be read, implement `TicketSource::comments_since`, so that a
+  reviewer's comment resumes a blocked ticket, and make `reads_answers` say
+  the same: it decides whether the bot invites an answer on the issue. Give
   simhub its API and add a scenario to `tests/serve.rs`.
 
 ## Store (SQLite, `src/db.rs`, `src/db/`)

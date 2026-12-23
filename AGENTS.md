@@ -89,7 +89,8 @@ cd web && npm run format      # fix web formatting (Prettier)
   number)`).
   Never compare `number` with `pr_number`, and never pass it to a call
   that only accepts one kind.
-- Never read `project.jira` or `project.tickets_from` to decide what to do.
+- Outside `src/settings.rs` and the settings API (`src/web/api.rs`), never
+  read `project.jira` or `project.tickets_from` to decide what to do.
   Ask the project's issue provider (`ProjectSettings::provider()`, the
   `IssueProvider` trait in `src/forge/provider.rs`) about the project's
   tracker, and `Ticket::subject()` about one ticket: its project may have
@@ -114,7 +115,9 @@ cd web && npm run format      # fix web formatting (Prettier)
   instead of failing the whole turn.
 - Do not match on `DriverKind` outside `src/agent/`: ask `DriverKind::cli()`
   (`src/agent/cli.rs`), and add a field there for a new fact about an agent
-  CLI.
+  CLI. Comparing two drivers with `==`, such as an account's with its
+  runtime's, is fine. One known leftover: `src/login.rs` reads OpenCode's
+  sign-in status text for every driver (#485).
 - Run processes through `process::run` / `process::capture` (they have
   timeouts and cancellation), and git through the existing async helpers.
   Never call `std::process::Command` from async code.
