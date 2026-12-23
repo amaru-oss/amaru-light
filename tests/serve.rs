@@ -3258,3 +3258,29 @@ async fn an_implement_step_tells_the_agent_the_boundaries_of_the_project() {
     );
     check_invariants(&world);
 }
+
+/// An agent step that leaves part of the issue out opens a pull request that
+/// does not close it, whatever a later step does not say.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_agent_step_that_leaves_part_out_keeps_the_issue_open() {
+    let mut world = World::new(&DEFAULT).await;
+    let partial = json!({ "contract": 2, "outcome": "completed", "complete": false,
+                          "summary": "Added the parser, not the page" });
+    let build = json!({ "when": "step", "files": { "feature.txt": "half\n" }, "result": partial });
+    world.scenario(&json!({ "turns": [build, { "when": "step" }] }));
+    world.start();
+    let step =
+        |action: &str| json!({"id": action, "name": action, "kind": "system", "action": action});
+    let steps = [agent_step("build"), agent_step("look")];
+    let nodes = [steps.to_vec(), vec![step("publish"), step("await_review")]].concat();
+    publish_line(&world, nodes).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(step_turns(&world).len(), 2);
+    let body = world.hub.pulls("me/app")[0].body.clone();
+    assert!(body.starts_with(&format!("Part of #{number}")), "{body}");
+    check_invariants(&world);
+}

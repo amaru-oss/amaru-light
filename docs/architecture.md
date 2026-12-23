@@ -724,6 +724,11 @@ at publish rather than failing a run into the default branch.
   `"contract": 2` (`src/contract.rs`). The engine checks the outputs and
   any handover target against the step, and asks again
   (`prompts/step_challenge.md`) before it fails the step.
+  The optional `complete` says whether the issue may close when the pull
+  request merges. A step that says `false` makes the pull request say
+  `Part of`, until a later step of the run says `true`
+  (`Ticket::partial_in`). When no step says anything, a completed step
+  counts as complete.
 - **People step in through requests.** An approval, a form, an agent's
   essential question or a stopped step opens an intervention: the ticket
   blocks with its reason on the issue, and the answer on the web page
