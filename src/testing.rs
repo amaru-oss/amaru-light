@@ -114,7 +114,9 @@ case "$prompt" in
     elif ! c $cmd >/dev/null 2>&1 && [ ! -f "$dir/half-rebase" ]; then
       echo both > feature.txt; c add feature.txt; GIT_EDITOR=true c rebase --continue >/dev/null
     fi
-    echo '{"status":"done","summary":"Rebased"}' > .amaru/result.json ;;
+    if [ -f "$dir/rebase-stuck" ]; then rm "$dir/rebase-stuck"
+      echo '{"status":"blocked","summary":"Stuck","blocker":{"kind":"access","detail":"Add the token"}}' > .amaru/result.json
+    else echo '{"status":"done","summary":"Rebased"}' > .amaru/result.json; fi ;;
   *"received this feedback"*) echo renamed > feature.txt; c commit -qam rename
     next=$(ls "$dir"/reply-* 2>/dev/null | sort | head -n 1)
     if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
