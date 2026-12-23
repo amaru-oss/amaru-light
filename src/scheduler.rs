@@ -180,7 +180,8 @@ impl Scheduler {
 
     /// One round: check that the agents are signed in, claim new work,
     /// update tickets, start what can run, delete the worktrees of tickets
-    /// that are finished, and the merged branches no ticket uses any more.
+    /// that are finished, the merged branches no ticket uses any more, and
+    /// the integration branches ended tickets could not delete.
     pub async fn tick(self: &Arc<Self>) -> Result<()> {
         self.resize();
         let result = self.poll().await;
@@ -191,6 +192,10 @@ impl Scheduler {
         let running: Vec<i64> = lock(&self.running).keys().copied().collect();
         if let Err(e) = crate::lifecycle::delete_owed(&self.svc(), &running).await {
             log(&format!("merged branch cleanup failed: {e:#}"));
+        }
+        let owed = crate::lifecycle::delete_owed_integrations(&self.svc(), &running).await;
+        if let Err(e) = owed {
+            log(&format!("integration branch cleanup failed: {e:#}"));
         }
         result
     }
