@@ -287,7 +287,8 @@ pub struct ImplementContract {
     pub criteria: Vec<String>,
 }
 
-fn says_nothing(contract: &Option<Box<ImplementContract>>) -> bool {
+/// Whether there is no contract, or only blank fields.
+pub(super) fn says_nothing(contract: &Option<Box<ImplementContract>>) -> bool {
     contract.as_ref().is_none_or(|c| {
         let mut texts = c.constraints.iter().chain(&c.criteria);
         c.scope.trim().is_empty() && texts.all(|t| t.trim().is_empty())
