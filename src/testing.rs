@@ -179,6 +179,9 @@ pub struct PrState {
     pub mergeable: Option<bool>,
     /// Where the pull request was opened, for those Amaru opened.
     pub target: Option<Target>,
+    /// The head commit when it merged, as GitHub keeps naming it after the
+    /// branch moves on or goes. `None` reads as `abc`.
+    pub merged_head: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -266,6 +269,18 @@ pub struct ForgeState {
     pub pr_labels_error: Option<String>,
     /// PRs retargeted to a new base, as `(pr_number, new_base)`.
     pub retargets: Vec<(u64, String)>,
+    /// The error `retarget_pr` fails with, as when GitHub answers 502.
+    pub retarget_error: Option<String>,
+    /// When set, `retarget_pr` waits for a permit before the forge answers,
+    /// so a test can act while the call is in flight.
+    pub retarget_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    /// Branches deleted, as `(repo, branch)`, in order. Deleting one again
+    /// answers that it was gone already, as GitHub's 422 does. A delete also
+    /// removes the branch from the local remote, when there is one.
+    pub deleted_branches: Vec<(String, String)>,
+    /// The errors `delete_branch` fails with, one per call, as for a token
+    /// that may not push to the repository or a GitHub outage.
+    pub delete_branch_errors: Vec<String>,
 }
 
 /// A pull request the forge knows about, opened outside Amaru, with the title
@@ -315,10 +330,14 @@ impl FakeForge {
             let target = state.pr_states[index].target.clone();
             (state.prs[index].clone(), target, state.remotes.clone())
         };
+        let mut head = None;
         if let (Some(target), Some(remotes)) = (target, remotes) {
-            land(&remotes, &target, &pr, 100 + index as u64, squash).await;
+            head = Some(land(&remotes, &target, &pr, 100 + index as u64, squash).await);
         }
-        self.state().pr_states[index].ending = Ending::Merged;
+        let mut state = self.state();
+        state.pr_states[index].ending = Ending::Merged;
+        state.pr_states[index].merged_head = head;
+        drop(state);
         for number in body_closes(&pr.body) {
             self.update_issue(number, |i| i.open = false);
         }
@@ -393,12 +412,15 @@ impl FakeForge {
         })
     }
     fn pr_for(&self, index: usize) -> PullRequest {
-        let (ending, mergeable, author) = {
+        let (ending, mergeable, author, head) = {
             let state = self.state();
             let PrState {
-                ending, mergeable, ..
+                ending,
+                mergeable,
+                merged_head,
+                ..
             } = state.pr_states[index].clone();
-            (ending, mergeable, state.pr_author.clone())
+            (ending, mergeable, state.pr_author.clone(), merged_head)
         };
         let merged = ending == Ending::Merged;
         PullRequest {
@@ -407,7 +429,7 @@ impl FakeForge {
             open: ending == Ending::Open,
             merged,
             author,
-            head_sha: "abc".into(),
+            head_sha: head.unwrap_or_else(|| "abc".into()),
             head_ref: format!("pr-{}", 100 + index),
             head_repo: "me/app".into(),
             maintainer_can_modify: false,
@@ -681,10 +703,61 @@ impl Forge for FakeForge {
         Ok(())
     }
     async fn retarget_pr(&self, _: &str, pr_number: u64, new_base: &str) -> Result<()> {
-        self.state()
-            .retargets
-            .push((pr_number, new_base.to_owned()));
+        let gate = self.state().retarget_gate.clone();
+        if let Some(gate) = gate {
+            gate.acquire().await?.forget();
+        }
+        let mut state = self.state();
+        if let Some(error) = &state.retarget_error {
+            bail!("{error}");
+        }
+        state.retargets.push((pr_number, new_base.to_owned()));
         Ok(())
+    }
+    async fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>> {
+        let (gone, remotes) = {
+            let state = self.state();
+            let entry = (repo.to_owned(), branch.to_owned());
+            (
+                state.deleted_branches.contains(&entry),
+                state.remotes.clone(),
+            )
+        };
+        if gone {
+            return Ok(None);
+        }
+        // Without local remotes every head reads as `abc`, as `pr_for` does.
+        let Some(remotes) = remotes else {
+            return Ok(Some("abc".into()));
+        };
+        let rev = format!("refs/heads/{branch}");
+        let bare = remotes.join(format!("{repo}.git"));
+        let args = ["rev-parse", "--verify", "-q", &rev];
+        let out = process::capture("git", &args, &bare, Duration::from_secs(60)).await;
+        Ok(out.ok().map(|sha| sha.trim().to_owned()))
+    }
+    async fn delete_branch(&self, repo: &str, branch: &str) -> Result<bool> {
+        let remotes = {
+            let mut state = self.state();
+            if !state.delete_branch_errors.is_empty() {
+                bail!("{}", state.delete_branch_errors.remove(0));
+            }
+            let entry = (repo.to_owned(), branch.to_owned());
+            if state.deleted_branches.contains(&entry) {
+                return Ok(false);
+            }
+            state.deleted_branches.push(entry);
+            state.remotes.clone()
+        };
+        if let Some(remotes) = remotes {
+            let bare = remotes.join(format!("{repo}.git"));
+            let rev = format!("refs/heads/{branch}");
+            let args = ["update-ref", "-d", &rev];
+            // A branch the local remote does not have is fine: the fake's
+            // record above is what tests read.
+            let _ = process::capture("git", &args, &bare, Duration::from_secs(60)).await;
+        }
+        Ok(true)
     }
     async fn prs_for_issue(&self, repo: &str, issue: &IssueRef) -> Result<Vec<PullRequest>> {
         let state = self.state();
@@ -729,8 +802,14 @@ async fn git_out(cwd: &Path, args: &[&str]) -> String {
 /// Merge pull request `number` into its base in the upstream bare
 /// repository with a merge commit, as GitHub's merge button does. Like
 /// GitHub, it keeps the head as `refs/pull/<number>/head`, and it panics on a
-/// conflict, which GitHub would refuse to merge.
-async fn land(remotes: &Path, target: &Target, pr: &NewPullRequest, number: u64, squash: bool) {
+/// conflict, which GitHub would refuse to merge. Answers the head it merged.
+async fn land(
+    remotes: &Path,
+    target: &Target,
+    pr: &NewPullRequest,
+    number: u64,
+    squash: bool,
+) -> String {
     let upstream = remotes.join(format!("{}.git", target.upstream));
     let head_repo = remotes.join(format!("{}.git", target.push_repo()));
     let head = format!("refs/pull/{number}/head");
@@ -743,6 +822,7 @@ async fn land(remotes: &Path, target: &Target, pr: &NewPullRequest, number: u64,
     let base = format!("refs/heads/{}", pr.base);
     let commit = land_commit(&upstream, &base, &head, number, squash).await;
     git(&upstream, &["update-ref", &base, &commit]).await;
+    git_out(&upstream, &["rev-parse", &head]).await
 }
 
 /// The commit a merge lands on the base: a squash merge is one new commit with

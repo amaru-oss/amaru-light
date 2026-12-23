@@ -253,10 +253,13 @@ async fn acknowledge(
     }
 }
 
-/// Mark a ticket whose pull request merged as done, and let it go.
+/// Mark a ticket whose pull request merged as done, delete its branch from
+/// the remote when the project says so, and let it go. `head` is the pull
+/// request's head commit when it merged: the branch is deleted only while it
+/// still points there.
 /// If undelivered guidance exists, log it: the PR has merged, so
 /// the guidance cannot be delivered to the merged branch.
-pub async fn finish(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+pub async fn finish(svc: &Services, ticket: &mut Ticket, head: &str) -> Result<()> {
     let pending = svc.store.pending_guidance(ticket.id)?;
     if !pending.is_empty() {
         let ids: Vec<i64> = pending.iter().map(|g| g.id).collect();
@@ -267,13 +270,20 @@ pub async fn finish(svc: &Services, ticket: &mut Ticket) -> Result<()> {
         )?;
     }
     ticket.state = State::Done;
+    ticket.branch_to_delete = super::branch::to_delete(svc, ticket, head);
     svc.store
         .save_with_event(ticket, None, "STATE", &json!({ "to": State::Done }))?;
     // Tickets stacked on this one retarget themselves, each from its own job
     // (see `poll_review` and `Job::retarget_if_parent_merged`): a parent job
     // must never write to a dependent that may be running. Queueing them for
-    // maintenance only lets them notice the merge sooner.
+    // maintenance only lets them notice the merge sooner. Its branch stays
+    // until they have: a later poll deletes it (`branch::delete_owed`).
     wake_dependents(svc, ticket);
+    // Best effort: the ticket is done whatever happens to its branch.
+    crate::scheduler::log_err(
+        Box::pin(super::branch::delete_merged(svc, ticket, true)).await,
+        &format!("{}: cannot delete the merged branch", ticket.reference()),
+    );
     release(svc, ticket).await
 }
 
@@ -338,17 +348,45 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     let number = ticket.pr_number.context("ticket has no pull request")?;
     let pr = svc.forge.pr(&ticket.repo, number).await?;
     if pr.merged {
-        finish(svc, &mut ticket).await?;
+        finish(svc, &mut ticket, &pr.head_sha).await?;
     } else if !pr.open {
         cancel_closed(svc, &mut ticket).await?;
     } else if ticket.stacked_on.is_some() && stacked_base_moved(svc, project, &ticket).await? {
         republish_stacked(svc, &mut ticket)?;
     } else {
+        retry_retarget(svc, &mut ticket).await?;
         // Boxed to keep `poll_review`'s own future small: it holds the grown
         // `PullRequest` across this await, like the other review sub-futures.
         return Box::pin(handle_feedback(svc, project, ticket, &pr)).await;
     }
     Ok(ticket)
+}
+
+/// Move the pull request's base off a merged parent's branch again, when the
+/// forge refused it at the retarget (`Ticket::retarget_pending`): until it
+/// accepts, the parent's branch stays on the remote. One forge call per poll,
+/// only while a retarget is pending.
+async fn retry_retarget(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    let (Some(_), Some(pr), Some(base)) = (
+        &ticket.retarget_pending,
+        ticket.pr_number,
+        ticket.base.clone(),
+    ) else {
+        return Ok(());
+    };
+    match svc.forge.retarget_pr(&ticket.repo, pr, &base).await {
+        Ok(()) => {
+            ticket.retarget_pending = None;
+            svc.store.save(ticket)
+        }
+        Err(e) => {
+            crate::scheduler::log(&format!(
+                "{}: cannot retarget PR #{pr} to {base} yet: {e:#}",
+                ticket.reference()
+            ));
+            Ok(())
+        }
+    }
 }
 
 /// The pull request was closed without merging: cancel the ticket and let go.

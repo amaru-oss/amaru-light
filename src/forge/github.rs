@@ -302,6 +302,13 @@ fn encode(segment: &str) -> String {
         .collect()
 }
 
+/// Whether a `gh api` error says the branch to delete is not there: GitHub
+/// answers 422 "Reference does not exist". A 404 is not taken for that: GitHub
+/// also answers it to a token that may not see the repository.
+fn is_missing_ref(error: &str) -> bool {
+    error.contains("Reference does not exist")
+}
+
 fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
@@ -908,6 +915,24 @@ impl Forge for GitHub {
         let base = format!("base={new_base}");
         self.api(&["-X", "PATCH", &path, "-f", &base]).await?;
         Ok(())
+    }
+
+    async fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>> {
+        let path = format!("repos/{repo}/git/ref/heads/{branch}");
+        match self.api(&[&path]).await {
+            Ok(found) => Ok(Some(text(&found["object"]["sha"])).filter(|s| !s.is_empty())),
+            Err(e) if format!("{e:#}").contains("HTTP 404") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn delete_branch(&self, repo: &str, branch: &str) -> Result<bool> {
+        let path = format!("repos/{repo}/git/refs/heads/{branch}");
+        match self.api(&["-X", "DELETE", &path]).await {
+            Ok(_) => Ok(true),
+            Err(e) if is_missing_ref(&format!("{e:#}")) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     async fn prs_for_issue(&self, repo: &str, issue: &IssueRef) -> Result<Vec<PullRequest>> {
