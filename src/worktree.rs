@@ -305,6 +305,13 @@ impl Workspace {
         out.trim().parse().context("unexpected rev-list output")
     }
 
+    /// Whether the branch has commits on top of `base_ref`, or changes to
+    /// tracked files that are not committed yet.
+    pub async fn has_work(&self, worktree: &Path, base_ref: &str) -> Result<bool> {
+        let uncommitted = git(worktree, &["diff", "--name-only", "HEAD"]).await?;
+        Ok(!uncommitted.trim().is_empty() || self.ahead(worktree, base_ref).await? > 0)
+    }
+
     /// Commit what the agent left uncommitted that belongs to the change:
     /// every change to a file git tracks, and the new files `belongs`
     /// accepts. Other new files, such as build output, logs or scratch

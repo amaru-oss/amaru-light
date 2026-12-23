@@ -144,7 +144,9 @@ pub(super) fn resume(svc: &Services, run: &Run, graph: &Graph) -> Result<()> {
             resolve(svc, run, graph, &i, &response)?;
         }
     }
-    Ok(())
+    // Last, so that a human step the run reached while no job drove it (an
+    // operator published the step before it) is asked, not answered.
+    open_for_new_steps(svc, run, graph)
 }
 
 /// Only an answer on the web page (or its API) settles this request:

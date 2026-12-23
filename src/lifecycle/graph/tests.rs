@@ -1708,3 +1708,146 @@ async fn refuses_to_publish_after_the_run_failed() {
     assert_eq!(last_run(&fake, &ticket).status, RunStatus::Failed);
     refuses_to_publish(&fake, &ticket, "has ended").await;
 }
+
+#[tokio::test]
+async fn publishing_asks_for_an_optional_form_on_the_way() {
+    let fake = Fake::new("").await;
+    fake.step_results(&[STUCK]);
+    let mut ask = form("ask");
+    ask["fields"][0]["required"] = json!(false);
+    let flow = chain(vec![
+        agent("a", &json!({})),
+        ask,
+        system("publish"),
+        system("await_review"),
+    ]);
+    let ticket = run_flow(&fake, &flow).await;
+    let ticket = publish_work(&fake, &ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert!(ticket.reason.clone().unwrap().contains("Which name?"));
+    let request = open_request(&fake, &last_run(&fake, &ticket));
+    assert_eq!(request.kind, InterventionKind::Input);
+}
+
+#[tokio::test]
+async fn a_restart_while_publishing_still_owes_the_checks() {
+    let fake = Fake::new("test -f fixed.txt").await;
+    fake.step_results(&[STUCK]);
+    let flow = chain(vec![
+        agent("a", &json!({})),
+        system("publish"),
+        system("await_review"),
+    ]);
+    let mut ticket = run_flow(&fake, &flow).await;
+    // The daemon stops after the run moved on, before the action saves the
+    // ticket: a person unblocks the ticket it finds.
+    publish_stopped(&fake.svc, &mut ticket, "web")
+        .await
+        .unwrap();
+    let mut ticket = stored(&fake, ticket.id);
+    assert_eq!(ticket.state, State::Blocked);
+    unblock(&mut ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(pushed(&fake, &ticket, "fixed.txt").await.is_some());
+}
+
+#[tokio::test]
+async fn refuses_to_publish_a_step_that_changed_nothing() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let fail = fake.dir.path().join("agent/fail");
+    std::fs::write(&fail, "").unwrap();
+    let mut ticket = drive_or_fail(&fake, fake.claim(1).await).await;
+    ticket.state = State::Blocked;
+    ticket.blocked_from = Some(State::Implementing);
+    fake.svc.store.save(&mut ticket).unwrap();
+    refuses_to_publish(&fake, &ticket, "nothing to publish").await;
+    // Unblocking still gives the agent its turn.
+    std::fs::remove_file(&fail).unwrap();
+    let mut ticket = stored(&fake, ticket.id);
+    unblock(&mut ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+}
+
+/// Agent `a`, whose `risk` output decides whether a person approves.
+fn approved_when_risky(condition: &Value) -> Value {
+    let risk = json!({"outputs": [{"name": "risk", "type": "text", "required": true}]});
+    let mut risky = edge("check", "approve");
+    risky
+        .as_object_mut()
+        .unwrap()
+        .extend(condition.as_object().unwrap().clone());
+    json!({
+        "start": "a",
+        "nodes": [agent("a", &risk), system("run_checks"),
+                  {"id": "check", "name": "check", "kind": "condition"},
+                  approval("approve"), system("publish"), end("done", "success")],
+        "edges": [edge("a", "run_checks"), edge("run_checks", "check"), risky,
+                  edge("check", "publish"), edge("approve", "publish"), edge("publish", "done")]
+    })
+}
+
+#[tokio::test]
+async fn refuses_to_publish_when_a_condition_reads_an_output_the_step_left_out() {
+    let by_test = json!({"when": {"test": {"path": "a.risk", "op": "eq", "value": "high"}}});
+    let by_cel = json!({"cel": "a.risk == \"high\""});
+    for condition in [by_test, by_cel] {
+        let fake = Fake::new("").await;
+        fake.step_results(&[STUCK]);
+        let ticket = run_flow(&fake, &approved_when_risky(&condition)).await;
+        refuses_to_publish(&fake, &ticket, "before it reported risk").await;
+    }
+}
+
+/// A fork into `first` and `second`, joined before the pull request, after
+/// the steps in `before`.
+fn forked(before: &Value, first: &Value, second: &Value) -> Value {
+    let (start, one, two) = (&before["id"], &first["id"], &second["id"]);
+    json!({
+        "start": start,
+        "nodes": [before, {"id": "f", "name": "f", "kind": "fork"}, first, second,
+                  {"id": "j", "name": "j", "kind": "join", "policy": "all"},
+                  system("publish"), system("await_review"), end("done", "success")],
+        "edges": [{"id": "s", "from": start, "to": "f"}, {"id": "f1", "from": "f", "to": one},
+                  {"id": "f2", "from": "f", "to": two}, {"id": "j1", "from": one, "to": "j"},
+                  {"id": "j2", "from": two, "to": "j"}, edge("j", "publish"),
+                  edge("publish", "await_review"), edge("await_review", "done")]
+    })
+}
+
+#[tokio::test]
+async fn publishing_the_last_branch_completes_its_join() {
+    let fake = Fake::new("").await;
+    let done = r#"{"contract":2,"outcome":"completed","summary":"Did it"}"#;
+    fake.step_results(&[done, done, STUCK]);
+    let [s, a, b] = ["s", "a", "b"].map(|id| agent(id, &json!({})));
+    let ticket = run_flow(&fake, &forked(&s, &a, &b)).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let ticket = publish_work(&fake, &ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(fake.prompts().len(), 3, "no agent turn");
+}
+
+#[tokio::test]
+async fn refuses_to_publish_from_checks_that_fork_to_an_agent() {
+    let fake = Fake::new("false").await;
+    let mut flow = forked(
+        &system("run_checks"),
+        &approval("approve"),
+        &agent("b", &json!({})),
+    );
+    flow["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(agent("a", &json!({})));
+    flow["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(edge("a", "run_checks"));
+    flow["start"] = json!("a");
+    let ticket = run_flow(&fake, &flow).await;
+    assert_eq!(ticket.blocked_from, Some(State::Checking));
+    refuses_to_publish(&fake, &ticket, "without another agent step").await;
+}
