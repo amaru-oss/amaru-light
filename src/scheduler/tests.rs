@@ -779,6 +779,29 @@ async fn a_reviewer_reply_does_not_approve_a_workflow_step() {
     assert_eq!(pending[0].stopped, None);
 }
 
+/// The race the cursor removes: a job that read the ticket before the poll
+/// took a reviewer's reply (as the approval's unblock does) saves its copy
+/// after the poll. Taking the reply must not have moved the ticket's
+/// version under it.
+#[tokio::test]
+async fn a_copy_read_before_a_reviewer_reply_still_saves() {
+    let fake = Fake::new("").await;
+    approval_workflow(&fake);
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    let mut stale = open(&fake, 1).unwrap();
+    let reply = comment("1", "me", "Not yet: rename this first");
+    fake.forge.state().issue_comments.push(reply);
+    settle(&scheduler).await;
+    let pending = fake.svc.store.pending_guidance(stale.id).unwrap();
+    assert_eq!(pending.len(), 1, "the reply was taken: {pending:?}");
+    stale.reason = Some("saved by the job".into());
+    fake.svc.store.save(&mut stale).unwrap();
+    let saved = open(&fake, 1).unwrap();
+    assert_eq!(saved.reason.as_deref(), Some("saved by the job"));
+}
+
 /// GitHub times have whole seconds: a second reply made in the same second
 /// as one already taken is taken too, and neither is taken twice.
 #[tokio::test]
