@@ -605,6 +605,18 @@ async fn a_reviewer_that_never_reviews_does_not_need_its_account() {
 }
 
 #[tokio::test]
+async fn a_profile_used_as_an_independent_reviewer_cannot_be_deleted() {
+    let project = "review:\n  self: other_agent\n  reviewer_agent: profile:eng\n";
+    let fake = Fake::with_project("", project).await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let profile = r#"{"name":"Eng","role":"code-reviewer","runtime":"claude"}"#;
+    send(&app, "/api/profiles", profile).await;
+    let (status, body) = call(&app, delete("/api/profiles/eng")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("me/app (reviewer)"), "{body}");
+}
+
+#[tokio::test]
 async fn refuses_to_claim_with_an_agent_the_project_refuses() {
     let fake = Fake::with_project("", "own_accounts_only: true\n").await;
     let app = router(Arc::clone(&fake.svc), None);
@@ -1317,7 +1329,10 @@ async fn a_project_may_be_saved_with_a_profile_as_its_fallback_agent() {
     let gone = r#"{"repo":"me/other","agent":"profile:nope","intake":{"labels":["amaru"]}}"#;
     let (status, body) = send(&app, "/api/projects", gone).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert!(body.to_string().contains("profile:nope"), "{body}");
+    assert!(
+        body.to_string().contains("no agent profile 'nope'"),
+        "{body}"
+    );
 }
 
 /// Rename a table behind the store's back, so that reading it fails.

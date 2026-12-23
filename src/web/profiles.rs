@@ -10,7 +10,7 @@ use super::{
 use crate::{
     agents::{Profile, ProfileSpec},
     lifecycle::Services,
-    settings::DriverKind,
+    settings::{DriverKind, SelfReview},
     workflow::model::NodeKind,
 };
 use axum::{
@@ -99,13 +99,19 @@ fn view(web: &Web, p: &Profile) -> Result<Value, ApiError> {
     Ok(v)
 }
 
-/// The projects whose default agent is `key`, and the unfinished tickets
-/// that run on it.
+/// The projects whose default agent is `key`, the projects that review with
+/// it as their independent reviewer, and the unfinished tickets that run on
+/// it.
 pub(super) fn users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
     for p in &svc.settings.projects {
         if svc.default_agent(p)? == key {
             out.push(p.repo.clone());
+        }
+        if p.review.self_review == SelfReview::OtherAgent
+            && p.review.reviewer_agent.as_deref() == Some(key)
+        {
+            out.push(format!("{} (reviewer)", p.repo));
         }
     }
     for t in svc.store.unfinished()? {
