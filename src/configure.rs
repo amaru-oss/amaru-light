@@ -7,7 +7,7 @@
 //! the daemon file declares cannot be changed here: the file owns them.
 
 use crate::{
-    agents::InUse,
+    agents::{AgentKey, InUse},
     db::AgentScope,
     lifecycle::Services,
     scheduler::log,
@@ -253,9 +253,28 @@ fn validate_project_agents(svc: &Services, project: &ProjectSettings) -> Result<
         names.push(reviewer);
     }
     for key in names {
-        if !svc.knows_agent(key)? {
-            bail!("{repo}: agent '{key}' is not defined in the daemon file or as a profile");
+        known_agent(svc, repo, key)?;
+    }
+    Ok(())
+}
+
+/// `key` as a runtime the daemon file defines, or a profile whose runtime
+/// it still defines; the precise reason otherwise, so a missing profile is
+/// not reported the same way as one whose runtime is gone.
+fn known_agent(svc: &Services, repo: &str, key: &str) -> Result<()> {
+    match AgentKey::parse(key) {
+        AgentKey::Runtime(name) if !svc.settings.daemon.agents.contains_key(name) => {
+            bail!("{repo}: agent '{key}' is not defined in the daemon file");
         }
+        AgentKey::Profile(id) => match svc.store.profile(id)? {
+            None => bail!("{repo}: no agent profile '{id}'"),
+            Some(p) if !svc.settings.daemon.agents.contains_key(&p.runtime) => bail!(
+                "{repo}: agent profile '{id}' runs on '{}', which the daemon file no longer defines",
+                p.runtime
+            ),
+            Some(_) => {}
+        },
+        AgentKey::Runtime(_) => {}
     }
     Ok(())
 }
