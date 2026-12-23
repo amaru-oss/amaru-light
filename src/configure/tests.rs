@@ -138,7 +138,10 @@ async fn a_fallback_or_reviewer_agent_may_be_a_profile_the_store_knows() {
     save_project(&svc, &project("me/web", "profile:eng"), true).unwrap();
     // A profile that does not exist is refused, as `choose_agent` refuses it.
     let error = save_project(&svc, &project("me/other", "profile:nope"), true).unwrap_err();
-    assert!(format!("{error:#}").contains("profile:nope"), "{error:#}");
+    assert!(
+        format!("{error:#}").contains("no agent profile 'nope'"),
+        "{error:#}"
+    );
     // The same holds for the independent reviewer.
     let mut reviewed: ProjectSettings = serde_json::from_value(serde_json::json!({
         "repo": "me/reviewed", "agent": "claude",
@@ -150,7 +153,27 @@ async fn a_fallback_or_reviewer_agent_may_be_a_profile_the_store_knows() {
     reviewed.review.reviewer_agent = Some("profile:nope".into());
     reviewed.repo = "me/reviewed2".into();
     let error = save_project(&svc, &reviewed, true).unwrap_err();
-    assert!(format!("{error:#}").contains("profile:nope"), "{error:#}");
+    assert!(
+        format!("{error:#}").contains("no agent profile 'nope'"),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn a_profile_whose_runtime_is_gone_is_refused_with_its_own_reason() {
+    let fake = Fake::new("").await;
+    let svc = fake.svc;
+    // Created directly in the store, bypassing the page's own check that the
+    // runtime exists: as if the daemon file dropped it after the profile
+    // was made.
+    let mut spec = profile_spec("Eng");
+    spec.runtime = "gone".into();
+    svc.store.create_profile(&spec).unwrap();
+    let error = save_project(&svc, &project("me/other", "profile:eng"), true).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("runs on 'gone', which the daemon file no longer defines"),
+        "{error:#}"
+    );
 }
 
 #[tokio::test]
