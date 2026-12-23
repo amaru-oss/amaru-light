@@ -11,7 +11,7 @@ use super::{Job, Services, blocked};
 use crate::{
     forge::Target,
     settings::ProjectSettings,
-    ticket::{BranchName, Integration, Kind, StackConflict, Ticket},
+    ticket::{BranchName, Integration, StackConflict, Ticket},
     worktree::Merged,
 };
 use anyhow::Result;
@@ -31,9 +31,9 @@ pub(super) fn stackable_parents(
         if parents.iter().any(|(n, _)| *n == dependency) {
             continue;
         }
-        let parent = svc
-            .store
-            .open_ticket(&project.repo, &project.provider().kind(), dependency)?;
+        let parent =
+            svc.store
+                .open_ticket(&project.repo, &project.provider().kind(), dependency)?;
         if let Some(branch) = parent.and_then(|p| p.branch.filter(|_| p.pr_number.is_some())) {
             parents.push((dependency, branch));
         }
