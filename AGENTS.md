@@ -125,7 +125,7 @@ cd web && npm run format      # fix web formatting (Prettier)
   Never call `std::process::Command` from async code.
 - Call a server that has no command-line tool of its own through `HttpClient`
   (`support/src/http.rs`): it keeps tokens off the command line, and a test can
-  answer in its place. Do not run `curl` anywhere else.
+  answer in its place. Do not run `curl` anywhere else in the daemon.
 - Ask Git, not GitHub, about what was just pushed: GitHub updates a pull
   request's head asynchronously, so use the worktree's `HEAD`. Never
   force-push over commits that are not in the worktree, and after a
