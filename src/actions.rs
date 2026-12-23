@@ -619,10 +619,24 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
 /// continues at once, unless its workflow waits for an answer on the web
 /// page (an approval, a required form): guidance does not answer it, so the
 /// ticket stays blocked and the guidance waits for the next agent step. A
-/// running agent is stopped and resumed with the
-/// guidance; a ticket waiting for review runs a turn for it and pushes.
+/// running agent is stopped and resumed with the guidance; a ticket
+/// waiting for review runs a turn for it and pushes.
 /// The daemon acts on it at its next poll.
 pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Ticket> {
+    let (mut ticket, on_page) = record_guidance(svc, id, text, by)?;
+    if ticket.state == State::Blocked {
+        return Box::pin(guide_blocked(svc, ticket, on_page)).await;
+    }
+    clear_review_guard(svc, &mut ticket)?;
+    svc.queue_wake(id);
+    Ok(ticket)
+}
+
+/// Check and keep the guidance, reopening a ticket in a terminal state
+/// first. The ticket, and whether its workflow waits for an answer on the
+/// web page. Kept out of `guide` so that the store reads do not weigh on
+/// its future.
+fn record_guidance(svc: &Services, id: i64, text: &str, by: &str) -> Result<(Ticket, bool)> {
     let text = text.trim();
     if text.is_empty() {
         bail!("write what the agent should do");
@@ -643,12 +657,7 @@ pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Tick
         "GUIDANCE",
         &serde_json::json!({ "by": by, "text": text, "state": ticket.state }),
     )?;
-    if ticket.state == State::Blocked {
-        return Box::pin(guide_blocked(svc, ticket, on_page)).await;
-    }
-    clear_review_guard(svc, &mut ticket)?;
-    svc.queue_wake(id);
-    Ok(ticket)
+    Ok((ticket, on_page))
 }
 
 /// Why the ticket was stopped, recorded with the guidance for the agent: a
