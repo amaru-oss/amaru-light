@@ -1,8 +1,9 @@
 use super::*;
-use crate::{NotAnIssue, TicketSource, jira::Auth};
+use crate::{NotAnIssue, TicketSource};
+use amaru_support::http::{Request, Response};
 use anyhow::Result;
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn jira_settings(token_env: &str) -> JiraSettings {
     let url = "https://jira.example.org/";
@@ -58,12 +59,13 @@ fn the_issues_of_a_jira_project() {
 struct Server;
 
 #[async_trait]
-impl Http for Server {
-    async fn get(&self, _: &str, _: &Auth) -> Result<Value> {
-        Ok(json!({ "version": "9.12" }))
-    }
-    async fn post(&self, _: &str, _: &Auth, _: &Value) -> Result<Value> {
-        anyhow::bail!("not needed")
+impl HttpClient for Server {
+    async fn send(&self, _: &Request) -> Result<Response> {
+        Ok(Response {
+            status: 200,
+            body: json!({ "version": "9.12" }).to_string(),
+            ..Response::default()
+        })
     }
 }
 

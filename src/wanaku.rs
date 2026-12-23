@@ -13,7 +13,7 @@
 //! label, so forwards an operator added by hand are left alone.
 //!
 //! Wanaku cannot start a stdio server, so none reaches an agent while it is
-//! on. The management API is reached with `curl`, as the MCP probe does.
+//! on.
 //!
 //! Credentials stay in Amaru: a forward's tool calls pass on the headers
 //! the agent sends to the gateway (the `wanaku.forward_headers` label), and
@@ -23,12 +23,12 @@
 
 use crate::{
     db::Store,
-    forge::jira::quoted,
     mcp::{McpServer, McpServerSpec, McpTransport, references},
-    process::{self, Spec},
+    process,
     scheduler::log,
     settings::WanakuSettings,
 };
+use amaru_support::http::{Curl, HttpClient, Request, encode};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -44,6 +44,11 @@ pub const GATEWAY_KEY: &str = "wanaku";
 /// How long one management call may take: registering a forward runs the
 /// server's discovery.
 const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long connecting may take. Wanaku is local: a down one fails at once,
+/// rather than after the whole timeout, which is left for a forward's
+/// discovery.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Why `spec` cannot be a Wanaku forward, if it cannot.
 pub fn unsupported(spec: &McpServerSpec) -> Option<&'static str> {
@@ -100,19 +105,6 @@ impl Forward {
     }
 }
 
-/// `text` as one URL path segment or query value.
-fn encode(text: &str) -> String {
-    text.bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-                char::from(b).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
-}
-
 /// The management API of one Wanaku.
 #[derive(Clone, Copy, Debug)]
 pub struct Client<'a> {
@@ -121,37 +113,6 @@ pub struct Client<'a> {
 
 /// The status and JSON body of one answer.
 type Reply = (u16, Value);
-
-/// The curl config of one request: the body goes through stdin with it.
-fn curl_config(url: &str, method: &str, body: Option<&Value>) -> String {
-    let mut lines = vec![
-        format!("url = {}", quoted(url)),
-        format!("request = {}", quoted(method)),
-        "silent".to_owned(),
-        "show-error".to_owned(),
-        // Wanaku is local: a down one fails at once, rather than after the
-        // whole timeout, which is left for a forward's discovery.
-        "connect-timeout = 3".to_owned(),
-        "write-out = \"\\n%{http_code}\"".to_owned(),
-    ];
-    if let Some(body) = body {
-        lines.push("header = \"Content-Type: application/json\"".to_owned());
-        lines.push(format!("data-binary = {}", quoted(&body.to_string())));
-    }
-    lines.join("\n") + "\n"
-}
-
-/// Read curl's output: the body, then the status on the last line.
-fn parse_reply(raw: &str) -> Result<Reply> {
-    let raw = raw.trim_end();
-    let (body, status) = raw.rsplit_once('\n').unwrap_or(("", raw));
-    let status: u16 = status
-        .trim()
-        .parse()
-        .with_context(|| format!("no HTTP status in {:?}", process::tail(raw, 200)))?;
-    let body = serde_json::from_str(body.trim()).unwrap_or(Value::Null);
-    Ok((status, body))
-}
 
 /// The error an answer gives, for a message.
 fn error_of(body: &Value) -> String {
@@ -165,30 +126,28 @@ impl<'a> Client<'a> {
         Self { settings }
     }
 
-    async fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Reply> {
+    fn http_request(self, method: &'static str, path: &str, body: Option<&Value>) -> Request {
         let url = format!("{}{path}", self.settings.api_url.trim_end_matches('/'));
-        let spec = Spec {
-            program: "curl".into(),
-            args: ["--config", "-"].map(str::to_owned).to_vec(),
-            cwd: std::env::temp_dir(),
-            stdin: Some(curl_config(&url, method, body)),
-            timeout: TIMEOUT,
-            ..Spec::default()
-        };
-        let mut raw = String::new();
-        let output = process::run(&spec, None, &mut |line| {
-            raw.push_str(line);
-            raw.push('\n');
-        })
-        .await?;
-        if !output.success() {
-            bail!(
-                "cannot reach Wanaku at {}: {}",
-                self.settings.api_url,
-                output.stderr.trim()
-            );
+        let mut request = Request::new(method, url, TIMEOUT);
+        request.connect_timeout = Some(CONNECT_TIMEOUT);
+        match body {
+            Some(body) => request.json(body),
+            None => request,
         }
-        parse_reply(&raw)
+    }
+
+    async fn request(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Reply> {
+        let answer = Curl
+            .send(&self.http_request(method, path, body))
+            .await
+            .with_context(|| format!("cannot reach Wanaku at {}", self.settings.api_url))?;
+        let body = serde_json::from_str(answer.body.trim()).unwrap_or(Value::Null);
+        Ok((answer.status, body))
     }
 
     /// Every forward, in every namespace.

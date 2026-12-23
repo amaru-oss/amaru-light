@@ -8,15 +8,16 @@
 use super::{
     IssueRef, Kind, Trackers,
     github::GitHub,
-    jira::{Http, Jira, JiraSettings},
+    jira::{Jira, JiraSettings},
 };
+use amaru_support::http::HttpClient;
 use std::{fmt, sync::Arc};
 
 /// What the trackers are reached through.
 #[derive(Clone, Debug)]
 pub struct Clients {
     pub github: Arc<GitHub>,
-    pub http: Arc<dyn Http>,
+    pub http: Arc<dyn HttpClient>,
 }
 
 /// A server a tracker signs in to by itself, apart from GitHub's `gh`.

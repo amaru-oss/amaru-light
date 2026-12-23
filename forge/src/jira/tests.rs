@@ -1,40 +1,47 @@
 use super::*;
+use amaru_support::http::Response;
 use std::sync::Mutex;
 
 /// Answers GET requests from a list of (URL part, JSON) and records POSTs.
 #[derive(Debug, Default)]
 struct FakeHttp {
     answers: Vec<(&'static str, Value)>,
-    gets: Mutex<Vec<(String, Auth)>>,
+    gets: Mutex<Vec<Request>>,
     posts: Mutex<Vec<(String, Value)>>,
     refuse_posts: bool,
-    /// What every GET fails with.
-    refuse_gets: Option<&'static str>,
+    /// The status and body every GET is refused with.
+    refuse_gets: Option<(u16, &'static str)>,
 }
 
 #[async_trait]
-impl Http for FakeHttp {
-    async fn get(&self, url: &str, auth: &Auth) -> Result<Value> {
-        self.gets
-            .lock()
-            .unwrap()
-            .push((url.to_owned(), auth.clone()));
-        if let Some(error) = self.refuse_gets {
-            bail!("{error}");
+impl HttpClient for FakeHttp {
+    async fn send(&self, request: &Request) -> Result<Response> {
+        let url = request.url.clone();
+        if request.method == "POST" {
+            if self.refuse_posts {
+                return Ok(answer(403, "Forbidden"));
+            }
+            let body = serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+            self.posts.lock().unwrap().push((url, body));
+            return Ok(answer(201, "{}"));
+        }
+        self.gets.lock().unwrap().push(request.clone());
+        if let Some((status, body)) = self.refuse_gets {
+            return Ok(answer(status, body));
         }
         self.answers
             .iter()
             .find(|(part, _)| url.contains(part))
-            .map(|(_, v)| v.clone())
-            .with_context(|| format!("no answer for {url}"))
+            .map(|(_, v)| answer(200, &v.to_string()))
+            .context("no answer")
     }
-    async fn post(&self, url: &str, _: &Auth, body: &Value) -> Result<Value> {
-        anyhow::ensure!(!self.refuse_posts, "403 Forbidden");
-        self.posts
-            .lock()
-            .unwrap()
-            .push((url.to_owned(), body.clone()));
-        Ok(json!({}))
+}
+
+fn answer(status: u16, body: &str) -> Response {
+    Response {
+        status,
+        body: body.into(),
+        ..Response::default()
     }
 }
 
@@ -102,9 +109,10 @@ async fn reads_an_issue_with_its_comments_and_blockers() {
     assert!(issue.body.starts_with("Please add it."));
     assert!(issue.body.contains("**Claus** (2026-11-02"));
     assert!(issue.body.contains("Use the existing mapper."));
-    let (url, auth) = http.gets.lock().unwrap()[0].clone();
+    let request = http.gets.lock().unwrap()[0].clone();
+    let url = request.url;
     assert!(url.starts_with("https://issues.example.org/jira/rest/api/2/issue/CAMEL-42?fields="));
-    assert_eq!(auth, Auth::Anonymous);
+    assert_eq!(request.basic, None);
 }
 
 #[tokio::test]
@@ -148,10 +156,10 @@ async fn searches_with_jql() {
     assert_eq!(found[0].number, 42);
     source.milestone("apache/camel", "4.10.0").await.unwrap();
     let gets = http.gets.lock().unwrap();
-    assert!(gets[0].0.contains(&encode(
+    assert!(gets[0].url.contains(&encode(
         "project = \"CAMEL\" AND statusCategory != Done AND (labels in (\"amaru\") OR (assignee = currentUser())) ORDER BY created ASC"
     )));
-    assert!(gets[1].0.contains(&encode("(fixVersion = \"4.10.0\")")));
+    assert!(gets[1].url.contains(&encode("(fixVersion = \"4.10.0\")")));
 }
 
 #[tokio::test]
@@ -221,19 +229,36 @@ async fn does_not_label_jira_issues() {
     );
 }
 
-#[test]
-fn writes_curl_config_without_the_token_on_the_command_line() {
-    let auth = Auth::Basic {
-        user: "bot".into(),
-        token: "t\"k".into(),
+#[tokio::test]
+async fn signs_each_request_in() {
+    let sent = async |auth: Auth| {
+        let http = Arc::new(FakeHttp {
+            answers: vec![("", json!({}))],
+            ..FakeHttp::default()
+        });
+        jira(&http, auth).check().await.unwrap();
+        http.gets.lock().unwrap().remove(0)
     };
-    let config = curl_config("https://x/a?b=1", &auth, Some(&json!({ "body": "a\nb" })));
-    assert!(config.contains("url = \"https://x/a?b=1\"\n"));
-    assert!(config.contains("user = \"bot:t\\\"k\"\n"));
-    assert!(config.contains(r#"data-binary = "{\"body\":\"a\\nb\"}""#));
-    assert_eq!(format!("{auth:?}"), "Basic");
-    let bearer = curl_config("https://x", &Auth::Bearer("tok".into()), None);
-    assert!(bearer.contains("header = \"Authorization: Bearer tok\""));
+    let basic = Auth::Basic {
+        user: "bot".into(),
+        token: "tok".into(),
+    };
+    assert_eq!(format!("{basic:?}"), "Basic");
+    let accept = ("Accept".to_owned(), "application/json".to_owned());
+    let bearer = ("Authorization".to_owned(), "Bearer tok".to_owned());
+    let request = sent(Auth::Bearer("tok".into())).await;
+    assert_eq!(
+        (request.headers, request.basic),
+        (vec![accept.clone(), bearer], None)
+    );
+    let request = sent(basic).await;
+    let user = Some(("bot".to_owned(), "tok".to_owned()));
+    assert_eq!(
+        (request.headers, request.basic),
+        (vec![accept.clone()], user)
+    );
+    let request = sent(Auth::Anonymous).await;
+    assert_eq!((request.headers, request.basic), (vec![accept], None));
 }
 
 #[test]
@@ -257,11 +282,12 @@ async fn checks_access_with_the_sign_in_it_claims_with() {
         found.unwrap().as_deref(),
         Some("signed in as amaru-bot, comments on")
     );
-    assert_eq!(http.gets.lock().unwrap()[0].1, token);
+    let sent = ("Authorization".to_owned(), "Bearer t".to_owned());
+    assert!(http.gets.lock().unwrap()[0].headers.contains(&sent));
     // An error passes through, for the page to show.
     let refused = Arc::new(FakeHttp::default());
     let error = jira(&refused, token).check_access("apache/camel").await;
-    assert!(format!("{:#}", error.unwrap_err()).contains("no answer for"));
+    assert!(format!("{:#}", error.unwrap_err()).contains("no answer"));
 }
 
 /// `PATH` stands in for a token, as it is always set.
@@ -286,10 +312,10 @@ fn signs_in_as_the_settings_say() {
 /// Jira refused a personal access token sent as a Basic auth password.
 #[tokio::test]
 async fn a_refused_basic_sign_in_hints_at_the_bearer_token() {
-    let denied = "https://jira.example.org/rest/api/2/myself: curl: (22) The requested URL returned error: 403 AUTHENTICATION_DENIED\n<html>";
-    let failed = async |error: &'static str, auth: Auth| {
+    let denied = (403, "AUTHENTICATION_DENIED\n<html>");
+    let failed = async |refusal: (u16, &'static str), auth: Auth| {
         let http = Arc::new(FakeHttp {
-            refuse_gets: Some(error),
+            refuse_gets: Some(refusal),
             ..FakeHttp::default()
         });
         let found = jira(&http, auth).check_access("apache/camel").await;
@@ -304,19 +330,19 @@ async fn a_refused_basic_sign_in_hints_at_the_bearer_token() {
     assert!(hinted.contains("403 AUTHENTICATION_DENIED (if the token"));
     assert!(hinted.contains("remove jira.user"));
     assert!(!hinted.contains('\n'));
-    for refused in ["returned error: 401", "HTTP 403 Forbidden"] {
+    for refused in [(401, ""), (403, "Forbidden")] {
         assert!(failed(refused, basic()).await.contains("jira.user"));
     }
     // Any other error is left whole, and so is one of another sign-in.
-    for other in [
-        "returned error: 404",
-        "issue APP-4031 not found",
-        "error: 500\nbody",
-    ] {
-        assert_eq!(failed(other, basic()).await, other);
+    let url = "https://issues.example.org/jira/rest/api/2";
+    for (status, body) in [(404, "APP-4031 not found"), (500, "error\nbody")] {
+        let whole = format!("{url}/myself: the server answered {status} {body}");
+        assert_eq!(failed((status, body), basic()).await, whole);
     }
-    assert_eq!(failed(denied, Auth::Bearer("t".into())).await, denied);
-    assert_eq!(failed(denied, Auth::Anonymous).await, denied);
+    let whole = format!("{url}/myself: the server answered 403 AUTHENTICATION_DENIED\n<html>");
+    assert_eq!(failed(denied, Auth::Bearer("t".into())).await, whole);
+    let whole = whole.replace("myself", "serverInfo");
+    assert_eq!(failed(denied, Auth::Anonymous).await, whole);
 }
 
 #[test]

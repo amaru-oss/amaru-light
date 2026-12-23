@@ -6,11 +6,9 @@
 //! redacted before anyone sees it.
 
 use super::{McpServerSpec, McpTest, McpTransport, expand, redact};
-use crate::{
-    forge::jira::quoted,
-    process::{self, Exit, Spec},
-};
-use anyhow::{Result, bail};
+use crate::process::{self, Exit, Spec};
+use amaru_support::http::{Curl, HttpClient, Request, Response};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, time::Duration, time::Instant};
 
@@ -171,30 +169,19 @@ async fn stdio(filled: &Filled, cwd: &Path) -> Result<Vec<String>> {
     )
 }
 
-/// The curl config of one JSON-RPC request; headers go through stdin, so
-/// no value shows up in the process list.
-fn curl_config(filled: &Filled, session: Option<&str>, body: &Value) -> String {
-    let mut lines = vec![
-        format!("url = {}", quoted(&filled.url)),
-        "request = \"POST\"".to_owned(),
-        "header = \"Content-Type: application/json\"".to_owned(),
-        "header = \"Accept: application/json, text/event-stream\"".to_owned(),
-        format!(
-            "header = {}",
-            quoted(&format!("MCP-Protocol-Version: {PROTOCOL}"))
-        ),
-        format!("data-binary = {}", quoted(&body.to_string())),
-    ];
+/// One JSON-RPC request.
+fn http_request(filled: &Filled, session: Option<&str>, body: &Value) -> Request {
+    let mut request = Request::new("POST", &filled.url, TIMEOUT)
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", PROTOCOL)
+        .json(body);
     if let Some(id) = session {
-        lines.push(format!(
-            "header = {}",
-            quoted(&format!("Mcp-Session-Id: {id}"))
-        ));
+        request = request.header("Mcp-Session-Id", id);
     }
     for (name, value) in &filled.headers {
-        lines.push(format!("header = {}", quoted(&format!("{name}: {value}"))));
+        request = request.header(name, value);
     }
-    lines.join("\n") + "\n"
+    request
 }
 
 /// What one HTTP request returned: the session id and the JSON-RPC answer.
@@ -205,61 +192,30 @@ struct Reply {
     text: String,
 }
 
-/// Read curl's `--include` output: headers, then a JSON body or an event
-/// stream whose `data:` lines hold the answer.
-fn reply(raw: &str) -> Reply {
-    let (mut head, mut body) = raw.split_once("\n\n").unwrap_or((raw, ""));
-    // An interim `100 Continue` comes as a header block of its own.
-    while body.starts_with("HTTP/") {
-        (head, body) = body.split_once("\n\n").unwrap_or((body, ""));
-    }
-    let status = head
-        .lines()
-        .rev()
-        .find(|l| l.starts_with("HTTP/"))
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    let session = head.lines().find_map(|l| {
-        let (name, value) = l.split_once(':')?;
-        name.trim()
-            .eq_ignore_ascii_case("mcp-session-id")
-            .then(|| value.trim().to_owned())
-    });
-    let message = body
+/// Read an answer: a JSON body, or an event stream whose `data:` lines hold
+/// it.
+fn reply(answer: &Response) -> Reply {
+    let message = answer
+        .body
         .lines()
         .map(|l| l.strip_prefix("data:").unwrap_or(l).trim())
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .find(|m| m.get("id").is_some());
     Reply {
-        session,
-        status,
+        session: answer.header("mcp-session-id").map(str::to_owned),
+        status: answer.status,
         message,
-        text: body.trim().to_owned(),
+        text: answer.body.trim().to_owned(),
     }
 }
 
 async fn post(filled: &Filled, session: Option<&str>, body: &Value) -> Result<Reply> {
-    let spec = Spec {
-        program: "curl".into(),
-        args: ["-sS", "--include", "--config", "-"]
-            .map(str::to_owned)
-            .to_vec(),
-        cwd: std::env::temp_dir(),
-        stdin: Some(curl_config(filled, session, body)),
-        timeout: TIMEOUT,
-        ..Spec::default()
-    };
-    let mut raw = String::new();
-    let output = process::run(&spec, None, &mut |line| {
-        raw.push_str(line.trim_end_matches('\r'));
-        raw.push('\n');
-    })
-    .await?;
-    if !output.success() {
-        bail!("cannot reach the server: {}", output.stderr.trim());
-    }
-    Ok(reply(&raw))
+    let request = http_request(filled, session, body);
+    let answer = Curl
+        .send(&request)
+        .await
+        .context("cannot reach the server")?;
+    Ok(reply(&answer))
 }
 
 async fn http(filled: &Filled) -> Result<Vec<String>> {
@@ -288,21 +244,28 @@ async fn http(filled: &Filled) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::reply;
+    use super::*;
+
+    fn answer(status: u16, body: &str) -> Response {
+        Response {
+            status,
+            headers: vec![("Mcp-Session-Id".into(), "s-1".into())],
+            body: body.into(),
+        }
+    }
 
     #[test]
     fn reads_an_event_stream_reply() {
-        let raw = "HTTP/2 200\ncontent-type: text/event-stream\nMcp-Session-Id: s-1\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n";
-        let r = reply(raw);
+        let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n";
+        let r = reply(&answer(200, body));
         assert_eq!(r.status, 200);
         assert_eq!(r.session.as_deref(), Some("s-1"));
         assert_eq!(r.message.unwrap()["id"], 1);
     }
 
     #[test]
-    fn reads_a_json_reply_after_a_continue() {
-        let raw = "HTTP/1.1 100 Continue\n\nHTTP/1.1 401 Unauthorized\n\n{\"error\":\"no\"}\n";
-        let r = reply(raw);
+    fn keeps_the_text_of_an_answer_without_a_message() {
+        let r = reply(&answer(401, "{\"error\":\"no\"}\n"));
         assert_eq!(r.status, 401);
         assert!(r.message.is_none());
         assert_eq!(r.text, "{\"error\":\"no\"}");

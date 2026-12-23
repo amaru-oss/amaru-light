@@ -105,6 +105,7 @@ name = "amaru-support"
 version = "0.2.0-dev"
 dependencies = [
  "anyhow",
+ "async-trait",
  "chrono",
  "nix",
  "tokio",

@@ -58,35 +58,16 @@ fn stdio_servers_and_secret_urls_cannot_be_forwards() {
 }
 
 #[test]
-fn a_reply_is_its_body_then_its_status() {
-    let (status, body) = parse_reply("{\"data\":[],\"error\":null}\n200\n").unwrap();
-    assert_eq!(status, 200);
-    assert_eq!(body["data"], json!([]));
-    let (status, body) = parse_reply("\n404").unwrap();
-    assert_eq!((status, body), (404, Value::Null));
-    assert!(parse_reply("connection refused").is_err());
-}
-
-#[test]
-fn the_curl_config_quotes_the_body() {
-    let config = curl_config(
-        "http://127.0.0.1:8080/api/v1/forwards",
-        "POST",
-        Some(&json!({ "name": "a\"b" })),
-    );
-    assert!(config.contains("request = \"POST\""));
-    assert!(
-        config.contains(r#"data-binary = "{\"name\":\"a\\\"b\"}""#),
-        "{config}"
-    );
-    assert!(config.contains("write-out = \"\\n%{http_code}\""));
-    assert!(config.contains("connect-timeout = 3"), "{config}");
-}
-
-#[test]
-fn names_are_encoded_for_the_path() {
-    assert_eq!(encode("managed-by"), "managed-by");
-    assert_eq!(encode("a b/c"), "a%20b%2Fc");
+fn a_down_wanaku_fails_at_once() {
+    let settings = WanakuSettings {
+        api_url: "http://127.0.0.1:8080/".into(),
+        ..WanakuSettings::default()
+    };
+    let body = json!({ "name": "docs" });
+    let request = Client::new(&settings).http_request("POST", "/api/v1/forwards", Some(&body));
+    assert_eq!(request.url, "http://127.0.0.1:8080/api/v1/forwards");
+    assert_eq!(request.body, Some(body.to_string()));
+    assert_eq!(request.connect_timeout, Some(Duration::from_secs(3)));
 }
 
 struct World {
