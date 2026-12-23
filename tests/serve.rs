@@ -3396,7 +3396,7 @@ async fn a_stacked_workflow_ticket_follows_its_parent_while_it_waits_for_review(
     };
     let child = world.hub.open_issue("me/app", child).unwrap();
     let second = world.wait_for(child, "AWAITING_REVIEW").await;
-    assert_eq!(second["stacked_on"], parent, "{second:#?}");
+    assert_eq!(second["stacked_on"], json!([parent]), "{second:#?}");
 
     let parent_branch = first["branch"].as_str().unwrap();
     let more = [("more.txt", "more\n")];

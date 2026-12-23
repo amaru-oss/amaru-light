@@ -3075,7 +3075,7 @@ async fn stacked_pair(fake: &Fake) -> (Ticket, Ticket) {
     let first = fake.drive(fake.claim(1).await).await;
     fake.forge.set_blocked_by(2, vec![1]);
     let second = fake.drive(fake.claim(2).await).await;
-    assert_eq!(second.stacked_on, Some(1));
+    assert_eq!(second.stacked_on, [1]);
     assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
     (first, second)
 }
@@ -3131,7 +3131,7 @@ async fn a_stacked_ticket_retargets_during_the_review_wait() {
     let second = Box::pin(poll_moved(&fake, second)).await;
     let second = fake.drive(second).await;
     waits_for_review(&fake, &second);
-    assert!(second.stacked_on.is_none());
+    assert!(second.stacked_on.is_empty());
     assert_eq!(second.base.as_deref(), Some("main"));
     let retargeted = (second.pr_number.unwrap(), "main".to_owned());
     assert_eq!(fake.forge.state().retargets, [retargeted]);
@@ -3554,4 +3554,37 @@ async fn a_workflow_driven_ticket_is_prepared_on_the_integration_branch_of_two_p
     let forge = fake.forge.state();
     let pr = forge.prs.last().unwrap();
     assert_eq!(pr.base, integration);
+}
+
+#[tokio::test]
+async fn a_ticket_on_two_parents_rebuilds_its_integration_branch_during_the_review_wait() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let first = fake.drive(fake.claim(1).await).await;
+    fake.drive(fake.claim(2).await).await;
+    fake.forge.set_blocked_by(3, vec![1, 2]);
+    let third = fake.drive(fake.claim(3).await).await;
+    assert_eq!(third.stacked_on, [1, 2]);
+    let old_tip = third.integration.clone().unwrap().tip;
+    let turns = fake.prompts().len();
+    fake.push_commit(first.branch.as_deref().unwrap(), "parent.txt", "parent\n")
+        .await;
+    let third = Box::pin(poll_moved(&fake, third)).await;
+    let third = fake.drive(third).await;
+    waits_for_review(&fake, &third);
+    assert_eq!(fake.prompts().len(), turns, "no agent turn");
+    let integration = third.integration.clone().unwrap();
+    assert_ne!(
+        integration.tip, old_tip,
+        "the integration branch was rebuilt"
+    );
+    let parent = pushed(&fake, &third, "parent.txt").await;
+    assert_eq!(parent.as_deref(), Some("parent\n"));
+    // Only the ticket's own commit sits on the rebuilt integration branch.
+    let worktree = third.worktree.clone().unwrap();
+    let base_ref = third.base_ref().unwrap();
+    let ahead = fake.svc.workspace.ahead(&worktree, &base_ref).await;
+    assert_eq!(ahead.unwrap(), 1);
+    let base = third.base.clone().unwrap();
+    assert_eq!(fake.forge.state().prs.last().unwrap().base, base);
 }
