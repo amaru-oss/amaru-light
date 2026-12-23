@@ -92,7 +92,8 @@ case "$prompt" in
     touch second.txt; c add second.txt; c commit -qm address
     echo '{"status":"done","summary":"Addressed"}' > .amaru/result.json ;;
   *"project check"*) touch fixed.txt; c add fixed.txt; c commit -qm fix
-    echo '{"status":"done","summary":"Fixed"}' > .amaru/result.json ;;
+    if [ -f "$dir/fix-result" ]; then cp "$dir/fix-result" .amaru/result.json; rm "$dir/fix-result"
+    else echo '{"status":"done","summary":"Fixed"}' > .amaru/result.json; fi ;;
   *"pushed new commits to the branch"*) c rebase --abort 2>/dev/null; c cherry-pick --abort 2>/dev/null
     if [ ! -f "$dir/drop-contributor" ]; then
       cmd=$(printf '%s' "$prompt" | sed -n 's/.*run `git \([^`]*\)`.*/\1/p' | head -n1)

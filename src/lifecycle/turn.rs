@@ -21,6 +21,9 @@ const MAX_TIMEOUT_RESUMES: u32 = 2;
 /// How many times an agent that wrote no valid result file is asked for it.
 const MAX_RESULT_REMINDERS: u32 = 2;
 
+/// Told to an agent that works on after a step left part of the issue out.
+pub(super) const LEFT_OUT: &str = "An earlier step reported that part of the issue is left out.";
+
 /// Whose session a turn runs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
@@ -455,11 +458,25 @@ impl Job<'_> {
         prompt: &str,
         mode: Session,
     ) -> Result<Report> {
-        let prompt = self.with_role(prompt, mode);
+        let mut prompt = self.with_role(prompt, mode);
+        if mode == Session::Ticket && self.left_out()? {
+            prompt.push_str(&format!(
+                "\n{LEFT_OUT} Report \"complete\": true only if that part is done too.\n"
+            ));
+        }
         let report = self
             .turn_reading(agent, &prompt, mode, contract::read)
             .await?;
         Ok(self.with_files(report))
+    }
+
+    /// Whether a step of the ticket's current run left part of the issue out.
+    fn left_out(&self) -> Result<bool> {
+        let Some(run) = self.ticket.partial_in else {
+            return Ok(false);
+        };
+        let active = self.svc.store.active_run(self.ticket.id)?;
+        Ok(active.is_some_and(|r| r.id == run))
     }
 
     /// Run a workflow step's turn and return its validated step report.

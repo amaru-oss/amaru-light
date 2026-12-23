@@ -1882,6 +1882,7 @@ async fn pull_request_after(said: &[&str]) -> (Fake, String) {
 }
 
 const LEFT_OUT: &str = r#""complete":false,"#;
+const PART_LEFT_OUT: &str = "part of the issue is left out";
 const FINISHED: &str = r#""complete":true,"#;
 
 #[tokio::test]
@@ -1899,9 +1900,8 @@ async fn partial_work_stays_partial_until_a_step_finishes_it() {
     let (fake, body) = pull_request_after(&[LEFT_OUT, ""]).await;
     assert!(body.starts_with("Part of #1"), "{body}");
     let prompts = fake.prompts();
-    let note = "part of the issue is left out";
-    assert!(!prompts[0].contains(note), "{}", prompts[0]);
-    assert!(prompts[1].contains(note), "{}", prompts[1]);
+    assert!(!prompts[0].contains(PART_LEFT_OUT), "{}", prompts[0]);
+    assert!(prompts[1].contains(PART_LEFT_OUT), "{}", prompts[1]);
     let (_fake, body) = pull_request_after(&[LEFT_OUT, FINISHED, ""]).await;
     assert!(body.starts_with("Closes #1"), "{body}");
 }
@@ -1918,6 +1918,87 @@ async fn an_agent_step_keeps_what_the_implement_step_left_out() {
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
     let body = fake.forge.state().prs[0].body.clone();
     assert!(body.starts_with("Part of #1"), "{body}");
+}
+
+/// Agent step `a` reporting `complete` as given, a check that the agent has to
+/// fix, a step that says nothing, and the pull request that follows.
+async fn pull_request_after_a_fix(said: &str, fix: Option<&str>) -> (Fake, String) {
+    let fake = Fake::new("test -f fixed.txt").await;
+    let first = format!(r#"{{"contract":2,"outcome":"completed",{said}"summary":"Did it"}}"#);
+    fake.step_results(&[&first]);
+    if let Some(fix) = fix {
+        std::fs::write(fake.dir.path().join("agent/fix-result"), fix).unwrap();
+    }
+    let (a, b) = (agent("a", &json!({})), agent("b", &json!({})));
+    let graph = chain(vec![a, system("run_checks"), b, system("publish")]);
+    let ticket = run_flow(&fake, &graph).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    let body = fake.forge.state().prs[0].body.clone();
+    (fake, body)
+}
+
+/// The turn that fixes a check may leave `complete` out: that says nothing
+/// about the issue, and takes nothing back.
+#[tokio::test]
+async fn a_check_fix_does_not_make_the_work_partial_or_complete() {
+    let (fake, body) = pull_request_after_a_fix("", None).await;
+    assert!(body.starts_with("Closes #1"), "{body}");
+    assert!(fake.prompts().iter().all(|p| !p.contains(PART_LEFT_OUT)));
+    let (_fake, body) = pull_request_after_a_fix(LEFT_OUT, None).await;
+    assert!(body.starts_with("Part of #1"), "{body}");
+}
+
+/// A turn outside the workflow's own agent steps is told what was left out,
+/// so its `true` says that this is done too.
+#[tokio::test]
+async fn a_check_fix_that_finishes_the_rest_makes_the_work_complete() {
+    let fixed = r#"{"status":"done","summary":"Fixed, and the rest","complete":true}"#;
+    let (fake, body) = pull_request_after_a_fix(LEFT_OUT, Some(fixed)).await;
+    assert!(body.starts_with("Closes #1"), "{body}");
+    let prompts = fake.prompts();
+    assert!(prompts[1].contains("project check"), "{}", prompts[1]);
+    assert!(prompts[1].contains(PART_LEFT_OUT), "{}", prompts[1]);
+}
+
+#[tokio::test]
+async fn an_implement_step_is_told_what_an_agent_step_left_out() {
+    let fake = Fake::new("").await;
+    let partial = r#"{"contract":2,"outcome":"completed","complete":false,"summary":"Half"}"#;
+    fake.step_results(&[partial]);
+    let graph = chain(vec![agent("a", &json!({})), system("implement")]);
+    let ticket = run_flow(&fake, &graph).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    assert!(ticket.complete);
+    let prompts = fake.prompts();
+    assert!(prompts[1].contains(PART_LEFT_OUT), "{}", prompts[1]);
+}
+
+/// A step that stopped is not over, so what it had not done yet is not left
+/// out; one that handed its work over is.
+#[tokio::test]
+async fn only_a_step_that_ended_leaves_part_out() {
+    let fake = Fake::new("").await;
+    let stuck = r#"{"contract":2,"outcome":"blocked","complete":false,"summary":"Which API?",
+        "blocker":{"kind":"decision","detail":"Choose the API"}}"#;
+    fake.step_results(&[stuck]);
+    let graph = chain(vec![agent("a", &json!({})), system("publish")]);
+    let mut ticket = run_flow(&fake, &graph).await;
+    assert_eq!(ticket.state, State::Blocked);
+    unblock(&mut ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    assert!(ticket.complete);
+    let fake = Fake::new("").await;
+    let over = r#"{"contract":2,"outcome":"handover","complete":false,"summary":"Half",
+        "handover":{"to":"b","reason":"Yours","context":"Review it"}}"#;
+    fake.step_results(&[over]);
+    let nodes = vec![agent("a", &json!({})), agent("b", &json!({}))];
+    let mut graph = chain(nodes);
+    let to_b = json!({"id": "over", "from": "a", "to": "b", "on": "handover"});
+    graph["edges"].as_array_mut().unwrap().push(to_b);
+    let ticket = run_flow(&fake, &graph).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+    assert!(!ticket.complete);
 }
 
 /// A new run of the ticket starts from the issue: what the old run left out
