@@ -71,14 +71,10 @@ pub trait IssueProvider: Send + Sync + fmt::Debug {
 
     /// Whether [`super::TicketSource::comments_since`] reads the answers people
     /// leave on an issue, so that one can resume its ticket.
-    fn reads_answers(&self) -> bool {
-        true
-    }
+    fn reads_answers(&self) -> bool;
 
     /// The account the tracker needs of its own.
-    fn account(&self) -> Option<Account<'_>> {
-        None
-    }
+    fn account(&self) -> Option<Account<'_>>;
 
     /// Send the ticket calls of the project `repo` to this tracker. The
     /// issues of the project's own repository need nothing: they are what
@@ -99,6 +95,14 @@ impl IssueProvider for OwnIssues {
 
     fn issue(&self, number: u64) -> IssueRef {
         IssueRef::GitHub(number)
+    }
+
+    fn reads_answers(&self) -> bool {
+        true
+    }
+
+    fn account(&self) -> Option<Account<'_>> {
+        None
     }
 }
 
@@ -123,6 +127,14 @@ impl IssueProvider for ExternalIssues<'_> {
 
     fn elsewhere(&self) -> Option<&str> {
         Some(self.from)
+    }
+
+    fn reads_answers(&self) -> bool {
+        true
+    }
+
+    fn account(&self) -> Option<Account<'_>> {
+        None
     }
 
     fn connect(&self, trackers: Trackers, repo: &str, clients: &Clients) -> Trackers {

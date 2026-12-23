@@ -65,8 +65,11 @@ impl DriverKind {
 mod tests {
     use super::*;
 
-    /// The driver after `kind` in `DriverKind::ALL`. A new driver does not
-    /// compile here until it has a place in the list.
+    /// The driver after `kind` in `DriverKind::ALL`. `DriverKind::cli` makes the
+    /// compiler ask for a new driver's facts, but not for its place in `ALL`,
+    /// which is a plain list. This match has no wildcard, so a new driver does
+    /// not compile here either: put it at the end of this chain, and the test
+    /// below fails until `ALL` holds it too.
     const fn next(kind: DriverKind) -> Option<DriverKind> {
         match kind {
             DriverKind::Claude => Some(DriverKind::Codex),
