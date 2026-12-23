@@ -69,7 +69,7 @@ The central entity (`types.ts:46-83`). A ticket is one issue the daemon works on
 - **Identity:** `id`, `repo`, `number`, Jira `key`, `reference` (display form), `issue_url`.
 - **Intent:** `origin` (manual, milestone, autonomous), `goal` (implement, analyze).
 - **Progress:** `state`, `reason`, `blocked_from`, `blocked_at`, `fix_rounds`, `review_rounds`, `review`, `self_reviewed`, `complete`, `summary`.
-- **Workspace:** `branch`, `base`, `stacked_on` (another ticket), `worktree`, `session_id`, `session_agent`, `agent`.
+- **Workspace:** `branch`, `base`, `stacked_on` (the tickets it builds on: one, or several through an integration branch), `worktree`, `session_id`, `session_agent`, `agent`.
 - **Output:** `pr_number`, `pr_url`, `branch_url`.
 - **Safety:** `guard_rejected`, `guard_allowed`, `checks_skipped_by`.
 
@@ -154,7 +154,7 @@ erDiagram
   PROFILE ||--o{ TICKET : "works"
   RUNTIME ||--o{ TICKET : "works (no profile)"
   TICKET ||--o| WORKTREE : "uses"
-  TICKET ||--o| TICKET : "stacked on"
+  TICKET }o--o{ TICKET : "stacked on"
   TICKET ||--o{ TICKET_EVENT : "logs"
   TICKET ||--o{ GUIDANCE : "receives"
   TICKET ||--o{ FEEDBACK : "receives"

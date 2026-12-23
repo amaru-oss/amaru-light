@@ -47,6 +47,11 @@ function logins(value: unknown): string {
   return Array.isArray(value) ? value.map((l) => `@${str(l)}`).join(', ') : ''
 }
 
+/** "#1 and #2" from a list of issue numbers. */
+function issues(value: unknown): string {
+  return Array.isArray(value) ? value.map((n) => `#${str(n)}`).join(' and ') : ''
+}
+
 /** "Some(Done)" from the daemon reads as "done". */
 export function outcome(exit: unknown): string {
   const text = str(exit).replace(/^Some\((.*)\)$/, '$1')
@@ -248,6 +253,22 @@ export function describe(e: TicketEvent): EventView {
           ? `Could not delete merged branch \`${str(p.branch)}\` from ${str(p.repo)}; will try again`
           : `Could not delete merged branch \`${str(p.branch)}\` from ${str(p.repo)}; left it there`,
         { detail: str(p.error) || undefined },
+      )
+    case 'STACK_CONFLICT':
+      return v('bad', 'The dependencies it builds on conflict with each other', {
+        detail: str(p.reason) || undefined,
+      })
+    case 'INTEGRATION_REBUILT': {
+      const tip = str(p.tip)
+      const short = tip ? ` at ${tip.slice(0, 7)}` : ''
+      return v('quiet', `Rebuilt the integration branch on ${issues(p.parents)}${short}`)
+    }
+    case 'PARENT_MERGED':
+      return v('quiet', `${issues(p.merged)} merged; still builds on ${issues(p.left)}`)
+    case 'RETARGETED':
+      return v(
+        'quiet',
+        `Moved the pull request from \`${str(p.from)}\` to \`${str(p.to)}\`${p.because ? `: ${str(p.because)}` : ''}`,
       )
     case 'SESSION_LOST':
       return v('quiet', 'The agent session could not be resumed; started a new one')

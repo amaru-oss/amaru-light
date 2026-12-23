@@ -226,17 +226,24 @@ impl World {
 
     /// Wait until the ticket for issue `number` is in `state`.
     async fn wait_for(&self, number: u64, state: &str) -> Value {
+        let what = format!("ticket {number} reaches {state}");
+        self.ticket_where(number, &what, |t| t["state"] == state)
+            .await
+    }
+
+    /// Wait until the ticket for issue `number` satisfies `done`, and return
+    /// it; `what` names the wait when it never ends.
+    async fn ticket_where(&self, number: u64, what: &str, done: impl Fn(&Value) -> bool) -> Value {
         for _ in 0..240 {
             let tickets = self.tickets().await;
-            let found = tickets.iter().find(|t| t["number"] == number);
-            if let Some(ticket) = found.filter(|t| t["state"] == state) {
-                return ticket.clone();
+            if let Some(t) = tickets.iter().find(|t| t["number"] == number && done(t)) {
+                return t.clone();
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         let tickets = self.tickets().await;
         panic!(
-            "ticket {number} never reached {state}: {tickets:#?}\n--- agent turns ---\n{:#?}\n--- daemon log ---\n{}\n--- simhub ---\n{:#?}",
+            "never: {what}: {tickets:#?}\n--- agent turns ---\n{:#?}\n--- daemon log ---\n{}\n--- simhub ---\n{:#?}",
             self.turns(),
             self.log(),
             self.hub.requests()
@@ -2383,15 +2390,17 @@ async fn a_ticket_stacks_on_two_parents_through_an_integration_branch() {
     // The parents merge in turn: the first leaves the list, then the pull
     // request moves to `main` and the integration branch goes.
     merge(&world, &one, first).await;
-    ticket_until(&world, third, "it drops the merged parent", |t| {
-        t["stacked_on"] == json!([second]) && t["state"] == "AWAITING_REVIEW"
-    })
-    .await;
+    world
+        .ticket_where(third, "it drops the merged parent", |t| {
+            t["stacked_on"] == json!([second]) && t["state"] == "AWAITING_REVIEW"
+        })
+        .await;
     merge(&world, &two, second).await;
-    let ticket = ticket_until(&world, third, "it retargets to main", |t| {
-        t["base"] == "main" && t["state"] == "AWAITING_REVIEW"
-    })
-    .await;
+    let ticket = world
+        .ticket_where(third, "it retargets to main", |t| {
+            t["base"] == "main" && t["state"] == "AWAITING_REVIEW"
+        })
+        .await;
     assert_eq!(ticket["stacked_on"], json!([]));
     ends_on_main(&world, pr, &branch).await;
     check_invariants(&world);
@@ -2482,27 +2491,6 @@ async fn merge(world: &World, parent: &Value, number: u64) {
 fn pr_base(world: &World, pr: u64) -> String {
     let item = world.hub.item("me/app", pr).unwrap();
     item.pr.unwrap().base
-}
-
-/// Wait until the ticket for issue `number` satisfies `done`, and return it.
-async fn ticket_until(
-    world: &World,
-    number: u64,
-    what: &str,
-    done: impl Fn(&Value) -> bool,
-) -> Value {
-    for _ in 0..240 {
-        let tickets = world.tickets().await;
-        if let Some(t) = tickets.iter().find(|t| t["number"] == number && done(t)) {
-            return t.clone();
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    panic!(
-        "never: {what}: {:#?}\n--- daemon log ---\n{}",
-        world.tickets().await,
-        world.log()
-    );
 }
 
 /// Wait until `branch` on `repo` contains `commit`; false if it never does.
