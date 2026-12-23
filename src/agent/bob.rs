@@ -30,6 +30,7 @@ pub(super) const CLI: Cli = Cli {
     // Bob has no status command; readiness trusts the install and the
     // failure surfaces on the first turn.
     status: &[],
+    signed_out: None,
     // Signing out needs an interactive choice.
     logout: &[],
     // Bob keeps everything under its home directory.

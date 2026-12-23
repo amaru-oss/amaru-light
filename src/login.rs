@@ -5,7 +5,7 @@
 //! on another device) and passes a line of input back when the CLI asks
 //! for one. The CLI stores its credentials where it always does.
 
-use crate::settings::AgentSettings;
+use crate::settings::{AgentSettings, DriverKind};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::{
@@ -208,7 +208,10 @@ pub async fn status(agent: &AgentSettings) -> LoginStatus {
         Ok(Ok(out)) => {
             let text = [out.stdout, out.stderr].concat();
             let detail = clean(&String::from_utf8_lossy(&text));
-            (status_from_output(out.status.success(), &detail), detail)
+            (
+                Some(out.status.success() && !says_signed_out(agent.driver, &detail)),
+                detail,
+            )
         }
         Ok(Err(e)) => (None, format!("cannot run {}: {e}", agent.command)),
         Err(_) => (None, format!("{} did not answer in time", agent.command)),
@@ -219,17 +222,11 @@ pub async fn status(agent: &AgentSettings) -> LoginStatus {
     }
 }
 
-fn status_from_output(ok: bool, detail: &str) -> Option<bool> {
-    let no_creds = detail
-        .to_ascii_lowercase()
-        .contains("no authenticated integrations");
-    // Exit code 0 normally means signed in, but `opencode auth list` exits 0
-    // and prints this message when no credentials are configured.
-    if ok && no_creds {
-        Some(false)
-    } else {
-        Some(ok)
-    }
+/// Whether the output of the driver's status command says that nobody is
+/// signed in, for a CLI whose exit code does not tell.
+fn says_signed_out(driver: DriverKind, detail: &str) -> bool {
+    let signed_out = driver.cli().signed_out;
+    signed_out.is_some_and(|text| detail.to_ascii_lowercase().contains(text))
 }
 
 /// Whether an agent can take work, as the scheduler last found it.
