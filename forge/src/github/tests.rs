@@ -761,3 +761,83 @@ async fn looks_a_repository_up_with_the_highest_permission() {
     assert_eq!(found.url, "https://github.com/Me/App");
     assert_eq!(permission(&Value::Null), None);
 }
+
+/// Answers every list from items numbered 1 to `total`, cut into pages as
+/// GitHub cuts them, and keeps the requests.
+#[derive(Debug)]
+struct Pages {
+    total: usize,
+    asked: Mutex<Vec<Request>>,
+}
+
+#[async_trait]
+impl GitHubApi for Pages {
+    async fn send(&self, request: &Request) -> Result<Answer> {
+        lock(&self.asked).push(request.clone());
+        let field = |name: &str| {
+            let found = request.fields.iter().find(|(key, _)| *key == name);
+            found.map(|(_, value)| value.as_str().unwrap().parse::<usize>().unwrap())
+        };
+        let (size, page) = (field("per_page").unwrap(), field("page").unwrap_or(1));
+        let listed: Vec<Value> = (1..=self.total)
+            .skip((page - 1) * size)
+            .take(size)
+            .map(|id| {
+                serde_json::json!({ "id": id, "body": "b", "user": { "login": "me" },
+                    "state": "COMMENTED", "conclusion": "failure" })
+            })
+            .collect();
+        let body = if request.path.ends_with("check-runs") {
+            serde_json::json!({ "total_count": self.total, "check_runs": listed })
+        } else {
+            Value::Array(listed)
+        };
+        Ok(Answer::Fresh {
+            etag: None,
+            body: body.to_string(),
+        })
+    }
+}
+
+fn paged(total: usize) -> (GitHub, Arc<Pages>) {
+    let pages = Arc::new(Pages {
+        total,
+        asked: Mutex::default(),
+    });
+    let api: Arc<dyn GitHubApi> = pages.clone();
+    (GitHub::with_api(api), pages)
+}
+
+/// GitHub lists comments and reviews oldest first, so the ones past the first
+/// page are the newest: the ones a ticket waits for.
+#[tokio::test]
+async fn reads_every_page_of_reviews_comments_and_checks() {
+    let (gh, _) = paged(201);
+    let reviews = gh.reviews("me/app", 1).await.unwrap();
+    assert_eq!(reviews.len(), 201);
+    assert_eq!(reviews[200].id, "review-201");
+    let checks = gh.failed_checks("me/app", "abc").await.unwrap();
+    assert_eq!(checks.len(), 201);
+    assert_eq!(checks[200].id, "check-201-abc");
+    let comments = gh.all_comments("me/app", 1).await.unwrap();
+    assert_eq!(comments.len(), 201);
+    assert_eq!(comments[200].id, "201");
+}
+
+/// Each later page keeps the filter of the first, and a short list costs one
+/// request.
+#[tokio::test]
+async fn asks_for_another_page_only_after_a_full_one() {
+    let since = "2026-01-01T00:00:00Z";
+    for (total, requests) in [(0, 1), (99, 1), (100, 2), (101, 2)] {
+        let (gh, _) = paged(total);
+        assert_eq!(gh.all_comments("me/app", 1).await.unwrap().len(), total);
+        let (gh, pages) = paged(total);
+        let found = gh.comments_since("me/app", 1, since).await.unwrap();
+        assert_eq!(found.len(), total);
+        let asked = lock(&pages.asked);
+        assert_eq!(asked.len(), requests, "{total} comments");
+        let filtered = |r: &Request| r.fields.contains(&("since", since.into()));
+        assert!(asked.iter().all(filtered), "{asked:?}");
+    }
+}

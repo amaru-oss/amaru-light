@@ -1440,6 +1440,34 @@ fn rounds(world: &World) -> usize {
         .count()
 }
 
+/// GitHub gives 100 comments at a time, oldest first: a reviewer's comment
+/// that comes after 100 others is on the second page, and is still answered.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn answers_a_comment_past_the_first_hundred() {
+    let mut world = World::new(&DEFAULT).await;
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    for n in 1..=100 {
+        let body = format!("Passing by, {n}");
+        world
+            .hub
+            .add_comment("me/app", pr, "stranger", &body)
+            .unwrap();
+    }
+    world
+        .hub
+        .add_comment("me/app", pr, "me", "Please add docs")
+        .unwrap();
+    world.answered(pr).await;
+
+    let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
+    assert!(prompt.contains("Please add docs"), "{prompt}");
+    assert!(!prompt.contains("Passing by"), "{prompt}");
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    check_invariants(&world);
+}
+
 /// After the cache is warm, a reviewer's conversation comment is still picked
 /// up and answered on the next tick: the issue-comments GET returns a fresh
 /// 200 once the comment lands, though idle polls were 304s.

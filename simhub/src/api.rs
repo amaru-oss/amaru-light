@@ -31,6 +31,15 @@ pub struct Req {
 }
 
 impl Req {
+    /// The page of `all` the query asks for, as GitHub cuts its lists: 30
+    /// items unless `per_page` says otherwise, and never more than 100.
+    fn page(&self, all: Vec<Value>) -> Vec<Value> {
+        let number = |key: &str| self.query.get(key).and_then(|v| v.parse::<usize>().ok());
+        let size = number("per_page").unwrap_or(30).min(100);
+        let skip = number("page").unwrap_or(1).saturating_sub(1) * size;
+        all.into_iter().skip(skip).take(size).collect()
+    }
+
     fn field(&self, key: &str) -> String {
         let from_body = self.body[key].as_str().map(str::to_owned);
         from_body
@@ -303,7 +312,7 @@ async fn repos(hub: &Hub, req: &Req, repo: &str, rest: &[&str]) -> Result<Option
         }),
         (["forks"], _) if req.method == Method::POST => fork(hub, req, repo).await?,
         (["milestones"], _) if get => (StatusCode::OK, json!([])),
-        (["commits", sha, "check-runs"], _) if get => check_runs(hub, repo, sha),
+        (["commits", sha, "check-runs"], _) if get => check_runs(hub, req, repo, sha),
         (["issues", ..], _) => return Ok(issues(hub, req, repo, &rest[1..], number)),
         (["pulls", ..], _) => return pulls(hub, req, repo, &rest[1..], number).await,
         (["git", "ref", "heads", branch @ ..], _) if get && !branch.is_empty() => {
@@ -329,7 +338,7 @@ fn issues(hub: &Hub, req: &Req, repo: &str, rest: &[&str], number: Option<u64>) 
             (StatusCode::OK, model::issue_json(r, i))
         }),
         ([_, "dependencies", "blocked_by"], Some(_)) if get => (StatusCode::OK, json!([])),
-        ([_, "comments"], Some(n)) if get => list_comments(hub, repo, n),
+        ([_, "comments"], Some(n)) if get => list_comments(hub, req, repo, n),
         ([_, "comments"], Some(n)) if post => add_comment(hub, req, repo, n),
         ([_, "labels"], Some(n)) if get => with_item(hub, repo, n, |r, i| {
             (StatusCode::OK, model::issue_json(r, i)["labels"].clone())
@@ -360,8 +369,10 @@ async fn pulls(
             Some(value) => (StatusCode::OK, value),
             None => not_found(),
         },
-        ([_, "reviews"], Some(n)) if get => reviews(hub, repo, n, |p| &p.reviews, "PRR"),
-        ([_, "comments"], Some(n)) if get => reviews(hub, repo, n, |p| &p.line_comments, "PRRC"),
+        ([_, "reviews"], Some(n)) if get => reviews(hub, req, repo, n, |p| (&p.reviews, "PRR")),
+        ([_, "comments"], Some(n)) if get => {
+            reviews(hub, req, repo, n, |p| (&p.line_comments, "PRRC"))
+        }
         ([_, "comments", id, "replies"], Some(n)) if post => reply(hub, req, repo, n, id),
         ([_, "requested_reviewers"], Some(n)) if get => requested_reviewers(hub, repo, n),
         ([_, "requested_reviewers"], Some(n)) if post => request_review(hub, req, repo, n),
@@ -448,11 +459,6 @@ fn list_issues(hub: &Hub, req: &Req, repo: &str) -> Answer {
         .map(|l| l.split(',').collect())
         .unwrap_or_default();
     let assignee = req.query.get("assignee");
-    let per_page = req
-        .query
-        .get("per_page")
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(30);
     with_repo(hub, repo, |_, r| {
         let listed: Vec<Value> = r
             .items
@@ -461,17 +467,16 @@ fn list_issues(hub: &Hub, req: &Req, repo: &str) -> Answer {
             .filter(|i| wanted_state == "all" || (wanted_state == "open") == i.open)
             .filter(|i| labels.iter().all(|l| i.labels.iter().any(|have| have == l)))
             .filter(|i| assignee.is_none_or(|a| i.assignees.contains(a)))
-            .take(per_page)
             .map(|i| model::issue_json(r, i))
             .collect();
-        (StatusCode::OK, Value::Array(listed))
+        (StatusCode::OK, Value::Array(req.page(listed)))
     })
 }
 
-fn list_comments(hub: &Hub, repo: &str, number: u64) -> Answer {
+fn list_comments(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
     with_item(hub, repo, number, |_, i| {
         let listed = i.comments.iter().map(|c| model::comment_json(c, "IC"));
-        (StatusCode::OK, Value::Array(listed.collect()))
+        (StatusCode::OK, Value::Array(req.page(listed.collect())))
     })
 }
 
@@ -831,21 +836,17 @@ fn record_pull(hub: &Hub, req: &Req, repo: &str, pr: Pr) -> Result<Result<u64, A
 
 fn reviews(
     hub: &Hub,
+    req: &Req,
     repo: &str,
     number: u64,
-    pick: impl Fn(&Pr) -> &Vec<Comment>,
-    prefix: &str,
+    pick: impl Fn(&Pr) -> (&Vec<Comment>, &'static str),
 ) -> Answer {
     with_item(hub, repo, number, |_, i| match &i.pr {
-        Some(pr) => (
-            StatusCode::OK,
-            Value::Array(
-                pick(pr)
-                    .iter()
-                    .map(|c| model::comment_json(c, prefix))
-                    .collect(),
-            ),
-        ),
+        Some(pr) => {
+            let (comments, prefix) = pick(pr);
+            let listed = comments.iter().map(|c| model::comment_json(c, prefix));
+            (StatusCode::OK, Value::Array(req.page(listed.collect())))
+        }
         None => not_found(),
     })
 }
@@ -881,7 +882,7 @@ fn reply(hub: &Hub, req: &Req, repo: &str, number: u64, to: &str) -> Answer {
     (StatusCode::CREATED, value)
 }
 
-fn check_runs(hub: &Hub, repo: &str, sha: &str) -> Answer {
+fn check_runs(hub: &Hub, req: &Req, repo: &str, sha: &str) -> Answer {
     with_repo(hub, repo, |_, r| {
         let runs: Vec<Value> = r.checks.get(sha).into_iter().flatten().map(|c| {
             json!({ "id": c.id, "name": c.name, "status": "completed", "conclusion": c.conclusion,
@@ -889,7 +890,7 @@ fn check_runs(hub: &Hub, repo: &str, sha: &str) -> Answer {
         }).collect();
         (
             StatusCode::OK,
-            json!({ "total_count": runs.len(), "check_runs": runs }),
+            json!({ "total_count": runs.len(), "check_runs": req.page(runs) }),
         )
     })
 }

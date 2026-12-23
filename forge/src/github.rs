@@ -28,6 +28,9 @@ pub use api::{Answer, GhCli, GitHubApi, Method, Refused, Request, is_not_found};
 const CACHE_CAP: usize = 1000;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 
+/// The most items GitHub gives in one page of a list.
+const PAGE: usize = 100;
+
 /// How long the review-threads gate trusts a stored result before it queries
 /// again, even when the pull request looks unchanged. Ten minutes bounds how
 /// long any change the `updated_at`/head gate might miss can go unseen.
@@ -172,6 +175,15 @@ fn to_issue(raw: &Value, pull_requests: bool) -> Option<Issue> {
         created_at: text(&raw["created_at"]),
         blocked_by: Vec::new(),
     })
+}
+
+fn to_comment(raw: &Value) -> IssueComment {
+    IssueComment {
+        id: raw["id"].to_string(),
+        author: text(&raw["user"]["login"]),
+        body: text(&raw["body"]),
+        created_at: text(&raw["created_at"]),
+    }
 }
 
 fn to_pr(raw: &Value) -> Result<PullRequest> {
@@ -624,17 +636,9 @@ impl TicketSource for GitHub {
     }
 
     async fn all_comments(&self, repo: &str, number: u64) -> Result<Vec<IssueComment>> {
-        let path = format!("repos/{repo}/issues/{number}/comments");
-        let request = Request::get(path).field("per_page", "100");
-        Ok(items(&self.send(request).await?)
-            .iter()
-            .map(|c| IssueComment {
-                id: c["id"].to_string(),
-                author: text(&c["user"]["login"]),
-                body: text(&c["body"]),
-                created_at: text(&c["created_at"]),
-            })
-            .collect())
+        let request = Request::get(format!("repos/{repo}/issues/{number}/comments"));
+        let found = self.every(request, |page| page).await?;
+        Ok(found.iter().map(to_comment).collect())
     }
 
     async fn comments_since(
@@ -644,18 +648,9 @@ impl TicketSource for GitHub {
         since: &str,
     ) -> Result<Vec<IssueComment>> {
         let path = format!("repos/{repo}/issues/{number}/comments");
-        let request = Request::get(path)
-            .field("since", since)
-            .field("per_page", "100");
-        Ok(items(&self.send(request).await?)
-            .iter()
-            .map(|c| IssueComment {
-                id: c["id"].to_string(),
-                author: text(&c["user"]["login"]),
-                body: text(&c["body"]),
-                created_at: text(&c["created_at"]),
-            })
-            .collect())
+        let request = Request::get(path).field("since", since);
+        let found = self.every(request, |page| page).await?;
+        Ok(found.iter().map(to_comment).collect())
     }
 }
 
@@ -743,7 +738,10 @@ impl Forge for GitHub {
         let mut found = self.reviews(repo, n).await?;
         found.extend(self.review_threads_cached(repo, pr).await?);
         for c in self
-            .list(&format!("repos/{repo}/issues/{n}/comments"))
+            .every(
+                Request::get(format!("repos/{repo}/issues/{n}/comments")),
+                |page| page,
+            )
             .await?
         {
             found.push(feedback(
@@ -888,11 +886,27 @@ fn search_query(repo: &str, issue: &IssueRef) -> String {
 }
 
 impl GitHub {
-    async fn list(&self, path: &str) -> Result<Vec<Value>> {
-        let value = self
-            .get(Request::get(format!("{path}?per_page=100")))
-            .await?;
-        Ok(items(&value).to_vec())
+    /// Every item of the list `request` asks for, page after page: GitHub
+    /// gives at most 100 at a time, and comments and reviews oldest first, so
+    /// one page would leave out the newest. `list` finds the items in a page.
+    /// Each page is a request of its own in the `ETag` cache, and a list of
+    /// fewer than 100 items takes one request.
+    async fn every(&self, request: Request, list: fn(&Value) -> &Value) -> Result<Vec<Value>> {
+        let request = request.field("per_page", PAGE.to_string());
+        let mut all = Vec::new();
+        for number in 1_u32.. {
+            let page = match number {
+                1 => request.clone(),
+                n => request.clone().field("page", n.to_string()),
+            };
+            let answer = self.get(page).await?;
+            let found = items(list(&answer));
+            all.extend_from_slice(found);
+            if found.len() < PAGE {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     /// Line-comment threads, reusing the last read while the pull request has
@@ -937,7 +951,10 @@ impl GitHub {
     /// Reviews that carry feedback: a body, or "changes requested".
     async fn reviews(&self, repo: &str, pr: u64) -> Result<Vec<Feedback>> {
         let reviews = self
-            .list(&format!("repos/{repo}/pulls/{pr}/reviews"))
+            .every(
+                Request::get(format!("repos/{repo}/pulls/{pr}/reviews")),
+                |page| page,
+            )
             .await?;
         Ok(reviews
             .iter()
@@ -966,12 +983,9 @@ impl GitHub {
         if sha.is_empty() {
             return Ok(Vec::new());
         }
-        let runs = self
-            .get(Request::get(format!(
-                "repos/{repo}/commits/{sha}/check-runs?per_page=100"
-            )))
-            .await?;
-        Ok(items(&runs["check_runs"])
+        let request = Request::get(format!("repos/{repo}/commits/{sha}/check-runs"));
+        let runs = self.every(request, |page| &page["check_runs"]).await?;
+        Ok(runs
             .iter()
             .filter(|r| matches!(r["conclusion"].as_str(), Some("failure" | "timed_out")))
             .map(|r| check_feedback(sha, r))
