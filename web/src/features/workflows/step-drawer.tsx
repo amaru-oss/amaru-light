@@ -190,7 +190,9 @@ function Attempts({ attempts, node }: { attempts: StepRun[]; node: WorkflowNode 
           <KeyValue label="Session">
             {turn.session === 'fresh'
               ? 'A fresh session: the agent sees only its contract'
-              : "Continued the ticket's session"}
+              : implement
+                ? "The ticket's session"
+                : "Continued the ticket's session"}
           </KeyValue>
           <KeyValue label="Timeout">
             {turn.timeout_minutes

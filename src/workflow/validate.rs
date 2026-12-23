@@ -1,4 +1,4 @@
-//! Whether a graph calet to_agent = graph.node(&e.to).is_some_and(|n| n.kind.is_agent_turn()); run: every problem the designer shows and that
+//! Whether a graph can run: every problem the designer shows and that
 //! stops a version from being published.
 
 use super::model::{AgentStep, EdgeOn, Field, FieldType, Graph, Node, NodeKind};

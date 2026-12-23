@@ -246,3 +246,21 @@ async fn keeps_a_profile_a_workflow_step_names() {
         StatusCode::OK
     );
 }
+
+/// A new workflow starts as a copy of Default, whose first step has no
+/// contract. The designer can put an agent step with one in its place.
+#[tokio::test]
+async fn a_copy_of_default_takes_an_agent_step_in_place_of_implement() {
+    let (_fake, app) = with_draft().await;
+    let (_, draft) = call(&app, get("/api/workflows/review-flow/versions/1")).await;
+    let mut graph = draft["graph"].clone();
+    assert_eq!(graph["nodes"][0]["action"], "implement", "{draft:#}");
+    graph["nodes"][0] = json!({"id": "implement", "name": "Implement", "kind": "agent",
+                               "contract": {"objective": "Do it my way"}});
+    let body = json!({"graph": graph}).to_string();
+    let (status, saved) = call(&app, put(DRAFT, &body)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["issues"], json!([]));
+    let (status, published) = call(&app, post(PUBLISH, "")).await;
+    assert_eq!(status, StatusCode::OK, "{published}");
+}
