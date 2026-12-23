@@ -182,7 +182,12 @@ fn running(store: &Store) -> (i64, Run) {
     let graph = builtin::default_graph();
     assert!(validate(&graph, &|_| true).is_empty());
     let run = store
-        .start_run(ticket.id, builtin::DEFAULT_ID, 1, &plan::start(&graph))
+        .start_run(
+            ticket.id,
+            builtin::DEFAULT_ID,
+            1,
+            &plan::start_at(&graph, &graph.start),
+        )
         .unwrap();
     (ticket.id, run)
 }

@@ -230,15 +230,15 @@ pub fn advance(graph: &Graph, steps: &[Step], finished: &Step) -> Advance {
     w.adv
 }
 
-/// The run's first step.
-pub fn start(graph: &Graph) -> Advance {
+/// The first step of a run that starts at `node`.
+pub fn start_at(graph: &Graph, node: &str) -> Advance {
     let mut w = Work {
         graph,
         steps: Vec::new(),
         origin: NEW,
         adv: Advance::default(),
     };
-    w.enter(&graph.start, None);
+    w.enter(node, None);
     w.adv
 }
 

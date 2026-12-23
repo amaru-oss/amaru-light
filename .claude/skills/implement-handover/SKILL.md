@@ -55,7 +55,9 @@ Context must survive each boundary; ownership must stay clear.
    run: `sync_run` reconciles the ticket and the run, `resume` re-queues.
    A retried step is a new attempt of the same node, not a new run; a run
    that ended without success is followed by a new run of the same
-   workflow when a person unblocks the ticket (`Job::graph_run`).
+   workflow when a person unblocks, retries or reopens the ticket
+   (`Job::graph_run`), from the step that matches the ticket's state
+   (`graph/entry.rs`).
 6. **Session.** A `continue` step resumes the ticket's session, so it
    already remembers earlier work; a `fresh` step sees only its prompt.
    Put everything a `fresh` receiver needs in the handover context.

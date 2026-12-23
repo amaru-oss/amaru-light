@@ -38,7 +38,7 @@ impl Run {
             finished: None,
             suspended: false,
         };
-        let adv = start(&run.graph);
+        let adv = start_at(&run.graph, &run.graph.start);
         run.apply(adv);
         run
     }

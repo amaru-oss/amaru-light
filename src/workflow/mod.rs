@@ -10,9 +10,11 @@
 //! - [`validate`]: what keeps a graph from being published.
 //! - [`predicate`]: the conditions on a condition step's branches.
 //! - [`plan`]: the transitions, without IO.
+//! - [`entry`]: whether a run can start in the middle of a graph.
 //! - [`builtin`]: the Default workflow, the daemon's own pipeline.
 
 pub mod builtin;
+pub mod entry;
 pub mod model;
 pub mod plan;
 pub mod predicate;

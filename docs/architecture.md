@@ -667,7 +667,15 @@ at publish rather than failing a run into the default branch.
   the workflow, else the project's default mapping; with no mapping the
   ticket takes the built-in pipeline above. A run can also start from
   the web page. A ticket that was done and is opened again gets a new run of
-  its workflow. The built-in Default workflow (`src/workflow/builtin.rs`)
+  its workflow. So does a retried or reopened ticket whose run ended without
+  success, and that run starts at the step that matches the state the ticket
+  goes on in (`src/lifecycle/graph/entry.rs`): one reopened by guidance with a
+  pull request at `address_review`, one that was blocked on its checks at
+  `run_checks`. It starts at the workflow's first step instead when the ticket
+  goes on in `QUEUED` or `IMPLEMENTING`, when the earlier runs did not come that
+  far, when an approval before that step was not given or is asked in each
+  review round, when a newer version has a step before it that did not run, or when a later step reads what an earlier one
+  reported (`src/workflow/entry.rs`). The built-in Default workflow (`src/workflow/builtin.rs`)
   reproduces that pipeline as a graph. The built-in Adopt workflow does
   the same for adopted PRs: it runs `run_checks`, review and publish steps,
   skipping `implement` and `self_review` since the code already exists.
@@ -713,9 +721,9 @@ at publish rather than failing a run into the default branch.
   as an agent step's contract does. It sends the built-in prompts, with
   those, what earlier steps reported or handed over and what people
   answered, and later steps read what it reported. It continues
-  from where it stopped only when it stopped in the same run and no other
-  agent step ran since; otherwise, and in the new run of a retried ticket,
-  it starts from the issue. A self review or publish step whose branch the
+  from where it stopped when that was the agent's last step in the run, or in
+  the run before it when no agent worked in this one yet. Otherwise it starts
+  from the issue. A self review or publish step whose branch the
   agent changed (guidance, review findings, a rebase) runs the checks again
   before it goes on, in `CHECKING`. `Ticket::recheck` remembers that it must,
   so a step that gave its slot back, was unblocked or restarted never pushes

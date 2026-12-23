@@ -371,28 +371,61 @@ impl Job<'_> {
         ))
     }
 
-    /// What the run tells its implement step, on top of the issue. The step
-    /// goes on from where it stopped only when it stopped in this run, no other
-    /// agent step ran since, and what the ticket says it reported is its own.
-    pub(super) fn brief(&self, t: &Task<'_>) -> Result<Brief> {
-        let mut turns = self.svc.store.steps(t.run.id)?;
+    /// The ended steps of a run that an agent worked on, without `except`.
+    fn agent_turns(&self, run: &Run, graph: &Graph, except: i64) -> Result<Vec<StepRun>> {
+        let mut turns = self.svc.store.steps(run.id)?;
         turns.retain(|s| {
-            let node = t.graph.node(&s.node);
-            s.id != t.step.id
+            let node = graph.node(&s.node);
+            s.id != except
+                && s.started_at.is_some()
                 && !s.status.is_active()
                 && node.is_some_and(|n| n.kind.is_agent_turn())
         });
+        Ok(turns)
+    }
+
+    /// The ticket's run before `run`.
+    fn run_before(&self, run: &Run) -> Result<Option<Run>> {
+        let query = crate::db::RunQuery {
+            ticket: Some(run.ticket_id),
+            limit: 2,
+            ..crate::db::RunQuery::default()
+        };
+        let runs = self.svc.store.runs(&query)?.0;
+        Ok(runs.into_iter().find(|r| r.id < run.id))
+    }
+
+    /// Whether the implement step starts from the issue. It goes on from where
+    /// it stopped when it stopped last, in this run or, when no agent worked in
+    /// this one yet, in the run before it, and what the ticket says it reported
+    /// is its own.
+    fn starts_from_issue(&self, t: &Task<'_>) -> Result<bool> {
+        let mut turns = self.agent_turns(t.run, t.graph, t.step.id)?;
+        if turns.is_empty() {
+            let Some(before) = self.run_before(t.run)? else {
+                return Ok(self.ticket.summary.is_some());
+            };
+            // `run_again` logs a graph this build cannot read.
+            let Ok(graph) = crate::lifecycle::run_graph(self.svc, &before) else {
+                return Ok(true);
+            };
+            turns = self.agent_turns(&before, &graph, t.step.id)?;
+        }
         let own = |s: &StepRun| s.node == t.node.id;
         let completed = |s: &StepRun| {
             let kind = s.outcome.as_ref().map(|o| o.kind);
             kind == Some(OutcomeKind::Completed)
         };
         let reported = self.ticket.summary.is_some() || turns.iter().all(own);
-        let first = match turns.last() {
-            // A new run of a ticket that ran before: the report is the old run's.
+        Ok(match turns.last() {
             None => self.ticket.summary.is_some(),
             Some(last) => completed(last) || !own(last) || !reported,
-        };
+        })
+    }
+
+    /// What the run tells its implement step, on top of the issue.
+    pub(super) fn brief(&self, t: &Task<'_>) -> Result<Brief> {
+        let first = self.starts_from_issue(t)?;
         let reports = self.reports(t)?;
         let before = if reports.is_empty() {
             String::new()
@@ -409,14 +442,32 @@ impl Job<'_> {
     }
 
     fn before(&self, t: &Task<'_>) -> Result<String> {
-        let reports = self.reports(t)?;
+        let mut reports = self.reports(t)?;
         if reports.is_empty() {
-            return Ok("Nothing yet: this is the first step of the run.".into());
+            reports = self.nothing_before(t)?;
         }
         if self.ticket.partial_in == Some(t.run.id) {
             return Ok(format!("{reports}\n\n{LEFT_OUT}"));
         }
         Ok(reports)
+    }
+
+    /// What to say when no agent step of the run reported yet: the run may have
+    /// started in the middle, with the work of the run before it.
+    fn nothing_before(&self, t: &Task<'_>) -> Result<String> {
+        let steps = self.svc.store.steps(t.run.id)?;
+        let midway = steps.first().is_some_and(|s| s.node != t.graph.start);
+        Ok(match &self.ticket.summary {
+            Some(said) if midway => format!(
+                "An earlier run did the work so far, and its commits are on the branch. The last \
+                 report on it was:\n\n{}",
+                said.trim()
+            ),
+            _ if midway => {
+                "An earlier run did the work so far: its commits are on the branch.".into()
+            }
+            _ => "Nothing yet: this is the first step of the run.".into(),
+        })
     }
 
     /// What the earlier agent steps of the run reported.
