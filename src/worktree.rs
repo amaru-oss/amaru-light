@@ -105,6 +105,7 @@ impl Workspace {
         self.set_remotes(&mirror, target).await?;
         git(&mirror, &["fetch", "--quiet", "--prune", UPSTREAM_REMOTE]).await?;
         ensure_identity(&mirror).await?;
+        ensure_comment_char(&mirror).await?;
         Ok(mirror)
     }
 
@@ -831,6 +832,22 @@ async fn ensure_identity(mirror: &Path) -> Result<()> {
         let email = "amaru-light@users.noreply.github.com";
         git(mirror, &["config", "user.email", email]).await?;
     }
+    Ok(())
+}
+
+/// Let a commit message have lines that start with `#`, such as the subject
+/// `#12: fix the login`. Git takes them for comments when it cleans a message
+/// up, as `git rebase --continue` does after a conflict: the subject is
+/// dropped, or the commit refused for having no message. A character the
+/// machine's Git configuration already sets stays.
+async fn ensure_comment_char(mirror: &Path) -> Result<()> {
+    // Git 2.45 and later also take it as `core.commentString`.
+    for key in ["core.commentChar", "core.commentString"] {
+        if git(mirror, &["config", key]).await.is_ok() {
+            return Ok(());
+        }
+    }
+    git(mirror, &["config", "core.commentChar", ";"]).await?;
     Ok(())
 }
 
