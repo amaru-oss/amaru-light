@@ -200,10 +200,17 @@ fn status_code(output: &str) -> Option<u16> {
 }
 
 /// The status in what `gh` says of a refused call: `gh: Not Found (HTTP 404)`,
-/// or `gh: HTTP 502` when GitHub gave no message.
+/// or `gh: HTTP 502` when GitHub gave no message. The message may take several
+/// lines, and a hint may follow it.
 fn told_status(stderr: &str) -> Option<u16> {
-    let (_, rest) = stderr.rsplit_once("HTTP ")?;
-    rest.get(..3)?.parse().ok()
+    stderr.lines().rev().find_map(|line| {
+        let line = line.trim_end();
+        let status = line.strip_prefix("gh: HTTP ").or_else(|| {
+            let (_, status) = line.strip_suffix(')')?.rsplit_once("(HTTP ")?;
+            Some(status)
+        })?;
+        status.parse().ok()
+    })
 }
 
 /// Split `gh api --include` output into its `ETag` header, if any, and the
