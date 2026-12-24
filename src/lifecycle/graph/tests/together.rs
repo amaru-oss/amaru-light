@@ -96,6 +96,42 @@ async fn a_merge_the_run_does_not_take_is_seen_at_the_next_poll() {
     assert_eq!(last_run(&fake, &ticket).status, RunStatus::Succeeded);
 }
 
+/// The steps after the review that take no time are part of the run's history.
+#[tokio::test]
+async fn a_merge_records_the_way_to_the_end() {
+    let fake = Fake::new("").await;
+    let ticket = fake.drive(fake.claim(1).await).await;
+    fake.forge.merge().await;
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let names = names(&fake, &last_run(&fake, &ticket));
+    assert!(
+        names.ends_with(&["await_review", "review_result", "merged"].map(str::to_owned)),
+        "{names:?}"
+    );
+}
+
+/// The first job ends the run of a workflow with nothing to do, and its ticket.
+#[tokio::test]
+async fn a_workflow_that_ends_at_once_runs_once() {
+    let ends = [
+        ("success", RunStatus::Succeeded, State::Done),
+        ("failure", RunStatus::Failed, State::Blocked),
+        ("cancelled", RunStatus::Cancelled, State::Cancelled),
+    ];
+    for (result, status, state) in ends {
+        let fake = Fake::new("").await;
+        let flow = json!({ "start": "end", "nodes": [end("end", result)], "edges": [] });
+        let ticket = run_flow(&fake, &flow).await;
+        assert_eq!(ticket.state, state, "{:?}", ticket.reason);
+        let ticket = fake.drive(ticket).await;
+        assert_eq!(ticket.state, state);
+        let runs = runs(&fake, &ticket);
+        assert_eq!(runs.len(), 1, "{result}");
+        assert_eq!(runs[0].status, status);
+        assert_eq!(steps(&fake, &runs[0]), [("end".into(), StepStatus::Done)]);
+    }
+}
+
 #[tokio::test]
 async fn a_step_does_not_end_without_the_request_that_follows() {
     let fake = Fake::new("").await;
