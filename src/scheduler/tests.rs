@@ -348,7 +348,7 @@ async fn retry_clears_error_backoff_via_the_retries_channel() {
     assert!(scheduler.resting(ticket.id));
     std::fs::remove_file(fake.dir.path().join("agent/fail")).unwrap();
     // The retry action signals via the shared retries set.
-    crate::actions::retry(&fake.svc, ticket.id).unwrap();
+    crate::actions::retry(&fake.svc, ticket.id).await.unwrap();
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }

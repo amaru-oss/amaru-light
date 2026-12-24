@@ -93,7 +93,9 @@ impl Job<'_> {
             .forge
             .prs_for_issue(&self.ticket.repo, &issue)
             .await?;
-        Ok(prs.into_iter().find(|pr| pr.open))
+        // Not the one a retried ticket opened itself.
+        let own = self.ticket.pr_number;
+        Ok(prs.into_iter().find(|pr| pr.open && Some(pr.number) != own))
     }
 
     /// Adopt an open pull request that already addresses the issue, the way
@@ -320,7 +322,13 @@ impl Job<'_> {
         Ok(())
     }
 
+    /// The branch the ticket works on, named after its issue. A ticket that
+    /// opened a pull request goes on on that one's, whatever the issue is called
+    /// by now.
     fn branch_name(&self) -> String {
+        if let (Some(_), Some(own)) = (self.ticket.pr_number, &self.ticket.branch) {
+            return own.clone();
+        }
         format!(
             "{}{}-{}",
             self.project.branch_prefix,
