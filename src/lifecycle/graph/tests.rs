@@ -804,7 +804,7 @@ async fn retrying_a_cancelled_workflow_ticket_starts_a_new_run() {
     let fake = Fake::new("").await;
     let ticket = run_flow(&fake, &approve_then_b()).await;
     let run = last_run(&fake, &ticket);
-    actions::cancel(&fake.svc, ticket.id).unwrap();
+    actions::cancel(&fake.svc, ticket.id).await.unwrap();
     let retried = actions::retry(&fake.svc, ticket.id).unwrap();
     let ticket = fake.drive(retried).await;
     assert_ne!(last_run(&fake, &ticket).id, run.id);
