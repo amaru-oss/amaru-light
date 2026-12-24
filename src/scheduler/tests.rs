@@ -156,6 +156,34 @@ async fn removing_the_blocked_label_resumes_and_closing_cancels() {
     assert!(!worktree.exists());
 }
 
+/// The agent says that its pull request leaves part of issue 1 out, so merging
+/// it does not close the issue, which keeps its label.
+#[tokio::test]
+async fn an_issue_a_merged_pull_request_leaves_open_is_not_claimed_again() {
+    let fake = Fake::new("").await;
+    let partial = r#"{"status":"done","summary":"The first half","complete":false}"#;
+    std::fs::write(fake.dir.path().join("agent/block"), partial).unwrap();
+    fake.forge
+        .update_issue(1, |i| i.labels = vec!["amaru".into()]);
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    fake.forge.merge().await;
+    settle(&scheduler).await;
+    assert!(fake.forge.lookup(1).open, "the premise: it stays open");
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Done)]);
+
+    // A person who takes the label off and puts it on again asks for more.
+    let label = |labels: Vec<String>| fake.forge.update_issue(1, |i| i.labels = labels);
+    fake.forge.state().unlisted = vec![1];
+    label(Vec::new());
+    settle(&scheduler).await;
+    fake.forge.state().unlisted.clear();
+    label(vec!["amaru".into()]);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake).len(), 2, "{:?}", states(&fake));
+}
+
 #[tokio::test]
 async fn merging_the_pull_request_closes_the_issue_and_finishes_the_ticket() {
     let fake = Fake::new("").await;
@@ -1322,6 +1350,44 @@ async fn a_milestone_does_not_claim_a_cancelled_issue_again() {
     cancelled_in_review(&fake, &scheduler).await;
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Cancelled)]);
+}
+
+#[tokio::test]
+async fn a_milestone_claims_an_issue_reopened_after_its_merge() {
+    let fake = Fake::new("").await;
+    fake.forge
+        .update_issue(1, |i| i.milestone = Some("1.0".into()));
+    let intake = Intake::Milestone {
+        repo: "me/app".into(),
+        milestone: "1.0".into(),
+    };
+    let scheduler = scheduler(&fake, intake);
+    settle(&scheduler).await;
+    fake.forge.merge().await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Done)]);
+    fake.forge.update_issue(1, |i| i.open = true);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake).len(), 2, "{:?}", states(&fake));
+}
+
+/// A milestone run would read an issue outside the milestone at every poll.
+#[tokio::test]
+async fn a_milestone_leaves_the_holds_of_others_alone() {
+    let fake = Fake::new("").await;
+    cancelled_in_review(&fake, &scheduler(&fake, Intake::Autonomous)).await;
+    fake.forge.update_issue(1, |i| i.open = false);
+    let kind = fake.svc.settings.projects[0].provider().kind();
+    let held = || fake.svc.store.is_held("me/app", &kind, 1).unwrap();
+    let intake = Intake::Milestone {
+        repo: "me/app".into(),
+        milestone: "1.0".into(),
+    };
+    settle(&scheduler(&fake, intake)).await;
+    assert!(held());
+    settle(&scheduler(&fake, Intake::Autonomous)).await;
+    assert!(!held());
 }
 
 /// Leave `line-7` open on the guard of `ticket`, as a round that did not

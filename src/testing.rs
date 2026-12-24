@@ -446,7 +446,7 @@ impl FakeForge {
         state.issues.retain(|i| i.number != number);
         state.issues.push(issue);
     }
-    fn lookup(&self, number: u64) -> Issue {
+    pub fn lookup(&self, number: u64) -> Issue {
         let known = self
             .state()
             .issues

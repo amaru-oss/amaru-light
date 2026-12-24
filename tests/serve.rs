@@ -409,6 +409,36 @@ async fn takes_a_labelled_issue_to_a_merged_pull_request() {
     check_invariants(&world);
 }
 
+/// The pull request does part of the issue, so merging it leaves the issue open
+/// with its label on. The bot does not start over, until a person takes the
+/// label off and puts it on again.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_partly_done_issue_is_not_claimed_again_after_the_merge() {
+    let mut world = World::new(&DEFAULT).await;
+    let half = json!({"status": "done", "summary": "The first half", "complete": false,
+        "files": ["feature.txt"]});
+    let first = json!({ "when": "implement", "files": { "feature.txt": "half\n" },
+        "result": half });
+    let second = json!({ "when": "implement", "files": { "feature.txt": "all\n" } });
+    world.scenario(&json!({ "turns": [first, second] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = ticket["pr_number"].as_u64().unwrap();
+    world.hub.merge("me/app", pr).await.unwrap();
+    world.wait_for(number, "DONE").await;
+    assert!(world.hub.item("me/app", number).unwrap().open);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(world.tickets().await.len(), 1);
+
+    world.hub.remove_label("me/app", number, "amaru").unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    world.hub.add_label("me/app", number, "amaru").unwrap();
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(world.tickets().await.len(), 2);
+    // Two tickets of one issue announce themselves on it twice.
+    world.hub.check_no_unknown().unwrap();
+}
+
 /// The agent answers a review without changing anything: the checks passed on
 /// that commit already, and do not run again.
 #[tokio::test]

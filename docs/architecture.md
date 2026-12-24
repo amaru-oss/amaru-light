@@ -515,14 +515,17 @@ unrelated GitHub issue. Adopting a pull request directly (a PR reference in
 the claim dialog or on the CLI) stays a GitHub-only feature: for a Jira or
 `tickets_from` project the preview and the claim both refuse it.
 
-An issue whose ticket the operator cancelled keeps its label, but is held:
+An issue whose ticket the operator cancelled, or whose pull request merged
+without closing it, keeps its label, but is held:
 neither the `Autonomous` nor the `Milestone` intake claims it again
-(`Store::cancel`, `Store::is_held`), so the ticket can still be retried or
+(`Store::cancel`, `Store::hold`, `Store::is_held`), so work that is already
+merged is not done twice, and a cancelled ticket can still be retried or
 guided, which ends the hold, and a person can claim the issue anew. The hold
-also ends when a poll of the `Autonomous` intake finds that the issue left it
-(closed, or without the labels and assignee that select it), and takes the
+also ends when a poll finds that the issue left the intake (closed, or, for
+the `Autonomous` intake, without the labels and assignee that select it), and takes the
 labels the ticket had put on it off: putting the label on again after that gets
-it claimed. A label taken off and put back between two polls goes
+it claimed. The `Milestone` intake looks only at the issues a milestone run
+claimed, with one request a poll for each that is not in its list. A label taken off and put back between two polls goes
 unnoticed. A ticket cancelled another way, as when its pull request is closed,
 does not hold its issue.
 
