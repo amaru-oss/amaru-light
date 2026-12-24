@@ -255,6 +255,10 @@ mod tests {
                     "PATH".to_owned(),
                     format!("{}:/usr/bin:/bin", dir.join(".local/bin").display()),
                 ),
+                // Shadow any NPM_CONFIG_PREFIX the daemon's own environment
+                // exports, so these tests see the home prefix, not the host's.
+                ("NPM_CONFIG_PREFIX".to_owned(), String::new()),
+                ("npm_config_prefix".to_owned(), String::new()),
             ]),
             login: None,
             login_with_key: None,
