@@ -60,7 +60,9 @@ lifecycle, one ticket at a time.
    file the branch changes that is not listed (`prompts/scope.md`), at most
    twice per push, then takes out what is left itself with a commit "Leave
    out files unrelated to the change", unless no file of the branch is
-   listed. A branch that changed on the way goes through the checks again.
+   listed. Only a turn in which the agent answered counts. A new file taken
+   out leaves the worktree too, so that the checks, which a branch that
+   changed on the way goes through again, do not pass because of it.
 
 ## Components
 

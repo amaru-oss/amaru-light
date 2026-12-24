@@ -2211,6 +2211,8 @@ async fn amaru_takes_out_what_the_agent_leaves_on_the_branch() {
     let files = pushed_files(&fake, "amaru/1-add-a-feature").await;
     assert!(files.contains("feature.txt"), "{files}");
     assert!(!files.contains("notes.md"), "{files}");
+    let worktree = ticket.worktree.unwrap();
+    assert!(!worktree.join("notes.md").exists(), "the checks saw it");
     let log = fake
         .upstream_git(&["log", "--format=%s", "amaru/1-add-a-feature"])
         .await
@@ -2219,6 +2221,26 @@ async fn amaru_takes_out_what_the_agent_leaves_on_the_branch() {
         log.contains("Leave out files unrelated to the change"),
         "{log}"
     );
+}
+
+/// A turn that fails, as at a usage limit, says nothing about the files.
+#[tokio::test]
+async fn a_failed_turn_about_the_files_does_not_count() {
+    let fake = Fake::new("").await;
+    for name in ["stray", "stubborn-stray", "fail-scope"] {
+        std::fs::write(fake.dir.path().join("agent").join(name), "").unwrap();
+    }
+    let ticket = fake.claim(1).await;
+    let id = ticket.id;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    Box::pin(job.drive()).await.unwrap_err();
+    drop(job);
+    let ticket = fake.svc.store.get(id).unwrap().unwrap();
+    assert_eq!(ticket.scope.turns, 0);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let about = |p: &&String| p.contains("must hold only your change");
+    assert_eq!(fake.prompts().iter().filter(about).count(), 3);
 }
 
 #[tokio::test]

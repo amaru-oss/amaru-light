@@ -477,8 +477,8 @@ async fn leaves_files_out_of_the_branch() {
     assert!(leave("fix.txt").await);
     assert!(ws.changed(&wt, "upstream/main").await.unwrap().is_empty());
     assert!(
-        wt.join("fix.txt").exists(),
-        "a new file stays in the worktree"
+        !wt.join("fix.txt").exists(),
+        "the checks would see a file that is not pushed"
     );
     assert!(!leave("fix.txt").await);
 }
@@ -847,4 +847,40 @@ async fn names_a_parent_that_conflicts_with_the_base_alone() {
         .await
         .unwrap();
     assert_eq!(merged, Merged::Conflict(vec![1]));
+}
+
+/// A file's name is not a pattern that takes other files with it.
+#[tokio::test]
+async fn leaves_out_only_the_file_named_like_a_pattern() {
+    let Fixture {
+        dir: _d,
+        ws,
+        target,
+    } = fixture().await;
+    let wt = new_branch(&ws, &target).await;
+    for name in ["*.txt", "feature.txt"] {
+        std::fs::write(wt.join(name), "new\n").unwrap();
+    }
+    commit_everything(&ws, &wt, "feature").await;
+    let files = ["*.txt".to_owned()];
+    ws.leave_out(&wt, "upstream/main", &files, "out")
+        .await
+        .unwrap();
+    assert!(wt.join("feature.txt").exists() && !wt.join("*.txt").exists());
+    let changed = ws.changed(&wt, "upstream/main").await.unwrap();
+    assert_eq!(changed, ["feature.txt"]);
+
+    // The same for a file that goes back to how the base has it.
+    git(&wt, &["reset", "-q", "--hard", "HEAD~1"])
+        .await
+        .unwrap();
+    git(&wt, &["branch", "-f", "base"]).await.unwrap();
+    for name in ["*.txt", "feature.txt"] {
+        std::fs::write(wt.join(name), "changed\n").unwrap();
+    }
+    commit_everything(&ws, &wt, "change both").await;
+    ws.leave_out(&wt, "base", &files, "out").await.unwrap();
+    assert_eq!(ws.changed(&wt, "base").await.unwrap(), ["feature.txt"]);
+    let feature = std::fs::read_to_string(wt.join("feature.txt")).unwrap();
+    assert_eq!(feature, "changed\n");
 }
