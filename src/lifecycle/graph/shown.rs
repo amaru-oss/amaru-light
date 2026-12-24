@@ -1,6 +1,6 @@
-//! The state a ticket's run says it is in, to compare with the state stored on
-//! the ticket. Both record how far the work got; the stored one is what counts
-//! today.
+//! The state a ticket's run says it is in. The run records how far the work got:
+//! whoever moves it on saves the ticket in the state that follows ([`go_on`]).
+//! The stored state is what the scheduler and the page read.
 
 use super::{human, mirror, run_graph};
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
     },
 };
 use anyhow::Result;
+use serde_json::{Value, json};
 
 /// What a system step does now. A step that waits for the review publishes
 /// the branch first when its base moved (`Ticket::refresh`).
@@ -63,28 +64,90 @@ fn before_the_steps(ticket: &Ticket) -> bool {
 }
 
 /// An active run as the store has it.
-struct Active<'a> {
-    graph: &'a Graph,
-    steps: &'a [StepRun],
-    open: &'a [Intervention],
+struct Active {
+    graph: Graph,
+    steps: Vec<StepRun>,
+    open: Vec<Intervention>,
 }
 
-/// The state an active run puts its ticket in: that of the step at work or
-/// next, else a review it waits for, else a person it waits for. None when
-/// nothing of that is there.
-fn active_state(svc: &Services, ticket: &Ticket, run: &Active<'_>) -> Result<Option<State>> {
-    let working = run.steps.iter().find(|s| s.status == StepStatus::Running);
-    let node = working.map(|s| s.node.clone()).or_else(|| {
-        let planned = super::plan_steps(run.steps);
-        plan::eligible(&planned).first().map(|s| s.node.clone())
-    });
-    // A review step whose base moved has to publish first.
-    let waits = || super::reviewing(run.graph, run.steps, run.open).map(|s| s.node.clone());
-    if let Some(node) = node.or_else(waits) {
-        let node = run.graph.node(&node);
-        return node.map(|n| step_state(svc, ticket, n)).transpose();
+impl Active {
+    fn read(svc: &Services, run: &Run) -> Result<Self> {
+        // The run knows whether it has open requests; most idle ones have none.
+        let open = if run.waiting {
+            svc.store.interventions(None, Some(run.id), true)?
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            graph: run_graph(svc, run)?,
+            steps: svc.store.steps(run.id)?,
+            open,
+        })
     }
-    Ok((!run.open.is_empty()).then_some(State::Blocked))
+
+    /// The state of the step at work or next; none when nothing is ready to run.
+    fn at_work(&self, svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
+        let working = self.steps.iter().find(|s| s.status == StepStatus::Running);
+        let planned = super::plan_steps(&self.steps);
+        let Some(step) = working
+            .map(StepRun::plan)
+            .or_else(|| plan::eligible(&planned).first().map(|s| (*s).clone()))
+        else {
+            return Ok(None);
+        };
+        // It only has to be settled, whatever it did.
+        if step.outcome.is_some() {
+            return Ok(Some(State::Implementing));
+        }
+        let node = self.graph.node(&step.node);
+        node.map(|n| step_state(svc, ticket, n)).transpose()
+    }
+
+    /// The state of the review the run waits for. A review step whose base moved
+    /// has to publish first.
+    fn in_review(&self, svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
+        super::reviewing(&self.graph, &self.steps, &self.open)
+            .and_then(|s| self.graph.node(&s.node))
+            .map(|n| step_state(svc, ticket, n))
+            .transpose()
+    }
+}
+
+/// The state a ticket goes on in now that its run moved. None when the run does
+/// not say: the ticket has no active run, no step of it has started, the run
+/// waits for a person, or for a job to begin a review wait. The next job
+/// settles those.
+fn next_state(svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
+    if before_the_steps(ticket) {
+        return Ok(None);
+    }
+    let Some(run) = svc.store.active_run(ticket.id)? else {
+        return Ok(None);
+    };
+    let run = Active::read(svc, &run)?;
+    match run.at_work(svc, ticket)? {
+        Some(state) => Ok(Some(state).filter(|s| s.needs_slot())),
+        None => run.in_review(svc, ticket),
+    }
+}
+
+/// Save a ticket that goes on: `move_run` moves its run, and the run says in
+/// which state (see [`next_state`]; the ticket's own stands when it does not). The
+/// event `kind` gets that state as `to`. All is saved or nothing is.
+pub fn go_on(
+    svc: &Services,
+    ticket: &mut Ticket,
+    (kind, mut payload): (&str, Value),
+    move_run: impl FnOnce(&Ticket) -> Result<()>,
+) -> Result<()> {
+    svc.store.together(|| {
+        move_run(ticket)?;
+        if let Some(state) = next_state(svc, ticket)? {
+            ticket.state = state;
+        }
+        payload["to"] = json!(ticket.state);
+        svc.store.save_with_event(ticket, None, kind, &payload)
+    })
 }
 
 /// The state a run that ended with `status` leaves its ticket in; none while it
@@ -113,9 +176,12 @@ fn latest_run(svc: &Services, ticket: i64) -> Result<Option<Run>> {
     Ok(svc.store.runs(&query)?.0.pop())
 }
 
-/// The state the ticket's latest run says the ticket is in; none when the
-/// ticket has no run, or is where its run says nothing.
+/// The state the ticket's latest run says the ticket is in; none when it says
+/// nothing about that. A ticket may be blocked for a reason of its own, whatever
+/// its run was doing, and one that a person took up again after its run ended
+/// gets a new run from its next job.
 fn run_state(svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
+    let stopped = ticket.state == State::Blocked;
     if before_the_steps(ticket) {
         return Ok(None);
     }
@@ -123,20 +189,18 @@ fn run_state(svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
         return Ok(None);
     };
     if !run.status.is_active() {
-        return Ok(left_by(run.status, human::rejected(svc, &run)?));
+        let left = left_by(run.status, human::rejected(svc, &run)?);
+        return Ok(left.filter(|_| !ticket.state.needs_slot()));
     }
-    // The run knows whether it has open requests; most idle ones have none.
-    let open = if run.waiting {
-        svc.store.interventions(None, Some(run.id), true)?
-    } else {
-        Vec::new()
+    if stopped {
+        return Ok(None);
+    }
+    let active = Active::read(svc, &run)?;
+    let state = match active.at_work(svc, ticket)? {
+        Some(state) => Some(state),
+        None => active.in_review(svc, ticket)?,
     };
-    let active = Active {
-        graph: &run_graph(svc, &run)?,
-        steps: &svc.store.steps(run.id)?,
-        open: &open,
-    };
-    active_state(svc, ticket, &active)
+    Ok(state.or_else(|| (!active.open.is_empty()).then_some(State::Blocked)))
 }
 
 /// The state the ticket's run says it is in, when that is not the one stored

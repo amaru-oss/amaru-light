@@ -2,7 +2,7 @@
 
 use crate::{
     app::{ParsedRef, RefHint, parse_reference},
-    db::{AgentScope, Note},
+    db::AgentScope,
     forge::Issue,
     lifecycle::{BLOCKED_LABEL, ReviewEnd, Services, effort_assessed, unblock},
     settings::{Level, ProjectSettings},
@@ -594,9 +594,8 @@ async fn reopen(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
 /// Save a blocked ticket as going on, together with its run.
 fn save_reopened(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     unblock(ticket);
-    let unblocked = serde_json::json!({ "to": ticket.state });
-    let note = Note::of("UNBLOCKED", &unblocked);
-    svc.store.save_with(ticket, Some(&note), |t| {
+    let unblocked = ("UNBLOCKED", serde_json::json!({}));
+    crate::lifecycle::go_on(svc, ticket, unblocked, |t| {
         crate::lifecycle::resume_run(svc, t)
     })
 }
@@ -811,11 +810,10 @@ fn save_published(
         // The agent did not say that this work is ready.
         ticket.recheck = crate::ticket::Owed::Due;
     }
-    svc.store.save_with(ticket, None, |t| {
+    crate::lifecycle::go_on(svc, ticket, ("PUBLISH", published), |t| {
         if let Some(taken) = taken {
             taken.save(svc, by)?;
         }
-        svc.store.event(t.id, "PUBLISH", &published)?;
         crate::lifecycle::resume_run(svc, t)
     })
 }

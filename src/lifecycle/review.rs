@@ -8,7 +8,7 @@ use crate::{
     ticket::{Owed, ReviewRound, State, Ticket},
 };
 use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// Feedback the agent should act on: from an allowed reviewer or a failing
 /// check, and not handled before. With `review.resolve_threads` on, a line
@@ -258,18 +258,6 @@ async fn acknowledge(
     }
 }
 
-/// Save a ticket whose review wait is over, and tell its run so.
-fn save_off_review(
-    svc: &Services,
-    ticket: &mut Ticket,
-    end: ReviewEnd,
-    payload: &Value,
-) -> Result<()> {
-    let note = Note::of("STATE", payload);
-    svc.store
-        .save_with(ticket, Some(&note), |t| super::end_review(svc, t, end))
-}
-
 /// Mark a ticket whose pull request merged as done, delete its branch from
 /// the remote when the project says so, and let it go. `head` is the pull
 /// request's head commit when it merged: the branch is deleted only while it
@@ -431,7 +419,10 @@ async fn cancel_closed(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.state = State::Cancelled;
     let why = "pull request closed";
     let to = json!({ "from": State::AwaitingReview, "to": State::Cancelled, "why": why });
-    save_off_review(svc, ticket, ReviewEnd::Closed, &to)?;
+    svc.store
+        .save_with(ticket, Some(&Note::of("STATE", &to)), |t| {
+            super::end_review(svc, t, ReviewEnd::Closed)
+        })?;
     // Nothing targets the integration branch any more: it goes.
     if super::stack::drop_integration(svc, ticket).await {
         svc.store.save(ticket)?;
@@ -475,8 +466,8 @@ fn republish_stacked(svc: &Services, ticket: &mut Ticket) -> Result<()> {
         ticket.refresh = Owed::Due;
     }
     ticket.state = State::Publishing;
-    let to = json!({ "from": State::AwaitingReview, "to": State::Publishing });
-    svc.store.save_with_event(ticket, None, "STATE", &to)
+    let state = ("STATE", json!({ "from": State::AwaitingReview }));
+    super::go_on(svc, ticket, state, |_| Ok(()))
 }
 
 /// Start a review round when new, actionable feedback is waiting; block the
@@ -633,8 +624,9 @@ async fn fetched_tip(
 
 fn start_addressing(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.state = State::AddressingReview;
-    let to = json!({ "to": State::AddressingReview });
-    save_off_review(svc, ticket, ReviewEnd::Changes, &to)
+    super::go_on(svc, ticket, ("STATE", json!({})), |t| {
+        super::end_review(svc, t, ReviewEnd::Changes)
+    })
 }
 
 impl Job<'_> {

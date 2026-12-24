@@ -2,11 +2,11 @@
 
 use super::{Scheduler, has_label, lock, log};
 use crate::{
-    db::{CommentCursor, Note},
+    db::CommentCursor,
     forge::IssueComment,
     lifecycle::{
         BLOCKED_LABEL, ReviewEnd, disagreement, drop_integration, drop_unused_integration,
-        end_review, finish, label_blocked, poll_review, resume_run, stack_conflict_holds,
+        end_review, finish, go_on, label_blocked, poll_review, resume_run, stack_conflict_holds,
         try_label, unblock, waiting_for, waits_on_page,
     },
     settings::Retention,
@@ -18,9 +18,9 @@ use chrono::{DateTime, Utc};
 impl Scheduler {
     /// The line to log about an idle ticket whose workflow run says it is in another
     /// state than the stored one, or cannot be read. Only what two polls in a row
-    /// find is logged, and once: an answer from the page saves the run and the
-    /// ticket one after the other. The stored state is what counts: this only shows
-    /// where the two records drift apart. Reads the store only.
+    /// find is logged, and once: a job may have ended between two reads. The stored
+    /// state follows from the run, so a line about a ticket whose next job is not
+    /// held up is a bug. Reads the store only.
     pub(super) fn compare(&self, id: i64) -> Option<String> {
         let found = if self.is_running(id) {
             None
@@ -145,8 +145,8 @@ impl Scheduler {
         }
         unblock(&mut ticket);
         log(&format!("{} unblocked", ticket.reference()));
-        svc.store
-            .save_with(&mut ticket, None, |t| resume_run(&svc, t))
+        let unblocked = ("UNBLOCKED", serde_json::json!({ "by": "label" }));
+        go_on(&svc, &mut ticket, unblocked, |t| resume_run(&svc, t))
     }
 
     /// Whether the daemon stopped, or the store failed, between saving the
@@ -339,14 +339,16 @@ impl Scheduler {
     /// Wake a ticket that waits for review because the operator has guidance
     /// for its agent: it runs the guidance turn and the checks, and pushes.
     fn take_guidance(&self, mut ticket: Ticket) -> Result<()> {
-        ticket.state = State::Checking;
         log(&format!("{}: guidance for the agent", ticket.reference()));
-        let payload = serde_json::json!({ "from": State::AwaitingReview, "to": State::Checking });
+        ticket.state = State::AddressingReview;
+        let state = (
+            "STATE",
+            serde_json::json!({ "from": State::AwaitingReview }),
+        );
         let svc = self.svc();
-        svc.store
-            .save_with(&mut ticket, Some(&Note::of("STATE", &payload)), |t| {
-                end_review(&svc, t, ReviewEnd::Changes)
-            })
+        go_on(&svc, &mut ticket, state, |t| {
+            end_review(&svc, t, ReviewEnd::Changes)
+        })
     }
 
     /// Stop a running ticket that was cancelled, whose agent has new

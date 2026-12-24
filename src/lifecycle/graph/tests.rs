@@ -3798,13 +3798,7 @@ async fn a_ticket_on_two_parents_rebuilds_its_integration_branch_during_the_revi
     assert_eq!(fake.forge.state().prs.last().unwrap().base, base);
 }
 
-// Where a ticket and its run disagree today. Each of these goes away when what
-// it describes is recorded on the run.
-
-/// The state the ticket's run says it is in, when that is not the stored one.
-fn said(fake: &Fake, ticket: &Ticket) -> Option<State> {
-    disagreement(&fake.svc, ticket).unwrap()
-}
+// The state a ticket is stored in is the one its run says.
 
 #[tokio::test]
 async fn an_unblocked_ticket_agrees_with_its_run_before_a_job_takes_it() {
@@ -3824,45 +3818,40 @@ async fn an_unblocked_ticket_agrees_with_its_run_before_a_job_takes_it() {
     assert_eq!(ticket.state, State::AwaitingReview);
 }
 
+/// The reason to stop is the ticket's own: its run was only waiting.
 #[tokio::test]
-async fn a_ticket_blocked_outside_its_run_disagrees_with_it() {
+async fn a_ticket_blocked_outside_its_run_goes_back_to_what_the_run_does() {
     let fake = Fake::new("").await;
     let ticket = fake.drive(fake.claim(1).await).await;
     assert_eq!(ticket.state, State::AwaitingReview);
     let mut job = Job::new(&fake.svc, ticket, None).unwrap();
     job.fail(&anyhow::anyhow!("GitHub is down")).await.unwrap();
-    let ticket = job.into_ticket();
+    let mut ticket = job.into_ticket();
     assert_eq!(ticket.state, State::Blocked);
-    assert_eq!(said(&fake, &ticket), Some(State::AwaitingReview));
-}
-
-#[tokio::test]
-async fn a_reopened_ticket_disagrees_with_its_ended_run() {
-    let fake = Fake::new("").await;
-    let ticket = fake.drive(fake.claim(1).await).await;
-    let ticket = actions::cancel(&fake.svc, ticket.id).await.unwrap();
     fake.agrees(&ticket);
-    let ticket = actions::guide(&fake.svc, ticket.id, "Rename it", "me")
-        .await
-        .unwrap();
-    assert_eq!(ticket.state, State::AddressingReview);
-    assert_eq!(said(&fake, &ticket), Some(State::Cancelled));
+    fake.unblock(&mut ticket);
+    assert_eq!(ticket.state, State::AwaitingReview);
+    fake.agrees(&ticket);
 }
 
+/// The feedback leads to the end of the workflow, which only a job settles.
 #[tokio::test]
-async fn a_step_ready_beside_a_review_wait_disagrees_with_the_ticket() {
+async fn feedback_that_ends_the_run_gets_a_job() {
     let fake = Fake::new("").await;
-    let beside = [approval("approve"), agent("b", &json!({}))];
-    let (_, ticket) = Box::pin(stacked_beside(&fake, &beside)).await;
-    let request = open_request(&fake, &last_run(&fake, &ticket));
-    answer(&fake.svc, request.id, &json!({"approved": true}), "me")
-        .await
-        .unwrap();
-    // No job takes the ticket while it is stored as waiting for its review.
-    let ticket = stored(&fake, ticket.id);
-    assert_eq!(ticket.state, State::AwaitingReview);
-    assert!(!ticket.state.needs_slot());
-    assert_eq!(said(&fake, &ticket), Some(State::Implementing));
+    let nodes = vec![
+        system("implement"),
+        system("publish"),
+        system("await_review"),
+    ];
+    let id = publish(&fake, &chain(nodes));
+    map(&fake, "", &id);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert!(ticket.state.needs_slot(), "{}", ticket.state);
+    fake.agrees(&ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done);
 }
 
 #[tokio::test]

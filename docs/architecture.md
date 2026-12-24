@@ -807,20 +807,22 @@ at publish rather than failing a run into the default branch.
   maps to that workflow (`src/scheduler/intake.rs`). In a workflow that also
   changes code, the `analyze` step has a session of its own and leaves the
   ticket's report on the change alone.
-- **Two records of progress.** The ticket stores a state and its run stores
-  its steps, and both say how far the work got. An answer, a cancel, what
-  happens to the pull request and an operator's publish change both in one
-  transaction (`Store::save_with`); a job still saves a step's end before the
-  ticket's next state. The stored state is the one
-  that counts. At each poll the daemon calculates the state from the run of
-  each idle, unfinished ticket (`src/lifecycle/graph/shown.rs`) and logs once
-  when two polls in a row find that the two differ:
-  `stored as BLOCKED, but its workflow run says AWAITING_REVIEW`. That is
-  expected after a person reopens a ticket, or unblocks one whose run ended,
-  until its job starts,
-  when a ticket was blocked outside its steps, by an error or by a review that
-  makes no headway, and when a person answers a request beside a review wait:
-  the step after it is ready, but no job takes a ticket that waits for review.
+- **The run records the progress.** Its steps and open requests say how far the
+  work got, and the ticket's state follows from them
+  (`src/lifecycle/graph/shown.rs`). It is stored on the ticket for the
+  scheduler and the page. A job moves the ticket to the state of the step it
+  runs. Whoever else moves the run (an answer, an unblock, a publish,
+  guidance or feedback during a review) saves the ticket in the state the
+  run then says, in one transaction (`go_on`), and a merge or a cancel ends
+  both. The run says nothing about a ticket before its first step, one
+  blocked for a reason of its own (an error, or a review that makes no
+  headway), and one a person took up again after its run ended, until its
+  next job starts a new run. At each poll the daemon calculates the state of
+  each idle, unfinished ticket again, and logs once when two polls in a row
+  find another one than is stored: a line like
+  `stored as BLOCKED, but its workflow run says DONE` is a
+  bug, unless the ticket's next job is only held up, as when its agent is not
+  signed in.
 - **Built-in workflows follow the build.** One whose id a person's workflow
   already has is left out. When it starts, the daemon
   compares each built-in workflow's newest published version with its own
