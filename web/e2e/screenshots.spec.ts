@@ -12,6 +12,7 @@ const SCREENS: Screen[] = [
   { name: 'ticket', path: '/#/tickets/1' },
   // Blocked until a workflow approval is answered on the page.
   { name: 'ticket-approval', path: '/#/tickets/6' },
+  { name: 'ticket-feedback', path: '/#/tickets/7', setup: findCutFeedback },
   { name: 'projects', path: '/#/projects' },
   { name: 'project', path: '/#/projects/acme/widgets' },
   { name: 'workflows', path: '/#/projects/acme/widgets/workflows' },
@@ -165,6 +166,11 @@ async function openClaimDialog(page: Page, reference: string) {
 async function openImplementStep(page: Page) {
   await page.locator('.react-flow__node[data-id="fix"]').click()
   await page.getByRole('textbox', { name: 'Scope' }).waitFor()
+}
+
+/** Only the comments that do not fit offer to show the rest, code included. */
+async function findCutFeedback(page: Page) {
+  await expect(page.getByRole('button', { name: 'Show all' })).toHaveCount(2)
 }
 
 /** Open the dialog that maps labels to workflows, with a new row. */
