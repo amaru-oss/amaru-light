@@ -586,18 +586,28 @@ fn refuse_page_wait(svc: &Services, id: i64) -> Result<()> {
 }
 
 async fn reopen(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
-    unblock(&mut ticket);
+    save_reopened(svc, &mut ticket)?;
+    after_reopening(svc, &ticket).await;
+    Ok(ticket)
+}
+
+/// Save a blocked ticket as going on, together with its run.
+fn save_reopened(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    unblock(ticket);
     let unblocked = serde_json::json!({ "to": ticket.state });
     let note = Note::of("UNBLOCKED", &unblocked);
-    svc.store.save_with(&mut ticket, Some(&note), |t| {
+    svc.store.save_with(ticket, Some(&note), |t| {
         crate::lifecycle::resume_run(svc, t)
-    })?;
-    // Saved first: a save refused as a conflict leaves the label, which
-    // keeps the ticket blocked. A label left behind after the save must not
-    // stop a person from unblocking.
-    crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
+    })
+}
+
+/// Take the blocked label off a ticket saved as going on, and wake the daemon.
+/// Only once it is saved: a save refused as a conflict leaves the label, which
+/// keeps the ticket blocked. A label left behind after the save must not stop
+/// a person from unblocking.
+async fn after_reopening(svc: &Services, ticket: &Ticket) {
+    crate::lifecycle::try_unlabel(svc, ticket, BLOCKED_LABEL).await;
     svc.wake.notify_one();
-    Ok(ticket)
 }
 
 /// Longest guidance the daemon accepts, in bytes.
@@ -643,19 +653,18 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
 /// waiting for review runs a turn for it and pushes.
 /// The daemon acts on it at its next poll.
 pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Ticket> {
-    let (mut ticket, on_page) = record_guidance(svc, id, text, by)?;
-    if ticket.state == State::Blocked {
-        return Box::pin(guide_blocked(svc, ticket, on_page)).await;
+    let (ticket, reopened) = svc.store.together(|| record_guidance(svc, id, text, by))?;
+    if reopened {
+        after_reopening(svc, &ticket).await;
+    } else if ticket.state != State::Blocked {
+        svc.queue_wake(id);
     }
-    clear_review_guard(svc, &mut ticket)?;
-    svc.queue_wake(id);
     Ok(ticket)
 }
 
-/// Check and keep the guidance, reopening a ticket in a terminal state
-/// first. The ticket, and whether its workflow waits for an answer on the
-/// web page. Kept out of `guide` so that the store reads do not weigh on
-/// its future.
+/// Check and keep the guidance, with what it does to the ticket: one in a
+/// terminal state is reopened, and a blocked one goes on. The ticket, and
+/// whether it was blocked and goes on. For [`crate::db::Store::together`].
 fn record_guidance(svc: &Services, id: i64, text: &str, by: &str) -> Result<(Ticket, bool)> {
     let text = text.trim();
     if text.is_empty() {
@@ -677,7 +686,14 @@ fn record_guidance(svc: &Services, id: i64, text: &str, by: &str) -> Result<(Tic
         "GUIDANCE",
         &serde_json::json!({ "by": by, "text": text, "state": ticket.state }),
     )?;
-    Ok((ticket, on_page))
+    let goes_on = ticket.state == State::Blocked && !on_page;
+    if goes_on {
+        // Clears the review guard too.
+        save_reopened(svc, &mut ticket)?;
+    } else {
+        clear_review_guard(svc, &mut ticket)?;
+    }
+    Ok((ticket, goes_on))
 }
 
 /// Why the ticket was stopped, recorded with the guidance for the agent: a
@@ -689,18 +705,6 @@ fn stopped_for(ticket: &Ticket, on_page: bool) -> Option<String> {
     (ticket.state == State::Blocked && !on_page)
         .then(|| ticket.reason.clone())
         .flatten()
-}
-
-/// A blocked ticket continues with the guidance, unless its workflow waits
-/// for an answer on the web page (`on_page`): guidance does not answer it,
-/// so the ticket stays blocked and the guidance waits for the next agent
-/// step.
-async fn guide_blocked(svc: &Services, ticket: Ticket, on_page: bool) -> Result<Ticket> {
-    if on_page {
-        return Ok(ticket);
-    }
-    // `reopen` -> `unblock` clears the guard on this path.
-    reopen(svc, ticket).await
 }
 
 /// Clear the addressing guard on a ticket waiting for review, so the guidance
@@ -721,7 +725,19 @@ fn clear_review_guard(svc: &Services, ticket: &mut Ticket) -> Result<()> {
 /// next poll, and a ticket blocked on failing checks continues. The pull
 /// request says the checks were skipped.
 pub async fn skip_checks(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
-    let ticket = svc.store.get(id)?.context("no such ticket")?;
+    let (ticket, reopened) = svc.store.together(|| record_skip(svc, id, by))?;
+    if reopened {
+        after_reopening(svc, &ticket).await;
+    } else {
+        svc.queue_wake(id);
+    }
+    Ok(ticket)
+}
+
+/// Keep the skip, and let a ticket that its failing checks blocked go on. The
+/// ticket, and whether it was blocked. For [`crate::db::Store::together`].
+fn record_skip(svc: &Services, id: i64, by: &str) -> Result<(Ticket, bool)> {
+    let mut ticket = svc.store.get(id)?.context("no such ticket")?;
     let blocked_on_checks =
         ticket.state == State::Blocked && ticket.blocked_from == Some(State::Checking);
     let ahead = matches!(
@@ -738,10 +754,9 @@ pub async fn skip_checks(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
         &serde_json::json!({ "by": by, "state": ticket.state }),
     )?;
     if blocked_on_checks {
-        return reopen(svc, ticket).await;
+        save_reopened(svc, &mut ticket)?;
     }
-    svc.queue_wake(id);
-    Ok(ticket)
+    Ok((ticket, blocked_on_checks))
 }
 
 /// Publish the work of a ticket that stopped before its pull request: the
@@ -1310,7 +1325,7 @@ mod tests {
         let ids = drain_wake_ids(&fake.svc);
         assert!(
             ids.is_empty(),
-            "blocked path goes through reopen(), not queue_wake()"
+            "blocked path goes through after_reopening(), not queue_wake()"
         );
     }
 
