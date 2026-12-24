@@ -40,7 +40,7 @@ Run these before pushing. They match what CI runs.
 ```sh
 make check        # cargo fmt --all -- --check, cargo clippy --locked --workspace --all-targets -- -D warnings, cargo test --locked --workspace
 make itest        # amaru serve end to end against simhub: tests/serve.rs
-make web-check    # cd web && npm ci && npm run typecheck && npm run lint && npm run format:check && npm test && npm run build
+make web-check    # cd web && npm ci && npm run typecheck && npm run lint && npm run unused && npm run format:check && npm test && npm run build
 ```
 
 When you only change Rust code, `make check` and `make itest` are enough.
@@ -56,6 +56,24 @@ or anything the image copies.
 make fmt                      # fix Rust formatting (cargo fmt --all)
 cd web && npm run format      # fix web formatting (Prettier)
 ```
+
+## Before you build
+
+- Replace, do not add. A change that brings a second implementation of
+  something the code already does removes the first one in the same pull
+  request. When it cannot, open an issue that says what is left to remove
+  and what it waits for, and link it from the pull request. This is about
+  duplicate code, never a reason to drop a feature. Another agent CLI or
+  issue tracker behind its interface is not a second implementation, and
+  neither is code that keeps older settings or stored data readable.
+- Follow [review-architecture](.claude/skills/review-architecture/SKILL.md)
+  on the design before you write a change that adds one of these: a setting,
+  a database table or column, a ticket state or field, a workflow step kind
+  or system action, a result file field, an agent driver, an issue tracker, a
+  crate or a top-level module. Put the decision, and why nothing that exists
+  could carry the change, in the pull request. When the decision is
+  "redesign", change the design first; when you cannot settle it, stop and
+  say what a person has to decide.
 
 ## Code rules
 

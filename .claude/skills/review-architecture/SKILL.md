@@ -1,6 +1,6 @@
 ---
 name: review-architecture
-description: Evaluate a proposed or finished Amaru Light change for architectural fit — module responsibilities and boundaries, engine versus executor versus agent authority, definition versus execution, coupling, new abstractions, data and contract compatibility, product non-goals — and produce a decision with risks and alternatives. Use before building anything that adds a module, table, step kind, contract field, driver or cross-boundary flow, or when asked "does this design fit?". Not for line-level code review (use review-code).
+description: Evaluate a proposed or finished Amaru Light change for architectural fit — module responsibilities and boundaries, engine versus executor versus agent authority, definition versus execution, coupling, new abstractions, data and contract compatibility, product non-goals — and produce a decision with risks and alternatives. Use before building anything that adds a setting, table or column, ticket state or field, step kind or system action, contract field, driver, tracker, crate, top-level module or cross-boundary flow, or when asked "does this design fit?". Not for line-level code review (use review-code).
 ---
 
 # Review architecture
@@ -39,6 +39,7 @@ Answer each question with evidence from the code:
    prompt overrides affected?
 7. **Coupling and abstraction** — is a new trait, layer or generic
    justified by two real uses today? Could an existing type carry it?
+   Is it a second way to do something? Then the first one goes too.
 8. **Safety** — tokens, untrusted text through the guard, pushes only to
    the daemon's branches, the agent's permissions.
 9. **Operability** — is every stop explained on the ticket? Can an

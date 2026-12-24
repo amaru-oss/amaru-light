@@ -26,10 +26,11 @@ details.
 
 1. **Analyze** — run analyze-requirement. Do not write code until the
    scope, acceptance criteria and affected files are written down.
-2. **Architecture impact** — if the change adds a module, a table, a new
-   kind of step, a contract field or crosses a boundary in
-   `docs/architecture.md`, run review-architecture on the plan and agree
-   it with the user.
+2. **Architecture impact** — if the change adds anything listed in
+   `AGENTS.md`, "Before you build", or crosses a boundary in
+   `docs/architecture.md`, run review-architecture on the plan and put its
+   decision in the pull request. Agree it with the user when there is one
+   to ask.
 3. **Plan** — an ordered list of slices, each one compiling and tested on
    its own: settings → store → domain/lifecycle → API → web types and
    queries → UI → docs. Name the skill for each slice.

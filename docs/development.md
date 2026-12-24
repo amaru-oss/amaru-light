@@ -54,7 +54,7 @@ tokenizer that run in the real ONNX Runtime without the model download.
 
 ```sh
 make check          # cargo fmt --check, clippy -D warnings, cargo test
-make web-check      # the web page: type check, lint, format check, tests, build
+make web-check      # the web page: type check, lint, unused code, format check, tests, build
 make image-check    # build the base image and run scripts/test-image.sh in it
 ```
 
@@ -67,6 +67,12 @@ The crates follow the lint configuration of
 `[workspace.lints]` in `Cargo.toml`): no `unwrap`, `expect`, `panic` or
 `unsafe` outside tests, short functions, and no `std::thread::spawn` or
 `std::thread::sleep` (the daemon runs on tokio).
+
+`npm run unused` runs [Knip](https://knip.dev) on `web/`: it fails on a file,
+an export or a dependency that nothing uses. Delete what it reports. It does
+not report the primitives in `web/src/components/ui` (`web/knip.json`), which
+the design system may define before a page uses them, or code that only a
+test uses.
 
 ## Tests
 
@@ -188,7 +194,7 @@ Change the file and rebuild.
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | Pull requests, pushes to release branches (`X.Y.x`); called by `nightly.yml` | `make fmt-check`, `make clippy`, `make test`, the web page's type check, lint, format check, tests and build (`make web-check`), and, when not called, an image build smoke-tested with `scripts/test-image.sh` on `amd64` and `arm64`. Publishes nothing. |
+| `.github/workflows/ci.yml` | Pull requests, pushes to release branches (`X.Y.x`); called by `nightly.yml` | `make fmt-check`, `make clippy`, `make test`, the web page's type check, lint, unused code check, format check, tests and build (`make web-check`), and, when not called, an image build smoke-tested with `scripts/test-image.sh` on `amd64` and `arm64`. Publishes nothing. |
 | `.github/workflows/nightly.yml` | Pushes to `main`, daily at 03:00 UTC, by hand | The checks, then the image build, smoke test and nightly tags. |
 | `.github/workflows/early-access.yml` | By hand | The rolling early-access prerelease and image, through `publish.yml`. |
 | `.github/workflows/release.yml` | `X.Y.Z` tags, or by hand | The release image, packages for Linux and macOS and the GitHub release, through `publish.yml`. |

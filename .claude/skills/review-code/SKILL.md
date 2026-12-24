@@ -33,7 +33,10 @@ Each finding is something the author can act on.
    - *Architecture*: authority stays with the engine; handlers thin;
      shared actions in `actions.rs`; no new abstraction without need; no
      check of `project.jira` or `tickets_from` where the issue provider or
-     the ticket's `Subject` should answer.
+     the ticket's `Subject` should answer; no second way to do something
+     without removing the first or linking the issue that will; the
+     review-architecture decision is in the pull request when `AGENTS.md`,
+     "Before you build", asks for it.
    - *Rust rules*: no `unwrap`/`expect`/`panic` outside tests, function
      size, `Box::pin` for large futures, `deny_unknown_fields`,
      migrations append-only.

@@ -11,7 +11,8 @@
     "lint": "oxlint src e2e",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "unused": "knip"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
@@ -43,6 +44,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "knip": "^6.58.0",
     "oxlint": "^1.98.0",
     "prettier": "^3.10.3",
     "prettier-plugin-tailwindcss": "^0.8.1",
