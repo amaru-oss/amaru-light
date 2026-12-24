@@ -9,6 +9,7 @@ import {
 } from '@tanstack/react-table'
 import { Link } from '@tanstack/react-router'
 import { ArrowDown, ArrowUp, ArrowUpDown, GitPullRequest } from 'lucide-react'
+import { IssueTitle } from '@/components/app/issue-title'
 import { StateBadge } from '@/components/app/state-badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -52,7 +53,7 @@ const columns = column.columns([
           params={{ id: t.id }}
           className="truncate text-control text-foreground after:absolute after:inset-0 hover:text-primary focus-visible:outline-none"
         >
-          {t.title || '(untitled)'}
+          <IssueTitle title={t.title || '(untitled)'} />
         </Link>
         <span className="truncate font-mono text-caption text-muted-foreground">
           {t.reference}

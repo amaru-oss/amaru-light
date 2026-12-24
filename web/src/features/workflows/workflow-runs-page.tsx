@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ChevronRight, History, Play } from 'lucide-react'
 import { useState } from 'react'
+import { IssueTitle } from '@/components/app/issue-title'
 import { EmptyState, ErrorState } from '@/components/app/page'
 import { Pagination } from '@/components/app/pagination'
 import { Button } from '@/components/ui/button'
@@ -78,7 +79,9 @@ function RunRow({ run }: { run: Run }) {
           #{run.id}
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-control">{run.title || `Ticket ${run.ticket_id}`}</span>
+          <span className="truncate text-control">
+            <IssueTitle title={run.title || `Ticket ${run.ticket_id}`} />
+          </span>
           <span className="truncate font-mono text-caption text-muted-foreground">
             Ticket {run.ticket_id} · {run.repo}#{run.number}
           </span>

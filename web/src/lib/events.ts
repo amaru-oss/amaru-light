@@ -186,7 +186,8 @@ export function describe(e: TicketEvent): EventView {
       const turns = p.turns ? `, ${str(p.turns)} turns` : ''
       const cost = p.cost_usd ? `, $${Number(p.cost_usd).toFixed(2)}` : ''
       return v(p.error ? 'bad' : 'quiet', `Agent turn ended: ${outcome(p.exit)}${turns}${cost}`, {
-        detail: p.error ? str(p.error) : undefined,
+        // `true` says only that it failed: the next entry has the message.
+        detail: typeof p.error === 'string' ? p.error : undefined,
       })
     }
     case 'AGENT_SESSION':

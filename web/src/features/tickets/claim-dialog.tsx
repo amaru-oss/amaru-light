@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { LoaderCircle, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { IssueTitle } from '@/components/app/issue-title'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -211,7 +212,11 @@ export function ClaimDialog({
                     <p className="text-label text-muted-foreground">
                       {isPr ? 'Pull request' : 'Issue'}
                       {resolved.name ? ` ${resolved.name}` : ''}
-                      {resolved.title ? `: ${resolved.title}` : ''}
+                      {resolved.title ? (
+                        <>
+                          : <IssueTitle title={resolved.title} />
+                        </>
+                      ) : null}
                     </p>
                   ) : null}
                   <p id="claim-issue-error" role="alert" className="text-label text-destructive">

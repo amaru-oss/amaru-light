@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { duration, linkParts, relative, size, tokens, usd } from './format'
+import { duration, linkParts, plainTitle, relative, size, titleParts, tokens, usd } from './format'
 
 it('formats sizes', () => {
   expect(size(512)).toBe('512 B')
@@ -56,4 +56,17 @@ it('keeps type roles next to text colors', async () => {
   expect(cn('text-control text-primary-foreground', 'text-label')).toBe(
     'text-primary-foreground text-label',
   )
+})
+
+it('splits an issue title at its code', () => {
+  expect(titleParts('Add `Layout` as a Resource')).toEqual([
+    { text: 'Add ', code: false },
+    { text: 'Layout', code: true },
+    { text: ' as a Resource', code: false },
+  ])
+  expect(titleParts('No code')).toEqual([{ text: 'No code', code: false }])
+  // One without a partner is text.
+  expect(plainTitle("Don't drop the ` key")).toBe("Don't drop the ` key")
+  expect(plainTitle('`a` and `b` and `')).toBe('a and b and `')
+  expect(titleParts('')).toEqual([])
 })
