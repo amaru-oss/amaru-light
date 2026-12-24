@@ -27,6 +27,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::json;
 
+pub use entry::stopped_in;
 pub use human::{ReviewEnd, answer, end_review, resume_run, suspend_for, waits_on_page};
 pub use publish::{Taken, take_stopped};
 pub use shown::disagreement;

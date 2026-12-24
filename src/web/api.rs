@@ -425,7 +425,9 @@ async fn publish(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<Ticke
 
 async fn retry(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<TicketView> {
     load(&web, id)?;
-    actions::retry(&web.svc, id).map_err(|e| ApiError::rejected(&e))?;
+    actions::retry(&web.svc, id)
+        .await
+        .map_err(|e| ApiError::rejected(&e))?;
     Ok(Json(load(&web, id)?))
 }
 

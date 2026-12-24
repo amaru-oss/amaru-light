@@ -425,7 +425,7 @@ impl Job<'_> {
             let Some(before) = self.run_before(t.run)? else {
                 return self.pipeline_implemented();
             };
-            let Some(graph) = self.readable_graph(&before)? else {
+            let Some(graph) = super::entry::readable_graph(self.svc, &before)? else {
                 return Ok(true);
             };
             turns = self.agent_turns(&before, &graph, t.step.id)?;

@@ -780,8 +780,11 @@ at publish rather than failing a run into the default branch.
   new run of its workflow. So does a retried or reopened ticket whose run ended
   without success, and that run starts at the step that matches the state the
   ticket goes on in (`src/lifecycle/graph/entry.rs`): one reopened by guidance
-  with a pull request at `address_review`, one that was blocked on its checks
-  at `run_checks`. It starts at the workflow's first step instead when the
+  with a pull request at `address_review`. A cancelled ticket that is
+  retried goes on where its last run stopped (`stopped_in`): at `run_checks`
+  when that was during its checks, at `address_review` when it was during its
+  review. It starts over when its pull request is not open any more. The run
+  starts at the workflow's first step instead when the
   ticket goes on in `QUEUED` or `IMPLEMENTING`, when the earlier runs did not
   come that far, when an approval before that step was not given or is asked in
   each review round, when a newer version has a step before it that did not

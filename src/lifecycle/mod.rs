@@ -44,7 +44,7 @@ use tokio::sync::Notify;
 pub use branch::delete_owed;
 pub use graph::{
     ReviewEnd, Taken, answer, disagreement, end_review, resume_run, run_graph, start as start_run,
-    take_stopped, waits_on_page,
+    stopped_in, take_stopped, waits_on_page,
 };
 pub use mcp::McpChoice;
 pub use resolve::Resolved;

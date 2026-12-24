@@ -884,11 +884,11 @@ pub fn choose_default_agent(svc: &Services, repo: &str, agent: Option<&str>) -> 
 
 /// Clear error backoff on an active ticket, or revive a cancelled one so
 /// the scheduler picks it up again.
-pub fn retry(svc: &Services, id: i64) -> Result<Ticket> {
+pub async fn retry(svc: &Services, id: i64) -> Result<Ticket> {
     let mut ticket = svc.store.get(id)?.context("no such ticket")?;
     match ticket.state {
         State::Cancelled => {
-            ticket.state = ticket.blocked_from.unwrap_or(State::Queued);
+            ticket.state = taken_up_in(svc, &ticket).await?;
             ticket.blocked_from = None;
             ticket.reason = None;
             let retried = serde_json::json!({ "from": "CANCELLED", "to": ticket.state });
@@ -906,6 +906,24 @@ pub fn retry(svc: &Services, id: i64) -> Result<Ticket> {
         }
         _ => bail!("ticket {id} is {}, cannot retry", ticket.state),
     }
+}
+
+/// The state a retried ticket goes on in: that of the step its run stopped at,
+/// or, when the run does not say, the one it was blocked in. It starts over when
+/// it was not blocked either, and when its pull request is not open any more.
+async fn taken_up_in(svc: &Services, ticket: &Ticket) -> Result<State> {
+    if let Some(pr) = ticket.pr_number
+        && !svc.forge.pr(&ticket.repo, pr).await?.open
+    {
+        return Ok(State::Queued);
+    }
+    let stopped = crate::lifecycle::stopped_in(svc, ticket)?;
+    Ok(match stopped.or(ticket.blocked_from) {
+        // As guidance on such a ticket does.
+        Some(State::AwaitingReview) => State::AddressingReview,
+        Some(state) => state,
+        None => State::Queued,
+    })
 }
 
 /// Stop babysitting a pull request: cancel the ticket that adopted it.
@@ -1187,7 +1205,7 @@ mod tests {
         cancelled.state = State::Cancelled;
         cancelled.blocked_from = Some(State::Implementing);
         fake.svc.store.save(&mut cancelled).unwrap();
-        let retried = retry(&fake.svc, ticket.id).unwrap();
+        let retried = retry(&fake.svc, ticket.id).await.unwrap();
         assert_eq!(retried.state, State::Implementing);
         assert_eq!(retried.blocked_from, None);
         assert_eq!(retried.reason, None);
@@ -1203,7 +1221,7 @@ mod tests {
         cancelled.state = State::Cancelled;
         cancelled.blocked_from = None;
         fake.svc.store.save(&mut cancelled).unwrap();
-        let retried = retry(&fake.svc, ticket.id).unwrap();
+        let retried = retry(&fake.svc, ticket.id).await.unwrap();
         assert_eq!(retried.state, State::Queued);
     }
 
@@ -1211,7 +1229,7 @@ mod tests {
     async fn retries_an_active_ticket_in_error_backoff() {
         let fake = Fake::new("").await;
         let ticket = fake.claim(5).await;
-        let retried = retry(&fake.svc, ticket.id).unwrap();
+        let retried = retry(&fake.svc, ticket.id).await.unwrap();
         assert_eq!(retried.state, State::Queued);
         let pending: Vec<i64> = fake.svc.retries.lock().unwrap().iter().copied().collect();
         assert!(pending.contains(&ticket.id));
@@ -1224,7 +1242,7 @@ mod tests {
         for state in [State::Done, State::Blocked, State::AwaitingReview] {
             ticket.state = state;
             fake.svc.store.save(&mut ticket).unwrap();
-            assert!(retry(&fake.svc, ticket.id).is_err());
+            assert!(retry(&fake.svc, ticket.id).await.is_err());
         }
     }
 
@@ -1352,7 +1370,7 @@ mod tests {
         cancelled.state = State::Cancelled;
         cancelled.blocked_from = Some(State::Implementing);
         fake.svc.store.save(&mut cancelled).unwrap();
-        retry(&fake.svc, ticket.id).unwrap();
+        retry(&fake.svc, ticket.id).await.unwrap();
         let ids = drain_wake_ids(&fake.svc);
         assert!(ids.is_empty(), "retry uses bare notify, not queue_wake");
     }

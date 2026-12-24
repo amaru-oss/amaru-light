@@ -509,7 +509,7 @@ pub enum ReviewEnd {
 
 impl ReviewEnd {
     /// The `result` a review step reports, which the edges after it test.
-    const fn result(self) -> &'static str {
+    pub(super) const fn result(self) -> &'static str {
         match self {
             Self::Merged => "merged",
             Self::Closed => "closed",

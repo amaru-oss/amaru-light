@@ -2,20 +2,24 @@
 //! or reopened ticket, or the first run of a ticket from before every ticket
 //! had one.
 
-use super::{mirror, run_graph};
+use super::{
+    human::{self, ReviewEnd},
+    mirror, run_graph, shown,
+};
 use crate::{
     db::RunQuery,
-    lifecycle::Job,
-    ticket::{Goal, Origin, State},
+    lifecycle::{Job, Services},
+    ticket::{Goal, Origin, State, Ticket},
     workflow::{
         builtin::{ADOPT_ID, ANALYSIS_ID, DEFAULT_ID},
         entry::{before, can_start_at, leads_to},
         model::{Graph, Node, NodeKind, SystemAction},
-        plan::StepStatus,
-        records::Run,
+        plan::{RunStatus, StepStatus},
+        records::{Run, StepRun},
     },
 };
 use anyhow::Result;
+use serde_json::json;
 
 /// What the runs before the new one did; nothing for a ticket's first run.
 #[derive(Default)]
@@ -116,28 +120,79 @@ impl Past {
     }
 }
 
-impl Job<'_> {
-    /// The graph of an earlier run, or none when this build cannot read it:
-    /// after a downgrade, a version may have a step this build does not know.
-    /// Trying again would not help then, so the caller starts over. Any other
-    /// error goes to the scheduler, which tries again.
-    pub(super) fn readable_graph(&self, run: &Run) -> Result<Option<Graph>> {
-        match run_graph(self.svc, run) {
-            Ok(graph) => Ok(Some(graph)),
-            Err(e)
-                if e.chain()
-                    .any(|c| c.downcast_ref::<serde_json::Error>().is_some()) =>
-            {
-                self.log(&format!(
-                    "cannot read the workflow of run {}, so its work starts over: {e:#}",
-                    run.id
-                ));
-                Ok(None)
-            }
-            Err(e) => Err(e),
-        }
+/// Where a cancelled ticket stopped, as the run cancelled with it recorded it:
+/// the state of the system step that was not done, or of the review it waited
+/// for. None when a new run cannot go on there: no run was cancelled with the
+/// ticket, it stopped at a step that needs what came before it (any that has an
+/// agent work on the issue, a human step, `post_analysis`), or this build cannot
+/// read the run's workflow.
+pub fn stopped_in(svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
+    let query = RunQuery {
+        ticket: Some(ticket.id),
+        limit: 1,
+        ..RunQuery::default()
+    };
+    let last = svc.store.runs(&query)?.0.pop();
+    let Some(last) = last.filter(|r| r.status == RunStatus::Cancelled) else {
+        return Ok(None);
+    };
+    if human::rejected(svc, &last)? {
+        return Ok(None);
     }
+    let Some(graph) = readable_graph(svc, &last)? else {
+        return Ok(None);
+    };
+    let steps = svc.store.steps(last.id)?;
+    Ok(stopped_at(&graph, &steps).map(|node| shown::own_state(ticket, node)))
+}
 
+/// The system step a cancelled run stopped at, when a new run can go on there.
+fn stopped_at<'g>(graph: &'g Graph, steps: &[StepRun]) -> Option<&'g Node> {
+    let stopped = steps
+        .iter()
+        .filter(|s| s.status == StepStatus::Cancelled || closed_review(graph, s))
+        .max_by_key(|s| s.id)?;
+    match action(graph, &stopped.node)? {
+        SystemAction::Plan
+        | SystemAction::Implement
+        | SystemAction::Analyze
+        | SystemAction::PostAnalysis => None,
+        _ => graph.node(&stopped.node),
+    }
+}
+
+/// Whether the step waited for a review when its ticket was cancelled.
+fn closed_review(graph: &Graph, step: &StepRun) -> bool {
+    let closed = json!(ReviewEnd::Closed.result());
+    action(graph, &step.node) == Some(SystemAction::AwaitReview)
+        && step
+            .outcome
+            .as_ref()
+            .is_some_and(|o| o.outputs.get("result") == Some(&closed))
+}
+
+/// The graph of an earlier run, or none when this build cannot read it: after a
+/// downgrade, a version may have a step this build does not know. Trying again
+/// would not help then, so the caller starts over. Any other error goes to the
+/// caller.
+pub(super) fn readable_graph(svc: &Services, run: &Run) -> Result<Option<Graph>> {
+    match run_graph(svc, run) {
+        Ok(graph) => Ok(Some(graph)),
+        Err(e)
+            if e.chain()
+                .any(|c| c.downcast_ref::<serde_json::Error>().is_some()) =>
+        {
+            crate::scheduler::log(&format!(
+                "cannot read the workflow of run {}, so its work starts over: {e:#}",
+                run.id
+            ));
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+impl Job<'_> {
     /// What the ticket's run `last` did, with the runs before it that it went
     /// on from. Nothing when this build cannot read one of them.
     fn past(&self, last: &Run) -> Result<Option<Past>> {
@@ -149,7 +204,7 @@ impl Job<'_> {
         };
         let mut past = Past::default();
         for run in self.svc.store.runs(&query)?.0 {
-            let Some(graph) = self.readable_graph(&run)? else {
+            let Some(graph) = readable_graph(self.svc, &run)? else {
                 return Ok(None);
             };
             let steps = self.svc.store.steps(run.id)?;

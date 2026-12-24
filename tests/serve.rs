@@ -3507,6 +3507,30 @@ async fn guidance_reopens_a_cancelled_workflow_ticket_at_its_review() {
     check_invariants(&world);
 }
 
+/// Retrying a ticket cancelled during its review goes back to that review: the
+/// agent does not work again, and nobody is asked what to do with the pull
+/// request Amaru opened itself.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_ticket_cancelled_during_its_review_is_retried_there() {
+    let mut world = World::new(&DEFAULT).await;
+    world.start();
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    let path = format!("/api/tickets/{}/cancel", ticket["id"]);
+    let (status, cancelled) = call(&world, "POST", &path, &json!({})).await;
+    assert_eq!(status, 200, "{cancelled}");
+    world.retry(&ticket["id"]).await;
+
+    let again = world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(again["id"], ticket["id"]);
+    assert_eq!(again["pr_number"], ticket["pr_number"]);
+    assert_eq!(kinds(&world), ["implement"]);
+    assert_eq!(world.hub.pulls("me/app").len(), 1);
+    check_invariants(&world);
+}
+
 /// A cancelled ticket's issue is left alone while it keeps its label. A person
 /// who takes the label off and puts it on again gets a new ticket.
 #[tokio::test]

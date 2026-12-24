@@ -852,7 +852,7 @@ async fn retrying_a_cancelled_workflow_ticket_starts_a_new_run() {
     let ticket = run_flow(&fake, &approve_then_b()).await;
     let run = last_run(&fake, &ticket);
     actions::cancel(&fake.svc, ticket.id).await.unwrap();
-    let retried = actions::retry(&fake.svc, ticket.id).unwrap();
+    let retried = actions::retry(&fake.svc, ticket.id).await.unwrap();
     let ticket = fake.drive(retried).await;
     assert_ne!(last_run(&fake, &ticket).id, run.id);
     assert_eq!(fake.prompts().len(), 2);
@@ -1051,26 +1051,32 @@ async fn a_rejection_down_a_failed_edge_to_a_cancelled_end_cancels_the_ticket() 
     assert_eq!(fake.prompts().len(), 1);
 }
 
+/// Drive the ticket, and cancel it while its job is in `state`.
+async fn cancelled_while(fake: &Fake, ticket: Ticket, state: State) -> Ticket {
+    let id = ticket.id;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    let operator = async {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while stored(fake, id).state != state {
+            assert!(std::time::Instant::now() < deadline, "never {state}");
+            tokio::task::yield_now().await;
+        }
+        actions::cancel(&fake.svc, id).await.unwrap();
+    };
+    let (driven, ()) = tokio::join!(Box::pin(job.drive()), operator);
+    driven.unwrap();
+    let ticket = stored(fake, id);
+    assert_eq!(ticket.state, State::Cancelled);
+    ticket
+}
+
 #[tokio::test]
 async fn a_cancel_while_a_workflow_step_runs_lets_go_of_the_issue() {
     let fake = Fake::new("").await;
     let id = publish(&fake, &line());
     map(&fake, "", &id);
     let ticket = fake.claim(1).await;
-    let ticket_id = ticket.id;
-    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
-    let operator = async {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while fake.svc.store.get(ticket_id).unwrap().unwrap().state != State::Implementing {
-            assert!(std::time::Instant::now() < deadline, "never implemented");
-            tokio::task::yield_now().await;
-        }
-        actions::cancel(&fake.svc, ticket_id).await.unwrap();
-    };
-    let (driven, ()) = tokio::join!(Box::pin(job.drive()), operator);
-    driven.unwrap();
-    let stored = fake.svc.store.get(ticket_id).unwrap().unwrap();
-    assert_eq!(stored.state, State::Cancelled);
+    let stored = Box::pin(cancelled_while(&fake, ticket, State::Implementing)).await;
     assert_eq!(last_run(&fake, &stored).status, RunStatus::Cancelled);
     assert!(stored.worktree.is_none());
     let working = (1, crate::lifecycle::WORKING_LABEL.to_owned());
@@ -2028,7 +2034,7 @@ async fn a_new_run_of_a_retried_ticket_continues_the_implementation() {
     actions::cancel(&fake.svc, ticket.id).await.unwrap();
     unflag(&fake, "report-blocked");
     let turns = fake.prompts().len();
-    let retried = actions::retry(&fake.svc, ticket.id).unwrap();
+    let retried = actions::retry(&fake.svc, ticket.id).await.unwrap();
     assert!(retried.session_id.is_some() && retried.summary.is_some());
     let ticket = fake.drive(retried).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
@@ -2038,14 +2044,12 @@ async fn a_new_run_of_a_retried_ticket_continues_the_implementation() {
     assert!(first.contains("Needs a product decision"), "{first}");
 }
 
-/// Cancel the ticket and retry it in `state`, as when it was blocked there.
+/// Cancel the ticket and take it up again in `state`.
 async fn retried_in(fake: &Fake, id: i64, state: State) -> Ticket {
     let mut ticket = actions::cancel(&fake.svc, id).await.unwrap();
-    ticket.blocked_from = Some(state);
+    ticket.state = state;
     fake.svc.store.save(&mut ticket).unwrap();
-    let retried = actions::retry(&fake.svc, id).unwrap();
-    assert_eq!(retried.state, state);
-    fake.drive(retried).await
+    fake.drive(ticket).await
 }
 
 #[tokio::test]
@@ -2073,6 +2077,94 @@ async fn a_new_run_starts_at_the_step_that_matches_the_state() {
         assert_eq!(implemented, state == State::Implementing, "{state}");
         assert_eq!(fake.forge.state().prs.len(), 1);
     }
+}
+
+/// A ticket cancelled during its review goes back to that review. It does not
+/// ask what to do with the pull request it opened itself (#477).
+#[tokio::test]
+async fn retrying_a_ticket_cancelled_during_its_review_goes_back_to_it() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let turns = fake.prompts().len();
+    actions::cancel(&fake.svc, ticket.id).await.unwrap();
+    let retried = actions::retry(&fake.svc, ticket.id).await.unwrap();
+    assert_eq!(retried.state, State::AddressingReview);
+    let ticket = fake.drive(retried).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(fake.prompts().len(), turns, "nothing to address");
+    assert_eq!(fake.forge.state().prs.len(), 1);
+}
+
+/// Its pull request was closed: there is no review to go back to.
+#[tokio::test]
+async fn retrying_a_ticket_whose_pull_request_was_closed_starts_over() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    fake.forge.close();
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::Cancelled);
+    let retried = actions::retry(&fake.svc, ticket.id).await.unwrap();
+    assert_eq!(retried.state, State::Queued);
+}
+
+/// A person closed the pull request after the ticket was cancelled in the middle
+/// of a round: pushing on would open another one with the same commits.
+#[tokio::test]
+async fn retrying_does_not_push_on_past_a_closed_pull_request() {
+    let fake = Fake::new("sleep 0.2").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = Box::pin(cancelled_while(&fake, ticket, State::Checking)).await;
+    fake.forge.close();
+    let retried = actions::retry(&fake.svc, ticket.id).await.unwrap();
+    assert_eq!(retried.state, State::Queued);
+}
+
+/// Its run was over when it was cancelled, so it starts over: on its own branch
+/// and pull request, though the issue has another title by now.
+#[tokio::test]
+async fn a_ticket_that_starts_over_keeps_its_pull_request() {
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    actions::cancel(&fake.svc, ticket.id).await.unwrap();
+    let mut again = stored(&fake, ticket.id);
+    again.state = State::Queued;
+    again.title = "Another title".into();
+    again.branch = Some("feat/an-earlier-title-1".into());
+    fake.svc.store.save(&mut again).unwrap();
+    let mut job = Job::new(&fake.svc, again, None).unwrap();
+    assert_eq!(job.prepare().await.unwrap(), State::Preparing);
+    let prepared = job.into_ticket();
+    assert_eq!(prepared.branch.as_deref(), Some("feat/an-earlier-title-1"));
+    assert_eq!(prepared.pr_number, ticket.pr_number);
+}
+
+/// The run says where it stopped, whether the ticket was blocked or not.
+#[tokio::test]
+async fn a_retried_ticket_goes_on_where_its_run_stopped() {
+    let fake = Fake::new("sleep 0.2").await;
+    let nodes = vec![
+        agent("a", &json!({})),
+        system("run_checks"),
+        system("publish"),
+    ];
+    let id = publish(&fake, &chain(nodes));
+    map(&fake, "", &id);
+    let ticket = fake.claim(1).await;
+    let ticket = Box::pin(cancelled_while(&fake, ticket, State::Checking)).await;
+    assert_eq!(ticket.blocked_from, None);
+    let turns = fake.prompts().len();
+    let retried = actions::retry(&fake.svc, ticket.id).await.unwrap();
+    assert_eq!(retried.state, State::Checking);
+    let ticket = fake.drive(retried).await;
+    assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], "run_checks");
+    assert_eq!(fake.prompts().len(), turns, "agent `a` ran again");
 }
 
 /// Guidance on a ticket cancelled during its review goes to the agent, and the
@@ -3582,7 +3674,7 @@ async fn a_retried_ticket_labelled_for_analysis_is_analyzed() {
     actions::cancel(&fake.svc, ticket.id).await.unwrap();
     fake.forge
         .update_issue(1, |i| i.labels.push("amaru:analyze".into()));
-    let ticket = actions::retry(&fake.svc, ticket.id).unwrap();
+    let ticket = actions::retry(&fake.svc, ticket.id).await.unwrap();
     assert_eq!(ticket.state, State::Queued);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
