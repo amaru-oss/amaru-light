@@ -1685,39 +1685,16 @@ async fn an_idle_tick_makes_only_conditional_calls() {
     // Let intake and every poll endpoint warm too before measuring.
     tokio::time::sleep(Duration::from_secs(2)).await;
 
-    // Measure the same window for both lists, so a request that got a 304 once
-    // earlier cannot excuse a full 200 of the same request in this window.
-    let requests_before = world.hub.requests().len();
+    // Both lists get a request when it is answered, so one that is under way
+    // when the window opens or closes is still in the right list.
+    let full_cost_before = world.hub.full_cost().len();
     let not_modified_before = world.hub.not_modified().len();
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let new = world.hub.requests().split_off(requests_before);
-    let new_304 = world.hub.not_modified().split_off(not_modified_before);
-    assert_idle_window(&new, new_304);
+    let full_cost = world.hub.full_cost().split_off(full_cost_before);
+    assert!(full_cost.is_empty(), "an idle tick paid for {full_cost:?}");
+    let polled = world.hub.not_modified().len() > not_modified_before;
+    assert!(polled, "the daemon kept polling");
     check_invariants(&world);
-}
-
-/// Assert that every GitHub request in an idle window was a conditional GET
-/// answered with a 304: no writes, no `graphql`, and the new requests and the
-/// new 304s are the same multiset.
-fn assert_idle_window(new: &[String], mut new_304: Vec<String>) {
-    assert!(!new.is_empty(), "the daemon kept polling");
-    for request in new {
-        assert!(
-            !request.contains("/graphql"),
-            "an idle tick ran the review-threads query: {request}"
-        );
-        assert!(
-            request.starts_with("GET "),
-            "an idle tick made a write call: {request}"
-        );
-    }
-    let mut made = new.to_vec();
-    made.sort();
-    new_304.sort();
-    assert_eq!(
-        made, new_304,
-        "every idle GET in the window was a conditional 304"
-    );
 }
 
 /// A line comment added after the cache is warm is still addressed: the line

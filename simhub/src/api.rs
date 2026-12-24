@@ -70,13 +70,32 @@ async fn handle(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let line = format!(
-        "{method} {}",
-        uri.path_and_query().map_or("/", |p| p.as_str())
-    );
+    let line = line_of(&method, &uri);
     hub.lock().requests.push(line.clone());
+    let response = respond_to(&hub, method, &uri, &headers, &body).await;
+    if response.status() != StatusCode::NOT_MODIFIED {
+        hub.lock().full_cost.push(line);
+    }
+    response
+}
+
+/// How a request is recorded: `METHOD /path?query`.
+fn line_of(method: &Method, uri: &Uri) -> String {
+    let path = uri.path_and_query().map_or("/", |p| p.as_str());
+    format!("{method} {path}")
+}
+
+/// Answer a request that `handle` has recorded.
+async fn respond_to(
+    hub: &Hub,
+    method: Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Response {
+    let line = line_of(&method, uri);
     let jira = uri.path().starts_with("/jira/");
-    let login = match sign_in(&hub, uri.path(), &headers) {
+    let login = match sign_in(hub, uri.path(), headers) {
         Ok(login) => login,
         Err(refused) => return json_response(refused),
     };
@@ -84,17 +103,17 @@ async fn handle(
     if let Some(fault) = fault.as_ref().filter(|f| !f.after) {
         return json_response(faulted(fault));
     }
-    let req = read(method, &uri, &body, login.unwrap_or_default());
+    let req = read(method, uri, body, login.unwrap_or_default());
     if uri.path().starts_with("/wanaku/") {
-        let answer = crate::wanaku::dispatch(&hub, &req).unwrap_or_else(|| {
+        let answer = crate::wanaku::dispatch(hub, &req).unwrap_or_else(|| {
             hub.lock().unknown.push(line.clone());
             not_found()
         });
         return json_response(fault.as_ref().map_or(answer, faulted));
     }
-    let answer = route(&hub, &req, jira, line.clone()).await;
+    let answer = route(hub, &req, jira, line.clone()).await;
     let answer = fault.as_ref().map_or(answer, faulted);
-    respond(&hub, &req, &headers, &line, answer)
+    respond(hub, &req, headers, &line, answer)
 }
 
 /// Turn an answer into a response, with GitHub's conditional-GET handling: a

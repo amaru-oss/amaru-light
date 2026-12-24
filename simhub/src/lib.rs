@@ -397,6 +397,13 @@ impl Simhub {
         self.hub.lock().not_modified.clone()
     }
 
+    /// Requests answered with anything but `304 Not Modified`, as
+    /// `METHOD /path?query`. Like `not_modified`, a request lands here when it
+    /// is answered, while `requests` has it from the moment it comes in.
+    pub fn full_cost(&self) -> Vec<String> {
+        self.hub.lock().full_cost.clone()
+    }
+
     /// Requests simhub had no route for. A test should assert there are none:
     /// a new call needs a route here first.
     pub fn unknown(&self) -> Vec<String> {

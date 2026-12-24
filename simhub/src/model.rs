@@ -136,6 +136,9 @@ pub struct State {
     /// as `METHOD /path?query`. A test counts these to see an idle poll cost
     /// nothing.
     pub not_modified: Vec<String>,
+    /// Requests answered with anything else, as `METHOD /path?query`: the ones
+    /// that cost.
+    pub full_cost: Vec<String>,
     /// Requests simhub has no route for: a test should fail on any.
     pub unknown: Vec<String>,
     /// Reactions by the node id they were added to.
