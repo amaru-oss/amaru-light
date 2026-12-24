@@ -579,6 +579,30 @@ async fn the_effort_map_runs_the_phase_with_its_runtime() {
 
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn plans_a_vague_issue_before_implementing() {
+    // The project triages the effort and plans adaptively (#29).
+    let setup = Setup {
+        project: "plan: adaptive\neffort:\n  triage: claude\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let (number, ticket) = world.issue_to_pull_request().await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    // The plan phase ran before the implementation: a triage turn, then the
+    // planner, then implement. The ticket went through PLANNING to get there.
+    assert_eq!(kinds(&world), ["triage", "plan", "implement"]);
+    let log = world.log();
+    assert!(log.contains("triaged at balanced effort"), "{log}");
+    assert!(log.contains("wrote a plan for the implementation"), "{log}");
+    // The pull request records the triaged effort and that it was planned.
+    let body = &world.hub.pulls("me/app")[0].body;
+    assert!(body.contains("Effort: balanced (triage)"), "{body}");
+    assert!(body.contains("Planned: yes"), "{body}");
+    check_invariants(&world);
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn keeps_a_merged_branch_until_its_stacked_ticket_retargets() {
     let mut world = World::new(&DEFAULT).await;
     let second_turn = json!({ "when": "implement", "files": { "second.txt": "two\n" } });

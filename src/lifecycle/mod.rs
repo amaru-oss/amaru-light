@@ -9,6 +9,7 @@ mod guide;
 mod history;
 mod mcp;
 mod opinion;
+mod plan;
 mod profile;
 mod resolve;
 mod review;

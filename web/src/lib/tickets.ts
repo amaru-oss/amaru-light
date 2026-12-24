@@ -18,6 +18,7 @@ const FALLBACK: Record<TicketState, Group> = {
   WAITING: 'active',
   PREPARING: 'active',
   ANALYZING: 'active',
+  PLANNING: 'active',
   IMPLEMENTING: 'active',
   CHECKING: 'active',
   SELF_REVIEW: 'active',
@@ -103,6 +104,7 @@ const ACTIVE_RETRYABLE: readonly TicketState[] = [
   'QUEUED',
   'PREPARING',
   'ANALYZING',
+  'PLANNING',
   'IMPLEMENTING',
   'CHECKING',
   'SELF_REVIEW',
@@ -125,6 +127,7 @@ export function guideHint(t: Pick<Ticket, 'state' | 'pr_number' | 'answer_on_pag
     case 'QUEUED':
     case 'WAITING':
     case 'PREPARING':
+    case 'PLANNING':
       return 'The agent gets them with the issue when it starts.'
     case 'DONE':
       if (t.pr_number != null) return 'The pull request has merged; open a new issue instead.'

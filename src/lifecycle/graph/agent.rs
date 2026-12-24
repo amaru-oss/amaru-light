@@ -362,6 +362,7 @@ impl Job<'_> {
         vars.push(("before".into(), self.before(t)?));
         vars.push(("handover".into(), self.handed_over(t)?));
         vars.push(("answers".into(), self.answers(t)?));
+        vars.push(("plan".into(), self.plan_section()));
         // Last, so a prior output that happens to contain a `{{...}}` of its
         // own is never expanded by a var that follows it.
         vars.extend(self.prior_outputs(t)?);
@@ -510,9 +511,9 @@ impl Job<'_> {
         Ok(lines.join("\n"))
     }
 
-    /// The named outputs of the run's earlier agent steps, as template
-    /// variables `<node_id>.<field>`, so a later step's contract can
-    /// reference a prior output directly (e.g. `{{analyze.plan}}`). When a
+    /// The named outputs of the run's earlier agent and system steps, as
+    /// template variables `<node_id>.<field>`, so a later step's contract can
+    /// reference a prior output directly (e.g. `{{plan.plan}}`). When a
     /// node ran more than once, the latest run wins, as conditions see it
     /// (`plan::lookup`); the steps come `ORDER BY id`, so iterate newest
     /// first and keep the first value met for each variable.
@@ -526,9 +527,12 @@ impl Job<'_> {
             let Some(node) = t.graph.node(&s.node) else {
                 continue;
             };
-            let NodeKind::Agent(_) = node.kind else {
+            // Agent and system steps publish named outputs a later contract can
+            // name (e.g. `{{plan.plan}}` from the plan system step, #29); other
+            // kinds (conditions, ends) have none to expose.
+            if !matches!(node.kind, NodeKind::Agent(_) | NodeKind::System(_)) {
                 continue;
-            };
+            }
             let Some(outcome) = s.outcome else {
                 continue;
             };

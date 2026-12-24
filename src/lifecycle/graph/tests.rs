@@ -151,6 +151,7 @@ async fn the_default_workflow_runs_the_pipeline_to_the_merge() {
     assert_eq!(
         names,
         [
+            "plan",
             "implement",
             "run_checks",
             "self_review",
@@ -158,13 +159,62 @@ async fn the_default_workflow_runs_the_pipeline_to_the_merge() {
             "await_review"
         ]
     );
-    assert_eq!(steps(&fake, &run)[4].1, StepStatus::Waiting);
+    assert_eq!(steps(&fake, &run)[5].1, StepStatus::Waiting);
     fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     sync_run(&fake.svc, &ticket).unwrap();
     assert_eq!(ticket.state, State::Done);
     let run = fake.svc.store.run(run.id).unwrap().unwrap();
     assert_eq!(run.status, RunStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn the_plan_step_triages_and_plans_on_the_workflow_path() {
+    let fake = Fake::with_project("", "plan: adaptive\neffort:\n  triage: claude\n").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(
+        fake.prompts()
+            .iter()
+            .any(|p| p.contains("You are triaging"))
+    );
+    assert!(
+        fake.prompts()
+            .iter()
+            .any(|p| p.contains("Write an implementation plan"))
+    );
+    // The plan step reported the effort and the plan as outputs, for later
+    // conditions and contracts.
+    let run = last_run(&fake, &ticket);
+    let steps = fake.svc.store.steps(run.id).unwrap();
+    let plan = steps.iter().find(|s| s.node == "plan").unwrap();
+    let outputs = &plan.outcome.as_ref().unwrap().outputs;
+    assert_eq!(outputs["plan_needed"], true);
+    assert_eq!(outputs["level"], "balanced");
+    assert!(outputs["plan"].as_str().unwrap().contains("Scope"));
+}
+
+#[tokio::test]
+async fn the_plan_step_is_a_no_op_for_a_plain_project() {
+    // The Default workflow has a plan step, but a project that opted into
+    // nothing does no plan work there: no triage, no planner turn.
+    let fake = Fake::new("").await;
+    map(&fake, "", DEFAULT_ID);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(
+        !fake
+            .prompts()
+            .iter()
+            .any(|p| p.contains("You are triaging") || p.contains("Write an implementation plan"))
+    );
+    // It still ends cleanly and reports its default outputs for later steps.
+    let run = last_run(&fake, &ticket);
+    let steps = fake.svc.store.steps(run.id).unwrap();
+    let plan = steps.iter().find(|s| s.node == "plan").unwrap();
+    assert_eq!(plan.status, StepStatus::Done);
+    assert_eq!(plan.outcome.as_ref().unwrap().outputs["plan_needed"], false);
 }
 
 #[tokio::test]
@@ -1181,7 +1231,8 @@ async fn the_default_workflow_addresses_review_feedback_and_publishes_again() {
     let last = fake.forge.state().pr_comments.last().unwrap().1.clone();
     assert!(last.starts_with("Amaru addressed the latest feedback"));
     let run = last_run(&fake, &ticket);
-    assert_eq!(names(&fake, &run)[5..], REVIEW_ROUND);
+    // The plan step is first, so the review round starts one step later.
+    assert_eq!(names(&fake, &run)[6..], REVIEW_ROUND);
     assert_eq!(steps(&fake, &run).last().unwrap().1, StepStatus::Waiting);
     // The round is over: the same feedback is not addressed again.
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
@@ -1991,7 +2042,10 @@ async fn retried_in(fake: &Fake, id: i64, state: State) -> Ticket {
 #[tokio::test]
 async fn a_new_run_starts_at_the_step_that_matches_the_state() {
     for (state, step) in [
-        (State::Implementing, "implement"),
+        // An implementing ticket has no entry step of its own (implement needs
+        // what the steps before it report), so its new run starts at the graph's
+        // first step, which is now `plan` (#29): it re-plans, then implements.
+        (State::Implementing, "plan"),
         (State::Checking, "run_checks"),
         (State::SelfReview, "self_review"),
         (State::Publishing, "publish"),
@@ -2826,7 +2880,13 @@ async fn publishes_the_committed_work_of_a_blocked_workflow_ticket() {
     assert!(pushed(&fake, &ticket, "feature.txt").await.is_some());
     assert!(!ticket.complete, "the agent did not call the work complete");
     assert_eq!(last_run(&fake, &ticket).id, run.id);
-    let done = &fake.svc.store.steps(run.id).unwrap()[0];
+    // The Default workflow starts with a plan step (skipped here), so the
+    // stuck work is the implement step that follows it.
+    let steps = fake.svc.store.steps(run.id).unwrap();
+    let done = steps
+        .iter()
+        .find(|s| s.node.as_str() == "implement")
+        .unwrap();
     assert_eq!(
         (done.node.as_str(), done.status),
         ("implement", StepStatus::Done)

@@ -78,7 +78,7 @@ them in 5 groups (`web/src/lib/tickets.ts:13-42`):
 
 | Group | Label | States |
 | --- | --- | --- |
-| `active` | In progress | QUEUED, WAITING, PREPARING, ANALYZING, IMPLEMENTING, CHECKING, SELF_REVIEW, PUBLISHING, ADDRESSING_REVIEW |
+| `active` | In progress | QUEUED, WAITING, PREPARING, ANALYZING, PLANNING, IMPLEMENTING, CHECKING, SELF_REVIEW, PUBLISHING, ADDRESSING_REVIEW |
 | `review` | Awaiting review | AWAITING_REVIEW |
 | `blocked` | Needs you | BLOCKED |
 | `done` | Finished | DONE |

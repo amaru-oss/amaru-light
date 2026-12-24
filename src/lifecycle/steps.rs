@@ -362,6 +362,8 @@ impl Job<'_> {
         Ok(if self.ticket.goal() == Goal::Analyze {
             State::Analyzing
         } else {
+            // Every ticket runs on a workflow; its first step (the plan step on
+            // the Default workflow, #29) sets the state it really starts in.
             State::Implementing
         })
     }
@@ -434,8 +436,7 @@ impl Job<'_> {
             !brief.first && self.ticket.session_id.is_some() && self.ticket.summary.is_some();
         Box::pin(self.prepare_agent_input()).await?;
         let mut vars = self.issue_vars();
-        let tests = self.tested_repo().is_some();
-        let name = match (resumed, tests) {
+        let name = match (resumed, self.tested_repo().is_some()) {
             (true, _) => "continue",
             (false, true) => "test",
             (false, false) => "implement",
@@ -444,6 +445,7 @@ impl Job<'_> {
             "reason".into(),
             self.ticket.summary.clone().unwrap_or_default(),
         ));
+        vars.push(("plan".into(), self.plan_section()));
         let prompt = self.svc.prompts.render(name, &as_refs(&vars)) + &brief.notes;
         let prompt = self.with_guidance(prompt)?;
         self.assess_default_effort()?;
@@ -539,7 +541,7 @@ impl Job<'_> {
                 "check `{}` failed on this commit; the agent fixes it",
                 failure.name
             ));
-            return self.fix_checks(&failure).await;
+            return Box::pin(self.fix_checks(&failure)).await;
         }
         progress.failure = None;
         if let Some(failure) = self.run_checks(&worktree, &mut progress).await? {
@@ -617,7 +619,7 @@ impl Job<'_> {
             self.log("the agent fixes it once it has a worker slot");
             return Ok(StepEnd::NeedsFix);
         }
-        self.fix_checks(&failure).await
+        Box::pin(self.fix_checks(&failure)).await
     }
 
     /// Run a failed local check again, with the checks after it, before
@@ -901,8 +903,9 @@ impl Job<'_> {
         let summary = t.summary.clone().unwrap_or_default();
         let decisions = decisions(&t.assumptions);
         format!(
-            "{link} {}{supersedes}{stacked}\n\n## Summary\n{summary}{decisions}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
+            "{link} {}{supersedes}{stacked}\n\n## Summary\n{summary}{decisions}{}\n\n## Commits\n{log}\n## Verification\n{}\n\n_Opened by Amaru Light._",
             subject.markdown(Some(&*self.project.provider())),
+            self.effort_section(),
             self.verification(),
         )
     }
@@ -934,6 +937,38 @@ impl Job<'_> {
                 )
             }
         }
+    }
+
+    /// The effort the ticket ran at and whether it was planned, for the pull
+    /// request. Shown only when a project opted into the effort or plan phase,
+    /// so a project that did not keeps today's pull request body.
+    fn effort_section(&self) -> String {
+        let opted_in = self.project.plan != crate::settings::Adaptive::Off
+            || self.project.effort != crate::settings::EffortSettings::default();
+        if !opted_in {
+            return String::new();
+        }
+        let planned = !self.read_plan().trim().is_empty();
+        let Some(effort) = self.ticket.effort.as_deref() else {
+            return String::new();
+        };
+        let source = match effort.source {
+            crate::ticket::EffortSource::Default => "default",
+            crate::ticket::EffortSource::User => "you",
+            crate::ticket::EffortSource::Triage => "triage",
+            crate::ticket::EffortSource::Rules => "a rule",
+            crate::ticket::EffortSource::Escalated => "escalation",
+        };
+        let reason = effort
+            .reasons
+            .first()
+            .map(|r| format!(": {}", r.trim()))
+            .unwrap_or_default();
+        let level = self.ticket.effort_level(self.project);
+        format!(
+            "\n\n## Effort\n- Effort: {level} ({source}){reason}\n- Planned: {}",
+            if planned { "yes" } else { "no" }
+        )
     }
 
     /// What the pull request says about the checks.

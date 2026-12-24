@@ -227,6 +227,7 @@ mod tests {
             }),
             question: None,
             replies: Vec::new(),
+            handover: None,
         }
     }
 
