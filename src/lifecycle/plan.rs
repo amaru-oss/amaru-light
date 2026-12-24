@@ -41,7 +41,7 @@ impl Job<'_> {
         // Analysis goals and terminal tickets have no plan phase. Discussions
         // and adopted tickets run workflows without a plan step, so they never
         // reach here.
-        if self.ticket.goal != Goal::Implement || self.ticket.state.is_terminal() {
+        if self.ticket.goal() != Goal::Implement || self.ticket.state.is_terminal() {
             return Ok(PlanEnd::Skipped);
         }
         let assessed = self.ticket.effort.as_ref().and_then(|e| e.plan_needed);
