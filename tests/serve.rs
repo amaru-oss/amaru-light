@@ -1508,6 +1508,59 @@ async fn answers_a_comment_past_the_first_hundred() {
     check_invariants(&world);
 }
 
+/// 100 threads of a stranger on `pr`, then one of `me` with 100 replies of the
+/// stranger and a follow-up of `me`. Gives back the id of `me`'s thread.
+fn busy_thread(world: &World, pr: u64) -> u64 {
+    let line = |user: &str, body: &str, in_reply_to: Option<u64>| {
+        let comment = Comment {
+            path: Some("feature.txt".to_owned()),
+            line: Some(1),
+            in_reply_to,
+            ..by(user, body)
+        };
+        let hub = &world.hub;
+        hub.add_line_comment("me/app", pr, comment).unwrap()
+    };
+    for n in 1..=100 {
+        line("stranger", &format!("Passing by, {n}"), None);
+    }
+    let thread = line("me", "Please rename this", None);
+    for n in 1..=100 {
+        line("stranger", &format!("Me too, {n}"), Some(thread));
+    }
+    line("me", "Also rename the file", Some(thread));
+    thread
+}
+
+/// Whether a prompt of the agent contained `text`.
+fn given(world: &World, text: &str) -> bool {
+    let turns = world.turns();
+    let mut prompts = turns.iter().filter_map(|t| t["prompt"].as_str());
+    prompts.any(|p| p.contains(text))
+}
+
+/// The same for line comments: a reviewer's thread that comes after 100 others,
+/// and their follow-up after 100 replies in it, are both read. The bot answers
+/// in that thread and resolves it.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn answers_a_review_thread_past_the_first_hundred() {
+    let mut world = World::new(&DEFAULT).await;
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let thread = busy_thread(&world, pr);
+    world
+        .until("the agent gets both comments", |w| {
+            given(w, "Please rename this") && given(w, "Also rename the file")
+        })
+        .await;
+    world.answered(pr).await;
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    assert!(!given(&world, "Passing by") && !given(&world, "Me too"));
+    reply_landed_and_resolved(&world, pr, thread);
+    check_invariants(&world);
+}
+
 /// After the cache is warm, a reviewer's conversation comment is still picked
 /// up and answered on the next tick: the issue-comments GET returns a fresh
 /// 200 once the comment lands, though idle polls were 304s.

@@ -937,14 +937,17 @@ fn item_matches(item: &model::Item, words: &[String], in_title: bool) -> bool {
         .all(|w| item.body.contains(w.as_str()) || (in_title && item.title.contains(w.as_str())))
 }
 
-/// The GraphQL calls Amaru makes: `addReaction`, the `reviewThreads` query
-/// and the `resolveReviewThread` mutation.
+/// The GraphQL calls Amaru makes: `addReaction`, the `reviewThreads` query,
+/// the query for the later comments of one thread and the
+/// `resolveReviewThread` mutation.
 fn graphql(hub: &Hub, req: &Req) -> Answer {
     let query = req.field("query");
     if query.contains("addReaction") {
         add_reaction(hub, req, &query)
     } else if query.contains("reviewThreads") {
         review_threads(hub, req)
+    } else if query.contains("on PullRequestReviewThread") {
+        thread_comments(hub, req)
     } else if query.contains("resolveReviewThread") {
         resolve_review_thread(hub, req)
     } else {
@@ -982,10 +985,27 @@ fn add_reaction(hub: &Hub, req: &Req, query: &str) -> Answer {
     )
 }
 
-/// Answer a `reviewThreads` query: the pull request's line comments grouped
-/// into threads, each with its `PRRT_` node id and whether it is resolved,
-/// as GitHub reports it; the daemon reads resolved threads too. The owner, name
-/// and number come through GraphQL variables, as the daemon sends them.
+/// A list as GraphQL gives it: 100 nodes, the most GitHub gives and what Amaru
+/// asks for, from the cursor `after`, and where the next page starts.
+fn connection(all: Vec<Value>, after: &Value) -> Value {
+    let start = after
+        .as_str()
+        .and_then(|cursor| cursor.strip_prefix("cursor-")?.parse().ok())
+        .unwrap_or(0);
+    let total = all.len();
+    let nodes: Vec<Value> = all.into_iter().skip(start).take(100).collect();
+    let end = start + nodes.len();
+    json!({
+        "pageInfo": { "hasNextPage": end < total, "endCursor": format!("cursor-{end}") },
+        "nodes": nodes,
+    })
+}
+
+/// Answer a `reviewThreads` query: a page of the pull request's line comments
+/// grouped into threads, each with its `PRRT_` node id and whether it is
+/// resolved, as GitHub reports it; the daemon reads resolved threads too. The
+/// owner, name and number come through GraphQL variables, as the daemon sends
+/// them.
 fn review_threads(hub: &Hub, req: &Req) -> Answer {
     let vars = &req.body["variables"];
     let repo = format!(
@@ -1000,37 +1020,70 @@ fn review_threads(hub: &Hub, req: &Req) -> Answer {
     let pr = number
         .and_then(|n| state.repo(&repo).and_then(|r| r.item(n)))
         .and_then(|i| i.pr.clone());
-    let pull = pr.map(
-        |pr| json!({ "reviewThreads": { "nodes": thread_nodes(&pr, &state.resolved_threads) } }),
-    );
+    let pull = pr.map(|pr| {
+        let threads = thread_nodes(&pr, &state.resolved_threads);
+        json!({ "reviewThreads": connection(threads, &vars["after"]) })
+    });
     (
         StatusCode::OK,
         json!({ "data": { "repository": { "pullRequest": pull } } }),
     )
 }
 
+/// Answer the query for a page of the comments of the thread `PRRT_<id>`.
+fn thread_comments(hub: &Hub, req: &Req) -> Answer {
+    let vars = &req.body["variables"];
+    let wanted = vars["thread"].as_str().unwrap_or_default();
+    let state = hub.lock();
+    let found = state
+        .repos
+        .values()
+        .flat_map(|repo| &repo.items)
+        .filter_map(|item| item.pr.as_ref())
+        .find_map(|pr| {
+            let root = pr
+                .line_comments
+                .iter()
+                .find(|c| c.in_reply_to.is_none() && format!("PRRT_{}", c.id) == wanted)?;
+            Some(comment_nodes(pr, root))
+        });
+    let answer = match found {
+        Some(comments) => {
+            json!({ "data": { "node": { "comments": connection(comments, &vars["after"]) } } })
+        }
+        None => json!({ "data": { "node": null }, "errors": [{ "type": "NOT_FOUND",
+            "message": format!("Could not resolve to a node with the global id of '{wanted}'") }] }),
+    };
+    (StatusCode::OK, answer)
+}
+
 /// The pull request's line comments as review threads: a root comment (no
-/// `in_reply_to`), its replies, and whether the thread is resolved.
+/// `in_reply_to`), the first page of its thread, and whether the thread is
+/// resolved.
 fn thread_nodes(pr: &Pr, resolved: &[String]) -> Vec<Value> {
     pr.line_comments
         .iter()
         .filter(|c| c.in_reply_to.is_none())
         .map(|root| {
             let thread_id = format!("PRRT_{}", root.id);
-            let comments: Vec<Value> = std::iter::once(root)
-                .chain(
-                    pr.line_comments
-                        .iter()
-                        .filter(|c| c.in_reply_to == Some(root.id)),
-                )
-                .map(thread_comment_json)
-                .collect();
             json!({
                 "id": thread_id.clone(),
                 "isResolved": resolved.contains(&thread_id),
-                "comments": { "nodes": comments },
+                "comments": connection(comment_nodes(pr, root), &Value::Null),
             })
         })
+        .collect()
+}
+
+/// The comments of the thread that `root` starts: `root` and its replies.
+fn comment_nodes(pr: &Pr, root: &Comment) -> Vec<Value> {
+    let replies = pr
+        .line_comments
+        .iter()
+        .filter(|c| c.in_reply_to == Some(root.id));
+    std::iter::once(root)
+        .chain(replies)
+        .map(thread_comment_json)
         .collect()
 }
 

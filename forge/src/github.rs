@@ -253,15 +253,40 @@ fn gql_author(author: &Value) -> String {
     }
 }
 
-/// The `reviewThreads` query. Values go through GraphQL variables rather than
-/// being spliced into the text; `state` and `__typename` let the daemon skip
-/// the viewer's unsubmitted comments and restore a bot's `[bot]` suffix.
-const REVIEW_THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) \
+/// The `reviewThreads` query, one page of it: `after` is the cursor the page
+/// before ended at. Values go through GraphQL variables rather than being
+/// spliced into the text. [`COMMENTS_PAGE`] completes it.
+const REVIEW_THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) \
     { repository(owner: $owner, name: $name) { pullRequest(number: $number) \
-    { reviewThreads(first: 100) { nodes { id isResolved comments(first: 100) \
-    { nodes { databaseId id body path line state author { __typename login } } } } } } } }";
+    { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } \
+    nodes { id isResolved comments(first: 100) { ...page } } } } } }";
 
-/// The feedback of one review thread: every comment, skipping only the
+/// One more page of one review thread's comments, for a thread that has more
+/// than came with [`REVIEW_THREADS_QUERY`]. [`COMMENTS_PAGE`] completes it.
+const THREAD_COMMENTS_QUERY: &str = "query($thread: ID!, $after: String) \
+    { node(id: $thread) { ... on PullRequestReviewThread \
+    { comments(first: 100, after: $after) { ...page } } } }";
+
+/// What both queries read of a page of comments. `state` and `__typename` let
+/// the daemon skip the viewer's unsubmitted comments and restore a bot's
+/// `[bot]` suffix.
+const COMMENTS_PAGE: &str = " fragment page on PullRequestReviewCommentConnection \
+    { pageInfo { hasNextPage endCursor } \
+    nodes { databaseId id body path line state author { __typename login } } }";
+
+/// Where the page after `connection`, a page of a GraphQL list, starts, or
+/// `None` when it is the last one.
+fn next_page(connection: &Value) -> Result<Option<String>> {
+    let info = &connection["pageInfo"];
+    if info["hasNextPage"] != true {
+        return Ok(None);
+    }
+    let cursor = info["endCursor"].as_str().filter(|c| !c.is_empty());
+    let cursor = cursor.context("GitHub says that a list goes on, but not from where")?;
+    Ok(Some(cursor.to_owned()))
+}
+
+/// The feedback of one review thread: each of its `comments`, skipping only the
 /// viewer's unsubmitted (`PENDING`) ones, which REST never returned.
 ///
 /// Resolved threads are kept, not dropped: a reviewer may add a follow-up to
@@ -271,10 +296,10 @@ const REVIEW_THREADS_QUERY: &str = "query($owner: String!, $name: String!, $numb
 /// so resolving a thread only signals that its feedback was addressed. Each
 /// comment carries its thread's `isResolved`, which `review.resolve_threads`
 /// uses to stop offering a skipped comment once a person resolves its thread.
-fn thread_feedback(thread: &Value) -> Vec<Feedback> {
+fn thread_feedback(thread: &Value, comments: &[Value]) -> Vec<Feedback> {
     let thread_id = thread["id"].as_str();
     let resolved = thread["isResolved"] == true;
-    items(&thread["comments"]["nodes"])
+    comments
         .iter()
         .filter(|c| c["state"] != "PENDING")
         .map(|c| line_feedback(thread_id, resolved, c))
@@ -909,6 +934,31 @@ impl GitHub {
         Ok(all)
     }
 
+    /// Every node of a GraphQL list, page after page, from the cursor `after` or
+    /// from the start. `query` takes the cursor as `$after`, and `list` finds
+    /// the list in an answer.
+    async fn every_node(
+        &self,
+        query: Request,
+        mut after: Option<String>,
+        list: fn(&Value) -> &Value,
+    ) -> Result<Vec<Value>> {
+        let mut all = Vec::new();
+        loop {
+            let page = match after {
+                Some(cursor) => query.clone().field("after", cursor),
+                None => query.clone(),
+            };
+            let answer = self.send(page).await?;
+            let found = list(&answer);
+            all.extend_from_slice(items(&found["nodes"]));
+            after = next_page(found)?;
+            if after.is_none() {
+                return Ok(all);
+            }
+        }
+    }
+
     /// Line-comment threads, reusing the last read while the pull request has
     /// not changed: GraphQL has no ETag, so an idle poll would pay full cost
     /// otherwise. The gate keys on `updated_at`, the head sha and the
@@ -967,16 +1017,38 @@ impl GitHub {
     /// the comment data and the `PRRT_` thread node id that
     /// `resolveReviewThread` needs. `handled_feedback` drops comments already
     /// answered, so resolved threads need not be filtered here.
-    /// `reviewThreads(first: 100)` covers all but the largest pull requests.
+    /// One query covers 100 threads with up to 100 comments each. A longer list
+    /// takes one more for every 100 threads, and a longer thread one more for
+    /// every 100 of its comments.
     async fn review_threads(&self, repo: &str, pr: u64) -> Result<Vec<Feedback>> {
         let (owner, name) = repo.split_once('/').context("repo is not owner/name")?;
-        let request = Request::graphql(REVIEW_THREADS_QUERY)
+        let query = Request::graphql(&format!("{REVIEW_THREADS_QUERY}{COMMENTS_PAGE}"))
             .field("owner", owner)
             .field("name", name)
             .field("number", pr);
-        let value = self.send(request).await?;
-        let threads = &value["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"];
-        Ok(items(threads).iter().flat_map(thread_feedback).collect())
+        let threads = self
+            .every_node(query, None, |answer| {
+                &answer["data"]["repository"]["pullRequest"]["reviewThreads"]
+            })
+            .await?;
+        let mut found = Vec::new();
+        for thread in &threads {
+            let mut comments = items(&thread["comments"]["nodes"]).to_vec();
+            if let Some(after) = next_page(&thread["comments"])? {
+                let query = Request::graphql(&format!("{THREAD_COMMENTS_QUERY}{COMMENTS_PAGE}"))
+                    .field("thread", text(&thread["id"]));
+                let later = self
+                    .every_node(
+                        query,
+                        Some(after),
+                        |answer| &answer["data"]["node"]["comments"],
+                    )
+                    .await?;
+                comments.extend(later);
+            }
+            found.extend(thread_feedback(thread, &comments));
+        }
+        Ok(found)
     }
 
     async fn failed_checks(&self, repo: &str, sha: &str) -> Result<Vec<Feedback>> {
