@@ -61,6 +61,24 @@ pub async fn run_job_now(svc: &Services, job: &CronJob) -> Result<()> {
     run_job(svc, job).await
 }
 
+/// What a job runs. The API accepts these types and no other
+/// (`src/web/cron.rs`), and `run_job` runs each of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobType {
+    Shell,
+    Session,
+}
+
+impl JobType {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "shell" => Some(Self::Shell),
+            "session" => Some(Self::Session),
+            _ => None,
+        }
+    }
+}
+
 type Output = (i32, String, String);
 
 fn fail(msg: impl Into<String>) -> Output {
@@ -127,10 +145,11 @@ async fn run_job(svc: &Services, job: &CronJob) -> Result<()> {
             return Ok(());
         }
     };
-    let (exit_code, stdout, stderr) = match job.job_type.as_str() {
-        "shell" => run_shell(job, &dir).await,
-        "session" => run_session(svc, job, &dir).await,
-        other => fail(format!("unknown job type: {other}")),
+    let (exit_code, stdout, stderr) = match JobType::parse(&job.job_type) {
+        Some(JobType::Shell) => run_shell(job, &dir).await,
+        Some(JobType::Session) => run_session(svc, job, &dir).await,
+        // One saved before the API refused its type.
+        None => fail(format!("unknown job type: {}", job.job_type)),
     };
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     svc.store
