@@ -312,6 +312,9 @@ async fn unblocking_settles_the_request_before_a_job_takes_the_ticket() {
         }
         let run = last_run(&fake, &ticket);
         assert_eq!((run.status, run.waiting), (RunStatus::Running, false));
+        let steps = steps(&fake, &run);
+        let attempts = [StepStatus::Failed, StepStatus::Pending];
+        assert_eq!(steps, attempts.map(|s| ("a".to_owned(), s)));
         fake.agrees(&stored(&fake, id));
         let ticket = fake.drive(stored(&fake, id)).await;
         assert_eq!(ticket.state, State::Done);
@@ -371,6 +374,7 @@ async fn an_answer_leaves_the_other_requests_open() {
     assert_eq!(ticket.state, State::Blocked);
     assert!(ticket.reason.unwrap().contains("Which API?"));
     assert_eq!(open().iter().map(|i| i.id).collect::<Vec<_>>(), [question]);
+    assert!(steps(&fake, &run).contains(&("b".into(), StepStatus::Waiting)));
     assert_eq!(fake.prompts().len(), 1, "b was not asked to go on");
 
     let answered = json!({ "text": "v2" });
@@ -403,6 +407,32 @@ async fn an_approval_whose_work_is_done_does_not_count_again() {
     let ticket = fake.drive(guided.await.unwrap()).await;
     let first = &names(&fake, &last_run(&fake, &ticket))[0];
     assert_ne!(first, "address_review");
+}
+
+/// The comparison sees a ticket that is still blocked for a request while its
+/// run has work, or when the request is gone. One blocked by an error is its own
+/// business.
+#[tokio::test]
+async fn a_ticket_blocked_for_a_request_is_compared_with_its_run() {
+    let fake = Fake::new("").await;
+    let ticket = run_flow(&fake, &approval_beside_b()).await;
+    let said = |ticket: &Ticket| disagreement(&fake.svc, ticket).unwrap();
+    assert_eq!(said(&ticket), None);
+
+    let b = "UPDATE step_runs SET status = 'pending', outcome = NULL WHERE node_id = 'b'";
+    sql(&fake, b);
+    assert_eq!(said(&ticket), Some(State::Implementing));
+    let mut failed = ticket.clone();
+    failed.reason = Some("the agent failed".into());
+    assert_eq!(said(&failed), None);
+
+    sql(
+        &fake,
+        "UPDATE step_runs SET status = 'done' WHERE node_id = 'b'",
+    );
+    assert_eq!(said(&ticket), None);
+    sql(&fake, "UPDATE interventions SET status = 'answered'");
+    assert_eq!(said(&ticket), Some(State::Implementing));
 }
 
 /// An optional form right after an approval: approving is no answer to it.
