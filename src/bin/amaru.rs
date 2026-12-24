@@ -25,7 +25,7 @@ use tokio::{
 #[derive(Parser)]
 #[command(
     name = "amaru",
-    version,
+    version = amaru_light::VERSION.as_str(),
     about = "Personal AI software delivery daemon"
 )]
 struct Cli {

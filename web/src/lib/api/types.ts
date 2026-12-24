@@ -341,6 +341,8 @@ export interface StateInfo {
 
 export interface Info {
   version: string
+  /** The commit the daemon was built from, when the build says so. */
+  revision: string | null
   poll_interval_seconds: number
   max_parallel: number
   bot_login: string | null

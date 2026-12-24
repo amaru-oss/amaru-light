@@ -124,6 +124,7 @@ jobs:
       - name: Build the base image
         run: |
           docker build -f Containerfile \
+            --build-arg "AMARU_REVISION=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$VERSION" \

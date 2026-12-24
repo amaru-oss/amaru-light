@@ -160,6 +160,7 @@ const QUIET: TicketState[] = ['QUEUED', 'WAITING', 'AWAITING_REVIEW', 'BLOCKED',
 
 const info: Info = {
   version: '0.0.0-screenshots',
+  revision: '0123456789abcdef0123456789abcdef01234567',
   poll_interval_seconds: 60,
   max_parallel: 2,
   bot_login: 'amaru-bot',

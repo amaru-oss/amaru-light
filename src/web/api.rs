@@ -266,6 +266,7 @@ async fn info(State(web): State<Web>) -> Json<Value> {
     let projects: Vec<Value> = settings.projects.iter().map(|p| project(&web, p)).collect();
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "revision": crate::REVISION,
         "poll_interval_seconds": settings.daemon.poll_interval.0.as_secs(),
         "max_parallel": settings.daemon.max_parallel,
         "bot_login": settings.daemon.bot_login,
