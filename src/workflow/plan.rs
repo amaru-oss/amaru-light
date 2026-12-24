@@ -235,7 +235,9 @@ pub fn advance(graph: &Graph, steps: &[Step], finished: &Step) -> Advance {
     w.adv
 }
 
-/// The first step of a run that starts at `node`.
+/// The first step of a run that starts at `node`. When nothing but instant steps
+/// leads to an end step, that one is left pending: the job of the ticket ends
+/// the run, together with its ticket.
 pub fn start_at(graph: &Graph, node: &str) -> Advance {
     let mut w = Work {
         graph,
@@ -244,10 +246,31 @@ pub fn start_at(graph: &Graph, node: &str) -> Advance {
         adv: Advance::default(),
     };
     w.enter(node, None);
+    if let Some(end) = w.adv.create.last_mut()
+        && is_end(graph, &end.node)
+    {
+        w.adv.finish = None;
+        end.status = StepStatus::Pending;
+    }
     w.adv
 }
 
+fn is_end(graph: &Graph, id: &str) -> bool {
+    let node = graph.node(id);
+    node.is_some_and(|n| matches!(n.kind, NodeKind::Terminal(_)))
+}
+
 impl Advance {
+    /// The steps that took no time on the way, without the work they lead to:
+    /// all that a run that is over still records.
+    pub fn passed(mut self) -> Self {
+        self.create.retain(|s| s.status == StepStatus::Done);
+        Self {
+            create: self.create,
+            ..Self::default()
+        }
+    }
+
     /// Why a person's rejection ends the run, when that is what ends it.
     pub fn rejection(&self) -> Option<&str> {
         match &self.finish {
@@ -258,7 +281,8 @@ impl Advance {
 }
 
 /// Steps ready to run, oldest first. One that has an outcome already comes
-/// before all others: a person answered it, and that ends the run.
+/// before all others: it ends the run. A person answered it, or it is the end
+/// step of a run that has nothing to do.
 pub fn eligible(steps: &[Step]) -> Vec<&Step> {
     let mut ready: Vec<_> = steps
         .iter()
@@ -438,6 +462,10 @@ impl Work<'_> {
     }
 
     fn settle(&mut self, step: &Step) {
+        if let Some(NodeKind::Terminal(t)) = self.graph.node(&step.node).map(|n| &n.kind) {
+            self.finish(ends_as(t.result), None);
+            return;
+        }
         let outcome = step.outcome.clone().unwrap_or_default();
         if self.retry(step, &outcome) {
             return;
@@ -600,12 +628,7 @@ impl Work<'_> {
 
     fn end(&mut self, id: &str, visit: u32, result: TerminalResult) {
         self.done(id, visit, Map::new());
-        let status = match result {
-            TerminalResult::Success => RunStatus::Succeeded,
-            TerminalResult::Failure => RunStatus::Failed,
-            TerminalResult::Cancelled => RunStatus::Cancelled,
-        };
-        self.finish(status, None);
+        self.finish(ends_as(result), None);
     }
 
     /// A branch reached a join: wait for the others, or go on.
@@ -724,6 +747,14 @@ impl Work<'_> {
             self.adv.finish = Some((status, why));
             self.cancel_where(|_| true);
         }
+    }
+}
+
+const fn ends_as(result: TerminalResult) -> RunStatus {
+    match result {
+        TerminalResult::Success => RunStatus::Succeeded,
+        TerminalResult::Failure => RunStatus::Failed,
+        TerminalResult::Cancelled => RunStatus::Cancelled,
     }
 }
 

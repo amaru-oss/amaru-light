@@ -839,7 +839,7 @@ async fn say_why(
 /// they left it, since the caller saved all it had, and the label stays only on
 /// a ticket that is still blocked. A cancel is for the job to settle
 /// (`Conflict`).
-async fn label_blocked(svc: &Services, ticket: &mut Ticket) -> Result<bool> {
+pub(crate) async fn label_blocked(svc: &Services, ticket: &mut Ticket) -> Result<bool> {
     let known = ticket.labels.len();
     try_label(svc, ticket, BLOCKED_LABEL).await;
     let added = ticket.labels.len() > known;

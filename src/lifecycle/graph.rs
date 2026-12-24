@@ -388,7 +388,8 @@ impl Job<'_> {
     }
 
     /// Settle a step that ended with `outcome`: what follows, or the end of the
-    /// run.
+    /// run. What follows is planned in the transaction that saves it: a person
+    /// may answer another step until then.
     fn settle_step(
         &mut self,
         run: &Run,
@@ -396,14 +397,15 @@ impl Job<'_> {
         step: &Step,
         outcome: &Outcome,
     ) -> Result<Flow> {
-        let next = follow(graph, &self.svc.store.steps(run.id)?, step, outcome);
-        let svc = self.svc;
-        let settled = svc
-            .store
-            .together(|| self.save_end((run, graph), step, outcome, &next))?;
-        if !settled {
+        let store = &self.svc.store;
+        let settled = store.together(|| {
+            let next = follow(graph, &store.steps(run.id)?, step, outcome);
+            let saved = self.save_end((run, graph), step, outcome, &next)?;
+            Ok(saved.then_some(next))
+        })?;
+        let Some(next) = settled else {
             return Ok(Flow::Next);
-        }
+        };
         if let Some(h) = handover(outcome) {
             self.log(&format!(
                 "{} hands over to {}: {}",

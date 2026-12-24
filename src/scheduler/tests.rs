@@ -209,11 +209,35 @@ async fn a_blocked_ticket_without_its_label_waits_for_unblock() {
     let scheduler = scheduler(&fake, Intake::Autonomous);
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Blocked)]);
+    let skipped = || {
+        let events = fake.svc.store.events(1, 0).unwrap();
+        events.iter().filter(|e| e.kind == "LABEL_SKIPPED").count()
+    };
+    let before = skipped();
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Blocked)]);
+    assert_eq!(skipped(), before, "a refused label is not tried again");
     let mut ticket = open(&fake, 1).unwrap();
     fake.unblock(&mut ticket);
     assert_eq!(ticket.state, State::Checking);
+}
+
+/// The daemon stopped after it labelled the issue and before it saved that:
+/// taking the label off lets the ticket go on as ever.
+#[tokio::test]
+async fn a_blocked_label_that_was_not_saved_still_resumes_when_removed() {
+    let fake = Fake::new("false").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    let mut ticket = open(&fake, 1).unwrap();
+    ticket.labels.retain(|l| l != BLOCKED_LABEL);
+    fake.svc.store.save(&mut ticket).unwrap();
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
+    remove_blocked_label(&fake, 1);
+    scheduler.tick().await.unwrap();
+    assert_eq!(open(&fake, 1).unwrap().fix_rounds, 0, "it went on");
 }
 
 #[tokio::test]

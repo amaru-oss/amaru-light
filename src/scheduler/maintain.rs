@@ -6,8 +6,8 @@ use crate::{
     forge::IssueComment,
     lifecycle::{
         BLOCKED_LABEL, ReviewEnd, disagreement, drop_integration, drop_unused_integration,
-        end_review, finish, poll_review, resume_run, stack_conflict_holds, try_label, unblock,
-        waiting_for, waits_on_page,
+        end_review, finish, label_blocked, poll_review, resume_run, stack_conflict_holds,
+        try_label, unblock, waiting_for, waits_on_page,
     },
     settings::Retention,
     ticket::{State, Ticket},
@@ -89,7 +89,7 @@ impl Scheduler {
             {
                 self.label_removed(ticket.clone()).await
             }
-            State::Blocked => self.clean_up(ticket.clone()).await,
+            State::Blocked => Box::pin(self.stays_blocked(ticket.clone())).await,
             State::Waiting => self.wake(ticket.clone(), &issue.blocked_by).await,
             State::AwaitingReview if self.has_guidance(ticket)? => {
                 self.take_guidance(ticket.clone())
@@ -118,7 +118,7 @@ impl Scheduler {
         match ticket.state {
             State::Blocked if self.answered(&ticket).await? => Ok(()),
             State::Blocked if label_removed => self.label_removed(ticket).await,
-            State::Blocked => self.clean_up(ticket).await,
+            State::Blocked => Box::pin(self.stays_blocked(ticket)).await,
             State::AwaitingReview if self.has_guidance(&ticket)? => self.take_guidance(ticket),
             State::AwaitingReview => {
                 Box::pin(poll_review(&self.svc(), ticket)).await?;
@@ -147,6 +147,32 @@ impl Scheduler {
         log(&format!("{} unblocked", ticket.reference()));
         svc.store
             .save_with(&mut ticket, None, |t| resume_run(&svc, t))
+    }
+
+    /// Whether the daemon stopped, or the store failed, between saving the
+    /// ticket as blocked and saving that its item has the blocked label. A label
+    /// that could not be added is recorded (`LABEL_SKIPPED`) and not tried again.
+    fn label_cut_short(&self, ticket: &Ticket) -> Result<bool> {
+        if ticket.labels.iter().any(|l| l == BLOCKED_LABEL) {
+            return Ok(false);
+        }
+        let last = |kind| self.svc().store.last_event(ticket.id, kind);
+        let Some(blocked) = last("STATE")? else {
+            return Ok(false);
+        };
+        Ok(last("LABEL_SKIPPED")?.is_none_or(|skipped| skipped.id < blocked.id))
+    }
+
+    /// Label a blocked ticket whose label was cut short: without the label on
+    /// record, a person who takes it off would not let the ticket go on. Whether
+    /// the item got it before is not known, so one taken off since comes back.
+    async fn stays_blocked(&self, mut ticket: Ticket) -> Result<()> {
+        let svc = self.svc();
+        if self.label_cut_short(&ticket)? && !label_blocked(&svc, &mut ticket).await? {
+            // A person let it go on meanwhile.
+            return Ok(());
+        }
+        self.clean_up(ticket).await
     }
 
     /// Whether `label` is still on the item the ticket labels: its own

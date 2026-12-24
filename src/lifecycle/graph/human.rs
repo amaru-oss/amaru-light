@@ -535,14 +535,15 @@ pub fn end_review(svc: &Services, ticket: &Ticket, end: ReviewEnd) -> Result<()>
         return Ok(());
     };
     let graph = run_graph(svc, &run)?;
-    for step in waiting_reviews(&graph, &svc.store.steps(run.id)?) {
+    let steps = svc.store.steps(run.id)?;
+    for step in waiting_reviews(&graph, &steps) {
         let mut outcome = Outcome::of(OutcomeKind::Completed);
         let result = json!(end.result());
         outcome.outputs.insert("result".into(), result);
         if end.run_ends().is_some() {
-            let nothing = Advance::default();
+            let passed = follow(&graph, &steps, &step.plan(), &outcome).passed();
             svc.store
-                .finish_step(run.id, &ended(step, &outcome), &nothing)?;
+                .finish_step(run.id, &ended(step, &outcome), &passed)?;
         } else {
             settle_waiting(svc, &run, &graph, step, &outcome)?;
         }

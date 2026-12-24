@@ -1199,6 +1199,16 @@ impl Store {
         Ok(parse_events(rows)?.pop())
     }
 
+    /// The latest event of `kind` of a ticket.
+    pub fn last_event(&self, ticket: i64, kind: &str) -> Result<Option<Event>> {
+        let rows = self.event_rows(
+            "SELECT id, at, kind, payload, run_id, step_id FROM events
+             WHERE ticket_id = ?1 AND kind = ?2 ORDER BY id DESC LIMIT 1",
+            params![ticket, kind],
+        )?;
+        Ok(parse_events(rows)?.pop())
+    }
+
     /// The last `limit` events of a ticket before `before` (or from the end),
     /// oldest first. Returns the events and whether more exist.
     pub fn events_before(
