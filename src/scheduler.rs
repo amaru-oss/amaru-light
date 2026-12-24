@@ -210,7 +210,9 @@ impl Scheduler {
         let unfinished = self.svc().store.unfinished()?;
         lock(&self.apart).retain(|id, _| unfinished.iter().any(|t| t.id == *id));
         for ticket in unfinished {
-            self.compare(ticket.id);
+            if let Some(line) = self.compare(ticket.id) {
+                log(&line);
+            }
             if let Err(e) = Box::pin(self.maintain(ticket)).await {
                 log(&format!("ticket update failed: {e:#}"));
             }

@@ -231,8 +231,7 @@ impl Job<'_> {
 
     /// The ticket state a step starts in (`shown::step_state`).
     fn step_state(&self, node: &Node) -> Result<State> {
-        let guided = !self.pending_guidance()?.is_empty();
-        Ok(shown::step_state(&self.ticket, node, guided))
+        shown::step_state(self.svc, &self.ticket, node)
     }
 
     /// The ticket state a step stopped in: its own, or the checks when those

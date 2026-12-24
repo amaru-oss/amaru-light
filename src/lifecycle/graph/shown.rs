@@ -34,22 +34,21 @@ pub(super) const fn own_state(ticket: &Ticket, node: &Node) -> State {
 
 /// The ticket state a step starts in: its own, or the checks when a self
 /// review or publish step has to run them first (`Ticket::recheck`).
-/// Guidance (`guided`) goes before those checks, in the step's own state: its
-/// turn needs a worker slot, which remote checks do not take.
-pub(super) const fn step_state(ticket: &Ticket, node: &Node, guided: bool) -> State {
+/// Guidance goes before those checks, in the step's own state: its turn needs a
+/// worker slot, which remote checks do not take. It is read only for a step that
+/// has checks to run first.
+pub(super) fn step_state(svc: &Services, ticket: &Ticket, node: &Node) -> Result<State> {
     let own = own_state(ticket, node);
-    let checks_first = match &node.kind {
-        NodeKind::System(s) => matches!(
+    let NodeKind::System(s) = &node.kind else {
+        return Ok(own);
+    };
+    let rechecks = ticket.recheck.is_due()
+        && matches!(
             acting(ticket, s.action),
             SystemAction::SelfReview | SystemAction::Publish
-        ),
-        _ => false,
-    };
-    if checks_first && ticket.recheck.is_due() && !guided {
-        State::Checking
-    } else {
-        own
-    }
+        )
+        && svc.store.pending_guidance(ticket.id)?.is_empty();
+    Ok(if rechecks { State::Checking } else { own })
 }
 
 /// Whether the ticket is where no step has started: queued, waiting for
@@ -73,7 +72,7 @@ struct Active<'a> {
 /// The state an active run puts its ticket in: that of the step at work or
 /// next, else a review it waits for, else a person it waits for. None when
 /// nothing of that is there.
-fn active_state(ticket: &Ticket, guided: bool, run: &Active<'_>) -> Option<State> {
+fn active_state(svc: &Services, ticket: &Ticket, run: &Active<'_>) -> Result<Option<State>> {
     let working = run.steps.iter().find(|s| s.status == StepStatus::Running);
     let node = working.map(|s| s.node.clone()).or_else(|| {
         let planned = super::plan_steps(run.steps);
@@ -82,9 +81,10 @@ fn active_state(ticket: &Ticket, guided: bool, run: &Active<'_>) -> Option<State
     // A review step whose base moved has to publish first.
     let waits = || super::reviewing(run.graph, run.steps, run.open).map(|s| s.node.clone());
     if let Some(node) = node.or_else(waits) {
-        return Some(step_state(ticket, run.graph.node(&node)?, guided));
+        let node = run.graph.node(&node);
+        return node.map(|n| step_state(svc, ticket, n)).transpose();
     }
-    (!run.open.is_empty()).then_some(State::Blocked)
+    Ok((!run.open.is_empty()).then_some(State::Blocked))
 }
 
 /// The state a run that ended leaves its ticket in.
@@ -129,13 +129,18 @@ fn run_state(svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
     if !run.status.is_active() {
         return ended_state(svc, &run);
     }
-    let guided = !svc.store.pending_guidance(ticket.id)?.is_empty();
+    // The run knows whether it has open requests; most idle ones have none.
+    let open = if run.waiting {
+        svc.store.interventions(None, Some(run.id), true)?
+    } else {
+        Vec::new()
+    };
     let active = Active {
         graph: &run_graph(svc, &run)?,
         steps: &svc.store.steps(run.id)?,
-        open: &svc.store.interventions(None, Some(run.id), true)?,
+        open: &open,
     };
-    Ok(active_state(ticket, guided, &active))
+    active_state(svc, ticket, &active)
 }
 
 /// The state the ticket's run says it is in, when that is not the one stored

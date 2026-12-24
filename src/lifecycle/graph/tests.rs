@@ -3739,3 +3739,36 @@ async fn a_reopened_ticket_disagrees_with_its_ended_run() {
     assert_eq!(ticket.state, State::AddressingReview);
     assert_eq!(said(&fake, &ticket), Some(State::Cancelled));
 }
+
+#[tokio::test]
+async fn a_step_ready_beside_a_review_wait_disagrees_with_the_ticket() {
+    let fake = Fake::new("").await;
+    let beside = [approval("approve"), agent("b", &json!({}))];
+    let (_, ticket) = Box::pin(stacked_beside(&fake, &beside)).await;
+    let request = open_request(&fake, &last_run(&fake, &ticket));
+    answer(&fake.svc, request.id, &json!({"approved": true}), "me")
+        .await
+        .unwrap();
+    // No job takes the ticket while it is stored as waiting for its review.
+    let ticket = stored(&fake, ticket.id);
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(!ticket.state.needs_slot());
+    assert_eq!(said(&fake, &ticket), Some(State::Implementing));
+}
+
+#[tokio::test]
+async fn guidance_is_read_only_for_a_step_with_checks_to_run_first() {
+    let fake = Fake::new("").await;
+    let mut ticket = fake.drive(fake.claim(1).await).await;
+    let publish: Node = serde_json::from_value(system("publish")).unwrap();
+    let wait: Node = serde_json::from_value(system("await_review")).unwrap();
+    let db = rusqlite::Connection::open(fake.svc.settings.state_dir().join("amaru.db")).unwrap();
+    db.execute_batch("ALTER TABLE guidance RENAME TO guidance_gone")
+        .unwrap();
+    let state = |t: &Ticket, n: &Node| shown::step_state(&fake.svc, t, n);
+    assert_eq!(state(&ticket, &wait).unwrap(), State::AwaitingReview);
+    assert_eq!(state(&ticket, &publish).unwrap(), State::Publishing);
+    ticket.recheck = Owed::Due;
+    assert_eq!(state(&ticket, &wait).unwrap(), State::AwaitingReview);
+    assert!(state(&ticket, &publish).is_err());
+}

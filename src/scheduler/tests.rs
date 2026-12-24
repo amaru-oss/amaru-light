@@ -1962,39 +1962,54 @@ async fn third_on_two_parents(fake: &Fake, scheduler: &Arc<Scheduler>) -> (i64, 
     (third.id, integration)
 }
 
-/// How many polls in a row found a ticket that disagrees with its run, and how.
-fn found_apart(scheduler: &Scheduler, id: i64) -> Option<(String, u32)> {
-    lock(&scheduler.apart).get(&id).cloned()
+/// A scheduler whose one ticket is stored as blocked while its run waits for
+/// the review.
+async fn blocked_apart(fake: &Fake) -> (Arc<Scheduler>, crate::ticket::Ticket) {
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    let mut ticket = fake.svc.store.recent(1).unwrap().remove(0);
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(scheduler.compare(ticket.id), None);
+    assert!(lock(&scheduler.apart).is_empty());
+    ticket.state = State::Blocked;
+    ticket.blocked_from = Some(State::AwaitingReview);
+    fake.svc.store.save(&mut ticket).unwrap();
+    (scheduler, ticket)
+}
+
+#[tokio::test]
+async fn a_disagreement_is_logged_at_the_second_poll_and_not_again() {
+    let fake = Fake::new("").await;
+    let (scheduler, mut ticket) = blocked_apart(&fake).await;
+    let line = format!(
+        "{}: stored as BLOCKED, but its workflow run says AWAITING_REVIEW",
+        ticket.reference()
+    );
+    let logged = [None, Some(line), None, None];
+    for (poll, expected) in logged.iter().enumerate() {
+        assert_eq!(&scheduler.compare(ticket.id), expected, "poll {poll}");
+    }
+    // Once they agreed, the same disagreement is news again.
+    let again = ticket.clone();
+    crate::lifecycle::unblock(&mut ticket);
+    fake.svc.store.save(&mut ticket).unwrap();
+    assert_eq!(scheduler.compare(ticket.id), None);
+    ticket.state = again.state;
+    ticket.blocked_from = again.blocked_from;
+    fake.svc.store.save(&mut ticket).unwrap();
+    for expected in &logged {
+        assert_eq!(&scheduler.compare(ticket.id), expected);
+    }
 }
 
 #[tokio::test]
 async fn each_poll_compares_an_idle_ticket_with_its_run() {
     let fake = Fake::new("").await;
-    fake.forge.update_issue(1, |_| {});
-    let scheduler = scheduler(&fake, Intake::Autonomous);
-    settle(&scheduler).await;
-    settle(&scheduler).await;
-    let mut ticket = fake.svc.store.recent(1).unwrap().remove(0);
-    let id = ticket.id;
-    assert_eq!(ticket.state, State::AwaitingReview);
-    assert_eq!(found_apart(&scheduler, id), None);
-
-    ticket.state = State::Blocked;
-    ticket.blocked_from = Some(State::AwaitingReview);
-    fake.svc.store.save(&mut ticket).unwrap();
+    let (scheduler, ticket) = blocked_apart(&fake).await;
     for polls in 1..=3 {
         settle(&scheduler).await;
-        let (found, times) = found_apart(&scheduler, id).unwrap();
-        assert!(
-            found.ends_with("stored as BLOCKED, but its workflow run says AWAITING_REVIEW"),
-            "{found}"
-        );
-        assert_eq!(times, polls);
+        let apart = lock(&scheduler.apart).get(&ticket.id).map(|a| a.1);
+        assert_eq!(apart, Some(polls));
     }
-
-    let mut ticket = fake.svc.store.get(id).unwrap().unwrap();
-    crate::lifecycle::unblock(&mut ticket);
-    fake.svc.store.save(&mut ticket).unwrap();
-    settle(&scheduler).await;
-    assert_eq!(found_apart(&scheduler, id), None);
 }
