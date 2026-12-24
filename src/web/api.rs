@@ -606,9 +606,7 @@ async fn enrich_issue(
     let push_repo = project.fork.as_deref().unwrap_or(repo);
     (r.own, r.external) = classify_existing_prs(&open, push_repo);
     for pr in &open {
-        if actions::on_push_repo(&pr.head_repo, push_repo)
-            || can_push_to(web, pr, repo).await
-        {
+        if actions::on_push_repo(&pr.head_repo, push_repo) || can_push_to(web, pr, repo).await {
             r.can_adopt = true;
             break;
         }
