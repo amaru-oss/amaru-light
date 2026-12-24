@@ -373,8 +373,9 @@ impl Workspace {
 
     /// Take `files` out of the branch with one commit, so that its pull
     /// request no longer changes them: each goes back to how it is where
-    /// the branch left `base_ref`, and one that is new there stops being
-    /// tracked but stays in the worktree. True when a commit was made.
+    /// the branch left `base_ref`, and one that is new there is deleted, so
+    /// that the checks do not pass because of it; it stays in the branch's earlier
+    /// commits. True when a commit was made.
     pub async fn leave_out(
         &self,
         worktree: &Path,
@@ -383,18 +384,8 @@ impl Workspace {
         message: &str,
     ) -> Result<bool> {
         let fork = git(worktree, &["merge-base", base_ref, "HEAD"]).await?;
-        let fork = fork.trim();
         for file in files {
-            let spec = format!("{fork}:{file}");
-            if git(worktree, &["cat-file", "-e", &spec]).await.is_ok() {
-                git(worktree, &["checkout", fork, "--", file]).await?;
-            } else {
-                git(
-                    worktree,
-                    &["rm", "--cached", "--quiet", "--ignore-unmatch", "--", file],
-                )
-                .await?;
-            }
+            leave_out_file(worktree, fork.trim(), file).await?;
         }
         let staged = git(worktree, &["diff", "--cached", "--quiet"])
             .await
@@ -731,6 +722,20 @@ impl Workspace {
     pub fn path_of(&self, repo: &str, branch: &str) -> PathBuf {
         self.worktree_path(repo, branch)
     }
+}
+
+/// Put `file` back to how it is at `commit`, or delete it if it is new. The
+/// name is not a pattern: a file can be called `*.txt`.
+async fn leave_out_file(worktree: &Path, commit: &str, file: &str) -> Result<()> {
+    let spec = format!("{commit}:{file}");
+    let known = git(worktree, &["cat-file", "-e", &spec]).await.is_ok();
+    let command: &[&str] = if known {
+        &["checkout", commit, "--", file]
+    } else {
+        &["rm", "--force", "--quiet", "--ignore-unmatch", "--", file]
+    };
+    git(worktree, &[&["--literal-pathspecs"], command].concat()).await?;
+    Ok(())
 }
 
 /// The directories in `dir`, none when it does not exist.

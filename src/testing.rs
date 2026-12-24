@@ -156,7 +156,10 @@ case "$prompt" in
     next=$(ls "$dir"/reply-* 2>/dev/null | sort | head -n 1)
     if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
     else echo '{"status":"done","summary":"Renamed","replies":[{"thread_id":"line-7","body":"renamed"}]}' > .amaru/result.json; fi ;;
-  *"must hold only your change"*) if [ -f "$dir/keep-stray" ]; then
+  *"must hold only your change"*) if [ -f "$dir/fail-scope" ]; then rm "$dir/fail-scope"
+      echo '{"type":"result","is_error":true,"result":"API overloaded","session_id":"sess-1"}'; exit 2
+    fi
+    if [ -f "$dir/keep-stray" ]; then
       echo '{"status":"done","summary":"It belongs","files":["notes.md"]}' > .amaru/result.json
     else
       if [ ! -f "$dir/stubborn-stray" ]; then c rm -q --cached notes.md; c commit -q --amend --no-edit; fi

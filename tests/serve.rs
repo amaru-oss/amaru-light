@@ -462,6 +462,29 @@ async fn a_review_answered_without_a_commit_runs_no_checks() {
     check_invariants(&world);
 }
 
+/// The agent leaves a file it does not list on the branch, with a name that
+/// is a pattern for Git: Amaru takes out that file and no other.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn pushes_without_the_file_the_agent_did_not_list() {
+    let mut world = World::new(&DEFAULT).await;
+    let listed = json!({ "status": "done", "summary": "Added it", "complete": true,
+        "files": ["feature.txt"] });
+    let implement = json!({ "when": "implement", "result": listed,
+        "files": { "feature.txt": "done\n", "*.txt": "scratch\n" } });
+    let asked = json!({ "when": "stray_files", "result": listed });
+    world.scenario(&json!({ "turns": [implement, asked, asked] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(kinds(&world), ["implement", "stray_files", "stray_files"]);
+    let fork = world.hub.repo_path("bot/app");
+    let branch = ticket["branch"].as_str().unwrap();
+    let files = git(&fork, &["ls-tree", "--name-only", branch]).await;
+    assert!(files.lines().any(|f| f == "feature.txt"), "{files}");
+    assert!(!files.lines().any(|f| f == "*.txt"), "{files}");
+    check_invariants(&world);
+}
+
 /// Someone else lands the same change while the agent works: there is nothing
 /// to open a pull request for, and the ticket says so.
 #[tokio::test]
