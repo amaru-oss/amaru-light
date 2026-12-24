@@ -346,7 +346,7 @@ fn watch(mut child: Child, then: Option<Then>) -> Arc<Login> {
 
 /// Work to do after a command has finished well, given its output to add to.
 pub(crate) type Then = Box<
-    dyn FnOnce(Arc<Login>) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send>>
+    dyn FnOnce(Arc<Login>) -> std::pin::Pin<Box<dyn Future<Output = String> + Send>>
         + Send,
 >;
 

@@ -270,7 +270,7 @@ pub struct ForgeState {
     pub login_calls: usize,
     /// When set, `repo_access` waits for a permit before it answers, so a
     /// test can hold one access check while another runs.
-    pub access_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    pub access_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Calls to `repo_access` waiting at the gate, or past it.
     pub access_waits: usize,
     /// The error `remove_label` fails with, as for a bot without triage
@@ -284,7 +284,7 @@ pub struct ForgeState {
     /// When set, `open_pr` opens the pull request and then waits for a
     /// permit, so a test can act between the pull request and what the
     /// job does next.
-    pub open_pr_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    pub open_pr_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Mergeability to return from successive `pr()` reads, consumed from the
     /// front; once empty, `pr()` falls back to the stored state. It lets a
     /// test reproduce GitHub returning `mergeable: null` on a later read.
@@ -297,7 +297,7 @@ pub struct ForgeState {
     pub retarget_error: Option<String>,
     /// When set, `retarget_pr` waits for a permit before the forge answers,
     /// so a test can act while the call is in flight.
-    pub retarget_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    pub retarget_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Branches deleted, as `(repo, branch)`, in order. Deleting one again
     /// answers that it was gone already, as GitHub's 422 does. A delete also
     /// removes the branch from the local remote, when there is one.
@@ -307,7 +307,7 @@ pub struct ForgeState {
     pub delete_branch_errors: Vec<String>,
     /// When set, `add_label` waits for a permit before it answers, so a
     /// test can act while a job blocks a ticket.
-    pub label_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    pub label_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Calls to `add_label` waiting at the gate, or past it.
     pub label_waits: usize,
 }

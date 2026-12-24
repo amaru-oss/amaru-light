@@ -79,7 +79,7 @@ impl Job<'_> {
     /// An open pull request for the issue, found the way its kind is
     /// referenced. A failed lookup fails the turn: implementing from scratch
     /// could open a second pull request.
-    async fn any_pr_for_issue(&self, number: u64) -> Result<Option<crate::forge::PullRequest>> {
+    async fn any_pr_for_issue(&self, number: u64) -> Result<Option<PullRequest>> {
         // What the ticket works on, as its kind names it. A Jira ticket that
         // somehow has no key yet falls back to the project, which derives the
         // key from the number. (An adopted pull-request ticket never reaches
@@ -255,7 +255,7 @@ impl Job<'_> {
         if store.runs(&query)?.1 > 0 {
             return Ok(());
         }
-        if let Some(workflow) = store.workflow(crate::workflow::builtin::ADOPT_ID)?
+        if let Some(workflow) = store.workflow(builtin::ADOPT_ID)?
             && let Some(version) = workflow.published
         {
             crate::lifecycle::start_run(self.svc, self.ticket.id, &workflow.id, version)?;

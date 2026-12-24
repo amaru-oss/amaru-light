@@ -606,7 +606,7 @@ async fn enrich_issue(
     let push_repo = project.fork.as_deref().unwrap_or(repo);
     (r.own, r.external) = classify_existing_prs(&open, push_repo);
     for pr in &open {
-        if crate::actions::on_push_repo(&pr.head_repo, push_repo)
+        if actions::on_push_repo(&pr.head_repo, push_repo)
             || can_push_to(web, pr, repo).await
         {
             r.can_adopt = true;
@@ -623,7 +623,7 @@ async fn enrich_issue(
 fn classify_existing_prs(open: &[crate::forge::PullRequest], push_repo: &str) -> (bool, bool) {
     let external = open
         .iter()
-        .any(|pr| !crate::actions::on_push_repo(&pr.head_repo, push_repo));
+        .any(|pr| !actions::on_push_repo(&pr.head_repo, push_repo));
     let own = !open.is_empty() && !external;
     (own, external)
 }

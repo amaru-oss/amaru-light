@@ -40,7 +40,7 @@ pub struct Removed {
 
 /// Lowercase, because repository names on GitHub are not case-sensitive and
 /// a ticket may spell its repository differently from the project.
-fn key(path: &std::path::Path) -> String {
+fn key(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 

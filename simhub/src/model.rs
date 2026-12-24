@@ -150,7 +150,7 @@ pub struct State {
     /// Jira issues, served under `/jira`.
     pub jira: Vec<crate::jira::JiraIssue>,
     /// Wanaku forwards by name, served under `/wanaku`.
-    pub forwards: BTreeMap<String, serde_json::Value>,
+    pub forwards: BTreeMap<String, Value>,
 }
 
 impl State {

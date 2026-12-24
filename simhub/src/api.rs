@@ -950,7 +950,7 @@ fn search(hub: &Hub, req: &Req) -> Answer {
 
 /// Whether every search word is in the item's body, or its title when the
 /// query asked for `in:title`.
-fn item_matches(item: &model::Item, words: &[String], in_title: bool) -> bool {
+fn item_matches(item: &Item, words: &[String], in_title: bool) -> bool {
     words
         .iter()
         .all(|w| item.body.contains(w.as_str()) || (in_title && item.title.contains(w.as_str())))

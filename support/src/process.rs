@@ -204,7 +204,7 @@ async fn spawn(spec: &Spec) -> Result<Child> {
         match command.spawn() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 5 => {
                 attempt += 1;
-                tokio::time::sleep(std::time::Duration::from_millis(20 * attempt)).await;
+                tokio::time::sleep(Duration::from_millis(20 * attempt)).await;
             }
             other => return other.with_context(|| format!("cannot start {}", spec.program)),
         }
@@ -421,7 +421,7 @@ mod tests {
     #[test]
     fn the_daemons_environment_wins_over_secrets() {
         let shared = "stored".to_owned();
-        let pick = |own: Option<&str>, shared| super::pick(own.map(str::to_owned), shared);
+        let pick = |own: Option<&str>, shared| pick(own.map(str::to_owned), shared);
         assert_eq!(pick(Some("own"), Some(&shared)).as_deref(), Some("own"));
         assert_eq!(pick(Some(" "), Some(&shared)).as_deref(), Some("stored"));
         assert_eq!(pick(None, Some(&shared)).as_deref(), Some("stored"));
@@ -438,21 +438,21 @@ mod tests {
             }
         };
         let token = vars(&[("GH_TOKEN", "bot")]);
-        let env = super::github_env_for("github.example.com", &token);
+        let env = github_env_for("github.example.com", &token);
         assert_eq!(env["GH_HOST"], "github.example.com");
         assert_eq!(env["GH_ENTERPRISE_TOKEN"], "bot");
         // A port is part of the host; the token still goes with it.
-        let env = super::github_env_for("git.corp:8443", &token);
+        let env = github_env_for("git.corp:8443", &token);
         assert_eq!(env["GH_ENTERPRISE_TOKEN"], "bot");
         // gh reads GH_TOKEN itself for GitHub Enterprise Cloud and simhub.
         for host in ["acme.ghe.com", "github.localhost"] {
-            let env = super::github_env_for(host, &token);
+            let env = github_env_for(host, &token);
             assert_eq!(env["GH_HOST"], host);
             assert!(!env.contains_key("GH_ENTERPRISE_TOKEN"), "{host}");
         }
         // A token of the enterprise host's own is kept.
         let own = vars(&[("GH_TOKEN", "bot"), ("GH_ENTERPRISE_TOKEN", "own")]);
-        let env = super::github_env_for("github.example.com", &own);
+        let env = github_env_for("github.example.com", &own);
         assert!(!env.contains_key("GH_ENTERPRISE_TOKEN"));
     }
 
@@ -494,7 +494,7 @@ mod tests {
 
     #[tokio::test]
     async fn times_out_and_kills_the_group() {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let out = run(&sh("sleep 30 & sleep 30", 100), None, &mut |_| {})
             .await
             .unwrap();
@@ -528,7 +528,7 @@ mod tests {
 
     #[tokio::test]
     async fn ends_with_the_process_even_when_a_descendant_keeps_its_pipes() {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let mut lines = Vec::new();
         let out = run(&sh("setsid sleep 20 & echo hi", 20_000), None, &mut |l| {
             lines.push(l.to_owned());
@@ -542,7 +542,7 @@ mod tests {
 
     #[tokio::test]
     async fn times_out_even_when_a_descendant_keeps_its_pipes() {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let out = run(&sh("setsid sleep 20 & sleep 30", 100), None, &mut |_| {})
             .await
             .unwrap();
@@ -556,7 +556,7 @@ mod tests {
             idle: Some(Duration::from_millis(300)),
             ..sh("echo start; sleep 30", 20_000)
         };
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let out = run(&quiet, None, &mut |_| {}).await.unwrap();
         assert_eq!(out.exit, Exit::Stalled);
         assert!(started.elapsed() < Duration::from_secs(10));
