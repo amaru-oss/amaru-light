@@ -3549,9 +3549,11 @@ fn forget_runs(fake: &Fake) {
 }
 
 /// The daemon starts after an upgrade from one that ran tickets without a run.
-fn upgrade(fake: &Fake) {
+/// The ticket as that leaves it.
+fn upgrade(fake: &Fake, ticket: &Ticket) -> Ticket {
     forget_runs(fake);
     give_runs(&fake.svc).unwrap();
+    stored(fake, ticket.id)
 }
 
 /// The steps of a Default run up to the review.
@@ -3577,15 +3579,14 @@ async fn a_ticket_without_a_run_goes_on_where_it_is() {
         let fake = Fake::new("").await;
         let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
         Box::pin(job.stop_at(node)).await;
-        let ticket = job.into_ticket();
+        let mut ticket = job.into_ticket();
         assert_eq!(ticket.state, state);
         forget_runs(&fake);
         if at_start {
             give_runs(&fake.svc).unwrap();
-            assert_eq!(
-                steps(&fake, &last_run(&fake, &ticket)).pop(),
-                Some((node.into(), StepStatus::Pending))
-            );
+            ticket = stored(&fake, ticket.id);
+            let next = Some((node.into(), StepStatus::Pending));
+            assert_eq!(steps(&fake, &last_run(&fake, &ticket)).pop(), next);
             fake.agrees(&ticket);
             give_runs(&fake.svc).unwrap();
         }
@@ -3611,7 +3612,7 @@ async fn a_ticket_without_a_run_waits_for_its_review() {
             fake.drive(fake.claim(1).await).await
         };
         assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
-        upgrade(&fake);
+        let ticket = upgrade(&fake, &ticket);
         fake.agrees(&ticket);
         let ticket = poll_review(&fake.svc, ticket).await.unwrap();
         assert_eq!(ticket.state, State::AwaitingReview);
@@ -3629,7 +3630,7 @@ async fn a_ticket_without_a_run_waits_for_its_review() {
 async fn a_merge_finishes_a_ticket_without_a_run() {
     let fake = Fake::new("").await;
     let ticket = fake.drive(fake.claim(1).await).await;
-    upgrade(&fake);
+    let ticket = upgrade(&fake, &ticket);
     fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::Done);
@@ -3641,10 +3642,10 @@ async fn a_merge_finishes_a_ticket_without_a_run() {
 async fn a_stopped_ticket_without_a_run_continues_its_implementation() {
     let fake = Fake::new("").await;
     flag(&fake, "report-blocked");
-    let mut ticket = fake.drive(fake.claim(1).await).await;
+    let ticket = fake.drive(fake.claim(1).await).await;
     assert_eq!(ticket.state, State::Blocked);
     unflag(&fake, "report-blocked");
-    upgrade(&fake);
+    let mut ticket = upgrade(&fake, &ticket);
     fake.agrees(&ticket);
     fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
@@ -3659,7 +3660,7 @@ async fn guidance_reaches_a_ticket_without_a_run() {
     let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
     Box::pin(job.stop_at("run_checks")).await;
     let ticket = job.into_ticket();
-    upgrade(&fake);
+    let ticket = upgrade(&fake, &ticket);
     let ticket = actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
         .await
         .unwrap();
@@ -3675,13 +3676,67 @@ async fn a_stopped_ticket_without_a_run_is_published() {
     let fake = Fake::new("").await;
     flag(&fake, "report-blocked");
     let ticket = fake.drive(fake.claim(1).await).await;
-    upgrade(&fake);
+    let ticket = upgrade(&fake, &ticket);
     let ticket = publish_work(&fake, &ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_eq!(names(&fake, &last_run(&fake, &ticket)), TO_THE_REVIEW);
     assert_eq!(fake.prompts().len(), 1);
     assert_eq!(fake.forge.state().prs.len(), 1);
     assert!(!ticket.complete, "the agent did not call the work complete");
+}
+
+/// The page read the ticket, and found no run to check, before the daemon gave
+/// it one. Publishing that as if nothing had changed would retry the agent.
+#[tokio::test]
+async fn publishing_gives_way_to_a_run_given_meanwhile() {
+    let fake = Fake::new("").await;
+    flag(&fake, "report-blocked");
+    let mut read = fake.drive(fake.claim(1).await).await;
+    forget_runs(&fake);
+    let taken = take_stopped(&fake.svc, &read).await.unwrap();
+    assert!(taken.is_none());
+    give_runs(&fake.svc).unwrap();
+    let refused = actions::save_published(&fake.svc, &mut read, taken, "web").unwrap_err();
+    assert!(refused.is::<crate::db::Conflict>(), "{refused:#}");
+
+    let ticket = stored(&fake, read.id);
+    assert_eq!(ticket.state, State::Blocked);
+    fake.agrees(&ticket);
+    let ticket = publish_work(&fake, &ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+/// It was cancelled after its implementation, and goes on in the same session.
+#[tokio::test]
+async fn guidance_reaches_a_cancelled_ticket_without_a_run() {
+    let fake = Fake::with_project("", "plan: adaptive\neffort: {triage: claude}\n").await;
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    Box::pin(job.stop_at("run_checks")).await;
+    let ticket = actions::cancel(&fake.svc, job.into_ticket().id)
+        .await
+        .unwrap();
+    assert!(ticket.worktree.is_some() && ticket.pr_number.is_none());
+    let planned = |p: &String| p.contains("Write an implementation plan");
+    let turns = fake.prompts().len();
+    assert!(fake.prompts().iter().any(planned));
+    let ticket = upgrade(&fake, &ticket);
+    assert!(
+        runs(&fake, &ticket).is_empty(),
+        "a finished ticket gets none"
+    );
+    let ticket = actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    assert_eq!(ticket.state, State::Implementing);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(names(&fake, &last_run(&fake, &ticket)), TO_THE_REVIEW);
+    let told = fake.prompts().split_off(turns);
+    assert_eq!(told.len(), 1, "no other plan: {told:?}");
+    assert!(told[0].contains("Add guided.txt"), "{}", told[0]);
+    assert!(fake.turns()[turns].contains("--resume sess-1"));
+    assert!(pushed(&fake, &ticket, "guided.txt").await.is_some());
 }
 
 /// A ticket without a run that stopped on its checks after guidance, so that it
@@ -3700,7 +3755,7 @@ async fn stopped_on_owed_checks(fake: &Fake) -> Ticket {
     ticket.recheck = Owed::Due;
     fake.svc.store.save(&mut ticket).unwrap();
     give_runs(&fake.svc).unwrap();
-    ticket
+    stored(fake, ticket.id)
 }
 
 /// The checks it owes are its next step, not a reason to implement again.
@@ -3744,10 +3799,10 @@ async fn an_analysis_without_a_run_goes_on_as_an_analysis() {
     flag(&fake, "no-analysis");
     let mut ticket = fake.claim(1).await;
     ticket.set_analyze();
-    let mut ticket = fake.drive(ticket).await;
+    let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.blocked_from, Some(State::Analyzing));
     unflag(&fake, "no-analysis");
-    upgrade(&fake);
+    let mut ticket = upgrade(&fake, &ticket);
     fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
