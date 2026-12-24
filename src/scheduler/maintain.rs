@@ -16,12 +16,12 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 
 impl Scheduler {
-    /// Log an idle ticket whose workflow run says it is in another state than the
-    /// stored one, or cannot be read. Only what two polls in a row find is logged,
-    /// and once: an answer from the page saves the run and the ticket one after
-    /// the other. The stored state is what counts: this only shows where the two
-    /// records drift apart. Reads the store only.
-    pub(super) fn compare(&self, id: i64) {
+    /// The line to log about an idle ticket whose workflow run says it is in another
+    /// state than the stored one, or cannot be read. Only what two polls in a row
+    /// find is logged, and once: an answer from the page saves the run and the
+    /// ticket one after the other. The stored state is what counts: this only shows
+    /// where the two records drift apart. Reads the store only.
+    pub(super) fn compare(&self, id: i64) -> Option<String> {
         let found = if self.is_running(id) {
             None
         } else {
@@ -31,16 +31,14 @@ impl Scheduler {
         let mut apart = lock(&self.apart);
         let Some(found) = found else {
             apart.remove(&id);
-            return;
+            return None;
         };
         let polls = match apart.get(&id) {
             Some((before, polls)) if *before == found => polls.saturating_add(1),
             _ => 1,
         };
-        if polls == 2 {
-            log(&found);
-        }
-        apart.insert(id, (found, polls));
+        apart.insert(id, (found.clone(), polls));
+        (polls == 2).then_some(found)
     }
 
     /// How the ticket and its run disagree, if they do.

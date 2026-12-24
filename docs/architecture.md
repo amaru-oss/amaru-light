@@ -810,8 +810,9 @@ at publish rather than failing a run into the default branch.
   when two polls in a row find that the two differ:
   `stored as BLOCKED, but its workflow run says AWAITING_REVIEW`. That is
   expected after a person unblocks or reopens a ticket, until its job starts,
-  and when a ticket was blocked outside its steps, by an error or by a review
-  that makes no headway.
+  when a ticket was blocked outside its steps, by an error or by a review that
+  makes no headway, and when a person answers a request beside a review wait:
+  the step after it is ready, but no job takes a ticket that waits for review.
 - **Built-in workflows follow the build.** One whose id a person's workflow
   already has is left out. When it starts, the daemon
   compares each built-in workflow's newest published version with its own
