@@ -212,7 +212,7 @@ async fn a_blocked_ticket_without_its_label_waits_for_unblock() {
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Blocked)]);
     let mut ticket = open(&fake, 1).unwrap();
-    crate::lifecycle::unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     assert_eq!(ticket.state, State::Checking);
 }
 
@@ -1992,8 +1992,7 @@ async fn a_disagreement_is_logged_at_the_second_poll_and_not_again() {
     }
     // Once they agreed, the same disagreement is news again.
     let again = ticket.clone();
-    crate::lifecycle::unblock(&mut ticket);
-    fake.svc.store.save(&mut ticket).unwrap();
+    fake.unblock(&mut ticket);
     assert_eq!(scheduler.compare(ticket.id), None);
     ticket.state = again.state;
     ticket.blocked_from = again.blocked_from;

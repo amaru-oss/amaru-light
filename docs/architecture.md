@@ -812,7 +812,8 @@ at publish rather than failing a run into the default branch.
   each idle, unfinished ticket (`src/lifecycle/graph/shown.rs`) and logs once
   when two polls in a row find that the two differ:
   `stored as BLOCKED, but its workflow run says AWAITING_REVIEW`. That is
-  expected after a person unblocks or reopens a ticket, until its job starts,
+  expected after a person reopens a ticket, or unblocks one whose run ended,
+  until its job starts,
   when a ticket was blocked outside its steps, by an error or by a review that
   makes no headway, and when a person answers a request beside a review wait:
   the step after it is ready, but no job takes a ticket that waits for review.
@@ -893,7 +894,8 @@ at publish rather than failing a run into the default branch.
   run is suspended for such requests only; a ticket blocked for
   another reason (an error) unblocks as usual and the approval stays
   open. A question, a stopped step or a form with nothing required also
-  resumes when the ticket is unblocked in any of those ways.
+  resumes when the ticket is unblocked in any of those ways, in the same
+  save: the run asks nobody while the ticket waits for a worker slot.
   Publishing a blocked ticket (`src/lifecycle/graph/publish.rs`) counts the
   stopped agent or implement step as done, with what it reported, and owes
   the branch a check run (`Ticket::recheck`); a stopped system step runs

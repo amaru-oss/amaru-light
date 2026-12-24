@@ -6,7 +6,7 @@ use crate::{
     forge::IssueComment,
     lifecycle::{
         BLOCKED_LABEL, disagreement, drop_integration, drop_unused_integration, finish,
-        poll_review, stack_conflict_holds, sync_run, try_label, unblock, waiting_for,
+        poll_review, resume_run, stack_conflict_holds, sync_run, try_label, unblock, waiting_for,
         waits_on_page,
     },
     settings::Retention,
@@ -145,7 +145,8 @@ impl Scheduler {
         }
         unblock(&mut ticket);
         log(&format!("{} unblocked", ticket.reference()));
-        svc.store.save(&mut ticket)
+        svc.store
+            .save_with(&mut ticket, None, |t| resume_run(&svc, t))
     }
 
     /// Whether `label` is still on the item the ticket labels: its own

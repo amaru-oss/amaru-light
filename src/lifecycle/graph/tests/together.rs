@@ -170,3 +170,78 @@ async fn a_merge_that_is_not_saved_expires_no_guidance() {
     poll().await.unwrap();
     assert!(has_event(&fake, &ticket, "GUIDANCE_EXPIRED"));
 }
+
+#[tokio::test]
+async fn unblocking_settles_the_request_before_a_job_takes_the_ticket() {
+    for guided in [false, true] {
+        let fake = Fake::new("").await;
+        fake.step_results(&[STUCK]);
+        let ticket = run_flow(&fake, &chain(vec![agent("a", &json!({}))])).await;
+        let run = last_run(&fake, &ticket);
+        assert_eq!(run.status, RunStatus::Suspended);
+        let id = ticket.id;
+        if guided {
+            actions::guide(&fake.svc, id, "Use v2", "me").await.unwrap();
+        } else {
+            actions::resume(&fake.svc, id).await.unwrap();
+        }
+        let run = last_run(&fake, &ticket);
+        assert_eq!((run.status, run.waiting), (RunStatus::Running, false));
+        fake.agrees(&stored(&fake, id));
+        let ticket = fake.drive(stored(&fake, id)).await;
+        assert_eq!(ticket.state, State::Done);
+        assert_eq!(fake.prompts().len(), 2, "guided: {guided}");
+    }
+}
+
+/// An optional form right after an approval: approving is no answer to it.
+#[tokio::test]
+async fn an_answer_does_not_answer_what_it_leads_to() {
+    let fake = Fake::new("").await;
+    let mut ask = form("ask");
+    ask["fields"][0]["required"] = json!(false);
+    let flow = chain(vec![agent("a", &json!({})), approval("approve"), ask]);
+    let ticket = run_flow(&fake, &flow).await;
+    let request = open_request(&fake, &last_run(&fake, &ticket));
+    answer(&fake.svc, request.id, &json!({"approved": true}), "me")
+        .await
+        .unwrap();
+    let ticket = fake.drive(stored(&fake, ticket.id)).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let request = open_request(&fake, &last_run(&fake, &ticket));
+    assert_eq!(request.node, "ask");
+}
+
+/// The daemon stopped after a step asked and before the ticket was blocked for
+/// it: nobody answered, so the question stays.
+#[tokio::test]
+async fn a_restart_does_not_answer_a_question() {
+    let fake = Fake::new("").await;
+    fake.step_results(&[STUCK]);
+    let mut ticket = run_flow(&fake, &chain(vec![agent("a", &json!({}))])).await;
+    let request = open_request(&fake, &last_run(&fake, &ticket)).id;
+    ticket.state = State::Implementing;
+    ticket.blocked_from = None;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(open_request(&fake, &last_run(&fake, &ticket)).id, request);
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+/// An older daemon published the step before an approval and left asking for the
+/// approval to the next job.
+#[tokio::test]
+async fn a_step_an_older_daemon_did_not_ask_for_is_asked() {
+    let fake = Fake::new("").await;
+    let (mut ticket, _) = waits_for_approval(&fake).await;
+    sql(
+        &fake,
+        "DELETE FROM interventions; UPDATE workflow_runs SET status = 'running';",
+    );
+    ticket.state = State::Implementing;
+    ticket.blocked_from = None;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let request = open_request(&fake, &last_run(&fake, &ticket));
+    assert_eq!(request.node, "approve");
+}

@@ -4,7 +4,7 @@
 
 use super::{follow, run_graph, waiting_reviews};
 use crate::{
-    db::Finish,
+    db::{Finish, Note},
     lifecycle::{Answer, BLOCKED_LABEL, Services, unblock},
     ticket::{State, Ticket},
     workflow::{
@@ -129,21 +129,40 @@ fn sentence(text: &str) -> String {
     }
 }
 
-/// A person unblocked the ticket: settle what the run waited for, as far
-/// as unblocking answers it. Guidance, a reviewer's comment, `amaru
-/// unblock` and removing the label all unblock it, so none of them may
-/// answer a gate: an approval, or an input form with required fields,
-/// waits for its answer on the web page.
-pub(super) fn resume(svc: &Services, run: &Run, graph: &Graph) -> Result<()> {
-    for i in svc.store.interventions(None, Some(run.id), true)? {
-        if needs_page(&i) {
-            continue;
-        }
+/// A person let the blocked ticket go on: its run goes on at once, as far as
+/// unblocking answers what it waited for. For the save of the ticket
+/// ([`crate::db::Store::save_with`]).
+pub fn resume_run(svc: &Services, ticket: &Ticket) -> Result<()> {
+    let Some(run) = svc.store.active_run(ticket.id)? else {
+        return Ok(());
+    };
+    let open = svc.store.interventions(None, Some(run.id), true)?;
+    resume(svc, &run, &run_graph(svc, &run)?, &open)
+}
+
+/// Settle the requests in `open`, as far as unblocking answers them. Guidance,
+/// a reviewer's comment, `amaru unblock` and removing the label all unblock, so
+/// none of them may answer a gate: an approval, or an input form with required
+/// fields, waits for its answer on the web page.
+pub(super) fn resume(
+    svc: &Services,
+    run: &Run,
+    graph: &Graph,
+    open: &[Intervention],
+) -> Result<()> {
+    for i in open.iter().filter(|i| !needs_page(i)) {
         let response = json!({ "approved": true, "resumed": true });
         if svc.store.answer_intervention(i.id, &response, "unblock")? {
             // Unblocking approves, so it never rejects.
-            resolve(svc, run, graph, &i, &response)?;
+            resolve(svc, run, graph, i, &response)?;
         }
+    }
+    if svc
+        .store
+        .run(run.id)?
+        .is_some_and(|r| r.status == RunStatus::Suspended)
+    {
+        svc.store.set_run_status(run.id, RunStatus::Running, None)?;
     }
     // Last, so that a human step the run reached while no job drove it (an
     // operator published the step before it) is asked, not answered.
@@ -259,13 +278,17 @@ fn settle_answer(svc: &Services, id: i64, response: &Value, by: &str) -> Result<
     let run = svc.store.run(i.run_id)?.context("the run is gone")?;
     let graph = run_graph(svc, &run)?;
     check_answer(&graph, &i, response)?;
+    // Read first: what the answer leads to is asked, not answered below.
+    let open = svc.store.interventions(None, Some(run.id), true)?;
     if !svc.store.answer_intervention(id, response, by)? {
         bail!(crate::agents::InUse(
             "this request was already answered or closed".into()
         ));
     }
     match resolve(svc, &run, &graph, &i, response)? {
-        Resolved::Goes => unblock_answered(svc, run.ticket_id, by),
+        Resolved::Goes => {
+            unblock_answered(svc, run.ticket_id, by, |_| resume(svc, &run, &graph, &open))
+        }
         Resolved::Rejected { reason } => {
             let comment = response["comment"].as_str().unwrap_or_default();
             let rejection = Rejection {
@@ -323,7 +346,12 @@ fn keep_blocked_rejected(svc: &Services, ticket_id: i64, r: &Rejection<'_>) -> R
 }
 
 /// Unblock the run's ticket after its intervention was answered, so it goes on.
-fn unblock_answered(svc: &Services, ticket_id: i64, by: &str) -> Result<Settled> {
+fn unblock_answered(
+    svc: &Services,
+    ticket_id: i64,
+    by: &str,
+    also: impl FnOnce(&Ticket) -> Result<()>,
+) -> Result<Settled> {
     let ticket = svc.store.get(ticket_id)?.context("no such ticket")?;
     if ticket.state != State::Blocked {
         return Ok(Settled::Running);
@@ -331,8 +359,8 @@ fn unblock_answered(svc: &Services, ticket_id: i64, by: &str) -> Result<Settled>
     let mut ticket = Box::new(ticket);
     unblock(&mut ticket);
     let unblocked = json!({ "to": ticket.state, "by": by });
-    svc.store
-        .save_with_event(&mut ticket, None, "UNBLOCKED", &unblocked)?;
+    let note = Note::of("UNBLOCKED", &unblocked);
+    svc.store.save_with(&mut ticket, Some(&note), also)?;
     Ok(Settled::Unblocked(ticket))
 }
 

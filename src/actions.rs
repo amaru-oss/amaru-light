@@ -2,7 +2,7 @@
 
 use crate::{
     app::{ParsedRef, RefHint, parse_reference},
-    db::AgentScope,
+    db::{AgentScope, Note},
     forge::Issue,
     lifecycle::{BLOCKED_LABEL, Services, effort_assessed, unblock},
     settings::{Level, ProjectSettings},
@@ -588,8 +588,10 @@ fn refuse_page_wait(svc: &Services, id: i64) -> Result<()> {
 async fn reopen(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     unblock(&mut ticket);
     let unblocked = serde_json::json!({ "to": ticket.state });
-    svc.store
-        .save_with_event(&mut ticket, None, "UNBLOCKED", &unblocked)?;
+    let note = Note::of("UNBLOCKED", &unblocked);
+    svc.store.save_with(&mut ticket, Some(&note), |t| {
+        crate::lifecycle::resume_run(svc, t)
+    })?;
     // Saved first: a save refused as a conflict leaves the label, which
     // keeps the ticket blocked. A label left behind after the save must not
     // stop a person from unblocking.
@@ -798,7 +800,8 @@ fn save_published(
         if let Some(taken) = taken {
             taken.save(svc, by)?;
         }
-        svc.store.event(t.id, "PUBLISH", &published)
+        svc.store.event(t.id, "PUBLISH", &published)?;
+        crate::lifecycle::resume_run(svc, t)
     })
 }
 
