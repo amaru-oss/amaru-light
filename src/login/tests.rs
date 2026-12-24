@@ -245,17 +245,23 @@ async fn an_agent_is_ready_only_when_signed_in() {
     assert_eq!(no_check.detail, "no status command is set");
 }
 
+/// A Claude runtime switched to a cloud back end, with its own `HOME`: the
+/// status command is happy, so only the cloud credential check gates it.
+fn cloud(dir: &std::path::Path, switch: &str, provider: &str) -> AgentSettings {
+    let mut agent = shell("true", &format!("echo 'API provider: {provider}'"));
+    agent.driver = DriverKind::Claude;
+    agent
+        .env
+        .insert("HOME".to_owned(), dir.display().to_string());
+    agent.env.insert(switch.to_owned(), "1".to_owned());
+    agent
+}
+
 #[tokio::test]
 async fn vertex_is_ready_only_with_google_credentials() {
     let dir = tempfile::tempdir().unwrap();
     // `claude auth status` prints the provider and exits 0 even with no ADC.
-    let mut agent = shell("true", "echo 'API provider: Google Vertex AI'");
-    agent
-        .env
-        .insert("HOME".to_owned(), dir.path().display().to_string());
-    agent
-        .env
-        .insert("CLAUDE_CODE_USE_VERTEX".to_owned(), "1".to_owned());
+    let mut agent = cloud(dir.path(), "CLAUDE_CODE_USE_VERTEX", "Google Vertex AI");
     // No credentials: the status command is happy but readiness is not.
     let missing = readiness(&agent).await;
     assert!(!missing.ready, "{}", missing.detail);
@@ -271,8 +277,12 @@ async fn vertex_is_ready_only_with_google_credentials() {
     std::fs::write(&creds, "{}").unwrap();
     let ready = readiness(&agent).await;
     assert!(ready.ready, "{}", ready.detail);
-    // The well-known ADC file counts too.
-    agent.env.remove("GOOGLE_APPLICATION_CREDENTIALS");
+}
+
+#[tokio::test]
+async fn vertex_counts_the_well_known_adc_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = cloud(dir.path(), "CLAUDE_CODE_USE_VERTEX", "Google Vertex AI");
     assert!(!readiness(&agent).await.ready);
     let well_known = dir.path().join(".config/gcloud");
     std::fs::create_dir_all(&well_known).unwrap();
@@ -287,13 +297,7 @@ async fn vertex_is_ready_only_with_google_credentials() {
 #[tokio::test]
 async fn bedrock_is_ready_only_with_aws_credentials() {
     let dir = tempfile::tempdir().unwrap();
-    let mut agent = shell("true", "echo 'API provider: AWS Bedrock'");
-    agent
-        .env
-        .insert("HOME".to_owned(), dir.path().display().to_string());
-    agent
-        .env
-        .insert("CLAUDE_CODE_USE_BEDROCK".to_owned(), "1".to_owned());
+    let mut agent = cloud(dir.path(), "CLAUDE_CODE_USE_BEDROCK", "AWS Bedrock");
     assert!(!readiness(&agent).await.ready);
     agent
         .env
@@ -304,6 +308,79 @@ async fn bedrock_is_ready_only_with_aws_credentials() {
         .env
         .insert("AWS_SECRET_ACCESS_KEY".to_owned(), "secret".to_owned());
     assert!(readiness(&agent).await.ready);
+}
+
+#[tokio::test]
+async fn bedrock_profile_must_be_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = cloud(dir.path(), "CLAUDE_CODE_USE_BEDROCK", "AWS Bedrock");
+    // A profile name alone only selects a profile: it does not sign in.
+    agent
+        .env
+        .insert("AWS_PROFILE".to_owned(), "work".to_owned());
+    let missing = readiness(&agent).await;
+    assert!(!missing.ready, "{}", missing.detail);
+    assert!(missing.detail.contains("work"), "{}", missing.detail);
+    // A credentials file without that profile's section is still not enough.
+    let aws = dir.path().join(".aws");
+    std::fs::create_dir_all(&aws).unwrap();
+    std::fs::write(
+        aws.join("credentials"),
+        "[default]\naws_access_key_id = AKIA\n",
+    )
+    .unwrap();
+    assert!(!readiness(&agent).await.ready);
+    // The profile's own section, in the config file as `[profile work]`, signs
+    // it in.
+    std::fs::write(aws.join("config"), "[profile work]\nregion = us-east-1\n").unwrap();
+    let ready = readiness(&agent).await;
+    assert!(ready.ready, "{}", ready.detail);
+}
+
+#[tokio::test]
+async fn bedrock_file_override_replaces_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = cloud(dir.path(), "CLAUDE_CODE_USE_BEDROCK", "AWS Bedrock");
+    // The default file exists, but the override points somewhere else.
+    let aws = dir.path().join(".aws");
+    std::fs::create_dir_all(&aws).unwrap();
+    std::fs::write(
+        aws.join("credentials"),
+        "[default]\naws_access_key_id = AKIA\n",
+    )
+    .unwrap();
+    let elsewhere = dir.path().join("creds");
+    agent.env.insert(
+        "AWS_SHARED_CREDENTIALS_FILE".to_owned(),
+        elsewhere.display().to_string(),
+    );
+    // The default must not stand in for the missing override.
+    assert!(!readiness(&agent).await.ready);
+    // The override itself signs it in.
+    std::fs::write(&elsewhere, "[default]\naws_access_key_id = AKIA\n").unwrap();
+    assert!(readiness(&agent).await.ready);
+}
+
+#[tokio::test]
+async fn a_cloud_switch_does_not_gate_another_driver() {
+    let dir = tempfile::tempdir().unwrap();
+    // Codex does not read the Claude cloud switch, so it stays ready on its own
+    // status even with the switch on and no Google credentials in place.
+    let mut agent = shell("true", "echo 'Logged in'");
+    agent
+        .env
+        .insert("HOME".to_owned(), dir.path().display().to_string());
+    agent
+        .env
+        .insert("CLAUDE_CODE_USE_VERTEX".to_owned(), "1".to_owned());
+    let codex = readiness(&agent).await;
+    assert!(codex.ready, "{}", codex.detail);
+    assert!(codex.cloud_fingerprint.is_none());
+    // The same switch gates a Claude runtime with no credentials.
+    agent.driver = DriverKind::Claude;
+    let claude = readiness(&agent).await;
+    assert!(!claude.ready, "{}", claude.detail);
+    assert!(claude.cloud_fingerprint.is_some());
 }
 
 #[test]
@@ -333,6 +410,7 @@ async fn sign_ins_report_only_changes() {
         ready,
         detail: String::new(),
         checked_at: String::new(),
+        cloud_fingerprint: None,
     };
     assert!(sign_ins.ready("codex"));
     assert!(!sign_ins.record("codex", found(true)));
@@ -342,4 +420,63 @@ async fn sign_ins_report_only_changes() {
     assert!(sign_ins.record("codex", found(true)));
     assert!(sign_ins.record("claude", found(false)));
     assert_eq!(sign_ins.all().len(), 2);
+}
+
+#[tokio::test]
+async fn a_rejected_agent_stays_not_ready_until_the_credentials_change() {
+    let sign_ins = SignIns::default();
+    let ready = |fingerprint: &str| Readiness {
+        ready: true,
+        detail: "signed in to Vertex AI".to_owned(),
+        checked_at: String::new(),
+        cloud_fingerprint: Some(fingerprint.to_owned()),
+    };
+    // A turn caught the credentials being rejected mid-run.
+    sign_ins.reject(
+        "claude",
+        "credentials rejected".to_owned(),
+        Some("fp1".to_owned()),
+    );
+    assert!(!sign_ins.ready("claude"));
+    // A readiness check whose cheap presence probe is happy, with the same
+    // credential material, must not flip it back to ready: no change reported,
+    // and it is still not ready. This is the scheduler re-check after the run.
+    assert!(!sign_ins.record("claude", ready("fp1")));
+    assert!(!sign_ins.ready("claude"));
+    assert_eq!(sign_ins.all()["claude"].detail, "credentials rejected");
+    // New credential material is evidence of recovery: ready again, reported.
+    assert!(sign_ins.record("claude", ready("fp2")));
+    assert!(sign_ins.ready("claude"));
+}
+
+#[tokio::test]
+async fn a_failing_status_clears_a_rejection() {
+    let sign_ins = SignIns::default();
+    sign_ins.reject(
+        "claude",
+        "credentials rejected".to_owned(),
+        Some("fp1".to_owned()),
+    );
+    // The status command now reports not-ready itself; the rejection is no
+    // longer what holds the agent back, so a later recovery with the same
+    // fingerprint is believed.
+    assert!(!sign_ins.record(
+        "claude",
+        Readiness {
+            ready: false,
+            detail: "not signed in".to_owned(),
+            checked_at: String::new(),
+            cloud_fingerprint: Some("fp1".to_owned()),
+        },
+    ));
+    assert!(sign_ins.record(
+        "claude",
+        Readiness {
+            ready: true,
+            detail: "signed in".to_owned(),
+            checked_at: String::new(),
+            cloud_fingerprint: Some("fp1".to_owned()),
+        },
+    ));
+    assert!(sign_ins.ready("claude"));
 }

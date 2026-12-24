@@ -43,9 +43,13 @@ impl Scheduler {
             return true;
         };
         let found = crate::login::readiness(&resolved.settings).await;
-        let ready = found.ready;
         let detail = found.detail.lines().next().unwrap_or_default().to_owned();
-        if self.svc().sign_ins.record(name, found) {
+        let changed = self.svc().sign_ins.record(name, found);
+        // Read the effective readiness after recording: a mid-run credential
+        // rejection keeps an agent not-ready even when this check's presence
+        // probe is happy, so the raw `found.ready` would reverse the sign-out.
+        let ready = self.svc().sign_ins.ready(name);
+        if changed {
             if ready {
                 log(&format!(
                     "agent {name} is signed in; taking work for it again"

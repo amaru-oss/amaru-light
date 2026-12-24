@@ -237,6 +237,13 @@ pub struct Readiness {
     pub ready: bool,
     pub detail: String,
     pub checked_at: String,
+    /// A fingerprint of a cloud runtime's credential material (Vertex or
+    /// Bedrock), so that [`SignIns`] can tell a refresh (evidence of recovery)
+    /// from an unchanged credential that a turn already caught being rejected.
+    /// `None` for a runtime that reaches the Anthropic API directly. Kept out
+    /// of what the page sees: it never leaves the daemon.
+    #[serde(skip)]
+    pub cloud_fingerprint: Option<String>,
 }
 
 /// Ask the agent CLI whether it is signed in. A CLI that is not installed is
@@ -254,6 +261,7 @@ pub async fn readiness(agent: &AgentSettings) -> Readiness {
         ready,
         detail,
         checked_at: crate::db::now(),
+        cloud_fingerprint: cloud_fingerprint(agent),
     }
 }
 
@@ -297,13 +305,47 @@ async fn installed_readiness(agent: &AgentSettings) -> (bool, String) {
 /// `gcloud auth application-default print-access-token` or
 /// `aws sts get-caller-identity`.
 fn cloud_credentials(agent: &AgentSettings) -> Option<(bool, String)> {
-    if switched_on(agent, "CLAUDE_CODE_USE_VERTEX") {
-        Some(vertex_credentials(agent))
-    } else if switched_on(agent, "CLAUDE_CODE_USE_BEDROCK") {
-        Some(bedrock_credentials(agent))
+    match cloud_backend(agent)? {
+        Cloud::Vertex => Some(vertex_credentials(agent)),
+        Cloud::Bedrock => Some(bedrock_credentials(agent)),
+    }
+}
+
+/// A cloud back end this runtime is switched to, or `None`. The switch is only
+/// honoured for a CLI that lists it in [`Cli::cloud`](crate::agent::cli::Cli):
+/// another CLI's turns do not read `CLAUDE_CODE_USE_VERTEX`, so the switch
+/// must not gate its readiness. This scopes the gate through `driver.cli()`
+/// rather than matching on the driver.
+enum Cloud {
+    Vertex,
+    Bedrock,
+}
+
+fn cloud_backend(agent: &AgentSettings) -> Option<Cloud> {
+    let cloud = agent.driver.cli().cloud;
+    if cloud.contains(&"CLAUDE_CODE_USE_VERTEX") && switched_on(agent, "CLAUDE_CODE_USE_VERTEX") {
+        Some(Cloud::Vertex)
+    } else if cloud.contains(&"CLAUDE_CODE_USE_BEDROCK")
+        && switched_on(agent, "CLAUDE_CODE_USE_BEDROCK")
+    {
+        Some(Cloud::Bedrock)
     } else {
         None
     }
+}
+
+/// A fingerprint of the credential material a cloud runtime resolves, so that a
+/// refresh (a fresh `gcloud` or `aws` sign-in, a replaced key file or profile)
+/// changes it while an unchanged, still-rejected credential does not. `None`
+/// for a runtime that is not switched to a cloud back end. It hashes the
+/// relevant environment values and the size and modified time of the backing
+/// files; it never records the values themselves.
+fn cloud_fingerprint(agent: &AgentSettings) -> Option<String> {
+    let material = match cloud_backend(agent)? {
+        Cloud::Vertex => vertex_material(agent),
+        Cloud::Bedrock => bedrock_material(agent),
+    };
+    Some(fingerprint(&material))
 }
 
 /// Whether the Google application default credentials are in place for Vertex.
@@ -348,53 +390,143 @@ fn adc_file(agent: &AgentSettings) -> Option<PathBuf> {
 }
 
 /// Whether AWS credentials are in place for Bedrock. Any of the usual sources
-/// the AWS SDK resolves is enough: a Bedrock API key, long-lived access keys,
-/// a named profile, a container or web-identity source, or a shared file.
+/// the AWS SDK resolves is enough: a Bedrock API key, long-lived access keys, a
+/// configured named profile, a container or web-identity source, or a shared
+/// file. A bare `AWS_PROFILE` only selects a profile, so it counts only when
+/// that profile has a section in the shared files; a shared file provides the
+/// default profile only when none is selected.
 fn bedrock_credentials(agent: &AgentSettings) -> (bool, String) {
     let set = |name: &str| env_value(agent, name).is_some();
     let file = |name: &str| env_value(agent, name).is_some_and(|f| Path::new(&f).is_file());
+    let profile = env_value(agent, "AWS_PROFILE");
     let source = if set("AWS_BEARER_TOKEN_BEDROCK") {
-        Some("API key")
+        Some("API key".to_owned())
     } else if set("AWS_ACCESS_KEY_ID") && set("AWS_SECRET_ACCESS_KEY") {
-        Some("AWS access keys")
-    } else if set("AWS_PROFILE")
-        || set("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+        Some("AWS access keys".to_owned())
+    } else if let Some(name) = profile.as_deref().filter(|p| profile_configured(agent, p)) {
+        Some(format!("AWS profile {name}"))
+    } else if set("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
         || set("AWS_CONTAINER_CREDENTIALS_FULL_URI")
     {
-        Some("AWS credentials source")
+        Some("AWS credentials source".to_owned())
     } else if file("AWS_WEB_IDENTITY_TOKEN_FILE") {
-        Some("AWS web identity token")
-    } else if aws_credential_files(agent).iter().any(|f| f.is_file()) {
-        Some("AWS shared credentials")
+        Some("AWS web identity token".to_owned())
+    } else if profile.is_none() && aws_credential_files(agent).iter().any(|f| f.is_file()) {
+        Some("AWS shared credentials".to_owned())
     } else {
         None
     };
     match source {
         Some(how) => (true, format!("signed in to Bedrock ({how})")),
-        None => (
-            false,
-            "not signed in to Bedrock: no AWS credentials; set AWS_ACCESS_KEY_ID and \
-             AWS_SECRET_ACCESS_KEY, set AWS_PROFILE, or configure ~/.aws/credentials"
-                .to_owned(),
-        ),
+        None => (false, no_bedrock_credentials(profile.as_deref())),
     }
 }
 
-/// The shared AWS credentials and config files, honouring their environment
-/// overrides and `HOME`.
+/// Why no AWS credentials were found, saying when a selected profile is the
+/// reason so the operator knows the name alone was not enough.
+fn no_bedrock_credentials(profile: Option<&str>) -> String {
+    match profile {
+        Some(name) => format!(
+            "not signed in to Bedrock: AWS_PROFILE is set to {name}, which has no section in \
+             ~/.aws/credentials or ~/.aws/config, and no other AWS credentials are set"
+        ),
+        None => "not signed in to Bedrock: no AWS credentials; set AWS_ACCESS_KEY_ID and \
+                 AWS_SECRET_ACCESS_KEY, set AWS_PROFILE, or configure ~/.aws/credentials"
+            .to_owned(),
+    }
+}
+
+/// Whether `profile` has a section in a shared AWS credentials or config file.
+/// Credentials files name it `[profile]`; config files name it `[profile name]`
+/// (and `[default]` for the default profile).
+fn profile_configured(agent: &AgentSettings, profile: &str) -> bool {
+    let headers = [format!("[{profile}]"), format!("[profile {profile}]")];
+    aws_credential_files(agent).iter().any(|file| {
+        std::fs::read_to_string(file).is_ok_and(|text| {
+            text.lines()
+                .map(str::trim)
+                .any(|line| headers.iter().any(|h| h == line))
+        })
+    })
+}
+
+/// The shared AWS credentials and config files. An environment override
+/// replaces the default path rather than adding to it, matching the AWS SDK:
+/// `AWS_SHARED_CREDENTIALS_FILE` for `~/.aws/credentials`, `AWS_CONFIG_FILE`
+/// for `~/.aws/config`.
 fn aws_credential_files(agent: &AgentSettings) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    if let Some(file) = env_value(agent, "AWS_SHARED_CREDENTIALS_FILE") {
-        files.push(PathBuf::from(file));
+    let home = env_value(agent, "HOME");
+    let default = |name: &str| home.as_ref().map(|h| PathBuf::from(h).join(name));
+    let credentials = env_value(agent, "AWS_SHARED_CREDENTIALS_FILE")
+        .map(PathBuf::from)
+        .or_else(|| default(".aws/credentials"));
+    let config = env_value(agent, "AWS_CONFIG_FILE")
+        .map(PathBuf::from)
+        .or_else(|| default(".aws/config"));
+    [credentials, config].into_iter().flatten().collect()
+}
+
+/// The credential material for a Vertex runtime: the key-file override and the
+/// application-default-credentials file it would otherwise use.
+fn vertex_material(agent: &AgentSettings) -> Vec<String> {
+    let mut material = vec![env_material(agent, "GOOGLE_APPLICATION_CREDENTIALS")];
+    if let Some(path) = env_value(agent, "GOOGLE_APPLICATION_CREDENTIALS") {
+        material.push(file_material(Path::new(&path)));
+    } else if let Some(file) = adc_file(agent) {
+        material.push(file_material(&file));
     }
-    if let Some(file) = env_value(agent, "AWS_CONFIG_FILE") {
-        files.push(PathBuf::from(file));
+    material
+}
+
+/// The credential material for a Bedrock runtime: every environment source and
+/// the backing files behind the web-identity token and the shared files.
+fn bedrock_material(agent: &AgentSettings) -> Vec<String> {
+    let vars = [
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_PROFILE",
+        "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
+    ];
+    let mut material: Vec<String> = vars.iter().map(|v| env_material(agent, v)).collect();
+    if let Some(token) = env_value(agent, "AWS_WEB_IDENTITY_TOKEN_FILE") {
+        material.push(file_material(Path::new(&token)));
     }
-    if let Some(home) = env_value(agent, "HOME") {
-        files.push(PathBuf::from(&home).join(".aws/credentials"));
-        files.push(PathBuf::from(home).join(".aws/config"));
+    material.extend(aws_credential_files(agent).iter().map(|f| file_material(f)));
+    material
+}
+
+/// A token for an environment value, so a change to it changes the fingerprint.
+fn env_material(agent: &AgentSettings, name: &str) -> String {
+    format!("{name}={}", env_value(agent, name).unwrap_or_default())
+}
+
+/// A token for a file that changes when it is written, replaced or removed, so
+/// that refreshing credentials in place reads as a change.
+fn file_material(path: &Path) -> String {
+    match path.metadata() {
+        Ok(meta) => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{}:{}:{mtime}", path.display(), meta.len())
+        }
+        Err(_) => format!("{}:absent", path.display()),
     }
-    files
+}
+
+/// Hash the material into a short, stable fingerprint. Only change detection
+/// depends on it, so a non-cryptographic hash is enough.
+fn fingerprint(material: &[String]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    material.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 /// Markers in an agent turn's output that mean its cloud credentials were
@@ -460,30 +592,85 @@ fn switched_on(agent: &AgentSettings, name: &str) -> bool {
 /// checks it, and the web page, which shows it.
 #[derive(Debug, Default)]
 pub struct SignIns {
-    by_agent: Mutex<BTreeMap<String, Readiness>>,
+    state: Mutex<SignInState>,
+}
+
+#[derive(Debug, Default)]
+struct SignInState {
+    by_agent: BTreeMap<String, Readiness>,
+    /// Agents whose credentials a turn caught being rejected while the status
+    /// command still reported them signed in. Kept not-ready across readiness
+    /// checks until the credential material changes, so a cheap presence check
+    /// cannot flip them back to ready before the operator has signed in again.
+    rejected: BTreeMap<String, Rejection>,
+}
+
+#[derive(Clone, Debug)]
+struct Rejection {
+    detail: String,
+    fingerprint: Option<String>,
 }
 
 impl SignIns {
-    fn map(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Readiness>> {
-        self.by_agent.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> std::sync::MutexGuard<'_, SignInState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Keep the latest check of `name`. True when it changes whether the
     /// agent can take work, or is the first check and finds it cannot.
-    pub fn record(&self, name: &str, found: Readiness) -> bool {
+    ///
+    /// A standing rejection holds the agent not-ready while its credential
+    /// fingerprint is unchanged: the status command cannot see credentials that
+    /// are present but rejected, so an unchanged fingerprint is no evidence of
+    /// recovery. A changed fingerprint (a fresh sign-in), or a status command
+    /// that now reports not-ready itself, clears the rejection.
+    pub fn record(&self, name: &str, mut found: Readiness) -> bool {
+        let mut state = self.state();
+        if let Some(rejection) = state.rejected.get(name) {
+            if found.ready && found.cloud_fingerprint == rejection.fingerprint {
+                found.ready = false;
+                found.detail = rejection.detail.clone();
+            } else {
+                state.rejected.remove(name);
+            }
+        }
         let ready = found.ready;
-        let before = self.map().insert(name.to_owned(), found);
+        let before = state.by_agent.insert(name.to_owned(), found);
         before.map_or(!ready, |b| b.ready != ready)
+    }
+
+    /// Record that a turn's output showed `name`'s cloud credentials were
+    /// rejected, and keep it not-ready until they change. `fingerprint` is the
+    /// credential material at the time, so [`record`](Self::record) can tell a
+    /// later refresh from the same rejected credential.
+    pub fn reject(&self, name: &str, detail: String, fingerprint: Option<String>) {
+        let mut state = self.state();
+        state.rejected.insert(
+            name.to_owned(),
+            Rejection {
+                detail: detail.clone(),
+                fingerprint: fingerprint.clone(),
+            },
+        );
+        state.by_agent.insert(
+            name.to_owned(),
+            Readiness {
+                ready: false,
+                detail,
+                checked_at: crate::db::now(),
+                cloud_fingerprint: fingerprint,
+            },
+        );
     }
 
     /// Whether `name` can take work. An agent not checked yet can.
     pub fn ready(&self, name: &str) -> bool {
-        self.map().get(name).is_none_or(|r| r.ready)
+        self.state().by_agent.get(name).is_none_or(|r| r.ready)
     }
 
     /// Every agent checked so far.
     pub fn all(&self) -> BTreeMap<String, Readiness> {
-        self.map().clone()
+        self.state().by_agent.clone()
     }
 }
 

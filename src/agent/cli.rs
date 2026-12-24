@@ -38,6 +38,11 @@ pub struct Cli {
     pub reasoning_effort: bool,
     /// Whether the driver takes a runtime's `endpoint`.
     pub endpoint: bool,
+    /// The environment switches that route this CLI to a cloud back end whose
+    /// credentials its own status command cannot vouch for (so readiness must
+    /// check them itself). Empty when the CLI has none. Not a `bool`, so adding
+    /// it keeps `Cli` within `max-struct-bools`.
+    pub cloud: &'static [&'static str],
     /// A driver for one turn at a time.
     pub driver: fn() -> Box<dyn Driver>,
 }
@@ -101,5 +106,6 @@ mod tests {
         };
         assert_eq!(with(|c| c.reasoning_effort), ["claude", "codex"]);
         assert_eq!(with(|c| c.endpoint), ["opencode"]);
+        assert_eq!(with(|c| !c.cloud.is_empty()), ["claude"]);
     }
 }
