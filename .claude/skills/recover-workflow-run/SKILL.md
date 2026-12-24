@@ -21,7 +21,7 @@ it there, with a test that replays the sequence.
   (`src/workflow/plan.rs`).
 - Store: `start_run`, `begin_step`, `move_step`, `requeue_running`,
   `set_run_status`, `cancel_run`, interventions (`src/db/workflows.rs`).
-- Ticket/run sync: `sync_run`, `resume`, `retry` (`src/lifecycle/graph/human.rs`).
+- Ticket/run sync: `sync_run`, `resume_run`, `retry` (`src/lifecycle/graph/human.rs`).
 - Run and step data: `GET /api/runs/{id}`, `/api/runs/{id}/steps/{step}`,
   and the run monitor page; events filtered by `run_id`.
 

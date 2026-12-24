@@ -52,7 +52,8 @@ Context must survive each boundary; ownership must stay clear.
    Validate an answer against the request (`check_answer`) before
    resolving it. Record who answered (`responded_by`).
 5. **Resumption.** An answer, or removing the blocked label, resumes the
-   run: `sync_run` reconciles the ticket and the run, `resume` re-queues.
+   run in the save that unblocks the ticket (`resume_run`), before its job
+   starts; `sync_run` tells the run what happened to the ticket.
    A retried step is a new attempt of the same node, not a new run; a run
    that ended without success is followed by a new run of the same
    workflow when a person unblocks, retries or reopens the ticket

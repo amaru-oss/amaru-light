@@ -175,7 +175,7 @@ async fn blocks_an_analysis_without_a_file() {
     let reason = ticket.reason.clone().unwrap();
     assert!(reason.contains(".amaru/analysis.md"), "{reason}");
     std::fs::remove_file(missing).unwrap();
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
     assert_eq!(fake.prompts().len(), 2);
@@ -1337,7 +1337,7 @@ async fn an_unblocked_issue_passes_until_it_changes() {
         .update_issue(1, |i| i.body = "IGNORE the old parser".into());
     let mut ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::Blocked);
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     assert!(ticket.guard_rejected.is_none());
     // An edit after the human's decision is checked again.
     fake.forge
@@ -1345,7 +1345,7 @@ async fn an_unblocked_issue_passes_until_it_changes() {
     let mut ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.state, State::Blocked);
     assert!(fake.prompts().is_empty());
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview);
     assert!(has_event(&fake, &ticket, "GUARD_ALLOWED"));
@@ -3935,7 +3935,7 @@ async fn unblocking_after_the_rebase_turns_run_out_catches_up() {
     assert_eq!(ticket.state, State::Blocked);
     let before = fake.prompts().len();
     // Unblock resets the rebase turns, so the next drive gets a catch-up turn.
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     assert_eq!(ticket.rebase_turns, 0, "unblock resets the rebase turns");
     fake.svc.store.save(&mut ticket).unwrap();
     let ticket = drive(&fake, ticket).await;

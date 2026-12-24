@@ -27,7 +27,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::json;
 
-pub use human::{answer, suspend_for, sync_run, waits_on_page};
+pub use human::{answer, resume_run, suspend_for, sync_run, waits_on_page};
 pub use publish::{Taken, take_stopped};
 pub use shown::disagreement;
 
@@ -494,16 +494,18 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// Settle what the run waited for, as far as the ticket says it is over.
+    /// Bring the run in step with what happened to the ticket while no job ran
+    /// it.
     /// All in one transaction.
     fn take_up(&self, run: &Run, graph: &Graph) -> Result<()> {
         self.svc.store.together(|| {
             sync_run(self.svc, &self.ticket)?;
-            // A moved base starts a refresh by itself: nobody answered what a
-            // parallel branch asks.
-            if !self.refreshes_unasked(run, graph)? {
-                human::resume(self.svc, run, graph)?;
-            }
+            self.refresh_review(run, graph)?;
+            // What the run asks for stays open: only a person who answers it or
+            // unblocks the ticket settles it (`answer`, `resume_run`). A step that
+            // waits for a person without a request, as an older daemon left it
+            // after a publish, gets one.
+            human::open_for_new_steps(self.svc, run, graph)?;
             if run.status == RunStatus::Suspended {
                 self.svc
                     .store
@@ -514,22 +516,20 @@ impl Job<'_> {
     }
 
     /// The base of a stacked branch moved during the review wait: the step that
-    /// waits runs again, to publish the branch and wait on. False when no refresh
-    /// is owed, or when a person unblocked one that stopped on the way: that
-    /// step has a request, and `human::resume` tries it again.
-    fn refreshes_unasked(&self, run: &Run, graph: &Graph) -> Result<bool> {
+    /// waits runs again, to publish the branch and wait on. One that stopped on
+    /// the way has a request, and waits for a person.
+    fn refresh_review(&self, run: &Run, graph: &Graph) -> Result<()> {
         if !self.ticket.refresh.is_due() {
-            return Ok(false);
+            return Ok(());
         }
         let store = &self.svc.store;
         let open = store.interventions(None, Some(run.id), true)?;
         for step in waiting_reviews(graph, &store.steps(run.id)?) {
-            if open.iter().any(|i| i.step_id == step.id) {
-                return Ok(false);
+            if !open.iter().any(|i| i.step_id == step.id) {
+                store.move_step(step.id, StepStatus::Waiting, StepStatus::Pending)?;
             }
-            store.move_step(step.id, StepStatus::Waiting, StepStatus::Pending)?;
         }
-        Ok(true)
+        Ok(())
     }
 
     /// The run ended: so does the ticket, unless the run failed, which

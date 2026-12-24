@@ -527,6 +527,64 @@ async fn a_review_round_gets_the_slot_before_a_new_ticket() {
     check_invariants(&world);
 }
 
+/// With one worker slot taken, a blocked ticket whose label a person removes
+/// waits for the slot, and nothing asks that person again meanwhile.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_unblocked_ticket_that_waits_for_a_slot_asks_nobody() {
+    let setup = Setup {
+        daemon: "max_parallel: 1\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    // Write access lets the bot label; it still works from its fork.
+    world.hub.grant("me/app", "bot").unwrap();
+    let gate = block_first_and_hold_second(&world);
+    let open = |title| world.hub.open_issue("me/app", issue(title, &["amaru"]));
+    let a = open("Add A").unwrap();
+    world.start();
+    world.wait_for(a, "BLOCKED").await;
+    let b = world.hub.open_issue("me/app", issue("Add B", &["amaru"]));
+    world
+        .until("B holds the slot", |w| w.turns().len() == 2)
+        .await;
+    assert_eq!(open_requests(&world).await, 1);
+
+    world
+        .hub
+        .remove_label("me/app", a, "amaru:blocked")
+        .unwrap();
+    waits_for_slot(&world, a, 0).await;
+    assert_eq!(world.turns().len(), 2, "A did not run yet");
+    assert_eq!(open_requests(&world).await, 0);
+
+    std::fs::write(&gate, "").unwrap();
+    world.wait_for(a, "AWAITING_REVIEW").await;
+    world.wait_for(b.unwrap(), "AWAITING_REVIEW").await;
+    assert_eq!(kinds(&world), ["implement", "implement", "continue"]);
+    check_invariants(&world);
+}
+
+/// The agent stops in its first turn; its second holds its slot until the file
+/// this returns exists.
+fn block_first_and_hold_second(world: &World) -> PathBuf {
+    let gate = hold_second_implement_turn(world);
+    let path = world.root().join("agent/scenario.json");
+    let mut scenario: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let blocker = json!({"kind": "decision", "detail": "Which docs format?", "tried": []});
+    scenario["turns"][0] = json!({ "when": "implement", "result":
+        {"status": "blocked", "summary": "Stuck", "complete": false, "blocker": blocker} });
+    world.scenario(&scenario);
+    gate
+}
+
+/// How many requests wait for a person.
+async fn open_requests(world: &World) -> usize {
+    let (_, open) = call(world, "GET", "/api/interventions", &Value::Null).await;
+    open.as_array().unwrap().len()
+}
+
 /// Wait until the bot deleted `branch` from its fork.
 async fn branch_deleted(world: &World, branch: &str) {
     branch_deleted_from(world, "bot/app", branch).await;

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     actions,
     db::RunQuery,
-    lifecycle::{Job, StepEnd, poll_review, unblock},
+    lifecycle::{Job, StepEnd, poll_review},
     testing::Fake,
     ticket::{Goal, Owed, Ticket},
     workflow::{
@@ -484,8 +484,7 @@ async fn unblocking_the_ticket_resumes_a_waiting_run() {
     let mut ticket = run_flow(&fake, &line()).await;
     assert_eq!(ticket.state, State::Blocked);
     assert!(ticket.reason.clone().unwrap().contains("Add the token"));
-    unblock(&mut ticket);
-    fake.svc.store.save(&mut ticket).unwrap();
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done);
     let run = last_run(&fake, &ticket);
@@ -524,8 +523,7 @@ async fn retries_then_takes_the_failed_edge_and_a_new_run_recovers() {
         .map(|s| (s.attempt, s.status))
         .collect();
     assert_eq!(attempts, [(1, StepStatus::Failed), (2, StepStatus::Failed)]);
-    unblock(&mut ticket);
-    fake.svc.store.save(&mut ticket).unwrap();
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done);
     assert_eq!(runs(&fake, &ticket).len(), 2);
@@ -600,8 +598,7 @@ async fn unblocking_does_not_approve() {
     assert_eq!(ticket.state, State::Blocked);
     let run = last_run(&fake, &ticket);
     // What removing the label does.
-    unblock(&mut ticket);
-    fake.svc.store.save(&mut ticket).unwrap();
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Blocked);
     let request = open_request(&fake, &run);
@@ -666,8 +663,7 @@ async fn neither_guidance_nor_unblocking_fills_a_required_form() {
         .unwrap();
     assert_eq!(guided.state, State::Blocked);
     let mut ticket = fake.drive(guided).await;
-    unblock(&mut ticket);
-    fake.svc.store.save(&mut ticket).unwrap();
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Blocked);
     assert_eq!(open_request(&fake, &run).kind, InterventionKind::Input);
@@ -736,8 +732,7 @@ async fn unblocking_answers_a_question_and_leaves_the_approval_open() {
     );
     assert!(!last.contains("do not answer it"), "{last}");
     let run = last_run(&fake, &ticket);
-    unblock(&mut ticket);
-    fake.svc.store.save(&mut ticket).unwrap();
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Blocked);
     assert!(ticket.reason.unwrap().contains("Approve or reject it"));
@@ -980,8 +975,7 @@ async fn a_rejection_while_the_ticket_is_not_blocked_stops_it_at_the_next_drive(
     let fake = Fake::new("").await;
     let mut ticket = run_flow(&fake, &approve_then_b()).await;
     let run = last_run(&fake, &ticket);
-    unblock(&mut ticket);
-    fake.svc.store.save(&mut ticket).unwrap();
+    fake.unblock(&mut ticket);
     let answered = reject(&fake, &run).await;
     assert_eq!(answered.state, State::Implementing, "left to the job");
     let stored = fake.drive(answered).await;
@@ -998,8 +992,7 @@ async fn a_rejection_while_the_ticket_is_not_blocked_stops_it_at_the_next_drive(
     assert!(commented(&fake, "Not this way"));
     // Once a person lets it go on, a new run starts.
     let mut stopped = stored;
-    unblock(&mut stopped);
-    fake.svc.store.save(&mut stopped).unwrap();
+    fake.unblock(&mut stopped);
     let again = fake.drive(stopped).await;
     assert_eq!(runs(&fake, &again).len(), 2);
     assert_eq!(fake.prompts().len(), 2);
@@ -1653,7 +1646,7 @@ async fn unblocking_a_publish_step_does_not_skip_its_failing_checks() {
     let ticket = guided_at(&fake, &["publish", "await_review"]).await;
     let mut ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Blocked);
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Blocked, "{:?}", ticket.reason);
     assert!(ticket.reason.unwrap().contains("still fails"));
@@ -1753,7 +1746,7 @@ async fn unblocking_after_the_last_review_round_gives_fresh_rounds() {
     assert_eq!(ticket.blocked_from, Some(State::AddressingReview));
     // Tickets blocked by an older daemon recorded this state instead.
     ticket.blocked_from = Some(State::Implementing);
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_eq!(ticket.review_rounds, 1);
@@ -1806,7 +1799,7 @@ async fn a_publish_step_the_agent_blocked_did_not_stop_on_its_checks() {
     // Nothing offers to skip the checks, and unblocking runs them.
     let skipped = actions::skip_checks(&fake.svc, ticket.id, "web").await;
     assert!(skipped.is_err());
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert!(pushed(&fake, &ticket, "fixed.txt").await.is_some());
@@ -1980,7 +1973,7 @@ async fn an_implement_step_that_never_reported_starts_from_the_issue_again() {
     let mut ticket = run_flow(&fake, &graph).await;
     assert_eq!(ticket.state, State::Blocked);
     assert_eq!(ticket.blocked_from, Some(State::Implementing));
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
     let prompt = fake.prompts().pop().unwrap();
@@ -2271,8 +2264,7 @@ async fn stopped_on_a_broken_version(fake: &Fake, column: &str, value: &str) -> 
     let run = last_run(fake, &ticket);
     store.end_run(run.id, RunStatus::Cancelled, None).unwrap();
     let mut ticket = stored(fake, ticket.id);
-    unblock(&mut ticket);
-    store.save(&mut ticket).unwrap();
+    fake.unblock(&mut ticket);
     ticket
 }
 
@@ -2439,7 +2431,7 @@ async fn an_implement_step_that_continues_still_has_its_contract() {
     implement["contract"] = json!({"constraints": ["Add no dependency"]});
     let mut ticket = run_flow(&fake, &chain(vec![implement])).await;
     assert_eq!(ticket.state, State::Blocked);
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
     let prompt = fake.prompts().pop().unwrap();
@@ -2675,7 +2667,7 @@ async fn analyzes_after_the_change(answers: bool) {
         store
             .add_guidance(ticket.id, "me", "Rename it", None)
             .unwrap();
-        unblock(&mut ticket);
+        fake.unblock(&mut ticket);
     }
     let session = ticket.session_id.clone();
     let ticket = fake.drive(ticket).await;
@@ -2810,7 +2802,7 @@ async fn only_a_step_that_ended_leaves_part_out() {
     let graph = chain(vec![agent("a", &json!({})), system("publish")]);
     let mut ticket = run_flow(&fake, &graph).await;
     assert_eq!(ticket.state, State::Blocked);
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
     assert!(ticket.complete);
@@ -2910,7 +2902,7 @@ async fn publishes_the_work_of_a_step_that_never_reported() {
     let mut ticket = fake.drive(fake.claim(1).await).await;
     // The next attempt ends with an error the scheduler gives up on: its
     // step stays in the queue, with no request.
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     std::fs::write(fake.dir.path().join("agent/fail"), "").unwrap();
     let mut ticket = drive_or_fail(&fake, ticket).await;
     ticket.state = State::Blocked;
@@ -3062,7 +3054,7 @@ async fn refuses_to_publish_a_step_that_changed_nothing() {
     // Unblocking still gives the agent its turn.
     std::fs::remove_file(&fail).unwrap();
     let mut ticket = stored(&fake, ticket.id);
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
 }
@@ -3246,12 +3238,12 @@ async fn a_stopped_refresh_goes_on_when_the_ticket_is_unblocked() {
     let fake = Fake::new(RESOLVED_FAILS).await;
     let mut second = Box::pin(refresh_stopped_on_checks(&fake)).await;
     // Still failing: it stops again rather than go to an address step.
-    unblock(&mut second);
+    fake.unblock(&mut second);
     let mut second = fake.drive(second).await;
     assert_eq!(second.state, State::Blocked);
     let ok = second.worktree.as_ref().unwrap().parent().unwrap();
     std::fs::write(ok.join("ok"), "").unwrap();
-    unblock(&mut second);
+    fake.unblock(&mut second);
     let second = fake.drive(second).await;
     waits_for_review(&fake, &second);
     let resolved = pushed(&fake, &second, "feature.txt").await;
@@ -3399,7 +3391,7 @@ async fn a_rebase_the_agent_stopped_after_is_checked_before_the_push() {
     let mut second = fake.drive(second).await;
     assert_eq!(second.state, State::Blocked);
     assert_eq!(second.blocked_from, Some(State::Publishing));
-    unblock(&mut second);
+    fake.unblock(&mut second);
     let second = fake.drive(second).await;
     waits_for_review(&fake, &second);
     assert!(pushed(&fake, &second, "fixed.txt").await.is_some());
@@ -3484,7 +3476,7 @@ async fn a_stopped_ticket_without_a_run_continues_its_implementation() {
     assert_eq!(ticket.state, State::Blocked);
     unflag(&fake, "report-blocked");
     forget_runs(&fake);
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     let told = fake.prompts().pop().unwrap();
@@ -3598,7 +3590,7 @@ async fn an_analysis_without_a_run_goes_on_as_an_analysis() {
     assert_eq!(ticket.blocked_from, Some(State::Analyzing));
     unflag(&fake, "no-analysis");
     forget_runs(&fake);
-    unblock(&mut ticket);
+    fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
     assert_eq!(last_run(&fake, &ticket).workflow_id, ANALYSIS_ID);
@@ -3677,7 +3669,7 @@ fn said(fake: &Fake, ticket: &Ticket) -> Option<State> {
 }
 
 #[tokio::test]
-async fn an_unblocked_ticket_disagrees_with_its_run_until_a_job_takes_it() {
+async fn an_unblocked_ticket_agrees_with_its_run_before_a_job_takes_it() {
     let fake = Fake::new("").await;
     let block = r#"{"status":"blocked","summary":"Two specs disagree","blocker":{"kind":"decision","detail":"Choose v1 or v2"}}"#;
     let blocker = fake.dir.path().join("agent/block");
@@ -3688,7 +3680,7 @@ async fn an_unblocked_ticket_disagrees_with_its_run_until_a_job_takes_it() {
 
     let ticket = actions::resume(&fake.svc, ticket.id).await.unwrap();
     assert_eq!(ticket.state, State::Implementing);
-    assert_eq!(said(&fake, &ticket), Some(State::Blocked));
+    fake.agrees(&ticket);
 
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview);

@@ -43,7 +43,7 @@ use tokio::sync::Notify;
 
 pub use branch::delete_owed;
 pub use graph::{
-    Taken, answer, disagreement, run_graph, start as start_run, sync_run, take_stopped,
+    Taken, answer, disagreement, resume_run, run_graph, start as start_run, sync_run, take_stopped,
     waits_on_page,
 };
 pub use mcp::McpChoice;

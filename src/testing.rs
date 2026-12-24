@@ -1100,6 +1100,15 @@ impl Fake {
         job.into_ticket()
     }
 
+    /// Let a blocked ticket and its run go on, as every way to unblock does.
+    pub fn unblock(&self, ticket: &mut Ticket) {
+        crate::lifecycle::unblock(ticket);
+        self.svc
+            .store
+            .save_with(ticket, None, |t| crate::lifecycle::resume_run(&self.svc, t))
+            .unwrap();
+    }
+
     /// The ticket is stored in the state its workflow run says it is in.
     pub fn agrees(&self, ticket: &Ticket) {
         let said = crate::lifecycle::disagreement(&self.svc, ticket).unwrap();
