@@ -9,9 +9,7 @@ use crate::{
 use std::path::Path;
 
 async fn drive(fake: &Fake, ticket: Ticket) -> Ticket {
-    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
-    job.drive().await.unwrap();
-    job.into_ticket()
+    Box::pin(fake.drive(ticket)).await
 }
 
 fn file(worktree: &Path, name: &str) -> String {
@@ -442,6 +440,8 @@ async fn never_rerequests_a_review_in_a_terminal_state() {
     fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::Done);
+    // As the scheduler does after a poll.
+    sync_run(&fake.svc, &ticket).unwrap();
     // Driving a terminal ticket again changes nothing.
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.state, State::Done);
@@ -3401,6 +3401,7 @@ async fn retargets_stacked_ticket_when_base_merges() {
     // Its next poll moves it to Publishing, and the job retargets and rebases.
     let second = poll_review(&fake.svc, second).await.unwrap();
     assert_eq!(second.state, State::Publishing);
+    fake.agrees(&second);
     let second = drive(&fake, second).await;
     assert!(second.stacked_on.is_empty());
     assert_eq!(second.base.as_deref(), Some("main"));
