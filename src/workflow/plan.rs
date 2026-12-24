@@ -6,7 +6,7 @@
 //! and maybe the end of the run.
 
 use super::{
-    model::{EdgeOn, Graph, JoinPolicy, NodeKind, TerminalResult},
+    model::{EdgeOn, Graph, HumanKind, JoinPolicy, NodeKind, TerminalResult},
     validate::fork_region,
 };
 use serde::{Deserialize, Serialize};
@@ -218,8 +218,13 @@ struct Work<'a> {
 }
 
 /// The changes that follow step `finished`, which already holds its
-/// outcome. `steps` are all the steps of the run.
+/// outcome. `steps` are all the steps of the run. Nothing follows any more once
+/// a person answered another step in a way that ends the run ([`eligible`]).
 pub fn advance(graph: &Graph, steps: &[Step], finished: &Step) -> Advance {
+    let ending = |s: &Step| s.status == StepStatus::Pending && s.outcome.is_some();
+    if steps.iter().any(|s| s.id != finished.id && ending(s)) {
+        return Advance::default();
+    }
     let mut w = Work {
         graph,
         steps: steps.to_vec(),
@@ -242,13 +247,24 @@ pub fn start_at(graph: &Graph, node: &str) -> Advance {
     w.adv
 }
 
-/// Steps ready to run, oldest first.
+impl Advance {
+    /// Why a person's rejection ends the run, when that is what ends it.
+    pub fn rejection(&self) -> Option<&str> {
+        match &self.finish {
+            Some((RunStatus::Cancelled, why)) => why.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// Steps ready to run, oldest first. One that has an outcome already comes
+/// before all others: a person answered it, and that ends the run.
 pub fn eligible(steps: &[Step]) -> Vec<&Step> {
     let mut ready: Vec<_> = steps
         .iter()
         .filter(|s| s.status == StepStatus::Pending)
         .collect();
-    ready.sort_by_key(|s| s.id);
+    ready.sort_by_key(|s| (s.outcome.is_none(), s.id));
     ready
 }
 
@@ -431,13 +447,35 @@ impl Work<'_> {
         };
         let targets = self.targets(step, on, &outcome);
         if targets.is_empty() {
-            // No edge takes the outcome: a person decides, and unblocking
-            // tries the step again.
-            self.adv.suspend = true;
+            match self.rejection(step, &outcome) {
+                Some(why) => self.finish(RunStatus::Cancelled, Some(why)),
+                // No edge takes the outcome: a person decides, and unblocking
+                // tries the step again.
+                None => self.adv.suspend = true,
+            }
         }
         for to in targets {
             self.enter(&to, Some(&step.node));
         }
+    }
+
+    /// What a person's "no" to a human step says. With no `failed` edge to take
+    /// it, it ends the run: asking again would not change the answer.
+    fn rejection(&self, step: &Step, outcome: &Outcome) -> Option<String> {
+        let NodeKind::Human(human) = &self.graph.node(&step.node)?.kind else {
+            return None;
+        };
+        if outcome.kind != OutcomeKind::Failed {
+            return None;
+        }
+        let what = match human.ask {
+            HumanKind::Approval => "the approval was rejected",
+            HumanKind::Input => "the request was rejected",
+        };
+        Some(match outcome.summary.trim() {
+            "" => what.to_owned(),
+            comment => format!("{what}: {comment}"),
+        })
     }
 
     fn targets(&self, step: &Step, on: EdgeOn, outcome: &Outcome) -> Vec<String> {

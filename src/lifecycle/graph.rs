@@ -14,7 +14,7 @@ mod publish;
 mod shown;
 mod system;
 
-use super::{Blocked, Cancelled, Job, Services, Why, blocked, review::release};
+use super::{Answer, Blocked, Cancelled, Job, Services, Why, review::release, say_why};
 use crate::{
     db::Finish,
     ticket::State,
@@ -46,6 +46,8 @@ enum Exec {
 enum Flow {
     Next,
     Stop,
+    /// The step ended the run, and the ticket with it.
+    Ended,
 }
 
 /// The ticket state that shows a system step on the page and tells the scheduler
@@ -158,11 +160,9 @@ fn follow(graph: &Graph, steps: &[StepRun], step: &Step, outcome: &Outcome) -> A
 }
 
 impl Job<'_> {
-    /// The run that drives this ticket: its active run, its last run when that
-    /// succeeded or when the ticket has not stopped for its end yet, a new run
-    /// of the same workflow when a person took up a ticket whose run ended
-    /// without success, or the first run of a ticket that an older daemon
-    /// began without one.
+    /// The run that drives this ticket: its active run, a new run of the same
+    /// workflow when a person took up a ticket whose run ended, or the first run
+    /// of a ticket that an older daemon began without one.
     pub(super) fn graph_run(&mut self) -> Result<Run> {
         let store = &self.svc.store;
         if let Some(run) = store.active_run(self.ticket.id)? {
@@ -173,23 +173,10 @@ impl Job<'_> {
             limit: 1,
             ..crate::db::RunQuery::default()
         };
-        let Some(last) = store.runs(&query)?.0.pop() else {
-            return self.run_first();
-        };
-        // A run that succeeded while the ticket waited (a person answered
-        // its last request) ends the ticket the next time it is driven.
-        if last.status == RunStatus::Succeeded {
-            return Ok(last);
+        match store.runs(&query)?.0.pop() {
+            Some(last) => self.run_again(&last),
+            None => self.run_first(),
         }
-        // A run that ended while no job ran it (a person rejected a step,
-        // or an answer led to an end step) stops the ticket first: the
-        // job's `end_ticket` settles it. Starting over is for a person to
-        // decide, after that.
-        let pending = human::ending(self.svc, &last)?.is_some_and(|e| !e.stopped_since);
-        if pending {
-            return Ok(last);
-        }
-        self.run_again(&last)
     }
 
     /// Start a run of the workflow's newest published version.
@@ -225,15 +212,19 @@ impl Job<'_> {
                 return Ok(());
             };
             if !current.status.is_active() {
-                return Box::pin(self.end_ticket(&current)).await;
+                // This job ends a run together with its ticket (`end_ticket`).
+                // Somebody else ended this one, and stopped the ticket.
+                return Box::pin(self.give_way("its workflow run ended")).await;
             }
             let steps = self.svc.store.steps(run.id)?;
             let planned = plan_steps(&steps);
             let Some(next) = plan::eligible(&planned).first().map(|s| (*s).clone()) else {
                 return Box::pin(self.rest(&run, &graph, &steps)).await;
             };
-            if let Flow::Stop = Box::pin(self.next_step(&run, &graph, &next)).await? {
-                return Ok(());
+            match Box::pin(self.next_step(&run, &graph, &next)).await? {
+                Flow::Next => {}
+                Flow::Stop => return Ok(()),
+                Flow::Ended => return Box::pin(self.let_go()).await,
             }
         }
     }
@@ -258,6 +249,12 @@ impl Job<'_> {
     }
 
     async fn next_step(&mut self, run: &Run, graph: &Graph, step: &Step) -> Result<Flow> {
+        if let Some(outcome) = &step.outcome {
+            self.step = Some((run.id, step.id));
+            let settled = self.settle_step(run, graph, step, outcome);
+            self.step = None;
+            return settled;
+        }
         let node = graph
             .node(&step.node)
             .with_context(|| format!("no step {} in the workflow", step.node))?;
@@ -390,45 +387,73 @@ impl Job<'_> {
         }
     }
 
-    /// Record how a step ended, what follows and what is asked of a person, in
-    /// one transaction.
+    /// Settle a step that ended with `outcome`: what follows, or the end of the
+    /// run.
     fn settle_step(
-        &self,
+        &mut self,
         run: &Run,
         graph: &Graph,
         step: &Step,
         outcome: &Outcome,
     ) -> Result<Flow> {
-        let steps = self.svc.store.steps(run.id)?;
-        let next = follow(graph, &steps, step, outcome);
-        let status = match (next.suspend, outcome.kind) {
-            (true, _) => StepStatus::Waiting,
-            (false, OutcomeKind::Failed) => StepStatus::Failed,
-            _ => StepStatus::Done,
-        };
-        let finish = Finish {
-            step: step.id,
-            expected: StepStatus::Running,
-            status,
-            outcome,
-        };
-        let settled = self.svc.store.together(|| {
-            if !self.svc.store.finish_step(run.id, &finish, &next)? {
-                return Ok(false);
-            }
-            self.record_end(step, outcome, &next)?;
-            if next.suspend {
-                human::suspend(self.svc, run, step, outcome)?;
-            }
-            human::open_for_new_steps(self.svc, run, graph).map(|()| true)
-        })?;
-        if let Some(h) = handover(outcome).filter(|_| settled) {
+        let next = follow(graph, &self.svc.store.steps(run.id)?, step, outcome);
+        let svc = self.svc;
+        let settled = svc
+            .store
+            .together(|| self.save_end((run, graph), step, outcome, &next))?;
+        if !settled {
+            return Ok(Flow::Next);
+        }
+        if let Some(h) = handover(outcome) {
             self.log(&format!(
                 "{} hands over to {}: {}",
                 step.node, h.to, h.reason
             ));
         }
-        Ok(Flow::Next)
+        Ok(if next.finish.is_some() {
+            Flow::Ended
+        } else {
+            Flow::Next
+        })
+    }
+
+    /// Record how a step ended, and what follows for the run, for the people it
+    /// asks and, when it ends the run, for the ticket. False when the step was
+    /// settled already. For [`crate::db::Store::together`].
+    fn save_end(
+        &mut self,
+        (run, graph): (&Run, &Graph),
+        step: &Step,
+        outcome: &Outcome,
+        next: &Advance,
+    ) -> Result<bool> {
+        let svc = self.svc;
+        let finish = Finish {
+            step: step.id,
+            // A step that a person answered waits for the job to settle it.
+            expected: if step.outcome.is_some() {
+                StepStatus::Pending
+            } else {
+                StepStatus::Running
+            },
+            status: match (next.suspend, outcome.kind) {
+                (true, _) => StepStatus::Waiting,
+                (false, OutcomeKind::Failed) => StepStatus::Failed,
+                _ => StepStatus::Done,
+            },
+            outcome,
+        };
+        if !svc.store.finish_step(run.id, &finish, next)? {
+            return Ok(false);
+        }
+        self.record_end(step, outcome, next)?;
+        if next.suspend {
+            human::suspend(svc, run, step, outcome)?;
+        }
+        human::open_for_new_steps(svc, run, graph)?;
+        // Last: a ticket saved here is at a version that is gone when a later
+        // write fails.
+        self.end_ticket(run, next).map(|()| true)
     }
 
     fn record_end(&self, step: &Step, outcome: &Outcome, next: &Advance) -> Result<()> {
@@ -472,26 +497,7 @@ impl Job<'_> {
             answer,
             request: Some(first),
         };
-        self.block_for(&why).await?;
-        Box::pin(self.block_if_rejected(run.id)).await
-    }
-
-    /// A person may have rejected the request while `block` waited on the
-    /// forge, before the ticket was saved as blocked: say why it stays
-    /// blocked now. The run ended, so unblocking starts a new run, from a
-    /// step state.
-    async fn block_if_rejected(&mut self, run: i64) -> Result<()> {
-        let ended = self.svc.store.run(run)?.filter(|r| !r.status.is_active());
-        if let Some(ended) = ended
-            && human::ending(self.svc, &ended)?.is_some_and(|e| e.rejected)
-        {
-            let why = ended
-                .error
-                .unwrap_or_else(|| "the workflow run was cancelled".into());
-            self.ticket.state = State::Implementing;
-            return self.block(&why).await;
-        }
-        Ok(())
+        self.block_for(&why).await
     }
 
     /// Bring the run in step with what happened to the ticket while no job ran
@@ -531,52 +537,43 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// The run ended: so does the ticket, unless the run failed, which
-    /// stops it for a person. A run a person rejected stops the ticket for a
-    /// person too, with the rejection as the reason (`end_cancelled_run`).
-    async fn end_ticket(&mut self, run: &Run) -> Result<()> {
+    /// The run ended: so does the ticket, in the same save, unless a person has
+    /// to look at it (`shown::left_by`). Unblocking a ticket that stops here
+    /// starts a new run, so it goes back to a step state.
+    fn end_ticket(&mut self, run: &Run, next: &Advance) -> Result<()> {
+        let Some((status, why)) = &next.finish else {
+            return Ok(());
+        };
+        let rejection = next.rejection();
         self.log(&format!(
             "workflow run {} ended: {}",
             run.id,
-            run.status.as_str()
+            status.as_str()
         ));
-        match run.status {
-            RunStatus::Succeeded if !self.ticket.state.is_terminal() => {
-                self.transition(State::Done)?;
-                release(self.svc, &mut self.ticket).await
-            }
-            RunStatus::Cancelled if !self.ticket.state.is_terminal() => {
-                Box::pin(self.end_cancelled_run(run)).await
-            }
-            RunStatus::Failed => {
-                let why = run
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "the workflow failed".into());
-                self.ticket.state = State::Implementing;
-                Err(blocked(format!("the workflow ended in failure: {why}")))
-            }
-            _ => Ok(()),
+        let ended = json!({ "status": status, "why": why, "rejected": rejection.is_some() });
+        human::finished(self.svc, run, &ended)?;
+        let to = shown::left_by(*status, rejection.is_some());
+        if to != Some(State::Blocked) {
+            return to.map_or(Ok(()), |to| self.transition(to));
         }
+        let reason = rejection.map_or_else(
+            || {
+                let why = why.as_deref().unwrap_or("the workflow failed");
+                format!("the workflow ended in failure: {why}")
+            },
+            str::to_owned,
+        );
+        self.ticket.state = State::Implementing;
+        self.save_blocked(&Why::anywhere(&reason))
     }
 
-    /// The run was cancelled. A person who rejected a step stops the ticket
-    /// for a person, with the rejection as the reason; any other cancel
-    /// (the ticket's, or a `cancelled` end step) ends the ticket.
-    async fn end_cancelled_run(&mut self, run: &Run) -> Result<()> {
-        let stored = self.svc.store.get(self.ticket.id)?;
-        let cancelled = stored.is_some_and(|t| t.state == State::Cancelled);
-        let rejected = human::ending(self.svc, run)?.is_some_and(|e| e.rejected);
-        if cancelled || !rejected {
-            return Box::pin(self.end_cancelled()).await;
+    /// Do outside the store what the end of the run means for the ticket: tell
+    /// people why it stopped, or let go of the issue and the worktree.
+    async fn let_go(&mut self) -> Result<()> {
+        if self.ticket.state == State::Blocked {
+            return say_why(self.svc, self.project, &mut self.ticket, Answer::Anywhere).await;
         }
-        let why = run
-            .error
-            .clone()
-            .unwrap_or_else(|| "the workflow run was cancelled".into());
-        // Unblocking starts a new run: it goes back to a step state.
-        self.ticket.state = State::Implementing;
-        Err(blocked(why))
+        release(self.svc, &mut self.ticket).await
     }
 
     /// The agent that works on a step: an agent step's own, else the ticket's

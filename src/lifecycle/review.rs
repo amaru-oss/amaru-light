@@ -460,12 +460,7 @@ async fn stall(
          addressed automatically: {}",
         ids.join(", ")
     );
-    let why = super::Why {
-        reason: &reason,
-        answer: super::Answer::Anywhere,
-        request: None,
-    };
-    super::block(svc, project, ticket, &why, None).await
+    super::block(svc, project, ticket, &super::Why::anywhere(&reason), None).await
 }
 
 /// A parent this branch is stacked on merged or advanced: publish again so

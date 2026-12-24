@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     actions,
     db::RunQuery,
-    lifecycle::{Job, StepEnd, poll_review},
+    lifecycle::{BLOCKED_LABEL, Job, StepEnd, WORKING_LABEL, poll_review},
     testing::Fake,
     ticket::{Goal, Owed, Ticket},
     workflow::{
@@ -859,36 +859,6 @@ async fn retrying_a_cancelled_workflow_ticket_starts_a_new_run() {
     assert_eq!(ticket.state, State::Blocked);
 }
 
-/// A ticket an operator cancelled before runs marked a pending end: the
-/// rows are as the earlier code wrote them, a `CANCELLED` event and then a
-/// `RUN_FINISHED` with no marker. Retrying it starts a new run.
-#[tokio::test]
-async fn retrying_a_ticket_cancelled_before_the_pending_marker_starts_a_new_run() {
-    let fake = Fake::new("").await;
-    let mut ticket = run_flow(&fake, &approve_then_b()).await;
-    let run = last_run(&fake, &ticket);
-    ticket.state = State::Cancelled;
-    let by = json!({ "by": "operator" });
-    let store = &fake.svc.store;
-    store
-        .save_with_event(&mut ticket, None, "CANCELLED", &by)
-        .unwrap();
-    let why = "the ticket is CANCELLED";
-    store
-        .end_run(run.id, RunStatus::Cancelled, Some(why))
-        .unwrap();
-    let legacy = json!({ "status": "cancelled", "why": why });
-    let at = (run.id, None);
-    store
-        .run_event(ticket.id, at, "RUN_FINISHED", &legacy)
-        .unwrap();
-    let retried = actions::retry(&fake.svc, ticket.id).unwrap();
-    let ticket = fake.drive(retried).await;
-    assert_ne!(last_run(&fake, &ticket).id, run.id, "the retry did nothing");
-    assert_eq!(fake.prompts().len(), 2);
-    assert_eq!(ticket.state, State::Blocked);
-}
-
 /// A rejection takes a `failed` edge to a `failure` end step: the ticket
 /// stops for a person, and the workflow does not start over.
 #[tokio::test]
@@ -912,9 +882,9 @@ async fn a_rejection_down_a_failed_edge_to_a_failure_end_blocks_the_ticket() {
     assert_eq!(fake.prompts().len(), 1);
 }
 
-/// Let `add_label` calls through until the run asks for the approval and the job
-/// waits on the label of the block, then reject the approval there.
-async fn reject_while_the_job_labels(fake: &Fake, ticket_id: i64) {
+/// Let `add_label` calls through until the job saved the ticket as blocked for
+/// the approval and waits on the label, then do what `person` does there.
+async fn while_the_job_labels(fake: &Fake, ticket_id: i64, person: impl AsyncFnOnce(Ticket)) {
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     // Calls made before the gate did not wait at it.
     let mut let_through = {
@@ -923,48 +893,96 @@ async fn reject_while_the_job_labels(fake: &Fake, ticket_id: i64) {
         state.label_waits
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
+    let blocked = loop {
         assert!(std::time::Instant::now() < deadline, "never blocked");
-        // Read the calls first: the approval is asked for before the block's.
+        // Read the calls first: the ticket is blocked before the label's.
         let waits = fake.forge.state().label_waits;
-        let run = fake.svc.store.active_run(ticket_id).unwrap();
-        let asked = run.is_some_and(|r| r.waiting);
-        if asked && waits > let_through {
-            break;
+        let stored = fake.svc.store.get(ticket_id).unwrap().unwrap();
+        if stored.state == State::Blocked && waits > let_through {
+            break stored;
         }
         gate.add_permits(waits - let_through);
         let_through = waits;
         tokio::task::yield_now().await;
-    }
-    let run = fake.svc.store.active_run(ticket_id).unwrap().unwrap();
-    let stored = fake.svc.store.get(ticket_id).unwrap().unwrap();
-    assert_ne!(stored.state, State::Blocked, "not saved as blocked yet");
-    let response = json!({"approved": false, "comment": "Not this way"});
-    let request = open_request(fake, &run).id;
-    answer(&fake.svc, request, &response, "me").await.unwrap();
+    };
+    person(blocked).await;
     gate.add_permits(1000);
 }
 
-/// The person rejects while the job, blocking the ticket on the approval,
-/// waits on the forge: the ticket ends blocked on the rejection, not on
-/// the stale "waits for an approval".
-#[tokio::test]
-async fn a_rejection_while_the_job_blocks_the_ticket_is_the_reason() {
-    let fake = Fake::new("").await;
-    let id = publish(&fake, &approve_then_b());
-    map(&fake, "", &id);
+/// The ticket of `flow` after `person` acted while the job that blocked it was
+/// still putting the label on the issue.
+async fn blocked_meanwhile(fake: &Fake, flow: &Value, person: impl AsyncFnOnce(Ticket)) -> Ticket {
+    let id = publish(fake, flow);
+    map(fake, "", &id);
     let ticket = fake.claim(1).await;
     let ticket_id = ticket.id;
     let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
-    let person = reject_while_the_job_labels(&fake, ticket_id);
+    let person = while_the_job_labels(fake, ticket_id, person);
     let (driven, ()) = tokio::join!(Box::pin(job.drive()), person);
     driven.unwrap();
-    let stored = fake.svc.store.get(ticket_id).unwrap().unwrap();
+    fake.svc.store.get(ticket_id).unwrap().unwrap()
+}
+
+/// As [`blocked_meanwhile`], with the approval answered by `response`.
+async fn answered_while_labelling(fake: &Fake, response: &Value) -> Ticket {
+    blocked_meanwhile(fake, &approve_then_b(), async |ticket| {
+        let request = open_request(fake, &last_run(fake, &ticket)).id;
+        answer(&fake.svc, request, response, "me").await.unwrap();
+    })
+    .await
+}
+
+fn labelled_blocked(fake: &Fake) -> bool {
+    let state = fake.forge.state();
+    state.labels.iter().any(|l| l.1 == BLOCKED_LABEL)
+}
+
+/// The ticket ends blocked on the rejection, not on the stale "waits for an
+/// approval", and the label says so.
+#[tokio::test]
+async fn a_rejection_while_the_job_blocks_the_ticket_is_the_reason() {
+    let fake = Fake::new("").await;
+    let response = json!({"approved": false, "comment": "Not this way"});
+    let stored = answered_while_labelling(&fake, &response).await;
     assert_eq!(stored.state, State::Blocked);
     let reason = stored.reason.clone().unwrap();
     assert!(reason.contains("rejected: Not this way"), "{reason}");
+    assert!(stored.labels.iter().any(|l| l == BLOCKED_LABEL));
+    assert!(labelled_blocked(&fake));
+    let working = |l: &(u64, String)| l.1 == WORKING_LABEL;
+    assert!(!fake.forge.state().labels.iter().any(working));
     assert_eq!(runs(&fake, &stored).len(), 1);
     assert!(commented(&fake, "rejected: Not this way"));
+    assert!(!commented(&fake, "waits for an approval"));
+}
+
+/// The ticket goes on, and does not end blocked for an approval it has.
+#[tokio::test]
+async fn an_approval_while_the_job_blocks_the_ticket_lets_it_go_on() {
+    let fake = Fake::new("").await;
+    let stored = answered_while_labelling(&fake, &json!({"approved": true})).await;
+    assert_eq!(stored.state, State::Implementing, "{:?}", stored.reason);
+    assert!(!stored.labels.iter().any(|l| l == BLOCKED_LABEL));
+    assert!(!labelled_blocked(&fake));
+    assert!(!commented(&fake, "waits for an approval"));
+    let ticket = fake.drive(stored).await;
+    assert!(ran(&fake, &last_run(&fake, &ticket), "b"));
+}
+
+/// What publishing asks of the ticket stands: its branch still owes the checks.
+#[tokio::test]
+async fn publishing_while_the_job_blocks_the_ticket_keeps_what_it_owes() {
+    let fake = Fake::new("").await;
+    fake.step_results(&[STUCK]);
+    let flow = chain(vec![agent("a", &json!({})), system("publish")]);
+    let stored = Box::pin(blocked_meanwhile(&fake, &flow, async |ticket| {
+        actions::publish(&fake.svc, ticket.id, "web").await.unwrap();
+    }))
+    .await;
+    assert_eq!(stored.state, State::Checking, "{:?}", stored.reason);
+    assert!(stored.recheck.is_due());
+    assert!(stored.self_reviewed);
+    assert!(!labelled_blocked(&fake));
 }
 
 /// The ticket is not blocked when the person rejects: it was unblocked

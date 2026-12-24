@@ -189,6 +189,11 @@ async fn answers_what_a_run_asks_of_people() {
     let again = post(&answer, r#"{"approved":true}"#);
     assert_eq!(call(&app, again).await.0, StatusCode::CONFLICT);
     assert_waiting(&app, 0).await;
+    // The ticket's job ends the run together with the ticket.
+    let ticket = run["ticket_id"].as_i64().unwrap();
+    let ticket = fake.svc.store.get(ticket).unwrap().unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, crate::ticket::State::Done);
     let run = fake.svc.store.run(run["id"].as_i64().unwrap()).unwrap();
     assert_eq!(
         run.unwrap().status,
@@ -203,11 +208,7 @@ async fn starts_a_workflow_that_asks_first_on_a_blocked_ticket() {
     call(&app, post("/api/workflows/gate/versions/1/publish", "")).await;
     let mut ticket = fake.claim(1).await;
     let project = fake.svc.settings.project("me/app").unwrap();
-    let why = crate::lifecycle::Why {
-        reason: "stuck",
-        answer: crate::lifecycle::Answer::Anywhere,
-        request: None,
-    };
+    let why = crate::lifecycle::Why::anywhere("stuck");
     crate::lifecycle::block(&fake.svc, project, &mut ticket, &why, None)
         .await
         .unwrap();
