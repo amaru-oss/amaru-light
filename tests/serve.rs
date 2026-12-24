@@ -131,9 +131,8 @@ impl World {
         let log = std::fs::File::create(self.root().join("daemon.log")).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_amaru"));
         command
-            .arg("--config")
-            .arg(self.root().join("daemon.yaml"))
-            .arg("serve")
+            // Relative, as people type it: the daemon runs git elsewhere.
+            .args(["--config", "daemon.yaml", "serve"])
             .current_dir(self.root())
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())

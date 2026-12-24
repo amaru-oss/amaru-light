@@ -1310,7 +1310,11 @@ impl Settings {
             .with_context(|| format!("cannot read {}", path.display()))?;
         let daemon: DaemonSettings =
             serde_yaml::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
-        let base_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        // Absolute, as Git runs in other directories than the daemon's.
+        let base_dir = std::path::absolute(path)?
+            .parent()
+            .unwrap_or(Path::new("/"))
+            .to_path_buf();
         let projects = daemon
             .projects
             .iter()
@@ -2052,5 +2056,13 @@ mod example_tests {
         assert!(settings.projects[0].delete_merged_branches);
         let minimal = Settings::load(&path.with_file_name("amaru.yaml")).unwrap();
         assert!(minimal.projects.is_empty() && minimal.daemon.agents.is_empty());
+    }
+
+    #[test]
+    fn a_relative_settings_path_gives_an_absolute_state_directory() {
+        // Tests run in the package's directory.
+        let settings = Settings::load(Path::new("examples/daemon.yaml")).unwrap();
+        let expected = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/data");
+        assert_eq!(settings.state_dir(), expected);
     }
 }

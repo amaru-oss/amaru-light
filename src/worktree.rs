@@ -9,6 +9,7 @@ use crate::{forge::Target, process};
 use anyhow::{Context, Result, bail};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -28,6 +29,9 @@ pub struct Workspace {
     root: PathBuf,
     /// Prefix of clone URLs; tests point it at local directories.
     url_base: String,
+    /// Held while a repository is cloned for the first time: another job must
+    /// not take the unfinished clone for one that failed.
+    cloning: Arc<tokio::sync::Mutex<()>>,
 }
 
 async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
@@ -57,6 +61,7 @@ impl Workspace {
         Self {
             root: state_dir.join("repos"),
             url_base: "https://github.com/".into(),
+            cloning: Arc::default(),
         }
     }
 
@@ -88,20 +93,37 @@ impl Workspace {
         ]
     }
 
+    /// Clone the upstream repository unless that is done. It waits for a clone
+    /// that runs: git creates `.git` first, so the folder alone does not say
+    /// that a clone is complete.
+    async fn clone_to(&self, mirror: &Path, target: &Target) -> Result<()> {
+        let _cloning = self.cloning.lock().await;
+        if mirror.join(".git").is_dir() {
+            return Ok(());
+        }
+        // What a failed clone left: git refuses to clone into it.
+        match tokio::fs::remove_dir_all(mirror).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("cannot remove {}", mirror.display()));
+            }
+            _ => {}
+        }
+        let parent = mirror.parent().context("mirror has no parent")?;
+        tokio::fs::create_dir_all(parent).await?;
+        let dest = mirror.to_string_lossy().into_owned();
+        let url = self.url(&target.upstream);
+        git(
+            parent,
+            &["clone", "--quiet", "--origin", UPSTREAM_REMOTE, &url, &dest],
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Clone the repository if needed, set its remotes and fetch upstream.
     pub async fn sync(&self, target: &Target) -> Result<PathBuf> {
         let mirror = self.mirror(&target.upstream);
-        if !mirror.join(".git").is_dir() {
-            let parent = mirror.parent().context("mirror has no parent")?;
-            tokio::fs::create_dir_all(parent).await?;
-            let dest = mirror.to_string_lossy().into_owned();
-            let url = self.url(&target.upstream);
-            git(
-                parent,
-                &["clone", "--quiet", "--origin", UPSTREAM_REMOTE, &url, &dest],
-            )
-            .await?;
-        }
+        self.clone_to(&mirror, target).await?;
         self.set_remotes(&mirror, target).await?;
         git(&mirror, &["fetch", "--quiet", "--prune", UPSTREAM_REMOTE]).await?;
         ensure_identity(&mirror).await?;
