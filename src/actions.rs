@@ -796,7 +796,7 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
 
 /// Save a ticket that goes on to its publish step, with the run that goes on
 /// from the stopped agent step, `taken` as done.
-fn save_published(
+pub(crate) fn save_published(
     svc: &Services,
     ticket: &mut Ticket,
     taken: Option<Box<crate::lifecycle::Taken>>,

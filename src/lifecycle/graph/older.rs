@@ -37,10 +37,12 @@ fn give_missing(svc: &Services, id: i64) -> Result<()> {
         ..RunQuery::default()
     };
     svc.store.together(|| {
-        let ticket = svc.store.get(id)?.context("no such ticket")?;
+        let mut ticket = svc.store.get(id)?.context("no such ticket")?;
         let started = !ticket.state.is_terminal() && !shown::before_the_steps(&ticket);
         if started && svc.store.runs(&query)?.0.is_empty() {
             give_run(svc, &ticket)?;
+            // Whoever read the ticket before knows of no run: their save conflicts.
+            svc.store.save(&mut ticket)?;
         }
         Ok(())
     })
