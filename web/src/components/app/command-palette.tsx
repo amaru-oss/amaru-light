@@ -13,7 +13,9 @@ import {
 } from '@/components/ui/command'
 import { overlayClass } from '@/components/ui/dialog'
 import { infoQuery, ticketPageQuery } from '@/lib/api/queries'
+import { plainTitle } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
+import { IssueTitle } from './issue-title'
 import { isLink, navItems } from './nav'
 import { useShell } from './shell-context'
 import { StateBadge } from './state-badge'
@@ -124,7 +126,7 @@ export function CommandPalette({
                   {tickets.map((t) => (
                     <CommandItem
                       key={t.id}
-                      value={`ticket ${t.id} ${t.reference} ${t.title}`}
+                      value={`ticket ${t.id} ${t.reference} ${plainTitle(t.title)}`}
                       keywords={[asked, t.branch ?? '', t.reason ?? '', t.agent ?? '', t.state]}
                       onSelect={() =>
                         run(() => void navigate({ to: '/tickets/$id', params: { id: t.id } }))
@@ -133,7 +135,9 @@ export function CommandPalette({
                       <span className="w-10 shrink-0 font-mono text-label text-muted-foreground">
                         {t.id}
                       </span>
-                      <span className="min-w-0 flex-1 truncate">{t.title || t.reference}</span>
+                      <span className="min-w-0 flex-1 truncate">
+                        <IssueTitle title={t.title || t.reference} />
+                      </span>
                       <StateBadge state={t.state} />
                     </CommandItem>
                   ))}

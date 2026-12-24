@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { Ban, SearchX } from 'lucide-react'
 import { useMemo } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
+import { IssueTitle } from '@/components/app/issue-title'
 import { Markdown } from '@/components/app/markdown'
 import { Confirm } from '@/components/app/confirm-button'
 import { EmptyState, ErrorState, PageHeader, errorText } from '@/components/app/page'
@@ -13,7 +14,7 @@ import { toast } from '@/components/ui/toast'
 import { ApiError } from '@/lib/api/client'
 import { runQuery, useCancelRun } from '@/lib/api/workflow-queries'
 import type { Intervention, RunDetail, StepRun } from '@/lib/api/workflow-types'
-import { elapsed, hm, relative, stamp } from '@/lib/format'
+import { elapsed, hm, plainTitle, relative, stamp } from '@/lib/format'
 import { isActiveRun, latestSteps, toFlow } from '@/lib/workflows'
 import { RunStatusBadge, StepStatusBadge } from './run-status'
 import { StepDrawer, type StepTab } from './step-drawer'
@@ -237,7 +238,12 @@ export function MonitorPage({
   return (
     <>
       <PageHeader
-        title={`Run #${run.id} · ${run.title || `#${run.number}`}`}
+        title={
+          <>
+            Run #{run.id} · <IssueTitle title={run.title || `#${run.number}`} />
+          </>
+        }
+        documentTitle={`Run #${run.id} · ${plainTitle(run.title) || `#${run.number}`}`}
         crumbs={crumbs}
         description={
           <span className="flex flex-wrap items-center gap-x-1">

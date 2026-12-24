@@ -292,3 +292,11 @@ it('describes how a ticket on several dependencies follows them', () => {
   )
   expect(moved.text).toBe('Moved the pull request from `amaru/3-base` to `main`: #1 and #2 merged')
 })
+
+it('shows a failed turn without a detail that says only that it failed', () => {
+  const failed = describe(event('AGENT_TURN', { exit: 'code(1)', turns: 1, error: true }))
+  expect(failed.tone).toBe('bad')
+  expect(failed.detail).toBeUndefined()
+  const told = describe(event('AGENT_TURN', { exit: 'code(1)', error: 'out of credit' }))
+  expect(told).toMatchObject({ tone: 'bad', detail: 'out of credit' })
+})

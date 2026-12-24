@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/select'
 import { toast } from '@/components/ui/toast'
 import { useProject } from '@/features/projects/project-context'
+import { plainTitle } from '@/lib/format'
 import { useStartRun, workflowsQuery } from '@/lib/api/workflow-queries'
 
 /** Claim an issue and run a published workflow on it. */
@@ -48,7 +49,7 @@ export function StartRunDialog({
     const reference = /^\d+$/.test(trimmed) ? `${project.repo}#${trimmed}` : trimmed
     try {
       const run = await start.mutateAsync({ issue: reference, workflow: chosen })
-      toast.success(`Started run ${run.id}`, `#${run.number} ${run.title}`)
+      toast.success(`Started run ${run.id}`, `#${run.number} ${plainTitle(run.title)}`)
       onOpenChange(false)
       void navigate({
         to: '/tickets/$id/runs/$runId',

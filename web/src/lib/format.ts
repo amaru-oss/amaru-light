@@ -93,3 +93,25 @@ export function hm(iso: string | null | undefined): string {
   if (!iso) return ''
   return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
 }
+
+/**
+ * An issue title in parts, as GitHub shows it: text between a pair of
+ * backticks is code. A backtick without a partner stays as it is.
+ */
+export function titleParts(title: string): { text: string; code: boolean }[] {
+  return title
+    .split(/(`[^`]+`)/)
+    .filter(Boolean)
+    .map((part) =>
+      /^`[^`]+`$/.test(part)
+        ? { text: part.slice(1, -1), code: true }
+        : { text: part, code: false },
+    )
+}
+
+/** An issue title without the backticks around its code, where only text fits. */
+export function plainTitle(title: string): string {
+  return titleParts(title)
+    .map((p) => p.text)
+    .join('')
+}
