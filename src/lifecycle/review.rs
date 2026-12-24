@@ -994,7 +994,10 @@ impl Job<'_> {
             ""
         };
         let decisions = super::steps::decisions(assumptions);
-        let note = format!("Amaru addressed the latest feedback:\n\n{summary}{decisions}{skipped}");
+        let note = format!(
+            "{}:\n\n{summary}{decisions}{skipped}",
+            crate::forge::notice::ADDRESSED
+        );
         // On the pull request, through the forge: the ticket source would read
         // the number as one of its own issues (in Jira, or the `tickets_from`
         // repository).

@@ -10,6 +10,7 @@
 pub mod github;
 mod issue;
 pub mod jira;
+pub mod notice;
 pub mod provider;
 
 pub use github::{Refused, is_not_found};

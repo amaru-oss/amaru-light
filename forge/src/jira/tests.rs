@@ -139,6 +139,21 @@ async fn reads_wiki_markup_as_markdown() {
     );
 }
 
+/// The guard reads the body as a whole: a notice in it would stop the ticket.
+#[tokio::test]
+async fn leaves_amarus_notices_out_of_the_body() {
+    let mut raw = raw_issue();
+    raw["fields"]["comment"]["comments"][0]["body"] =
+        json!("Amaru stopped working on this issue:\n\nbq. the agent failed");
+    let http = Arc::new(FakeHttp {
+        answers: vec![("issue/CAMEL-42", raw)],
+        ..FakeHttp::default()
+    });
+    let source = jira(&http, Auth::Anonymous);
+    let issue = source.issue("apache/camel", 42).await.unwrap();
+    assert!(!issue.body.contains("stopped working"), "{}", issue.body);
+}
+
 #[tokio::test]
 async fn searches_with_jql() {
     let http = Arc::new(FakeHttp {

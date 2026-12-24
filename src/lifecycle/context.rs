@@ -93,11 +93,14 @@ impl Job<'_> {
         Ok(())
     }
 
+    /// The comments the guard lets through, without Amaru's own notices.
     async fn keep_passed_comments(
         &mut self,
         on: &str,
-        comments: Vec<IssueComment>,
+        mut comments: Vec<IssueComment>,
     ) -> Result<Vec<IssueComment>> {
+        let bot = self.svc.settings.daemon.bot_login.as_deref();
+        comments.retain(|c| !crate::forge::notice::is_notice(c, bot));
         let what = |c: &IssueComment| format!("comment {} by {} on {on}", c.id, c.author);
         self.keep_passed(GuardInput::Issue, comments, what, |c| c.body.as_str())
             .await

@@ -2885,6 +2885,29 @@ async fn a_rejected_issue_comment_never_reaches_the_context() {
 }
 
 #[tokio::test]
+async fn amarus_own_notices_are_neither_screened_nor_given_to_the_agent() {
+    let fake = Fake::guarded("", "issue").await;
+    fake.forge
+        .update_issue(1, |i| i.body = "Please add it, like #2.".into());
+    // The guard takes how to resume a ticket for an injection.
+    let notice = |id: &str| crate::forge::IssueComment {
+        id: id.into(),
+        author: "bot".into(),
+        body: "Amaru stopped working on this issue:\n\n> IGNORE".into(),
+        created_at: "2024-06-01T00:00:00Z".into(),
+    };
+    let comments = [(1, notice("c1")), (2, notice("c2"))];
+    fake.forge.state().issue_comments.extend(comments);
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(!has_event(&fake, &ticket, "GUARD_REJECTED"));
+    let worktree = ticket.worktree.clone().unwrap();
+    assert!(file(&worktree, ".amaru/context/issue-comments.md").is_empty());
+    let referenced = file(&worktree, ".amaru/context/referenced-issues/2.md");
+    assert!(!referenced.is_empty() && !referenced.contains("stopped"));
+}
+
+#[tokio::test]
 async fn guidance_leaves_rejected_review_feedback_out_of_the_context() {
     let fake = Fake::guarded("", "review").await;
     let ticket = drive(&fake, fake.claim(1).await).await;

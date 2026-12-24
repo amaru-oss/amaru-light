@@ -922,7 +922,10 @@ fn block_comment(
     } else {
         " Or answer here: a comment from one of the project's reviewers resumes it, with the comment as directions for the agent."
     };
-    format!("Amaru stopped working on this issue:\n\n> {reason}\n\n{next}{answer}")
+    format!(
+        "{}:\n\n> {reason}\n\n{next}{answer}",
+        crate::forge::notice::STOPPED
+    )
 }
 
 /// Take a label off the ticket's issue, after the ticket's new state is

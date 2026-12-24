@@ -11,7 +11,7 @@
 //! bot may not write to must not stop the work. Jira issues are never
 //! labelled.
 
-use super::{Issue, Selector, TicketSource};
+use super::{Issue, Selector, TicketSource, notice::begins_like_one};
 use amaru_support::{
     http::{HttpClient, Request, encode},
     process,
@@ -314,10 +314,14 @@ impl Jira {
 
 /// The description followed by the discussion, as the agent reads it: in
 /// Markdown, which the prompts and the ticket page expect, rather than the
-/// wiki markup Jira gives.
+/// wiki markup Jira gives. Amaru's own notices are left out: the prompt guard
+/// reads the body as a whole, and would stop the ticket over one.
 fn body(key: &str, fields: &Value) -> String {
     let mut body = from_wiki(&text(&fields["description"]));
-    let comments = items(&fields["comment"]["comments"]);
+    let comments: Vec<_> = items(&fields["comment"]["comments"])
+        .iter()
+        .filter(|c| !begins_like_one(&text(&c["body"])))
+        .collect();
     if !comments.is_empty() {
         body.push_str(&format!("\n\n## Comments on {key}\n"));
     }
