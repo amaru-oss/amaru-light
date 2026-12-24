@@ -671,8 +671,9 @@ pub struct Ticket {
     /// Boxed, as every step moves the ticket around.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Box<Effort>>,
-    /// How far the checks of the branch's commit got, while they run: a
-    /// restarted daemon resumes them rather than running them all again.
+    /// How far the checks of the branch's commit got: a restarted daemon
+    /// resumes them, and a round that ends on the same commit does not run
+    /// again the ones that passed.
     #[serde(default)]
     pub checks: Option<Box<crate::checks::Progress>>,
     /// The agent changed the branch inside a workflow's self review or

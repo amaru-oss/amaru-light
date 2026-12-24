@@ -409,6 +409,29 @@ async fn takes_a_labelled_issue_to_a_merged_pull_request() {
     check_invariants(&world);
 }
 
+/// The agent answers a review without changing anything: the checks passed on
+/// that commit already, and do not run again.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_review_answered_without_a_commit_runs_no_checks() {
+    let mut world = World::new(&Setup {
+        check: "echo run >> {root}/checks.log",
+        ..DEFAULT
+    })
+    .await;
+    let implement = json!({ "when": "implement", "files": { "feature.txt": "done\n" } });
+    let answer = json!({ "when": "address_review", "summary": "It is right as it is" });
+    world.scenario(&json!({ "turns": [implement, answer] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    review(&world, pr);
+    world.answered(pr).await;
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    let runs = std::fs::read_to_string(world.root().join("checks.log")).unwrap();
+    assert_eq!(runs, "run\n");
+    check_invariants(&world);
+}
+
 /// The issues live in me/issues and the code in me/app: a labelled issue
 /// there becomes a pull request here that closes it across repositories.
 #[tokio::test]

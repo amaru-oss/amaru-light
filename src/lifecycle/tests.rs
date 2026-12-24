@@ -2075,13 +2075,49 @@ async fn a_restart_does_not_run_again_the_checks_that_passed() {
     let fake = logged_checks(&log, "").await;
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::AwaitingReview);
-    assert!(ticket.checks.is_none());
     let ticket = stopped_while_checking(&fake, ticket, false).await;
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview);
-    assert!(ticket.checks.is_none());
     let runs = std::fs::read_to_string(&log).unwrap();
     assert_eq!(runs, "build\ntests\ntests\n");
+}
+
+/// A review round on `ticket` that ends with the pull request in review.
+async fn round_on(fake: &Fake, ticket: Ticket, line: &str) -> Ticket {
+    fake.forge.add_feedback(feedback(line, "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    let ticket = drive(fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    ticket
+}
+
+#[tokio::test]
+async fn a_round_without_a_commit_does_not_run_the_checks_again() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let fake = logged_checks(&log, "").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    // The scripted agent commits in its first round only.
+    let ticket = Box::pin(round_on(&fake, ticket, "line-6")).await;
+    std::fs::write(&log, "").unwrap();
+    let head = |t: &Ticket| t.worktree.clone().unwrap();
+    let before = fake.svc.workspace.head(&head(&ticket)).await.unwrap();
+    let mut ticket = Box::pin(round_on(&fake, ticket, "line-7")).await;
+    let after = fake.svc.workspace.head(&head(&ticket)).await.unwrap();
+    assert_eq!(before, after, "the premise: the round made no commit");
+    let answered = fake.forge.state().replies.iter().any(|r| r.0 == "line-7");
+    assert!(answered, "the round still answers");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+
+    // Checks the operator skipped did not pass: the next round runs them.
+    ticket.checks = None;
+    fake.svc.store.save(&mut ticket).unwrap();
+    fake.svc.store.add_check_skip(ticket.id, "me").unwrap();
+    let ticket = Box::pin(round_on(&fake, ticket, "line-8")).await;
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+    Box::pin(round_on(&fake, ticket, "line-9")).await;
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "build\ntests\n");
 }
 
 #[tokio::test]
