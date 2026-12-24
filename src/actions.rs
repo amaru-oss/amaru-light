@@ -4,7 +4,7 @@ use crate::{
     app::{ParsedRef, RefHint, parse_reference},
     db::{AgentScope, Note},
     forge::Issue,
-    lifecycle::{BLOCKED_LABEL, Services, effort_assessed, unblock},
+    lifecycle::{BLOCKED_LABEL, ReviewEnd, Services, effort_assessed, unblock},
     settings::{Level, ProjectSettings},
     ticket::{AdoptMode, Effort, EffortSource, Goal, Kind, Origin, State, Ticket},
 };
@@ -933,7 +933,7 @@ pub async fn cancel(svc: &Services, id: i64) -> Result<Ticket> {
     }
     let cancelled = serde_json::json!({ "by": "operator" });
     svc.store.cancel(&mut ticket, &cancelled, |t| {
-        crate::lifecycle::sync_run(svc, t)
+        crate::lifecycle::end_review(svc, t, ReviewEnd::Closed)
     })?;
     svc.wake.notify_one();
     if crate::lifecycle::drop_unused_integration(svc, &mut ticket).await {

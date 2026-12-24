@@ -1,6 +1,6 @@
 //! Watching the pull request and acting on the feedback it receives.
 
-use super::{Job, Phase, Services, StepEnd, WORKING_LABEL, blocked, turn::Session};
+use super::{Job, Phase, ReviewEnd, Services, StepEnd, WORKING_LABEL, blocked, turn::Session};
 use crate::{
     db::Note,
     forge::{Feedback, FeedbackKind, PullRequest, Target},
@@ -259,10 +259,15 @@ async fn acknowledge(
 }
 
 /// Save a ticket whose review wait is over, and tell its run so.
-fn save_off_review(svc: &Services, ticket: &mut Ticket, payload: &Value) -> Result<()> {
+fn save_off_review(
+    svc: &Services,
+    ticket: &mut Ticket,
+    end: ReviewEnd,
+    payload: &Value,
+) -> Result<()> {
     let note = Note::of("STATE", payload);
     svc.store
-        .save_with(ticket, Some(&note), |t| super::sync_run(svc, t))
+        .save_with(ticket, Some(&note), |t| super::end_review(svc, t, end))
 }
 
 /// Mark a ticket whose pull request merged as done, delete its branch from
@@ -283,7 +288,7 @@ pub async fn finish(svc: &Services, ticket: &mut Ticket, head: &str) -> Result<(
         }
         svc.store
             .event(t.id, "STATE", &json!({ "to": State::Done }))?;
-        super::sync_run(svc, t)
+        super::end_review(svc, t, ReviewEnd::Merged)
     })?;
     // Tickets stacked on this one drop it or retarget themselves, each from
     // its own job (see `poll_review` and `Job::drop_merged_parents`): a parent job
@@ -426,7 +431,7 @@ async fn cancel_closed(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.state = State::Cancelled;
     let why = "pull request closed";
     let to = json!({ "from": State::AwaitingReview, "to": State::Cancelled, "why": why });
-    save_off_review(svc, ticket, &to)?;
+    save_off_review(svc, ticket, ReviewEnd::Closed, &to)?;
     // Nothing targets the integration branch any more: it goes.
     if super::stack::drop_integration(svc, ticket).await {
         svc.store.save(ticket)?;
@@ -634,7 +639,7 @@ async fn fetched_tip(
 fn start_addressing(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.state = State::AddressingReview;
     let to = json!({ "to": State::AddressingReview });
-    save_off_review(svc, ticket, &to)
+    save_off_review(svc, ticket, ReviewEnd::Changes, &to)
 }
 
 impl Job<'_> {

@@ -25,7 +25,7 @@ Context must survive each boundary; ownership must stay clear.
   `src/lifecycle/graph/agent.rs` (what a handover may name); `before`,
   `handed_over` and `answers` there (what the next prompt gets);
   `src/lifecycle/graph/human.rs` (`suspend`, `open_for_new_steps`,
-  `answer`, `resume`, `retry`, `sync_run`); `InterventionKind` in
+  `answer`, `resume_run`, `retry`, `end_review`); `InterventionKind` in
   `src/workflow/records.rs`; the API in `src/web/workflows.rs`
   (`/api/interventions`, `/api/runs/{id}/steps/{step}/retry`).
 - Correlation: `step_runs.from_step` links a step to the one that handed
@@ -53,7 +53,8 @@ Context must survive each boundary; ownership must stay clear.
    resolving it. Record who answered (`responded_by`).
 5. **Resumption.** An answer, or removing the blocked label, resumes the
    run in the save that unblocks the ticket (`resume_run`), before its job
-   starts; `sync_run` tells the run what happened to the ticket.
+   starts. `end_review` tells the run how its review wait ended, in the save
+   of the ticket.
    A retried step is a new attempt of the same node, not a new run; a run
    that ended without success is followed by a new run of the same
    workflow when a person unblocks, retries or reopens the ticket

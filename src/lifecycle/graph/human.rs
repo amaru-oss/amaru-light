@@ -598,49 +598,64 @@ fn retry(svc: &Services, run: &Run, step: &StepRun) -> Result<()> {
     Ok(())
 }
 
-/// What the review wait of a run turned into, by the ticket's state.
-const fn review_result(ticket: &Ticket) -> Option<&'static str> {
-    match ticket.state {
-        State::Done => Some("merged"),
-        State::Cancelled => Some("closed"),
-        // The review step runs these checks itself, on the way to its push.
-        State::Checking if ticket.refresh.is_due() => None,
-        // New feedback, or the operator's guidance.
-        State::AddressingReview | State::Checking => Some("changes"),
-        _ => None,
+/// How the wait for a pull request's review ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewEnd {
+    /// The pull request merged: the ticket is done.
+    Merged,
+    /// The pull request or the issue closed, or a person cancelled the ticket.
+    Closed,
+    /// New feedback, or the operator's guidance: the work goes on.
+    Changes,
+}
+
+impl ReviewEnd {
+    /// The `result` a review step reports, which the edges after it test.
+    const fn result(self) -> &'static str {
+        match self {
+            Self::Merged => "merged",
+            Self::Closed => "closed",
+            Self::Changes => "changes",
+        }
+    }
+
+    /// How the ticket's run ends with it; none when the work goes on.
+    const fn run_ends(self) -> Option<RunStatus> {
+        match self {
+            Self::Merged => Some(RunStatus::Succeeded),
+            Self::Closed => Some(RunStatus::Cancelled),
+            Self::Changes => None,
+        }
     }
 }
 
-/// Keep a ticket's run in step with what happened outside it: a review
-/// wait ends when the ticket left `AWAITING_REVIEW`, and a ticket that
-/// ended ends its run.
-pub fn sync_run(svc: &Services, ticket: &Ticket) -> Result<()> {
+/// End the review wait of a ticket's run with what happened outside it, and the
+/// run itself when the ticket ended, at whatever step it was. For the save of
+/// the ticket ([`crate::db::Store::save_with`]).
+pub fn end_review(svc: &Services, ticket: &Ticket, end: ReviewEnd) -> Result<()> {
     let Some(run) = svc.store.active_run(ticket.id)? else {
         return Ok(());
     };
     let graph = run_graph(svc, &run)?;
-    if let Some(result) = review_result(ticket) {
-        for step in waiting_reviews(&graph, &svc.store.steps(run.id)?) {
-            let mut outcome = Outcome::of(OutcomeKind::Completed);
-            outcome.outputs.insert("result".into(), json!(result));
-            let settle = Settle {
-                step,
-                outcome: &outcome,
-                pending: !ticket.state.is_terminal(),
-            };
-            settle_waiting(svc, &run, &graph, &settle)?;
-        }
+    for step in waiting_reviews(&graph, &svc.store.steps(run.id)?) {
+        let mut outcome = Outcome::of(OutcomeKind::Completed);
+        let result = json!(end.result());
+        outcome.outputs.insert("result".into(), result);
+        let settle = Settle {
+            step,
+            outcome: &outcome,
+            pending: end == ReviewEnd::Changes,
+        };
+        settle_waiting(svc, &run, &graph, &settle)?;
     }
-    end_with_ticket(svc, ticket, &run)
+    match end.run_ends() {
+        Some(status) => end_with_ticket(svc, ticket, &run, status),
+        None => Ok(()),
+    }
 }
 
-/// A ticket that is done or cancelled ends its run the same way.
-fn end_with_ticket(svc: &Services, ticket: &Ticket, run: &Run) -> Result<()> {
-    let status = match ticket.state {
-        State::Done => RunStatus::Succeeded,
-        State::Cancelled => RunStatus::Cancelled,
-        _ => return Ok(()),
-    };
+/// End the run of a ticket that is done or cancelled the same way.
+fn end_with_ticket(svc: &Services, ticket: &Ticket, run: &Run, status: RunStatus) -> Result<()> {
     // Ending the review wait may have led to a successful end, in a workflow
     // that does not tell a closed pull request apart. Its ticket was cancelled
     // all the same, and must get a new run when a person reopens it.

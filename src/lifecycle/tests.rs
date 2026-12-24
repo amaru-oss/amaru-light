@@ -2059,7 +2059,12 @@ async fn stopped_while_checking(fake: &Fake, mut ticket: Ticket, failure: bool) 
     }
     ticket.checks = Some(Box::new(progress));
     ticket.state = State::Checking;
-    fake.svc.store.save(&mut ticket).unwrap();
+    let svc = &fake.svc;
+    svc.store
+        .save_with(&mut ticket, None, |t| {
+            end_review(svc, t, ReviewEnd::Changes)
+        })
+        .unwrap();
     ticket
 }
 
