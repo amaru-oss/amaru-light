@@ -3755,3 +3755,42 @@ async fn a_rejected_approval_stops_the_ticket_for_a_person() {
     world.wait_for(number, "BLOCKED").await;
     check_invariants(&world);
 }
+
+/// One unfinished ticket per issue, whatever its goal: claiming an issue that
+/// is being analyzed, to implement it, finds the analysis instead of queueing
+/// a second ticket on the same branch. An analysis with an adoption mode is
+/// refused.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn claiming_an_issue_under_analysis_finds_the_analysis() {
+    let mut world = World::new(&DEFAULT).await;
+    // No analysis file: the analysis blocks, so its ticket stays unfinished.
+    world.scenario(&json!({ "turns": [{ "when": "analyze" }] }));
+    world.start();
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Fix the parser", &[]))
+        .unwrap();
+    let reference = format!("me/app#{number}");
+    let both = json!({ "issue": reference, "analyze": true, "adopt_mode": "babysit" });
+    let (status, _) = call(&world, "POST", "/api/tickets", &both).await;
+    assert!(
+        status >= 400,
+        "an analysis with a mode is refused: {status}"
+    );
+    let analyze = json!({ "issue": reference, "analyze": true });
+    let (status, queued) = call(&world, "POST", "/api/tickets", &analyze).await;
+    assert_eq!((status, queued["outcome"].as_str()), (201, Some("queued")));
+    let blocked = world.wait_for(number, "BLOCKED").await;
+    assert_eq!(blocked["goal"], "analyze");
+
+    let implement = json!({ "issue": reference });
+    let (status, again) = call(&world, "POST", "/api/tickets", &implement).await;
+    assert_eq!((status, again["outcome"].as_str()), (200, Some("exists")));
+    assert_eq!(again["ticket"]["id"], blocked["id"]);
+    let tickets = world.tickets().await;
+    assert_eq!(tickets.iter().filter(|t| t["number"] == number).count(), 1);
+    assert_eq!(kinds(&world), ["analyze"]);
+    assert!(world.hub.pulls("me/app").is_empty());
+    check_invariants(&world);
+}
