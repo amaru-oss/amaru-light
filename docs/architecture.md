@@ -817,12 +817,7 @@ at publish rather than failing a run into the default branch.
   both. The run says nothing about a ticket before its first step, one
   blocked for a reason of its own (an error, or a review that makes no
   headway), and one a person took up again after its run ended, until its
-  next job starts a new run. At each poll the daemon calculates the state of
-  each idle, unfinished ticket again, and logs once when two polls in a row
-  find another one than is stored: a line like
-  `stored as BLOCKED, but its workflow run says DONE` is a
-  bug, unless the ticket's next job is only held up, as when its agent is not
-  signed in.
+  next job starts a new run.
 - **Built-in workflows follow the build.** One whose id a person's workflow
   already has is left out. When it starts, the daemon
   compares each built-in workflow's newest published version with its own

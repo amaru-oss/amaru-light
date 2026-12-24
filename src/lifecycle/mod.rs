@@ -42,8 +42,10 @@ use std::{
 use tokio::sync::Notify;
 
 pub use branch::delete_owed;
+#[cfg(test)]
+pub use graph::disagreement;
 pub use graph::{
-    ReviewEnd, Taken, answer, disagreement, end_review, give_runs, go_on, resume_run, run_graph,
+    ReviewEnd, Taken, answer, end_review, give_runs, go_on, resume_run, run_graph,
     start as start_run, stopped_in, take_stopped, waits_on_page,
 };
 pub use mcp::McpChoice;
