@@ -462,6 +462,33 @@ async fn a_review_answered_without_a_commit_runs_no_checks() {
     check_invariants(&world);
 }
 
+/// Someone else lands the same change while the agent works: there is nothing
+/// to open a pull request for, and the ticket says so.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn stops_when_main_got_the_same_change_meanwhile() {
+    let mut world = World::new(&DEFAULT).await;
+    let main = world.hub.repo_path("me/app").display().to_string();
+    // A commit of its own, as from another pull request: with the agent's
+    // very commit, a fetch before the turn ends would hide the agent's work.
+    let land = format!(
+        "git push -q 'file://{main}' \"$(git commit-tree 'HEAD^{{tree}}' -p HEAD~1 -m Same)\":refs/heads/main"
+    );
+    let implement = json!({ "when": "implement", "files": { "feature.txt": "done\n" },
+        "summary": "Added it", "run": ["git add -A && git commit -qm feature", land] });
+    world.scenario(&json!({ "turns": [implement] }));
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    world.start();
+    let ticket = world.wait_for(number, "BLOCKED").await;
+    let reason = ticket["reason"].as_str().unwrap();
+    assert!(reason.contains("nothing is left to propose"), "{reason}");
+    assert_eq!(kinds(&world), ["implement"]);
+    check_invariants(&world);
+}
+
 /// The issues live in me/issues and the code in me/app: a labelled issue
 /// there becomes a pull request here that closes it across repositories.
 #[tokio::test]

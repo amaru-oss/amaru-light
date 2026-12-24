@@ -1730,6 +1730,26 @@ async fn rebases_onto_a_base_that_moved_before_the_first_push() {
     assert!(!fake.prompts().iter().any(|p| p.contains("moved on")));
 }
 
+/// Another pull request with the same change merges before the push: there is
+/// nothing to open one for, and GitHub would refuse it.
+#[tokio::test]
+async fn stops_when_the_base_already_has_the_change() {
+    let fake = Fake::new("").await;
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    job.stop_at("publish").await;
+    fake.upstream_commit("feature.txt", "done\n").await;
+    job.drive().await.unwrap();
+    let ticket = job.into_ticket();
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.unwrap();
+    assert!(reason.contains("nothing is left to propose"), "{reason}");
+    assert!(
+        reason.contains("The agent said: Added the feature"),
+        "{reason}"
+    );
+    assert!(fake.forge.state().prs.is_empty());
+}
+
 #[tokio::test]
 async fn has_the_agent_resolve_conflicts_before_the_first_push() {
     let fake = Fake::new("").await;
