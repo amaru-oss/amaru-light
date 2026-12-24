@@ -3,7 +3,7 @@
 
 use super::{Job, blocked};
 use crate::{
-    forge::{Feedback, FeedbackKind, Issue},
+    forge::{Feedback, FeedbackKind, Issue, notice},
     guard::{Guard, Verdict, fingerprint},
     settings::{GuardInput, GuardOnError},
 };
@@ -245,8 +245,8 @@ impl Job<'_> {
             self.ticket.handled_feedback.push(item.id.clone());
             self.save()?;
             let note = format!(
-                "Amaru did not act on this feedback: {}. \
-                 A maintainer can restate it in a new comment.",
+                "{}: {}. A maintainer can restate it in a new comment.",
+                notice::REJECTED,
                 rejection.reason
             );
             let repo = self.ticket.repo.clone();

@@ -8,7 +8,7 @@ use crate::workflow::{builtin, model::Graph, plan::RunStatus, records::Run};
 use crate::{
     checks::{self, Progress},
     contract::Status,
-    forge::{NewPullRequest, PullRequest, Target},
+    forge::{NewPullRequest, PullRequest, Target, notice},
     lifecycle::risk::RiskAssessment,
     settings::{GuardInput, Level, SelfReview},
     ticket::{Effort, EffortSource, Goal, Owed, ReviewEffort, State, Subject, slug},
@@ -71,9 +71,9 @@ impl Job<'_> {
     async fn announce_issue(&self, repo: &str, number: u64) -> Result<()> {
         let branch = self.ticket.branch.clone().unwrap_or_default();
         let note = if self.ticket.goal() == Goal::Analyze {
-            "Amaru is analyzing this issue.".to_owned()
+            format!("{}.", notice::ANALYZING)
         } else {
-            format!("Amaru is working on this issue on branch `{branch}`.")
+            format!("{} on branch `{branch}`.", notice::WORKING)
         };
         self.svc.source.comment(repo, number, &note).await
     }
