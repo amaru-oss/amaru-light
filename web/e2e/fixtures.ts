@@ -305,12 +305,72 @@ const tickets: Ticket[] = [
     blocked_at: at(30),
     answer_on_page: true,
   }),
+  // A review bot's comments, with the HTML such bots write.
+  ticket(7, 'ADDRESSING_REVIEW', 'Read `SnapshotBuffer` without copying', 5, {
+    pr_number: 212,
+    pr_url: `https://github.com/${REPO}/pull/212`,
+    review: {
+      feedback: [
+        {
+          id: 'line-41',
+          kind: 'line_comment',
+          author: 'review-bot[bot]',
+          body: [
+            '<!-- review comment id 41 -->',
+            '**<picture><img alt="Major" src="https://bot.example/major.svg"></picture>&nbsp;Check the index before the read.**',
+            '',
+            '`SnapshotBuffer::at` reads past the end when the buffer is empty.',
+            '',
+            '<details>',
+            '<summary>Suggested change</summary>',
+            '',
+            'Return `None` when `index >= len`.',
+            '',
+            '</details>',
+            '',
+            '<details>',
+            '<summary>Prompt for agents</summary>',
+            '',
+            'Look at every caller of `SnapshotBuffer::at` &amp; handle the missing value.',
+            '',
+            '</details>',
+          ].join('\n'),
+          path: 'src/snapshot.rs',
+          line: 41,
+        },
+        {
+          id: 'review-9',
+          kind: 'review',
+          author: 'sam',
+          body: 'Looks good. Please add a test for the **empty** buffer.',
+          path: null,
+          line: null,
+        },
+        {
+          id: 'line-52',
+          kind: 'line_comment',
+          author: 'sam',
+          body: '```html\n<script>\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n```',
+          path: 'docs/embed.md',
+          line: 52,
+        },
+      ],
+      replies: [],
+    },
+  }),
 ]
 
 const counts: TicketCounts = {
-  by_state: { IMPLEMENTING: 1, AWAITING_REVIEW: 1, BLOCKED: 2, QUEUED: 1, DONE: 1 },
+  by_state: {
+    IMPLEMENTING: 1,
+    ADDRESSING_REVIEW: 1,
+    AWAITING_REVIEW: 1,
+    BLOCKED: 2,
+    QUEUED: 1,
+    DONE: 1,
+  },
   total: tickets.length,
-  by_agent: { claude: 5 },
+  by_agent: { claude: 6 },
   waiting: 1,
 }
 
