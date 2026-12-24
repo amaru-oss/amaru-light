@@ -469,18 +469,29 @@ impl Job<'_> {
         self.require_commits().await
     }
 
-    /// Stop the ticket when its branch has nothing on top of the base.
+    /// Stop the ticket when its branch has nothing on top of the base, with
+    /// what the agent said about it.
     pub(super) async fn require_commits(&self) -> Result<()> {
-        let worktree = self.worktree()?;
-        let ahead = self
-            .svc
-            .workspace
-            .ahead(&worktree, &self.base_ref()?)
-            .await?;
-        if ahead == 0 {
-            return Err(blocked("the agent finished without committing any change"));
+        if self.has_commits().await? {
+            return Ok(());
         }
-        Ok(())
+        Err(self.nothing_to_propose("the agent finished without committing any change"))
+    }
+
+    async fn has_commits(&self) -> Result<bool> {
+        let worktree = self.worktree()?;
+        let base = self.base_ref()?;
+        Ok(self.svc.workspace.ahead(&worktree, &base).await? > 0)
+    }
+
+    fn nothing_to_propose(&self, why: &str) -> anyhow::Error {
+        let summary = self.ticket.summary.as_deref().unwrap_or_default();
+        // One line: the notice on the issue quotes the reason.
+        let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+        if summary.is_empty() {
+            return blocked(why);
+        }
+        blocked(format!("{why}. The agent said: {summary}"))
     }
 
     /// On the ticket's first implement turn with no effort set yet, record
@@ -1115,7 +1126,17 @@ impl Job<'_> {
         if Box::pin(self.catch_up(true)).await? {
             return Ok(true);
         }
-        Box::pin(self.freshen()).await
+        if Box::pin(self.freshen()).await? {
+            return Ok(true);
+        }
+        // The rebase drops commits the base already has. Without any left,
+        // GitHub would refuse the pull request, at every retry.
+        if self.ticket.pr_number.is_none() && !self.has_commits().await? {
+            return Err(self.nothing_to_propose(
+                "nothing is left to propose: the base branch already has every change of the agent",
+            ));
+        }
+        Ok(false)
     }
 
     async fn ensure_pr(&self, target: &Target, branch: &str) -> Result<PullRequest> {
