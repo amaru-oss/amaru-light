@@ -30,7 +30,7 @@ use serde_json::json;
 pub use entry::stopped_in;
 pub use human::{ReviewEnd, answer, end_review, resume_run, suspend_for, waits_on_page};
 pub use publish::{Taken, take_stopped};
-pub use shown::disagreement;
+pub use shown::{disagreement, go_on};
 
 /// What running a step came to.
 enum Exec {

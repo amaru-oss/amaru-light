@@ -4,6 +4,7 @@ use crate::{
     lifecycle::BLOCKED_LABEL,
     testing::Fake,
     ticket::{Kind, State},
+    workflow::plan::StepStatus,
 };
 use std::time::Duration;
 
@@ -1986,50 +1987,53 @@ async fn third_on_two_parents(fake: &Fake, scheduler: &Arc<Scheduler>) -> (i64, 
     (third.id, integration)
 }
 
-/// A scheduler whose one ticket is stored as blocked while its run waits for
-/// the review.
-async fn blocked_apart(fake: &Fake) -> (Arc<Scheduler>, crate::ticket::Ticket) {
+/// A scheduler whose one ticket waits for its review.
+async fn in_review(fake: &Fake) -> (Arc<Scheduler>, crate::ticket::Ticket) {
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(fake, Intake::Autonomous);
     settle(&scheduler).await;
-    let mut ticket = fake.svc.store.recent(1).unwrap().remove(0);
+    let ticket = fake.svc.store.recent(1).unwrap().remove(0);
     assert_eq!(ticket.state, State::AwaitingReview);
     assert_eq!(scheduler.compare(ticket.id), None);
     assert!(lock(&scheduler.apart).is_empty());
-    ticket.state = State::Blocked;
-    ticket.blocked_from = Some(State::AwaitingReview);
-    fake.svc.store.save(&mut ticket).unwrap();
     (scheduler, ticket)
+}
+
+/// Put the publish step of the ticket's run from one status to another, behind
+/// the ticket's back.
+fn move_publish(fake: &Fake, ticket: i64, from: StepStatus, to: StepStatus) {
+    let store = &fake.svc.store;
+    let run = store.active_run(ticket).unwrap().unwrap();
+    let steps = store.steps(run.id).unwrap();
+    let publish = steps.iter().find(|s| s.node == "publish").unwrap();
+    assert!(store.move_step(publish.id, from, to).unwrap());
 }
 
 #[tokio::test]
 async fn a_disagreement_is_logged_at_the_second_poll_and_not_again() {
     let fake = Fake::new("").await;
-    let (scheduler, mut ticket) = blocked_apart(&fake).await;
+    let (scheduler, ticket) = in_review(&fake).await;
     let line = format!(
-        "{}: stored as BLOCKED, but its workflow run says AWAITING_REVIEW",
+        "{}: stored as AWAITING_REVIEW, but its workflow run says IMPLEMENTING",
         ticket.reference()
     );
     let logged = [None, Some(line), None, None];
-    for (poll, expected) in logged.iter().enumerate() {
-        assert_eq!(&scheduler.compare(ticket.id), expected, "poll {poll}");
-    }
     // Once they agreed, the same disagreement is news again.
-    let again = ticket.clone();
-    fake.unblock(&mut ticket);
-    assert_eq!(scheduler.compare(ticket.id), None);
-    ticket.state = again.state;
-    ticket.blocked_from = again.blocked_from;
-    fake.svc.store.save(&mut ticket).unwrap();
-    for expected in &logged {
-        assert_eq!(&scheduler.compare(ticket.id), expected);
+    for _ in 0..2 {
+        move_publish(&fake, ticket.id, StepStatus::Done, StepStatus::Pending);
+        for (poll, expected) in logged.iter().enumerate() {
+            assert_eq!(&scheduler.compare(ticket.id), expected, "poll {poll}");
+        }
+        move_publish(&fake, ticket.id, StepStatus::Pending, StepStatus::Done);
+        assert_eq!(scheduler.compare(ticket.id), None);
     }
 }
 
 #[tokio::test]
 async fn each_poll_compares_an_idle_ticket_with_its_run() {
     let fake = Fake::new("").await;
-    let (scheduler, ticket) = blocked_apart(&fake).await;
+    let (scheduler, ticket) = in_review(&fake).await;
+    move_publish(&fake, ticket.id, StepStatus::Done, StepStatus::Pending);
     for polls in 1..=3 {
         settle(&scheduler).await;
         let apart = lock(&scheduler.apart).get(&ticket.id).map(|a| a.1);

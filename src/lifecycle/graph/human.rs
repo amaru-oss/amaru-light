@@ -2,9 +2,9 @@
 //! steps that stopped with no edge for their outcome. Also where a run
 //! learns what happened to its pull request.
 
-use super::{follow, run_graph, waiting_reviews};
+use super::{follow, run_graph, shown, waiting_reviews};
 use crate::{
-    db::{Conflict, Finish, Note},
+    db::{Conflict, Finish},
     lifecycle::{Answer, BLOCKED_LABEL, Services, unblock},
     ticket::{State, Ticket},
     workflow::{
@@ -354,9 +354,7 @@ fn unblock_answered(
         return Ok(Settled::Running);
     }
     unblock(&mut ticket);
-    let unblocked = json!({ "to": ticket.state, "by": by });
-    let note = Note::of("UNBLOCKED", &unblocked);
-    svc.store.save_with(&mut ticket, Some(&note), also)?;
+    shown::go_on(svc, &mut ticket, ("UNBLOCKED", json!({ "by": by })), also)?;
     Ok(Settled::Unblocked(ticket))
 }
 
