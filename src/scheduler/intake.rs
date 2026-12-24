@@ -43,8 +43,9 @@ fn skip_by_label_or_history(
         .as_deref()
         .is_some_and(|l| has_label(issue, l));
     let kind = project.provider().kind();
-    // The operator cancelled its last ticket, which leaves the label on: only a
-    // person starts it again.
+    // The operator cancelled its last ticket, or its pull request merged without
+    // closing the issue: both leave the label on, and only a person starts it
+    // again.
     if store.is_held(&project.repo, &kind, issue.number)? {
         return Ok(true);
     }
@@ -68,9 +69,12 @@ fn skip_by_label_or_history(
 }
 
 /// Whether an issue missing from the intake's list left the intake: it closed,
-/// or lost the labels and the assignee that select it. The list alone does not
-/// tell, as it holds only so many issues.
-fn left_intake(project: &ProjectSettings, issue: &Issue) -> bool {
+/// or, unless a milestone selects the issues, lost the labels and the assignee
+/// that do. The list alone does not tell, as it holds only so many issues.
+fn left_intake(by: &Intake, project: &ProjectSettings, issue: &Issue) -> bool {
+    if matches!(by, Intake::Milestone { .. }) {
+        return !issue.open;
+    }
     let intake = &project.intake;
     let mut labels = intake.labels.iter().chain(&intake.analyze_label);
     let assigned = intake.assignee.as_ref().is_some_and(|login| {
@@ -82,10 +86,24 @@ fn left_intake(project: &ProjectSettings, issue: &Issue) -> bool {
     !issue.open || !(assigned || labels.any(|l| has_label(issue, l)))
 }
 
-/// Let go of the issue of the cancelled `ticket` if it left the intake.
-async fn release_if_left(svc: &Services, project: &ProjectSettings, ticket: &Ticket) -> Result<()> {
+/// Let go of the issue the finished `ticket` holds if it left the intake.
+async fn release_if_left(
+    by: &Intake,
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &Ticket,
+) -> Result<()> {
+    // Asked at each poll of a milestone as long as the issue is open, so with
+    // one request: the whole issue takes another for what blocks it.
+    if matches!(by, Intake::Milestone { .. }) {
+        match svc.source.resolve(&project.repo, ticket.number).await {
+            Ok(found) if found.open => return Ok(()),
+            Err(e) if !is_not_found(&e) => return Err(e),
+            _ => {}
+        }
+    }
     let issue = match svc.source.issue(&project.repo, ticket.number).await {
-        Ok(issue) if left_intake(project, &issue) => Some(issue),
+        Ok(issue) if left_intake(by, project, &issue) => Some(issue),
         Ok(_) => return Ok(()),
         // Deleted, or moved to another repository.
         Err(e) if is_not_found(&e) => None,
@@ -121,10 +139,7 @@ impl Scheduler {
             };
             match found {
                 Ok(issues) => {
-                    // A milestone's list says nothing about the labels.
-                    if self.intake == Intake::Autonomous {
-                        self.release_held(project, &issues).await?;
-                    }
+                    self.release_held(project, &issues).await?;
                     self.claim_ready(project, issues).await?;
                 }
                 Err(e) => log(&format!("{}: cannot list issues: {e:#}", project.repo)),
@@ -133,17 +148,23 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Let go of the issues of cancelled tickets that left the intake: when one
+    /// Let go of the held issues that left the intake: when one
     /// comes back, as when a person puts its label on again, it is claimed.
     /// Reads only a held issue that is not in `listed`, and as a rule once.
     async fn release_held(&self, project: &ProjectSettings, listed: &[Issue]) -> Result<()> {
         let svc = self.svc();
         let kind = project.provider().kind();
+        let milestone = matches!(self.intake, Intake::Milestone { .. });
         for ticket in svc.store.held(&project.repo, &kind)? {
+            // An issue that no milestone run claimed is likely outside this
+            // milestone, and would be read at every poll.
+            if milestone && ticket.origin != Origin::Milestone {
+                continue;
+            }
             if listed.iter().any(|i| i.number == ticket.number) {
                 continue;
             }
-            if let Err(e) = release_if_left(&svc, project, &ticket).await {
+            if let Err(e) = release_if_left(&self.intake, &svc, project, &ticket).await {
                 // It stays held, and the next poll asks again.
                 log(&format!(
                     "{}: cannot tell whether it left the intake: {e:#}",

@@ -306,9 +306,9 @@ impl std::fmt::Display for Conflict {
 impl std::error::Error for Conflict {}
 
 /// Write the ticket's row if it is still at the version the ticket was
-/// read at, moving it to the next version. A ticket that is not cancelled
-/// any more, because a person retried or guided it, holds its issue no longer
-/// (see [`Store::cancel`]).
+/// read at, moving it to the next version. A ticket that works again,
+/// because a person retried or guided it, holds its issue no longer (see
+/// [`Store::hold`]).
 fn write_ticket(c: &Connection, ticket: &Ticket) -> Result<()> {
     let data = serde_json::to_string(ticket)?;
     let changed = update_ticket_row(c, ticket, &data)?;
@@ -324,7 +324,7 @@ fn write_ticket(c: &Connection, ticket: &Ticket) -> Result<()> {
 fn update_ticket_row(c: &Connection, ticket: &Ticket, data: &str) -> Result<usize> {
     match c.execute(
         "UPDATE tickets SET state = ?1, data = ?2, updated_at = ?3, version = version + 1,
-         held = held AND ?1 = ?6
+         held = held AND ?1 IN (?6, ?7)
          WHERE id = ?4 AND version = ?5",
         params![
             ticket.state.as_str(),
@@ -332,7 +332,8 @@ fn update_ticket_row(c: &Connection, ticket: &Ticket, data: &str) -> Result<usiz
             now(),
             ticket.id,
             ticket.version,
-            State::Cancelled.as_str()
+            State::Cancelled.as_str(),
+            State::Done.as_str()
         ],
     ) {
         Ok(changed) => Ok(changed),
@@ -662,16 +663,23 @@ impl Store {
         ticket.state = State::Cancelled;
         let note = Note::of("CANCELLED", payload);
         self.save_with(ticket, Some(&note), |t| {
-            self.with(|c| {
-                c.execute("UPDATE tickets SET held = 1 WHERE id = ?1", [t.id])?;
-                Ok(())
-            })?;
+            self.hold(t.id)?;
             also(t)
         })
     }
 
-    /// Whether the item's latest ticket is one the operator cancelled, and
-    /// the item is still held. An unsettled ticket matches any kind, as in
+    /// Hold the item of a finished ticket, which the operator cancelled or
+    /// whose pull request merged: the intake does not claim it again only
+    /// because it is still listed.
+    pub fn hold(&self, id: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE tickets SET held = 1 WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+
+    /// Whether the item's latest ticket is one that holds it (see
+    /// [`Store::hold`]). An unsettled ticket matches any kind, as in
     /// [`Store::open_ticket`].
     pub fn is_held(&self, repo: &str, kind: &Kind, number: u64) -> Result<bool> {
         self.with(|c| {
@@ -688,7 +696,7 @@ impl Store {
         })
     }
 
-    /// The cancelled tickets that hold an item of this kind in `repo`: the
+    /// The finished tickets that hold an item of this kind in `repo`: the
     /// latest ticket of each, as in [`Store::is_held`].
     pub fn held(&self, repo: &str, kind: &Kind) -> Result<Vec<Ticket>> {
         let rows: Vec<(String, i64)> = self.with(|c| {
@@ -707,7 +715,7 @@ impl Store {
         rows.iter().map(|(d, v)| decode(d, *v)).collect()
     }
 
-    /// Stop holding the item of a cancelled ticket: the intake may claim it
+    /// Stop holding the item of a finished ticket: the intake may claim it
     /// when it is listed again. The ticket itself does not change, so its
     /// version stays.
     pub fn release_held(&self, id: i64) -> Result<()> {

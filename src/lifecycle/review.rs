@@ -276,6 +276,12 @@ pub async fn finish(svc: &Services, ticket: &mut Ticket, head: &str) -> Result<(
         }
         svc.store
             .event(t.id, "STATE", &json!({ "to": State::Done }))?;
+        // A pull request that only refers to its issue leaves it open, with
+        // its label on: the merged work must not be done a second time.
+        // One that a merge never closes is not claimed twice anyway.
+        if !t.kind.stays_open() {
+            svc.store.hold(t.id)?;
+        }
         super::end_review(svc, t, ReviewEnd::Merged)
     })?;
     // Tickets stacked on this one drop it or retarget themselves, each from
