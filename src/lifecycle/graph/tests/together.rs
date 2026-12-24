@@ -194,6 +194,66 @@ async fn unblocking_settles_the_request_before_a_job_takes_the_ticket() {
     }
 }
 
+/// Guidance or a skip whose unblock fails leaves nothing behind for a later
+/// unblock to act on.
+#[tokio::test]
+async fn what_a_person_asked_for_is_kept_only_with_the_unblock() {
+    let fake = Fake::new("exit 1").await;
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.blocked_from, Some(State::Checking));
+    let before = progress(&fake, ticket.id);
+    let store = &fake.svc.store;
+    let left = |id| {
+        (
+            store.pending_guidance(id).unwrap().len(),
+            progress(&fake, id),
+        )
+    };
+
+    break_write(&fake, "UPDATE ON interventions");
+    let guided = actions::guide(&fake.svc, ticket.id, "Use v2", "me").await;
+    guided.unwrap_err();
+    assert_eq!(left(ticket.id), (0, before.clone()));
+    let skipped = actions::skip_checks(&fake.svc, ticket.id, "me").await;
+    skipped.unwrap_err();
+    assert_eq!(left(ticket.id), (0, before));
+
+    mend(&fake);
+    let ticket = actions::resume(&fake.svc, ticket.id).await.unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Blocked, "the checks ran again");
+    assert_eq!(ticket.blocked_from, Some(State::Checking));
+}
+
+/// Approving one branch is no answer to the question an agent asked on another.
+#[tokio::test]
+async fn an_answer_leaves_the_other_requests_open() {
+    let fake = Fake::new("").await;
+    fake.step_results(&[ASKS]);
+    let ticket = run_flow(&fake, &approval_beside_b()).await;
+    let run = last_run(&fake, &ticket);
+    let open = || {
+        let store = &fake.svc.store;
+        store.interventions(None, Some(run.id), true).unwrap()
+    };
+    let request = |kind| open().into_iter().find(|i| i.kind == kind).unwrap();
+    let approval = request(InterventionKind::Approval).id;
+    let question = request(InterventionKind::Question).id;
+    answer(&fake.svc, approval, &json!({ "approved": true }), "me")
+        .await
+        .unwrap();
+    let ticket = fake.drive(stored(&fake, ticket.id)).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert!(ticket.reason.unwrap().contains("Which API?"));
+    assert_eq!(open().iter().map(|i| i.id).collect::<Vec<_>>(), [question]);
+    assert_eq!(fake.prompts().len(), 1, "b was not asked to go on");
+
+    let answered = json!({ "text": "v2" });
+    answer(&fake.svc, question, &answered, "me").await.unwrap();
+    let ticket = fake.drive(stored(&fake, ticket.id)).await;
+    assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
+}
+
 /// An optional form right after an approval: approving is no answer to it.
 #[tokio::test]
 async fn an_answer_does_not_answer_what_it_leads_to() {

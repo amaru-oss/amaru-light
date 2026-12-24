@@ -157,16 +157,20 @@ pub(super) fn resume(
             resolve(svc, run, graph, i, &response)?;
         }
     }
-    if svc
-        .store
-        .run(run.id)?
-        .is_some_and(|r| r.status == RunStatus::Suspended)
-    {
-        svc.store.set_run_status(run.id, RunStatus::Running, None)?;
-    }
+    let_run(svc, run)?;
     // Last, so that a human step the run reached while no job drove it (an
     // operator published the step before it) is asked, not answered.
     open_for_new_steps(svc, run, graph)
+}
+
+/// Let a suspended run go on. One that ended meanwhile stays ended.
+fn let_run(svc: &Services, run: &Run) -> Result<()> {
+    let now = svc.store.run(run.id)?;
+    if now.is_some_and(|r| r.status == RunStatus::Suspended) {
+        let status = RunStatus::Running;
+        svc.store.set_run_status(run.id, status, None)?;
+    }
+    Ok(())
 }
 
 /// Only an answer on the web page (or its API) settles this request:
@@ -278,17 +282,15 @@ fn settle_answer(svc: &Services, id: i64, response: &Value, by: &str) -> Result<
     let run = svc.store.run(i.run_id)?.context("the run is gone")?;
     let graph = run_graph(svc, &run)?;
     check_answer(&graph, &i, response)?;
-    // Read first: what the answer leads to is asked, not answered below.
-    let open = svc.store.interventions(None, Some(run.id), true)?;
     if !svc.store.answer_intervention(id, response, by)? {
         bail!(crate::agents::InUse(
             "this request was already answered or closed".into()
         ));
     }
     match resolve(svc, &run, &graph, &i, response)? {
-        Resolved::Goes => {
-            unblock_answered(svc, run.ticket_id, by, |_| resume(svc, &run, &graph, &open))
-        }
+        // Any other request stays open: when the run has nothing else to do, the
+        // ticket stops for it again.
+        Resolved::Goes => unblock_answered(svc, run.ticket_id, by, |_| let_run(svc, &run)),
         Resolved::Rejected { reason } => {
             let comment = response["comment"].as_str().unwrap_or_default();
             let rejection = Rejection {

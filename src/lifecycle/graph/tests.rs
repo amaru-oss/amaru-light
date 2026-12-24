@@ -670,6 +670,9 @@ async fn neither_guidance_nor_unblocking_fills_a_required_form() {
     assert!(!ran(&fake, &run, "b"));
 }
 
+/// An agent that needs an answer to go on.
+const ASKS: &str = r#"{"contract":2,"outcome":"needs_input","summary":"Unsure","questions":[{"text":"Which API?","essential":true}]}"#;
+
 /// A fork into an approval and agent `b`.
 fn approval_beside_b() -> Value {
     json!({
@@ -718,9 +721,7 @@ async fn a_ticket_blocked_by_an_error_unblocks_while_an_approval_waits() {
 #[tokio::test]
 async fn unblocking_answers_a_question_and_leaves_the_approval_open() {
     let fake = Fake::new("").await;
-    fake.step_results(&[
-        r#"{"contract":2,"outcome":"needs_input","summary":"Unsure","questions":[{"text":"Which API?","essential":true}]}"#,
-    ]);
+    fake.step_results(&[ASKS]);
     let mut ticket = run_flow(&fake, &approval_beside_b()).await;
     assert_eq!(ticket.state, State::Blocked);
     // Unblocking answers the question: the comment says to remove the label.
