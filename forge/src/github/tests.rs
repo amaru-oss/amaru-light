@@ -841,3 +841,123 @@ async fn asks_for_another_page_only_after_a_full_one() {
         assert!(asked.iter().all(filtered), "{asked:?}");
     }
 }
+
+/// Answers the review threads of a pull request, cut into pages as GitHub cuts
+/// them: `threads` threads, the last one with `comments` comments and the
+/// others with one. Keeps the requests.
+#[derive(Debug)]
+struct Threads {
+    threads: usize,
+    comments: usize,
+    asked: Mutex<Vec<Request>>,
+}
+
+impl Threads {
+    /// The page of the items 1 to `total` that starts after `after`.
+    fn page(total: usize, after: Option<&str>, node: impl Fn(usize) -> Value) -> Value {
+        let start: usize = after.map_or(0, |c| c.strip_prefix("at=").unwrap().parse().unwrap());
+        let end = total.min(start + 100);
+        serde_json::json!({
+            "pageInfo": { "hasNextPage": end < total, "endCursor": format!("at={end}") },
+            "nodes": (start + 1..=end).map(node).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Comment `n` of thread `thread` has the id `<thread>000<n>`.
+    fn comments_of(&self, thread: usize, after: Option<&str>) -> Value {
+        let total = if thread == self.threads {
+            self.comments
+        } else {
+            1
+        };
+        Self::page(total, after, |n| {
+            serde_json::json!({ "databaseId": thread * 10_000 + n, "body": "b",
+                "state": "SUBMITTED", "author": { "__typename": "User", "login": "me" } })
+        })
+    }
+}
+
+#[async_trait]
+impl GitHubApi for Threads {
+    async fn send(&self, request: &Request) -> Result<Answer> {
+        lock(&self.asked).push(request.clone());
+        let field = |name: &str| {
+            let found = request.fields.iter().find(|(key, _)| *key == name);
+            found.and_then(|(_, value)| value.as_str())
+        };
+        let after = field("after");
+        // GitHub says where a page ends, and starts at another place than the
+        // first, only when the query asks for it.
+        let query = field("query").unwrap();
+        let lists = if field("thread").is_some() { 1 } else { 2 };
+        let cursors = query.matches("pageInfo { hasNextPage endCursor }").count();
+        assert_eq!(cursors, lists, "{query}");
+        assert!(query.contains("(first: 100, after: $after)"), "{query}");
+        let data = if let Some(thread) = field("thread") {
+            let thread = thread.strip_prefix("PRRT_").unwrap().parse().unwrap();
+            serde_json::json!({ "node": { "comments": self.comments_of(thread, after) } })
+        } else {
+            let threads = Self::page(self.threads, after, |n| {
+                serde_json::json!({ "id": format!("PRRT_{n}"), "isResolved": n == self.threads,
+                    "comments": self.comments_of(n, None) })
+            });
+            serde_json::json!({ "repository": { "pullRequest": { "reviewThreads": threads } } })
+        };
+        Ok(Answer::Fresh {
+            etag: None,
+            body: serde_json::json!({ "data": data }).to_string(),
+        })
+    }
+}
+
+fn threaded(threads: usize, comments: usize) -> (GitHub, Arc<Threads>) {
+    let api = Arc::new(Threads {
+        threads,
+        comments,
+        asked: Mutex::default(),
+    });
+    let shared: Arc<dyn GitHubApi> = api.clone();
+    (GitHub::with_api(shared), api)
+}
+
+#[tokio::test]
+async fn reads_every_review_thread_and_every_comment_in_one() {
+    let (gh, _) = threaded(201, 201);
+    let found = gh.review_threads("me/app", 1).await.unwrap();
+    assert_eq!(found.len(), 200 + 201);
+    let ids: std::collections::HashSet<&str> = found.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(ids.len(), found.len(), "no comment is read twice");
+    // A comment from a later page still belongs to its thread.
+    let last = found.last().unwrap();
+    assert_eq!(last.id, "line-2010201");
+    assert_eq!(last.thread_node_id.as_deref(), Some("PRRT_201"));
+    assert!(last.thread_resolved);
+}
+
+/// A list that ends with a full page costs no request more: GraphQL says
+/// whether there is another one.
+#[tokio::test]
+async fn queries_review_threads_again_only_for_another_page() {
+    for (threads, comments, requests) in [
+        (0, 0, 1),
+        (100, 100, 1),
+        (101, 1, 2),
+        (1, 101, 2),
+        (101, 201, 4),
+    ] {
+        let (gh, api) = threaded(threads, comments);
+        gh.review_threads("me/app", 1).await.unwrap();
+        let asked = lock(&api.asked).len();
+        assert_eq!(asked, requests, "{threads} threads, {comments} comments");
+    }
+}
+
+/// Reading on without a cursor would give the first page again, for ever.
+#[test]
+fn refuses_a_next_page_without_a_cursor() {
+    let page = |info: Value| next_page(&serde_json::json!({ "pageInfo": info }));
+    let last = serde_json::json!({ "hasNextPage": false, "endCursor": "x" });
+    assert_eq!(page(last).unwrap(), None);
+    assert_eq!(page(Value::Null).unwrap(), None);
+    assert!(page(serde_json::json!({ "hasNextPage": true, "endCursor": null })).is_err());
+}
