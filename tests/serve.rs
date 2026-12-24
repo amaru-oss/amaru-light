@@ -547,11 +547,13 @@ async fn branch_deleted_from(world: &World, repo: &str, branch: &str) {
     );
 }
 
-/// The index of the first daemon log line holding `text`.
-fn logged_at(world: &World, text: &str) -> usize {
+/// Wait for a daemon log line holding `text`, and return the index of the first.
+/// The daemon logs what it did after GitHub answered, so the effect shows on
+/// GitHub a moment before the line is there.
+async fn logged_at(world: &World, text: &str) -> usize {
+    world.until(text, |w| w.log().contains(text)).await;
     let log = world.log();
-    let found = log.lines().position(|l| l.contains(text));
-    found.unwrap_or_else(|| panic!("never logged {text:?}\n--- daemon log ---\n{log}"))
+    log.lines().position(|l| l.contains(text)).unwrap()
 }
 
 #[tokio::test]
@@ -597,12 +599,13 @@ async fn keeps_a_merged_branch_until_its_stacked_ticket_retargets() {
     world.wait_for(first, "DONE").await;
     branch_deleted(&world, &parent_branch).await;
     // Kept at the merge, deleted only after the child retargeted onto main.
-    let kept = logged_at(&world, &format!("keeping the branch {parent_branch}"));
-    let retargeted = logged_at(&world, "retargeted from");
+    let kept = logged_at(&world, &format!("keeping the branch {parent_branch}")).await;
+    let retargeted = logged_at(&world, "retargeted from").await;
     let deleted = logged_at(
         &world,
         &format!("deleted the merged branch {parent_branch}"),
-    );
+    )
+    .await;
     assert!(kept < retargeted && retargeted < deleted, "{}", world.log());
     only_the_child_is_left(&world, second).await;
 }
@@ -637,11 +640,13 @@ async fn keeps_a_merged_base_until_github_accepts_the_retarget() {
     let refused = logged_at(
         &world,
         &format!("cannot retarget PR #{child_pr} to main yet"),
-    );
+    )
+    .await;
     let deleted = logged_at(
         &world,
         &format!("deleted the merged branch {parent_branch}"),
-    );
+    )
+    .await;
     assert!(refused < deleted, "{}", world.log());
     let child = world.hub.item("me/app", child_pr).unwrap();
     assert!(child.open, "the child's pull request stays open");
