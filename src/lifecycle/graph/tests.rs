@@ -2106,8 +2106,14 @@ async fn retrying_a_ticket_whose_pull_request_was_closed_starts_over() {
     fake.forge.close();
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::Cancelled);
+    fake.forge
+        .update_issue(1, |i| i.title = "Another title".into());
     let retried = actions::retry(&fake.svc, ticket.id).await.unwrap();
     assert_eq!(retried.state, State::Queued);
+    let mut job = Job::new(&fake.svc, retried, None).unwrap();
+    assert_eq!(job.prepare().await.unwrap(), State::Preparing);
+    let branch = job.into_ticket().branch;
+    assert_eq!(branch.as_deref(), Some("amaru/1-another-title"));
 }
 
 /// A person closed the pull request after the ticket was cancelled in the middle
@@ -2244,8 +2250,37 @@ async fn reopening_a_ticket_does_not_pass_by_an_approval_after_the_review() {
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     let ticket = Box::pin(review_round(&fake, ticket)).await;
     assert_eq!(ticket.state, State::Blocked);
-    let ticket = Box::pin(retried_in(&fake, ticket.id, State::AddressingReview)).await;
-    assert_eq!(names(&fake, &last_run(&fake, &ticket))[0], "implement");
+    // It goes back to the review, whose feedback leads to the approval again.
+    let turns = fake.prompts().len();
+    actions::cancel(&fake.svc, ticket.id).await.unwrap();
+    let retried = actions::retry(&fake.svc, ticket.id).await.unwrap();
+    let ticket = fake.drive(retried).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(names(&fake, &last_run(&fake, &ticket)), ["await_review"]);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(open_request(&fake, &last_run(&fake, &ticket)).node, "ok");
+    assert_eq!(fake.prompts().len(), turns, "nothing was implemented again");
+}
+
+/// Cancelled while it waited for the review, with nothing to address: the
+/// approval behind the review is neither passed by nor a reason to start over.
+#[tokio::test]
+async fn retrying_goes_back_to_a_review_with_an_approval_behind_it() {
+    let nodes = ["implement", "publish", "await_review"].map(system);
+    let mut nodes = nodes.to_vec();
+    nodes.extend([approval("ok"), system("address_review")]);
+    for flow in [chain(nodes), approved_rounds()] {
+        let fake = Fake::new("").await;
+        let ticket = run_flow(&fake, &flow).await;
+        actions::cancel(&fake.svc, ticket.id).await.unwrap();
+        let retried = actions::retry(&fake.svc, ticket.id).await.unwrap();
+        let ticket = fake.drive(retried).await;
+        assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+        assert_eq!(names(&fake, &last_run(&fake, &ticket)), ["await_review"]);
+        assert_eq!(fake.prompts().len(), 1, "implemented once");
+    }
 }
 
 /// A workflow whose review rounds each ask for an approval.
@@ -2278,7 +2313,7 @@ fn approved_rounds() -> Value {
 /// stopped right after it goes on without another one.
 #[tokio::test]
 async fn an_approval_counts_for_its_own_review_round() {
-    for (stopped, first) in [(false, "implement"), (true, "address_review")] {
+    for (stopped, first) in [(false, "await_review"), (true, "address_review")] {
         let review = "review: {reviewers: [me], max_rounds: 1}\n";
         let fake = Fake::with_project("", review).await;
         let id = publish(&fake, &approved_rounds());

@@ -37,7 +37,7 @@ impl Job<'_> {
         self.ticket.title = issue.title;
         self.ticket.body = issue.body;
         self.ticket.key = issue.key;
-        self.ticket.branch = Some(self.branch_name());
+        self.ticket.branch = Some(self.branch_name().await?);
         self.ticket.reason = waiting_for(self.svc, self.project, &issue.blocked_by).await?;
         if let Some(state) = self.waits() {
             return Ok(state);
@@ -322,19 +322,21 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// The branch the ticket works on, named after its issue. A ticket that
-    /// opened a pull request goes on on that one's, whatever the issue is called
-    /// by now.
-    fn branch_name(&self) -> String {
-        if let (Some(_), Some(own)) = (self.ticket.pr_number, &self.ticket.branch) {
-            return own.clone();
+    /// The branch the ticket works on, named after its issue. A ticket whose own
+    /// pull request is still open goes on on that one's, whatever the issue is
+    /// called by now.
+    async fn branch_name(&self) -> Result<String> {
+        if let (Some(pr), Some(own)) = (self.ticket.pr_number, &self.ticket.branch)
+            && self.svc.forge.pr(&self.ticket.repo, pr).await?.open
+        {
+            return Ok(own.clone());
         }
-        format!(
+        Ok(format!(
             "{}{}-{}",
             self.project.branch_prefix,
             self.ticket.label(),
             slug(&self.ticket.title)
-        )
+        ))
     }
 
     /// Start from the base branch, or stack on the tickets this one depends

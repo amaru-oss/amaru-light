@@ -379,6 +379,32 @@ async fn an_answer_leaves_the_other_requests_open() {
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
 }
 
+/// Cancelled while it published an approved round: that approval is used up, so
+/// guidance does not go straight to another round.
+#[tokio::test]
+async fn an_approval_whose_work_is_done_does_not_count_again() {
+    let fake = Fake::new("").await;
+    let ticket = run_flow(&fake, &approved_rounds()).await;
+    let ticket = Box::pin(review_round(&fake, ticket)).await;
+    let request = open_request(&fake, &last_run(&fake, &ticket)).id;
+    answer(&fake.svc, request, &json!({ "approved": true }), "me")
+        .await
+        .unwrap();
+    let ticket = fake.drive(stored(&fake, ticket.id)).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    actions::cancel(&fake.svc, ticket.id).await.unwrap();
+    sql(
+        &fake,
+        "DELETE FROM step_runs WHERE id > (SELECT MAX(id) FROM step_runs WHERE node_id = 'publish');
+         UPDATE step_runs SET status = 'cancelled'
+         WHERE id = (SELECT MAX(id) FROM step_runs);",
+    );
+    let guided = actions::guide(&fake.svc, ticket.id, "Use v2", "me");
+    let ticket = fake.drive(guided.await.unwrap()).await;
+    let first = &names(&fake, &last_run(&fake, &ticket))[0];
+    assert_ne!(first, "address_review");
+}
+
 /// An optional form right after an approval: approving is no answer to it.
 #[tokio::test]
 async fn an_answer_does_not_answer_what_it_leads_to() {

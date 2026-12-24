@@ -783,8 +783,9 @@ at publish rather than failing a run into the default branch.
   with a pull request at `address_review`. A cancelled ticket that is
   retried goes on where its last run stopped (`stopped_in`): at `run_checks`
   when that was during its checks, at `address_review` when it was during its
-  review. It starts over when its pull request is not open any more. The run
-  starts at the workflow's first step instead when the
+  review, or at `await_review` when an approval lies between the two. It starts
+  over, on a branch named after the issue as it is now, when its pull request is
+  not open any more. The run starts at the workflow's first step instead when the
   ticket goes on in `QUEUED` or `IMPLEMENTING`, when the earlier runs did not
   come that far, when an approval before that step was not given or is asked in
   each review round, when a newer version has a step before it that did not
