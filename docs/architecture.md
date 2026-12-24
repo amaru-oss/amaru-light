@@ -804,7 +804,10 @@ at publish rather than failing a run into the default branch.
   changes code, the `analyze` step has a session of its own and leaves the
   ticket's report on the change alone.
 - **Two records of progress.** The ticket stores a state and its run stores
-  its steps, and both say how far the work got. The stored state is the one
+  its steps, and both say how far the work got. An answer, a cancel, what
+  happens to the pull request and an operator's publish change both in one
+  transaction (`Store::save_with`); a job still saves a step's end before the
+  ticket's next state. The stored state is the one
   that counts. At each poll the daemon calculates the state from the run of
   each idle, unfinished ticket (`src/lifecycle/graph/shown.rs`) and logs once
   when two polls in a row find that the two differ:
@@ -829,7 +832,8 @@ at publish rather than failing a run into the default branch.
   functions, which steps follow a step that ended. `src/lifecycle/graph.rs`
   runs them in the ticket's job, so steps on parallel branches run one at
   a time and a restart runs an interrupted step again. Each transition is
-  one transaction.
+  one transaction: how the step ended, what follows and what is asked of a
+  person.
 - **Built-in step bodies.** The checks, self review, publish and address
   review steps (`src/lifecycle/steps.rs`, `review.rs`) return a
   `StepEnd` (checks passed, review passed, branch changed, fix needs a slot,
@@ -928,8 +932,10 @@ project's Workflows tab, and a live monitor for each run.
   the operator's state (a cancel stands) and keeps its own progress, such
   as a pull request it opened, and an operator's action fails with "try
   again" (HTTP 409 on the web page). A job told to stop cancels the
-  ticket only when the stored ticket is cancelled. A state change
-  and its event are saved in one transaction (`Store::save_with_event`).
+  ticket only when the stored ticket is cancelled. A ticket, its event and
+  what the change means for its workflow run are saved in one transaction
+  (`Store::save_with`), as are the calls made in `Store::together`: a person's
+  answer, or the start of a run. A crash or a failed write leaves none of it.
 - Transient errors retry with backoff and do not consume fix budgets.
 - No merges. Pushes only to branches the daemon created; a rebased branch
   is pushed with `--force-with-lease`.

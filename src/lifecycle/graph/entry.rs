@@ -192,12 +192,20 @@ impl Job<'_> {
             let step = past.as_ref()?.entry(graph, state, rechecks);
             step.map(str::to_owned)
         };
-        let (run, picked) = self.start_run_at(&last.workflow_id, &at)?;
-        // The run goes on with the same work: what it left out still counts.
-        if picked && self.ticket.partial_in == Some(last.id) {
-            self.ticket.partial_in = Some(run.id);
-            self.save()?;
+        let before = (self.ticket.version, self.ticket.partial_in);
+        let store = &self.svc.store;
+        let started = store.together(|| {
+            let (run, picked) = self.start_run_at(&last.workflow_id, &at)?;
+            // The run goes on with the same work: what it left out still counts.
+            if picked && self.ticket.partial_in == Some(last.id) {
+                self.ticket.partial_in = Some(run.id);
+                self.save()?;
+            }
+            Ok(run)
+        });
+        if started.is_err() {
+            (self.ticket.version, self.ticket.partial_in) = before;
         }
-        Ok(run)
+        started
     }
 }

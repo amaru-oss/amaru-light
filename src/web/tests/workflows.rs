@@ -206,6 +206,7 @@ async fn starts_a_workflow_that_asks_first_on_a_blocked_ticket() {
     let why = crate::lifecycle::Why {
         reason: "stuck",
         answer: crate::lifecycle::Answer::Anywhere,
+        request: None,
     };
     crate::lifecycle::block(&fake.svc, project, &mut ticket, &why, None)
         .await

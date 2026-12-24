@@ -5,10 +5,11 @@
 
 use crate::ticket::{Goal, Kind, Origin, State, Ticket};
 use anyhow::{Context, Result, anyhow};
-use rusqlite::{Connection, OptionalExtension, params};
+use parking_lot::ReentrantMutex;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::Value;
-use std::{path::Path, sync::Mutex, time::Duration};
+use std::{path::Path, time::Duration};
 
 mod agents;
 mod config;
@@ -227,10 +228,28 @@ pub fn now() -> String {
     amaru_support::now()
 }
 
-/// Thread-safe handle to the daemon database.
+/// Thread-safe handle to the daemon database. Its lock can be taken again by the
+/// thread that holds it, for the store calls inside [`Store::together`].
 #[derive(Debug)]
 pub struct Store {
-    conn: Mutex<Connection>,
+    conn: ReentrantMutex<Connection>,
+}
+
+/// Run `f` as a part of the transaction that is open on `c`.
+fn join<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    c.execute_batch("SAVEPOINT part")?;
+    let out = f(c);
+    if out.is_ok() {
+        c.execute_batch("RELEASE part")?;
+    } else if !c.is_autocommit() {
+        // SQLite itself ends the transaction on some errors, such as a full disk.
+        crate::scheduler::log_err(
+            c.execute_batch("ROLLBACK TO part; RELEASE part")
+                .map_err(Into::into),
+            "cannot undo a part of a transaction",
+        );
+    }
+    out
 }
 
 fn terminal_states() -> String {
@@ -247,6 +266,26 @@ fn decode(data: &str, version: i64) -> Result<Ticket> {
     let mut ticket: Ticket = serde_json::from_str(data).context("corrupt ticket row")?;
     ticket.version = version;
     Ok(ticket)
+}
+
+/// An event about a ticket, saved with it ([`Store::save_with`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Note<'a> {
+    /// The workflow run and step it belongs to.
+    pub run: Option<(i64, Option<i64>)>,
+    pub kind: &'a str,
+    pub payload: &'a Value,
+}
+
+impl<'a> Note<'a> {
+    /// An event that belongs to no workflow run.
+    pub const fn of(kind: &'a str, payload: &'a Value) -> Self {
+        Self {
+            run: None,
+            kind,
+            payload,
+        }
+    }
 }
 
 /// Someone else saved the ticket since this copy of it was read: an
@@ -385,7 +424,7 @@ impl Store {
         conn.execute_batch(SCHEMA)?;
         migrate::migrate(&conn)?;
         let store = Self {
-            conn: Mutex::new(conn),
+            conn: ReentrantMutex::new(conn),
         };
         store.seed_roles()?;
         store.seed_workflows()?;
@@ -393,11 +432,32 @@ impl Store {
     }
 
     fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow!("database lock poisoned"))?;
-        f(&conn)
+        f(&self.conn.lock())
+    }
+
+    /// Run `f` in one transaction: all it writes is kept, or none when it
+    /// fails. Inside [`Store::together`], or another write, it joins that one,
+    /// and only what `f` itself wrote is undone when it fails.
+    fn write<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.with(|c| {
+            if !c.is_autocommit() {
+                return join(c, f);
+            }
+            // Takes the write lock at once: `f` may read before it writes, and
+            // the CLI writes from a process of its own.
+            let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+            let out = f(&tx)?;
+            tx.commit()?;
+            Ok(out)
+        })
+    }
+
+    /// Make every store call in `f` in one transaction: all are kept, or none
+    /// when `f` fails. Nobody else writes the store meanwhile. To save
+    /// a ticket the caller goes on with, use [`Store::save_with`]: a ticket
+    /// saved in `f` is at a version that is gone when `f` fails later.
+    pub fn together<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.write(|_| f())
     }
 
     /// Queue a GitHub issue of `repo` unless an unfinished ticket for it
@@ -434,8 +494,7 @@ impl Store {
     /// so no other claim ever reads a half-written row; `false` when the
     /// `tickets_open_item` index refuses it: another claim of the item won.
     fn insert_row(&self, ticket: &mut Ticket, claimed: &Value) -> Result<bool> {
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
+        self.write(|tx| {
             let at = now();
             let inserted = tx.execute(
                 "INSERT INTO tickets (repo, number, kind, state, data, created_at, updated_at)
@@ -458,9 +517,8 @@ impl Store {
                 Err(e) => return Err(e.into()),
             }
             ticket.id = tx.last_insert_rowid();
-            write_ticket(&tx, ticket)?;
-            insert_event(&tx, ticket.id, None, "CLAIMED", claimed)?;
-            tx.commit()?;
+            write_ticket(tx, ticket)?;
+            insert_event(tx, ticket.id, None, "CLAIMED", claimed)?;
             ticket.version += 1;
             Ok(true)
         })
@@ -525,16 +583,14 @@ impl Store {
             Kind::Jira => Kind::GitHub,
             other => other.clone(),
         };
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            cancel_unsettled_duplicates(&tx, repo, &kind.name())?;
+        self.write(|tx| {
+            cancel_unsettled_duplicates(tx, repo, &kind.name())?;
             let settled = tx.execute(
                 "UPDATE tickets SET kind = ?2, data = json_set(data, '$.kind', ?2),
                  version = version + 1
                  WHERE repo = ?1 COLLATE NOCASE AND kind IS NULL",
                 params![repo, kind.name()],
             )?;
-            tx.commit()?;
             Ok(settled)
         })
     }
@@ -555,9 +611,7 @@ impl Store {
     /// Save the ticket unless someone else saved it since it was read: then
     /// fail with [`Conflict`] and leave the stored ticket as it is.
     pub fn save(&self, ticket: &mut Ticket) -> Result<()> {
-        self.with(|c| write_ticket(c, ticket))?;
-        ticket.version += 1;
-        Ok(())
+        self.save_with(ticket, None, |_| Ok(()))
     }
 
     /// Save the ticket as [`Store::save`] does and record an event about
@@ -570,32 +624,50 @@ impl Store {
         kind: &str,
         payload: &Value,
     ) -> Result<()> {
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            write_ticket(&tx, ticket)?;
-            insert_event(&tx, ticket.id, run, kind, payload)?;
-            tx.commit()?;
-            Ok(())
+        let note = Note { run, kind, payload };
+        self.save_with(ticket, Some(&note), |_| Ok(()))
+    }
+
+    /// Save the ticket as [`Store::save`] does, with an event about it, and make
+    /// the store calls in `also` (what the change means for its workflow run),
+    /// in one transaction: all is written or nothing is. `also` must not save
+    /// the ticket.
+    pub fn save_with<T>(
+        &self,
+        ticket: &mut Ticket,
+        note: Option<&Note<'_>>,
+        also: impl FnOnce(&Ticket) -> Result<T>,
+    ) -> Result<T> {
+        let out = self.write(|c| {
+            write_ticket(c, ticket)?;
+            if let Some(n) = note {
+                insert_event(c, ticket.id, n.run, n.kind, n.payload)?;
+            }
+            also(ticket)
         })?;
         ticket.version += 1;
-        Ok(())
+        Ok(out)
     }
 
     /// Save the ticket as cancelled by the operator, with an event about it,
     /// and hold its issue: the intake does not claim it again while it stays
-    /// listed (see [`Store::is_held`] and [`Store::release_held`]).
-    pub fn cancel(&self, ticket: &mut Ticket, payload: &Value) -> Result<()> {
+    /// listed (see [`Store::is_held`] and [`Store::release_held`]). `also` is as
+    /// in [`Store::save_with`].
+    pub fn cancel(
+        &self,
+        ticket: &mut Ticket,
+        payload: &Value,
+        also: impl FnOnce(&Ticket) -> Result<()>,
+    ) -> Result<()> {
         ticket.state = State::Cancelled;
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            write_ticket(&tx, ticket)?;
-            tx.execute("UPDATE tickets SET held = 1 WHERE id = ?1", [ticket.id])?;
-            insert_event(&tx, ticket.id, None, "CANCELLED", payload)?;
-            tx.commit()?;
-            Ok(())
-        })?;
-        ticket.version += 1;
-        Ok(())
+        let note = Note::of("CANCELLED", payload);
+        self.save_with(ticket, Some(&note), |t| {
+            self.with(|c| {
+                c.execute("UPDATE tickets SET held = 1 WHERE id = ?1", [t.id])?;
+                Ok(())
+            })?;
+            also(t)
+        })
     }
 
     /// Whether the item's latest ticket is one the operator cancelled, and
@@ -1869,7 +1941,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let held = || store.is_held("ME/demo", &Kind::GitHub, 1).unwrap();
-        store.cancel(&mut ticket, &json!({})).unwrap();
+        store.cancel(&mut ticket, &json!({}), |_| Ok(())).unwrap();
         assert!(held());
         assert!(!store.is_held("me/demo", &Kind::PullRequest, 1).unwrap());
         store.save(&mut ticket).unwrap();
@@ -2157,5 +2229,53 @@ mod tests {
         let events = store.events(ticket.id, 0).unwrap();
         let tool = events.iter().find(|e| e.kind == "AGENT_TOOL").unwrap();
         assert_eq!(tool.payload, json!("plain"));
+    }
+
+    #[test]
+    fn calls_made_together_are_all_kept_or_all_undone() {
+        let (_dir, store) = store();
+        let ticket = store
+            .claim("me/demo", 1, "T", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        let kinds = || -> Vec<String> {
+            let events = store.events(ticket.id, 0).unwrap();
+            events.into_iter().map(|e| e.kind).collect()
+        };
+        let event = |kind: &str| store.event(ticket.id, kind, &json!({}));
+        // A part that fails is undone alone when its caller goes on.
+        store
+            .together(|| {
+                event("ONE")?;
+                let part: Result<()> = store.together(|| {
+                    event("TWO")?;
+                    Err(anyhow!("part"))
+                });
+                assert!(part.is_err());
+                event("THREE")
+            })
+            .unwrap();
+        assert_eq!(kinds(), ["CLAIMED", "ONE", "THREE"]);
+        let failed: Result<()> = store.together(|| {
+            store.together(|| event("FOUR"))?;
+            Err(anyhow!("all"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(kinds(), ["CLAIMED", "ONE", "THREE"]);
+    }
+
+    #[test]
+    fn a_ticket_whose_save_failed_can_be_saved_again() {
+        let (_dir, store) = store();
+        let mut ticket = store
+            .claim("me/demo", 1, "T", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        ticket.state = State::Preparing;
+        let failed: Result<()> = store.save_with(&mut ticket, None, |_| Err(anyhow!("run")));
+        assert!(failed.is_err());
+        assert_eq!(store.get(ticket.id).unwrap().unwrap().state, State::Queued);
+        store.save(&mut ticket).unwrap();
+        assert_eq!(store.get(ticket.id).unwrap(), Some(ticket));
     }
 }

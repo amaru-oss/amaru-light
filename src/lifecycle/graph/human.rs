@@ -10,7 +10,7 @@ use crate::{
     workflow::{
         model::{EdgeOn, Graph, HumanKind, NodeKind},
         plan::{self, Advance, NewStep, Outcome, OutcomeKind, RunStatus, StepStatus},
-        records::{Intervention, InterventionKind, Run, StepRun},
+        records::{Intervention, InterventionKind, InterventionStatus, Run, StepRun},
     },
 };
 use anyhow::{Context, Result, bail};
@@ -194,6 +194,17 @@ pub fn waits_on_page(svc: &Services, ticket_id: i64) -> Result<Option<Interventi
     Ok(None)
 }
 
+/// Suspend the run of a request its ticket is blocked for. A run whose request
+/// was answered or closed meanwhile went on, or ended: it stays as it is.
+pub fn suspend_for(svc: &Services, request: &Intervention) -> Result<()> {
+    let now = svc.store.intervention(request.id)?;
+    if now.is_some_and(|i| i.status == InterventionStatus::Open) {
+        let status = RunStatus::Suspended;
+        svc.store.set_run_status(request.run_id, status, None)?;
+    }
+    Ok(())
+}
+
 fn has_required(request: &Value) -> bool {
     request["fields"]
         .as_array()
@@ -201,11 +212,46 @@ fn has_required(request: &Value) -> bool {
 }
 
 /// Answer an intervention from the web page, then let the ticket go on. The
-/// ticket is unblocked in its own frame (`unblock_answered`), so `answer`'s
-/// large frame does not also hold a `Ticket`. A rejection that ends the run
-/// keeps the ticket blocked instead, with the rejection as its reason: a
-/// person said no, so the workflow must not start over by itself.
+/// answer, what it does to the run and the ticket are saved together. A
+/// rejection that ends the run keeps the ticket blocked instead, with the
+/// rejection as its reason: a person said no, so the workflow must not start
+/// over by itself.
 pub async fn answer(svc: &Services, id: i64, response: &Value, by: &str) -> Result<()> {
+    let settled = svc
+        .store
+        .together(|| settle_answer(svc, id, response, by))?;
+    match settled {
+        Settled::Unblocked(ticket) => {
+            // The answer and the ticket are saved already: a label left behind
+            // must not keep the ticket blocked.
+            crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
+        }
+        // The ticket is saved as blocked already, with the reason on the page:
+        // failing now would leave the answer recorded and report an error.
+        Settled::Rejected { ticket, reason } => crate::scheduler::log_err(
+            crate::lifecycle::say_blocked(svc, &ticket, &reason).await,
+            &format!(
+                "{}: cannot post the rejection on the issue",
+                ticket.reference()
+            ),
+        ),
+        Settled::Running => {}
+    }
+    Ok(())
+}
+
+/// What an answer left to do on the issue.
+enum Settled {
+    /// The blocked ticket goes on: its label goes.
+    Unblocked(Box<Ticket>),
+    /// The ticket stays blocked: the issue says why.
+    Rejected { ticket: Box<Ticket>, reason: String },
+    /// Nothing: the ticket belongs to its job, running or next.
+    Running,
+}
+
+/// Record the answer, its run and its ticket. For [`crate::db::Store::together`].
+fn settle_answer(svc: &Services, id: i64, response: &Value, by: &str) -> Result<Settled> {
     let i = svc
         .store
         .intervention(id)?
@@ -219,7 +265,7 @@ pub async fn answer(svc: &Services, id: i64, response: &Value, by: &str) -> Resu
         ));
     }
     match resolve(svc, &run, &graph, &i, response)? {
-        Resolved::Goes => unblock_answered(svc, run.ticket_id, by).await,
+        Resolved::Goes => unblock_answered(svc, run.ticket_id, by),
         Resolved::Rejected { reason } => {
             let comment = response["comment"].as_str().unwrap_or_default();
             let rejection = Rejection {
@@ -229,7 +275,7 @@ pub async fn answer(svc: &Services, id: i64, response: &Value, by: &str) -> Resu
                 by,
                 comment,
             };
-            keep_blocked_rejected(svc, run.ticket_id, &rejection).await
+            keep_blocked_rejected(svc, run.ticket_id, &rejection)
         }
     }
 }
@@ -252,17 +298,19 @@ struct Rejection<'a> {
 }
 
 /// Keep the run's ticket blocked after a person rejected its approval, with
-/// the rejection as its reason, and say so on the issue. A ticket that is
-/// not blocked belongs to its job, running or next: only the event is
-/// recorded here, and the job blocks the ticket when it sees the run
-/// (`graph_run`, `end_ticket`). `blocked` in the event says which.
-async fn keep_blocked_rejected(svc: &Services, ticket_id: i64, r: &Rejection<'_>) -> Result<()> {
-    let mut ticket = svc.store.get(ticket_id)?.context("no such ticket")?;
+/// the rejection as its reason. A ticket that is not blocked belongs to its
+/// job, running or next: only the event is recorded here, and the job blocks
+/// the ticket when it sees the run (`graph_run`, `end_ticket`). `blocked` in
+/// the event says which.
+fn keep_blocked_rejected(svc: &Services, ticket_id: i64, r: &Rejection<'_>) -> Result<Settled> {
+    let ticket = svc.store.get(ticket_id)?.context("no such ticket")?;
+    let mut ticket = Box::new(ticket);
     let blocked = ticket.state == State::Blocked;
     let payload = json!({ "by": r.by, "comment": r.comment, "blocked": blocked });
     let at = (r.run, Some(r.step));
     if !blocked {
-        return svc.store.run_event(ticket_id, at, "REJECTED", &payload);
+        svc.store.run_event(ticket_id, at, "REJECTED", &payload)?;
+        return Ok(Settled::Running);
     }
     // `blocked_from` stays: unblocking goes back to a step state, and the
     // next drive starts a new run.
@@ -270,30 +318,22 @@ async fn keep_blocked_rejected(svc: &Services, ticket_id: i64, r: &Rejection<'_>
     ticket.blocked_at = Some(crate::db::now());
     svc.store
         .save_with_event(&mut ticket, Some(at), "REJECTED", &payload)?;
-    // The ticket is saved as blocked already, with the reason on the page:
-    // failing now would leave the answer recorded and report an error.
-    if let Err(e) = crate::lifecycle::say_blocked(svc, &ticket, r.reason).await {
-        crate::scheduler::log(&format!(
-            "{}: cannot post the rejection on the issue: {e:#}",
-            ticket.reference()
-        ));
-    }
-    Ok(())
+    let reason = r.reason.to_owned();
+    Ok(Settled::Rejected { ticket, reason })
 }
 
 /// Unblock the run's ticket after its intervention was answered, so it goes on.
-async fn unblock_answered(svc: &Services, ticket_id: i64, by: &str) -> Result<()> {
-    let mut ticket = svc.store.get(ticket_id)?.context("no such ticket")?;
-    if ticket.state == State::Blocked {
-        unblock(&mut ticket);
-        let unblocked = json!({ "to": ticket.state, "by": by });
-        svc.store
-            .save_with_event(&mut ticket, None, "UNBLOCKED", &unblocked)?;
-        // The answer and the ticket are saved already: a label left behind
-        // must not keep the ticket blocked.
-        crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
+fn unblock_answered(svc: &Services, ticket_id: i64, by: &str) -> Result<Settled> {
+    let ticket = svc.store.get(ticket_id)?.context("no such ticket")?;
+    if ticket.state != State::Blocked {
+        return Ok(Settled::Running);
     }
-    Ok(())
+    let mut ticket = Box::new(ticket);
+    unblock(&mut ticket);
+    let unblocked = json!({ "to": ticket.state, "by": by });
+    svc.store
+        .save_with_event(&mut ticket, None, "UNBLOCKED", &unblocked)?;
+    Ok(Settled::Unblocked(ticket))
 }
 
 /// An input form's required fields are filled in.

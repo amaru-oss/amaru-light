@@ -41,8 +41,8 @@ order, on any existing database, and old rows must still read.
    add.
 4. **Store methods** — in the area's `impl Store`, mapping rows with a
    `*_row` function. Multi-statement changes run in one transaction
-   (`unchecked_transaction` / `transaction`). Return domain types, not
-   rows.
+   (`Store::write`), which also joins the one a caller opened with
+   `Store::together` or `Store::save_with`. Return domain types, not rows.
 5. **Write before the side effect** — the caller saves the new state
    before acting on it, so a restart resumes correctly.
 6. **Expose** the data through the API only via the domain types (see

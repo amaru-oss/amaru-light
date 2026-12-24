@@ -2,7 +2,7 @@
 
 use super::{Scheduler, has_label, lock, log};
 use crate::{
-    db::CommentCursor,
+    db::{CommentCursor, Note},
     forge::IssueComment,
     lifecycle::{
         BLOCKED_LABEL, disagreement, drop_integration, drop_unused_integration, finish,
@@ -95,8 +95,8 @@ impl Scheduler {
                 self.take_guidance(ticket.clone())
             }
             State::AwaitingReview => {
-                let t = Box::pin(poll_review(&self.svc(), ticket.clone())).await?;
-                sync_run(&self.svc(), &t)
+                Box::pin(poll_review(&self.svc(), ticket.clone())).await?;
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -121,8 +121,8 @@ impl Scheduler {
             State::Blocked => self.clean_up(ticket).await,
             State::AwaitingReview if self.has_guidance(&ticket)? => self.take_guidance(ticket),
             State::AwaitingReview => {
-                let ticket = Box::pin(poll_review(&self.svc(), ticket)).await?;
-                sync_run(&self.svc(), &ticket)
+                Box::pin(poll_review(&self.svc(), ticket)).await?;
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -270,16 +270,16 @@ impl Scheduler {
                 "{}: pull request merged; done",
                 ticket.reference()
             ));
-            return sync_run(&self.svc(), &ticket);
+            return Ok(());
         }
         ticket.state = State::Cancelled;
         log(&format!("{} was closed; cancelled", ticket.reference()));
-        self.svc().store.save(&mut ticket)?;
-        sync_run(&self.svc(), &ticket)?;
+        let svc = self.svc();
+        svc.store
+            .save_with(&mut ticket, None, |t| sync_run(&svc, t))?;
         // Saved first, so the delete below never holds a stale copy. A pull
         // request closed with the issue is no longer a base GitHub would
         // close; an open one keeps its integration branch.
-        let svc = self.svc();
         let changed = if pr.is_some_and(|pr| !pr.open) {
             drop_integration(&svc, &mut ticket).await
         } else {
@@ -314,10 +314,11 @@ impl Scheduler {
         ticket.state = State::Checking;
         log(&format!("{}: guidance for the agent", ticket.reference()));
         let payload = serde_json::json!({ "from": State::AwaitingReview, "to": State::Checking });
-        self.svc()
-            .store
-            .save_with_event(&mut ticket, None, "STATE", &payload)?;
-        sync_run(&self.svc(), &ticket)
+        let svc = self.svc();
+        svc.store
+            .save_with(&mut ticket, Some(&Note::of("STATE", &payload)), |t| {
+                sync_run(&svc, t)
+            })
     }
 
     /// Stop a running ticket that was cancelled, whose agent has new

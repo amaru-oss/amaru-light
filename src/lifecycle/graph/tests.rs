@@ -14,6 +14,8 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+mod together;
+
 fn agent(id: &str, extra: &Value) -> Value {
     let mut node = json!({"id": id, "name": id, "kind": "agent",
                           "contract": {"objective": format!("Do {id}")}});
@@ -915,7 +917,7 @@ async fn a_rejection_down_a_failed_edge_to_a_failure_end_blocks_the_ticket() {
     assert_eq!(fake.prompts().len(), 1);
 }
 
-/// Let `add_label` calls through until the job has suspended the run and
+/// Let `add_label` calls through until the run asks for the approval and the job
 /// waits on the label of the block, then reject the approval there.
 async fn reject_while_the_job_labels(fake: &Fake, ticket_id: i64) {
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
@@ -928,11 +930,11 @@ async fn reject_while_the_job_labels(fake: &Fake, ticket_id: i64) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         assert!(std::time::Instant::now() < deadline, "never blocked");
-        // Read the calls first: the run is suspended before the block's.
+        // Read the calls first: the approval is asked for before the block's.
         let waits = fake.forge.state().label_waits;
         let run = fake.svc.store.active_run(ticket_id).unwrap();
-        let suspended = run.is_some_and(|r| r.status == RunStatus::Suspended);
-        if suspended && waits > let_through {
+        let asked = run.is_some_and(|r| r.waiting);
+        if asked && waits > let_through {
             break;
         }
         gate.add_permits(waits - let_through);
@@ -3044,29 +3046,6 @@ async fn publishing_asks_for_an_optional_form_on_the_way() {
     assert!(ticket.reason.clone().unwrap().contains("Which name?"));
     let request = open_request(&fake, &last_run(&fake, &ticket));
     assert_eq!(request.kind, InterventionKind::Input);
-}
-
-#[tokio::test]
-async fn a_restart_while_publishing_still_owes_the_checks() {
-    let fake = Fake::new("test -f fixed.txt").await;
-    fake.step_results(&[STUCK]);
-    let flow = chain(vec![
-        agent("a", &json!({})),
-        system("publish"),
-        system("await_review"),
-    ]);
-    let mut ticket = run_flow(&fake, &flow).await;
-    // The daemon stops after the run moved on, before the action saves the
-    // ticket: a person unblocks the ticket it finds.
-    publish_stopped(&fake.svc, &mut ticket, "web")
-        .await
-        .unwrap();
-    let mut ticket = stored(&fake, ticket.id);
-    assert_eq!(ticket.state, State::Blocked);
-    unblock(&mut ticket);
-    let ticket = fake.drive(ticket).await;
-    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
-    assert!(pushed(&fake, &ticket, "fixed.txt").await.is_some());
 }
 
 #[tokio::test]

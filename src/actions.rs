@@ -770,17 +770,36 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
         bail!("ticket {id} stopped before its work was committed: it has nothing to publish");
     }
     refuse_page_wait(svc, id)?;
-    crate::lifecycle::publish_stopped(svc, &mut ticket, by).await?;
-    unblock(&mut ticket);
-    ticket.state = State::Checking;
-    ticket.self_reviewed = true;
-    let published = serde_json::json!({ "by": by, "from": from });
-    svc.store
-        .save_with_event(&mut ticket, None, "PUBLISH", &published)?;
+    let taken = crate::lifecycle::take_stopped(svc, &ticket).await?;
+    save_published(svc, &mut ticket, taken, by)?;
     // A label left behind must not stop a person from unblocking.
     crate::lifecycle::try_unlabel(svc, &ticket, BLOCKED_LABEL).await;
     svc.wake.notify_one();
     Ok(ticket)
+}
+
+/// Save a ticket that goes on to its publish step, with the run that goes on
+/// from the stopped agent step, `taken` as done.
+fn save_published(
+    svc: &Services,
+    ticket: &mut Ticket,
+    taken: Option<Box<crate::lifecycle::Taken>>,
+    by: &str,
+) -> Result<()> {
+    let published = serde_json::json!({ "by": by, "from": ticket.blocked_from });
+    unblock(ticket);
+    ticket.state = State::Checking;
+    ticket.self_reviewed = true;
+    if taken.is_some() {
+        // The agent did not say that this work is ready.
+        ticket.recheck = crate::ticket::Owed::Due;
+    }
+    svc.store.save_with(ticket, None, |t| {
+        if let Some(taken) = taken {
+            taken.save(svc, by)?;
+        }
+        svc.store.event(t.id, "PUBLISH", &published)
+    })
 }
 
 /// `name` when the daemon file defines a runtime by that name, or it names
@@ -895,8 +914,9 @@ pub async fn cancel(svc: &Services, id: i64) -> Result<Ticket> {
         bail!("ticket {id} is already {}", ticket.state);
     }
     let cancelled = serde_json::json!({ "by": "operator" });
-    svc.store.cancel(&mut ticket, &cancelled)?;
-    crate::lifecycle::sync_run(svc, &ticket)?;
+    svc.store.cancel(&mut ticket, &cancelled, |t| {
+        crate::lifecycle::sync_run(svc, t)
+    })?;
     svc.wake.notify_one();
     if crate::lifecycle::drop_unused_integration(svc, &mut ticket).await {
         // The cancel stands either way. A job that saved the ticket over it
