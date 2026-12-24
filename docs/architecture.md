@@ -950,7 +950,8 @@ project's Workflows tab, and a live monitor for each run.
 - One process; polling (60 seconds by default), no webhooks.
 - Each state transition is stored before its side effect, and side effects
   are idempotent, so a restart resumes where it stopped. Check results are
-  saved per commit, so a restart does not run again the checks that passed.
+  saved per commit, so neither a restart nor a review round that ends without
+  a new commit runs again the checks that passed.
 - A ticket row has a version that every save counts up. A save of a copy
   read at an older version fails with `Conflict` (`src/db.rs`) instead of
   undoing what someone else saved: a job that holds the ticket ends with

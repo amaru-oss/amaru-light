@@ -530,8 +530,9 @@ impl Job<'_> {
 
     /// Run the checks, unless the operator skipped them; on failure, resume
     /// the session to fix them. Each result is saved as it comes: a daemon
-    /// restarted in the middle does not run again the checks that passed on
-    /// the same commit, and sends a failure the agent was fixing back to it.
+    /// restarted in the middle, or a review round that ends without a commit,
+    /// does not run again the checks that passed on the same commit. A restart
+    /// also sends a failure the agent was fixing back to it.
     pub(super) async fn check(&mut self) -> Result<StepEnd> {
         let end = Box::pin(self.check_commit()).await?;
         if end == StepEnd::ChecksPassed {
@@ -561,7 +562,9 @@ impl Job<'_> {
         }
         self.log("checks passed");
         self.ticket.checks_skipped_by = None;
-        self.ticket.checks = None;
+        // Kept, so that a review round without a new commit does not run them
+        // again.
+        self.ticket.checks = Some(progress);
         Ok(StepEnd::ChecksPassed)
     }
 
@@ -618,7 +621,11 @@ impl Job<'_> {
         ));
         self.event("CHECK_FAILED", &serde_json::to_value(&failure)?)?;
         let Some(failure) = self.rerun(failure).await? else {
-            self.ticket.checks = None;
+            // The ones before it had passed, and it passed now with the rest.
+            for check in &self.project.checks {
+                progress.pass(check);
+            }
+            self.ticket.checks = Some(progress);
             return Ok(StepEnd::ChecksPassed);
         };
         self.ticket.fix_rounds += 1;

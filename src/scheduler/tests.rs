@@ -653,7 +653,7 @@ async fn a_failed_check_that_ran_elsewhere_is_fixed_on_a_worker_slot() {
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
     let ticket = open(&fake, 1).unwrap();
     assert_eq!(ticket.fix_rounds, 1);
-    assert!(ticket.checks.is_none());
+    assert_eq!(ticket.checks.unwrap().passed.len(), 1);
     assert_eq!(fake.prompts().len(), 2);
 }
 

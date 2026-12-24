@@ -18,9 +18,9 @@ pub struct Failure {
     pub output: String,
 }
 
-/// How far the checks of one commit got. The ticket keeps it while the
-/// checks run, so a daemon restarted in the middle of them goes on where
-/// they were: the checks that passed on the commit do not run again, and a
+/// How far the checks of one commit got. The ticket keeps it, so a review
+/// round that ends without a commit does not run them again, and a daemon
+/// restarted in the middle of them goes on where they were: the checks that passed on the commit do not run again, and a
 /// failure the agent was fixing goes back to the agent.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Progress {
