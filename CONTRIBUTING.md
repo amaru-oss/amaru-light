@@ -29,7 +29,7 @@ Node.js 22 or later, and Podman or Docker for the image checks.
 make install        # the web page, then target/release/amaru, amaru-guard and amaru-bot
 make check          # cargo fmt --check, clippy -D warnings, cargo test
 make itest          # amaru serve end to end against simhub (needs gh)
-make web-check      # the web page: type check, lint, format check, tests, build
+make web-check      # the web page: type check, lint, unused code, format check, tests, build
 ```
 
 `make check`, `make web-check` and `make itest` (the end-to-end scenarios)

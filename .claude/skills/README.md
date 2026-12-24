@@ -77,7 +77,7 @@ These are skills for agents that *develop* Amaru Light. They are not the
 | Skill | Use when | Composes |
 | --- | --- | --- |
 | [debug-issue](debug-issue/SKILL.md) | Any bug with an unknown cause | debug-agent-execution, recover-workflow-run |
-| [review-architecture](review-architecture/SKILL.md) | Before building a new module, table, step kind, contract field or boundary | — |
+| [review-architecture](review-architecture/SKILL.md) | Before building anything listed in `AGENTS.md`, "Before you build", or a new boundary | — |
 | [review-code](review-code/SKILL.md) | Reviewing a diff or pull request | — |
 | [improve-observability](improve-observability/SKILL.md) | Hard-to-explain stops, waits or decisions; events for a new feature | — |
 | [document-feature](document-feature/SKILL.md) | Docs, examples or skills no longer match the code | — |

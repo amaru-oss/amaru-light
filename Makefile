@@ -18,7 +18,7 @@ help:
 	@echo "  make image-check             build the base image and smoke-test it"
 	@echo "  make check                   format check, lint and test (Rust)"
 	@echo "  make itest                   amaru serve end to end against a stand-in GitHub and agent (needs gh)"
-	@echo "  make web-check               type check, lint, format check, test and build the page"
+	@echo "  make web-check               type check, lint, unused code, format check, test and build the page"
 	@echo "  make doctor CONFIG=...       check the tools and credentials"
 	@echo "  make serve CONFIG=...        run the daemon"
 	@echo "  make status CONFIG=...       list recent tickets"
@@ -33,7 +33,7 @@ web-dev:
 
 ## Run every web quality gate that CI runs.
 web-check:
-	cd web && npm ci && npm run typecheck && npm run lint && npm run format:check && npm test && npm run build
+	cd web && npm ci && npm run typecheck && npm run lint && npm run unused && npm run format:check && npm test && npm run build
 
 ## Screenshots of the checked-out commit's web page, with made-up data;
 ## PR=n takes a pull request's head, REF=rev another commit.

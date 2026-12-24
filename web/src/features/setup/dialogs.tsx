@@ -11,19 +11,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input, Textarea } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
 import { Field } from '@/features/agents/field'
 import { useSetSecret } from '@/lib/api/config-queries'
 import type { Driver } from '@/lib/api/types'
-import { isSecretName, UNATTENDED, type RuntimeForm } from '@/lib/setup'
+import { isSecretName } from '@/lib/setup'
 
 /** A dialog with a form: its submit button shows progress and the daemon's refusal. */
 function FormDialog({
@@ -88,85 +81,6 @@ export const DRIVERS: { value: Driver; label: string }[] = [
   { value: 'opencode', label: 'OpenCode' },
   { value: 'bob', label: 'IBM Bob' },
 ]
-
-/** The fields of a runtime; the name only when it is new. */
-export function RuntimeFields({
-  value,
-  onChange,
-  withName,
-}: {
-  value: RuntimeForm
-  onChange: (next: RuntimeForm) => void
-  withName: boolean
-}) {
-  const set = (key: Exclude<keyof RuntimeForm, 'endpoint'>) => (v: string) =>
-    onChange({ ...value, [key]: v })
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-4 sm:flex-row">
-        {withName ? (
-          <Field id="runtime-name" label="Name" hint="Projects and profiles use it.">
-            <Input
-              id="runtime-name"
-              value={value.name}
-              autoComplete="off"
-              onChange={(e) => set('name')(e.target.value)}
-            />
-          </Field>
-        ) : null}
-        <Field id="runtime-driver" label="CLI">
-          <Select
-            value={value.driver}
-            onValueChange={(d) =>
-              onChange({ ...value, driver: d as Driver, args: UNATTENDED[d as Driver].join('\n') })
-            }
-          >
-            <SelectTrigger id="runtime-driver" aria-label="CLI">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {DRIVERS.map((d) => (
-                <SelectItem key={d.value} value={d.value}>
-                  {d.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-      </div>
-      <Field id="runtime-command" label="Command" hint="Leave blank for the usual one.">
-        <Input
-          id="runtime-command"
-          value={value.command}
-          placeholder={value.driver}
-          onChange={(e) => set('command')(e.target.value)}
-        />
-      </Field>
-      <Field id="runtime-args" label="Arguments" hint="One per line.">
-        <Textarea
-          id="runtime-args"
-          rows={2}
-          className="font-mono"
-          value={value.args}
-          onChange={(e) => set('args')(e.target.value)}
-        />
-      </Field>
-      <Field
-        id="runtime-env"
-        label="Environment"
-        hint="NAME=value per line. Put keys in Secrets, not here."
-      >
-        <Textarea
-          id="runtime-env"
-          rows={2}
-          className="font-mono"
-          value={value.env}
-          onChange={(e) => set('env')(e.target.value)}
-        />
-      </Field>
-    </div>
-  )
-}
 
 /** Set a secret; the value is never shown again. */
 export function SecretDialog({

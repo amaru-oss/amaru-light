@@ -155,7 +155,7 @@ reads them.
 
 ```sh
 make check          # cargo fmt --check, clippy -D warnings, cargo test
-make web-check      # the web page: type check, lint, format check, tests, build
+make web-check      # the web page: type check, lint, unused code, format check, tests, build
 make image-check    # build the base image and smoke-test it (podman or docker)
 ```
 
