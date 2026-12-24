@@ -964,7 +964,7 @@ async fn filters_tickets_by_goal_and_names_it() {
         .map(|t| t["goal"].clone())
         .collect();
     assert_eq!(goals.len(), 3);
-    assert!(goals.contains(&serde_json::json!("analyze")), "{goals:?}");
+    assert!(goals.contains(&json!("analyze")), "{goals:?}");
 }
 
 #[tokio::test]

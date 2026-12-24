@@ -93,7 +93,7 @@ fn steps(fake: &Fake, run: &Run) -> Vec<(String, StepStatus)> {
     steps.into_iter().map(|s| (s.node, s.status)).collect()
 }
 
-fn open_request(fake: &Fake, run: &Run) -> crate::workflow::records::Intervention {
+fn open_request(fake: &Fake, run: &Run) -> Intervention {
     let mut open = fake
         .svc
         .store
@@ -686,7 +686,7 @@ fn approval_beside_b() -> Value {
 
 /// Drive the ticket, blocking it on an error as the scheduler does.
 async fn drive_or_fail(fake: &Fake, ticket: Ticket) -> Ticket {
-    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
     if let Err(e) = job.drive().await {
         job.fail(&e).await.unwrap();
     }
@@ -917,7 +917,7 @@ async fn blocked_meanwhile(fake: &Fake, flow: &Value, person: impl AsyncFnOnce(T
     map(fake, "", &id);
     let ticket = fake.claim(1).await;
     let ticket_id = ticket.id;
-    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
     let person = while_the_job_labels(fake, ticket_id, person);
     let (driven, ()) = tokio::join!(Box::pin(job.drive()), person);
     driven.unwrap();
@@ -1210,7 +1210,7 @@ async fn run_checks_stops_an_analyze_ticket_after_the_fix_budget() {
     let mut ticket = fake.claim(1).await;
     ticket.set_analyze();
     fake.svc.store.save(&mut ticket).unwrap();
-    super::start(&fake.svc, ticket.id, &id, 1).unwrap();
+    start(&fake.svc, ticket.id, &id, 1).unwrap();
 
     let drive = fake.drive(ticket);
     let ticket = tokio::time::timeout(std::time::Duration::from_secs(60), drive)
@@ -1687,7 +1687,7 @@ async fn a_delivered_guidance_turn_always_owes_the_checks() {
     ticket.state = State::Publishing;
     // The guidance turn itself records it, whatever its caller read before;
     // the daemon stops right after the turn.
-    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
     assert!(Box::pin(job.guide("")).await.unwrap());
     drop(job);
     assert!(fake.svc.store.pending_guidance(id).unwrap().is_empty());
@@ -1702,12 +1702,12 @@ async fn a_restart_after_a_catch_up_checks_the_branch_before_the_push() {
     let id = ticket.id;
     fake.push_commit("fix-branch", "other.txt", "theirs\n")
         .await;
-    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
     let end = Box::pin(job.publish()).await.unwrap();
     assert_eq!(end, StepEnd::Changed);
     // The daemon stops here: only what was saved survives.
     drop(job);
-    let mut job = crate::lifecycle::Job::new(&fake.svc, stored(&fake, id), None).unwrap();
+    let mut job = Job::new(&fake.svc, stored(&fake, id), None).unwrap();
     let exec = publish_exec(&fake, &mut job).await;
     assert!(matches!(exec, Exec::Ended(_)), "the publish step ends");
     let ticket = job.into_ticket();
@@ -1739,7 +1739,7 @@ async fn a_self_review_whose_findings_were_not_addressed_runs_again() {
     std::fs::write(agent.join("fail-address"), "").unwrap();
     let ticket = fake.claim(1).await;
     let id = ticket.id;
-    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
     Box::pin(job.drive()).await.unwrap_err();
     drop(job);
     let ticket = stored(&fake, id);

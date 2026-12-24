@@ -60,7 +60,7 @@ impl State {
 
     /// The daemon has work to do on the ticket: a job runs it, on a worker
     /// slot or not (see [`State::needs_worker`] and
-    /// [`crate::settings::ProjectSettings::ticket_uses_worker`]).
+    /// [`ProjectSettings::ticket_uses_worker`]).
     pub const fn needs_slot(self) -> bool {
         matches!(
             self,
@@ -82,7 +82,7 @@ impl State {
     /// per ticket at the same time, but not when every check is remote,
     /// since waiting on CI costs this machine nothing; a failed check takes
     /// one for the agent's fix either way. See
-    /// [`crate::settings::ProjectSettings::ticket_uses_worker`].
+    /// [`ProjectSettings::ticket_uses_worker`].
     pub const fn needs_worker(self) -> bool {
         self.needs_slot() && !matches!(self, Self::Checking)
     }

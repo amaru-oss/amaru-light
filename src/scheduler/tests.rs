@@ -71,7 +71,7 @@ async fn reload_settles_tickets_claimed_before_kinds() {
     fake.svc.store.unsettle_kinds().unwrap();
     let before = fake.svc.store.get(ticket.id).unwrap().unwrap();
     assert_eq!(before.kind, Kind::GitHub);
-    let live = crate::live::Live::new(Services::clone(&fake.svc));
+    let live = Live::new(Services::clone(&fake.svc));
     let svc = live.reload().unwrap();
     let settled = svc.store.get(ticket.id).unwrap().unwrap();
     assert_eq!(settled.kind, Kind::External("org/lib".into()));

@@ -308,7 +308,7 @@ fn stop_on_signal(stop: watch::Sender<bool>) -> Result<()> {
     Ok(())
 }
 
-fn start_cron(live: Arc<amaru_light::live::Live>, stop: watch::Receiver<bool>) {
+fn start_cron(live: Arc<Live>, stop: watch::Receiver<bool>) {
     tokio::spawn(async move {
         amaru_light::cron::run(live, stop).await;
     });

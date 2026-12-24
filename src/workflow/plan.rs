@@ -354,7 +354,7 @@ fn number_to_cel(n: &serde_json::Number) -> cel::Value {
 /// Convert a JSON value to a CEL value, recursing into arrays and objects so
 /// nested numbers get [`number_to_cel`]'s typing rather than `cel::to_value`'s
 /// uint-only integers.
-fn json_to_cel(v: &serde_json::Value) -> cel::Value {
+fn json_to_cel(v: &Value) -> cel::Value {
     use serde_json::Value;
     match v {
         Value::Null => cel::Value::Null,
@@ -759,7 +759,7 @@ const fn ends_as(result: TerminalResult) -> RunStatus {
 }
 
 /// Whether a step this advance creates was cancelled in the meantime.
-fn pick_new(c: &crate::workflow::plan::NewStep, steps: &[Step]) -> bool {
+fn pick_new(c: &NewStep, steps: &[Step]) -> bool {
     steps.iter().any(|s| {
         s.id == NEW && s.node == c.node && s.visit == c.visit && s.status == StepStatus::Cancelled
     })

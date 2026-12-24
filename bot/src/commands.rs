@@ -708,7 +708,7 @@ pub fn init(ctx: &Session) -> Result<()> {
     Ok(())
 }
 
-fn create_private(path: &std::path::Path) -> Result<std::fs::File> {
+fn create_private(path: &Path) -> Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .write(true)

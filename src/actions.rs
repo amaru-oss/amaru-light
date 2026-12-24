@@ -1300,7 +1300,7 @@ mod tests {
         );
     }
 
-    fn drain_wake_ids(svc: &crate::lifecycle::Services) -> Vec<i64> {
+    fn drain_wake_ids(svc: &Services) -> Vec<i64> {
         svc.wake_ids
             .lock()
             .map(|mut ids| std::mem::take(&mut *ids))

@@ -163,7 +163,7 @@ fn bob_keeps_the_gateway_in_its_own_settings_with_env_references() {
         out.home_files,
         [(
             ".bob/settings/mcp.json".to_owned(),
-            serde_json::json!({ "mcpServers": { "wanaku": {
+            json!({ "mcpServers": { "wanaku": {
                 "url": "https://mcp.example.test/mcp",
                 "headers": { "X-Plain": "a", "X-Team": "${env:TEAM}" },
             } } }),

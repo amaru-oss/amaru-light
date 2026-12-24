@@ -288,7 +288,7 @@ impl Scheduler {
             self.svc().store.event(
                 id,
                 "WAITING_FOR_SIGN_IN",
-                &serde_json::json!({ "error": format!("{error:#}") }),
+                &json!({ "error": format!("{error:#}") }),
             )?;
             return Err(error.context("the agent is not signed in; the ticket waits for it"));
         }
@@ -324,7 +324,7 @@ impl Scheduler {
         self.svc().store.event(
             id,
             "ERROR",
-            &serde_json::json!({ "error": format!("{error:#}"), "count": count, "retry_in_secs": retry_in }),
+            &json!({ "error": format!("{error:#}"), "count": count, "retry_in_secs": retry_in }),
         )?;
         if let (Some(pause), Some(ticket)) = (pause, self.svc().store.get(id)?) {
             log(&format!(
