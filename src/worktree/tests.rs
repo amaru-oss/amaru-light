@@ -429,6 +429,22 @@ async fn commit_everything(ws: &Workspace, wt: &Path, message: &str) -> bool {
     leftovers.committed
 }
 
+#[tokio::test]
+async fn clones_again_over_what_a_failed_clone_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = remotes(dir.path()).await;
+    let ws = Workspace::new(&dir.path().join("state")).with_url_base(&base);
+    let target = Target {
+        upstream: "me/app".into(),
+        fork: None,
+    };
+    let mirror = ws.mirror("me/app");
+    std::fs::create_dir_all(mirror.join("state/repos")).unwrap();
+    ws.sync(&target).await.unwrap();
+    assert!(mirror.join("README").is_file());
+    assert!(!mirror.join("state").exists());
+}
+
 async fn new_branch(ws: &Workspace, target: &Target) -> PathBuf {
     let branch = "amaru/1-fix";
     ws.create(target, branch, "upstream/main").await.unwrap()
@@ -847,6 +863,29 @@ async fn names_a_parent_that_conflicts_with_the_base_alone() {
         .await
         .unwrap();
     assert_eq!(merged, Merged::Conflict(vec![1]));
+}
+
+/// Git creates `.git` at the start of a clone: a second job waits for the end.
+#[tokio::test]
+async fn waits_for_a_clone_that_is_still_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = remotes(dir.path()).await;
+    let ws = Workspace::new(&dir.path().join("state")).with_url_base(&base);
+    let target = Target {
+        upstream: "me/app".into(),
+        fork: None,
+    };
+    let running = ws.cloning.lock().await;
+    git(
+        dir.path(),
+        &["init", "-q", &ws.mirror("me/app").display().to_string()],
+    )
+    .await
+    .unwrap();
+    let wait = std::time::Duration::from_millis(500);
+    assert!(tokio::time::timeout(wait, ws.sync(&target)).await.is_err());
+    drop(running);
+    ws.sync(&target).await.unwrap();
 }
 
 /// A file's name is not a pattern that takes other files with it.
