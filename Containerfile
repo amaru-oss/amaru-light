@@ -24,6 +24,9 @@ COPY bot/ bot/
 COPY simhub/ simhub/
 COPY prompts/ prompts/
 COPY --from=web /web/dist web/dist
+# The commit the image is built from, which `amaru --version` and the web page
+# show; none when the build does not say.
+ARG AMARU_REVISION=
 # amaru-guard links a prebuilt ONNX Runtime that the build downloads.
 RUN cargo build --release --locked -p amaru-light -p amaru-guard
 

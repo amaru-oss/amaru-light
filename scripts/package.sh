@@ -5,6 +5,9 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 CARGO=${CARGO:-cargo}
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+# The commit `amaru --version` and the web page show.
+AMARU_REVISION=${AMARU_REVISION:-$(git rev-parse HEAD 2>/dev/null || true)}
+export AMARU_REVISION
 target_dir=${CARGO_TARGET_DIR:-target}
 # The daemon embeds the web page; a bundle without it would serve only a note.
 if [ ! -f web/dist/index.html ]; then
