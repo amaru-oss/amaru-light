@@ -891,6 +891,8 @@ pub async fn retry(svc: &Services, id: i64) -> Result<Ticket> {
             ticket.state = taken_up_in(svc, &ticket).await?;
             ticket.blocked_from = None;
             ticket.reason = None;
+            // What the cancelled round did not get to is offered again.
+            ticket.addressing_feedback.clear();
             let retried = serde_json::json!({ "from": "CANCELLED", "to": ticket.state });
             svc.store
                 .save_with_event(&mut ticket, None, "RETRIED", &retried)?;

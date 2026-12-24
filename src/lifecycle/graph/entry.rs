@@ -24,6 +24,7 @@ use serde_json::json;
 /// What the runs before the new one did; nothing for a ticket's first run.
 #[derive(Default)]
 struct Past {
+    /// Without those that take no time.
     steps: Vec<PastStep>,
     /// The graphs of their workflow versions.
     graphs: Vec<Graph>,
@@ -65,6 +66,16 @@ fn only(graph: &Graph, fits: impl Fn(SystemAction) -> bool) -> Option<&str> {
 }
 
 impl Past {
+    /// Where a new run starts: the step for the ticket's `state`, or the wait for
+    /// the review when only that lies before an answer the workflow asks for
+    /// between the two. The next poll then brings what there is to address.
+    fn start<'g>(&self, graph: &'g Graph, state: State, rechecks: bool) -> Option<&'g str> {
+        self.entry(graph, state, rechecks).or_else(|| {
+            let addresses = state == State::AddressingReview;
+            addresses.then(|| self.entry(graph, State::AwaitingReview, false))?
+        })
+    }
+
     /// The step of `graph` that does what a ticket in `state` has to do next,
     /// when the earlier runs came that far. None starts the workflow from its
     /// first step: a ticket that is being implemented needs what the steps
@@ -103,10 +114,14 @@ impl Past {
     /// answered, and no step that a changed graph puts before it. A run that
     /// `came` to `id` in this same graph took a way there that needed no other
     /// answer. One that a review round asks for again counts only when the run
-    /// stopped right at `id`.
+    /// stopped right at `id`, or right after `id` when that is the review wait:
+    /// whatever follows it is asked again.
     fn passed_what_is_before(&self, graph: &Graph, id: &str, came: bool) -> bool {
         let same = self.graphs.iter().all(|old| old == graph);
-        if same && self.steps.last().is_some_and(|s| s.node == id) {
+        let is_id = |s: &PastStep| s.node == id;
+        let waited = |s: &PastStep| is_id(s) && s.action == Some(SystemAction::AwaitReview);
+        let finished = self.steps.iter().rfind(|s| s.done);
+        if same && (self.steps.last().is_some_and(is_id) || finished.is_some_and(waited)) {
             return true;
         }
         let ran = |n: &Node| self.steps.iter().any(|s| s.done && s.node == n.id);
@@ -122,10 +137,11 @@ impl Past {
 
 /// Where a cancelled ticket stopped, as the run cancelled with it recorded it:
 /// the state of the system step that was not done, or of the review it waited
-/// for. None when a new run cannot go on there: no run was cancelled with the
+/// for. A person asked about what a review brought is asked again after that
+/// review. None when a new run cannot go on there: no run was cancelled with the
 /// ticket, it stopped at a step that needs what came before it (any that has an
-/// agent work on the issue, a human step, `post_analysis`), or this build cannot
-/// read the run's workflow.
+/// agent work on the issue, any other human step, `post_analysis`), or this build
+/// cannot read the run's workflow.
 pub fn stopped_in(svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
     let query = RunQuery {
         ticket: Some(ticket.id),
@@ -152,6 +168,14 @@ fn stopped_at<'g>(graph: &'g Graph, steps: &[StepRun]) -> Option<&'g Node> {
         .iter()
         .filter(|s| s.status == StepStatus::Cancelled || closed_review(graph, s))
         .max_by_key(|s| s.id)?;
+    if matches!(graph.node(&stopped.node)?.kind, NodeKind::Human(_)) {
+        let earlier = |s: &&StepRun| {
+            s.id < stopped.id && graph.node(&s.node).is_some_and(|n| !n.kind.is_instant())
+        };
+        let before = steps.iter().filter(earlier).max_by_key(|s| s.id)?;
+        let reviewed = action(graph, &before.node) == Some(SystemAction::AwaitReview);
+        return graph.node(&before.node).filter(|_| reviewed);
+    }
     match action(graph, &stopped.node)? {
         SystemAction::Plan
         | SystemAction::Implement
@@ -209,7 +233,11 @@ impl Job<'_> {
             };
             let steps = self.svc.store.steps(run.id)?;
             let midway = steps.first().is_some_and(|s| s.node != graph.start);
-            let steps = steps.into_iter().map(|s| PastStep {
+            let takes_time = |s: &StepRun| {
+                let node = graph.node(&s.node);
+                node.is_none_or(|n| !n.kind.is_instant())
+            };
+            let steps = steps.into_iter().filter(takes_time).map(|s| PastStep {
                 action: action(&graph, &s.node),
                 done: s.status == StepStatus::Done,
                 node: s.node,
@@ -244,7 +272,7 @@ impl Job<'_> {
         let past = self.past(last)?;
         let (state, rechecks) = (self.ticket.state, self.ticket.recheck.is_due());
         let at = |graph: &Graph| {
-            let step = past.as_ref()?.entry(graph, state, rechecks);
+            let step = past.as_ref()?.start(graph, state, rechecks);
             step.map(str::to_owned)
         };
         let before = (self.ticket.version, self.ticket.partial_in);
