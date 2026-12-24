@@ -705,6 +705,7 @@ async fn a_ticket_blocked_by_an_error_unblocks_while_an_approval_waits() {
     assert!(ticket.reason.clone().unwrap().contains("API overloaded"));
     let run = last_run(&fake, &ticket);
     assert_eq!(open_request(&fake, &run).kind, InterventionKind::Approval);
+    assert!(steps(&fake, &run).contains(&("b".into(), StepStatus::Pending)));
     // The error blocked it, not the approval: unblocking retries `b`.
     std::fs::remove_file(&fail).unwrap();
     let ticket = actions::resume(&fake.svc, ticket.id).await.unwrap();
