@@ -87,21 +87,17 @@ fn active_state(svc: &Services, ticket: &Ticket, run: &Active<'_>) -> Result<Opt
     Ok((!run.open.is_empty()).then_some(State::Blocked))
 }
 
-/// The state a run that ended leaves its ticket in.
-fn ended_state(svc: &Services, run: &Run) -> Result<Option<State>> {
-    Ok(match run.status {
+/// The state a run that ended with `status` leaves its ticket in; none while it
+/// is active. A run that failed, or that a person ended by rejecting a step,
+/// stops the ticket for a person.
+pub(super) const fn left_by(status: RunStatus, rejected: bool) -> Option<State> {
+    match status {
         RunStatus::Succeeded => Some(State::Done),
         RunStatus::Failed => Some(State::Blocked),
-        RunStatus::Cancelled => {
-            let rejected = human::ending(svc, run)?.is_some_and(|e| e.rejected);
-            Some(if rejected {
-                State::Blocked
-            } else {
-                State::Cancelled
-            })
-        }
+        RunStatus::Cancelled if rejected => Some(State::Blocked),
+        RunStatus::Cancelled => Some(State::Cancelled),
         RunStatus::Running | RunStatus::Suspended => None,
-    })
+    }
 }
 
 /// The ticket's active run, else its newest one.
@@ -127,7 +123,7 @@ fn run_state(svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
         return Ok(None);
     };
     if !run.status.is_active() {
-        return ended_state(svc, &run);
+        return Ok(left_by(run.status, human::rejected(svc, &run)?));
     }
     // The run knows whether it has open requests; most idle ones have none.
     let open = if run.waiting {

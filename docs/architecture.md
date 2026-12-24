@@ -910,13 +910,15 @@ at publish rather than failing a run into the default branch.
   the run is cancelled and the ticket stays blocked, with the rejection
   and its comment as the reason. Unblocking or guiding it then starts a
   new run of the workflow: the person's "no" is never asked again on the
-  same run, and the workflow does not start over by itself. More
-  generally, a run that ends without success while no job runs it (an
-  answer that leads to an end step, or a rejection) is settled by the next
-  job as `end_ticket` would settle it (blocked, or cancelled for a
-  `cancelled` end step) before any new run starts. Such an end is marked
-  `pending` in its `RUN_FINISHED` event, and the stop events after it say
-  whether the ticket has stopped for it since.
+  same run, and the workflow does not start over by itself.
+  A run ends together with its ticket, in one save (`Job::end_ticket`):
+  done, cancelled for a `cancelled` end step, or blocked when the run
+  failed. Only two others end one, in the save of the ticket as well: what
+  happened outside it (`end_review`: a merge, a closed pull request or
+  issue, a cancel) and the rejection of a step while the ticket is blocked.
+  Any other answer that leads to the end of the workflow leaves the
+  answered step ready to run, with its outcome: nothing else follows on the
+  run, and the ticket's job settles that step first.
   Non-essential questions are posted on the issue and the run goes on.
 
 The web page draws a workflow with React Flow: a designer under the

@@ -142,15 +142,104 @@ async fn publishing_that_fails_midway_changes_nothing() {
 }
 
 #[tokio::test]
-async fn a_run_whose_request_was_answered_meanwhile_is_not_suspended() {
+async fn a_ticket_is_not_blocked_for_a_request_answered_meanwhile() {
     let fake = Fake::new("").await;
     let (ticket, id) = waits_for_approval(&fake).await;
     let request = fake.svc.store.intervention(id).unwrap().unwrap();
     answer(&fake.svc, id, &json!({ "approved": true }), "me")
         .await
         .unwrap();
-    suspend_for(&fake.svc, &request).unwrap();
+    let refused = suspend_for(&fake.svc, &request).unwrap_err();
+    assert!(refused.is::<crate::db::Conflict>(), "{refused:#}");
     assert_eq!(last_run(&fake, &ticket).status, RunStatus::Running);
+}
+
+/// A daemon that stops between the two would start the workflow over.
+#[tokio::test]
+async fn a_run_does_not_end_without_its_ticket() {
+    for (result, state) in [
+        ("success", State::Done),
+        ("failure", State::Blocked),
+        ("cancelled", State::Cancelled),
+    ] {
+        let fake = Fake::new("").await;
+        let flow = json!({
+            "start": "a",
+            "nodes": [agent("a", &json!({})), end("stop", result)],
+            "edges": [edge("a", "stop")]
+        });
+        let id = publish(&fake, &flow);
+        map(&fake, "", &id);
+        // The last thing written.
+        break_write(
+            &fake,
+            "INSERT ON events WHEN NEW.kind = 'STATE' AND NEW.payload NOT LIKE '%\"to\":\"PREPARING\"%' \
+             AND NEW.payload NOT LIKE '%\"to\":\"IMPLEMENTING\"%'",
+        );
+        let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+        job.drive().await.unwrap_err();
+        let ticket = stored(&fake, job.into_ticket().id);
+        assert_eq!(ticket.state, State::Implementing);
+        assert!(last_run(&fake, &ticket).status.is_active(), "{result}");
+
+        mend(&fake);
+        let ticket = fake.drive(ticket).await;
+        assert_eq!(ticket.state, state, "{:?}", ticket.reason);
+        assert_eq!(runs(&fake, &ticket).len(), 1, "{result}");
+    }
+}
+
+/// The answer leads to the end of the workflow. The run waits for the job that
+/// ends it with its ticket.
+#[tokio::test]
+async fn an_answer_that_ends_the_run_leaves_the_end_to_the_job() {
+    let fake = Fake::new("").await;
+    let ticket = run_flow(&fake, &chain(vec![approval("approve")])).await;
+    let request = open_request(&fake, &last_run(&fake, &ticket)).id;
+    answer(&fake.svc, request, &json!({ "approved": true }), "me")
+        .await
+        .unwrap();
+    let ticket = stored(&fake, ticket.id);
+    assert_eq!(ticket.state, State::Implementing);
+    let run = last_run(&fake, &ticket);
+    assert!(run.status.is_active());
+    fake.agrees(&ticket);
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::Done);
+    fake.agrees(&ticket);
+    assert_eq!(last_run(&fake, &ticket).status, RunStatus::Succeeded);
+}
+
+/// The other branch reaches a join that takes any of them before a job ends the
+/// run: the "no" still counts.
+#[tokio::test]
+async fn a_rejection_is_not_lost_to_a_branch_that_arrives_first() {
+    let fake = Fake::new("").await;
+    let flow = json!({
+        "start": "f",
+        "nodes": [{"id": "f", "name": "f", "kind": "fork"}, approval("one"), approval("two"),
+                  {"id": "j", "name": "j", "kind": "join", "policy": "any"},
+                  agent("b", &json!({})), end("done", "success")],
+        "edges": [edge("f", "one"), edge("f", "two"), edge("one", "j"), edge("two", "j"),
+                  edge("j", "b"), edge("b", "done")]
+    });
+    let mut ticket = run_flow(&fake, &flow).await;
+    let run = last_run(&fake, &ticket);
+    fake.unblock(&mut ticket);
+    let store = &fake.svc.store;
+    let open = store.interventions(None, Some(run.id), true).unwrap();
+    for (request, approved) in open.iter().zip([false, true]) {
+        let response = json!({ "approved": approved });
+        answer(&fake.svc, request.id, &response, "me")
+            .await
+            .unwrap();
+    }
+    let ticket = fake.drive(stored(&fake, ticket.id)).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.clone().unwrap();
+    assert!(reason.contains("rejected"), "{reason}");
+    assert_eq!(last_run(&fake, &ticket).status, RunStatus::Cancelled);
+    assert!(fake.prompts().is_empty(), "agent `b` ran");
 }
 
 #[tokio::test]

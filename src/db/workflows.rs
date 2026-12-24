@@ -657,14 +657,25 @@ fn apply(c: &Connection, run: i64, adv: &Advance) -> Result<()> {
         None => RunStatus::Running,
     };
     let why = adv.finish.as_ref().and_then(|(_, w)| w.as_deref());
-    set_status(c, run, status, why)?;
-    if !status.is_active() {
-        c.execute(
-            "UPDATE interventions SET status = 'cancelled' WHERE run_id = ?1 AND status = 'open'",
-            [run],
-        )?;
+    if status.is_active() {
+        set_status(c, run, status, why)
+    } else {
+        end(c, run, status, why)
     }
-    Ok(())
+}
+
+/// End a run: its active steps are cancelled and its open interventions closed.
+fn end(c: &Connection, run: i64, status: RunStatus, why: Option<&str>) -> Result<()> {
+    c.execute(
+        "UPDATE step_runs SET status = 'cancelled', finished_at = ?2
+         WHERE run_id = ?1 AND status IN ('pending', 'running', 'waiting')",
+        params![run, now()],
+    )?;
+    c.execute(
+        "UPDATE interventions SET status = 'cancelled' WHERE run_id = ?1 AND status = 'open'",
+        [run],
+    )?;
+    set_status(c, run, status, why)
 }
 
 fn write_step(c: &Connection, id: i64, status: StepStatus, outcome: &Outcome) -> Result<()> {
@@ -751,6 +762,19 @@ impl Store {
         row.map(step_of).transpose()
     }
 
+    /// Leave a waiting step to the job that runs its ticket, with the outcome a
+    /// person gave it: that ends the run, and the ticket stops in the same save.
+    pub fn leave_to_job(&self, step: i64, outcome: &Outcome) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE step_runs SET status = 'pending', outcome = ?2
+                 WHERE id = ?1 AND status = 'waiting'",
+                params![step, json(outcome)?],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Mark a pending step running; false when it is no longer pending.
     pub fn begin_step(&self, id: i64, agent: Option<&str>) -> Result<bool> {
         self.with(|c| {
@@ -823,20 +847,7 @@ impl Store {
     /// End a run with `status`: its active steps are cancelled and its open
     /// interventions closed.
     pub fn end_run(&self, run: i64, status: RunStatus, why: Option<&str>) -> Result<()> {
-        self.write(|tx| {
-            tx.execute(
-                "UPDATE step_runs SET status = 'cancelled', finished_at = ?2
-                 WHERE run_id = ?1 AND status IN ('pending', 'running', 'waiting')",
-                params![run, now()],
-            )?;
-            tx.execute(
-                "UPDATE interventions SET status = 'cancelled'
-                 WHERE run_id = ?1 AND status = 'open'",
-                [run],
-            )?;
-            set_status(tx, run, status, why)?;
-            Ok(())
-        })
+        self.write(|tx| end(tx, run, status, why))
     }
 
     /// Add an event of a ticket that belongs to a run and maybe a step.

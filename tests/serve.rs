@@ -3527,6 +3527,10 @@ async fn a_cancelled_issue_is_claimed_again_when_its_label_comes_back() {
     world.start();
     let labels = || world.hub.item("me/app", number).unwrap().labels;
     let first = world.wait_for(number, "BLOCKED").await;
+    // The ticket is saved as blocked before its issue says so.
+    world
+        .until("the issue is labelled", |_| labels().len() == 2)
+        .await;
     let path = format!("/api/tickets/{}/cancel", first["id"]);
     let (status, cancelled) = call(&world, "POST", &path, &json!({})).await;
     assert_eq!(status, 200, "{cancelled}");

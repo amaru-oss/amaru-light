@@ -571,19 +571,19 @@ impl<'a> Job<'a> {
     /// Run steps until the ticket waits for a review, a human, or is done.
     pub async fn drive(&mut self) -> Result<()> {
         match Box::pin(self.run_steps()).await {
-            Err(e) if e.is::<Conflict>() => Box::pin(self.give_way(&e)).await,
+            Err(e) if e.is::<Conflict>() => Box::pin(self.give_way(&format!("{e:#}"))).await,
             other => other,
         }
     }
 
     /// Someone else saved the ticket while the job held it. Only an operator
     /// changes a ticket a job holds: they cancelled it, and maybe retried it
-    /// since. Their state stands, but the job's copy keeps what the job did
+    /// since, or answered what it had just stopped for. Their state stands, but the job's copy keeps what the job did
     /// that the stored one lacks, such as a pull request it opened or an
     /// agent session. The job then ends; the scheduler starts it again if
     /// the ticket still needs work.
-    async fn give_way(&mut self, conflict: &anyhow::Error) -> Result<()> {
-        self.log(&format!("{conflict:#}; stopping to let that change stand"));
+    async fn give_way(&mut self, why: &str) -> Result<()> {
+        self.log(&format!("{why}; stopping to let that change stand"));
         let stored = self
             .svc
             .store
@@ -592,11 +592,11 @@ impl<'a> Job<'a> {
         if stored.state == State::Cancelled {
             return Box::pin(self.end_cancelled()).await;
         }
-        // Retrying a cancelled ticket sets these three; nothing else does.
         self.ticket.version = stored.version;
         self.ticket.state = stored.state;
         self.ticket.reason = stored.reason;
         self.ticket.blocked_from = stored.blocked_from;
+        self.ticket.blocked_at = stored.blocked_at;
         self.save()
     }
 
@@ -728,12 +728,12 @@ impl<'a> Job<'a> {
     }
 
     async fn block(&mut self, reason: &str) -> Result<()> {
-        let why = Why {
-            reason,
-            answer: Answer::Anywhere,
-            request: None,
-        };
-        self.block_for(&why).await
+        self.block_for(&Why::anywhere(reason)).await
+    }
+
+    fn save_blocked(&mut self, why: &Why<'_>) -> Result<()> {
+        let run = self.step.map(|(run, step)| (run, Some(step)));
+        save_blocked(self.svc, &mut self.ticket, why, run)
     }
 
     async fn block_for(&mut self, why: &Why<'_>) -> Result<()> {
@@ -750,6 +750,17 @@ pub(crate) struct Why<'a> {
     pub request: Option<&'a Intervention>,
 }
 
+impl<'a> Why<'a> {
+    /// A stop that unblocking the ticket in any way lets go on.
+    pub(crate) const fn anywhere(reason: &'a str) -> Self {
+        Self {
+            reason,
+            answer: Answer::Anywhere,
+            request: None,
+        }
+    }
+}
+
 /// Where a person can answer a blocked ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {
@@ -760,10 +771,10 @@ pub(crate) enum Answer {
     OnPage,
 }
 
-/// Stop a ticket with a reason for the human: record where it stopped, label
-/// it, say so on the issue, and drop the working label. `run` attaches the
-/// state event to a workflow step when one drives the ticket; the maintain
-/// path (`poll_review`) passes `None`, as it does for its other events.
+/// Stop a ticket with a reason for the human: record where it stopped, then
+/// tell people ([`say_why`]). `run` attaches the state event to a workflow step
+/// when one drives the ticket; the maintain path (`poll_review`) passes `None`,
+/// as it does for its other events.
 pub(crate) async fn block(
     svc: &Services,
     project: &ProjectSettings,
@@ -771,12 +782,21 @@ pub(crate) async fn block(
     why: &Why<'_>,
     run: Option<(i64, Option<i64>)>,
 ) -> Result<()> {
-    let reason = why.reason;
+    save_blocked(svc, ticket, why, run)?;
+    say_why(svc, project, ticket, why.answer).await
+}
+
+/// Save a ticket that stops, with its run suspended when it stops for a request.
+fn save_blocked(
+    svc: &Services,
+    ticket: &mut Ticket,
+    why: &Why<'_>,
+    run: Option<(i64, Option<i64>)>,
+) -> Result<()> {
     let from = ticket.state;
     ticket.blocked_from = Some(from);
     ticket.blocked_at = Some(now());
-    ticket.reason = Some(reason.to_owned());
-    let labelled = try_label(svc, ticket, BLOCKED_LABEL).await;
+    ticket.reason = Some(why.reason.to_owned());
     if from != State::Blocked {
         crate::scheduler::log(&format!(
             "{}: {from} -> {}",
@@ -792,29 +812,80 @@ pub(crate) async fn block(
     };
     svc.store.save_with(ticket, Some(&note), |_| {
         why.request.map_or(Ok(()), |i| graph::suspend_for(svc, i))
-    })?;
-    let body = block_comment(project, ticket, reason, labelled, why.answer);
-    svc.source
-        .comment(&ticket.repo, ticket.number, body.trim_end())
-        .await?;
+    })
+}
+
+/// Tell people that a ticket saved as blocked stopped: label its issue, say why
+/// there, and drop the working label.
+async fn say_why(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &mut Ticket,
+    answer: Answer,
+) -> Result<()> {
+    if label_blocked(svc, ticket).await? {
+        comment_blocked(svc, project, ticket, answer).await?;
+    } else if ticket.state != State::Blocked {
+        return Ok(());
+    }
     // The ticket is saved as blocked already: failing here would count an
     // error and block it a second time, with a second comment.
     try_unlabel(svc, ticket, WORKING_LABEL).await;
     Ok(())
 }
 
+/// Label the issue of a ticket saved as blocked. False when a person let the
+/// ticket go on meanwhile, or rejected what it waits for: `ticket` is then as
+/// they left it, since the caller saved all it had, and the label stays only on
+/// a ticket that is still blocked. A cancel is for the job to settle
+/// (`Conflict`).
+async fn label_blocked(svc: &Services, ticket: &mut Ticket) -> Result<bool> {
+    let known = ticket.labels.len();
+    try_label(svc, ticket, BLOCKED_LABEL).await;
+    let added = ticket.labels.len() > known;
+    let stored = svc.store.get(ticket.id)?.context("ticket vanished")?;
+    if stored.version == ticket.version {
+        if added {
+            svc.store.save(ticket)?;
+        }
+        return Ok(true);
+    }
+    if added && stored.state != State::Blocked {
+        try_unlabel(svc, &stored, BLOCKED_LABEL).await;
+    }
+    if stored.state.is_terminal() {
+        return Err(crate::db::Conflict { id: ticket.id }.into());
+    }
+    *ticket = stored;
+    if added && ticket.state == State::Blocked {
+        ticket.labels.push(BLOCKED_LABEL.to_owned());
+        svc.store.save(ticket)?;
+    }
+    Ok(false)
+}
+
 /// Say on the issue why an already blocked ticket stays blocked, in the
 /// same words `block` uses.
-pub(crate) async fn say_blocked(svc: &Services, ticket: &Ticket, reason: &str) -> Result<()> {
+pub(crate) async fn say_blocked(svc: &Services, ticket: &Ticket) -> Result<()> {
     let project = svc
         .settings
         .project(&ticket.repo)
         .with_context(|| format!("{} is not a configured project", ticket.repo))?;
-    // `labels` holds the labels Amaru put on the issue itself.
-    let labelled = ticket.labels.iter().any(|l| l == BLOCKED_LABEL);
     // The run ended: unblocking, guidance or a reviewer's comment starts a
     // new one, so any of them lets the ticket go on.
-    let body = block_comment(project, ticket, reason, labelled, Answer::Anywhere);
+    comment_blocked(svc, project, ticket, Answer::Anywhere).await
+}
+
+async fn comment_blocked(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &Ticket,
+    answer: Answer,
+) -> Result<()> {
+    // `labels` holds the labels Amaru put on the issue itself.
+    let labelled = ticket.labels.iter().any(|l| l == BLOCKED_LABEL);
+    let reason = ticket.reason.as_deref().unwrap_or_default();
+    let body = block_comment(project, ticket, reason, labelled, answer);
     svc.source
         .comment(&ticket.repo, ticket.number, body.trim_end())
         .await

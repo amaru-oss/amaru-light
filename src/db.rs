@@ -1199,18 +1199,6 @@ impl Store {
         Ok(parse_events(rows)?.pop())
     }
 
-    /// The events of a ticket after `after` that may have stopped it:
-    /// `STATE`, `CANCELLED` and `REJECTED`, oldest first.
-    pub fn stop_events(&self, ticket: i64, after: i64) -> Result<Vec<Event>> {
-        let rows = self.event_rows(
-            "SELECT id, at, kind, payload, run_id, step_id FROM events
-             WHERE ticket_id = ?1 AND id > ?2 AND kind IN ('STATE', 'CANCELLED', 'REJECTED')
-             ORDER BY id",
-            params![ticket, after],
-        )?;
-        parse_events(rows)
-    }
-
     /// The last `limit` events of a ticket before `before` (or from the end),
     /// oldest first. Returns the events and whether more exist.
     pub fn events_before(
