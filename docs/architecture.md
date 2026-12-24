@@ -586,10 +586,10 @@ for the agent to fix (waiting on CI costs the machine nothing). A project
 with a local check holds the slot for the whole check run, remote checks
 included, so that a heavy build cannot run once per ticket at the same
 time (`ProjectSettings::ticket_uses_worker`). A job keeps its slot from one
-state to the next while the ticket needs one, unless a waiting job outranks
-the ticket's new step: then the job stops at the state change, the slot goes
-to the waiting job, and the scheduler starts the ticket again at its new
-rank (`Job::yield_to`).
+state to the next while the ticket needs one, unless the step of a waiting
+job outranks the ticket's new step, however long that job waited: then the
+job stops at the state change, the slot goes to the waiting job, and the
+scheduler starts the ticket again at its new rank (`Job::yield_to`).
 
 The slots are served by step, not by arrival (`src/scheduler/slots.rs`).
 When one frees, it goes to the waiting job whose ticket is nearest done:
