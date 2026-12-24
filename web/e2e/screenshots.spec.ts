@@ -17,6 +17,11 @@ const SCREENS: Screen[] = [
   { name: 'project', path: '/#/projects/acme/widgets' },
   { name: 'workflows', path: '/#/projects/acme/widgets/workflows' },
   { name: 'project-settings', path: '/#/projects/acme/widgets/settings' },
+  {
+    name: 'project-settings-leave',
+    path: '/#/projects/acme/widgets/settings',
+    setup: leaveUnsavedSettings,
+  },
   { name: 'project-settings-file', path: '/#/projects/acme/gadgets/settings' },
   // Its Jira refuses the token: the Connection card says why.
   { name: 'project-access-failed', path: '/#/projects/acme/gadgets' },
@@ -160,6 +165,21 @@ async function openClaimDialog(page: Page, reference: string) {
   await page.getByPlaceholder('owner/name#42').fill(reference)
   await page.waitForResponse((r) => r.url().includes('/api/resolve'))
   await page.waitForLoadState('networkidle')
+}
+
+/**
+ * Change a setting and leave the page: the dialog that asks first has a role, a
+ * name and the focus, so that keyboard and screen reader users reach it.
+ */
+async function leaveUnsavedSettings(page: Page) {
+  await page.getByRole('switch').first().click()
+  // On a narrow screen the links are in a drawer.
+  const menu = page.getByRole('button', { name: 'Open navigation' })
+  if (await menu.isVisible()) await menu.click()
+  await page.getByRole('link', { name: 'Tickets' }).first().click()
+  const dialog = page.getByRole('alertdialog', { name: 'Leave without saving?' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Stay' })).toBeFocused()
 }
 
 /** Open the drawer of the implement step. */
