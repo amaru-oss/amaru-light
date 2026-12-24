@@ -66,6 +66,7 @@ pub(super) const CLI: Cli = Cli {
     },
     reasoning_effort: false,
     endpoint: true,
+    cloud: &[],
     driver: || Box::new(OpenCode),
 };
 

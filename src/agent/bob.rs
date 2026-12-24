@@ -44,6 +44,7 @@ pub(super) const CLI: Cli = Cli {
     },
     reasoning_effort: false,
     endpoint: false,
+    cloud: &[],
     driver: || Box::<Bob>::default(),
 };
 

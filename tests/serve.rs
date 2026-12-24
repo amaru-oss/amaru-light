@@ -1360,6 +1360,63 @@ async fn a_refused_account_blocks_the_ticket_before_any_turn() {
     check_invariants(&world);
 }
 
+/// Start a Vertex runtime that passes readiness — `claude auth status` stays
+/// green and its application default credentials are present, so the presence
+/// check is happy — but whose turn is rejected because those credentials no
+/// longer work, and wait until the ticket is waiting for a sign-in.
+async fn cloud_credential_rejected() -> (World, u64) {
+    let setup = Setup {
+        runtime: ", env: {CLAUDE_CODE_USE_VERTEX: \"1\"}",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let adc = world.root().join("home/.config/gcloud");
+    std::fs::create_dir_all(&adc).unwrap();
+    std::fs::write(adc.join("application_default_credentials.json"), "{}").unwrap();
+    // The turn fails the way Vertex does when the credentials are rejected.
+    let rejected = json!({ "when": "implement",
+        "fail": "API Error: Could not load the default credentials. Browse to \
+                 https://cloud.google.com/docs/authentication for help." });
+    world.scenario(&json!({ "turns": [rejected] }));
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    world.start();
+    // The rejection is read as a sign-out: the ticket waits for a sign-in.
+    world
+        .until("the ticket waits for a sign-in", |w| {
+            w.log().contains("the ticket waits for it")
+        })
+        .await;
+    (world, number)
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_rejected_cloud_credential_waits_for_a_sign_in() {
+    let (world, number) = cloud_credential_rejected().await;
+    // Across several polls, with the status command still green, it keeps
+    // waiting: the presence check does not undo the sign-out, so there is no
+    // retry (no "in a row"), no second turn, and the ticket is not blocked.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let implements = world
+        .turns()
+        .iter()
+        .filter(|t| t["kind"] == "implement")
+        .count();
+    assert_eq!(implements, 1, "{:#?}", world.turns());
+    assert!(!world.log().contains("in a row"), "{}", world.log());
+    let ticket = world
+        .tickets()
+        .await
+        .into_iter()
+        .find(|t| t["number"] == number)
+        .expect("the ticket exists");
+    assert_ne!(ticket["state"], "BLOCKED", "{ticket:#?}");
+    check_invariants(&world);
+}
+
 /// What must hold after any scenario: simhub knew every call, no head has
 /// two open pull requests, and the bot never posted the same comment twice
 /// on one issue or pull request.
