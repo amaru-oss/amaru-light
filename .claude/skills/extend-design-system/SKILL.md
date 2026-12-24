@@ -1,6 +1,6 @@
 ---
 name: extend-design-system
-description: Extend Amaru Light's design foundations — colour, typography, spacing, radius, shadow and motion tokens, semantic tokens, component variants and sizes — keeping design/amaru-light.pen as the source of truth and web/src/styles/foundations.css, index.css and docs/design-system/ in step. Use when a screen needs a token, variant or visual rule that does not exist, or when fixing an inconsistency recorded in docs/design-system/audit.md. Not for a new component (use create-ui-component).
+description: Extend Amaru Light's design foundations — colour, typography, spacing, radius, shadow and motion tokens, semantic tokens, component variants and sizes — keeping design/amaru-light.pen as the source of truth and web/src/styles/foundations.css, index.css and the design-system notes in the knowledge base in step. Use when a screen needs a token, variant or visual rule that does not exist, or when fixing an inconsistency recorded in the design-system audit. Not for a new component (use create-ui-component).
 ---
 
 # Extend the design system
@@ -20,7 +20,7 @@ lives, used consistently, documented once.
   mappings; `web/src/styles/index.css` holds the app's own additions.
   React Flow is themed in `web/src/features/workflows/canvas.css`. Read
   both files before adding anything.
-- Docs: `docs/design-system/tokens.md`, `components.md`, `guidelines.md`,
+- Docs: `amaru-docs/08 Engineering/amaru-light/design-system/tokens.md`, `components.md`, `guidelines.md`,
   `principles.md`, `audit.md`. The README explains Observed / Inferred /
   Recommended statements.
 - Pencil: tokens are variables with light and dark values; components
@@ -65,5 +65,5 @@ Pencil variables/variants, CSS/variant code, updated docs, follow-up list.
 
 ## References
 
-- `docs/design-system/README.md`
+- `amaru-docs/08 Engineering/amaru-light/design-system/README.md`
 - Skills: create-ui-component, create-ui

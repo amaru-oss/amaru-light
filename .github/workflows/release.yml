@@ -6,7 +6,7 @@ name: release
 #     linux/arm64;
 #   - the GitHub release <version>, with the Linux and macOS packages, their
 #     checksums, and the changelog since the previous tag.
-# docs/releasing.md has the whole procedure.
+# amaru-docs/08 Engineering/amaru-light/releasing.md has the whole procedure.
 on:
   workflow_dispatch:
     inputs:

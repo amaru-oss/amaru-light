@@ -39,7 +39,7 @@ have a safe default, and be documented by example.
    `examples/project.yaml`, with its default.
 6. **Web** — if the Settings page or project tab lists that section, add
    it to the TS type and the view.
-7. **Docs** — `docs/architecture.md` or `docs/development.md` when it
+7. **Docs** — `amaru-docs/08 Engineering/amaru-light/architecture.md` or `amaru-docs/08 Engineering/amaru-light/development.md` when it
    changes how the daemon behaves; note for the website's reference page.
 
 ## Architectural constraints
@@ -64,5 +64,5 @@ The field, validation, example entry, use site, tests, docs/web updates.
 
 ## References
 
-- `docs/architecture.md` principle 6 "Typed configuration"
+- `amaru-docs/08 Engineering/amaru-light/architecture.md` principle 6 "Typed configuration"
 - Skills: document-feature, prepare-release

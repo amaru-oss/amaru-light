@@ -80,9 +80,9 @@ Decide first which of these the request is:
 ## Deliverables
 
 For A, the role, its resources and profile. For B, the code with tests and
-`docs/architecture.md` updated where it describes roles and profiles.
+`amaru-docs/08 Engineering/amaru-light/architecture.md` updated where it describes roles and profiles.
 
 ## References
 
-- `docs/architecture.md` "Modules" (`agents.rs`, `lifecycle/profile.rs`)
+- `amaru-docs/08 Engineering/amaru-light/architecture.md` "Modules" (`agents.rs`, `lifecycle/profile.rs`)
 - Skills: define-agent-capabilities, implement-execution-contract

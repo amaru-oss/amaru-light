@@ -20,7 +20,7 @@
 #   podman exec -it amaru-light-amaru-light codex login --device-auth
 #
 # `make image-check` and `make image` cannot run in this image: it has no
-# container runtime. See docs/coding-bot.md.
+# container runtime. See amaru-docs/08 Engineering/amaru-light/coding-bot.md.
 
 ARG BASE_IMAGE=ghcr.io/amaru-oss/amaru-light:nightly
 

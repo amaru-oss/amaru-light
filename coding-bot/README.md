@@ -10,5 +10,5 @@ it changes, builds and checks the code with `make check`, pushes to its fork
 - `project.yaml`: this repository's settings (fork, intake label, checks,
   review).
 
-To build and start it, see [The coding bot](../docs/coding-bot.md). The bot
+To build and start it, see [The coding bot](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/coding-bot.md). The bot
 picks open issues labelled `needs-implementation`.

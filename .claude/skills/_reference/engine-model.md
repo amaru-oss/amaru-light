@@ -3,7 +3,7 @@
 The rules every workflow, agent and runtime skill relies on. They are
 written from the code; when this page and the code disagree, the code wins
 and this page is fixed in the same change. The prose version is
-[docs/architecture.md](../../../docs/architecture.md), sections "Principles"
+[architecture](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/architecture.md), sections "Principles"
 and "Project workflows".
 
 ## Who owns what

@@ -75,7 +75,7 @@ authority over the lifecycle. Two separate things:
 ## Deliverables
 
 The rule at the right layer, its test, and the docs that state it
-(`docs/architecture.md` principles, the role page help text, or the
+(`amaru-docs/08 Engineering/amaru-light/architecture.md` principles, the role page help text, or the
 example daemon file).
 
 ## References

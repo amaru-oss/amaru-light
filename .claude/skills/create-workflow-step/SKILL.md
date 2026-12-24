@@ -55,7 +55,7 @@ saves but never runs, or runs but cannot be drawn.
    icon and label in `step-node.tsx`, the form in `node-drawer.tsx`, the
    run view in `step-drawer.tsx`. Use implement-react-flow-editor.
 10. **Tests** — see Validation.
-11. **Docs** — the node list in `docs/architecture.md` "Project workflows".
+11. **Docs** — the node list in `amaru-docs/08 Engineering/amaru-light/architecture.md` "Project workflows".
 
 ## Architectural constraints
 

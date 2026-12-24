@@ -84,6 +84,6 @@ A published version, its label mappings, and a note on the version
 
 ## References
 
-- `docs/architecture.md` "Project workflows"
+- `amaru-docs/08 Engineering/amaru-light/architecture.md` "Project workflows"
 - Skills: implement-execution-contract, implement-handover,
   create-workflow-step

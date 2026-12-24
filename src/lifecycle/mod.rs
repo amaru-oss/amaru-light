@@ -231,7 +231,7 @@ pub enum Phase {
 /// triage role or another provider), `reasons` carries the rationale, and
 /// `ceiling_applied` says project policy trimmed a higher request. A later
 /// provider extends this payload (e.g. confidence, an input fingerprint)
-/// without changing how a level is applied; see `docs/architecture.md`.
+/// without changing how a level is applied; see `amaru-docs/08 Engineering/amaru-light/architecture.md`.
 pub fn effort_assessed(
     phase: &str,
     effort: &crate::ticket::Effort,

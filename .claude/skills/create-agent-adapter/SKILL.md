@@ -67,7 +67,7 @@ driver's defaults; the lifecycle never branches on the provider.
    Then go through the places above that the compiler does not check.
 7. **Web** — the places on the page listed above. Use create-ui-component
    if the card needs a new state.
-8. **Docs and examples** — the drivers table in `docs/architecture.md`, a
+8. **Docs and examples** — the drivers table in `amaru-docs/08 Engineering/amaru-light/architecture.md`, a
    commented runtime in `examples/daemon.yaml`.
 
 ## Architectural constraints
@@ -99,5 +99,5 @@ the web page, and the docs table and example updated.
 
 ## References
 
-- `docs/architecture.md` "Agent drivers"
+- `amaru-docs/08 Engineering/amaru-light/architecture.md` "Agent drivers"
 - Skills: debug-agent-execution, create-agent-role

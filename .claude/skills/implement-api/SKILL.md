@@ -47,7 +47,7 @@ domain, not in the handler.
 6. **Client** — add the TypeScript type mirroring the Rust struct exactly
    (field names, optionality, snake_case enums), a query key, and a
    `queryOptions` or `useMutation` that invalidates the right keys.
-7. **Docs** — the API list in `docs/architecture.md` (Modules, `web/`) if
+7. **Docs** — the API list in `amaru-docs/08 Engineering/amaru-light/architecture.md` (Modules, `web/`) if
    a new area appears.
 
 ## Architectural constraints

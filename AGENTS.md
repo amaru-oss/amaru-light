@@ -21,7 +21,6 @@ built in Rust with a React/TypeScript web interface.
 | `support/` | `amaru-support` crate: what the crates share: child processes, HTTP, the log, locks |
 | `simhub/` | `simhub` crate (tests only): a stand-in for the GitHub and Jira APIs and `simhub-agent`, a scripted agent CLI, that `make itest` runs `amaru serve` against |
 | `prompts/` | Prompt templates compiled into the binary |
-| `docs/` | Developer documentation (architecture, development, releasing) |
 | `examples/` | Example configuration files (loaded by tests) |
 | `design/` | Pencil design files for the web page |
 | `tests/` | End-to-end CLI tests, and `amaru serve` against simhub (`serve.rs`, run by `make itest`) |
@@ -29,8 +28,14 @@ built in Rust with a React/TypeScript web interface.
 
 ### Key documents
 
-- [docs/development.md](docs/development.md) — building, testing, linting and CI
-- [docs/architecture.md](docs/architecture.md) — principles, components, modules and the ticket lifecycle
+Decisions and developer documentation are in the knowledge base,
+[amaru-oss/amaru-docs](https://github.com/amaru-oss/amaru-docs), and not in
+this repository. Use the [amaru-kb](.claude/skills/amaru-kb/SKILL.md) skill to
+get it, search it and change it. A path that starts with `amaru-docs/` is a
+path in it. Never add decisions or design documents here.
+
+- [development](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/development.md) — building, testing, linting and CI
+- [architecture](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/architecture.md) — principles, components, modules and the ticket lifecycle
 - [CONTRIBUTING.md](CONTRIBUTING.md) — how to propose a change and what a pull request needs
 
 ## Pre-push checks
@@ -154,9 +159,11 @@ cd web && npm run format      # fix web formatting (Prettier)
 - Do not add `#[allow(clippy::...)]`. Fix the shape instead: split the
   function, take a struct, or box a large field. If an allow is the only
   way, say why in a comment and in the pull request.
-- Keep comments that are still true. When the change makes a doc comment,
-  `docs/architecture.md`, a prompt template or UI text wrong, fix it in the
-  same pull request: search for the old behaviour's wording.
+- Keep comments that are still true. When the change makes a doc comment, a
+  prompt template or UI text wrong, fix it in the same pull request: search
+  for the old behaviour's wording. When it makes a note in the knowledge base
+  wrong, open the pull request in `amaru-docs` first, link the two both ways,
+  and merge that one first.
 - Each GitHub or Jira call in a turn costs rate limit and time. Do not add
   calls that run on every turn without saying how many in the pull request.
 
@@ -218,7 +225,7 @@ When a pull request includes UI changes, all applicable guidelines in this secti
 ### Screenshots
 
 - Do not take screenshots or add them to pull requests: a reviewer does
-  that after reviewing (see [docs/development.md](docs/development.md#screenshots)).
+  that after reviewing (see [development](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/development.md#screenshots)).
 - When a change adds or alters a screen, add it to `SCREENS` in
   `web/e2e/screenshots.spec.ts`, and give `web/e2e/fixtures.ts` the API
   answers it needs, so that the screenshots show the change.
