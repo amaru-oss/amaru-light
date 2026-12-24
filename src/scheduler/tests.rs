@@ -1961,3 +1961,40 @@ async fn third_on_two_parents(fake: &Fake, scheduler: &Arc<Scheduler>) -> (i64, 
     assert!(integration.ends_with("-base") && fake.upstream_has(&integration).await);
     (third.id, integration)
 }
+
+/// How many polls in a row found a ticket that disagrees with its run, and how.
+fn found_apart(scheduler: &Scheduler, id: i64) -> Option<(String, u32)> {
+    lock(&scheduler.apart).get(&id).cloned()
+}
+
+#[tokio::test]
+async fn each_poll_compares_an_idle_ticket_with_its_run() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let mut ticket = fake.svc.store.recent(1).unwrap().remove(0);
+    let id = ticket.id;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(found_apart(&scheduler, id), None);
+
+    ticket.state = State::Blocked;
+    ticket.blocked_from = Some(State::AwaitingReview);
+    fake.svc.store.save(&mut ticket).unwrap();
+    for polls in 1..=3 {
+        settle(&scheduler).await;
+        let (found, times) = found_apart(&scheduler, id).unwrap();
+        assert!(
+            found.ends_with("stored as BLOCKED, but its workflow run says AWAITING_REVIEW"),
+            "{found}"
+        );
+        assert_eq!(times, polls);
+    }
+
+    let mut ticket = fake.svc.store.get(id).unwrap().unwrap();
+    crate::lifecycle::unblock(&mut ticket);
+    fake.svc.store.save(&mut ticket).unwrap();
+    settle(&scheduler).await;
+    assert_eq!(found_apart(&scheduler, id), None);
+}

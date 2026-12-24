@@ -1096,7 +1096,14 @@ impl Fake {
     pub async fn drive(&self, ticket: Ticket) -> Ticket {
         let mut job = crate::lifecycle::Job::new(&self.svc, ticket, None).unwrap();
         job.drive().await.unwrap();
+        self.agrees(job.ticket());
         job.into_ticket()
+    }
+
+    /// The ticket is stored in the state its workflow run says it is in.
+    pub fn agrees(&self, ticket: &Ticket) {
+        let said = crate::lifecycle::disagreement(&self.svc, ticket).unwrap();
+        assert_eq!(said, None, "the run of a ticket in {}", ticket.state);
     }
 
     fn agent_files(&self, prefix: &str) -> Vec<String> {

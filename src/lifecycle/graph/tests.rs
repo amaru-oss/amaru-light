@@ -3688,3 +3688,54 @@ async fn a_ticket_on_two_parents_rebuilds_its_integration_branch_during_the_revi
     let base = third.base.clone().unwrap();
     assert_eq!(fake.forge.state().prs.last().unwrap().base, base);
 }
+
+// Where a ticket and its run disagree today. Each of these goes away when what
+// it describes is recorded on the run.
+
+/// The state the ticket's run says it is in, when that is not the stored one.
+fn said(fake: &Fake, ticket: &Ticket) -> Option<State> {
+    disagreement(&fake.svc, ticket).unwrap()
+}
+
+#[tokio::test]
+async fn an_unblocked_ticket_disagrees_with_its_run_until_a_job_takes_it() {
+    let fake = Fake::new("").await;
+    let block = r#"{"status":"blocked","summary":"Two specs disagree","blocker":{"kind":"decision","detail":"Choose v1 or v2"}}"#;
+    let blocker = fake.dir.path().join("agent/block");
+    std::fs::write(&blocker, block).unwrap();
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    std::fs::remove_file(&blocker).unwrap();
+
+    let ticket = actions::resume(&fake.svc, ticket.id).await.unwrap();
+    assert_eq!(ticket.state, State::Implementing);
+    assert_eq!(said(&fake, &ticket), Some(State::Blocked));
+
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+}
+
+#[tokio::test]
+async fn a_ticket_blocked_outside_its_run_disagrees_with_it() {
+    let fake = Fake::new("").await;
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    job.fail(&anyhow::anyhow!("GitHub is down")).await.unwrap();
+    let ticket = job.into_ticket();
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(said(&fake, &ticket), Some(State::AwaitingReview));
+}
+
+#[tokio::test]
+async fn a_reopened_ticket_disagrees_with_its_ended_run() {
+    let fake = Fake::new("").await;
+    let ticket = fake.drive(fake.claim(1).await).await;
+    let ticket = actions::cancel(&fake.svc, ticket.id).await.unwrap();
+    fake.agrees(&ticket);
+    let ticket = actions::guide(&fake.svc, ticket.id, "Rename it", "me")
+        .await
+        .unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert_eq!(said(&fake, &ticket), Some(State::Cancelled));
+}

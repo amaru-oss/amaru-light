@@ -803,6 +803,15 @@ at publish rather than failing a run into the default branch.
   maps to that workflow (`src/scheduler/intake.rs`). In a workflow that also
   changes code, the `analyze` step has a session of its own and leaves the
   ticket's report on the change alone.
+- **Two records of progress.** The ticket stores a state and its run stores
+  its steps, and both say how far the work got. The stored state is the one
+  that counts. At each poll the daemon calculates the state from the run of
+  each idle, unfinished ticket (`src/lifecycle/graph/shown.rs`) and logs once
+  when two polls in a row find that the two differ:
+  `stored as BLOCKED, but its workflow run says AWAITING_REVIEW`. That is
+  expected after a person unblocks or reopens a ticket, until its job starts,
+  and when a ticket was blocked outside its steps, by an error or by a review
+  that makes no headway.
 - **Built-in workflows follow the build.** One whose id a person's workflow
   already has is left out. When it starts, the daemon
   compares each built-in workflow's newest published version with its own

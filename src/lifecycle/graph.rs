@@ -11,6 +11,7 @@ mod agent;
 mod entry;
 mod human;
 mod publish;
+mod shown;
 mod system;
 
 use super::{Blocked, Cancelled, Job, Services, blocked, review::release};
@@ -20,7 +21,7 @@ use crate::{
     workflow::{
         model::{Graph, Node, NodeKind, SystemAction},
         plan::{self, Advance, Outcome, OutcomeKind, RunStatus, Step, StepStatus},
-        records::{Run, StepRun},
+        records::{Intervention, Run, StepRun},
     },
 };
 use anyhow::{Context, Result};
@@ -28,6 +29,7 @@ use serde_json::json;
 
 pub use human::{answer, sync_run, waits_on_page};
 pub use publish::publish_stopped;
+pub use shown::disagreement;
 
 /// What running a step came to.
 enum Exec {
@@ -124,6 +126,16 @@ fn waiting_reviews<'a>(
     })
 }
 
+/// The step that waits for the pull request's review. A review step that
+/// stopped on the way to a push has an open request: it waits for a person.
+fn reviewing<'a>(
+    graph: &'a Graph,
+    steps: &'a [StepRun],
+    open: &[Intervention],
+) -> Option<&'a StepRun> {
+    waiting_reviews(graph, steps).find(|s| !open.iter().any(|i| i.step_id == s.id))
+}
+
 /// What follows when `step` ends with `outcome`.
 fn follow(graph: &Graph, steps: &[StepRun], step: &Step, outcome: &Outcome) -> Advance {
     let mut ended = step.clone();
@@ -217,46 +229,17 @@ impl Job<'_> {
         }
     }
 
-    /// What a system step does now. A step that waits for the review publishes
-    /// the branch first when its base moved (`Ticket::refresh`).
-    const fn acting(&self, action: SystemAction) -> SystemAction {
-        match action {
-            SystemAction::AwaitReview if self.ticket.refresh.is_due() => SystemAction::Publish,
-            own => own,
-        }
-    }
-
-    /// The ticket state that shows what a step does now.
-    const fn mirror(&self, node: &Node) -> State {
-        match &node.kind {
-            NodeKind::System(s) => mirror(self.acting(s.action)),
-            _ => State::Implementing,
-        }
-    }
-
-    /// The ticket state a step starts in: its own, or the checks when a self
-    /// review or publish step has to run them first (`Ticket::recheck`).
-    /// Guidance goes before those checks, in the step's own state: its turn
-    /// needs a worker slot, which remote checks do not take.
+    /// The ticket state a step starts in (`shown::step_state`).
     fn step_state(&self, node: &Node) -> Result<State> {
-        let own = self.mirror(node);
-        let NodeKind::System(s) = &node.kind else {
-            return Ok(own);
-        };
-        let rechecks = self.ticket.recheck.is_due()
-            && matches!(
-                self.acting(s.action),
-                SystemAction::SelfReview | SystemAction::Publish
-            )
-            && self.pending_guidance()?.is_empty();
-        Ok(if rechecks { State::Checking } else { own })
+        let guided = !self.pending_guidance()?.is_empty();
+        Ok(shown::step_state(&self.ticket, node, guided))
     }
 
     /// The ticket state a step stopped in: its own, or the checks when those
     /// stopped it. A step may owe a check run (`Ticket::recheck`) and have been
     /// stopped by the agent before it: there are no failed checks to skip then.
     fn stopped_state(&self, node: &Node) -> State {
-        match self.mirror(node) {
+        match shown::own_state(&self.ticket, node) {
             State::SelfReview | State::Publishing
                 if self.ticket.recheck.is_due() && self.ticket.state == State::Checking =>
             {
@@ -450,10 +433,7 @@ impl Job<'_> {
     /// Nothing is ready to run: wait for the review, or for a person.
     async fn rest(&mut self, run: &Run, graph: &Graph, steps: &[StepRun]) -> Result<()> {
         let open = self.svc.store.interventions(None, Some(run.id), true)?;
-        // A review step that stopped on the way to a push waits for a person.
-        let reviewing =
-            waiting_reviews(graph, steps).any(|s| !open.iter().any(|i| i.step_id == s.id));
-        if reviewing {
+        if reviewing(graph, steps, &open).is_some() {
             if self.ticket.state != State::AwaitingReview {
                 self.transition(State::AwaitingReview)?;
             }

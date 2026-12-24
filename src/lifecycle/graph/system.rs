@@ -5,7 +5,7 @@
 //! checks still go back to the agent to fix, up to the project's fix
 //! rounds.
 
-use super::{Exec, agent::Task};
+use super::{Exec, agent::Task, shown};
 use crate::{
     lifecycle::{Job, StepEnd, analyze::read_analysis, blocked, plan::PlanEnd},
     ticket::{Owed, State},
@@ -38,7 +38,7 @@ fn reported(summary: String) -> Exec {
 
 impl Job<'_> {
     pub(super) async fn system_step(&mut self, t: &Task<'_>, step: SystemAction) -> Result<Exec> {
-        let action = self.acting(step);
+        let action = shown::acting(&self.ticket, step);
         // A self review or publish step that came back to run remote checks
         // holds no worker slot. Guidance that came meanwhile stops the job,
         // and `step_state` then asks for a slot for the turn.
