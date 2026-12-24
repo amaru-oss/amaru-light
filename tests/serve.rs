@@ -3527,16 +3527,15 @@ async fn a_cancelled_issue_is_claimed_again_when_its_label_comes_back() {
     world.start();
     let labels = || world.hub.item("me/app", number).unwrap().labels;
     let first = world.wait_for(number, "BLOCKED").await;
-    // The ticket is saved as blocked before its issue says so.
-    world
-        .until("the issue is labelled", |_| labels().len() == 2)
-        .await;
+    // The ticket is saved as blocked before its issue says so, and the working
+    // label is still on until then.
+    let blocked = ["amaru", "amaru:blocked"];
+    world.until("labelled", |_| labels() == blocked).await;
     let path = format!("/api/tickets/{}/cancel", first["id"]);
-    let (status, cancelled) = call(&world, "POST", &path, &json!({})).await;
-    assert_eq!(status, 200, "{cancelled}");
+    assert_eq!(call(&world, "POST", &path, &json!({})).await.0, 200);
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(world.tickets().await.len(), 1);
-    assert_eq!(labels(), ["amaru", "amaru:blocked"]);
+    assert_eq!(labels(), blocked);
 
     world.hub.remove_label("me/app", number, "amaru").unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
