@@ -98,6 +98,7 @@ async fn collects_feedback_and_failed_checks() {
     assert_eq!(found[1].path.as_deref(), Some("a.rs"));
     assert_eq!(found[1].node_id.as_deref(), Some("PRRC_3"));
     assert_eq!(found[1].thread_node_id.as_deref(), Some("PRRT_3"));
+    assert_eq!(found[1].thread_root, Some(3));
     // `isResolved` rides along on the same query: PRRT_3 is open, PRRT_9 is
     // resolved, so a follow-up there can be told from a skipped comment.
     assert!(!found[1].thread_resolved);
@@ -158,12 +159,9 @@ async fn requests_reviewers_in_one_call() {
     assert_eq!(calls(dir.path()).matches("requested_reviewers").count(), 1);
 }
 
-#[tokio::test]
-async fn replies_in_line_threads_and_encodes_labels() {
-    let dir = tempfile::tempdir().unwrap();
-    let gh = fake(dir.path());
-    let line = Feedback {
-        id: "line-3".into(),
+fn line_comment(id: &str) -> Feedback {
+    Feedback {
+        id: id.into(),
         kind: FeedbackKind::LineComment,
         author: "me".into(),
         author_is_bot: false,
@@ -172,9 +170,31 @@ async fn replies_in_line_threads_and_encodes_labels() {
         line: None,
         node_id: Some("PRRC_3".into()),
         thread_node_id: None,
+        thread_root: None,
         thread_resolved: false,
         on_pr: None,
+    }
+}
+
+/// GitHub refuses a reply to a reply: it goes to the thread's first comment.
+#[tokio::test]
+async fn answers_a_follow_up_at_the_root_of_its_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let follow_up = Feedback {
+        thread_root: Some(3),
+        ..line_comment("line-8")
     };
+    gh.reply("org/app", 30, &follow_up, "again").await.unwrap();
+    let log = calls(dir.path());
+    assert!(log.contains("pulls/30/comments/3/replies -f body=again"));
+}
+
+#[tokio::test]
+async fn replies_in_line_threads_and_encodes_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let line = line_comment("line-3");
     gh.reply("org/app", 30, &line, "done").await.unwrap();
     gh.react(&line, Reaction::Eyes).await.unwrap();
     gh.react(&line, Reaction::Off).await.unwrap();

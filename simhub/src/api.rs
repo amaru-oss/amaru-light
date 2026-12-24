@@ -870,14 +870,16 @@ fn reviews(
     })
 }
 
+/// Answer line comment `to`, which must start its thread: GitHub does not
+/// support replies to replies.
 fn reply(hub: &Hub, req: &Req, repo: &str, number: u64, to: &str) -> Answer {
     let mut state = hub.lock();
     let id = state.next_id();
-    let Some(item) = state.repo_mut(repo).and_then(|r| r.item_mut(number)) else {
-        return not_found();
-    };
-    item.touch();
-    let Some(pr) = item.pr.as_mut() else {
+    let item = state.repo_mut(repo).and_then(|r| r.item_mut(number));
+    let Some(pr) = item.and_then(|item| {
+        item.touch();
+        item.pr.as_mut()
+    }) else {
         return not_found();
     };
     let Some(original) = pr
@@ -888,17 +890,25 @@ fn reply(hub: &Hub, req: &Req, repo: &str, number: u64, to: &str) -> Answer {
     else {
         return not_found();
     };
-    let comment = Comment {
+    if original.in_reply_to.is_some() {
+        return invalid("Validation Failed: replies to replies are not supported");
+    }
+    let comment = answer_to(original, req, id);
+    let value = model::comment_json(&comment, "PRRC");
+    pr.line_comments.push(comment);
+    (StatusCode::CREATED, value)
+}
+
+/// The answer the request gives to `original`, on the same line.
+fn answer_to(original: Comment, req: &Req, id: u64) -> Comment {
+    Comment {
         id,
         user: req.login.clone(),
         body: req.field("body"),
         in_reply_to: Some(original.id),
         created_at: model::now(),
         ..original
-    };
-    let value = model::comment_json(&comment, "PRRC");
-    pr.line_comments.push(comment);
-    (StatusCode::CREATED, value)
+    }
 }
 
 fn check_runs(hub: &Hub, req: &Req, repo: &str, sha: &str) -> Answer {

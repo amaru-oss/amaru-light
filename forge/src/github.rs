@@ -216,6 +216,7 @@ fn feedback(id: String, kind: FeedbackKind, raw: &Value) -> Feedback {
         line: raw["line"].as_u64(),
         node_id: raw["node_id"].as_str().map(str::to_owned),
         thread_node_id: None,
+        thread_root: None,
         thread_resolved: false,
         on_pr: None,
     }
@@ -235,6 +236,7 @@ fn line_feedback(thread_id: Option<&str>, resolved: bool, c: &Value) -> Feedback
         line: c["line"].as_u64(),
         node_id: c["id"].as_str().map(str::to_owned),
         thread_node_id: thread_id.map(str::to_owned),
+        thread_root: None,
         thread_resolved: resolved,
         on_pr: None,
     }
@@ -299,10 +301,14 @@ fn next_page(connection: &Value) -> Result<Option<String>> {
 fn thread_feedback(thread: &Value, comments: &[Value]) -> Vec<Feedback> {
     let thread_id = thread["id"].as_str();
     let resolved = thread["isResolved"] == true;
+    let root = comments.first().and_then(|c| c["databaseId"].as_u64());
     comments
         .iter()
         .filter(|c| c["state"] != "PENDING")
-        .map(|c| line_feedback(thread_id, resolved, c))
+        .map(|c| Feedback {
+            thread_root: root,
+            ..line_feedback(thread_id, resolved, c)
+        })
         .collect()
 }
 
@@ -781,7 +787,11 @@ impl Forge for GitHub {
 
     async fn reply(&self, repo: &str, pr: u64, to: &Feedback, body: &str) -> Result<()> {
         let path = match (to.kind, to.id.strip_prefix("line-")) {
-            (FeedbackKind::LineComment, Some(id)) => {
+            (FeedbackKind::LineComment, Some(own)) => {
+                // Feedback stored before it named its root has only its own id.
+                let id = to
+                    .thread_root
+                    .map_or_else(|| own.to_owned(), |r| r.to_string());
                 format!("repos/{repo}/pulls/{pr}/comments/{id}/replies")
             }
             _ => format!("repos/{repo}/issues/{pr}/comments"),
@@ -1082,6 +1092,7 @@ fn check_feedback(sha: &str, r: &Value) -> Feedback {
         line: None,
         node_id: None,
         thread_node_id: None,
+        thread_root: None,
         thread_resolved: false,
         on_pr: None,
     }
