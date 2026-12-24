@@ -134,6 +134,8 @@ impl Scheduler {
 
     /// Poll until `stop` is set, or until a milestone drain has nothing left.
     pub async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) -> Result<()> {
+        let given = crate::lifecycle::give_runs(&self.svc());
+        log_err(given, "cannot look for tickets without a workflow run");
         loop {
             let interval = self.svc().settings.daemon.poll_interval.0;
             if let Err(e) = self.tick().await {

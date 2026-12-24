@@ -10,6 +10,7 @@
 mod agent;
 mod entry;
 mod human;
+mod older;
 mod publish;
 mod shown;
 mod system;
@@ -17,7 +18,7 @@ mod system;
 use super::{Answer, Blocked, Cancelled, Job, Services, Why, review::release, say_why};
 use crate::{
     db::Finish,
-    ticket::State,
+    ticket::{State, Ticket},
     workflow::{
         model::{Graph, Node, NodeKind, SystemAction},
         plan::{self, Advance, Handover, Outcome, OutcomeKind, RunStatus, Step, StepStatus},
@@ -29,6 +30,7 @@ use serde_json::json;
 
 pub use entry::stopped_in;
 pub use human::{ReviewEnd, answer, end_review, resume_run, suspend_for, waits_on_page};
+pub use older::give_runs;
 pub use publish::{Taken, take_stopped};
 pub use shown::{disagreement, go_on};
 
@@ -115,6 +117,29 @@ fn start_at(
     Ok((run, picked.is_some()))
 }
 
+/// Start a run of the workflow's newest published version, as [`start_at`] does.
+fn start_newest(
+    svc: &Services,
+    ticket: &Ticket,
+    workflow: &str,
+    at: Entry<'_>,
+) -> Result<(Run, bool)> {
+    let flow = svc
+        .store
+        .workflow(workflow)?
+        .with_context(|| format!("no workflow {workflow}"))?;
+    let version = flow
+        .published
+        .with_context(|| format!("{} has no published version", flow.name))?;
+    let started = start_at(svc, ticket.id, (workflow, version), at)?;
+    crate::scheduler::log(&format!(
+        "{}: runs workflow {} v{version}",
+        ticket.reference(),
+        flow.name
+    ));
+    Ok(started)
+}
+
 /// The steps of a run as the planner sees them.
 fn plan_steps(steps: &[StepRun]) -> Vec<Step> {
     steps.iter().map(StepRun::plan).collect()
@@ -162,8 +187,8 @@ fn follow(graph: &Graph, steps: &[StepRun], step: &Step, outcome: &Outcome) -> A
 
 impl Job<'_> {
     /// The run that drives this ticket: its active run, a new run of the same
-    /// workflow when a person took up a ticket whose run ended, or the first run
-    /// of a ticket that an older daemon began without one.
+    /// workflow when a person took up a ticket whose run ended, or the run of
+    /// one that an older daemon ran without any (`older`).
     pub(super) fn graph_run(&mut self) -> Result<Run> {
         let store = &self.svc.store;
         if let Some(run) = store.active_run(self.ticket.id)? {
@@ -176,7 +201,7 @@ impl Job<'_> {
         };
         match store.runs(&query)?.0.pop() {
             Some(last) => self.run_again(&last),
-            None => self.run_first(),
+            None => older::give_run(self.svc, &self.ticket),
         }
     }
 
@@ -186,17 +211,7 @@ impl Job<'_> {
     }
 
     fn start_run_at(&self, workflow: &str, at: Entry<'_>) -> Result<(Run, bool)> {
-        let flow = self
-            .svc
-            .store
-            .workflow(workflow)?
-            .with_context(|| format!("no workflow {workflow}"))?;
-        let version = flow
-            .published
-            .with_context(|| format!("{} has no published version", flow.name))?;
-        let started = start_at(self.svc, self.ticket.id, (workflow, version), at)?;
-        self.log(&format!("runs workflow {} v{version}", flow.name));
-        Ok(started)
+        start_newest(self.svc, &self.ticket, workflow, at)
     }
 
     /// Run the workflow's steps until the run waits, ends or needs another
