@@ -55,7 +55,7 @@ pub(super) fn step_state(svc: &Services, ticket: &Ticket, node: &Node) -> Result
 /// Whether the ticket is where no step has started: queued, waiting for
 /// another issue, being prepared, or blocked there. Its run, if it has one,
 /// says nothing about that.
-fn before_the_steps(ticket: &Ticket) -> bool {
+pub(super) fn before_the_steps(ticket: &Ticket) -> bool {
     let at = match ticket.state {
         State::Blocked => ticket.blocked_from.unwrap_or(State::Queued),
         state => state,

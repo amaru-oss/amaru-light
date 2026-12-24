@@ -1,6 +1,4 @@
-//! Where the run of a ticket that already worked starts: a new run of a retried
-//! or reopened ticket, or the first run of a ticket from before every ticket
-//! had one.
+//! Where the new run of a retried or reopened ticket starts.
 
 use super::{
     human::{self, ReviewEnd},
@@ -9,9 +7,8 @@ use super::{
 use crate::{
     db::RunQuery,
     lifecycle::{Job, Services},
-    ticket::{Goal, Origin, State, Ticket},
+    ticket::{State, Ticket},
     workflow::{
-        builtin::{ADOPT_ID, ANALYSIS_ID, DEFAULT_ID},
         entry::{before, can_start_at, leads_to},
         model::{Graph, Node, NodeKind, SystemAction},
         plan::{RunStatus, StepStatus},
@@ -21,7 +18,7 @@ use crate::{
 use anyhow::Result;
 use serde_json::json;
 
-/// What the runs before the new one did; nothing for a ticket's first run.
+/// What the runs before the new one did.
 #[derive(Default)]
 struct Past {
     /// Without those that take no time.
@@ -37,7 +34,7 @@ struct PastStep {
 }
 
 /// The action of a system step; none for any other step.
-fn action(graph: &Graph, id: &str) -> Option<SystemAction> {
+pub(super) fn action(graph: &Graph, id: &str) -> Option<SystemAction> {
     match graph.node(id).map(|n| &n.kind) {
         Some(NodeKind::System(s)) => Some(s.action),
         _ => None,
@@ -87,9 +84,6 @@ impl Past {
             .rfind(|s| s.action.is_some_and(|a| shows(a, state, rechecks)));
         let (id, came) = match came {
             Some(step) => (graph.node(&step.node)?.id.as_str(), true),
-            // No workflow ran the ticket yet: an older daemon's pipeline
-            // brought it to its state. That one ran the checks it owed as a step.
-            None if self.graphs.is_empty() => (only(graph, |a| shows(a, state, false))?, false),
             None => (self.first_review(graph, state)?, false),
         };
         let same = action(graph, id).is_some_and(|a| shows(a, state, rechecks));
@@ -249,21 +243,6 @@ impl Job<'_> {
             }
         }
         Ok(Some(past))
-    }
-
-    /// Start the ticket's first run, when none was started while it was
-    /// prepared: an older daemon ran it without a workflow. It goes on at the
-    /// step that matches its state.
-    pub(super) fn run_first(&self) -> Result<Run> {
-        let past = Past::default();
-        let (state, rechecks) = (self.ticket.state, self.ticket.recheck.is_due());
-        let at = |graph: &Graph| past.entry(graph, state, rechecks).map(str::to_owned);
-        let workflow = match (self.ticket.origin, self.ticket.goal()) {
-            (Origin::Adopted, _) => ADOPT_ID,
-            (_, Goal::Analyze) => ANALYSIS_ID,
-            (_, Goal::Implement) => DEFAULT_ID,
-        };
-        self.start_run_at(workflow, &at).map(|(run, _)| run)
     }
 
     /// Start a new run of the workflow whose run `last` ended without success,

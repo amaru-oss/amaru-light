@@ -459,12 +459,9 @@ async fn stall(
 /// retargets, when the last parent merged) and pushes with a lease. Driving it
 /// through the real publish path keeps idle stacked pull requests up to date
 /// without a reviewer. The step that waits for the review does it
-/// (`Ticket::refresh`): the run stays where it is. A ticket that has no run
-/// yet starts one at its publish step.
+/// (`Ticket::refresh`): the run stays where it is.
 fn republish_stacked(svc: &Services, ticket: &mut Ticket) -> Result<()> {
-    if svc.store.active_run(ticket.id)?.is_some() {
-        ticket.refresh = Owed::Due;
-    }
+    ticket.refresh = Owed::Due;
     ticket.state = State::Publishing;
     let state = ("STATE", json!({ "from": State::AwaitingReview }));
     super::go_on(svc, ticket, state, |_| Ok(()))

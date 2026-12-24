@@ -3779,7 +3779,7 @@ fn forget_runs(world: &World) {
 }
 
 /// A ticket an older daemon left waiting for its review goes on after the
-/// upgrade: its feedback starts the Default workflow at the review round.
+/// upgrade: the daemon gives it a run that waits for the review.
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_ticket_from_before_workflows_goes_on_with_its_review() {

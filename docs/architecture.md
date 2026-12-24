@@ -790,10 +790,10 @@ at publish rather than failing a run into the default branch.
   come that far, when an approval before that step was not given or is asked in
   each review round, when a newer version has a step before it that did not
   run, or when a later step reads what an earlier one reported
-  (`src/workflow/entry.rs`). A ticket that an older daemon ran without a
-  workflow gets its first run the next time it has work to do, at the step of
-  the built-in workflow that matches its state. One that waits for its review
-  gets it when there is feedback, at `address_review`. The built-in Default
+  (`src/workflow/entry.rs`). An unfinished ticket that an older daemon ran
+  without a run gets one of the built-in workflow when the daemon starts
+  (`give_runs`), with the steps before its state done; a finished one gets it
+  when a person takes it up again. The built-in Default
   workflow (`src/workflow/builtin.rs`) is the lifecycle above as a graph. The
   built-in Adopt workflow is the same for adopted PRs: it runs `run_checks`,
   review and publish steps, skipping `implement` and `self_review` since the
