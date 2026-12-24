@@ -147,6 +147,11 @@ pub struct Feedback {
     /// every other kind.
     #[serde(default)]
     pub thread_node_id: Option<String>,
+    /// The REST id of the comment that starts the thread of a `LineComment`:
+    /// GitHub takes a reply only there, not on another reply. `None` for
+    /// every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root: Option<u64>,
     /// Whether the review thread of a `LineComment` is resolved. Always
     /// false for every other kind.
     #[serde(default)]

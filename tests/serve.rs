@@ -1483,6 +1483,10 @@ async fn reads_a_follow_up_added_to_an_answered_thread() {
     // so the test still covers reading a resolved thread.
     let threads = world.hub.resolved_threads();
     assert!(threads.contains(&format!("PRRT_{on_line}")), "{threads:?}");
+    // Both answers are in the thread: GitHub takes none on a reply.
+    let comments = world.hub.item("me/app", pr).unwrap().pr.unwrap();
+    let by_bot = |c: &&Comment| c.user == "bot" && c.in_reply_to == Some(on_line);
+    assert_eq!(comments.line_comments.iter().filter(by_bot).count(), 2);
     check_invariants(&world);
 }
 

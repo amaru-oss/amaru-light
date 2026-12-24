@@ -990,6 +990,7 @@ fn feedback(id: &str, author: &str) -> Feedback {
         line: Some(1),
         node_id: Some(format!("node-{id}")),
         thread_node_id: Some(format!("PRRT-{id}")),
+        thread_root: None,
         thread_resolved: false,
         on_pr: None,
     }
@@ -1594,6 +1595,7 @@ fn rebase_review() -> Feedback {
         line: None,
         node_id: Some("node-review-5".into()),
         thread_node_id: None,
+        thread_root: None,
         thread_resolved: false,
         on_pr: None,
     }
