@@ -421,7 +421,7 @@ fn enqueue_adopted(
     let repo = &adopt.repo;
     let number = adopt.number;
     match svc.store.claim_pr(adopt)? {
-        Some(t) => Ok(Claimed::Queued(setup(svc, t, agent)?)),
+        Some(t) => Ok(Claimed::Queued(setup(svc, Box::new(t), agent)?)),
         None => Ok(Claimed::Exists(Box::new(
             svc.store
                 .open_ticket(repo, &Kind::PullRequest, number)?
@@ -452,7 +452,9 @@ fn enqueue(
         goal,
         origin: Origin::Manual,
     };
-    match svc.store.claim_issue(repo, &new)? {
+    // Boxed at once: a `Ticket` on the stack here, and another in `Claimed`,
+    // go over the `large_stack_frames` threshold.
+    match svc.store.claim_issue(repo, &new)?.map(Box::new) {
         Some(mut ticket) => {
             if let Some(mode) = opts.adopt_mode {
                 ticket.impl_data_mut_or_err()?.adopt_mode = Some(mode);
@@ -464,25 +466,25 @@ fn enqueue(
         }
         None => {
             let existing = svc.store.open_ticket(repo, &kind, issue.number)?;
-            Ok(Claimed::Exists(Box::new(
-                existing.context("ticket vanished")?,
-            )))
+            Ok(Claimed::Exists(
+                existing.map(Box::new).context("ticket vanished")?,
+            ))
         }
     }
 }
 
-/// Give a newly claimed ticket the agent chosen for it. Returns the ticket
+/// Give a newly claimed ticket the agent chosen for it. The ticket stays
 /// boxed, so the claim paths that build a `Claimed` keep their stack frames
 /// under the `large_stack_frames` threshold. The goal is already set at claim
 /// time (`Store::claim_issue`).
-fn setup(svc: &Services, ticket: Ticket, agent: Option<&str>) -> Result<Box<Ticket>> {
+fn setup(svc: &Services, ticket: Box<Ticket>, agent: Option<&str>) -> Result<Box<Ticket>> {
     if let Some(agent) = agent {
         svc.store
             .choose_agent(&AgentScope::Ticket(ticket.id), Some(agent))?;
         let details = serde_json::json!({ "agent": agent });
         svc.store.event(ticket.id, "AGENT_CHOSEN", &details)?;
     }
-    Ok(Box::new(ticket))
+    Ok(ticket)
 }
 
 /// Store the effort a person chose on the ticket, as `source: User`, and
