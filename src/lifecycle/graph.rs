@@ -27,7 +27,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::json;
 
-pub use human::{answer, resume_run, suspend_for, sync_run, waits_on_page};
+pub use human::{ReviewEnd, answer, end_review, resume_run, suspend_for, waits_on_page};
 pub use publish::{Taken, take_stopped};
 pub use shown::disagreement;
 
@@ -499,7 +499,6 @@ impl Job<'_> {
     /// All in one transaction.
     fn take_up(&self, run: &Run, graph: &Graph) -> Result<()> {
         self.svc.store.together(|| {
-            sync_run(self.svc, &self.ticket)?;
             self.refresh_review(run, graph)?;
             // What the run asks for stays open: only a person who answers it or
             // unblocks the ticket settles it (`answer`, `resume_run`). A step that

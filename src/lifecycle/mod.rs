@@ -43,8 +43,8 @@ use tokio::sync::Notify;
 
 pub use branch::delete_owed;
 pub use graph::{
-    Taken, answer, disagreement, resume_run, run_graph, start as start_run, sync_run, take_stopped,
-    waits_on_page,
+    ReviewEnd, Taken, answer, disagreement, end_review, resume_run, run_graph, start as start_run,
+    take_stopped, waits_on_page,
 };
 pub use mcp::McpChoice;
 pub use resolve::Resolved;
@@ -611,7 +611,7 @@ impl<'a> Job<'a> {
             self.ticket.version = stored.version;
         }
         let svc = self.svc;
-        self.transition_with(State::Cancelled, |t| sync_run(svc, t))?;
+        self.transition_with(State::Cancelled, |t| end_review(svc, t, ReviewEnd::Closed))?;
         release(self.svc, &mut self.ticket).await
     }
 

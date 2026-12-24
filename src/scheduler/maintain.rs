@@ -5,9 +5,9 @@ use crate::{
     db::{CommentCursor, Note},
     forge::IssueComment,
     lifecycle::{
-        BLOCKED_LABEL, disagreement, drop_integration, drop_unused_integration, finish,
-        poll_review, resume_run, stack_conflict_holds, sync_run, try_label, unblock, waiting_for,
-        waits_on_page,
+        BLOCKED_LABEL, ReviewEnd, disagreement, drop_integration, drop_unused_integration,
+        end_review, finish, poll_review, resume_run, stack_conflict_holds, try_label, unblock,
+        waiting_for, waits_on_page,
     },
     settings::Retention,
     ticket::{State, Ticket},
@@ -276,8 +276,9 @@ impl Scheduler {
         ticket.state = State::Cancelled;
         log(&format!("{} was closed; cancelled", ticket.reference()));
         let svc = self.svc();
-        svc.store
-            .save_with(&mut ticket, None, |t| sync_run(&svc, t))?;
+        svc.store.save_with(&mut ticket, None, |t| {
+            end_review(&svc, t, ReviewEnd::Closed)
+        })?;
         // Saved first, so the delete below never holds a stale copy. A pull
         // request closed with the issue is no longer a base GitHub would
         // close; an open one keeps its integration branch.
@@ -318,7 +319,7 @@ impl Scheduler {
         let svc = self.svc();
         svc.store
             .save_with(&mut ticket, Some(&Note::of("STATE", &payload)), |t| {
-                sync_run(&svc, t)
+                end_review(&svc, t, ReviewEnd::Changes)
             })
     }
 

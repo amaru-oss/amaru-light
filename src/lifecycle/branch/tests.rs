@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     forge::Forge,
-    lifecycle::{poll_review, sync_run},
+    lifecycle::poll_review,
     testing::Fake,
     ticket::{BranchName, State},
     workflow::{builtin::DEFAULT_ID, records::Mapping},
@@ -220,7 +220,6 @@ async fn a_workflow_driven_ticket_deletes_its_branch_too() {
     };
     fake.svc.store.set_mappings("me/app", &[mapping]).unwrap();
     let ticket = merged(&fake, 1).await;
-    sync_run(&fake.svc, &ticket).unwrap();
     assert!(fake.svc.store.active_run(ticket.id).unwrap().is_none());
     assert_eq!(deleted(&fake), pair("me/app", BRANCH));
 }

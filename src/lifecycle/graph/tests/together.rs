@@ -305,3 +305,24 @@ async fn a_step_an_older_daemon_did_not_ask_for_is_asked() {
     let request = open_request(&fake, &last_run(&fake, &ticket));
     assert_eq!(request.node, "approve");
 }
+
+/// Checks on a branch beside the review wait show as `CHECKING`, the state
+/// guidance puts a reviewed ticket in too, but here the review waits on.
+#[tokio::test]
+async fn checks_beside_a_review_wait_do_not_end_it() {
+    let fake = Fake::new("").await;
+    let beside = [approval("approve"), system("run_checks")];
+    let (_, ticket) = Box::pin(stacked_beside(&fake, &beside)).await;
+    let request = open_request(&fake, &last_run(&fake, &ticket)).id;
+    answer(&fake.svc, request, &json!({"approved": true}), "me")
+        .await
+        .unwrap();
+    // A daemon that stopped during the checks leaves the ticket like this.
+    let mut ticket = stored(&fake, ticket.id);
+    ticket.state = State::Checking;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let steps = steps(&fake, &last_run(&fake, &ticket));
+    assert!(steps.contains(&("run_checks".into(), StepStatus::Done)));
+    assert!(steps.contains(&("await_review".into(), StepStatus::Waiting)));
+}

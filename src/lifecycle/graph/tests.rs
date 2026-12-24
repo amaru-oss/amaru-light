@@ -164,7 +164,6 @@ async fn the_default_workflow_runs_the_pipeline_to_the_merge() {
     assert_eq!(steps(&fake, &run)[5].1, StepStatus::Waiting);
     fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    sync_run(&fake.svc, &ticket).unwrap();
     assert_eq!(ticket.state, State::Done);
     let run = fake.svc.store.run(run.id).unwrap().unwrap();
     assert_eq!(run.status, RunStatus::Succeeded);
@@ -1140,7 +1139,6 @@ const REVIEW_ROUND: [&str; 6] = [
 async fn review_round(fake: &Fake, ticket: Ticket) -> Ticket {
     fake.forge.add_feedback(feedback("line-7"));
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    sync_run(&fake.svc, &ticket).unwrap();
     assert_eq!(ticket.state, State::AddressingReview);
     fake.drive(ticket).await
 }
@@ -1249,11 +1247,9 @@ async fn a_comment_skipped_twice_records_the_run_and_step() {
     fake.forge.add_feedback(feedback("line-8"));
     // Round 1 offers line-8 again; round 2 skips it a second time.
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    sync_run(&fake.svc, &ticket).unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.unanswered_feedback, ["line-8"]);
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    sync_run(&fake.svc, &ticket).unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     let events = fake.svc.store.events(ticket.id, 0).unwrap();
@@ -1405,7 +1401,6 @@ async fn a_merged_workflow_ticket_is_never_reopened() {
     let branch = ticket.branch.clone().unwrap();
     fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    sync_run(&fake.svc, &ticket).unwrap();
     assert_eq!(ticket.state, State::Done);
     let head = branch_head(&fake, &branch).await;
     let posted = |fake: &Fake| {
@@ -3155,7 +3150,6 @@ async fn stacked_pair(fake: &Fake) -> (Ticket, Ticket) {
 /// Poll the review of `ticket`, whose base moved, as the scheduler does.
 async fn poll_moved(fake: &Fake, ticket: Ticket) -> Ticket {
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    sync_run(&fake.svc, &ticket).unwrap();
     assert_eq!(ticket.state, State::Publishing);
     ticket
 }
@@ -3210,7 +3204,6 @@ async fn a_stacked_ticket_retargets_during_the_review_wait() {
     // The review still ends the run.
     fake.forge.merge().await;
     let second = poll_review(&fake.svc, second).await.unwrap();
-    sync_run(&fake.svc, &second).unwrap();
     assert_eq!(second.state, State::Done);
     assert_eq!(last_run(&fake, &second).status, RunStatus::Succeeded);
 }
@@ -3463,7 +3456,6 @@ async fn a_merge_finishes_a_ticket_without_a_run() {
     forget_runs(&fake);
     fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    sync_run(&fake.svc, &ticket).unwrap();
     assert_eq!(ticket.state, State::Done);
     assert!(runs(&fake, &ticket).is_empty());
 }
