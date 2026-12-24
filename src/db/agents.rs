@@ -187,9 +187,8 @@ impl Store {
         spec: Option<&RoleSpec>,
         resources: Option<&[String]>,
     ) -> Result<Role> {
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            exists(&tx, Table::Roles, id)?;
+        self.write(|tx| {
+            exists(tx, Table::Roles, id)?;
             if let Some(spec) = spec {
                 tx.execute(
                     "UPDATE roles SET name = ?2, data = ?3 WHERE id = ?1",
@@ -199,7 +198,7 @@ impl Store {
             if let Some(resources) = resources {
                 tx.execute("DELETE FROM role_resources WHERE role_id = ?1", [id])?;
                 for r in resources {
-                    exists(&tx, Table::Resources, r)?;
+                    exists(tx, Table::Resources, r)?;
                     tx.execute(
                         "INSERT OR IGNORE INTO role_resources (role_id, resource_id) VALUES (?1, ?2)",
                         params![id, r],
@@ -210,7 +209,7 @@ impl Store {
                 "UPDATE roles SET updated_at = ?2 WHERE id = ?1",
                 params![id, now()],
             )?;
-            Ok(tx.commit()?)
+            Ok(())
         })?;
         self.role(id)?.context("the role was not saved")
     }
@@ -329,17 +328,15 @@ impl Store {
 
     pub fn create_resource(&self, spec: &ResourceSpec) -> Result<Resource> {
         let kind = spec.kind.context("the resource needs a kind")?;
-        let id = self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            let id = unique_id(&tx, Table::Resources, &slug(&spec.name))?;
+        let id = self.write(|tx| {
+            let id = unique_id(tx, Table::Resources, &slug(&spec.name))?;
             let at = now();
             tx.execute(
                 "INSERT INTO resources (id, kind, name, description, version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
                 params![id, kind.as_str(), spec.name, spec.description, at],
             )?;
-            add_version(&tx, &id, 1, spec)?;
-            tx.commit()?;
+            add_version(tx, &id, 1, spec)?;
             Ok(id)
         })?;
         self.resource(&id)?.context("the resource was not saved")
@@ -356,17 +353,16 @@ impl Store {
         }
         let changed = spec.content != current.content || spec.source != current.source;
         let version = current.version + i64::from(changed);
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
+        self.write(|tx| {
             if changed {
-                add_version(&tx, id, version, spec)?;
+                add_version(tx, id, version, spec)?;
             }
             tx.execute(
                 "UPDATE resources SET name = ?2, description = ?3, version = ?4, updated_at = ?5
                  WHERE id = ?1",
                 params![id, spec.name, spec.description, version, now()],
             )?;
-            Ok(tx.commit()?)
+            Ok(())
         })?;
         self.resource(id)?.context("the resource was not saved")
     }
@@ -464,9 +460,8 @@ impl Store {
     }
 
     pub fn create_profile(&self, spec: &ProfileSpec) -> Result<Profile> {
-        let id = self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            let id = unique_id(&tx, Table::Profiles, &slug(&spec.name))?;
+        let id = self.write(|tx| {
+            let id = unique_id(tx, Table::Profiles, &slug(&spec.name))?;
             let at = now();
             tx.execute(
                 "INSERT INTO profiles (id, name, role_id, runtime, model, account_id, reasoning_effort, created_at, updated_at)
@@ -482,16 +477,14 @@ impl Store {
                     at
                 ],
             )?;
-            save_profile_links(&tx, &id, spec)?;
-            tx.commit()?;
+            save_profile_links(tx, &id, spec)?;
             Ok(id)
         })?;
         self.profile(&id)?.context("the profile was not saved")
     }
 
     pub fn update_profile(&self, id: &str, spec: &ProfileSpec) -> Result<Profile> {
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
+        self.write(|tx| {
             let changed = tx.execute(
                 "UPDATE profiles SET name = ?2, role_id = ?3, runtime = ?4, model = ?5,
                  account_id = ?6, reasoning_effort = ?7, updated_at = ?8 WHERE id = ?1",
@@ -507,8 +500,8 @@ impl Store {
                 ],
             )?;
             found(changed, "profile", id)?;
-            save_profile_links(&tx, id, spec)?;
-            Ok(tx.commit()?)
+            save_profile_links(tx, id, spec)?;
+            Ok(())
         })?;
         self.profile(id)?.context("the profile was not saved")
     }
@@ -661,8 +654,7 @@ impl Store {
 
     /// Limit account `id` to `repos`; none lets it run on any project.
     pub fn set_account_projects(&self, id: &str, repos: &[String]) -> Result<()> {
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
+        self.write(|tx| {
             tx.execute("DELETE FROM account_projects WHERE account = ?1", [id])?;
             for repo in repos {
                 tx.execute(
@@ -670,7 +662,6 @@ impl Store {
                     params![id, repo],
                 )?;
             }
-            tx.commit()?;
             Ok(())
         })
     }

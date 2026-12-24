@@ -223,9 +223,8 @@ impl Store {
         spec: &WorkflowSpec,
         graph: &Graph,
     ) -> Result<Workflow> {
-        let id = self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            let id = free_id(&tx, &slug(&spec.name))?;
+        let id = self.write(|tx| {
+            let id = free_id(tx, &slug(&spec.name))?;
             let at = now();
             tx.execute(
                 "INSERT INTO workflows (id, repo, name, description, created_at, updated_at)
@@ -237,7 +236,6 @@ impl Store {
                  created_at, updated_at) VALUES (?1, 1, ?2, '[]', '', ?3, ?3)",
                 params![id, json(graph)?, at],
             )?;
-            tx.commit()?;
             Ok(id)
         })?;
         self.workflow(&id)?.context("the workflow was not saved")
@@ -320,17 +318,15 @@ impl Store {
             issues,
             note,
         };
-        let version = self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            let version = match draft_version(&tx, id)? {
-                Some(v) => update_draft(&tx, id, v, &draft)?,
-                None => new_version(&tx, id, &draft)?,
+        let version = self.write(|tx| {
+            let version = match draft_version(tx, id)? {
+                Some(v) => update_draft(tx, id, v, &draft)?,
+                None => new_version(tx, id, &draft)?,
             };
             tx.execute(
                 "UPDATE workflows SET updated_at = ?2 WHERE id = ?1",
                 params![id, now()],
             )?;
-            tx.commit()?;
             Ok(version)
         })?;
         self.version(id, version)?
@@ -431,8 +427,7 @@ impl Store {
                 bail!("{} has no published version", flow.name);
             }
         }
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
+        self.write(|tx| {
             tx.execute("DELETE FROM project_workflows WHERE repo = ?1", [repo])?;
             for m in mappings {
                 tx.execute(
@@ -440,7 +435,7 @@ impl Store {
                     params![repo, m.label.trim(), m.workflow_id],
                 )?;
             }
-            Ok(tx.commit()?)
+            Ok(())
         })?;
         self.mappings(repo)
     }
@@ -532,8 +527,7 @@ impl Store {
         version: i64,
         first: &Advance,
     ) -> Result<Run> {
-        let id = self.with(|c| {
-            let tx = c.unchecked_transaction()?;
+        let id = self.write(|tx| {
             let active: Option<i64> = tx
                 .query_row(
                     "SELECT id FROM workflow_runs WHERE ticket_id = ?1
@@ -552,8 +546,7 @@ impl Store {
                 params![ticket, workflow, version, at],
             )?;
             let id = tx.last_insert_rowid();
-            apply(&tx, id, first)?;
-            tx.commit()?;
+            apply(tx, id, first)?;
             Ok(id)
         })?;
         self.run(id)?.context("the run was not saved")
@@ -774,8 +767,7 @@ impl Store {
     /// False, changing nothing, when the step no longer has the expected
     /// status: another job or an earlier delivery already settled it.
     pub fn finish_step(&self, run: i64, finish: &Finish<'_>, next: &Advance) -> Result<bool> {
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
+        self.write(|tx| {
             let changed = tx.execute(
                 "UPDATE step_runs SET status = ?3, outcome = ?4, finished_at = ?5
                  WHERE id = ?1 AND status = ?2",
@@ -790,8 +782,7 @@ impl Store {
             if changed != 1 {
                 return Ok(false);
             }
-            apply(&tx, run, next)?;
-            tx.commit()?;
+            apply(tx, run, next)?;
             Ok(true)
         })
     }
@@ -832,8 +823,7 @@ impl Store {
     /// End a run with `status`: its active steps are cancelled and its open
     /// interventions closed.
     pub fn end_run(&self, run: i64, status: RunStatus, why: Option<&str>) -> Result<()> {
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
+        self.write(|tx| {
             tx.execute(
                 "UPDATE step_runs SET status = 'cancelled', finished_at = ?2
                  WHERE run_id = ?1 AND status IN ('pending', 'running', 'waiting')",
@@ -844,8 +834,8 @@ impl Store {
                  WHERE run_id = ?1 AND status = 'open'",
                 [run],
             )?;
-            set_status(&tx, run, status, why)?;
-            Ok(tx.commit()?)
+            set_status(tx, run, status, why)?;
+            Ok(())
         })
     }
 

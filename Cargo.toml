@@ -20,6 +20,9 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 getrandom = "0.4"
 nix = { version = "0.32.0", features = ["signal", "process"] }
+# A lock its holder can take again, for store calls inside a transaction
+# (`Store::together`). Already in the tree through cel.
+parking_lot = "0.12"
 # fallible_uint keeps the u64/usize conversions that rusqlite 0.33 put behind a feature.
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 # The web page, built into web/dist by `make web`; a build without it serves a note.

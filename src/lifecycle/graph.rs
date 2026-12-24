@@ -14,21 +14,21 @@ mod publish;
 mod shown;
 mod system;
 
-use super::{Blocked, Cancelled, Job, Services, blocked, review::release};
+use super::{Blocked, Cancelled, Job, Services, Why, blocked, review::release};
 use crate::{
     db::Finish,
     ticket::State,
     workflow::{
         model::{Graph, Node, NodeKind, SystemAction},
-        plan::{self, Advance, Outcome, OutcomeKind, RunStatus, Step, StepStatus},
+        plan::{self, Advance, Handover, Outcome, OutcomeKind, RunStatus, Step, StepStatus},
         records::{Intervention, Run, StepRun},
     },
 };
 use anyhow::{Context, Result};
 use serde_json::json;
 
-pub use human::{answer, sync_run, waits_on_page};
-pub use publish::publish_stopped;
+pub use human::{answer, suspend_for, sync_run, waits_on_page};
+pub use publish::{Taken, take_stopped};
 pub use shown::disagreement;
 
 /// What running a step came to.
@@ -95,17 +95,20 @@ fn start_at(
         .graph;
     let picked = at(&graph);
     let first = picked.as_ref().unwrap_or(&graph.start);
-    let run = svc
-        .store
-        .start_run(ticket, workflow, version, &plan::start_at(&graph, first))?;
-    svc.store.run_event(
-        ticket,
-        (run.id, None),
-        "RUN_STARTED",
-        &json!({ "workflow": workflow, "name": run.workflow_name, "version": version,
+    let run = svc.store.together(|| {
+        let run = svc
+            .store
+            .start_run(ticket, workflow, version, &plan::start_at(&graph, first))?;
+        svc.store.run_event(
+            ticket,
+            (run.id, None),
+            "RUN_STARTED",
+            &json!({ "workflow": workflow, "name": run.workflow_name, "version": version,
                  "node": first }),
-    )?;
-    human::open_for_new_steps(svc, &run, &graph)?;
+        )?;
+        human::open_for_new_steps(svc, &run, &graph)?;
+        Ok(run)
+    })?;
     Ok((run, picked.is_some()))
 }
 
@@ -134,6 +137,12 @@ fn reviewing<'a>(
     open: &[Intervention],
 ) -> Option<&'a StepRun> {
     waiting_reviews(graph, steps).find(|s| !open.iter().any(|i| i.step_id == s.id))
+}
+
+/// Whom a step that ended with a handover gives its work to.
+fn handover(outcome: &Outcome) -> Option<&Handover> {
+    let given = outcome.kind == OutcomeKind::Handover;
+    outcome.handover.as_ref().filter(|_| given)
 }
 
 /// What follows when `step` ends with `outcome`.
@@ -283,13 +292,21 @@ impl Job<'_> {
         step: &Step,
     ) -> Result<Flow> {
         let agent = self.step_agent(node)?;
-        if !self.svc.store.begin_step(step.id, agent.as_deref())? {
+        let payload = json!({ "node": node.id, "name": node.name, "kind": node.kind.name(),
+                              "attempt": step.attempt, "agent": agent });
+        let store = &self.svc.store;
+        let begun = store.together(|| {
+            let begun = store.begin_step(step.id, agent.as_deref())?;
+            if begun {
+                let at = (run.id, Some(step.id));
+                store.run_event(run.ticket_id, at, "STEP_STARTED", &payload)?;
+            }
+            Ok(begun)
+        })?;
+        if !begun {
             return Ok(Flow::Next);
         }
         self.step = Some((run.id, step.id));
-        let payload = json!({ "node": node.id, "name": node.name, "kind": node.kind.name(),
-                              "attempt": step.attempt, "agent": agent });
-        self.event("STEP_STARTED", &payload)?;
         let ran = Box::pin(self.execute(run, graph, node, step)).await;
         let flow = self.after_execute(run, graph, step, ran).await;
         self.step = None;
@@ -373,9 +390,10 @@ impl Job<'_> {
         }
     }
 
-    /// Record how a step ended and what follows, in one transaction.
+    /// Record how a step ended, what follows and what is asked of a person, in
+    /// one transaction.
     fn settle_step(
-        &mut self,
+        &self,
         run: &Run,
         graph: &Graph,
         step: &Step,
@@ -394,14 +412,22 @@ impl Job<'_> {
             status,
             outcome,
         };
-        if !self.svc.store.finish_step(run.id, &finish, &next)? {
-            return Ok(Flow::Next);
+        let settled = self.svc.store.together(|| {
+            if !self.svc.store.finish_step(run.id, &finish, &next)? {
+                return Ok(false);
+            }
+            self.record_end(step, outcome, &next)?;
+            if next.suspend {
+                human::suspend(self.svc, run, step, outcome)?;
+            }
+            human::open_for_new_steps(self.svc, run, graph).map(|()| true)
+        })?;
+        if let Some(h) = handover(outcome).filter(|_| settled) {
+            self.log(&format!(
+                "{} hands over to {}: {}",
+                step.node, h.to, h.reason
+            ));
         }
-        self.record_end(step, outcome, &next)?;
-        if next.suspend {
-            human::suspend(self.svc, run, step, outcome)?;
-        }
-        human::open_for_new_steps(self.svc, run, graph)?;
         Ok(Flow::Next)
     }
 
@@ -412,15 +438,7 @@ impl Job<'_> {
                      "summary": outcome.summary, "error": outcome.error,
                      "suspended": next.suspend }),
         )?;
-        if let Some(h) = outcome
-            .handover
-            .as_ref()
-            .filter(|_| outcome.kind == OutcomeKind::Handover)
-        {
-            self.log(&format!(
-                "{} hands over to {}: {}",
-                step.node, h.to, h.reason
-            ));
+        if let Some(h) = handover(outcome) {
             self.event(
                 "HANDOVER",
                 &json!({ "from": step.node, "to": h.to, "reason": h.reason, "context": h.context }),
@@ -441,9 +459,6 @@ impl Job<'_> {
         let Some((first, answer)) = human::blocking(&open) else {
             anyhow::bail!("run {} has nothing to run and nothing to wait for", run.id);
         };
-        self.svc
-            .store
-            .set_run_status(run.id, RunStatus::Suspended, None)?;
         let reason = human::reason(first);
         // Where unblocking resumes, and what the actions on a blocked ticket
         // go by: the state of the step that waits, not of the last one to
@@ -452,7 +467,12 @@ impl Job<'_> {
             Some(node) => self.stopped_state(node),
             None => State::Implementing,
         };
-        self.block_for(&reason, answer).await?;
+        let why = Why {
+            reason: &reason,
+            answer,
+            request: Some(first),
+        };
+        self.block_for(&why).await?;
         Box::pin(self.block_if_rejected(run.id)).await
     }
 
@@ -475,19 +495,22 @@ impl Job<'_> {
     }
 
     /// Settle what the run waited for, as far as the ticket says it is over.
+    /// All in one transaction.
     fn take_up(&self, run: &Run, graph: &Graph) -> Result<()> {
-        sync_run(self.svc, &self.ticket)?;
-        // A moved base starts a refresh by itself: nobody answered what a
-        // parallel branch asks.
-        if !self.refreshes_unasked(run, graph)? {
-            human::resume(self.svc, run, graph)?;
-        }
-        if run.status == RunStatus::Suspended {
-            self.svc
-                .store
-                .set_run_status(run.id, RunStatus::Running, None)?;
-        }
-        Ok(())
+        self.svc.store.together(|| {
+            sync_run(self.svc, &self.ticket)?;
+            // A moved base starts a refresh by itself: nobody answered what a
+            // parallel branch asks.
+            if !self.refreshes_unasked(run, graph)? {
+                human::resume(self.svc, run, graph)?;
+            }
+            if run.status == RunStatus::Suspended {
+                self.svc
+                    .store
+                    .set_run_status(run.id, RunStatus::Running, None)?;
+            }
+            Ok(())
+        })
     }
 
     /// The base of a stacked branch moved during the review wait: the step that

@@ -74,16 +74,14 @@ impl Store {
         catalog: Option<&str>,
         roles: &[String],
     ) -> Result<McpServer> {
-        let id = self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            let id = unique_id(&tx, Table::McpServers, &slug(&spec.name))?;
+        let id = self.write(|tx| {
+            let id = unique_id(tx, Table::McpServers, &slug(&spec.name))?;
             tx.execute(
                 "INSERT INTO mcp_servers (id, name, catalog, data, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
                 params![id, spec.name, catalog, json(spec)?, now()],
             )?;
-            link_roles(&tx, &id, roles)?;
-            tx.commit()?;
+            link_roles(tx, &id, roles)?;
             Ok(id)
         })?;
         self.mcp_server(&id)?
@@ -144,24 +142,22 @@ impl Store {
 
     /// Make the server available to exactly `roles`.
     pub fn set_mcp_server_roles(&self, id: &str, roles: &[String]) -> Result<Vec<String>> {
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            exists(&tx, Table::McpServers, id)?;
+        self.write(|tx| {
+            exists(tx, Table::McpServers, id)?;
             tx.execute("DELETE FROM role_mcp_servers WHERE server_id = ?1", [id])?;
-            link_roles(&tx, id, roles)?;
-            Ok(tx.commit()?)
+            link_roles(tx, id, roles)?;
+            Ok(())
         })?;
         self.mcp_server_roles(id)
     }
 
     /// Make exactly `servers` available to the role.
     pub fn set_role_mcp_servers(&self, role: &str, servers: &[String]) -> Result<Role> {
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            exists(&tx, Table::Roles, role)?;
+        self.write(|tx| {
+            exists(tx, Table::Roles, role)?;
             tx.execute("DELETE FROM role_mcp_servers WHERE role_id = ?1", [role])?;
             for s in servers {
-                exists(&tx, Table::McpServers, s)?;
+                exists(tx, Table::McpServers, s)?;
                 tx.execute(
                     "INSERT OR IGNORE INTO role_mcp_servers (role_id, server_id) VALUES (?1, ?2)",
                     params![role, s],
@@ -171,7 +167,7 @@ impl Store {
                 "UPDATE roles SET updated_at = ?2 WHERE id = ?1",
                 params![role, now()],
             )?;
-            Ok(tx.commit()?)
+            Ok(())
         })?;
         self.role(role)?.context("the role was not saved")
     }

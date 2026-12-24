@@ -440,8 +440,6 @@ async fn never_rerequests_a_review_in_a_terminal_state() {
     fake.forge.merge().await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::Done);
-    // As the scheduler does after a poll.
-    sync_run(&fake.svc, &ticket).unwrap();
     // Driving a terminal ticket again changes nothing.
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.state, State::Done);

@@ -21,13 +21,14 @@ mod steps;
 mod turn;
 
 use crate::{
-    db::{AgentScope, Conflict, Store, now},
+    db::{AgentScope, Conflict, Note, Store, now},
     forge::{Forge, ForkError, Target, TicketSource},
     login::SignIns,
     process::Cancel,
     prompts::Prompts,
     settings::{ProjectSettings, SelfReview, Settings},
     ticket::{State, Ticket},
+    workflow::records::Intervention,
     worktree::Workspace,
 };
 use anyhow::{Context, Result};
@@ -42,7 +43,8 @@ use tokio::sync::Notify;
 
 pub use branch::delete_owed;
 pub use graph::{
-    answer, disagreement, publish_stopped, run_graph, start as start_run, sync_run, waits_on_page,
+    Taken, answer, disagreement, run_graph, start as start_run, sync_run, take_stopped,
+    waits_on_page,
 };
 pub use mcp::McpChoice;
 pub use resolve::Resolved;
@@ -536,6 +538,16 @@ impl<'a> Job<'a> {
     }
 
     fn transition(&mut self, next: State) -> Result<()> {
+        self.transition_with(next, |_| Ok(()))
+    }
+
+    /// Move the ticket on, with the store calls in `also`: all is saved or
+    /// nothing is (`Store::save_with`).
+    fn transition_with(
+        &mut self,
+        next: State,
+        also: impl FnOnce(&Ticket) -> Result<()>,
+    ) -> Result<()> {
         let from = self.ticket.state;
         if from != next {
             self.log(&format!("{from} -> {next}"));
@@ -543,9 +555,13 @@ impl<'a> Job<'a> {
         self.ticket.state = next;
         let run = self.step.map(|(run, step)| (run, Some(step)));
         let payload = json!({ "from": from, "to": next });
+        let note = Note {
+            run,
+            ..Note::of("STATE", &payload)
+        };
         self.svc
             .store
-            .save_with_event(&mut self.ticket, run, "STATE", &payload)
+            .save_with(&mut self.ticket, Some(&note), also)
     }
 
     fn is_cancelled(&self) -> bool {
@@ -594,8 +610,8 @@ impl<'a> Job<'a> {
         if let Some(stored) = stored.filter(|t| t.state == State::Cancelled) {
             self.ticket.version = stored.version;
         }
-        self.transition(State::Cancelled)?;
-        sync_run(self.svc, &self.ticket)?;
+        let svc = self.svc;
+        self.transition_with(State::Cancelled, |t| sync_run(svc, t))?;
         release(self.svc, &mut self.ticket).await
     }
 
@@ -712,13 +728,17 @@ impl<'a> Job<'a> {
     }
 
     async fn block(&mut self, reason: &str) -> Result<()> {
-        self.block_for(reason, Answer::Anywhere).await
+        let why = Why {
+            reason,
+            answer: Answer::Anywhere,
+            request: None,
+        };
+        self.block_for(&why).await
     }
 
-    async fn block_for(&mut self, reason: &str, answer: Answer) -> Result<()> {
+    async fn block_for(&mut self, why: &Why<'_>) -> Result<()> {
         let run = self.step.map(|(run, step)| (run, Some(step)));
-        let why = Why { reason, answer };
-        block(self.svc, self.project, &mut self.ticket, &why, run).await
+        block(self.svc, self.project, &mut self.ticket, why, run).await
     }
 }
 
@@ -726,6 +746,8 @@ impl<'a> Job<'a> {
 pub(crate) struct Why<'a> {
     pub reason: &'a str,
     pub answer: Answer,
+    /// The request its workflow run waits for: the run is suspended with it.
+    pub request: Option<&'a Intervention>,
 }
 
 /// Where a person can answer a blocked ticket.
@@ -764,7 +786,13 @@ pub(crate) async fn block(
     }
     ticket.state = State::Blocked;
     let payload = json!({ "from": from, "to": State::Blocked });
-    svc.store.save_with_event(ticket, run, "STATE", &payload)?;
+    let note = Note {
+        run,
+        ..Note::of("STATE", &payload)
+    };
+    svc.store.save_with(ticket, Some(&note), |_| {
+        why.request.map_or(Ok(()), |i| graph::suspend_for(svc, i))
+    })?;
     let body = block_comment(project, ticket, reason, labelled, why.answer);
     svc.source
         .comment(&ticket.repo, ticket.number, body.trim_end())

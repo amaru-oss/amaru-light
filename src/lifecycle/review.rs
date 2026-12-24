@@ -2,12 +2,13 @@
 
 use super::{Job, Phase, Services, StepEnd, WORKING_LABEL, blocked, turn::Session};
 use crate::{
+    db::Note,
     forge::{Feedback, FeedbackKind, PullRequest, Target},
     settings::ProjectSettings,
     ticket::{Owed, ReviewRound, State, Ticket},
 };
 use anyhow::{Context, Result};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Feedback the agent should act on: from an allowed reviewer or a failing
 /// check, and not handled before. With `review.resolve_threads` on, a line
@@ -257,6 +258,13 @@ async fn acknowledge(
     }
 }
 
+/// Save a ticket whose review wait is over, and tell its run so.
+fn save_off_review(svc: &Services, ticket: &mut Ticket, payload: &Value) -> Result<()> {
+    let note = Note::of("STATE", payload);
+    svc.store
+        .save_with(ticket, Some(&note), |t| super::sync_run(svc, t))
+}
+
 /// Mark a ticket whose pull request merged as done, delete its branch from
 /// the remote when the project says so, and let it go. `head` is the pull
 /// request's head commit when it merged: the branch is deleted only while it
@@ -265,18 +273,18 @@ async fn acknowledge(
 /// the guidance cannot be delivered to the merged branch.
 pub async fn finish(svc: &Services, ticket: &mut Ticket, head: &str) -> Result<()> {
     let pending = svc.store.pending_guidance(ticket.id)?;
-    if !pending.is_empty() {
-        let ids: Vec<i64> = pending.iter().map(|g| g.id).collect();
-        svc.store.event(
-            ticket.id,
-            "GUIDANCE_EXPIRED",
-            &json!({ "ids": ids, "reason": "pull request merged" }),
-        )?;
-    }
     ticket.state = State::Done;
     ticket.branch_to_delete = super::branch::to_delete(svc, ticket, head);
-    svc.store
-        .save_with_event(ticket, None, "STATE", &json!({ "to": State::Done }))?;
+    svc.store.save_with(ticket, None, |t| {
+        if !pending.is_empty() {
+            let ids: Vec<i64> = pending.iter().map(|g| g.id).collect();
+            let expired = json!({ "ids": ids, "reason": "pull request merged" });
+            svc.store.event(t.id, "GUIDANCE_EXPIRED", &expired)?;
+        }
+        svc.store
+            .event(t.id, "STATE", &json!({ "to": State::Done }))?;
+        super::sync_run(svc, t)
+    })?;
     // Tickets stacked on this one drop it or retarget themselves, each from
     // its own job (see `poll_review` and `Job::drop_merged_parents`): a parent job
     // must never write to a dependent that may be running. Queueing them for
@@ -416,12 +424,9 @@ async fn retry_retarget(svc: &Services, ticket: &mut Ticket) -> Result<()> {
 async fn cancel_closed(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.reason = Some("the pull request was closed without merging".into());
     ticket.state = State::Cancelled;
-    svc.store.save_with_event(
-        ticket,
-        None,
-        "STATE",
-        &json!({ "from": State::AwaitingReview, "to": State::Cancelled, "why": "pull request closed" }),
-    )?;
+    let why = "pull request closed";
+    let to = json!({ "from": State::AwaitingReview, "to": State::Cancelled, "why": why });
+    save_off_review(svc, ticket, &to)?;
     // Nothing targets the integration branch any more: it goes.
     if super::stack::drop_integration(svc, ticket).await {
         svc.store.save(ticket)?;
@@ -453,6 +458,7 @@ async fn stall(
     let why = super::Why {
         reason: &reason,
         answer: super::Answer::Anywhere,
+        request: None,
     };
     super::block(svc, project, ticket, &why, None).await
 }
@@ -628,7 +634,7 @@ async fn fetched_tip(
 fn start_addressing(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.state = State::AddressingReview;
     let to = json!({ "to": State::AddressingReview });
-    svc.store.save_with_event(ticket, None, "STATE", &to)
+    save_off_review(svc, ticket, &to)
 }
 
 impl Job<'_> {

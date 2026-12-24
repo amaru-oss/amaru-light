@@ -89,6 +89,7 @@ dependencies = [
  "clap",
  "getrandom 0.4.4",
  "nix",
+ "parking_lot",
  "rusqlite",
  "rust-embed",
  "serde",

@@ -7,7 +7,7 @@ use crate::{
     agents::InUse,
     db::{Finish, RunQuery},
     lifecycle::Services,
-    ticket::{Owed, Ticket},
+    ticket::Ticket,
     workflow::{
         model::{Edge, EdgeOn, Graph, Node, NodeKind, SystemAction},
         plan::{Advance, Outcome, OutcomeKind, StepStatus},
@@ -17,17 +17,24 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 
-/// Let a stopped run go on to its publish step. A stopped agent step counts
-/// as done, with what it reported; a stopped system step runs again. Refuses,
-/// changing nothing, when the way to the pull request needs another agent
-/// turn or an answer. A ticket that never had a run needs nothing here: its
-/// first one starts at the checks the caller sends it to.
-///
-/// The agent did not say that this work is ready, so the branch owes a check
-/// run, also in a workflow without a checks step.
-pub async fn publish_stopped(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> {
+/// A stopped agent step whose work the operator publishes as it is.
+#[derive(Debug)]
+pub struct Taken {
+    run: Run,
+    step: StepRun,
+    outcome: Outcome,
+    next: Advance,
+}
+
+/// The step a stopped run goes on from to its publish step. A stopped agent
+/// step counts as done, with what it reported (see [`Taken::save`]); a stopped
+/// system step runs again, which takes nothing: none. Refuses when the way to
+/// the pull request needs another agent turn or an answer. A ticket that never
+/// had a run needs nothing here: its first one starts at the checks the caller
+/// sends it to.
+pub async fn take_stopped(svc: &Services, ticket: &Ticket) -> Result<Option<Box<Taken>>> {
     let Some(run) = svc.store.active_run(ticket.id)? else {
-        return refuse_ended(svc, ticket.id);
+        return refuse_ended(svc, ticket.id).map(|()| None);
     };
     let graph = run_graph(svc, &run)?;
     let steps = svc.store.steps(run.id)?;
@@ -41,19 +48,26 @@ pub async fn publish_stopped(svc: &Services, ticket: &mut Ticket, by: &str) -> R
         check_next(&graph, node, &next)?;
         check_outputs(&graph, node, &outcome)?;
         check_work(svc, ticket).await?;
-        // Saved before the run moves on: were the daemon to stop in between,
-        // the branch would be pushed without the check run it owes.
-        ticket.recheck = Owed::Due;
-        svc.store.save(ticket)?;
-        return count_as_done(svc, &run, stopped, (&outcome, &next), by);
+        let step = stopped.clone();
+        return Ok(Some(Box::new(Taken {
+            run,
+            step,
+            outcome,
+            next,
+        })));
     }
+    runs_again(&graph, node, ticket).map(|()| None)
+}
+
+/// Unblocking the ticket runs the stopped system step again: check that this
+/// leads to the publish step.
+fn runs_again(graph: &Graph, node: &Node, ticket: &Ticket) -> Result<()> {
     match &node.kind {
-        // Unblocking the ticket runs it again. A review step that refreshes a
-        // stacked branch pushes by itself.
+        // A review step that refreshes a stacked branch pushes by itself.
         NodeKind::System(s) if s.action == SystemAction::AwaitReview && ticket.refresh.is_due() => {
             Ok(())
         }
-        NodeKind::System(_) => check_way(&graph, node, &[&node.id]),
+        NodeKind::System(_) => check_way(graph, node, &[&node.id]),
         _ => bail!("the workflow waits for an answer at step {}", node.name),
     }
 }
@@ -263,35 +277,40 @@ fn needs_agent(node: &Node) -> bool {
     addresses || node.kind.is_agent_turn()
 }
 
-/// End the stopped step and close its request. The step goes first: were the
-/// request answered alone, nothing would be left to wait for or to run.
-fn count_as_done(
-    svc: &Services,
-    run: &Run,
-    step: &StepRun,
-    (outcome, next): (&Outcome, &Advance),
-    by: &str,
-) -> Result<()> {
-    let finish = Finish {
-        step: step.id,
-        expected: step.status,
-        status: StepStatus::Done,
-        outcome,
-    };
-    if !svc.store.finish_step(run.id, &finish, next)? {
-        bail!(InUse("the workflow moved on meanwhile: try again".into()));
-    }
-    let at = (run.id, Some(step.id));
-    let response = json!({ "published": true });
-    for i in svc.store.interventions(None, Some(run.id), true)? {
-        if i.step_id == step.id && svc.store.answer_intervention(i.id, &response, by)? {
-            let payload = json!({ "id": i.id, "kind": i.kind, "response": response });
-            svc.store
-                .run_event(run.ticket_id, at, "INTERVENTION_ANSWERED", &payload)?;
+impl Taken {
+    /// End the stopped step, close its request and let the run go on. For a
+    /// save of the ticket ([`crate::db::Store::save_with`]).
+    ///
+    /// The agent did not say that this work is ready, so the ticket must owe a
+    /// check run (`Ticket::recheck`), also in a workflow without a checks step.
+    pub fn save(&self, svc: &Services, by: &str) -> Result<()> {
+        let Self {
+            run,
+            step,
+            outcome,
+            next,
+        } = self;
+        let finish = Finish {
+            step: step.id,
+            expected: step.status,
+            status: StepStatus::Done,
+            outcome,
+        };
+        if !svc.store.finish_step(run.id, &finish, next)? {
+            bail!(InUse("the workflow moved on meanwhile: try again".into()));
         }
+        let at = (run.id, Some(step.id));
+        let response = json!({ "published": true });
+        for i in svc.store.interventions(None, Some(run.id), true)? {
+            if i.step_id == step.id && svc.store.answer_intervention(i.id, &response, by)? {
+                let payload = json!({ "id": i.id, "kind": i.kind, "response": response });
+                svc.store
+                    .run_event(run.ticket_id, at, "INTERVENTION_ANSWERED", &payload)?;
+            }
+        }
+        let payload = json!({ "node": step.node, "attempt": step.attempt, "outcome": outcome.kind,
+                              "summary": outcome.summary, "published_by": by });
+        svc.store
+            .run_event(run.ticket_id, at, "STEP_FINISHED", &payload)
     }
-    let payload = json!({ "node": step.node, "attempt": step.attempt, "outcome": outcome.kind,
-                          "summary": outcome.summary, "published_by": by });
-    svc.store
-        .run_event(run.ticket_id, at, "STEP_FINISHED", &payload)
 }
