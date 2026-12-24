@@ -4,7 +4,6 @@ use crate::{
     lifecycle::BLOCKED_LABEL,
     testing::Fake,
     ticket::{Kind, State},
-    workflow::plan::StepStatus,
 };
 use std::time::Duration;
 
@@ -1985,58 +1984,4 @@ async fn third_on_two_parents(fake: &Fake, scheduler: &Arc<Scheduler>) -> (i64, 
     let integration = third.base.clone().unwrap();
     assert!(integration.ends_with("-base") && fake.upstream_has(&integration).await);
     (third.id, integration)
-}
-
-/// A scheduler whose one ticket waits for its review.
-async fn in_review(fake: &Fake) -> (Arc<Scheduler>, crate::ticket::Ticket) {
-    fake.forge.update_issue(1, |_| {});
-    let scheduler = scheduler(fake, Intake::Autonomous);
-    settle(&scheduler).await;
-    let ticket = fake.svc.store.recent(1).unwrap().remove(0);
-    assert_eq!(ticket.state, State::AwaitingReview);
-    assert_eq!(scheduler.compare(ticket.id), None);
-    assert!(lock(&scheduler.apart).is_empty());
-    (scheduler, ticket)
-}
-
-/// Put the publish step of the ticket's run from one status to another, behind
-/// the ticket's back.
-fn move_publish(fake: &Fake, ticket: i64, from: StepStatus, to: StepStatus) {
-    let store = &fake.svc.store;
-    let run = store.active_run(ticket).unwrap().unwrap();
-    let steps = store.steps(run.id).unwrap();
-    let publish = steps.iter().find(|s| s.node == "publish").unwrap();
-    assert!(store.move_step(publish.id, from, to).unwrap());
-}
-
-#[tokio::test]
-async fn a_disagreement_is_logged_at_the_second_poll_and_not_again() {
-    let fake = Fake::new("").await;
-    let (scheduler, ticket) = in_review(&fake).await;
-    let line = format!(
-        "{}: stored as AWAITING_REVIEW, but its workflow run says IMPLEMENTING",
-        ticket.reference()
-    );
-    let logged = [None, Some(line), None, None];
-    // Once they agreed, the same disagreement is news again.
-    for _ in 0..2 {
-        move_publish(&fake, ticket.id, StepStatus::Done, StepStatus::Pending);
-        for (poll, expected) in logged.iter().enumerate() {
-            assert_eq!(&scheduler.compare(ticket.id), expected, "poll {poll}");
-        }
-        move_publish(&fake, ticket.id, StepStatus::Pending, StepStatus::Done);
-        assert_eq!(scheduler.compare(ticket.id), None);
-    }
-}
-
-#[tokio::test]
-async fn each_poll_compares_an_idle_ticket_with_its_run() {
-    let fake = Fake::new("").await;
-    let (scheduler, ticket) = in_review(&fake).await;
-    move_publish(&fake, ticket.id, StepStatus::Done, StepStatus::Pending);
-    for polls in 1..=3 {
-        settle(&scheduler).await;
-        let apart = lock(&scheduler.apart).get(&ticket.id).map(|a| a.1);
-        assert_eq!(apart, Some(polls));
-    }
 }

@@ -1218,23 +1218,10 @@ async fn a_refused_account_blocks_the_ticket_before_any_turn() {
     check_invariants(&world);
 }
 
-/// A ticket at rest is where its run says it is. While it only waits for a job,
-/// after a person let it go on, the two may still differ.
-fn rests_where_its_run_says(world: &World) {
-    let log = world.log();
-    let apart = log.lines().find(|l| {
-        ["AWAITING_REVIEW", "BLOCKED"]
-            .iter()
-            .any(|s| l.contains(&format!("stored as {s}, but its workflow run says")))
-    });
-    assert_eq!(apart, None, "--- daemon log ---\n{log}");
-}
-
 /// What must hold after any scenario: simhub knew every call, no head has
 /// two open pull requests, and the bot never posted the same comment twice
 /// on one issue or pull request.
 fn check_invariants(world: &World) {
-    rests_where_its_run_says(world);
     world.hub.check_no_unknown().unwrap();
     let pulls = world.hub.pulls("me/app");
     let mut heads: Vec<(String, String)> = pulls

@@ -67,9 +67,6 @@ pub struct Scheduler {
     retry_pauses: Vec<Duration>,
     intake: Intake,
     wake_ids: Mutex<Vec<i64>>,
-    /// How a ticket and its run disagree, by ticket, and at how many polls in a
-    /// row that was found.
-    apart: Mutex<HashMap<i64, (String, u32)>>,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -111,7 +108,6 @@ impl Scheduler {
             retry_pauses: RETRY_PAUSES.to_vec(),
             intake,
             wake_ids: Mutex::default(),
-            apart: Mutex::default(),
         }
     }
 
@@ -209,12 +205,7 @@ impl Scheduler {
     async fn poll(self: &Arc<Self>) -> Result<()> {
         self.check_agents().await;
         self.claim_new().await?;
-        let unfinished = self.svc().store.unfinished()?;
-        lock(&self.apart).retain(|id, _| unfinished.iter().any(|t| t.id == *id));
-        for ticket in unfinished {
-            if let Some(line) = self.compare(ticket.id) {
-                log(&line);
-            }
+        for ticket in self.svc().store.unfinished()? {
             if let Err(e) = Box::pin(self.maintain(ticket)).await {
                 log(&format!("ticket update failed: {e:#}"));
             }

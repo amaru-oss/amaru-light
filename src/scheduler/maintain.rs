@@ -5,9 +5,9 @@ use crate::{
     db::CommentCursor,
     forge::IssueComment,
     lifecycle::{
-        BLOCKED_LABEL, ReviewEnd, disagreement, drop_integration, drop_unused_integration,
-        end_review, finish, go_on, label_blocked, poll_review, resume_run, stack_conflict_holds,
-        try_label, unblock, waiting_for, waits_on_page,
+        BLOCKED_LABEL, ReviewEnd, drop_integration, drop_unused_integration, end_review, finish,
+        go_on, label_blocked, poll_review, resume_run, stack_conflict_holds, try_label, unblock,
+        waiting_for, waits_on_page,
     },
     settings::Retention,
     ticket::{State, Ticket},
@@ -16,46 +16,6 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 
 impl Scheduler {
-    /// The line to log about an idle ticket whose workflow run says it is in another
-    /// state than the stored one, or cannot be read. Only what two polls in a row
-    /// find is logged, and once: a job may have ended between two reads. The stored
-    /// state follows from the run, so a line about a ticket whose next job is not
-    /// held up is a bug. Reads the store only.
-    pub(super) fn compare(&self, id: i64) -> Option<String> {
-        let found = if self.is_running(id) {
-            None
-        } else {
-            self.apart(id)
-                .unwrap_or_else(|e| Some(format!("ticket {id}: cannot read its run: {e:#}")))
-        };
-        let mut apart = lock(&self.apart);
-        let Some(found) = found else {
-            apart.remove(&id);
-            return None;
-        };
-        let polls = match apart.get(&id) {
-            Some((before, polls)) if *before == found => polls.saturating_add(1),
-            _ => 1,
-        };
-        apart.insert(id, (found.clone(), polls));
-        (polls == 2).then_some(found)
-    }
-
-    /// How the ticket and its run disagree, if they do.
-    fn apart(&self, id: i64) -> Result<Option<String>> {
-        let svc = self.svc();
-        let Some(ticket) = svc.store.get(id)? else {
-            return Ok(None);
-        };
-        Ok(disagreement(&svc, &ticket)?.map(|said| {
-            format!(
-                "{}: stored as {}, but its workflow run says {said}",
-                ticket.reference(),
-                ticket.state
-            )
-        }))
-    }
-
     /// Keep an unfinished ticket in step with its issue or pull request.
     pub(super) async fn maintain(&self, mut ticket: Ticket) -> Result<()> {
         if self.is_running(ticket.id) {
