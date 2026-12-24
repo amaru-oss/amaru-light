@@ -5,7 +5,10 @@ use super::{
     Web,
     api::{ApiError, ApiResult},
 };
-use crate::db::{CronJob, CronJobSpec, CronLog};
+use crate::{
+    cron::JobType,
+    db::{CronJob, CronJobSpec, CronLog},
+};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -44,31 +47,32 @@ fn config_str<'a>(spec: &'a CronJobSpec, key: &str) -> &'a str {
         .unwrap_or_default()
 }
 
-fn validate(spec: &CronJobSpec) -> Result<(), ApiError> {
+/// `before` is the job the spec changes, if any.
+fn validate(spec: &CronJobSpec, before: Option<&CronJob>) -> Result<(), ApiError> {
     if spec.name.trim().is_empty() {
         return Err(reject("name must not be blank"));
     }
     if spec.schedule.split_whitespace().count() != 5 {
         return Err(reject("schedule must be a 5-field cron expression"));
     }
-    match spec.job_type.as_str() {
-        "shell" if config_str(spec, "command").is_empty() => {
+    let Some(job_type) = JobType::parse(&spec.job_type) else {
+        // One saved when any type was taken can still be paused.
+        if !spec.enabled && before.is_some_and(|job| job.job_type == spec.job_type) {
+            return Ok(());
+        }
+        return Err(reject("type must be 'shell' or 'session'"));
+    };
+    match job_type {
+        JobType::Shell if config_str(spec, "command").is_empty() => {
             Err(reject("shell jobs need a config.command"))
         }
-        "session" if config_str(spec, "prompt").is_empty() => {
+        JobType::Session if config_str(spec, "prompt").is_empty() => {
             Err(reject("session jobs need a config.prompt"))
         }
-        "session" if config_str(spec, "repo").is_empty() => {
+        JobType::Session if config_str(spec, "repo").is_empty() => {
             Err(reject("session jobs need a config.repo"))
         }
-        "workflow" if config_str(spec, "workflow").is_empty() => {
-            Err(reject("workflow jobs need a config.workflow"))
-        }
-        "workflow" if config_str(spec, "repo").is_empty() => {
-            Err(reject("workflow jobs need a config.repo"))
-        }
-        "shell" | "session" | "workflow" => Ok(()),
-        _ => Err(reject("type must be 'shell', 'session' or 'workflow'")),
+        JobType::Shell | JobType::Session => Ok(()),
     }
 }
 
@@ -95,7 +99,7 @@ async fn create(
     State(web): State<Web>,
     Json(spec): Json<CronJobSpec>,
 ) -> Result<(StatusCode, Json<CronJob>), ApiError> {
-    validate(&spec)?;
+    validate(&spec, None)?;
     let job = web
         .svc
         .store
@@ -109,8 +113,8 @@ async fn update(
     Path(id): Path<i64>,
     Json(spec): Json<CronJobSpec>,
 ) -> ApiResult<CronJob> {
-    found(&web, id)?;
-    validate(&spec)?;
+    let before = found(&web, id)?;
+    validate(&spec, Some(&before))?;
     web.svc
         .store
         .update_cron_job(id, &spec)

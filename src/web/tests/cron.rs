@@ -50,6 +50,22 @@ async fn updates_a_cron_job() {
     assert_eq!(updated["enabled"], false);
 }
 
+/// The API once took jobs of type `workflow`, which fail at every run.
+#[tokio::test]
+async fn a_stored_job_nothing_runs_can_only_be_paused() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let spec = |enabled: bool| json!({"name": "old", "schedule": "0 6 * * *", "type": "workflow", "config": {}, "enabled": enabled});
+    let stored = serde_json::from_value(spec(true)).unwrap();
+    let id = fake.svc.store.create_cron_job(&stored).unwrap().id;
+    let save = async |enabled| {
+        let body = spec(enabled).to_string();
+        call(&app, put(&format!("/api/cron/{id}"), &body)).await.0
+    };
+    assert_eq!(save(true).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(save(false).await, StatusCode::OK);
+}
+
 #[allow(clippy::too_many_lines)]
 fn invalid_specs() -> Vec<(&'static str, &'static str)> {
     vec![
@@ -78,12 +94,8 @@ fn invalid_specs() -> Vec<(&'static str, &'static str)> {
             "session no repo",
         ),
         (
-            r#"{"name":"x","schedule":"0 3 * * *","type":"workflow","config":{}}"#,
-            "workflow no id",
-        ),
-        (
-            r#"{"name":"x","schedule":"0 3 * * *","type":"workflow","config":{"workflow":"w1"}}"#,
-            "workflow no repo",
+            r#"{"name":"x","schedule":"0 3 * * *","type":"workflow","config":{"workflow":"w1","repo":"me/app"}}"#,
+            "a type nothing runs",
         ),
     ]
 }
@@ -151,17 +163,5 @@ async fn creates_a_session_job() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(job["type"], "session");
     assert_eq!(job["config"]["prompt"], "Review open issues");
-    assert_eq!(job["config"]["repo"], "me/app");
-}
-
-#[tokio::test]
-async fn creates_a_workflow_job() {
-    let fake = Fake::new("").await;
-    let app = router(Arc::clone(&fake.svc), None);
-    let body = r#"{"name":"nightly","schedule":"0 2 * * *","type":"workflow","config":{"workflow":"default","repo":"me/app"}}"#;
-    let (status, job) = call(&app, post("/api/cron", body)).await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(job["type"], "workflow");
-    assert_eq!(job["config"]["workflow"], "default");
     assert_eq!(job["config"]["repo"], "me/app");
 }
