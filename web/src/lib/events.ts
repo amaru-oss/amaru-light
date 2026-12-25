@@ -306,6 +306,11 @@ export function describe(e: TicketEvent): EventView {
         'state',
         `Posted the review of round ${str(p.round)}: ${VERDICT[str(p.verdict)] ?? 'reviewed'}`,
       )
+    case 'REVIEW_HELD_BACK':
+      return v(
+        'bad',
+        `${str(p.name)}'s review holds the value of ${str(p.secret)}, so it was not posted: replace that secret`,
+      )
     case 'REVIEW_VERDICT_REFUSED':
       return v('quiet', 'GitHub did not take the verdict; posted the review as a comment', {
         detail: str(p.error) || undefined,

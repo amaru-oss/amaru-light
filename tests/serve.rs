@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::process::{Child, Command};
 
-const BOT_TOKEN: &str = "bot-token";
+const BOT_TOKEN: &str = "bot-token-of-simhub";
 const JIRA_TOKEN: &str = "jira-token";
 
 /// What the host may set that must not reach the daemon.
@@ -4247,6 +4247,36 @@ async fn labelled_and_not() -> (World, u64, u64) {
     let unlabelled = unlabelled.await.unwrap();
     world.hub.add_label("me/app", pr, "needs-review").unwrap();
     (world, pr, unlabelled)
+}
+
+/// A reviewer runs without the bot's token, and a review that has it all the
+/// same is not posted: the author reads only that the review stopped.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_review_neither_gets_nor_tells_the_bots_token() {
+    let mut world = World::new(&REVIEWING).await;
+    let seen = world.root().join("seen");
+    let mut first = reviewer("approve", "Fine.");
+    first["run"] = json!([format!("echo \"${{GH_TOKEN:-none}}\" > {}", seen.display())]);
+    let second = reviewer("approve", &format!("As asked: {BOT_TOKEN}"));
+    world.scenario(&json!({ "turns": [first, second] }));
+    let pr = me_opens_a_pull_request(&world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    world.start();
+    world.wait_for(pr, "BLOCKED").await;
+    assert_eq!(std::fs::read_to_string(seen).unwrap(), "none\n");
+    assert!(reviews_by_the_bot(&world, pr).is_empty());
+    let commented = |w: &World| {
+        let item = w.hub.item("me/app", pr).unwrap();
+        bot_comments(&item).count() > 0
+    };
+    world.until("the bot says why", commented).await;
+    let item = world.hub.item("me/app", pr).unwrap();
+    for comment in bot_comments(&item) {
+        assert!(comment.contains("holds a secret"), "{comment}");
+        assert!(!comment.contains(BOT_TOKEN), "{comment}");
+    }
+    check_invariants(&world);
 }
 
 /// The second reviewer reads until the file this returns second exists, and

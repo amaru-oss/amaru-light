@@ -109,6 +109,26 @@ impl Job<'_> {
         Ok(resolved.settings)
     }
 
+    /// The variables the agents of this ticket do not get: a review of someone
+    /// else's pull request goes without the daemon's tokens.
+    fn withheld(&self) -> Vec<String> {
+        match self.ticket.goal() {
+            Goal::Review => self.svc.own_tokens(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Where a turn of this ticket runs, and what it goes without.
+    fn place<'a>(&self, cwd: &'a std::path::Path, without: Vec<String>) -> Workplace<'a> {
+        Workplace {
+            cwd,
+            timeout: self.timeout.unwrap_or(self.project.step_timeout.0),
+            idle: Some(self.project.idle_timeout.0).filter(|d| !d.is_zero()),
+            cancel: self.cancel.clone(),
+            without,
+        }
+    }
+
     async fn run_agent(
         &self,
         agent_name: &str,
@@ -116,14 +136,10 @@ impl Job<'_> {
         session: Option<&str>,
     ) -> Result<TurnResult> {
         let agent = Agent::new(self.allowed(agent_name, session)?);
-        let mcp = self.mcp_servers(agent_name, &agent, session)?;
+        let without = self.withheld();
+        let mcp = self.mcp_servers(agent_name, &agent, session, &without)?;
         let cwd = self.worktree()?;
-        let place = Workplace {
-            cwd: &cwd,
-            timeout: self.timeout.unwrap_or(self.project.step_timeout.0),
-            idle: Some(self.project.idle_timeout.0).filter(|d| !d.is_zero()),
-            cancel: self.cancel.clone(),
-        };
+        let place = self.place(&cwd, without);
         let how = session.map_or_else(|| "new session".to_owned(), |s| format!("session {s}"));
         self.log(&format!("{agent_name} turn started ({how})"));
         self.record_prompt(prompt);

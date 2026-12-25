@@ -130,6 +130,8 @@ pub struct Spec {
     pub program: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// Variables the process does not get, whoever sets them.
+    pub without: Vec<String>,
     pub cwd: PathBuf,
     /// Written to stdin, which is then closed.
     pub stdin: Option<String>,
@@ -199,6 +201,9 @@ async fn spawn(spec: &Spec) -> Result<Child> {
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    for name in &spec.without {
+        command.env_remove(name);
+    }
     let mut attempt = 0;
     loop {
         match command.spawn() {
@@ -467,6 +472,23 @@ mod tests {
             timeout: Duration::from_millis(timeout_ms),
             ..Spec::default()
         }
+    }
+
+    #[tokio::test]
+    async fn a_process_does_not_get_the_variables_it_goes_without() {
+        // Not a shell: some set a PATH of their own when they have none.
+        let mut spec = sh("", 5_000);
+        (spec.program, spec.args) = ("/usr/bin/env".into(), Vec::new());
+        spec.env = [("OWN", "x"), ("KEPT", "y")]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .into();
+        // One of the daemon's environment, and one of the process's own.
+        spec.without = vec!["PATH".into(), "OWN".into()];
+        let mut lines = Vec::new();
+        let output = run(&spec, None, &mut |l| lines.push(l.to_owned())).await;
+        assert!(output.unwrap().success());
+        let has = |name| lines.iter().any(|l| l.starts_with(name));
+        assert_eq!(["PATH=", "OWN=", "KEPT="].map(has), [false, false, true]);
     }
 
     #[tokio::test]

@@ -315,4 +315,7 @@ it('tells what each reviewer said and what was posted', () => {
   expect(describe(event('REVIEW_POSTING', { marker: 'x' })).hidden).toBe(true)
   const posted = describe(event('REVIEW_POSTED', { round: 2, verdict: 'approve' }))
   expect(posted.text).toBe('Posted the review of round 2: approved')
+  const held = describe(event('REVIEW_HELD_BACK', { name: 'Architect', secret: 'GH_TOKEN' }))
+  expect(held).toMatchObject({ tone: 'bad' })
+  expect(held.text).toContain('holds the value of GH_TOKEN')
 })

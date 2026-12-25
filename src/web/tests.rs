@@ -225,7 +225,7 @@ async fn shows_the_settings_files_without_secrets() {
     assert_eq!(daemon["poll_interval"], "1s");
     assert_eq!(
         daemon["agents"]["other"]["env_names"],
-        json!(["FAKE_AGENT"])
+        json!(["FAKE_AGENT", "GH_TOKEN"])
     );
     assert_eq!(daemon["guard"]["on_error"], "block");
     // The value of an agent's environment variable never leaves the daemon.

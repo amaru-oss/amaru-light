@@ -149,6 +149,8 @@ pub struct Workplace<'a> {
     /// Stop the turn once the agent prints nothing for this long.
     pub idle: Option<Duration>,
     pub cancel: Option<Cancel>,
+    /// Environment variables the agent does not get, whoever sets them.
+    pub without: Vec<String>,
 }
 
 impl Agent {
@@ -180,6 +182,7 @@ impl Agent {
             stdin: Some(turn.prompt.to_owned()),
             timeout: place.timeout,
             idle: place.idle,
+            without: place.without.clone(),
         };
         (spec, mcp)
     }
@@ -414,6 +417,7 @@ mod tests {
             timeout: Duration::from_secs(10),
             idle: None,
             cancel: None,
+            without: Vec::new(),
         };
         let turn = Turn {
             prompt: "do it",
@@ -461,6 +465,7 @@ mod tests {
             timeout: Duration::from_secs(1),
             idle: None,
             cancel: None,
+            without: Vec::new(),
         };
         Agent::new(settings).spec(&turn, &place).0.env
     }
@@ -536,6 +541,7 @@ mod tests {
             timeout: Duration::from_secs(10),
             idle: None,
             cancel: None,
+            without: Vec::new(),
         };
         Agent::new(settings).run(&turn, place, &mut |_| {}).await
     }
