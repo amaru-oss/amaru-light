@@ -82,6 +82,37 @@ fn reads_the_status_of_a_refused_call() {
     assert_eq!(status_of(&cached, &ended(1, "gh: EOF"), head), None);
 }
 
+#[test]
+fn no_connection_is_told_from_an_answer_and_a_crash() {
+    let request = Request::get("x");
+    let unreachable = |output: &Output| {
+        let error = answer(&request, output, String::new()).unwrap_err();
+        process::is_unreachable(&error)
+    };
+    for stderr in [
+        "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",
+        "Get \"https://api.github.com/x\": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused",
+        "Get \"https://api.github.com/x\": dial tcp 140.82.121.6:443: i/o timeout",
+        "Get \"https://api.github.com/x\": net/http: TLS handshake timeout",
+    ] {
+        assert!(unreachable(&ended(1, stderr)), "{stderr}");
+    }
+    let timed_out = Output {
+        exit: Exit::TimedOut,
+        stderr: String::new(),
+    };
+    assert!(unreachable(&timed_out));
+    for stderr in [
+        // GitHub answered, whatever words it used.
+        "gh: upstream connection refused (HTTP 502)",
+        "gh: Not Found (HTTP 404)",
+        "To get started with GitHub CLI, please run:  gh auth login",
+        "",
+    ] {
+        assert!(!unreachable(&ended(1, stderr)), "{stderr}");
+    }
+}
+
 /// The status is GitHub's, not a number in what was sent or said.
 #[test]
 fn only_a_404_or_410_answer_is_not_found() {

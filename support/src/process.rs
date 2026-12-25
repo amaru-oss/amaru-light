@@ -165,6 +165,58 @@ impl Output {
     }
 }
 
+/// The server a command talks to could not be reached, or never answered: no
+/// name resolution, no route, a refused or dropped connection, a timeout. It
+/// says nothing about what was asked, so asking again later is right however
+/// often it happened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreachable(pub String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
+/// Whether `error` comes from an [`Unreachable`] server.
+pub fn is_unreachable(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|e| e.downcast_ref::<Unreachable>().is_some())
+}
+
+/// How `gh` (Go), git, ssh and curl say that they got no connection, in lower
+/// case.
+const NO_CONNECTION: [&str; 17] = [
+    "error connecting to",
+    "could not resolve",
+    "no such host",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "failed to connect",
+    "could not connect",
+    "connection refused",
+    "connection reset",
+    "connection timed out",
+    "operation timed out",
+    "timeout was reached",
+    "i/o timeout",
+    "handshake timeout",
+    "deadline exceeded",
+    "network is unreachable",
+    "no route to host",
+];
+
+/// Whether a network tool's own error text says that it got no connection.
+/// Only for text the tool wrote itself: a server's answer or a hook's output
+/// may hold the same words about something else.
+pub fn says_no_connection(text: &str) -> bool {
+    let text = text.to_lowercase();
+    NO_CONNECTION.iter().any(|said| text.contains(said))
+}
+
 /// A cancellation signal shared by everything working on one ticket.
 pub type Cancel = watch::Receiver<bool>;
 
@@ -462,6 +514,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_unreachable_server_is_told_through_added_context() {
+        let error = anyhow::Error::from(Unreachable("no route".into())).context("cannot fetch");
+        assert!(is_unreachable(&error));
+        assert_eq!(format!("{error:#}"), "cannot fetch: no route");
+        // The same words without the type may come from anywhere.
+        assert!(!is_unreachable(&anyhow::anyhow!("connection refused")));
+    }
 
     fn sh(script: &str, timeout_ms: u64) -> Spec {
         Spec {

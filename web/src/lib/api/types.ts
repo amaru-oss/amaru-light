@@ -181,6 +181,8 @@ export interface ErrorRest {
   errors: number
   /** The last one. */
   error: string
+  /** Whether that one came from no connection, which `errors` leaves out. */
+  offline: boolean
   /** When the ticket is tried again. */
   until: string
   /** Whether what a reviewer says starts it earlier. */

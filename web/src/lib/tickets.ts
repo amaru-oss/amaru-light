@@ -64,10 +64,11 @@ export function limitText(
 
 /** What a ticket that rests after an error says next to its state. */
 export function restText(
-  { errors, until }: Pick<ErrorRest, 'errors' | 'until'>,
+  { errors, offline, until }: Pick<ErrorRest, 'errors' | 'offline' | 'until'>,
   now: number = Date.now(),
 ): string {
-  return `Waiting after ${plural(errors, 'error', 'errors')}, next try at ${utcTime(until, now)}`
+  const why = offline ? 'for a connection' : `after ${plural(errors, 'error', 'errors')}`
+  return `Waiting ${why}, next try at ${utcTime(until, now)}`
 }
 
 /** What a ticket that waits for a worker slot says next to its state. */

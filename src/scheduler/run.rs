@@ -1,12 +1,13 @@
 //! Running tickets on the worker slots.
 
 use super::{
-    Scheduler, lock, log, log_err,
+    OFFLINE_GROWTH, Scheduler, lock, log, log_err,
     slots::{SlotGuard, Take, Waiting, step_rank},
 };
 use crate::{
     changes::Notice,
     lifecycle::{Job, Outranked, Services, UsageLimited},
+    process::is_unreachable,
     ticket::Ticket,
 };
 use anyhow::Result;
@@ -387,7 +388,7 @@ impl Scheduler {
             )?;
             return Err(error.context("the agent is not signed in; the ticket waits for it"));
         }
-        if self.count_error(id, &error, &began)?.is_none() {
+        if !self.rests_after(&svc, id, &error, &began).await? {
             Box::pin(self.give_up(&svc, job.into_ticket(), &error)).await?;
         }
         Err(error)
@@ -404,9 +405,65 @@ impl Scheduler {
         Ok(())
     }
 
+    /// Let the ticket rest after `error`. False when it had its share of errors
+    /// and should be blocked, which one from no connection never does.
+    async fn rests_after(
+        &self,
+        svc: &Services,
+        id: i64,
+        error: &anyhow::Error,
+        began: &str,
+    ) -> Result<bool> {
+        if self.offline(svc, error).await {
+            self.rest_offline(id, error, began)?;
+            return Ok(true);
+        }
+        Ok(self.count_error(id, error, began)?.is_some())
+    }
+
+    /// Whether `error` came from no connection rather than from the ticket.
+    /// An agent CLI does not say so in a way that can be told apart, so after
+    /// any other error GitHub is asked, with one call, whether it is there.
+    async fn offline(&self, svc: &Services, error: &anyhow::Error) -> bool {
+        is_unreachable(error)
+            || svc
+                .forge
+                .login()
+                .await
+                .is_err_and(|probe| is_unreachable(&probe))
+    }
+
+    /// Let the ticket rest after an error from no connection, for as long as
+    /// `OFFLINE_PAUSE` says. The event is recorded while the pause still grows:
+    /// a long outage does not fill the ticket's page.
+    fn rest_offline(&self, id: i64, error: &anyhow::Error, began: &str) -> Result<()> {
+        let (count, pause) =
+            lock(&self.errors)
+                .entry(id)
+                .or_default()
+                .add_offline(error, began, self.offline_pause);
+        let retry_in = pause.as_secs();
+        log(&format!(
+            "ticket {id}: no connection ({count} in a row); trying again in {retry_in}s"
+        ));
+        if count > 1 && 2_u32.saturating_pow(count - 2) >= OFFLINE_GROWTH {
+            return Ok(());
+        }
+        self.svc().store.event(
+            id,
+            "ERROR",
+            &json!({
+                "error": format!("{error:#}"),
+                "count": count,
+                "retry_in_secs": retry_in,
+                "offline": true,
+            }),
+        )
+    }
+
     /// Count one more error in a row for the ticket, of the try that `began`
-    /// then, record it, and set when the ticket runs again. Returns that pause, or none when the pauses
-    /// are used up and the ticket should be blocked.
+    /// then, record it, and set when the ticket runs again. Returns that pause,
+    /// or none when the pauses are used up and the ticket should be blocked.
     fn count_error(&self, id: i64, error: &anyhow::Error, began: &str) -> Result<Option<Duration>> {
         let (count, pause) =
             lock(&self.errors)

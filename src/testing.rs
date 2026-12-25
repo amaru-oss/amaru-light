@@ -307,6 +307,9 @@ pub struct ForgeState {
     pub fork_unusable: bool,
     /// Calls the forge refuses, as for a bot without write access.
     pub denied: Denied,
+    /// While the network is down, what `gh` says: what a job or a poll asks
+    /// first fails with it.
+    pub outage: Option<&'static str>,
     /// Issues the forge knows; unknown numbers are open, plain issues.
     pub issues: Vec<Issue>,
     /// Where the bare repositories live, so that a missing fork can be made.
@@ -645,6 +648,7 @@ impl TicketSource for FakeForge {
             .collect())
     }
     async fn issue(&self, repo: &str, number: u64) -> Result<Issue> {
+        self.state().connected()?;
         if self.state().missing.contains(&number) {
             return Err(not_found());
         }
@@ -662,7 +666,9 @@ impl TicketSource for FakeForge {
         Ok(issue)
     }
     async fn comment(&self, _: &str, number: u64, body: &str) -> Result<()> {
-        self.state().comments.push((number, body.into()));
+        let mut state = self.state();
+        state.connected()?;
+        state.comments.push((number, body.into()));
         Ok(())
     }
     async fn add_label(&self, _: &str, number: u64, label: &str) -> Result<()> {
@@ -675,6 +681,7 @@ impl TicketSource for FakeForge {
             gate.acquire().await?.forget();
         }
         let mut state = self.state();
+        state.connected()?;
         anyhow::ensure!(
             !state.denied.labels,
             "Must have admin rights to Repository."
@@ -729,6 +736,14 @@ fn refuse_bad_fork(target: &Target, fork_unusable: bool) -> Result<()> {
     Ok(())
 }
 
+impl ForgeState {
+    /// Fail as `gh` does without a network, when it is down.
+    fn connected(&self) -> Result<()> {
+        self.outage
+            .map_or(Ok(()), |said| Err(process::Unreachable(said.into()).into()))
+    }
+}
+
 #[async_trait]
 impl Forge for FakeForge {
     async fn repo_access(&self, repo: &str) -> Result<Option<Rights>> {
@@ -772,6 +787,7 @@ impl Forge for FakeForge {
     async fn login(&self) -> Result<String> {
         let mut state = self.state();
         state.login_calls += 1;
+        state.connected()?;
         state.login.clone().context("no login set")
     }
     async fn find_pr(&self, _: &Target, branch: &str) -> Result<Option<PullRequest>> {
@@ -784,6 +800,7 @@ impl Forge for FakeForge {
         let remotes = {
             let mut state = self.state();
             state.fork_checks += 1;
+            state.connected()?;
             refuse_bad_fork(target, state.fork_unusable)?;
             state.remotes.clone()
         };

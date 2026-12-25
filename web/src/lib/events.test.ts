@@ -99,6 +99,22 @@ it('keeps GUARD_PASSED quiet so the verbose switch hides it', () => {
   expect(describe(event('GUARD_ERROR', { what: 'issue body', error: 'oom' })).tone).toBe('bad')
 })
 
+it('tells an error from no connection from one of the ticket', () => {
+  const error = 'error connecting to api.github.com'
+  expect(describe(event('ERROR', { error, count: 2, offline: true }))).toMatchObject({
+    tone: 'quiet',
+    text: 'No connection; the ticket goes on by itself once it is back',
+    detail: error,
+  })
+  expect(describe(event('ERROR', { error: 'x', count: 2 }))).toMatchObject({
+    tone: 'bad',
+    text: 'Error (2 in a row)',
+  })
+  expect(describe(event('LABEL_SKIPPED', { label: 'amaru:blocked', offline: true })).text).toBe(
+    'Could not add the amaru:blocked label: no connection',
+  )
+})
+
 it('describes context left out of a turn', () => {
   const v = describe(event('CONTEXT_SKIPPED', { what: 'referenced issue #2', error: 'Not Found' }))
   expect(v).toMatchObject({

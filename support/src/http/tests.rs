@@ -95,6 +95,7 @@ async fn curl_sends_a_request_and_reads_any_status() {
     // Nothing listens there any more.
     let error = Curl.send(&request).await.unwrap_err();
     assert!(error.to_string().starts_with("curl: ("), "{error}");
+    assert!(process::is_unreachable(&error), "{error}");
 }
 
 /// Trailers follow the body on the wire, and a cut-off answer is an error

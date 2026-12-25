@@ -128,6 +128,12 @@ impl World {
     }
 
     fn start(&mut self) {
+        let proxy = self.hub.proxy();
+        self.start_through(&proxy);
+    }
+
+    /// Start the daemon with `proxy` as its way to simhub.
+    fn start_through(&mut self, proxy: &str) {
         let log = std::fs::File::create(self.root().join("daemon.log")).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_amaru"));
         command
@@ -139,6 +145,7 @@ impl World {
             .stderr(log)
             .kill_on_drop(true);
         isolate(&mut command, self.root(), &self.hub);
+        command.envs([("HTTP_PROXY", proxy), ("http_proxy", proxy)]);
         self.daemon = Some(command.spawn().unwrap());
     }
 
@@ -2573,6 +2580,82 @@ async fn resumes_the_session_of_a_turn_that_a_crash_cut_off() {
         &resumed,
     )
     .await;
+    check_invariants(&world);
+}
+
+/// Passes connections on to simhub until `cut`, after which its port refuses
+/// them, as an unreachable GitHub does.
+struct Link {
+    port: u16,
+    hub: String,
+    open: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Link {
+    async fn new(hub: &Simhub) -> Self {
+        let mut link = Self {
+            port: free_port(),
+            hub: hub.proxy().trim_start_matches("http://").to_owned(),
+            open: None,
+        };
+        link.join().await;
+        link
+    }
+
+    async fn join(&mut self) {
+        let address = ("127.0.0.1", self.port);
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+        let hub = self.hub.clone();
+        self.open = Some(tokio::spawn(async move {
+            while let Ok((mut from, _)) = listener.accept().await {
+                let mut to = tokio::net::TcpStream::connect(&hub).await.unwrap();
+                tokio::spawn(async move {
+                    // Either side may hang up at any time.
+                    let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+                });
+            }
+        }));
+    }
+
+    async fn cut(&mut self) {
+        let open = self.open.take().unwrap();
+        open.abort();
+        // Only once the task has ended is its port closed.
+        let _ = open.await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn goes_on_by_itself_after_a_network_outage() {
+    let setup = Setup {
+        check: "touch {root}/checking; while [ ! -f {root}/go ]; do sleep 0.1; done",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let mut link = Link::new(&world.hub).await;
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    world.start_through(&format!("http://127.0.0.1:{}", link.port));
+    let checking = world.root().join("checking");
+    world.until("the check starts", |_| checking.exists()).await;
+
+    link.cut().await;
+    std::fs::write(world.root().join("go"), "").unwrap();
+    world
+        .until("the ticket rests without a connection", |w| {
+            w.log().contains("no connection (1 in a row)")
+        })
+        .await;
+    assert!(world.hub.pulls("me/app").is_empty());
+    link.join().await;
+
+    // Nobody unblocks or retries it.
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(kinds(&world), ["implement"], "the work is not done again");
     check_invariants(&world);
 }
 

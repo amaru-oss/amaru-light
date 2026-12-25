@@ -620,10 +620,12 @@ impl<'a> Job<'a> {
             .ensure_remotes(&target, worktree)
             .await
             .map_err(|e| {
-                blocked(format!(
-                    "cannot set the git remotes of {}: {e:#}",
-                    target.upstream
-                ))
+                let what = format!("cannot set the git remotes of {}", target.upstream);
+                // Changed remotes are fetched, which needs the network.
+                if crate::process::is_unreachable(&e) {
+                    return e.context(what);
+                }
+                blocked(format!("{what}: {e:#}"))
             })
     }
 
@@ -1132,17 +1134,20 @@ pub async fn try_label(svc: &Services, ticket: &mut Ticket, label: &str) -> bool
         }
         Err(e) => {
             svc.doubt_label_rights(ticket);
-            note_label_skipped(svc, ticket, label, &format!("{e:#}"));
+            note_label_skipped(svc, ticket, label, &e);
             false
         }
     }
 }
 
 /// Log and record that `label` could not be added.
-fn note_label_skipped(svc: &Services, ticket: &Ticket, label: &str, error: &str) {
+fn note_label_skipped(svc: &Services, ticket: &Ticket, label: &str, error: &anyhow::Error) {
     let item = ticket.reference();
+    // Offline: the blocked label is tried again (`label_cut_short`).
+    let offline = crate::process::is_unreachable(error);
+    let error = format!("{error:#}");
     crate::scheduler::log(&format!("{item}: cannot add the {label} label: {error}"));
-    let payload = json!({ "label": label, "error": error });
+    let payload = json!({ "label": label, "error": error, "offline": offline });
     // Losing this event only loses the note; the ticket goes on.
     crate::scheduler::log_err(
         svc.store.event(ticket.id, "LABEL_SKIPPED", &payload),

@@ -5,7 +5,7 @@
 //! [`GhCli`] is the one implementation: everything about the `gh` command,
 //! its flags and its output, stays in this file.
 
-use amaru_support::process;
+use amaru_support::process::{self, Exit, Unreachable, says_no_connection};
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -104,7 +104,8 @@ pub enum Answer {
 }
 
 /// GitHub answered with an error status. Any other error of
-/// [`GitHubApi::send`] means that no whole answer came.
+/// [`GitHubApi::send`] means that no whole answer came, and an
+/// [`Unreachable`] one that there was no connection to GitHub.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
     pub status: u16,
@@ -286,6 +287,9 @@ fn answer(request: &Request, output: &process::Output, stdout: String) -> Result
     let message = format!("gh api {} failed: {detail}", request.path);
     match status.or_else(|| told_status(stderr)) {
         Some(status) if status >= 400 => Err(Refused { status, message }.into()),
+        _ if output.exit == Exit::TimedOut || says_no_connection(stderr) => {
+            Err(Unreachable(message).into())
+        }
         _ => bail!("{message}"),
     }
 }

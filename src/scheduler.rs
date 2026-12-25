@@ -12,7 +12,7 @@ use std::{
 use tokio::sync::watch;
 
 /// How long a ticket rests after each error in a row before it is tried
-/// again: an API outage, a rate limit or a dropped connection usually passes
+/// again: an API that answers with errors or a rate limit usually passes
 /// within the hour. One more error after the last pause blocks the ticket.
 const RETRY_PAUSES: [Duration; 4] = [
     Duration::from_secs(60),
@@ -20,6 +20,13 @@ const RETRY_PAUSES: [Duration; 4] = [
     Duration::from_secs(15 * 60),
     Duration::from_secs(60 * 60),
 ];
+
+/// How long a ticket rests after the first error in a row that came from no
+/// connection. The rest doubles up to `OFFLINE_GROWTH` times as long and then
+/// stays so: these errors never block the ticket, which goes on by itself once
+/// the network is back.
+const OFFLINE_PAUSE: Duration = Duration::from_secs(60);
+const OFFLINE_GROWTH: u32 = 5;
 
 /// Where new work comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +66,8 @@ pub struct Scheduler {
     errors: Arc<Mutex<HashMap<i64, Errors>>>,
     /// The pauses between retries; tests shorten them.
     retry_pauses: Vec<Duration>,
+    /// The first pause without a connection; tests shorten it.
+    offline_pause: Duration,
     intake: Intake,
     wake_ids: Mutex<Vec<i64>>,
     /// Held while the projects' access is checked, one round at a time.
@@ -105,6 +114,7 @@ impl Scheduler {
             running: Arc::default(),
             errors,
             retry_pauses: RETRY_PAUSES.to_vec(),
+            offline_pause: OFFLINE_PAUSE,
             intake,
             wake_ids: Mutex::default(),
             checking_access: Arc::default(),

@@ -11,6 +11,7 @@ use std::time::Duration;
 pub(super) fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
     let mut scheduler = Scheduler::new(Arc::clone(&fake.svc), intake);
     scheduler.retry_pauses = vec![Duration::ZERO; 4];
+    scheduler.offline_pause = Duration::ZERO;
     Arc::new(scheduler)
 }
 
@@ -739,6 +740,119 @@ async fn retries_a_failing_agent_before_blocking() {
     assert_eq!(states(&fake), [(1, State::Blocked)]);
     let ticket = open(&fake, 1).unwrap();
     assert!(ticket.reason.unwrap().contains("API overloaded"));
+}
+
+const OUTAGE: Option<&str> = Some("gh api x failed: error connecting to api.github.com");
+
+/// The errors recorded for ticket `id`, as (offline, pause in seconds).
+fn errors(fake: &Fake, id: i64) -> Vec<(bool, Option<u64>)> {
+    let events = fake.svc.store.events(id, 0).unwrap();
+    events
+        .iter()
+        .filter(|e| e.kind == "ERROR")
+        .map(|e| {
+            let offline = e.payload["offline"] == true;
+            (offline, e.payload["retry_in_secs"].as_u64())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_outage_of_any_length_blocks_no_ticket() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    fake.claim(1).await;
+    fake.forge.state().outage = OUTAGE;
+    // Well past the errors in a row that block a ticket.
+    for _ in 0..12 {
+        settle(&scheduler).await;
+        assert_ne!(states(&fake), [(1, State::Blocked)]);
+    }
+    let id = open(&fake, 1).unwrap().id;
+    let recorded = errors(&fake, id);
+    assert!(recorded.iter().all(|(offline, _)| *offline));
+    // Only while the pause grows, not at every try.
+    assert_eq!(recorded.len(), 4, "{recorded:?}");
+    fake.forge.state().outage = None;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
+/// The agent CLI fails for want of a network too, with an error of its own.
+#[tokio::test]
+async fn an_agent_that_fails_during_an_outage_does_not_count() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let agent = fake.dir.path().join("agent");
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    for _ in 0..6 {
+        std::fs::write(agent.join("fail"), "").unwrap();
+        std::fs::write(agent.join("hold"), "").unwrap();
+        let turns = fake.prompts().len();
+        scheduler.tick().await.unwrap();
+        for _ in 0..200 {
+            if fake.prompts().len() > turns {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(fake.prompts().len() > turns, "the agent did not start");
+        // The network goes away while the agent works, and comes back later.
+        fake.forge.state().outage = OUTAGE;
+        std::fs::remove_file(agent.join("hold")).unwrap();
+        settle(&scheduler).await;
+        assert_eq!(states(&fake), [(1, State::Implementing)]);
+        // `settle` polls first: nothing ran again before this.
+        fake.forge.state().outage = None;
+        std::fs::remove_file(agent.join("fail")).unwrap();
+    }
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
+#[tokio::test]
+async fn the_pause_without_a_connection_grows_to_five_minutes() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = Arc::new(Scheduler::new(Arc::clone(&fake.svc), Intake::Autonomous));
+    fake.claim(1).await;
+    let id = open(&fake, 1).unwrap().id;
+    fake.forge.state().outage = OUTAGE;
+    for _ in 0..6 {
+        settle(&scheduler).await;
+        assert!(scheduler.resting(id));
+        // The pause is over.
+        scheduler.end_rested(id);
+    }
+    let pauses: Vec<_> = errors(&fake, id).iter().filter_map(|(_, p)| *p).collect();
+    assert_eq!(pauses, [60, 120, 240, 300]);
+}
+
+/// GitHub shows that a ticket stopped during an outage once it can.
+#[tokio::test]
+async fn a_blocked_label_lost_to_an_outage_is_added_later() {
+    let fake = Fake::new("false").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    // As if the network had been down when the ticket blocked.
+    let mut ticket = open(&fake, 1).unwrap();
+    ticket.labels.retain(|l| l != BLOCKED_LABEL);
+    fake.svc.store.save(&mut ticket).unwrap();
+    remove_blocked_label(&fake, 1);
+    fake.forge.state().outage = OUTAGE;
+    assert!(!crate::lifecycle::try_label(&fake.svc, &mut ticket, BLOCKED_LABEL).await);
+    settle(&scheduler).await;
+    let labelled = |fake: &Fake| {
+        let state = fake.forge.state();
+        state.labels.iter().any(|(_, l)| l == BLOCKED_LABEL)
+    };
+    assert!(!labelled(&fake));
+    fake.forge.state().outage = None;
+    settle(&scheduler).await;
+    assert!(labelled(&fake));
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
 }
 
 #[tokio::test]
