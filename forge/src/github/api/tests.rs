@@ -101,7 +101,9 @@ fn no_connection_is_told_from_an_answer_and_a_crash() {
         exit: Exit::TimedOut,
         stderr: String::new(),
     };
-    assert!(unreachable(&timed_out));
+    let error = answer(&request, &timed_out, String::new()).unwrap_err();
+    assert!(process::is_out_of_time(&error));
+    assert!(!process::is_unreachable(&error));
     for stderr in [
         // GitHub answered, whatever words it used.
         "gh: upstream connection refused (HTTP 502)",

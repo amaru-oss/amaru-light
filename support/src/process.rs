@@ -166,7 +166,7 @@ impl Output {
 }
 
 /// The server a command talks to could not be reached, or never answered: no
-/// name resolution, no route, a refused or dropped connection, a timeout. It
+/// name resolution, no route, a refused or dropped connection. It
 /// says nothing about what was asked, so asking again later is right however
 /// often it happened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,9 +187,29 @@ pub fn is_unreachable(error: &anyhow::Error) -> bool {
         .any(|e| e.downcast_ref::<Unreachable>().is_some())
 }
 
+/// A command that calls a server ran out of its time limit. That may be the
+/// network or one slow request, so it is not [`Unreachable`] by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutOfTime(pub String);
+
+impl std::fmt::Display for OutOfTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for OutOfTime {}
+
+/// Whether `error` comes from a command that ran [`OutOfTime`].
+pub fn is_out_of_time(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|e| e.downcast_ref::<OutOfTime>().is_some())
+}
+
 /// How `gh` (Go), git, ssh and curl say that they got no connection, in lower
 /// case.
-const NO_CONNECTION: [&str; 17] = [
+const NO_CONNECTION: [&str; 16] = [
     "error connecting to",
     "could not resolve",
     "no such host",
@@ -204,7 +224,6 @@ const NO_CONNECTION: [&str; 17] = [
     "timeout was reached",
     "i/o timeout",
     "handshake timeout",
-    "deadline exceeded",
     "network is unreachable",
     "no route to host",
 ];

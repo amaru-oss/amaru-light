@@ -7,7 +7,7 @@ use super::{
 use crate::{
     changes::Notice,
     lifecycle::{Job, Outranked, Services, UsageLimited},
-    process::is_unreachable,
+    process::{is_out_of_time, is_unreachable},
     ticket::Ticket,
 };
 use anyhow::Result;
@@ -423,14 +423,16 @@ impl Scheduler {
 
     /// Whether `error` came from no connection rather than from the ticket.
     /// An agent CLI does not say so in a way that can be told apart, so after
-    /// any other error GitHub is asked, with one call, whether it is there.
+    /// any other error GitHub is asked, with one call, whether it is there. The
+    /// same goes for a call that ran out of time: it is the network only when
+    /// this small one gets no answer in time either.
     async fn offline(&self, svc: &Services, error: &anyhow::Error) -> bool {
         is_unreachable(error)
             || svc
                 .forge
                 .login()
                 .await
-                .is_err_and(|probe| is_unreachable(&probe))
+                .is_err_and(|probe| is_unreachable(&probe) || is_out_of_time(&probe))
     }
 
     /// Let the ticket rest after an error from no connection, for as long as
@@ -443,9 +445,12 @@ impl Scheduler {
                 .or_default()
                 .add_offline(error, began, self.offline_pause);
         let retry_in = pause.as_secs();
-        log(&format!(
-            "ticket {id}: no connection ({count} in a row); trying again in {retry_in}s"
-        ));
+        if let Some(ticket) = self.svc().store.get(id)? {
+            log(&format!(
+                "{}: no connection ({count} in a row); trying again in {retry_in}s",
+                ticket.reference()
+            ));
+        }
         if count > 1 && 2_u32.saturating_pow(count - 2) >= OFFLINE_GROWTH {
             return Ok(());
         }

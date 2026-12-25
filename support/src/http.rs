@@ -191,6 +191,8 @@ impl HttpClient for Curl {
         })
         .await?;
         if output.exit == Exit::TimedOut {
+            // Not told apart from one slow request, as `gh` is: the scheduler
+            // only asks GitHub whether it is there, not this server.
             let limit = request.timeout.as_secs();
             return Err(Unreachable(format!("no answer within {limit}s")).into());
         }

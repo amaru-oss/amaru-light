@@ -310,6 +310,8 @@ pub struct ForgeState {
     /// While the network is down, what `gh` says: what a job or a poll asks
     /// first fails with it.
     pub outage: Option<&'static str>,
+    /// The calls that run out of time: `ensure_fork`, `login`.
+    pub slow: Vec<&'static str>,
     /// Issues the forge knows; unknown numbers are open, plain issues.
     pub issues: Vec<Issue>,
     /// Where the bare repositories live, so that a missing fork can be made.
@@ -737,6 +739,14 @@ fn refuse_bad_fork(target: &Target, fork_unusable: bool) -> Result<()> {
 }
 
 impl ForgeState {
+    /// Fail as `gh` does when it runs out of time, if `call` is slow.
+    fn in_time(&self, call: &str) -> Result<()> {
+        if self.slow.contains(&call) {
+            return Err(process::OutOfTime(format!("gh api {call} failed: TimedOut")).into());
+        }
+        Ok(())
+    }
+
     /// Fail as `gh` does without a network, when it is down.
     fn connected(&self) -> Result<()> {
         self.outage
@@ -788,6 +798,7 @@ impl Forge for FakeForge {
         let mut state = self.state();
         state.login_calls += 1;
         state.connected()?;
+        state.in_time("login")?;
         state.login.clone().context("no login set")
     }
     async fn find_pr(&self, _: &Target, branch: &str) -> Result<Option<PullRequest>> {
@@ -801,6 +812,7 @@ impl Forge for FakeForge {
             let mut state = self.state();
             state.fork_checks += 1;
             state.connected()?;
+            state.in_time("ensure_fork")?;
             refuse_bad_fork(target, state.fork_unusable)?;
             state.remotes.clone()
         };

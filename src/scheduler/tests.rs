@@ -779,6 +779,44 @@ async fn an_outage_of_any_length_blocks_no_ticket() {
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }
 
+/// One request that is slow every time is not an outage: a person hears of it.
+#[tokio::test]
+async fn a_call_that_always_times_out_blocks_while_github_answers() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    fake.claim(1).await;
+    fake.forge.state().login = Some("bot".into());
+    fake.forge.state().slow = vec!["ensure_fork"];
+    for _ in 0..4 {
+        settle(&scheduler).await;
+        assert_ne!(states(&fake), [(1, State::Blocked)]);
+    }
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
+    let ticket = open(&fake, 1).unwrap();
+    assert!(errors(&fake, ticket.id).iter().all(|(offline, _)| !offline));
+    assert!(ticket.reason.unwrap().contains("ensure_fork"));
+}
+
+/// A network that swallows everything makes every call run out of time.
+#[tokio::test]
+async fn an_outage_in_which_every_call_times_out_blocks_no_ticket() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    fake.claim(1).await;
+    fake.forge.state().login = Some("bot".into());
+    fake.forge.state().slow = vec!["ensure_fork", "login"];
+    for _ in 0..6 {
+        settle(&scheduler).await;
+        assert_ne!(states(&fake), [(1, State::Blocked)]);
+    }
+    fake.forge.state().slow.clear();
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
 /// The agent CLI fails for want of a network too, with an error of its own.
 #[tokio::test]
 async fn an_agent_that_fails_during_an_outage_does_not_count() {
