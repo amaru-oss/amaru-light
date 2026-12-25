@@ -266,7 +266,7 @@ function KindFields(props: Props & { agents: AgentOption[]; edges: WorkflowEdge[
             <Row
               label="Reviewer"
               id="node-reviewer"
-              hint="One review can come from several review steps, each with its own reviewer."
+              hint="Choose a profile to review in its role; create one on the role's page, under Agents. For several roles, add a review step for each before the post, or list them in the project's settings."
             >
               <AgentSelect
                 id="node-reviewer"
