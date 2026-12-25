@@ -195,7 +195,7 @@ Change the file and rebuild.
 | Workflow | Runs on | Does |
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | Pull requests, pushes to release branches (`X.Y.x`); called by `nightly.yml` | `make fmt-check`, `make clippy`, `make test`, the web page's type check, lint, unused code check, format check, tests and build (`make web-check`), and, when not called, an image build smoke-tested with `scripts/test-image.sh` on `amd64` and `arm64`. Publishes nothing. |
-| `.github/workflows/pr-labeler.yml` | After `pr-labeler-trigger.yml`, on each push to a pull request | Adds the labels that ask Amaru for a review, by the changed files (`.github/labeler.yml`), when the author is a maintainer or had a commit merged before. |
+| `.github/workflows/pr-labeler.yml` | After `pr-labeler-trigger.yml`, on each push to a pull request | Adds the labels that ask Amaru for a review, by the changed files (`.github/labeler.yml`), when the author is in the workflow's list of known contributors. |
 | `.github/workflows/nightly.yml` | Pushes to `main`, daily at 03:00 UTC, by hand | The checks, then the image build, smoke test and nightly tags. |
 | `.github/workflows/early-access.yml` | By hand | The rolling early-access prerelease and image, through `publish.yml`. |
 | `.github/workflows/release.yml` | `X.Y.Z` tags, or by hand | The release image, packages for Linux and macOS and the GitHub release, through `publish.yml`. |
