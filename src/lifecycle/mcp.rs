@@ -42,26 +42,32 @@ impl Services {
     /// that is its gateway, for every turn ([`Self::gateway_choice`]).
     /// Otherwise it is the profile's servers, and `None` when the turn has no
     /// profile: the CLI keeps whatever its own configuration has. A server
-    /// that names a secret that is not set, or that `agent`'s driver cannot
-    /// start, is left out; the turn goes on without it.
+    /// that names a secret that is not set or one of `withheld`, or that
+    /// `agent`'s driver cannot start, is left out; the turn goes on without it.
     pub fn mcp_choice(
         &self,
         resolved: &Resolved,
         agent: &Agent,
         repo: &str,
+        withheld: &[String],
     ) -> Result<Option<McpChoice>> {
         if let Some(wanaku) = self.settings.daemon.wanaku.on() {
-            return self.gateway_choice(wanaku, resolved, agent);
+            return self.gateway_choice(wanaku, resolved, agent, withheld);
         }
         let (Some(profile), Some(role)) = (&resolved.profile, &resolved.role) else {
             return Ok(None);
         };
         let ids = active_servers(&role.mcp_servers, &profile.mcp_servers, repo);
-        self.profile_choice(ids, agent).map(Some)
+        self.profile_choice(ids, agent, withheld).map(Some)
     }
 
     /// The servers `ids` of a profile, exactly.
-    fn profile_choice(&self, ids: Vec<String>, agent: &Agent) -> Result<McpChoice> {
+    fn profile_choice(
+        &self,
+        ids: Vec<String>,
+        agent: &Agent,
+        withheld: &[String],
+    ) -> Result<McpChoice> {
         let mut choice = McpChoice {
             set: McpSet {
                 exclusive: true,
@@ -76,7 +82,7 @@ impl Services {
             if !server.spec.enabled {
                 continue;
             }
-            if let Some(why) = missing_secret(&server.spec) {
+            if let Some(why) = missing_secret(&server.spec, withheld) {
                 choice.left_out.push((id, why));
                 continue;
             }
@@ -111,6 +117,7 @@ impl Services {
         wanaku: &WanakuSettings,
         resolved: &Resolved,
         agent: &Agent,
+        withheld: &[String],
     ) -> Result<Option<McpChoice>> {
         let exclusive = resolved.profile.is_some() && resolved.role.is_some();
         let gateway = |headers: BTreeMap<String, String>| McpSet {
@@ -129,7 +136,7 @@ impl Services {
                 let skipped = agent.mcp(&gateway(headers.clone())).skipped;
                 skipped.into_iter().next().map(|(_, why)| why)
             };
-            if let Some(why) = gateway_refusal(&server.spec, &sent, &takes) {
+            if let Some(why) = gateway_refusal(&server.spec, &sent, withheld, &takes) {
                 choice.left_out.push((id, why));
                 continue;
             }
@@ -160,8 +167,13 @@ fn runtime_takes(mut choice: McpChoice, agent: &Agent) -> Option<McpChoice> {
     Some(choice)
 }
 
-/// Why a server is left out for a secret it names, if one is not set.
-fn missing_secret(spec: &McpServerSpec) -> Option<String> {
+/// Why a server is left out for a secret it names, if one is not set or is one
+/// of `withheld`.
+fn missing_secret(spec: &McpServerSpec, withheld: &[String]) -> Option<String> {
+    let kept = spec.missing(&|n| !withheld.iter().any(|w| w == n));
+    if let Some(name) = kept.first() {
+        return Some(format!("a pull request review does not get {name}"));
+    }
     let missing = spec.missing(&|n| process::env_var(n).is_some());
     missing
         .first()
@@ -169,17 +181,18 @@ fn missing_secret(spec: &McpServerSpec) -> Option<String> {
 }
 
 /// Why `spec` cannot reach agents through the gateway, if it cannot: Wanaku
-/// cannot forward it, a secret it names is not set, the CLI refuses its
-/// headers (`refusal`), or they clash with those already `sent`.
+/// cannot forward it, a secret it names is not set or `withheld`, the CLI
+/// refuses its headers (`refusal`), or they clash with those already `sent`.
 fn gateway_refusal(
     spec: &McpServerSpec,
     sent: &Sent,
+    withheld: &[String],
     refusal: &dyn Fn(&Headers) -> Option<String>,
 ) -> Option<String> {
     if let Some(why) = wanaku::unsupported(spec) {
         return Some(why.to_owned());
     }
-    missing_secret(spec)
+    missing_secret(spec, withheld)
         .or_else(|| refusal(&spec.headers))
         .or_else(|| header_clash(spec, sent))
 }
@@ -220,9 +233,13 @@ impl Job<'_> {
         agent_name: &str,
         agent: &Agent,
         session: Option<&str>,
+        withheld: &[String],
     ) -> Result<Option<McpSet>> {
         let resolved = self.resolved(agent_name, session)?;
-        let Some(choice) = self.svc.mcp_choice(&resolved, agent, &self.project.repo)? else {
+        let Some(choice) = self
+            .svc
+            .mcp_choice(&resolved, agent, &self.project.repo, withheld)?
+        else {
             return Ok(None);
         };
         for (key, why) in &choice.left_out {
@@ -245,5 +262,22 @@ impl Job<'_> {
             "MCP_SERVER_FAILED",
             &json!({ "server": server, "reason": reason }),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_that_needs_a_withheld_token_is_left_out() {
+        let spec = McpServerSpec {
+            transport: McpTransport::Http,
+            url: "https://github.example.test/mcp".into(),
+            headers: [("Authorization".into(), "Bearer ${GH_TOKEN}".into())].into(),
+            ..McpServerSpec::default()
+        };
+        let why = missing_secret(&spec, &["GH_TOKEN".into()]).unwrap();
+        assert_eq!(why, "a pull request review does not get GH_TOKEN");
     }
 }

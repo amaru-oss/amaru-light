@@ -85,6 +85,8 @@ Settings have one owner each, never a field-level merge.
   a value.
 - Secrets are environment variables given to every child process
   (`process::share_env`). A variable in the daemon's own environment wins.
+  The agents of a pull request review go without the daemon's own tokens (see
+  "Reviewing other people's pull requests" in architecture.md).
   Reserved names (`PATH`, `HOME`, `AMARU_*` and the like) are refused.
 - The GitHub token may be stored as the secret `GH_TOKEN`. `gh auth login` on
   the host keeps working with no secret.

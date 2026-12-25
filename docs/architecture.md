@@ -749,8 +749,22 @@ those after it, until the round ends: with a post, or a wait for new commits.
 After a post whose answer never came, only a review by the bot's own account,
 with the round's marker and on the same commit, counts as posted.
 
-A review does not contain what it reads. A reviewer has the same rights as any
-other agent turn, and is only told not to run or publish anything. The code of
+The agents of a review go without the tokens the daemon acts with
+(`src/lifecycle/secrets.rs`): `GH_TOKEN` and its variants, the token of each
+project's other tracker, and `AMARU_WEB_TOKEN`, also when the runtime's own `env`
+sets one. An MCP server that names one of them is left out of the turn. A review
+that holds the value of a secret the daemon knows blocks the ticket instead of
+being posted, with the secret's name in `REVIEW_HELD_BACK`, and a comment that says why a review stopped leaves such a reason
+out. The known secrets are those stored on the web page, the web page's token,
+and the variables of the daemon's environment and of the runtimes' `env` whose
+name ends in `TOKEN`, `KEY`, `SECRET` or `PASSWORD`, or is
+`AWS_BEARER_TOKEN_BEDROCK`. Only a value of 12 characters or more counts, and
+only as it is, not encoded or split.
+
+This does not contain a reviewer. Except for the tokens it has the rights of any
+other agent turn, and is only told not to run or publish anything. It runs as the
+daemon's user, so it can read that user's files, such as a `gh auth login`, the
+secrets in the store and the environment of other processes. The code of
 the pull request is not screened, and a file that the base branch's own agent
 configuration runs or includes can come from the pull request. On a repository
 where anyone can open pull requests, use `pr_review.labels`, so that someone

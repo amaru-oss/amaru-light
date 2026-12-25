@@ -71,7 +71,9 @@ case "$prompt" in
   *"You are reviewing pull request"*) ls -A > "$dir/tree"
     c rev-parse HEAD > "$dir/reviewed"; cat CLAUDE.md > "$dir/instructions" 2>/dev/null || :
     cat .amaru/context/your-earlier-review.md > "$dir/earlier" 2>/dev/null || :
+    echo "${GH_TOKEN:-none}" >> "$dir/tokens"
     echo "scribble" > feature.txt; echo "Finding by ${FAKE_AGENT:-claude}" > .amaru/review.md
+    if [ -f "$dir/leak" ]; then mv "$dir/leak" .amaru/review.md; fi
     next=$(ls "$dir"/verdict-* 2>/dev/null | sort | head -n 1)
     if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
     else echo '{"contract":2,"outcome":"completed","summary":"Looks right","outputs":{"verdict":"approve"}}' > .amaru/result.json; fi ;;
@@ -1078,7 +1080,7 @@ fn write_settings(root: &Path, check: &str, extra: &str, guard: &str) -> PathBuf
     )
     .unwrap();
     let daemon = format!(
-        "state_dir: state\npoll_interval: 1s\nagents:\n  claude: {{driver: claude, command: \"{0}\"}}\n  other: {{driver: claude, command: \"{0}\", env: {{FAKE_AGENT: other}}}}\nprojects: [project.yaml]\n{guard}",
+        "state_dir: state\npoll_interval: 1s\nagents:\n  claude: {{driver: claude, command: \"{0}\"}}\n  other: {{driver: claude, command: \"{0}\", env: {{FAKE_AGENT: other, GH_TOKEN: made-up-token}}}}\nprojects: [project.yaml]\n{guard}",
         agent.display()
     );
     std::fs::write(root.join("daemon.yaml"), daemon).unwrap();
