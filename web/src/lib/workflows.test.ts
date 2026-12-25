@@ -19,6 +19,7 @@ import {
   issuesBy,
   layout,
   latestSteps,
+  leavesGraph,
   moveRow,
   newNode,
   nextEdgeOn,
@@ -291,5 +292,23 @@ describe('a workflow that reviews pull requests', () => {
     const review = { ...system('review', 'review'), agent: 'claude' }
     expect(withAction(review, 'review')).toEqual(review)
     expect(withAction(review, 'run_checks')).toStrictEqual(system('review', 'run_checks'))
+  })
+})
+
+describe('leaving the designer', () => {
+  const at = (search: object, pathname = '/projects/acme/widgets/workflows/ship') => ({
+    pathname,
+    search,
+  })
+
+  it('keeps the graph when a step opens or closes', () => {
+    expect(leavesGraph(at({}), at({ node: 'plan' }))).toBe(false)
+    expect(leavesGraph(at({ v: 3, node: 'plan' }), at({ v: 3 }))).toBe(false)
+  })
+
+  it('drops the graph for another version or page', () => {
+    expect(leavesGraph(at({ v: 3 }), at({ v: 4 }))).toBe(true)
+    expect(leavesGraph(at({ node: 'plan' }), at({ v: 3 }))).toBe(true)
+    expect(leavesGraph(at({}), at({}, '/agents'))).toBe(true)
   })
 })

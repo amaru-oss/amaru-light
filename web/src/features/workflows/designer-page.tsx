@@ -23,7 +23,7 @@ import {
   workflowQuery,
 } from '@/lib/api/workflow-queries'
 import type { Item, Workflow, WorkflowVersion } from '@/lib/api/workflow-types'
-import { reviews } from '@/lib/workflows'
+import { leavesGraph, reviews } from '@/lib/workflows'
 import { Designer } from './designer'
 import { EditorActions } from './editor-layout'
 import { UseWorkflowDialog } from './use-workflow-dialog'
@@ -108,7 +108,8 @@ export function DesignerPage({
   id: string
   version?: number
   node?: string
-  onSearch: (next: DesignerSearch) => void
+  /** Change the address; `saved` when no change is left to warn about. */
+  onSearch: (next: DesignerSearch, saved?: boolean) => void
 }) {
   const detail = useQuery({ ...workflowQuery(id), placeholderData: keepPreviousData })
   const save = useSaveDraft(id)
@@ -119,7 +120,9 @@ export function DesignerPage({
   const [offered, setOffered] = useState<Item | null>(null)
 
   useBlocker({
-    shouldBlockFn: () => !window.confirm('Leave the designer? Your changes are not saved.'),
+    shouldBlockFn: ({ current, next }) =>
+      leavesGraph(current, next) &&
+      !window.confirm('Leave the designer? Your changes are not saved.'),
     enableBeforeUnload: () => dirty,
     disabled: !dirty,
   })
@@ -145,7 +148,8 @@ export function DesignerPage({
           ? `${saved.issues.length} problems to fix before publishing.`
           : 'Ready to publish.',
       )
-      if (saved.version !== version.version) onSearch({ v: saved.version })
+      // The blocker still holds the state from before the save.
+      if (saved.version !== version.version) onSearch({ v: saved.version }, true)
       return saved
     } catch (error) {
       toast.error('Could not save the draft', errorText(error))
