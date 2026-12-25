@@ -305,7 +305,7 @@ impl Job<'_> {
         }
         let graph = match self.last_run()? {
             Some(run) => Some(super::run_graph(self.svc, &run)?),
-            None => self.mapped_graph(labels)?,
+            None => self.mapped(labels)?.map(|(_, graph)| graph),
         };
         Ok(self.ticket.goal() == Goal::Analyze || graph.is_some_and(|g| g.only_analyzes()))
     }
@@ -319,8 +319,10 @@ impl Job<'_> {
         Ok(self.svc.store.runs(&query)?.0.pop())
     }
 
-    fn mapped_graph(&self, labels: &[String]) -> Result<Option<Graph>> {
-        self.svc.store.mapped_graph(&self.ticket.repo, labels)
+    /// The workflow the project maps to these labels, if one fits the ticket.
+    fn mapped(&self, labels: &[String]) -> Result<Option<(String, Graph)>> {
+        let store = &self.svc.store;
+        store.workflow_for(&self.ticket.repo, labels, self.ticket.goal())
     }
 
     /// Start the workflow the project maps to the issue's labels, once, or the
@@ -342,17 +344,19 @@ impl Job<'_> {
                 return Ok(());
             }
         }
-        let fits = self.ticket.goal() == Goal::Implement
-            || self
-                .mapped_graph(labels)?
-                .is_some_and(|g| g.only_analyzes());
-        let mapped = self.svc.store.workflow_for(&self.ticket.repo, labels)?;
+        self.start_new(labels)
+    }
+
+    /// Start the workflow the project maps to these labels, or the built-in one
+    /// for what the ticket is there to do.
+    pub(super) fn start_new(&self, labels: &[String]) -> Result<()> {
+        let mapped = self.mapped(labels)?;
         let built_in = match self.ticket.goal() {
             Goal::Implement => builtin::DEFAULT_ID,
             Goal::Analyze => builtin::ANALYSIS_ID,
             Goal::Review => builtin::REVIEW_ID,
         };
-        self.start_run(mapped.as_deref().filter(|_| fits).unwrap_or(built_in))?;
+        self.start_run(mapped.as_ref().map_or(built_in, |(id, _)| id))?;
         Ok(())
     }
 

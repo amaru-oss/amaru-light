@@ -79,9 +79,14 @@ impl Job<'_> {
             SystemAction::AwaitReview => Ok(Exec::Wait),
             SystemAction::AddressReview => Box::pin(self.address_step()).await,
             SystemAction::PostAnalysis => Box::pin(self.post_analysis()).await,
-            SystemAction::Review => Box::pin(self.review_pull()).await.map(reported),
+            SystemAction::Review => Box::pin(self.pull_review_step(t)).await,
             SystemAction::PostReview => Box::pin(self.post_review_step()).await,
         }
+    }
+
+    async fn pull_review_step(&mut self, t: &Task<'_>) -> Result<Exec> {
+        let named = t.node.kind.named_agent();
+        Ok(reported(Box::pin(self.review_pull(named)).await?))
     }
 
     async fn post_review_step(&mut self) -> Result<Exec> {

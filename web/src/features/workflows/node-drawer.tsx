@@ -8,22 +8,18 @@ import type {
   Contract,
   HumanNode,
   ImplementContract,
+  SystemAction,
   SystemNode,
   WorkflowEdge,
   WorkflowNode,
 } from '@/lib/api/workflow-types'
-import {
-  EDGE_LABEL,
-  KIND_LABEL,
-  SYSTEM_LABEL,
-  offeredActions,
-  withAction,
-  withContract,
-} from '@/lib/workflows'
+import { EDGE_LABEL, KIND_LABEL, SYSTEM_LABEL, withAction, withContract } from '@/lib/workflows'
 import { Drawer, Problems } from './drawer'
 import { FieldList } from './field-list'
 import { ChoiceField, LinesField, NumberField, Row, TextField } from './form-bits'
 import { KIND_ICON } from './step-node'
+
+const SYSTEM_ACTIONS = Object.keys(SYSTEM_LABEL) as SystemAction[]
 
 interface Props<N extends WorkflowNode = WorkflowNode> {
   node: N
@@ -259,15 +255,29 @@ function KindFields(props: Props & { agents: AgentOption[]; edges: WorkflowEdge[
           <ChoiceField
             label="Action"
             value={node.action}
-            options={offeredActions(node.action).map((value) => ({
-              value,
-              label: SYSTEM_LABEL[value],
-            }))}
+            options={SYSTEM_ACTIONS.map((value) => ({ value, label: SYSTEM_LABEL[value] }))}
             onChange={(action) => onChange(withAction(node, action))}
             disabled={readOnly}
           />
           {node.action === 'implement' ? (
             <ImplementFields node={node} onChange={onChange} readOnly={readOnly} />
+          ) : null}
+          {node.action === 'review' ? (
+            <Row
+              label="Reviewer"
+              id="node-reviewer"
+              hint="One review can come from several review steps, each with its own reviewer."
+            >
+              <AgentSelect
+                id="node-reviewer"
+                options={props.agents}
+                value={node.agent ?? ''}
+                onChange={(agent) => onChange({ ...node, agent })}
+                label="Reviewer of the step"
+                defaultLabel="The project's reviewers"
+                disabled={readOnly}
+              />
+            </Row>
           ) : null}
           <NumberField
             label="Visits"

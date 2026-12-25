@@ -58,6 +58,8 @@ person only at real boundaries, and always reaches an end step.
 9. **Map it.** Set label mappings (`PUT /api/projects/workflows`): the
    issue's first mapped label picks the workflow; an empty label is the
    project default. Without a mapping, tickets run the built-in Default.
+   The labels of a pull request to review pick only a workflow that does
+   nothing but review (`Graph::only_reviews`), and those of an issue never do.
 
 ## Architectural constraints
 

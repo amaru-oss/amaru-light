@@ -677,7 +677,10 @@ does not remove the label itself: an account without a role on the repository
 cannot.
 
 The ticket runs the built-in Review workflow: `review`, `post_review`,
-then `await_review` until the next round.
+then `await_review` until the next round. The labels of the pull request can
+pick one of the project's own instead (see "Project workflows"), such as one
+that asks for a person's approval before it posts, or one with a security
+reviewer.
 
 - **`review`** puts a detached worktree on the pull request's newest
   commit, with the files that configure agents (`CLAUDE.md`, `.claude`, …) kept
@@ -686,7 +689,12 @@ then `await_review` until the next round.
   `pr_review.agents` then takes a turn in a session of its own, one after the
   other: a profile's role says what it looks at, such as architecture,
   documentation or performance. It writes `.amaru/review.md` and a verdict.
-- **`post_review`** posts one review with a section for each reviewer. It is a
+  A step may name its own reviewer instead (`agent`), so that each one is a
+  step. The review steps of one round read the same commit, and one that the
+  workflow goes back to starts over, with those after it. Who rejects a review
+  with a comment and so sends it back gives its reviewer that comment.
+- **`post_review`** posts one review with a section for each reviewer of the
+  review steps since the last post. It is a
   comment unless `pr_review.verdict` is on: then one reviewer that asks for
   changes decides, and an approval takes all of them. It stays a comment on the
   bot's own pull request, when newer commits came meanwhile, and when GitHub
@@ -698,11 +706,21 @@ then `await_review` until the next round.
   without a worker slot, reads the pull request once a poll, and starts the
   next round when its head changes. A comment alone does not start one. The
   ticket ends when the pull request merges or closes, or after the last round.
+  The setting reaches a workflow as `post_review.more`, which says whether a
+  round is left. A workflow of the project that does not read it has the rounds
+  that its own connections give it. A wait for new commits ends the round, also
+  one that posted nothing.
+
+A review that waits for a person's approval, or that one rejected, says so on
+the web page only: the author of the pull request sees the `amaru:blocked` label
+and no comment. Before a pull request is claimed, the project's reviewers have
+to be signed in, also when its workflow names others.
 
 What a round did is in the run's events (`REVIEW_WRITTEN`, `REVIEW_READY`,
 `REVIEW_POSTED`), so a daemon that stops in the middle repeats neither a
-finished reviewer's turn nor the post. `REVIEW_READY` names the reviewers whose
-texts and verdicts count. After a post whose answer never came, only a review by
+finished reviewer's turn nor the post. `REVIEW_READY` names the reviewers of a
+step whose texts and verdicts count (`src/lifecycle/pr_review/round.rs`).
+Guidance reaches the review step that runs next and those after it. After a post whose answer never came, only a review by
 the bot's own account, with the round's marker and on the same commit, counts as
 posted.
 
@@ -867,7 +885,8 @@ at publish rather than failing a run into the default branch.
   (`src/workflow/validate.rs`) and freezes it. A run pins the version it
   started with, so later edits never change it.
 - **Runs are ticket-bound.** An issue's first label with a mapping picks the
-  workflow, else the project's default mapping, else the built-in Default
+  workflow, as does a pull request's when it is reviewed, else the project's
+  default mapping, else the built-in Default
   workflow (Analysis for a ticket claimed for analysis, Adopt for an adopted
   pull request, Review for a pull request to review). So every ticket has a run once it is prepared. A run can also
   start from the web page. A ticket that was done and is opened again gets a
@@ -896,7 +915,12 @@ at publish rather than failing a run into the default branch.
   agent step wrote it). A ticket whose workflow does nothing else
   (`Graph::only_analyzes`) is an analysis ticket, as one claimed for analysis
   is. A ticket claimed for analysis takes a mapping only to such a workflow,
-  and otherwise runs the built-in Analysis. Nothing closes an issue whose
+  and otherwise runs the built-in Analysis. In the same way, a pull request to
+  review takes only a workflow that does nothing but review
+  (`Graph::only_reviews`), and an issue never does, so that issues and pull
+  requests can share the labels and the mapping. Validation keeps the review
+  steps apart from steps that change code, and asks for a review step on every
+  way to a `post_review`. Nothing closes an issue whose
   workflow ended without a pull request, so it is not claimed again while it
   maps to that workflow (`src/scheduler/intake.rs`). In a workflow that also
   changes code, the `analyze` step has a session of its own and leaves the

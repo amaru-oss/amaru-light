@@ -148,6 +148,11 @@ const SCREENS: Screen[] = [
     setup: openImplementStep,
   },
   {
+    name: 'workflow-review-step',
+    path: '/#/projects/acme/widgets/workflows/pr-security',
+    setup: openReviewStep,
+  },
+  {
     name: 'workflow-labels',
     path: '/#/projects/acme/widgets/workflows',
     setup: openLabels,
@@ -200,6 +205,12 @@ async function leaveUnsavedSettings(page: Page) {
 async function openImplementStep(page: Page) {
   await page.locator('.react-flow__node[data-id="fix"]').click()
   await page.getByRole('textbox', { name: 'Scope' }).waitFor()
+}
+
+/** Open the drawer of a review step that names its reviewer. */
+async function openReviewStep(page: Page) {
+  await page.locator('.react-flow__node[data-id="security"]').click()
+  await page.getByRole('combobox', { name: 'Reviewer of the step' }).waitFor()
 }
 
 /** Only the comments that do not fit offer to show the rest, code included. */

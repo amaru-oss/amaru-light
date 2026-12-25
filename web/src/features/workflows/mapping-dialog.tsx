@@ -100,8 +100,9 @@ export function MappingDialog({
         <DialogHeader>
           <DialogTitle>Workflows by label</DialogTitle>
           <DialogDescription>
-            A new ticket runs the workflow of its first mapped label, or the default. Runs keep the
-            version they started with.
+            A new ticket runs the workflow of its first mapped label, or the default. The labels of
+            a pull request to review pick only a workflow that reviews, and those of an issue any
+            other. Runs keep the version they started with.
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">

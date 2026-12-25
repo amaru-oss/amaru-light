@@ -11,7 +11,6 @@ use crate::{
     agents::{Profile, ProfileSpec},
     lifecycle::Services,
     settings::{DriverKind, SelfReview},
-    workflow::model::NodeKind,
 };
 use axum::{
     Json, Router,
@@ -129,7 +128,7 @@ pub(super) fn users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
 }
 
 /// The workflows with a version (published or draft, not archived) whose
-/// agent step names `key`: a run there would fail without it.
+/// step names `key`: a run there would fail without it.
 fn workflow_users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
     for w in svc.store.workflows(None)? {
@@ -140,7 +139,7 @@ fn workflow_users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
             v.graph
                 .nodes
                 .iter()
-                .any(|n| matches!(&n.kind, NodeKind::Agent(step) if step.agent == key))
+                .any(|n| n.kind.named_agent() == Some(key))
         });
         if uses {
             out.push(format!("workflow {}", w.name));
