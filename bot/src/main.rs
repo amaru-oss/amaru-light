@@ -103,6 +103,12 @@ enum Command {
     #[command(visible_alias = "ls")]
     List {
         /// Print a JSON array, for other programs.
+        ///
+        /// Each bot has name, state (running, exited, ... or stopped), port
+        /// (the host port kept for it, or null), url and image. url and image
+        /// are null without a container, and url also when amaru-bot did not
+        /// start the container. The host in url is the bind setting, so it
+        /// can be 0.0.0.0.
         #[arg(long)]
         json: bool,
     },
