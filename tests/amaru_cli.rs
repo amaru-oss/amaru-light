@@ -57,6 +57,17 @@ fn lists_commands() {
 }
 
 #[test]
+fn runs_the_guard_under_its_name() {
+    let dir = setup();
+    let guard = dir.path().join("amaru-guard");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_amaru"), &guard).unwrap();
+    let out = Command::new(&guard).arg("--version").output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.starts_with("amaru-guard "), "{text}");
+}
+
+#[test]
 fn reports_status_and_rejects_bad_input() {
     let dir = setup();
     let (ok, text) = amaru(dir.path(), &["status"]);

@@ -27,8 +27,10 @@ COPY --from=web /web/dist web/dist
 # The commit the image is built from, which `amaru --version` and the web page
 # show; none when the build does not say.
 ARG AMARU_REVISION=
-# amaru-guard links a prebuilt ONNX Runtime that the build downloads.
-RUN cargo build --release --locked -p amaru-light -p amaru-guard
+# The prompt guard in amaru links a prebuilt ONNX Runtime that the build
+# downloads. The binary is stripped: its symbols are about a fifth of it.
+ENV CARGO_PROFILE_RELEASE_STRIP=symbols
+RUN cargo build --release --locked -p amaru-light
 
 # ripwire (https://github.com/redhat-et/ripwire), a code map tool that lets
 # agents find the code for a task in few tokens. It is built on the same
@@ -43,7 +45,7 @@ RUN git clone --quiet --depth 1 --branch "${RIPWIRE_VERSION}" \
         https://github.com/redhat-et/ripwire.git /src/ripwire \
     && cmake -S /src/ripwire -B /src/ripwire/build -DCMAKE_BUILD_TYPE=Release \
     && cmake --build /src/ripwire/build --target ripwire --parallel \
-    && install -D -t /out/bin /src/ripwire/build/ripwire \
+    && install -D -s -t /out/bin /src/ripwire/build/ripwire \
     && mkdir -p /out/share/ripwire \
     && cp -R /src/ripwire/skills /out/share/ripwire/skills
 
@@ -52,7 +54,12 @@ RUN git clone --quiet --depth 1 --branch "${RIPWIRE_VERSION}" \
 # is built on fedora-minimal:44 and this one on 45: the libraries it links
 # (glibc, OpenSSL, libstdc++) keep their sonames, and scripts/test-image.sh
 # checks that it runs.
-FROM quay.io/wanaku/wanaku-server:${WANAKU_VERSION} AS wanaku
+# Its symbols are stripped here, on an image that has `strip` already.
+FROM quay.io/wanaku/wanaku-server:${WANAKU_VERSION} AS wanaku-release
+
+FROM docker.io/library/rust:1.98-bookworm AS wanaku
+COPY --from=wanaku-release /usr/local/bin/wanaku-server /out/wanaku-server
+RUN strip /out/wanaku-server
 
 FROM registry.fedoraproject.org/fedora-minimal:45
 # ripwire needs `libstdc++`; its skills installer needs `bash` and `diffutils`.
@@ -70,13 +77,14 @@ RUN microdnf install -y --setopt=install_weak_deps=0 ca-certificates gh git-core
 
 COPY --from=ripwire /out/bin/ripwire /usr/local/bin/ripwire
 COPY --from=ripwire /out/share/ripwire/ /usr/local/share/ripwire/
-COPY --from=wanaku /usr/local/bin/wanaku-server /usr/local/bin/wanaku-server
+COPY --from=wanaku /out/wanaku-server /usr/local/bin/wanaku-server
 
 WORKDIR /app
 COPY --from=backend /build/target/release/amaru bin/amaru
-# The prompt guard, on PATH where the daemon looks for it by default. Its
+# The prompt guard, on PATH where the daemon looks for it by default: amaru
+# itself, which runs the guard when it is started under this name. Its
 # model is downloaded at the first start into ~/.cache/amaru-guard.
-COPY --from=backend /build/target/release/amaru-guard /usr/local/bin/amaru-guard
+RUN ln -s /app/bin/amaru /usr/local/bin/amaru-guard
 COPY examples/ examples/
 COPY packaging/container-entrypoint.sh entrypoint
 # Wanaku's settings: auditing only. A file mounted at /config/wanaku.yaml is
