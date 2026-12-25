@@ -394,9 +394,8 @@ impl Job<'_> {
         if result.succeeded() || result.exit == Some(Exit::Cancelled) {
             return Ok(());
         }
-        let settings = self
-            .resolved(agent, self.ticket.session_id.as_deref())?
-            .settings;
+        let session = self.ticket.session_id.as_deref();
+        let settings = self.resolved(agent, session)?.settings;
         let found = login::readiness(&settings).await;
         let detail = if found.ready {
             // The status command can still report a cloud runtime as configured
@@ -420,6 +419,7 @@ impl Job<'_> {
             self.svc.sign_ins.record(agent, found);
             detail
         };
+        self.svc.tell_sign_ins();
         let detail = detail.lines().next().unwrap_or_default().to_owned();
         self.event(
             "AGENT_SIGNED_OUT",

@@ -54,6 +54,31 @@ async fn passes_input_to_the_sign_in() {
     assert!(logins.input("codex", "late").await.is_err());
 }
 
+/// The output is not in the store, so the commands tell of it themselves.
+#[tokio::test]
+async fn a_command_tells_the_pages_of_its_output_and_its_end() {
+    let changes = Arc::new(Changes::default());
+    let installs = Logins::telling(&changes, Of::Installs);
+    let mut reader = changes.read(None);
+    let mut echo = Command::new("sh");
+    echo.args(["-c", "sleep 0.1; echo hello"]);
+    installs.run("codex", echo.stdout(Stdio::piped())).unwrap();
+    let progress = Notice::Install {
+        runtime: "codex".to_owned(),
+    };
+    let next = async |reader: &mut crate::changes::Reader| {
+        let wait = tokio::time::timeout(Duration::from_secs(10), reader.next());
+        wait.await.unwrap().unwrap()
+    };
+    assert_eq!(next(&mut reader).await, progress, "started");
+    assert_eq!(next(&mut reader).await, progress, "output");
+    assert_eq!(installs.get("codex").unwrap().output, "hello\n");
+    assert_eq!(next(&mut reader).await, progress, "ended");
+    assert!(!installs.get("codex").unwrap().running);
+    let what = Config::Runtimes;
+    assert_eq!(next(&mut reader).await, Notice::Config { what });
+}
+
 #[tokio::test]
 async fn passes_the_key_and_closes_stdin() {
     let logins = Logins::default();

@@ -6,6 +6,7 @@
 //! for one. The CLI stores its credentials where it always does.
 
 use crate::{
+    changes::{Changes, Config, Notice},
     lifecycle::secrets::GITHUB_TOKENS,
     settings::{AgentSettings, DriverKind},
 };
@@ -58,9 +59,30 @@ struct Progress {
     secret: Option<String>,
 }
 
+/// Tells the open web pages about one command: its output, and its end,
+/// which also shows in the settings `list`.
+#[derive(Debug)]
+struct Tell {
+    changes: Arc<Changes>,
+    notice: Notice,
+    list: Config,
+}
+
+impl Tell {
+    fn output(&self) {
+        self.changes.publish(self.notice.clone());
+    }
+
+    fn ended(&self) {
+        self.output();
+        self.changes.publish(Notice::Config { what: self.list });
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Login {
     progress: Mutex<Progress>,
+    tell: Option<Tell>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     stop: Notify,
 }
@@ -71,11 +93,16 @@ impl Login {
     }
 
     pub(crate) fn append(&self, bytes: &[u8]) {
-        let mut p = self.progress();
-        p.output.extend_from_slice(bytes);
-        if p.output.len() > MAX_OUTPUT {
-            let cut = p.output.len() - MAX_OUTPUT;
-            p.output.drain(..cut);
+        {
+            let mut p = self.progress();
+            p.output.extend_from_slice(bytes);
+            if p.output.len() > MAX_OUTPUT {
+                let cut = p.output.len() - MAX_OUTPUT;
+                p.output.drain(..cut);
+            }
+        }
+        if let Some(tell) = &self.tell {
+            tell.output();
         }
     }
 
@@ -94,13 +121,46 @@ impl Login {
     }
 }
 
+/// What the commands of a [`Logins`] are, for the notices about them.
+#[derive(Clone, Copy, Debug)]
+pub enum Of {
+    /// Sign-ins, by account.
+    SignIns,
+    /// Installs and uninstalls, by runtime.
+    Installs,
+}
+
 /// The sign-ins started from the page, one at most per agent.
 #[derive(Debug, Default)]
 pub struct Logins {
     by_agent: Mutex<HashMap<String, Arc<Login>>>,
+    /// Where to tell of their progress.
+    tell: Option<(Arc<Changes>, Of)>,
 }
 
 impl Logins {
+    /// Tell the open web pages about each command through `changes`.
+    pub fn telling(changes: &Arc<Changes>, of: Of) -> Self {
+        Self {
+            tell: Some((Arc::clone(changes), of)),
+            ..Self::default()
+        }
+    }
+
+    fn tell(&self, name: &str) -> Option<Tell> {
+        let (changes, of) = self.tell.as_ref()?;
+        let name = name.to_owned();
+        let (notice, list) = match of {
+            Of::SignIns => (Notice::SignIn { account: name }, Config::Accounts),
+            Of::Installs => (Notice::Install { runtime: name }, Config::Runtimes),
+        };
+        Some(Tell {
+            changes: Arc::clone(changes),
+            notice,
+            list,
+        })
+    }
+
     fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Login>>> {
         self.by_agent.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -154,9 +214,12 @@ impl Logins {
     ) -> Result<Arc<Login>> {
         let line = format!("{cmd:?}");
         let child = cmd.spawn().with_context(|| format!("cannot run {line}"))?;
-        let login = watch(child, then);
+        let login = watch(child, then, self.tell(name));
         if let Some(old) = self.map().insert(name.to_owned(), Arc::clone(&login)) {
             old.stop.notify_one();
+        }
+        if let Some(tell) = &login.tell {
+            tell.output();
         }
         Ok(login)
     }
@@ -693,6 +756,15 @@ impl SignIns {
         self.state().by_agent.get(name).is_none_or(|r| r.ready)
     }
 
+    /// What the page shows of `name`, apart from when it was checked.
+    pub fn shown(&self, name: &str) -> Option<(bool, String)> {
+        let state = self.state();
+        state
+            .by_agent
+            .get(name)
+            .map(|r| (r.ready, r.detail.clone()))
+    }
+
     /// Every agent checked so far.
     pub fn all(&self) -> BTreeMap<String, Readiness> {
         self.state().by_agent.clone()
@@ -718,8 +790,9 @@ pub(crate) fn program(program: &str, args: &[String], env: &BTreeMap<String, Str
 }
 
 /// Collect the child's output and wait for it to end, be stopped or time out.
-fn watch(mut child: Child, then: Option<Then>) -> Arc<Login> {
+fn watch(mut child: Child, then: Option<Then>, tell: Option<Tell>) -> Arc<Login> {
     let login = Arc::new(Login {
+        tell,
         progress: Mutex::new(Progress {
             output: Vec::new(),
             exit: None,
@@ -770,6 +843,9 @@ async fn finish(mut child: Child, login: Arc<Login>, readers: [Reader; 2], then:
         }
     }
     login.progress().exit = Some(exit);
+    if let Some(tell) = &login.tell {
+        tell.ended();
+    }
 }
 
 /// Wait for the child to end, be stopped or time out, and say which.

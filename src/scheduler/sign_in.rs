@@ -50,7 +50,12 @@ impl Scheduler {
         };
         let found = crate::login::readiness(&resolved.settings).await;
         let detail = found.detail.lines().next().unwrap_or_default().to_owned();
+        let shown = self.svc().sign_ins.shown(name);
         let changed = self.svc().sign_ins.record(name, found);
+        // Not on every poll: only the time of the check is new then.
+        if self.svc().sign_ins.shown(name) != shown {
+            self.svc().tell_sign_ins();
+        }
         // Read the effective readiness after recording: a mid-run credential
         // rejection keeps an agent not-ready even when this check's presence
         // probe is happy, so the raw `found.ready` would reverse the sign-out.

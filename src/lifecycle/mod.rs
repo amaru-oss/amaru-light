@@ -131,6 +131,13 @@ impl Services {
             .await
     }
 
+    /// Tell the open web pages that an agent signed in or out.
+    pub(crate) fn tell_sign_ins(&self) {
+        let what = crate::changes::Config::Accounts;
+        let notice = crate::changes::Notice::Config { what };
+        self.store.changes().publish(notice);
+    }
+
     /// Push a ticket id for immediate `maintain()` and wake the scheduler.
     pub fn queue_wake(&self, id: i64) {
         crate::scheduler::lock(&self.wake_ids).push(id);

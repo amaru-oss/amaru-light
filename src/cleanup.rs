@@ -3,6 +3,7 @@
 //! does it by hand.
 
 use crate::{
+    changes::Notice,
     db::Conflict,
     lifecycle::Services,
     ticket::{State, Ticket},
@@ -86,6 +87,9 @@ pub async fn sweep(svc: &Services, options: &Sweep) -> Result<Vec<Removed>> {
             bytes,
             error,
         });
+    }
+    if !options.dry_run && removed.iter().any(|r| r.error.is_none()) {
+        svc.store.changes().publish(Notice::Worktrees);
     }
     Ok(removed)
 }

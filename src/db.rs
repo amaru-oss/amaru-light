@@ -17,6 +17,7 @@ pub mod costs;
 mod cron;
 mod mcp;
 mod migrate;
+mod notices;
 mod page;
 mod workflows;
 
@@ -241,6 +242,8 @@ pub fn now() -> String {
 #[derive(Debug)]
 pub struct Store {
     conn: ReentrantMutex<Connection>,
+    /// Tells the open web pages what changed.
+    teller: notices::Teller,
 }
 
 /// Whether a ticket of the repository `?1` has the branch `?2`: its own, or
@@ -438,16 +441,21 @@ impl Store {
         conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         conn.execute_batch(SCHEMA)?;
         migrate::migrate(&conn)?;
-        let store = Self {
+        let mut store = Self {
             conn: ReentrantMutex::new(conn),
+            teller: notices::Teller::default(),
         };
         store.seed_roles()?;
         store.seed_workflows()?;
+        store.teller = notices::Teller::new(store.conn.get_mut())?;
         Ok(store)
     }
 
     fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        f(&self.conn.lock())
+        let c = self.conn.lock();
+        let out = f(&c);
+        self.teller.tell(&c);
+        out
     }
 
     /// Run `f` in one transaction: all it writes is kept, or none when it
