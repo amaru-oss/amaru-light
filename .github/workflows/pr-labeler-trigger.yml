@@ -1,0 +1,17 @@
+name: Label pull request trigger
+
+# Starts pr-labeler.yml, which needs a token that can write. The token of a
+# pull request from a fork cannot, so this workflow only says that there is
+# something to label.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask for the labels
+        run: echo "The 'Label pull request' workflow adds the labels."

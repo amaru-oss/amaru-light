@@ -1,0 +1,21 @@
+# The labels that ask Amaru to review a pull request, by the files it changes.
+# .github/workflows/pr-labeler.yml adds them, and says whose pull requests get
+# them. Nothing removes them: a label that a person set stays.
+
+# Asks for a review.
+needs-review:
+  - changed-files:
+      - any-glob-to-any-file:
+          - forge/**
+          - guard/**
+          - src/**
+          - '**/*.rs'
+
+# Which review: the adversarial one. It does nothing without needs-review, so
+# whatever is listed here is listed above too.
+needs-review:adversarial:
+  - changed-files:
+      - any-glob-to-any-file:
+          - forge/**
+          - guard/**
+          - src/**
