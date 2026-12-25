@@ -7,8 +7,10 @@
 //! leaves the tickets alone whose next step needs it. Waiting is neither an
 //! error nor a review round.
 
-use super::{Job, Resolved, Services, graph, turn::Session};
-use crate::{agent::Limit, db::UsageLimit, settings::ProjectSettings, ticket::Ticket};
+use super::{Job, Phase, Resolved, Services, graph, turn::Session};
+use crate::{
+    agent::Limit, db::UsageLimit, scheduler::lock, settings::ProjectSettings, ticket::Ticket,
+};
 use anyhow::Result;
 use chrono::{Duration, Utc};
 use serde_json::json;
@@ -23,10 +25,24 @@ const UNKNOWN_WAIT: Duration = Duration::minutes(30);
 /// the reset.
 #[derive(Debug)]
 pub struct UsageLimited {
+    /// The agent the turn was for.
+    pub agent: String,
     pub limit: UsageLimit,
     /// The session the turn worked in before it hit the limit, if it got to
     /// do anything.
     pub session: Option<String>,
+}
+
+/// Why a ticket stopped at a usage limit. Its next step may not tell that it
+/// waits: a plan or publish step finds out only as it runs that it needs an
+/// agent. Kept in memory: after a restart the ticket starts once, and is
+/// refused before the CLI starts.
+#[derive(Debug)]
+pub struct LimitStop {
+    /// The agent that was refused.
+    agent: String,
+    /// `Services::agents_now` when the ticket started.
+    had: Vec<String>,
 }
 
 impl fmt::Display for UsageLimited {
@@ -105,9 +121,58 @@ impl Services {
         self.limits_of(&names)
     }
 
-    /// The limit `ticket` waits for: the first to end, when none of the
-    /// agents its next step could start with has usage left. A step that
-    /// needs no agent, such as the checks or a push, waits for none.
+    /// The agents a person can change to get the work on `ticket` off a limited
+    /// account: its own and its reviewer.
+    fn agents_now(&self, ticket: &Ticket) -> Result<Vec<String>> {
+        let Some(project) = self.settings.project(&ticket.repo) else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![
+            self.ticket_agent(project, ticket)?,
+            self.phase_agent(project, ticket, Phase::Review)?,
+        ])
+    }
+
+    /// Forget what stopped `ticket`, which starts now; its `agents_now`.
+    pub fn forget_stop(&self, ticket: &Ticket) -> Result<Vec<String>> {
+        lock(&self.limit_stops).remove(&ticket.id);
+        self.agents_now(ticket)
+    }
+
+    /// Remember that `limited` stopped the ticket, whose agents were `had` when
+    /// it started.
+    pub fn stop_at_limit(&self, ticket: i64, limited: &UsageLimited, had: Vec<String>) {
+        let agent = limited.agent.clone();
+        lock(&self.limit_stops).insert(ticket, LimitStop { agent, had });
+    }
+
+    /// The limit that stopped `ticket`, while it still does: not once the
+    /// ticket has another agent, or the agent another account.
+    fn stopped_at(&self, ticket: &Ticket) -> Result<Option<UsageLimit>> {
+        let stop = lock(&self.limit_stops)
+            .get(&ticket.id)
+            .map(|s| (s.agent.clone(), s.had.clone()));
+        match stop {
+            Some((agent, had)) if had == self.agents_now(ticket)? => self.limit_for(ticket, &agent),
+            _ => Ok(None),
+        }
+    }
+
+    /// The limit that holds for a turn of `agent` on `ticket`. None for an agent
+    /// that is not defined any more: it fails its own turn, which says why.
+    fn limit_for(&self, ticket: &Ticket, agent: &str) -> Result<Option<UsageLimit>> {
+        let own = ticket.session_agent.as_deref() == Some(agent);
+        let pin = ticket.session_pin.as_deref().filter(|_| own);
+        match self.resolve_pinned(agent, pin) {
+            Ok(resolved) => self.limit_on(&resolved),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// The limit `ticket` waits for: the one that stopped it, else the first to
+    /// end, when none of the agents its next step could start with has usage
+    /// left. A step that needs no agent, such as the checks or a push, waits for
+    /// none.
     pub fn waits_for_limit(
         &self,
         project: &ProjectSettings,
@@ -116,14 +181,12 @@ impl Services {
         if !ticket.state.needs_slot() || !self.any_limit()? {
             return Ok(None);
         }
+        if let Some(limit) = self.stopped_at(ticket)? {
+            return Ok(Some(limit));
+        }
         let mut first: Option<UsageLimit> = None;
         for agent in graph::next_agents(self, project, ticket)? {
-            let own = ticket.session_agent.as_deref() == Some(agent.as_str());
-            let pin = ticket.session_pin.as_deref().filter(|_| own);
-            let Ok(resolved) = self.resolve_pinned(&agent, pin) else {
-                return Ok(None);
-            };
-            let Some(limit) = self.limit_on(&resolved)? else {
+            let Some(limit) = self.limit_for(ticket, &agent)? else {
                 return Ok(None);
             };
             if first.as_ref().is_none_or(|f| limit.until < f.until) {
@@ -173,7 +236,13 @@ impl Job<'_> {
             &json!({ "agent": agent, "account": limit.name, "resets_at": limit.resets_at,
                      "until": limit.until, "message": limit.message, "started": started }),
         )?;
-        Err(UsageLimited { limit, session }.into())
+        let agent = agent.to_owned();
+        Err(UsageLimited {
+            agent,
+            limit,
+            session,
+        }
+        .into())
     }
 
     /// Keep what a turn that hit a limit leaves behind. The session it

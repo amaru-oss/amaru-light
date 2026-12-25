@@ -1,7 +1,7 @@
 //! Running tickets on the worker slots.
 
 use super::{
-    Limited, Scheduler, lock, log, log_err,
+    Scheduler, lock, log, log_err,
     slots::{SlotGuard, Take, Waiting, step_rank},
 };
 use crate::{
@@ -39,7 +39,7 @@ impl Scheduler {
         let batch = self.slots.batch();
         let mut start = Vec::new();
         for ticket in self.svc().store.unfinished()? {
-            if !ticket.state.needs_slot() || self.is_running(ticket.id) || self.resting(&ticket) {
+            if !ticket.state.needs_slot() || self.is_running(ticket.id) || self.resting(ticket.id) {
                 continue;
             }
             let svc = self.svc();
@@ -277,9 +277,9 @@ impl Scheduler {
         outranked: Option<Outranked>,
     ) -> Result<crate::ticket::State> {
         let id = ticket.id;
-        let agent = self.agent_of(&ticket);
         // The job keeps the services it starts with, settings and all.
         let svc = self.svc();
+        let had = svc.forget_stop(&ticket)?;
         // Boxed, and built outside this future: a job is large, and this
         // future holds two.
         let mut job = new_job(&svc, ticket, Some(cancel), Some(worker), outranked)?;
@@ -288,7 +288,8 @@ impl Scheduler {
         };
         // Neither is a usage limit the ticket's fault: the ticket waits for the
         // reset, with its errors in a row as they were.
-        if self.met_limit(id, agent, &error) {
+        if let Some(limited) = error.downcast_ref::<UsageLimited>() {
+            svc.stop_at_limit(id, limited, had);
             return Err(error);
         }
         // An agent signed out mid-run is not the ticket's fault: do not count
@@ -311,17 +312,6 @@ impl Scheduler {
             lock(&self.errors).remove(&id);
         }
         Err(error)
-    }
-
-    /// Whether a usage limit stopped the ticket, which had `agent` when it
-    /// started; it then rests (see [`Limited`]).
-    fn met_limit(&self, id: i64, agent: Option<String>, error: &anyhow::Error) -> bool {
-        let Some(limited) = error.downcast_ref::<UsageLimited>() else {
-            return false;
-        };
-        let login = limited.limit.account.clone();
-        lock(&self.errors).entry(id).or_default().limited = Some(Limited { login, agent });
-        true
     }
 
     /// Count one more error in a row for the ticket, record it, and set when
@@ -353,16 +343,12 @@ impl Scheduler {
         Ok(pause)
     }
 
-    /// Whether the ticket rests after an error or a usage limit, and must not
-    /// start yet.
-    pub(super) fn resting(&self, ticket: &Ticket) -> bool {
-        let Some(errors) = lock(&self.errors).get(&ticket.id).cloned() else {
-            return false;
-        };
-        errors.retry_at.is_some_and(|at| Instant::now() < at)
-            || errors
-                .limited
-                .is_some_and(|l| self.is_limited(&l.login) && self.agent_of(ticket) == l.agent)
+    /// Whether the ticket rests after an error, and must not start yet.
+    pub(super) fn resting(&self, id: i64) -> bool {
+        lock(&self.errors)
+            .get(&id)
+            .and_then(|e| e.retry_at)
+            .is_some_and(|at| Instant::now() < at)
     }
 }
 

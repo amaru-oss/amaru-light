@@ -370,3 +370,127 @@ async fn a_ticket_that_keeps_failing_is_blocked_in_its_review() {
     assert_eq!(ticket.review_rounds, 0);
     assert_eq!(ticket.blocked_from, Some(State::AddressingReview));
 }
+
+/// Only the job finds out that a publish step needs an agent, for a rebase. The
+/// page shows what stopped it, and refused turns do not use up the two rebase
+/// turns, whatever makes the ticket try again too early.
+#[tokio::test]
+async fn a_refused_rebase_is_shown_and_not_counted() {
+    let fake = Fake::new("").await;
+    let mut job = crate::lifecycle::Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    job.stop_at("publish").await;
+    drop(job);
+    fake.upstream_commit("feature.txt", "theirs\n").await;
+    fake.limit(HOUR, "Rebase");
+    for starts in 1..=3 {
+        // A daemon that starts again knows the limit, not what it stopped.
+        crate::scheduler::lock(&fake.svc.limit_stops).clear();
+        let scheduler = scheduler(&fake, Intake::Manual);
+        settle(&scheduler).await;
+        settle(&scheduler).await;
+        assert_eq!(waits_for(&fake, 1), Some(the_limit(&fake)));
+        let ticket = ticket(&fake);
+        assert_eq!(count(&kinds(&fake, ticket.id), "AGENT_LIMITED"), starts);
+        assert_eq!(ticket.rebase_turns, 0);
+    }
+    fake.buy_usage();
+    try_now(&fake);
+    settle(&scheduler(&fake, Intake::Manual)).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let kinds = kinds(&fake, ticket(&fake).id);
+    assert_eq!(count(&kinds, "REBASE_GIVEN_UP"), 0, "{kinds:?}");
+}
+
+/// A ticket on a profile whose account ran out goes on once the profile has
+/// another account.
+#[tokio::test]
+async fn a_ticket_starts_when_its_profile_gets_another_account() {
+    let fake = Fake::new("").await;
+    let key = work_profile(&fake);
+    let store = &fake.svc.store;
+    let profile = store.profile("engineer").unwrap().unwrap();
+    let on = |account: Option<&str>| crate::agents::ProfileSpec {
+        name: profile.name.clone(),
+        role: profile.role.clone(),
+        runtime: profile.runtime.clone(),
+        model: None,
+        reasoning_effort: None,
+        account: account.map(Into::into),
+        resources: vec![],
+        mcp_servers: vec![],
+    };
+    store.update_profile(&profile.id, &on(None)).unwrap();
+    claim_for(&fake, 1, &key).await;
+    fake.limit(HOUR, "");
+    let scheduler = scheduler(&fake, Intake::Manual);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(fake.turns().len(), 1);
+    assert!(waits_for(&fake, 1).is_some());
+    store
+        .update_profile(&profile.id, &on(Some("work")))
+        .unwrap();
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
+/// The self-review ran out of usage: another reviewer in the project's settings
+/// takes the ticket on, with its own agent as it was.
+#[tokio::test]
+async fn a_ticket_starts_when_the_project_gets_another_reviewer() {
+    let extra = "review: {self: other_agent, reviewer_agent: other}\n";
+    let fake = Fake::with_project("", extra).await;
+    fake.limit(HOUR, "Do not modify any file");
+    fake.claim(1).await;
+    settle(&scheduler(&fake, Intake::Manual)).await;
+    assert_eq!(ticket(&fake).state, State::SelfReview);
+    assert!(waits_for(&fake, 1).is_some());
+    let mut settings = fake.svc.settings.as_ref().clone();
+    settings.projects[0].review.reviewer_agent = Some(work_profile(&fake));
+    let mut svc = crate::lifecycle::Services::clone(&fake.svc);
+    svc.settings = Arc::new(settings);
+    let project = svc.settings.project("me/app").unwrap();
+    assert_eq!(svc.waits_for_limit(project, &ticket(&fake)).unwrap(), None);
+}
+
+/// Its workflow starts with a step for an agent on another account.
+#[tokio::test]
+async fn a_queued_ticket_waits_for_the_login_of_its_first_step_only() {
+    let fake = Fake::new("").await;
+    fake.claim(1).await;
+    fake.limit(HOUR, "");
+    settle(&scheduler(&fake, Intake::Manual)).await;
+    let first_step = |agent: &str| {
+        let graph = serde_json::json!({
+            "start": "a",
+            "nodes": [{"id": "a", "name": "a", "kind": "agent", "agent": agent,
+                       "contract": {"objective": "Look around"}},
+                      {"id": "done", "name": "done", "kind": "terminal", "result": "success"}],
+            "edges": [{"id": "e1", "from": "a", "to": "done"}]
+        });
+        assign_workflow(&fake, graph);
+    };
+    fake.claim(2).await;
+    first_step(&work_profile(&fake));
+    assert_eq!(waits_for(&fake, 2), None);
+    first_step("other");
+    assert_eq!(waits_for(&fake, 2), Some(the_limit(&fake)));
+}
+
+fn assign_workflow(fake: &Fake, graph: serde_json::Value) {
+    use crate::workflow::records::{Item, Mapping, WorkflowSpec};
+    let spec = WorkflowSpec {
+        name: "Look".into(),
+        description: String::new(),
+    };
+    let store = &fake.svc.store;
+    let graph = serde_json::from_value(graph).unwrap();
+    let flow = store.create_workflow("me/app", &spec, &graph).unwrap();
+    store.publish(&flow.id, 1).unwrap();
+    let mapping = Mapping {
+        item: Item::Issue,
+        label: String::new(),
+        workflow_id: flow.id,
+    };
+    store.set_mappings("me/app", &[mapping]).unwrap();
+}

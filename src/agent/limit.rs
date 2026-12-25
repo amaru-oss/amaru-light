@@ -23,6 +23,10 @@ const LONGEST: Duration = Duration::days(35);
 /// A session limit resets within five hours; a few minutes for rounding.
 const SESSION: Duration = Duration::minutes(5 * 60 + 5);
 
+/// How long after its reset a limit is still taken for one that just reset,
+/// not for tomorrow's: the message and the clocks are not exact.
+const JUST_PASSED: Duration = Duration::minutes(10);
+
 /// Lower case, with the typographic apostrophe Codex writes made plain.
 fn plain(text: &str) -> String {
     text.replace('\u{2019}', "'").to_lowercase()
@@ -126,7 +130,8 @@ struct Day {
 }
 
 /// The next time `text` names: `8:40pm (utc)`, `dec 20, 3pm`, `dec 20th,
-/// 2026 3:40 pm`. A time of day that is past today is tomorrow's.
+/// 2026 3:40 pm`. A time of day that is past today is tomorrow's, unless it
+/// only just passed: then the limit most likely just reset, and there is none.
 fn moment<Tz: TimeZone>(text: &str, now: &DateTime<Tz>) -> Option<DateTime<Utc>> {
     let words: Vec<&str> = text
         .split_whitespace()
@@ -170,7 +175,8 @@ impl Day {
         }
     }
 
-    /// `time` on this day, else the next time it comes.
+    /// `time` on this day, else the next time it comes; none when it just
+    /// passed.
     fn at<Tz: TimeZone>(&self, time: NaiveTime, now: &DateTime<Tz>) -> Option<DateTime<Utc>> {
         let on = |date: NaiveDate| {
             let local = now.timezone().from_local_datetime(&date.and_time(time));
@@ -188,6 +194,9 @@ impl Day {
         let first = on(first)?;
         if first > now.with_timezone(&Utc) || self.year.is_some() {
             return Some(first);
+        }
+        if first > now.with_timezone(&Utc) - JUST_PASSED {
+            return None;
         }
         on(next?)
     }
@@ -264,6 +273,18 @@ mod tests {
     fn a_session_limit_never_waits_a_day() {
         let text = "You've hit your 5-hour limit · resets 8:40pm (UTC)";
         assert_eq!(reset(text, "2026-12-15T20:40:10Z"), None);
+    }
+
+    /// Any limit may have reset just now, also one that does not say its kind.
+    #[test]
+    fn a_time_that_just_passed_is_not_tomorrows() {
+        let text = "You've hit your limit · resets 8pm (UTC)";
+        assert_eq!(reset(text, "2026-12-15T20:00:10Z"), None);
+        assert_eq!(reset(text, "2026-12-15T20:09:00Z"), None);
+        assert_eq!(
+            reset(text, "2026-12-15T20:11:00Z"),
+            Some(utc("2026-12-16T20:00:00Z"))
+        );
     }
 
     #[test]

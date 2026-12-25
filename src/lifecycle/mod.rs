@@ -40,7 +40,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -54,7 +54,7 @@ pub use graph::{
     ReviewEnd, Taken, answer, end_review, give_runs, go_on, refuse_other_goal, resume_run,
     run_graph, start as start_run, stopped_in, take_stopped, waits_on_page,
 };
-pub use limit::UsageLimited;
+pub use limit::{LimitStop, UsageLimited};
 pub use mcp::McpChoice;
 pub use resolve::Resolved;
 use review::release;
@@ -89,6 +89,8 @@ pub struct Services {
     pub sign_ins: Arc<SignIns>,
     /// Ticket ids whose error backoff should be cleared by the scheduler.
     pub retries: Arc<Mutex<HashSet<i64>>>,
+    /// The tickets a usage limit stopped, by id.
+    pub limit_stops: Arc<Mutex<HashMap<i64, LimitStop>>>,
     /// Wakes the scheduler loop when a ticket needs attention now.
     pub wake: Arc<Notify>,
     /// Ticket ids that need `maintain()` now, pushed by actions.

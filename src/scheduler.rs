@@ -22,21 +22,10 @@ const RETRY_PAUSES: [Duration; 4] = [
 ];
 
 /// The errors in a row of one ticket, and when it may run again.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Errors {
     count: u32,
     retry_at: Option<Instant>,
-    /// The usage limit that stopped it last.
-    limited: Option<Limited>,
-}
-
-/// A ticket stopped by a usage limit rests until the reset, or until a person
-/// gives it another agent.
-#[derive(Clone, Debug)]
-struct Limited {
-    login: String,
-    /// The ticket's agent when its job started.
-    agent: Option<String>,
 }
 
 /// Where new work comes from.
@@ -276,12 +265,12 @@ impl Scheduler {
     }
 
     /// Pick up retry requests from the actions layer and clear the
-    /// corresponding error backoff entries.
+    /// corresponding error backoff entries and usage limit stops.
     fn drain_retries(&self) {
         let ids: Vec<i64> = lock(&self.svc().retries).drain().collect();
-        let mut errors = lock(&self.errors);
         for id in ids {
-            errors.remove(&id);
+            lock(&self.errors).remove(&id);
+            lock(&self.svc().limit_stops).remove(&id);
         }
     }
 }
