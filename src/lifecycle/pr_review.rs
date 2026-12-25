@@ -1,0 +1,459 @@
+//! Reviewing a pull request that someone else opened: each reviewer reads it in
+//! a session of its own, and what they wrote is posted as one review. The
+//! branch stays its author's: nothing is committed or pushed.
+//!
+//! The events of the workflow run hold what a round did (`REVIEW_WRITTEN` for
+//! each reviewer, `REVIEW_POSTED` for the round), so that a step that starts
+//! again repeats neither a reviewer's turn nor the post.
+
+use super::{
+    Job, Services, blocked,
+    guide::{BETWEEN, directed, directions},
+    turn::as_refs,
+};
+use crate::{
+    contract::{REVIEW_FILE, StepOutcome},
+    db::Event,
+    forge::{Feedback, FeedbackKind, NewReview, Pull, PullRequest, Refused, Verdict},
+    settings::GuardInput,
+    ticket::{Goal, Kind, State, Ticket},
+    workflow::builtin,
+};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+/// A reviewer finished: the payload is [`Written`].
+const WRITTEN: &str = "REVIEW_WRITTEN";
+/// Someone gave directions: the payload has them. They are for every reviewer
+/// of the round, so what was written before does not count.
+const DIRECTED: &str = "REVIEW_DIRECTED";
+/// The review is about to go out: the payload names its marker.
+const POSTING: &str = "REVIEW_POSTING";
+/// The review is on the pull request: the payload is [`Posted`].
+const POSTED: &str = "REVIEW_POSTED";
+
+/// The longest review GitHub takes is 65,536 characters. What Amaru adds
+/// around the reviewers' texts fits in the rest.
+const MAX_REVIEW: usize = 64_000;
+
+/// What one reviewer wrote about one commit.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct Written {
+    /// The agent's key, and how people know it.
+    agent: String,
+    name: String,
+    head: String,
+    verdict: Verdict,
+    summary: String,
+    text: String,
+}
+
+/// A round's review, as it was posted.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Posted {
+    round: u32,
+    /// The commit the reviewers read.
+    head: String,
+    verdict: Verdict,
+}
+
+/// How the post step ended.
+pub(super) struct PostEnd {
+    pub verdict: Verdict,
+    pub round: u32,
+    /// Whether the run waits for the next push instead of ending.
+    pub more: bool,
+}
+
+/// Whether the pull request at `head` has commits the last posted review of
+/// `ticket` is not about.
+pub(super) fn wants_another_round(svc: &Services, ticket: &Ticket, head: &str) -> Result<bool> {
+    let last = svc.store.last_event(ticket.id, POSTED)?;
+    Ok(last.is_none_or(|e| e.payload["head"] != head))
+}
+
+/// One verdict for all the reviewers: whoever asks for changes decides, and an
+/// approval takes everyone.
+fn combined(written: &[Written]) -> Verdict {
+    let any = |v| written.iter().any(|w| w.verdict == v);
+    if any(Verdict::RequestChanges) {
+        Verdict::RequestChanges
+    } else if any(Verdict::Comment) || written.is_empty() {
+        Verdict::Comment
+    } else {
+        Verdict::Approve
+    }
+}
+
+fn short(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
+}
+
+/// The start of `text`, at most `limit` characters of it.
+fn cut(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => format!(
+            "{}\n\n_The review is longer than a comment can be; the rest is on Amaru's page._",
+            text.get(..end).unwrap_or(text)
+        ),
+        None => text.to_owned(),
+    }
+}
+
+/// The body of a round's review. `moved` says that the pull request has newer
+/// commits than the reviewers read.
+fn body(written: &[Written], round: u32, moved: bool, marker: &str) -> String {
+    let head = written.first().map_or("", |w| short(&w.head));
+    let mut out = format!("Amaru's review of `{head}`");
+    if round > 1 {
+        out.push_str(&format!(", round {round}"));
+    }
+    if moved {
+        out.push_str(". Newer commits came while it was written, and it does not cover them");
+    }
+    out.push_str(".\n\n");
+    let texts: Vec<String> = match written {
+        [only] => vec![only.text.trim().to_owned()],
+        all => all
+            .iter()
+            .map(|w| format!("## {}\n\n{}", w.name, w.text.trim()))
+            .collect(),
+    };
+    out.push_str(&cut(&texts.join("\n\n"), MAX_REVIEW));
+    out.push_str(&format!("\n\n{marker}"));
+    out
+}
+
+/// Whether the forge refused the verdict, rather than the review: GitHub takes
+/// neither from the pull request's author, nor an approval from an account the
+/// repository does not let approve.
+fn refuses_verdict(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refused>()
+        .is_some_and(|r| matches!(r.status, 403 | 422))
+}
+
+impl Job<'_> {
+    /// Read the pull request and start the Review workflow. Nothing is
+    /// announced: the review itself is what its author hears.
+    pub(super) async fn prepare_review(&mut self) -> Result<State> {
+        let pull = self.read_pull().await?;
+        if !pull.open {
+            return Ok(State::Cancelled);
+        }
+        let name = format!("{}review-{}", self.project.branch_prefix, pull.number);
+        // It names the worktree; there is no such branch.
+        self.ticket.branch = Some(name);
+        self.ticket.reason = None;
+        if self.svc.store.active_run(self.ticket.id)?.is_none() {
+            self.start_run(builtin::REVIEW_ID)?;
+        }
+        Ok(State::Preparing)
+    }
+
+    /// The pull request as it is now; the ticket takes its text and base.
+    async fn read_pull(&mut self) -> Result<Pull> {
+        let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
+        let pull = self.svc.forge.pull(&repo, number).await?;
+        self.ticket.title.clone_from(&pull.title);
+        self.ticket.body.clone_from(&pull.body);
+        self.ticket.base = Some(pull.base_ref.clone());
+        Ok(pull)
+    }
+
+    /// Put the worktree on the pull request's newest commit, and say which.
+    pub(super) async fn read_pull_head(&mut self) -> Result<String> {
+        let (target, number) = (self.target(), self.ticket.number);
+        self.log(&format!("fetching pull request #{number}"));
+        let head = self.svc.workspace.fetch_pull(&target, number).await?;
+        self.read_commit(&head).await?;
+        Ok(head)
+    }
+
+    /// Put the worktree on `head`, without what an earlier turn left there.
+    async fn read_commit(&mut self, head: &str) -> Result<()> {
+        let name = self.ticket.branch.clone().context("ticket has no branch")?;
+        let (target, base) = (self.target(), self.base_ref()?);
+        let workspace = &self.svc.workspace;
+        let path = workspace.detached(&target, &name, head, &base).await?;
+        self.ticket.worktree = Some(path);
+        Ok(())
+    }
+
+    /// The review step: each reviewer in turn reads the pull request as it is
+    /// now. What they found, in a line each.
+    pub(super) async fn review_pull(&mut self) -> Result<String> {
+        self.reviews_a_pull()?;
+        let pull = self.read_pull().await?;
+        self.save()?;
+        if !pull.open {
+            // The post step sees it too, and the wait after it ends the ticket.
+            return Ok("The pull request is not open any more.".into());
+        }
+        let head = self.read_pull_head().await?;
+        self.save()?;
+        Box::pin(self.write_pull_context(&pull)).await?;
+        self.take_directions()?;
+        let mut done = self.written()?;
+        done.retain(|w| w.head == head);
+        let prompt = self.reviewer_prompt(&head)?;
+        for agent in self.svc.reviewers(self.project, &self.ticket)? {
+            if done.iter().any(|w| w.agent == agent) {
+                continue;
+            }
+            self.read_commit(&head).await?;
+            let written = Box::pin(self.reviewer_turn(&agent, &prompt, &head)).await?;
+            self.event(WRITTEN, &serde_json::to_value(&written)?)?;
+            done.push(written);
+        }
+        let found = |w: &Written| format!("{}: {}", w.name, w.summary);
+        Ok(done.iter().map(found).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// Stop a workflow that uses the review steps for something else than the
+    /// review of a pull request.
+    fn reviews_a_pull(&self) -> Result<()> {
+        if self.ticket.goal() == Goal::Review {
+            return Ok(());
+        }
+        Err(blocked(
+            "this workflow reviews pull requests, and the ticket is not a pull request to \
+             review: map its labels to another workflow",
+        ))
+    }
+
+    /// One reviewer's turn, in a session of its own.
+    async fn reviewer_turn(&mut self, agent: &str, prompt: &str, head: &str) -> Result<Written> {
+        let name = self.reviewer_name(agent)?;
+        let file = self.worktree()?.join(REVIEW_FILE);
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("cannot remove {REVIEW_FILE}"));
+            }
+            _ => {}
+        }
+        let review = self.review_turn(agent, prompt).await?;
+        let summary = review.report.summary.trim().to_owned();
+        if review.report.outcome != StepOutcome::Completed {
+            return Err(blocked(format!("{name} could not review: {summary}")));
+        }
+        Ok(Written {
+            agent: agent.to_owned(),
+            name,
+            head: head.to_owned(),
+            verdict: review.verdict,
+            summary,
+            text: review.text,
+        })
+    }
+
+    /// How people know a reviewer: its profile's name, else its runtime's.
+    fn reviewer_name(&self, agent: &str) -> Result<String> {
+        let resolved = self.svc.resolve(agent)?;
+        Ok(resolved.profile.map_or(resolved.runtime, |p| p.name))
+    }
+
+    /// Keep the pending guidance with the round, so that it still reaches a
+    /// reviewer whose turn starts after a failure or a restart.
+    fn take_directions(&self) -> Result<()> {
+        let guidance = self.pending_guidance()?;
+        if guidance.is_empty() {
+            return Ok(());
+        }
+        self.svc.store.together(|| {
+            self.event(DIRECTED, &json!({ "text": directions(&guidance) }))?;
+            self.deliver(&guidance)
+        })
+    }
+
+    /// The directions given since the last review was posted.
+    fn round_directions(&self) -> Result<String> {
+        let mut found: Vec<String> = Vec::new();
+        for event in self.run_events()? {
+            match event.kind.as_str() {
+                POSTED => found.clear(),
+                DIRECTED => found.extend(event.payload["text"].as_str().map(str::to_owned)),
+                _ => {}
+            }
+        }
+        Ok(found.join(BETWEEN))
+    }
+
+    /// The prompt of every reviewer of this round, with the operator's
+    /// guidance.
+    fn reviewer_prompt(&self, head: &str) -> Result<String> {
+        let mut vars = self.issue_vars();
+        vars.push(("head".into(), head.to_owned()));
+        vars.push(("earlier".into(), self.earlier_round(head)?));
+        let prompt = self.svc.prompts.text("review_pr", &as_refs(&vars));
+        Ok(directed(prompt, &self.round_directions()?))
+    }
+
+    /// What a later round has to know about the one before; empty in the first.
+    fn earlier_round(&self, head: &str) -> Result<String> {
+        let Some(last) = self.last_posted()? else {
+            return Ok(String::new());
+        };
+        let before = &last.head;
+        Ok(format!(
+            "\nThis is round {}. The review of round {}, about commit `{before}`, is in `.amaru/context/pr-reviews.md` with what its author answered. Check first whether its findings were fixed (`git diff {before} {head}` shows what changed since, unless the branch was rebased), and say which are still open. Then review what is new. Do not repeat a finding that was fixed, or that its author gave a good reason to leave.\n",
+            last.round + 1,
+            last.round,
+        ))
+    }
+
+    /// Screen the pull request, and write what a reviewer reads besides the
+    /// code: the reviews and comments so far, and the issues it names. A comment
+    /// or issue the guard rejects is left out.
+    async fn write_pull_context(&mut self, pull: &Pull) -> Result<()> {
+        let text = format!("{}\n\n{}", pull.title, pull.body);
+        self.screen_or_block(GuardInput::Review, "the pull request", &text)
+            .await?;
+        let repo = self.ticket.repo.clone();
+        let pr = self.svc.forge.pr(&repo, pull.number).await?;
+        let mut feedback = self.svc.forge.feedback(&repo, &pr).await?;
+        feedback.retain(|f| f.kind != FeedbackKind::FailedCheck);
+        let what = |f: &Feedback| format!("{:?} `{}` by {}", f.kind, f.id, f.author);
+        let feedback =
+            Box::pin(self.keep_passed(GuardInput::Review, feedback, what, |f| f.body.as_str()))
+                .await?;
+        // Another tracker's issues are not what `#12` means here.
+        let refs = match self.project.provider().kind() {
+            Kind::GitHub => super::context::find_references(&pull.body, &[], pull.number),
+            _ => Vec::new(),
+        };
+        Box::pin(self.write_pull_files(&pr, &feedback, &refs)).await
+    }
+
+    /// What this round's reviewers wrote so far, each one's latest.
+    fn written(&self) -> Result<Vec<Written>> {
+        let mut found: Vec<Written> = Vec::new();
+        for event in self.run_events()? {
+            match event.kind.as_str() {
+                POSTED | DIRECTED => found.clear(),
+                WRITTEN => {
+                    let written: Written = serde_json::from_value(event.payload)?;
+                    found.retain(|w| w.agent != written.agent);
+                    found.push(written);
+                }
+                _ => {}
+            }
+        }
+        Ok(found)
+    }
+
+    fn run_events(&self) -> Result<Vec<Event>> {
+        let run = self.step.map(|(run, _)| run);
+        self.svc.store.events_where(self.ticket.id, 0, run)
+    }
+
+    /// The last review this run posted.
+    fn last_posted(&self) -> Result<Option<Posted>> {
+        let (run, _) = self.step.context("no workflow step runs")?;
+        let last = self.svc.store.last_run_event(self.ticket.id, run, POSTED)?;
+        last.map(|e| serde_json::from_value(e.payload).context("cannot read REVIEW_POSTED"))
+            .transpose()
+    }
+
+    /// The post step: one review with what every reviewer wrote. It decides on
+    /// the pull request only when the project lets it (`pr_review.verdict`), and
+    /// only about the commit it has now.
+    pub(super) async fn post_review(&mut self) -> Result<PostEnd> {
+        self.reviews_a_pull()?;
+        let before = self.last_posted()?;
+        let round = before.as_ref().map_or(1, |p| p.round + 1);
+        let pull = self.read_pull().await?;
+        if !pull.open {
+            // The wait that follows ends the ticket as merged or closed.
+            return Ok(PostEnd {
+                verdict: Verdict::Comment,
+                round,
+                more: true,
+            });
+        }
+        let mut written = self.written()?;
+        let Some(head) = written.last().map(|w| w.head.clone()) else {
+            // Posted already: the daemon stopped before it recorded the step.
+            return before.map(|last| self.post_end(&last)).ok_or_else(|| {
+                blocked(
+                    "there is no review to post: no step before this one reviewed the pull request",
+                )
+            });
+        };
+        written.retain(|w| w.head == head);
+        let verdict = self.post_round(&pull, &written, round, &head).await?;
+        self.end_round(&Posted {
+            round,
+            head,
+            verdict,
+        })
+    }
+
+    fn end_round(&self, posted: &Posted) -> Result<PostEnd> {
+        self.event(POSTED, &serde_json::to_value(posted)?)?;
+        self.log(&format!("posted the review of round {}", posted.round));
+        Ok(self.post_end(posted))
+    }
+
+    const fn post_end(&self, posted: &Posted) -> PostEnd {
+        PostEnd {
+            verdict: posted.verdict,
+            round: posted.round,
+            more: self.project.pr_review.max_rounds.allows_after(posted.round),
+        }
+    }
+
+    /// Post what the reviewers wrote about `head`; the verdict it went out with.
+    async fn post_round(
+        &self,
+        pull: &Pull,
+        written: &[Written],
+        round: u32,
+        head: &str,
+    ) -> Result<Verdict> {
+        let moved = pull.head_sha != head;
+        let bot = self.svc.settings.daemon.bot_login.as_deref();
+        let own = bot.is_some_and(|b| pull.author.eq_ignore_ascii_case(b));
+        let verdict = if self.project.pr_review.verdict && !own && !moved {
+            combined(written)
+        } else {
+            Verdict::Comment
+        };
+        let (run, _) = self.step.context("no workflow step runs")?;
+        let marker = format!("<!-- amaru review {}-{run}-{round} -->", self.ticket.id);
+        let review = NewReview {
+            body: body(written, round, moved, &marker),
+            verdict,
+            commit: (!moved).then(|| head.to_owned()),
+        };
+        self.submit(review, &marker).await
+    }
+
+    /// Submit the review, unless a try the daemon did not hear back from did.
+    /// The verdict it was taken with: a comment when the forge refused its own.
+    async fn submit(&self, mut review: NewReview, marker: &str) -> Result<Verdict> {
+        let (repo, number) = (&self.ticket.repo, self.ticket.number);
+        let tried = self.svc.store.last_event(self.ticket.id, POSTING)?;
+        if tried.is_some_and(|e| e.payload["marker"] == marker) {
+            let pr: PullRequest = self.svc.forge.pr(repo, number).await?;
+            let there = self.svc.forge.feedback(repo, &pr).await?;
+            if there.iter().any(|f| f.body.contains(marker)) {
+                return Ok(review.verdict);
+            }
+        }
+        self.event(POSTING, &json!({ "marker": marker }))?;
+        let sent = self.svc.forge.submit_review(repo, number, &review).await;
+        match sent {
+            Err(e) if review.verdict != Verdict::Comment && refuses_verdict(&e) => {
+                let error = format!("{e:#}");
+                self.log(&format!("the verdict was refused, commenting: {error}"));
+                let payload = json!({ "verdict": review.verdict, "error": error });
+                self.event("REVIEW_VERDICT_REFUSED", &payload)?;
+                review.verdict = Verdict::Comment;
+                self.svc.forge.submit_review(repo, number, &review).await?;
+            }
+            sent => sent?,
+        }
+        Ok(review.verdict)
+    }
+}

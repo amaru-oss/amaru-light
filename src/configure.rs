@@ -229,8 +229,9 @@ pub fn save_project(svc: &Services, project: &ProjectSettings, create: bool) -> 
     Ok(())
 }
 
-/// The fallback agent, and its reviewer under an independent review, must
-/// be known: a daemon-file runtime, or a profile the store still has.
+/// The fallback agent, its reviewer under an independent review, and those
+/// that review pull requests must be known: a daemon-file runtime, or a
+/// profile the store still has.
 /// `Settings::validate_project` cannot check a profile itself, since
 /// settings cannot read the database; this runs with the store, as
 /// `choose_agent` does.
@@ -242,6 +243,7 @@ fn validate_project_agents(svc: &Services, project: &ProjectSettings) -> Result<
     {
         names.push(reviewer);
     }
+    names.extend(project.pr_review.agents.iter().map(String::as_str));
     for key in names {
         known_agent(svc, repo, key)?;
     }

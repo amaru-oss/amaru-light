@@ -214,6 +214,75 @@ pub fn analysis_graph() -> Graph {
     }
 }
 
+/// Not a slug, for the reason [`ANALYSIS_ID`] is not one.
+pub const REVIEW_ID: &str = "builtin_review";
+pub const REVIEW_NAME: &str = "Review";
+pub const REVIEW_DESCRIPTION: &str = "Review a pull request that someone opened and post the review on it, again after each push up to the project's number of rounds.";
+
+/// A loop needs a limit. The project's `pr_review.max_rounds` ends this one;
+/// what is left is what `unlimited` comes to.
+const MAX_REVIEW_VISITS: u32 = 1000;
+
+/// The built-in Review workflow: the project's reviewers look at the pull
+/// request, one review is posted, and while rounds are left the run waits for
+/// the next push. Only the tickets of `pr_review` run it.
+pub fn review_graph() -> Graph {
+    let more = Predicate::Test(Test {
+        path: "post_review.more".into(),
+        op: Op::Eq,
+        value: json!(true),
+    });
+    let edges = vec![
+        edge("review", "post_review", None),
+        edge("post_review", "rounds_left", None),
+        edge("rounds_left", "await_review", Some(more)),
+        edge("rounds_left", "done", None),
+        edge("await_review", "review_result", None),
+        edge("review_result", "review", review_is("changes")),
+        edge("review_result", "closed", review_is("closed")),
+        edge("review_result", "merged", None),
+    ];
+    Graph {
+        start: "review".into(),
+        nodes: review_nodes(),
+        edges,
+    }
+}
+
+fn review_nodes() -> Vec<Node> {
+    use SystemAction::{AwaitReview, PostReview, Review};
+
+    let end = |result| NodeKind::Terminal(TerminalStep { result });
+    let nodes = [
+        node("review", "Review", system(Review, Some(MAX_REVIEW_VISITS))),
+        node("post_review", "Post review", system(PostReview, None)),
+        node("rounds_left", "Rounds left?", NodeKind::Condition),
+        node("await_review", "Await changes", system(AwaitReview, None)),
+        node("review_result", "What happened", NodeKind::Condition),
+        node("done", "Done", end(TerminalResult::Success)),
+        node("merged", "Merged", end(TerminalResult::Success)),
+        node("closed", "Closed", end(TerminalResult::Cancelled)),
+    ];
+    let placed = |n: Node| Node {
+        position: review_place(&n.id),
+        ..n
+    };
+    nodes.into_iter().map(placed).collect()
+}
+
+fn review_place(id: &str) -> Position {
+    let (x, y) = match id {
+        "review" => (0.0, 0.0),
+        "post_review" => (300.0, 0.0),
+        "rounds_left" => (600.0, 0.0),
+        "await_review" => (900.0, 0.0),
+        "review_result" => (1200.0, 0.0),
+        "done" => (900.0, 130.0),
+        "merged" => (1500.0, -65.0),
+        _ => (1500.0, 65.0),
+    };
+    Position { x, y }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +314,12 @@ mod tests {
         assert!(analysis_graph().only_analyzes());
         assert!(!default_graph().only_analyzes());
         assert!(!adopt_graph().only_analyzes());
+    }
+
+    #[test]
+    fn the_review_workflow_is_valid() {
+        assert_eq!(validate(&review_graph(), &|_| true), vec![]);
+        assert!(!review_graph().only_analyzes());
     }
 
     #[test]

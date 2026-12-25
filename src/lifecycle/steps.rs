@@ -21,6 +21,9 @@ impl Job<'_> {
         if self.ticket.origin == crate::ticket::Origin::Adopted {
             return self.prepare_adopted().await;
         }
+        if self.ticket.goal() == Goal::Review {
+            return self.prepare_review().await;
+        }
         self.prepare_issue().await
     }
 
@@ -319,6 +322,7 @@ impl Job<'_> {
         let built_in = match self.ticket.goal() {
             Goal::Implement => builtin::DEFAULT_ID,
             Goal::Analyze => builtin::ANALYSIS_ID,
+            Goal::Review => builtin::REVIEW_ID,
         };
         self.start_run(mapped.as_deref().filter(|_| fits).unwrap_or(built_in))?;
         Ok(())
@@ -355,6 +359,10 @@ impl Job<'_> {
     }
 
     pub(super) async fn create_worktree(&mut self) -> Result<State> {
+        if self.ticket.goal() == Goal::Review {
+            Box::pin(self.read_pull_head()).await?;
+            return Ok(State::Analyzing);
+        }
         let target = self.target();
         self.ensure_fork().await?;
         self.log(&format!("syncing {}", target.upstream));

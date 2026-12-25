@@ -123,8 +123,8 @@ cd web && npm run format      # fix web formatting (Prettier)
   failure with `forge::is_not_found`, not by searching the error's text.
 - A change to the lifecycle must work on every path that reaches the same
   code. Check each of these and say in the pull request which ones apply:
-  - the built-in workflows (Default, Adopt, Analysis) and a workflow of the
-    project's own (`src/lifecycle/graph/`);
+  - the built-in workflows (Default, Adopt, Analysis, Review) and a workflow
+    of the project's own (`src/lifecycle/graph/`);
   - Jira, `tickets_from` and adopted tickets, not only GitHub issues;
   - tickets in a terminal state (`State::is_terminal`): DONE
     normally means the pull request merged, so never push to its branch

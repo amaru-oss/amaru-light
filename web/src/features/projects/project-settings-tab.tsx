@@ -6,6 +6,7 @@ import {
   FolderGit2,
   Funnel,
   GitBranch,
+  GitPullRequest,
   Inbox,
   KeyRound,
   ListChecks,
@@ -42,6 +43,7 @@ import {
   AgentFields,
   ChecksFields,
   IntakeFields,
+  PrReviewFields,
   RepositoryFields,
   ReviewFields,
   SourceFields,
@@ -103,6 +105,12 @@ const AREAS: {
     description: () => 'Before and after the pull request opens.',
   },
   {
+    key: 'pr_review',
+    title: 'Pull request reviews',
+    icon: GitPullRequest,
+    description: () => 'Review the pull requests other people open.',
+  },
+  {
     key: 'workspace',
     title: 'Workspace',
     icon: FolderGit2,
@@ -146,6 +154,8 @@ function fields(
       return <ChecksFields {...props} />
     case 'review':
       return <ReviewFields {...props} options={options} />
+    case 'pr_review':
+      return <PrReviewFields {...props} options={options} />
     case 'workspace':
       return <WorkspaceFields {...props} />
   }

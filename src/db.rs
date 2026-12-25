@@ -207,6 +207,14 @@ pub struct NewIssue<'a> {
     pub origin: Origin,
 }
 
+/// A pull request to review ([`Store::claim_review`]).
+#[derive(Clone, Debug)]
+pub struct NewReviewTicket<'a> {
+    pub repo: &'a str,
+    pub pull: &'a crate::forge::Pull,
+    pub origin: Origin,
+}
+
 /// The fields needed to adopt a pull request as a ticket.
 pub struct AdoptPr {
     pub repo: String,
@@ -549,6 +557,20 @@ impl Store {
         ticket.head_ref.clone_from(&pr.head_ref);
         ticket.push_to.clone_from(&pr.push_to);
         let claimed = serde_json::json!({ "origin": pr.origin, "pr": pr.number, "adopt_mode": pr.adopt_mode });
+        Ok(self.insert(&mut ticket, &claimed)?.then_some(ticket))
+    }
+
+    /// Queue the review of a pull request, unless an unfinished ticket works
+    /// on it already.
+    pub fn claim_review(&self, new: &NewReviewTicket) -> Result<Option<Ticket>> {
+        let (repo, pull) = (new.repo.to_owned(), new.pull);
+        let mut ticket = Ticket::new(0, repo, pull.number, pull.title.clone(), new.origin);
+        ticket.kind = Kind::PullRequest;
+        ticket.data = crate::ticket::TicketData::Review;
+        ticket.pr_number = Some(pull.number);
+        let claimed = serde_json::json!({
+            "origin": new.origin, "goal": Goal::Review.as_str(), "pr": pull.number,
+        });
         Ok(self.insert(&mut ticket, &claimed)?.then_some(ticket))
     }
 

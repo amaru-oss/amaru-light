@@ -58,7 +58,7 @@ const columns = column.columns([
         <span className="truncate font-mono text-caption text-muted-foreground">
           {t.reference}
           {t.agent ? ` · ${t.agent}` : ''}
-          {t.goal === 'analyze' ? ' · analyze' : ''}
+          {t.goal === 'implement' ? '' : ` · ${t.goal}`}
         </span>
         <StateBadge state={t.state} className="mt-1 w-fit sm:hidden" />
         {t.state === 'BLOCKED' && t.reason ? (

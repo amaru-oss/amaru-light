@@ -364,6 +364,9 @@ struct ClaimBody {
     /// Analyze the issue and comment on it instead of implementing it.
     #[serde(default)]
     analyze: bool,
+    /// Review the pull request instead of adopting it.
+    #[serde(default)]
+    review: bool,
     /// The agent to work on it instead of the project's default.
     #[serde(default)]
     agent: Option<String>,
@@ -381,6 +384,7 @@ struct ClaimBody {
 async fn claim(State(web): State<Web>, Json(body): Json<ClaimBody>) -> Response {
     let opts = actions::ClaimOpts {
         analyze: body.analyze,
+        review: body.review,
         agent: body.agent.as_deref().filter(|a| !a.is_empty()),
         adopt_mode: body.adopt_mode,
         effort: body.effort,

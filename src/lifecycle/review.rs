@@ -5,7 +5,7 @@ use crate::{
     db::Note,
     forge::{Feedback, FeedbackKind, PullRequest, Target},
     settings::ProjectSettings,
-    ticket::{Owed, ReviewRound, State, Ticket},
+    ticket::{Goal, Owed, ReviewRound, State, Ticket},
 };
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -259,6 +259,18 @@ async fn acknowledge(
     }
 }
 
+/// Record that the guidance no agent got yet will reach none, and why.
+pub(super) fn expire_guidance(svc: &Services, ticket: i64, reason: &str) -> Result<()> {
+    let pending = svc.store.pending_guidance(ticket)?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = pending.iter().map(|g| g.id).collect();
+    let expired = json!({ "ids": ids, "reason": reason });
+    svc.store.event(ticket, "GUIDANCE_EXPIRED", &expired)?;
+    Ok(())
+}
+
 /// Mark a ticket whose pull request merged as done, delete its branch from
 /// the remote when the project says so, and let it go. `head` is the pull
 /// request's head commit when it merged: the branch is deleted only while it
@@ -266,15 +278,10 @@ async fn acknowledge(
 /// If undelivered guidance exists, log it: the PR has merged, so
 /// the guidance cannot be delivered to the merged branch.
 pub async fn finish(svc: &Services, ticket: &mut Ticket, head: &str) -> Result<()> {
-    let pending = svc.store.pending_guidance(ticket.id)?;
     ticket.state = State::Done;
     ticket.branch_to_delete = super::branch::to_delete(svc, ticket, head);
     svc.store.save_with(ticket, None, |t| {
-        if !pending.is_empty() {
-            let ids: Vec<i64> = pending.iter().map(|g| g.id).collect();
-            let expired = json!({ "ids": ids, "reason": "pull request merged" });
-            svc.store.event(t.id, "GUIDANCE_EXPIRED", &expired)?;
-        }
+        expire_guidance(svc, t.id, "pull request merged")?;
         svc.store
             .event(t.id, "STATE", &json!({ "to": State::Done }))?;
         // A pull request that only refers to its issue leaves it open, with
@@ -363,7 +370,8 @@ fn has_new_feedback(ticket: &Ticket, feedback: &[Feedback]) -> bool {
     pending != addressing
 }
 
-/// Check a ticket waiting for review: merged, closed, or new feedback.
+/// Check a ticket waiting for review: merged, closed, or new feedback. One that
+/// reviews the pull request waits for new commits instead.
 pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     let project = svc
         .settings
@@ -375,6 +383,10 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
         finish(svc, &mut ticket, &pr.head_sha).await?;
     } else if !pr.open {
         cancel_closed(svc, &mut ticket).await?;
+    } else if ticket.goal() == Goal::Review {
+        if super::pr_review::wants_another_round(svc, &ticket, &pr.head_sha)? {
+            start_addressing(svc, &mut ticket)?;
+        }
     } else if ticket.is_stacked() && stacked_base_moved(svc, project, &ticket).await? {
         republish_stacked(svc, &mut ticket)?;
     } else {

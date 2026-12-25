@@ -74,7 +74,18 @@ export const SYSTEM_LABEL: Record<SystemAction, string> = {
   await_review: 'Await review',
   address_review: 'Address review',
   post_analysis: 'Post analysis',
+  review: 'Review pull request',
+  post_review: 'Post review',
 }
+
+/** The actions of the built-in Review workflow alone: no other one can use them. */
+const REVIEW_ONLY: readonly SystemAction[] = ['review', 'post_review']
+
+/** The actions to offer for a step that has `current` now. */
+export const offeredActions = (current: SystemAction) =>
+  (Object.keys(SYSTEM_LABEL) as SystemAction[]).filter(
+    (action) => action === current || !REVIEW_ONLY.includes(action),
+  )
 
 export const EDGE_LABEL: Record<EdgeOn, string> = {
   completed: 'Completed',
@@ -412,6 +423,8 @@ export function conditionPaths(graph: Pick<Graph, 'nodes'>): string[] {
     }
     if (n.kind === 'system' && n.action === 'run_checks') paths.push(`${n.id}.passed`)
     if (n.kind === 'system' && n.action === 'await_review') paths.push(`${n.id}.result`)
+    if (n.kind === 'system' && n.action === 'post_review')
+      paths.push(`${n.id}.verdict`, `${n.id}.round`, `${n.id}.more`)
   }
   return paths
 }

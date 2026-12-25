@@ -25,6 +25,9 @@ body=$(case "$*" in
   (*"check-runs"*) echo '{"check_runs":[{"id":7,"name":"ci","conclusion":"failure","output":{"title":"tests","summary":"2 failed"}},{"id":8,"name":"lint","conclusion":"success"}]}' ;;
   (*"search/issues"*"5 in:body"*) echo '{"items":[{"number":30,"body":"Fixes #5","state":"open"},{"number":31,"body":"Fixes me/app#5","state":"open"},{"number":32,"body":"Fixes fork/app#5","state":"open"}]}' ;;
   (*"search/issues"*"99 in:body"*) echo '{"items":[]}' ;;
+  (*"pulls/40/reviews"*) echo '{"id":4}' ;;
+  (*"pulls/40") echo '{"number":40,"title":"Add it","body":null,"state":"closed","draft":false,"user":null,"labels":[],"base":{"ref":"main"},"head":{"sha":"fee"},"created_at":"2026-01-03T00:00:00Z"}' ;;
+  (*"pulls -f state=open"*) echo '[{"number":41,"title":"Parse","body":"It parses","state":"open","draft":true,"user":{"login":"ann"},"labels":[{"name":"needs-review"}],"base":{"ref":"dev"},"head":{"sha":"cab"},"created_at":"2026-01-02T00:00:00Z"}]' ;;
   (*"pulls/30") echo '{"number":30,"html_url":"u","state":"open","review_comments":2,"head":{"sha":"abc"}}' ;;
   (*"pulls/31") echo '{"number":31,"html_url":"u31","state":"open","head":{"sha":"def"}}' ;;
   (*) echo '{}' ;;
@@ -980,4 +983,47 @@ fn refuses_a_next_page_without_a_cursor() {
     assert_eq!(page(last).unwrap(), None);
     assert_eq!(page(Value::Null).unwrap(), None);
     assert!(page(serde_json::json!({ "hasNextPage": true, "endCursor": null })).is_err());
+}
+
+#[tokio::test]
+async fn reads_the_pull_requests_people_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let open = gh.open_pulls("me/app").await.unwrap();
+    let expected = Pull {
+        number: 41,
+        open: true,
+        draft: true,
+        title: "Parse".into(),
+        body: "It parses".into(),
+        author: "ann".into(),
+        labels: vec!["needs-review".into()],
+        base_ref: "dev".into(),
+        head_sha: "cab".into(),
+        created_at: "2026-01-02T00:00:00Z".into(),
+    };
+    assert_eq!(open, [expected]);
+    // One without a description, whose author deleted their account.
+    let closed = gh.pull("me/app", 40).await.unwrap();
+    assert!(!closed.open && closed.body.is_empty() && closed.author.is_empty());
+}
+
+#[tokio::test]
+async fn submits_a_review_with_its_verdict_and_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let mut review = NewReview {
+        body: "Looks right".into(),
+        verdict: Verdict::RequestChanges,
+        commit: Some("fee".into()),
+    };
+    gh.submit_review("me/app", 40, &review).await.unwrap();
+    review.verdict = Verdict::Comment;
+    review.commit = None;
+    gh.submit_review("me/app", 40, &review).await.unwrap();
+    let calls = calls(dir.path());
+    let sent: Vec<&str> = calls.lines().collect();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].contains("event=REQUEST_CHANGES") && sent[0].contains("commit_id=fee"));
+    assert!(sent[1].contains("event=COMMENT") && !sent[1].contains("commit_id"));
 }

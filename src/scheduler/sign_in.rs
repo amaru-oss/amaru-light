@@ -14,10 +14,16 @@ impl Scheduler {
     /// Check the sign-in of every agent a project or an unfinished ticket uses.
     pub(super) async fn check_agents(&self) {
         let settings = &self.svc().settings;
+        let reviewers = settings
+            .projects
+            .iter()
+            .filter(|p| p.pr_review.enabled)
+            .flat_map(|p| p.pr_review.agents.clone());
         let mut names: BTreeSet<String> = settings
             .projects
             .iter()
             .flat_map(|p| self.agents_of(p, None))
+            .chain(reviewers)
             .collect();
         // Without the tickets, the projects' agents are still checked; the
         // poll that follows reads the tickets again and reports the error.

@@ -552,6 +552,17 @@ impl Job<'_> {
         Ok(report)
     }
 
+    /// A reviewer's turn on a pull request: a separate session that reads its
+    /// review and verdict.
+    pub(super) async fn review_turn(
+        &mut self,
+        agent: &str,
+        prompt: &str,
+    ) -> Result<contract::Reviewed> {
+        self.turn_reading(agent, prompt, Session::Separate, contract::read_review)
+            .await
+    }
+
     /// Run a turn and read its result file with `read`, asking the agent
     /// again when the file is missing or invalid.
     async fn turn_reading<T>(

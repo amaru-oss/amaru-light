@@ -205,6 +205,7 @@ impl Scheduler {
     async fn poll(self: &Arc<Self>) -> Result<()> {
         self.check_agents().await;
         self.claim_new().await?;
+        self.claim_reviews().await?;
         for ticket in self.svc().store.unfinished()? {
             if let Err(e) = Box::pin(self.maintain(ticket)).await {
                 log(&format!("ticket update failed: {e:#}"));
@@ -273,6 +274,7 @@ impl Scheduler {
 
 mod intake;
 mod maintain;
+mod reviews;
 mod run;
 mod sign_in;
 mod slots;

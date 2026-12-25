@@ -662,6 +662,7 @@ async fn claim_with(
 ) -> crate::actions::Claimed {
     let opts = crate::actions::ClaimOpts {
         analyze: false,
+        review: false,
         agent: None,
         adopt_mode,
         effort: None,
@@ -774,6 +775,7 @@ async fn claim_takeover(fake: &Fake) -> Ticket {
         "https://github.com/me/app/pull/100",
         crate::actions::ClaimOpts {
             analyze: false,
+            review: false,
             agent: None,
             adopt_mode: Some(crate::ticket::AdoptMode::Takeover),
             effort: None,
@@ -852,6 +854,7 @@ async fn reclaim_pr_100(fake: &Fake, mode: crate::ticket::AdoptMode) -> crate::a
         "me/app#100",
         crate::actions::ClaimOpts {
             analyze: false,
+            review: false,
             agent: None,
             adopt_mode: Some(mode),
             effort: None,
@@ -3120,6 +3123,7 @@ async fn adopt_pr_on(fake: &Fake) -> Ticket {
         "https://github.com/me/app/pull/100",
         crate::actions::ClaimOpts {
             analyze: false,
+            review: false,
             agent: None,
             adopt_mode: Some(crate::ticket::AdoptMode::Takeover),
             effort: None,
@@ -3808,6 +3812,7 @@ async fn upstream_contains(fake: &Fake, branch: &str, commit: &str) -> bool {
 async fn claim_adopted(fake: &Fake, url: &str, mode: crate::ticket::AdoptMode) -> Ticket {
     let opts = crate::actions::ClaimOpts {
         analyze: false,
+        review: false,
         agent: None,
         adopt_mode: Some(mode),
         effort: None,
@@ -5013,6 +5018,7 @@ async fn a_persons_effort_and_plan_skip_triage() {
     let fake = Fake::with_project("", ADAPTIVE).await;
     let opts = ClaimOpts {
         analyze: false,
+        review: false,
         agent: None,
         adopt_mode: None,
         effort: Some(Level::Max),

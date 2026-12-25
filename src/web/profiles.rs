@@ -100,7 +100,7 @@ fn view(web: &Web, p: &Profile) -> Result<Value, ApiError> {
 }
 
 /// The projects whose default agent is `key`, the projects that review with
-/// it as their independent reviewer, and the unfinished tickets that run on
+/// it, their own work or pull requests, and the unfinished tickets that run on
 /// it.
 pub(super) fn users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
@@ -112,6 +112,9 @@ pub(super) fn users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
             && p.review.reviewer_agent.as_deref() == Some(key)
         {
             out.push(format!("{} (reviewer)", p.repo));
+        }
+        if p.pr_review.agents.iter().any(|a| a == key) {
+            out.push(format!("{} (reviews pull requests)", p.repo));
         }
     }
     for t in svc.store.unfinished()? {

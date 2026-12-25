@@ -54,6 +54,14 @@ const agent: AgentOption = {
   runtime: 'claude',
 }
 
+const architect: AgentOption = {
+  key: 'profile:software-architect',
+  label: 'Architecture reviewer',
+  kind: 'profile',
+  runtime: 'claude',
+  role: 'Software architect',
+}
+
 const project: Project = {
   repo: REPO,
   fork: null,
@@ -104,6 +112,13 @@ const project: Project = {
       rerequest: true,
     },
     workspace: { keep_blocked: '7d' },
+    pr_review: {
+      enabled: true,
+      labels: ['needs-review'],
+      agents: ['profile:software-architect', 'claude'],
+      max_rounds: 2,
+      verdict: false,
+    },
   },
   source: 'web',
   access: {
@@ -167,7 +182,7 @@ const info: Info = {
   projects: [project, fileProject],
   agents: { claude: { ready: true, detail: 'signed in', checked_at: at(5) } },
   agent_names: ['claude'],
-  agent_options: [agent],
+  agent_options: [architect, agent],
   states: TICKET_STATES.map((name) => ({
     name,
     active: !QUIET.includes(name),

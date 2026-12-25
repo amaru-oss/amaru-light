@@ -18,6 +18,12 @@ const SCREENS: Screen[] = [
   { name: 'workflows', path: '/#/projects/acme/widgets/workflows' },
   { name: 'project-settings', path: '/#/projects/acme/widgets/settings' },
   {
+    name: 'project-settings-pr-review',
+    path: '/#/projects/acme/widgets/settings',
+    setup: (page) =>
+      page.getByRole('switch', { name: 'Approve or request changes' }).scrollIntoViewIfNeeded(),
+  },
+  {
     name: 'project-settings-leave',
     path: '/#/projects/acme/widgets/settings',
     setup: leaveUnsavedSettings,
@@ -112,6 +118,14 @@ const SCREENS: Screen[] = [
     name: 'claim-external',
     path: '/',
     setup: (page) => openClaimDialog(page, 'acme/widgets#260'),
+  },
+  {
+    name: 'claim-review',
+    path: '/',
+    setup: async (page) => {
+      await openClaimDialog(page, 'acme/widgets#260')
+      await page.getByRole('switch', { name: 'Review only' }).click()
+    },
   },
   {
     name: 'claim-resolve-error',

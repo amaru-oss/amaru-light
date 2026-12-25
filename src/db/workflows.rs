@@ -162,33 +162,43 @@ fn seed_one(c: &Connection, s: &Seed, at: &str) -> Result<()> {
     Ok(())
 }
 
+/// The built-in workflows of this build.
+fn seeds() -> [Seed; 4] {
+    [
+        Seed {
+            id: builtin::DEFAULT_ID,
+            name: builtin::DEFAULT_NAME,
+            description: builtin::DEFAULT_DESCRIPTION,
+            graph: builtin::default_graph(),
+        },
+        Seed {
+            id: builtin::ADOPT_ID,
+            name: builtin::ADOPT_NAME,
+            description: builtin::ADOPT_DESCRIPTION,
+            graph: builtin::adopt_graph(),
+        },
+        Seed {
+            id: builtin::ANALYSIS_ID,
+            name: builtin::ANALYSIS_NAME,
+            description: builtin::ANALYSIS_DESCRIPTION,
+            graph: builtin::analysis_graph(),
+        },
+        Seed {
+            id: builtin::REVIEW_ID,
+            name: builtin::REVIEW_NAME,
+            description: builtin::REVIEW_DESCRIPTION,
+            graph: builtin::review_graph(),
+        },
+    ]
+}
+
 // Definitions and versions.
 impl Store {
     /// Add the built-in workflows, and bring those of an older build up to date.
     pub(super) fn seed_workflows(&self) -> Result<()> {
-        let seeds = [
-            Seed {
-                id: builtin::DEFAULT_ID,
-                name: builtin::DEFAULT_NAME,
-                description: builtin::DEFAULT_DESCRIPTION,
-                graph: builtin::default_graph(),
-            },
-            Seed {
-                id: builtin::ADOPT_ID,
-                name: builtin::ADOPT_NAME,
-                description: builtin::ADOPT_DESCRIPTION,
-                graph: builtin::adopt_graph(),
-            },
-            Seed {
-                id: builtin::ANALYSIS_ID,
-                name: builtin::ANALYSIS_NAME,
-                description: builtin::ANALYSIS_DESCRIPTION,
-                graph: builtin::analysis_graph(),
-            },
-        ];
         self.with(|c| {
             let at = now();
-            for s in &seeds {
+            for s in &seeds() {
                 seed_one(c, s, &at)?;
             }
             Ok(())

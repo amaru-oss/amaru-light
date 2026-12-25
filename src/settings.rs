@@ -4,10 +4,12 @@
 //! project file per repository. Both reject unknown keys, so a typo is an
 //! error instead of a silent default.
 
+mod pr_review;
 mod stored;
 
 pub use amaru_forge::jira::JiraSettings;
 pub use amaru_support::process::DEFAULT_GITHUB_HOST;
+pub use pr_review::{PrReviewSettings, Rounds};
 pub use stored::{Policy, Sources, Stored};
 
 use crate::{
@@ -1096,6 +1098,9 @@ pub struct ProjectSettings {
     /// How the project scales its effort per ticket and phase.
     #[serde(default, skip_serializing_if = "effort_is_default")]
     pub effort: EffortSettings,
+    /// Review the pull requests that others open on the project.
+    #[serde(default, skip_serializing_if = "PrReviewSettings::is_default")]
+    pub pr_review: PrReviewSettings,
 }
 
 fn effort_is_default(effort: &EffortSettings) -> bool {
@@ -1121,8 +1126,8 @@ impl ProjectSettings {
         !self.checks.is_empty() && self.checks.iter().all(|c| c.remote)
     }
 
-    /// The agents this project runs: its own, and the reviewer of an
-    /// `other_agent` self-review.
+    /// The agents this project runs: its own, the reviewer of an
+    /// `other_agent` self-review, and those that review pull requests.
     pub fn agents(&self) -> Vec<&str> {
         let mut names = vec![self.agent.as_str()];
         if self.review.self_review == SelfReview::OtherAgent
@@ -1131,7 +1136,8 @@ impl ProjectSettings {
         {
             names.push(reviewer);
         }
-        for extra in self.effort_agents() {
+        let reviewers = self.pr_review.agents.iter().map(String::as_str);
+        for extra in self.effort_agents().into_iter().chain(reviewers) {
             if !names.contains(&extra) {
                 names.push(extra);
             }
@@ -1278,6 +1284,17 @@ fn validate_github_host(host: &str) -> Result<()> {
         bail!(
             "github_host '{host}' must be a host name such as github.com or github.example.com, without https:// or a path"
         );
+    }
+    Ok(())
+}
+
+fn validate_jira(repo: &str, jira: &JiraSettings) -> Result<()> {
+    let key = &jira.project;
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        bail!("{repo}: jira.project '{key}' must be a Jira project key");
+    }
+    if !jira.url.starts_with("https://") && !jira.url.starts_with("http://") {
+        bail!("{repo}: jira.url must be an http(s) URL");
     }
     Ok(())
 }
@@ -1516,6 +1533,7 @@ impl Settings {
     pub fn validate_project(&self, project: &ProjectSettings) -> Result<()> {
         let repo = &project.repo;
         validate_repos(project)?;
+        self.validate_pr_review(project)?;
         if !project.agent.starts_with(crate::agents::PROFILE_PREFIX) {
             self.agent(&project.agent)?;
         }
@@ -1531,18 +1549,27 @@ impl Settings {
         }
         self.validate_effort(project)?;
         if let Some(jira) = &project.jira {
-            let key = &jira.project;
-            if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                bail!("{repo}: jira.project '{key}' must be a Jira project key");
-            }
-            if !jira.url.starts_with("https://") && !jira.url.starts_with("http://") {
-                bail!("{repo}: jira.url must be an http(s) URL");
-            }
+            validate_jira(repo, jira)?;
             // A Jira project may be claimed by hand only.
             return Ok(());
         }
         if project.intake.labels.is_empty() && project.intake.assignee.is_none() {
             bail!("{repo}: intake needs labels, an assignee, or both");
+        }
+        Ok(())
+    }
+
+    /// Check who reviews the pull requests. Profiles live in the database:
+    /// `configure` checks those.
+    fn validate_pr_review(&self, project: &ProjectSettings) -> Result<()> {
+        let repo = &project.repo;
+        project.pr_review.validate().with_context(|| repo.clone())?;
+        for name in &project.pr_review.agents {
+            if !name.starts_with(crate::agents::PROFILE_PREFIX) && self.agent(name).is_err() {
+                bail!(
+                    "{repo}: pr_review names agent '{name}', which the daemon file does not define"
+                );
+            }
         }
         Ok(())
     }

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { Markdown } from '@/components/app/markdown'
 import { Card } from '@/components/ui/card'
 import { infoQuery, ticketCostsQuery } from '@/lib/api/queries'
-import type { Ticket } from '@/lib/api/types'
+import type { Goal, Ticket } from '@/lib/api/types'
 import { duration, stamp, tokens, usd } from '@/lib/format'
 import { projectOf, roundsText, stateLabel } from '@/lib/tickets'
 
@@ -21,6 +21,12 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
 
 const code = (value: string | null) =>
   value ? <code className="font-mono text-code break-all">{value}</code> : null
+
+const GOAL: Record<Goal, string> = {
+  implement: 'Implement',
+  analyze: 'Analyze and comment',
+  review: 'Review the pull request',
+}
 
 const ORIGIN = {
   manual: 'Claimed by hand',
@@ -46,7 +52,7 @@ export function TicketDetails({ ticket: t }: { ticket: Ticket }) {
             {t.stacked_on.length ? t.stacked_on.map((n) => `#${n}`).join(', ') : null}
           </Fact>
           <Fact name="Agent">{t.agent}</Fact>
-          <Fact name="Goal">{t.goal === 'analyze' ? 'Analyze and comment' : 'Implement'}</Fact>
+          <Fact name="Goal">{GOAL[t.goal]}</Fact>
           <Fact name="Origin">{ORIGIN[t.origin] ?? t.origin}</Fact>
           <Fact name="Fix rounds">{roundsText(t.fix_rounds, project?.max_fix_rounds)}</Fact>
           <Fact name="Review rounds">

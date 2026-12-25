@@ -1,9 +1,9 @@
 //! GitHub through its API, as the bot. [`GitHubApi`] carries the calls.
 
 use super::{
-    Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, NotAnIssue,
-    PullRequest, Reaction, RefKind, Repository, ResolvedRef, Selector, Target, TicketSource,
-    body_closes, body_dependencies, pr_addresses,
+    Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, NewReview,
+    NotAnIssue, Pull, PullRequest, Reaction, RefKind, Repository, ResolvedRef, Selector, Target,
+    TicketSource, Verdict, body_closes, body_dependencies, pr_addresses,
 };
 use crate::IssueRef;
 use amaru_support::lock;
@@ -202,6 +202,26 @@ fn to_pr(raw: &Value) -> Result<PullRequest> {
         head_repo: text(&raw["head"]["repo"]["full_name"]),
         maintainer_can_modify: raw["maintainer_can_modify"] == true,
         mergeable: raw["mergeable"].as_bool(),
+    })
+}
+
+fn to_pull(raw: &Value) -> Result<Pull> {
+    Ok(Pull {
+        number: raw["number"]
+            .as_u64()
+            .context("pull request without number")?,
+        open: raw["state"] == "open",
+        draft: raw["draft"] == true,
+        title: text(&raw["title"]),
+        body: text(&raw["body"]),
+        author: text(&raw["user"]["login"]),
+        labels: items(&raw["labels"])
+            .iter()
+            .map(|l| text(&l["name"]))
+            .collect(),
+        base_ref: text(&raw["base"]["ref"]),
+        head_sha: text(&raw["head"]["sha"]),
+        created_at: text(&raw["created_at"]),
     })
 }
 
@@ -903,6 +923,33 @@ impl Forge for GitHub {
             .iter()
             .filter_map(|l| l["name"].as_str().map(str::to_owned))
             .collect())
+    }
+
+    async fn open_pulls(&self, repo: &str) -> Result<Vec<Pull>> {
+        let request = Request::get(format!("repos/{repo}/pulls")).field("state", "open");
+        let found = self.every(request, |page| page).await?;
+        found.iter().map(to_pull).collect()
+    }
+
+    async fn pull(&self, repo: &str, number: u64) -> Result<Pull> {
+        let path = format!("repos/{repo}/pulls/{number}");
+        to_pull(&self.get(Request::get(path)).await?)
+    }
+
+    async fn submit_review(&self, repo: &str, pr: u64, review: &NewReview) -> Result<()> {
+        let event = match review.verdict {
+            Verdict::Comment => "COMMENT",
+            Verdict::Approve => "APPROVE",
+            Verdict::RequestChanges => "REQUEST_CHANGES",
+        };
+        let mut request = Request::post(format!("repos/{repo}/pulls/{pr}/reviews"))
+            .field("event", event)
+            .field("body", review.body.as_str());
+        if let Some(commit) = &review.commit {
+            request = request.field("commit_id", commit.as_str());
+        }
+        self.send(request).await?;
+        Ok(())
     }
 }
 
