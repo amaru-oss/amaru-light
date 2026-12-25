@@ -867,21 +867,40 @@ async fn the_pause_without_a_connection_grows_to_five_minutes() {
     assert_eq!(pauses, [60, 120, 240, 300]);
 }
 
+/// Wait until `file` has `count` lines.
+async fn reaches_lines(file: &std::path::Path, count: usize) {
+    let lines = || {
+        let text = std::fs::read_to_string(file);
+        text.unwrap_or_default().lines().count()
+    };
+    for _ in 0..200 {
+        if lines() == count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(lines(), count, "{}", file.display());
+}
+
 /// GitHub shows that a ticket stopped during an outage once it can.
 #[tokio::test]
 async fn a_blocked_label_lost_to_an_outage_is_added_later() {
-    let fake = Fake::new("false").await;
+    // The first check and its rerun fail at once, and a second opinion follows;
+    // the check after that one waits.
+    let check = "echo run >> ../runs; [ $(wc -l < ../runs) -lt 3 ] || while [ ! -f ../go ]; do sleep 0.1; done; false";
+    let fake = Fake::with_project(check, "max_fix_rounds: 0\n").await;
     fake.forge.update_issue(1, |_| {});
     let scheduler = scheduler(&fake, Intake::Autonomous);
-    settle(&scheduler).await;
-    // As if the network had been down when the ticket blocked.
-    let mut ticket = open(&fake, 1).unwrap();
-    ticket.labels.retain(|l| l != BLOCKED_LABEL);
-    fake.svc.store.save(&mut ticket).unwrap();
-    remove_blocked_label(&fake, 1);
+    scheduler.tick().await.unwrap();
+    // The network goes away during the check that blocks the ticket.
+    let worktrees = fake.dir.path().join("state/repos/me/app/worktrees");
+    reaches_lines(&worktrees.join("runs"), 3).await;
     fake.forge.state().outage = OUTAGE;
-    assert!(!crate::lifecycle::try_label(&fake.svc, &mut ticket, BLOCKED_LABEL).await);
+    std::fs::write(worktrees.join("go"), "").unwrap();
     settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
+    // Nothing says that it goes on by itself: it waits for a person.
+    assert_eq!(errors(&fake, open(&fake, 1).unwrap().id), []);
     let labelled = |fake: &Fake| {
         let state = fake.forge.state();
         state.labels.iter().any(|(_, l)| l == BLOCKED_LABEL)

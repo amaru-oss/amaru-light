@@ -209,9 +209,10 @@ pub fn is_out_of_time(error: &anyhow::Error) -> bool {
 
 /// How `gh` (Go), git, ssh and curl say that they got no connection, in lower
 /// case.
-const NO_CONNECTION: [&str; 16] = [
+const NO_CONNECTION: [&str; 17] = [
     "error connecting to",
-    "could not resolve",
+    "could not resolve host",
+    "could not resolve proxy",
     "no such host",
     "name or service not known",
     "temporary failure in name resolution",

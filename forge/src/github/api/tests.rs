@@ -108,6 +108,8 @@ fn no_connection_is_told_from_an_answer_and_a_crash() {
         // GitHub answered, whatever words it used.
         "gh: upstream connection refused (HTTP 502)",
         "gh: Not Found (HTTP 404)",
+        "gh: Could not resolve to a PullRequest with the number of 5.",
+        "gh: Something went wrong\nconnection refused by a backend",
         "To get started with GitHub CLI, please run:  gh auth login",
         "",
     ] {

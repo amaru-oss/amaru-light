@@ -237,6 +237,12 @@ fn told_status(stderr: &str) -> Option<u16> {
     })
 }
 
+/// Whether `gh` reports an answer of GitHub's, which it starts with `gh: `. A
+/// GraphQL error has no status there: `gh: Could not resolve to a node ...`.
+fn told_answer(stderr: &str) -> bool {
+    stderr.lines().any(|line| line.starts_with("gh: "))
+}
+
 /// Split `gh api --include` output into its `ETag` header, if any, and the
 /// body after the blank line that ends the headers. `gh` ends each header with
 /// `\r\n`, but `process::run`'s line reader and `str::lines` both strip the
@@ -288,7 +294,7 @@ fn answer(request: &Request, output: &process::Output, stdout: String) -> Result
     let message = format!("gh api {} failed: {detail}", request.path);
     match status.or_else(|| told_status(stderr)) {
         Some(status) if status >= 400 => Err(Refused { status, message }.into()),
-        _ if says_no_connection(stderr) => Err(Unreachable(message).into()),
+        _ if !told_answer(stderr) && says_no_connection(stderr) => Err(Unreachable(message).into()),
         // One request may be slow every time while GitHub answers the others.
         _ if output.exit == Exit::TimedOut => Err(OutOfTime(message).into()),
         _ => bail!("{message}"),

@@ -970,8 +970,16 @@ async fn say_why(
 ) -> Result<()> {
     if label_blocked(svc, ticket).await? {
         let private = ticket.goal() == Goal::Review && answer == Answer::OnPage;
-        if !private {
-            comment_blocked(svc, project, ticket, answer).await?;
+        if !private && let Err(e) = comment_blocked(svc, project, ticket, answer).await {
+            // Passed on, an outage would read as if the ticket went on by
+            // itself; the reason is on its page.
+            if !crate::process::is_unreachable(&e) && !crate::process::is_out_of_time(&e) {
+                return Err(e);
+            }
+            crate::scheduler::log(&format!(
+                "{}: cannot say on the issue why it is blocked: {e:#}",
+                ticket.reference()
+            ));
         }
     } else if ticket.state != State::Blocked {
         return Ok(());
