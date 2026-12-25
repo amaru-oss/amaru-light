@@ -1,0 +1,62 @@
+name: Label pull request
+
+# Adds the labels of .github/labeler.yml to a pull request, after "Label pull
+# request trigger" ran on it. It runs with the workflow and the configuration
+# of the default branch, and never checks out the pull request.
+#
+# The labels start a review by an agent that has the rights of any other agent
+# turn (#556). So only the pull requests of people who can write to this
+# repository get them here. On any other, someone who may set labels looks
+# first and adds them by hand.
+on:
+  workflow_run:
+    workflows: [Label pull request trigger]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: write
+  # To create a label that the repository does not have yet.
+  issues: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    if: github.event.workflow_run.event == 'pull_request'
+    concurrency:
+      group: pr-labeler-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    steps:
+      - name: Find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # The event does not name a pull request that comes from a fork.
+          pull=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$HEAD_OWNER:$HEAD_BRANCH" \
+            --jq "[.[] | select(.head.sha == \"$HEAD_SHA\")] | first // empty | \"\(.number) \(.user.login) \(.user.type)\"")
+          if [ -z "$pull" ]; then
+            echo "No open pull request is at $HEAD_SHA: a newer push has a run of its own."
+            exit 0
+          fi
+          read -r number author type <<< "$pull"
+          if [ "$type" != User ]; then
+            echo "#$number is by $author, which is not a person: not labelled."
+            exit 0
+          fi
+          permission=$(gh api "repos/$REPO/collaborators/$author/permission" --jq .permission)
+          case "$permission" in
+            admin | write) echo "number=$number" >> "$GITHUB_OUTPUT" ;;
+            *) echo "#$number is by $author, who cannot write here: a person adds the labels." ;;
+          esac
+
+      - name: Add the labels
+        if: steps.pr.outputs.number != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          pr-number: ${{ steps.pr.outputs.number }}
+          sync-labels: false
