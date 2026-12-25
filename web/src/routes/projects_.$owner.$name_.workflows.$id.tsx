@@ -30,7 +30,9 @@ function DesignerRoute() {
         id={id}
         version={search.v}
         node={search.node}
-        onSearch={(next) => void navigate({ search: next, replace: true })}
+        onSearch={(next, saved) =>
+          void navigate({ search: next, replace: true, ignoreBlocker: saved })
+        }
       />
     </EditorLayout>
   )

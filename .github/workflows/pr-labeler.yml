@@ -5,9 +5,8 @@ name: Label pull request
 # of the default branch, and never checks out the pull request.
 #
 # The labels start a review by an agent that has the rights of any other agent
-# turn (#556). So only the pull requests of people who can write to this
-# repository get them here. On any other, someone who may set labels looks
-# first and adds them by hand.
+# turn (#556). So only the pull requests of the people in KNOWN get them here.
+# On any other, someone who may set labels looks first and adds them by hand.
 on:
   workflow_run:
     workflows: [Label pull request trigger]
@@ -35,23 +34,20 @@ jobs:
           HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          # GitHub logins, with a space between them.
+          KNOWN: orpiske rluders rluders-bot gnodet
         run: |
           # The event does not name a pull request that comes from a fork.
           pull=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$HEAD_OWNER:$HEAD_BRANCH" \
-            --jq "[.[] | select(.head.sha == \"$HEAD_SHA\")] | first // empty | \"\(.number) \(.user.login) \(.user.type)\"")
+            --jq "[.[] | select(.head.sha == \"$HEAD_SHA\")] | first // empty | \"\(.number) \(.user.login)\"")
           if [ -z "$pull" ]; then
             echo "No open pull request is at $HEAD_SHA: a newer push has a run of its own."
             exit 0
           fi
-          read -r number author type <<< "$pull"
-          if [ "$type" != User ]; then
-            echo "#$number is by $author, which is not a person: not labelled."
-            exit 0
-          fi
-          permission=$(gh api "repos/$REPO/collaborators/$author/permission" --jq .permission)
-          case "$permission" in
-            admin | write) echo "number=$number" >> "$GITHUB_OUTPUT" ;;
-            *) echo "#$number is by $author, who cannot write here: a person adds the labels." ;;
+          read -r number author <<< "$pull"
+          case " $KNOWN " in
+            *" $author "*) echo "number=$number" >> "$GITHUB_OUTPUT" ;;
+            *) echo "#$number is by $author, who is not in KNOWN: a person adds the labels." ;;
           esac
 
       - name: Add the labels
