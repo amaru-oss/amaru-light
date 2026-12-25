@@ -150,7 +150,7 @@ fn resolving_threads(round: &ReviewRound) -> Vec<&str> {
 /// differently. Once a poll has recorded the conflict (its id is in
 /// `addressing_feedback`), honour it through that window: a null read on the
 /// same head commit does not undo the addressing round the poll started.
-fn conflict(ticket: &Ticket, pr: &PullRequest) -> Option<Feedback> {
+fn conflict(ticket: &Ticket, project_base: &str, pr: &PullRequest) -> Option<Feedback> {
     let id = format!("conflict-{}", pr.head_sha);
     let conflicts = pr.mergeable == Some(false)
         || (pr.mergeable.is_none() && ticket.addressing_feedback.contains(&id));
@@ -158,7 +158,7 @@ fn conflict(ticket: &Ticket, pr: &PullRequest) -> Option<Feedback> {
         return None;
     }
     let base = ticket
-        .base_ref()
+        .base_ref(project_base)
         .unwrap_or_else(|| "the base branch".into());
     Some(Feedback {
         id,
@@ -185,7 +185,7 @@ async fn pending(
     pr: &PullRequest,
 ) -> Result<Vec<Feedback>> {
     let mut all = svc.forge.feedback(&ticket.repo, pr).await?;
-    all.extend(conflict(ticket, pr));
+    all.extend(conflict(ticket, &project.base_branch, pr));
     all.extend(carried_over(svc, ticket, pr).await?);
     let bot = svc.settings.daemon.bot_login.as_deref();
     Ok(actionable(project, bot, ticket, all))
@@ -380,6 +380,7 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     let number = ticket.pr_number.context("ticket has no pull request")?;
     let pr = svc.forge.pr(&ticket.repo, number).await?;
     if pr.merged {
+        super::pr_base::take_landing(&mut ticket, &pr);
         finish(svc, &mut ticket, &pr.head_sha).await?;
     } else if !pr.open {
         cancel_closed(svc, &mut ticket).await?;
@@ -592,16 +593,13 @@ async fn parent_tips(
     ticket: &Ticket,
     branches: &[String],
 ) -> Result<Option<Vec<String>>> {
-    // Not from the shared clone's `origin`, which a babysit may point at a
-    // contributor's repository.
-    let target = super::stack::stack_target(project, ticket);
     let mirror = svc.workspace.mirror(&project.repo);
     let mut tips = Vec::with_capacity(branches.len());
     for branch in branches {
         // A failed fetch (the parent branch was deleted, or the network is
         // down) must not stop review handling: `poll_review` falls through to
         // the feedback check.
-        let Some(tip) = fetched_tip(svc, ticket, &target, branch).await else {
+        let Some(tip) = fetched_tip(svc, project, ticket, branch).await else {
             return Ok(None);
         };
         tips.push(svc.workspace.resolve(&mirror, &tip).await?);
@@ -644,11 +642,11 @@ async fn given_up_on(
 /// fall through instead of stopping review handling (the branch may be gone).
 async fn fetched_tip(
     svc: &Services,
+    project: &ProjectSettings,
     ticket: &Ticket,
-    target: &Target,
     branch: &str,
 ) -> Option<String> {
-    match svc.workspace.fetch_ref(target, branch).await {
+    match super::stack::fetch_parent(svc, project, ticket, branch).await {
         Ok(tip) => Some(tip),
         Err(e) => {
             crate::scheduler::log(&format!(
@@ -741,7 +739,7 @@ impl Job<'_> {
             super::context::write_pr_reviews(&dir, feedback)?;
             self.context_files.push("pr-reviews.md".into());
         }
-        let Some(base) = self.ticket.base_ref() else {
+        let Ok(base) = self.base_ref() else {
             self.log("the ticket has no base branch: the agent's context has no diff");
             return Ok(());
         };
@@ -780,6 +778,7 @@ impl Job<'_> {
     pub(super) async fn refresh(&mut self) -> Result<()> {
         self.ensure_remotes().await?;
         self.svc.workspace.sync(&self.target()).await?;
+        self.fetch_foreign_base().await?;
         // Take in the pull request author's pushes before the agent addresses
         // the feedback, so it works on top of their latest commits. A conflict
         // is left to the catch-up before the push, which gives the agent a

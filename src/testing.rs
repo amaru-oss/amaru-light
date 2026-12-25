@@ -495,7 +495,11 @@ impl FakeForge {
             author: state.pr_author.clone(),
             head_sha: now.merged_head.clone().unwrap_or_else(|| "abc".into()),
             head_ref: pr.branch.clone(),
-            head_repo: "me/app".into(),
+            head_repo: now
+                .target
+                .as_ref()
+                .map_or("me/app", Target::push_repo)
+                .to_owned(),
             base_ref: pr.base.clone(),
             maintainer_can_modify: false,
             mergeable: now.mergeable,

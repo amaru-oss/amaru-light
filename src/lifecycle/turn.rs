@@ -677,7 +677,7 @@ impl Job<'_> {
             ("title".into(), t.title.clone()),
             ("body".into(), t.body.clone()),
             ("branch".into(), t.branch.clone().unwrap_or_default()),
-            ("base".into(), t.base_ref().unwrap_or_default()),
+            ("base".into(), self.base_ref().unwrap_or_default()),
         ]
     }
 }

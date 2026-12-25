@@ -4533,7 +4533,7 @@ async fn own_commits(fake: &Fake, ticket: &Ticket) -> u64 {
     let worktree = ticket.worktree.clone().unwrap();
     fake.svc
         .workspace
-        .ahead(&worktree, &ticket.base_ref().unwrap())
+        .ahead(&worktree, &ticket.base_ref("main").unwrap())
         .await
         .unwrap()
 }
@@ -5210,29 +5210,79 @@ fn has_effort_event_for_phase(fake: &Fake, ticket: &Ticket, phase: &str) -> bool
         .any(|e| e.kind == "EFFORT_ASSESSED" && e.payload["phase"] == phase)
 }
 
-/// Alice's pull request #`100 + n` from `branch`, which starts at `from` and
-/// adds the file `<branch>.txt`, into `base`.
-async fn pull_request_into(fake: &Fake, branch: &str, from: &str, base: &str) -> u64 {
-    fake.upstream_git(&["branch", branch, from]).await.unwrap();
-    contributor_commit(fake, branch, &format!("{branch}.txt"), "work\n").await;
+/// Record a pull request from `branch`, of `fork` if it is given, into `base`.
+fn opened(fake: &Fake, branch: &str, base: &str, fork: Option<&str>) -> u64 {
     fake.forge.add_pr(crate::forge::NewPullRequest {
         branch: branch.into(),
         base: base.into(),
         title: format!("Add {branch}"),
         body: "Details".into(),
     });
-    let index = fake.forge.state().prs.len() - 1;
-    fake.forge.state().pr_states[index].target = Some(crate::forge::Target {
+    let mut state = fake.forge.state();
+    let index = state.prs.len() - 1;
+    state.pr_states[index].target = Some(crate::forge::Target {
         upstream: "me/app".into(),
-        fork: None,
+        fork: fork.map(Into::into),
     });
-    let number = 100 + u64::try_from(index).unwrap();
+    100 + u64::try_from(index).unwrap()
+}
+
+/// Alice's pull request #`100 + n` from `branch`, which starts at `from` and
+/// adds the file `<branch>.txt`, into `base`.
+async fn pull_request_into(fake: &Fake, branch: &str, from: &str, base: &str) -> u64 {
+    fake.upstream_git(&["branch", branch, from]).await.unwrap();
+    contributor_commit(fake, branch, &format!("{branch}.txt"), "work\n").await;
+    let number = opened(fake, branch, base, None);
     let head = format!("refs/pull/{number}/head");
     let branch = format!("refs/heads/{branch}");
     fake.upstream_git(&["update-ref", &head, &branch])
         .await
         .unwrap();
     number
+}
+
+/// A contributor's pull request into `base` from the branch of the same name in
+/// their fork `repo`, with one commit that adds `theirs.txt`.
+async fn pull_request_from_fork(fake: &Fake, repo: &str, base: &str) -> u64 {
+    let remotes = fake.dir.path().join("remotes");
+    let owner = repo.split('/').next().unwrap();
+    let bare = format!("{}/{repo}.git", remotes.display());
+    std::fs::create_dir_all(remotes.join(owner)).unwrap();
+    run_git(
+        &remotes,
+        &["clone", "--quiet", "--bare", "me/app.git", &bare],
+    )
+    .await;
+    let work = fake.dir.path().join(format!("{owner}-work"));
+    let dest = work.to_string_lossy();
+    run_git(
+        &remotes,
+        &["clone", "--quiet", "--branch", base, &bare, &dest],
+    )
+    .await;
+    run_git(&work, &["config", "user.name", owner]).await;
+    run_git(&work, &["config", "user.email", "them@example.com"]).await;
+    std::fs::write(work.join("theirs.txt"), "theirs\n").unwrap();
+    run_git(&work, &["add", "theirs.txt"]).await;
+    run_git(&work, &["commit", "--quiet", "-m", "theirs"]).await;
+    run_git(&work, &["push", "--quiet", "origin", base]).await;
+    let number = opened(fake, base, base, Some(repo));
+    let head = format!("+{base}:refs/pull/{number}/head");
+    fake.upstream_git(&["fetch", "--quiet", &bare, &head])
+        .await
+        .unwrap();
+    number
+}
+
+/// The pull request of ticket-less branch `base` is merged as one commit and
+/// its branch deleted; GitHub moves #`above` to main, and the job of another
+/// ticket fetches the repository.
+async fn base_goes_away(fake: &Fake, base: &str, index: usize, above: u64) {
+    fake.forge.squash_merge_at(index).await;
+    fake.upstream_git(&["branch", "-D", base]).await.unwrap();
+    let above = usize::try_from(above - 100).unwrap();
+    fake.forge.state().prs[above].base = "main".into();
+    fake.svc.workspace.fetch_upstream("me/app").await.unwrap();
 }
 
 /// Adopt pull request `number` and drive it until it waits for its review.
@@ -5342,17 +5392,134 @@ async fn follows_a_base_that_changed_on_github() {
     assert!(ticket.stacked_on.is_empty());
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::AwaitingReview, "nothing changed yet");
-    fake.forge.squash_merge_at(0).await;
-    fake.upstream_git(&["branch", "-D", "below"]).await.unwrap();
-    fake.forge.state().prs[1].base = "main".into();
-    // The job of another ticket fetches first, which drops the branch.
-    fake.svc.workspace.fetch_upstream("me/app").await.unwrap();
+    base_goes_away(&fake, "below", 0, above).await;
     let ticket = refreshed(&fake, ticket).await;
     assert_eq!(ticket.base.as_deref(), Some("main"));
     assert!(has_event(&fake, &ticket, "RETARGETED"));
     assert_eq!(commits_on(&fake, "main", "above").await, 1);
     assert!(fake.forge.state().retargets.is_empty(), "GitHub did it");
     assert!(fake.prompts().is_empty(), "asked about the files below it");
+}
+
+/// Alice's head has the name of its base, so `origin/feature` is hers while the
+/// base goes away in the middle of a review round.
+#[tokio::test]
+async fn a_fork_branch_named_like_its_base_keeps_its_commits() {
+    let fake = Fake::new("").await;
+    let below = pull_request_into(&fake, "feature", "main", "main").await;
+    let above = pull_request_from_fork(&fake, "alice/app", "feature").await;
+    adopted(&fake, below, Babysit).await;
+    let child = adopted(&fake, above, Babysit).await;
+    assert_eq!(child.stacked_on, [below]);
+    assert_eq!(child.push_to.as_deref(), Some("alice/app"));
+
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let child = Box::pin(poll_review(&fake.svc, child)).await.unwrap();
+    assert_eq!(child.state, State::AddressingReview);
+    let child = stop_at(&fake, child, "publish").await;
+    base_goes_away(&fake, "feature", 0, above).await;
+    let child = drive(&fake, child).await;
+    assert_eq!(child.state, State::AwaitingReview, "{:?}", child.reason);
+    assert_eq!(child.base.as_deref(), Some("main"));
+
+    let head = "refs/heads/check";
+    let alice = "../../alice/app.git";
+    let refspec = format!("feature:{head}");
+    fake.upstream_git(&["fetch", "--quiet", alice, &refspec])
+        .await
+        .unwrap();
+    let log = fake.upstream_git(&["log", "--format=%s", "main..check"]);
+    let log = log.await.unwrap();
+    assert!(log.lines().any(|l| l == "theirs"), "hers is lost: {log}");
+    assert!(!log.lines().any(|l| l == "author"), "the base's: {log}");
+}
+
+/// Another ticket pushes to a branch of the same name as the base, in Bob's
+/// fork, which moves `origin/feature` in the clone they share.
+#[tokio::test]
+async fn a_base_is_not_mixed_up_with_a_fork_branch_of_its_name() {
+    let fake = Fake::new("").await;
+    let bob = pull_request_from_fork(&fake, "bob/app", "main").await;
+    let work = fake.dir.path().join("bob-work");
+    run_git(&work, &["push", "--quiet", "origin", "main:feature"]).await;
+    fake.forge.state().prs[0].branch = "feature".into();
+    let below = pull_request_into(&fake, "feature", "main", "main").await;
+    // Two commits on one file: replayed on top of their squash, they conflict.
+    contributor_commit(&fake, "feature", "feature.txt", "more\n").await;
+    let above = pull_request_into(&fake, "above", "feature", "feature").await;
+    adopted(&fake, below, Babysit).await;
+    let child = adopted(&fake, above, Babysit).await;
+    let bob = adopted(&fake, bob, Babysit).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let bob = Box::pin(poll_review(&fake.svc, bob)).await.unwrap();
+    drive(&fake, bob).await;
+    fake.forge.state().feedback.clear();
+
+    base_goes_away(&fake, "feature", 1, above).await;
+    let child = refreshed(&fake, child).await;
+    assert_eq!(commits_on(&fake, "main", "above").await, 1);
+    assert!(!has_event(&fake, &child, "REBASE_CONFLICT"));
+}
+
+/// The base of the original goes away before the takeover has its own pull
+/// request.
+#[tokio::test]
+async fn a_takeover_follows_the_original_until_it_has_its_own() {
+    let fake = Fake::new("").await;
+    pull_request_into(&fake, "below", "main", "main").await;
+    let above = pull_request_into(&fake, "above", "below", "below").await;
+    let url = format!("https://github.com/me/app/pull/{above}");
+    let ticket = claim_adopted(&fake, &url, Takeover).await;
+    let ticket = stop_at(&fake, ticket, "publish").await;
+    base_goes_away(&fake, "below", 0, above).await;
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(fake.forge.state().prs.last().unwrap().base, "main");
+    assert_eq!(commits_on(&fake, "main", "amaru/adopt-101").await, 1);
+}
+
+/// A person moves the parent to another base and merges it before Amaru looks
+/// again: the child goes where the parent really went.
+#[tokio::test]
+async fn an_adopted_stack_follows_a_parent_moved_before_its_merge() {
+    let fake = Fake::new("").await;
+    fake.upstream_git(&["branch", "release", "main"])
+        .await
+        .unwrap();
+    let below = pull_request_into(&fake, "below", "main", "main").await;
+    let above = pull_request_into(&fake, "above", "below", "below").await;
+    let parent = adopted(&fake, below, Babysit).await;
+    let child = adopted(&fake, above, Babysit).await;
+    fake.forge.state().prs[0].base = "release".into();
+    fake.forge.squash_merge_at(0).await;
+    let parent = poll_review(&fake.svc, parent).await.unwrap();
+    assert_eq!(parent.base.as_deref(), Some("release"));
+    let child = refreshed(&fake, child).await;
+    assert_eq!(child.base.as_deref(), Some("release"));
+}
+
+/// A Jira ticket adopts the pull request that names its key, on its own base.
+#[tokio::test]
+async fn a_jira_ticket_keeps_the_base_of_the_pull_request_it_adopts() {
+    let fake = Fake::jira().await;
+    fake.forge.update_issue(1, |i| i.key = Some("APP-1".into()));
+    fake.upstream_git(&["branch", "release", "main"])
+        .await
+        .unwrap();
+    fake.upstream_git(&["update-ref", "refs/pull/50/head", "main"])
+        .await
+        .unwrap();
+    let pr = crate::forge::PullRequest {
+        base_ref: "release".into(),
+        ..jira_pr(50, "contributor/app")
+    };
+    fake.forge
+        .add_candidate_pr("APP-1: add the feature", "", pr);
+    let mut ticket = fake.claim(1).await;
+    ticket.impl_data_mut_or_err().unwrap().adopt_mode = Some(Takeover);
+    fake.svc.store.save(&mut ticket).unwrap();
+    let ticket = stop_at(&fake, ticket, "publish").await;
+    assert_eq!(ticket.base.as_deref(), Some("release"));
 }
 
 /// The daemon stops after it recorded the new base, before the rebase.

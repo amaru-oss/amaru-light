@@ -11,14 +11,14 @@ use crate::{
     forge::{NewPullRequest, PullRequest, Target, notice},
     lifecycle::risk::RiskAssessment,
     settings::{GuardInput, Level, SelfReview},
-    ticket::{Effort, EffortSource, Goal, Owed, ReviewEffort, State, Subject, slug},
+    ticket::{Effort, EffortSource, Goal, Origin, Owed, ReviewEffort, State, Subject, slug},
 };
 use anyhow::{Context, Result};
 
 impl Job<'_> {
     /// Read the issue, pick the branch and its base, and announce the work.
     pub(super) async fn prepare(&mut self) -> Result<State> {
-        if self.ticket.origin == crate::ticket::Origin::Adopted {
+        if self.ticket.origin == Origin::Adopted {
             return self.prepare_adopted().await;
         }
         if self.ticket.goal() == Goal::Review {
@@ -200,7 +200,7 @@ impl Job<'_> {
         mode: crate::ticket::AdoptMode,
         push_to: Option<String>,
     ) -> Result<()> {
-        self.ticket.origin = crate::ticket::Origin::Adopted;
+        self.ticket.origin = Origin::Adopted;
         let d = self.ticket.impl_data_mut_or_err()?;
         d.adopt_mode = Some(mode);
         d.awaiting_mode = None;
@@ -262,7 +262,7 @@ impl Job<'_> {
     /// `pr_number` is the original, so the daemon never mistakes its own pull
     /// request for the contributor's.
     fn require_adopt_mode(&mut self) -> Result<()> {
-        if self.ticket.origin != crate::ticket::Origin::Adopted
+        if self.ticket.origin != Origin::Adopted
             || self
                 .ticket
                 .impl_data()
@@ -407,8 +407,9 @@ impl Job<'_> {
         self.log(&format!("syncing {}", target.upstream));
         self.svc.workspace.sync(&target).await?;
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
+        self.fetch_foreign_base().await?;
         self.ensure_stacked_base(&target).await?;
-        let path = if self.ticket.origin == crate::ticket::Origin::Adopted {
+        let path = if self.ticket.origin == Origin::Adopted {
             self.adopt_worktree(&target, &branch).await?
         } else {
             self.svc
@@ -430,19 +431,19 @@ impl Job<'_> {
     /// A stacked branch starts from its parent's, or its integration
     /// branch's, `origin/<branch>`, so fetch that tracking ref before the
     /// worktree is created from it. An integration branch deleted when the
-    /// ticket ended, or gone for another reason, is built again first.
+    /// ticket ended, or gone for another reason, is built again first. The base
+    /// of an adopted pull request is fetched by `fetch_foreign_base`.
     async fn ensure_stacked_base(&mut self, target: &Target) -> Result<()> {
         let Some(base) = self
             .ticket
             .base
             .clone()
-            .filter(|_| self.ticket.is_stacked())
+            .filter(|_| self.ticket.is_stacked() && self.ticket.origin != Origin::Adopted)
         else {
             return Ok(());
         };
         if !self.ticket.on_integration() {
-            let from = super::stack::stack_target(self.project, &self.ticket);
-            self.svc.workspace.fetch_ref(&from, &base).await?;
+            self.svc.workspace.fetch_ref(target, &base).await?;
             return Ok(());
         }
         if self.ticket.integration.is_some() {
@@ -1208,8 +1209,8 @@ impl Job<'_> {
         // it targets its parent's branch, or its integration branch, so that
         // its diff shows only its own commits. One that takes over a pull
         // request targets the same branch as that one, which is upstream.
-        let keeps_base = t.origin == crate::ticket::Origin::Adopted
-            || (t.is_stacked() && self.project.fork.is_none());
+        let keeps_base =
+            t.origin == Origin::Adopted || (t.is_stacked() && self.project.fork.is_none());
         let base = if keeps_base { t.base.clone() } else { None };
         let worktree = self.worktree()?;
         let (log, _) = self

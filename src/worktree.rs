@@ -20,9 +20,14 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(600);
 pub const PUSH_REMOTE: &str = "origin";
 /// The remote pull requests go to, which ticket branches start from.
 pub const UPSTREAM_REMOTE: &str = "upstream";
-/// Where a worktree keeps the last known tip of a base branch other than the
-/// project's (`Workspace::keep_base`).
-pub const KEPT_BASE: &str = "refs/worktree/amaru-base";
+/// The ref with the last known tip of the upstream's `branch` for the adopted
+/// pull requests that have it as their base. Only the upstream's own branch is
+/// ever written there, unlike `origin/<branch>`, which every push and fetch of
+/// a head with the same name moves; and no fetch prunes it once the branch is
+/// deleted, unlike `upstream/<branch>`.
+pub fn kept_base(branch: &str) -> String {
+    format!("refs/amaru/base/{branch}")
+}
 /// The fork remote of clones made before `origin` was the fork.
 const OLD_FORK_REMOTE: &str = "fork";
 
@@ -171,10 +176,28 @@ impl Workspace {
         Ok(())
     }
 
-    /// Remember where `rev` is now in a ref of `worktree` alone, which goes
-    /// with it, for when the branch it names is deleted (`KEPT_BASE`).
-    pub async fn keep_base(&self, worktree: &Path, rev: &str) -> Result<()> {
-        git(worktree, &["update-ref", KEPT_BASE, rev]).await?;
+    /// Fetch `branch` of the upstream `repo` into its own ref (`kept_base`),
+    /// which is given back.
+    pub async fn fetch_base(&self, repo: &str, branch: &str) -> Result<String> {
+        let kept = kept_base(branch);
+        let refspec = format!("+refs/heads/{branch}:{kept}");
+        git(
+            &self.mirror(repo),
+            &["fetch", "--quiet", UPSTREAM_REMOTE, &refspec],
+        )
+        .await
+        .with_context(|| format!("{branch} not found on {repo}"))?;
+        Ok(kept)
+    }
+
+    /// Bring the kept ref of `branch` to what the clone of `repo` last saw of
+    /// it. No fetch; nothing happens when the branch is gone already.
+    pub async fn keep_base(&self, repo: &str, branch: &str) -> Result<()> {
+        let mirror = self.mirror(repo);
+        let seen = format!("refs/remotes/{UPSTREAM_REMOTE}/{branch}");
+        if self.resolve(&mirror, &seen).await.is_ok() {
+            git(&mirror, &["update-ref", &kept_base(branch), &seen]).await?;
+        }
         Ok(())
     }
 

@@ -43,7 +43,7 @@ pub(super) fn stackable_parents(
 
 /// The repository the ticket's branches, and so its parents' and its
 /// integration branch, are pushed to: the project's push repository. Not for
-/// an adopted pull request (`stack_target`), which never has an integration
+/// an adopted pull request (`fetch_parent`), which never has an integration
 /// branch.
 fn project_target(project: &ProjectSettings) -> Target {
     Target {
@@ -52,15 +52,23 @@ fn project_target(project: &ProjectSettings) -> Target {
     }
 }
 
-/// Where the parent's branch of a stacked `ticket` is: the base of an adopted
-/// pull request is a branch of the upstream itself, that of the others is one
-/// the daemon pushed.
-pub(super) fn stack_target(project: &ProjectSettings, ticket: &Ticket) -> Target {
-    let mut target = project_target(project);
+/// Fetch the branch of a parent of the stacked `ticket` and give back the ref
+/// to read it by. The base of an adopted pull request is a branch of the
+/// upstream itself; that of the others is one the daemon pushed. Not from the
+/// shared clone's `origin`, which a babysit may point at a contributor's
+/// repository.
+pub(super) async fn fetch_parent(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &Ticket,
+    branch: &str,
+) -> Result<String> {
     if ticket.origin == Origin::Adopted {
-        target.fork = None;
+        svc.workspace.fetch_base(&project.repo, branch).await
+    } else {
+        let target = project_target(project);
+        svc.workspace.fetch_ref(&target, branch).await
     }
-    target
 }
 
 /// Fetch each of `branches` from the push repository and return their tips

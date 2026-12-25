@@ -816,14 +816,26 @@ impl Ticket {
     /// stacked ticket reads its parent, or its integration branch, through
     /// `origin/<branch>` (the remote-tracking ref kept by
     /// `Workspace::fetch_ref`), never the local `refs/heads/<branch>`, which
-    /// belongs to the parent's own job.
-    pub fn base_ref(&self) -> Option<String> {
+    /// belongs to the parent's own job. An adopted one reads a base other than
+    /// `project_base` through a ref nothing else writes
+    /// (`Workspace::fetch_base`).
+    pub fn base_ref(&self, project_base: &str) -> Option<String> {
         let base = self.base.as_deref()?;
-        Some(if self.is_stacked() {
+        Some(if self.foreign_base(project_base).is_some() {
+            crate::worktree::kept_base(base)
+        } else if self.is_stacked() {
             format!("origin/{base}")
         } else {
             format!("upstream/{base}")
         })
+    }
+
+    /// The base of an adopted pull request when it is not `project_base`: a
+    /// branch of the upstream that a person can rewrite or delete.
+    pub fn foreign_base(&self, project_base: &str) -> Option<&str> {
+        self.base
+            .as_deref()
+            .filter(|b| self.origin == Origin::Adopted && *b != project_base)
     }
 
     /// Whether the branch is stacked on other tickets' branches.
@@ -988,17 +1000,24 @@ mod tests {
         assert_eq!(slug("???"), "work");
         let mut t = Ticket::new(1, "me/a".into(), 1, "t".into(), Origin::Manual);
         t.base = Some("main".into());
-        assert_eq!(t.base_ref().as_deref(), Some("upstream/main"));
+        assert_eq!(t.base_ref("main").as_deref(), Some("upstream/main"));
         t.stacked_on = vec![3];
         t.base = Some("amaru/3-x".into());
-        assert_eq!(t.base_ref().as_deref(), Some("origin/amaru/3-x"));
+        assert_eq!(t.base_ref("main").as_deref(), Some("origin/amaru/3-x"));
         assert_eq!(t.parent_branches(), ["amaru/3-x"]);
         assert!(!t.on_integration());
         t.branch = Some("amaru/1-t".into());
         t.base = t.integration_branch();
         assert_eq!(t.base.as_deref(), Some("amaru/1-t-base"));
         assert!(t.on_integration());
-        assert_eq!(t.base_ref().as_deref(), Some("origin/amaru/1-t-base"));
+        assert_eq!(t.base_ref("main").as_deref(), Some("origin/amaru/1-t-base"));
+        t.origin = Origin::Adopted;
+        t.base = Some("feature".into());
+        let kept = Some("refs/amaru/base/feature");
+        assert_eq!(t.base_ref("main").as_deref(), kept);
+        t.stacked_on.clear();
+        assert_eq!(t.base_ref("main").as_deref(), kept);
+        assert_eq!(t.base_ref("feature").as_deref(), Some("upstream/feature"));
     }
 
     #[test]

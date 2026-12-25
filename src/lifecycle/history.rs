@@ -3,7 +3,7 @@
 //! done. The daemon does what it can itself and gives the agent a turn for
 //! the rest; a person is the last resort.
 
-use super::{Job, blocked, stack::stack_target, turn::Session};
+use super::{Job, blocked, stack::fetch_parent, turn::Session};
 use crate::{settings::GuardInput, ticket::Owed};
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -118,16 +118,24 @@ impl Job<'_> {
 
     /// Fetch the ref the branch should sit on and return it: a stacked ticket's
     /// parent branch, or its integration branch, from the push repository
-    /// (read as `origin/<branch>`), or the project base from `upstream`.
+    /// (read as `origin/<branch>`), or the project base from `upstream`; for an
+    /// adopted pull request, its own base (`fetch_foreign_base`).
     async fn freshen_base(&self) -> Result<String> {
-        if self.ticket.is_stacked() {
+        if self
+            .ticket
+            .foreign_base(&self.project.base_branch)
+            .is_some()
+        {
+            self.ensure_remotes().await?;
+            self.fetch_foreign_base().await?;
+            self.base_ref()
+        } else if self.ticket.is_stacked() {
             let branch = self
                 .ticket
                 .base
                 .clone()
                 .context("stacked ticket has no base")?;
-            let target = stack_target(self.project, &self.ticket);
-            self.svc.workspace.fetch_ref(&target, &branch).await
+            fetch_parent(self.svc, self.project, &self.ticket, &branch).await
         } else {
             let base = self.base_ref()?;
             self.svc.workspace.sync(&self.target()).await?;
@@ -261,13 +269,12 @@ impl Job<'_> {
             .await
     }
 
-    /// Refresh the parent's `origin/<branch>` tracking ref before retargeting.
-    /// It survives the branch's deletion on merge, so the fork point stays the
+    /// Refresh the ref the parent's branch is read by before retargeting. It
+    /// survives the branch's deletion on merge, so the fork point stays the
     /// parent tip our commits sit on. A failed fetch is fine (the branch may be
     /// gone), but log it so a stale fork point has a visible cause.
     async fn refresh_base(&self, parent_branch: &str) {
-        let target = stack_target(self.project, &self.ticket);
-        if let Err(e) = self.svc.workspace.fetch_ref(&target, parent_branch).await {
+        if let Err(e) = fetch_parent(self.svc, self.project, &self.ticket, parent_branch).await {
             self.log(&format!(
                 "could not refresh base {parent_branch} before retarget: {e:#}"
             ));

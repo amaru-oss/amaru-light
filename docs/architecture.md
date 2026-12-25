@@ -430,9 +430,14 @@ two was adopted first. The ticket also follows a base that changes later,
 whether a person changed it or the forge did: each review poll compares the
 two with the read it does anyway, and each publish reads the pull request
 once more. The ticket then records the new base (`RETARGETED`) and rebases
-only the pull request's own commits onto it. Where they begin is still known
-when the old base was deleted: the worktree keeps its tip in a ref of its own
-(`Workspace::keep_base`). Once its parent merges, an
+only the pull request's own commits onto it. A base other than the project's
+is read through a ref of its own, `refs/amaru/base/<branch>`
+(`Workspace::fetch_base`): only the upstream's branch is ever written there,
+while `origin/<branch>` is also any head of that name in a contributor's fork,
+and it outlives the branch, so where the pull request's own commits begin is
+still known once the base was merged and deleted. A takeover follows the
+original's base until it has a pull request of its own. Once its parent
+merges, an
 adopted pull request goes to the branch the parent merged into, which can be
 a release branch rather than the project's base. A takeover's own pull
 request gets the same base, and the original's is never changed.

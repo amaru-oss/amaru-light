@@ -4,12 +4,12 @@
 //! the ticket is stacked on it (see `stack`), so its branch follows its
 //! parent's until that one merges.
 
-use super::{Job, Services, stack::stack_target};
+use super::{Job, Services};
 use crate::{
     forge::PullRequest,
     settings::ProjectSettings,
     ticket::{Origin, Ticket},
-    worktree::KEPT_BASE,
+    worktree::kept_base,
 };
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -24,7 +24,9 @@ struct Base {
 
 /// The base `ticket` has to move to so that it matches `pr`; None when it is
 /// there already. One that is not known, or that Amaru itself is changing
-/// (`Ticket::retarget_pending`), is left alone.
+/// (`Ticket::retarget_pending`), is left alone. A takeover follows the pull
+/// request it replaces until it has its own, but not to the branch of a ticket
+/// that merged, such as the parent it left already.
 fn wanted(
     svc: &Services,
     project: &ProjectSettings,
@@ -38,6 +40,11 @@ fn wanted(
         return Ok(None);
     }
     let branch = pr.base_ref.clone();
+    let same = ticket.base.as_ref() == Some(&branch);
+    let replaced = ticket.impl_data().and_then(|d| d.supersedes);
+    if !same && replaced == Some(pr.number) && svc.store.branch_done(&project.repo, &branch)? {
+        return Ok(None);
+    }
     let parent = if branch == project.base_branch {
         None
     } else {
@@ -49,7 +56,6 @@ fn wanted(
     };
     // A parent the ticket has is not taken from it here: one that merged is
     // dropped by the rebase, which needs to know it.
-    let same = ticket.base.as_ref() == Some(&branch);
     let settled = same && (parent.is_none() || ticket.is_stacked());
     Ok((!settled).then_some(Base { branch, parent }))
 }
@@ -87,18 +93,21 @@ fn live_worktree(ticket: &Ticket) -> Option<PathBuf> {
 /// ticket last saw it: a person changed it, or GitHub did, as when the pull
 /// request below merged and its branch was deleted. Also stacks the ticket on
 /// one that was claimed after it. True when the branch has to be rebased,
-/// also when a restart came between recording that and doing it. The pull
-/// request that a takeover replaces is no longer followed: the one that Amaru
-/// opens is. Runs git, and no forge call.
+/// also when a restart came between recording that and doing it. Runs
+/// git, and no forge call.
 pub(super) async fn follow_base(
     svc: &Services,
     project: &ProjectSettings,
     ticket: &mut Ticket,
     pr: &PullRequest,
 ) -> Result<bool> {
-    let replaced = ticket.impl_data().and_then(|d| d.supersedes);
-    if ticket.origin != Origin::Adopted || replaced == Some(pr.number) {
+    if ticket.origin != Origin::Adopted {
         return Ok(false);
+    }
+    // The last tip seen of the base tells where the pull request's own commits
+    // begin when the branch is gone by the time the base changes.
+    if let Some(base) = ticket.foreign_base(&project.base_branch) {
+        svc.workspace.keep_base(&project.repo, base).await?;
     }
     if ticket.retarget_pending.is_some() && ticket.base.as_ref() == Some(&pr.base_ref) {
         // Someone else moved it where Amaru could not.
@@ -106,7 +115,6 @@ pub(super) async fn follow_base(
         svc.store.save(ticket)?;
     }
     let Some(base) = wanted(svc, project, ticket, pr)? else {
-        keep_base(svc, project, ticket).await?;
         return Ok(ticket.fork_point.is_some() && ticket.rebase_given_up_at.is_none());
     };
     let mut moved = Box::new(ticket.clone());
@@ -116,31 +124,36 @@ pub(super) async fn follow_base(
         // Its base is fetched when the worktree is made.
         None => false,
     };
+    record_move(svc, ticket, *moved, pr.number)?;
+    Ok(owed)
+}
+
+/// Save `moved`, which is `ticket` on the new base of pull request `number`.
+fn record_move(svc: &Services, ticket: &mut Ticket, mut moved: Ticket, number: u64) -> Result<()> {
     moved.rebase_turns = 0;
     moved.rebase_given_up_at = None;
     let event = json!({
         "from": ticket.base, "to": moved.base, "stacked_on": moved.stacked_on,
-        "because": format!("the base of pull request #{} changed", pr.number),
+        "because": format!("the base of pull request #{} changed", number),
     });
     svc.store.save(&mut moved)?;
     svc.store.event(moved.id, "RETARGETED", &event)?;
-    *ticket = *moved;
-    Ok(owed)
+    *ticket = moved;
+    Ok(())
 }
 
-/// Keep the tip of a base that is neither the project's nor a parent's: once
-/// its pull request merges, any fetch of the repository drops the branch, and
-/// with it where this one's own commits begin.
-async fn keep_base(svc: &Services, project: &ProjectSettings, ticket: &Ticket) -> Result<()> {
-    let own = ticket.is_stacked() || ticket.base.as_ref() == Some(&project.base_branch);
-    let Some(worktree) = live_worktree(ticket).filter(|_| !own) else {
-        return Ok(());
-    };
-    let base = ticket.base_ref().context("ticket has no base")?;
-    if svc.workspace.resolve(&worktree, &base).await.is_ok() {
-        svc.workspace.keep_base(&worktree, &base).await?;
+/// Record the branch that the merged `pr` of an adopted ticket went into, which
+/// a person can have changed since the last poll: the tickets stacked on this
+/// one go there too. The merge saves it.
+pub(super) fn take_landing(ticket: &mut Ticket, pr: &PullRequest) {
+    if ticket.origin != Origin::Adopted
+        || pr.base_ref.is_empty()
+        || ticket.base.as_ref() == Some(&pr.base_ref)
+    {
+        return;
     }
-    Ok(())
+    ticket.unstack();
+    ticket.base = Some(pr.base_ref.clone());
 }
 
 /// Fetch the base `moved` has, and keep where the branch left the base of
@@ -155,27 +168,25 @@ async fn settle_fork(
     worktree: &Path,
 ) -> Result<bool> {
     let ws = &svc.workspace;
-    let old_ref = before.base_ref().context("ticket has no base")?;
-    // Before the fetch, which drops a branch that is gone. When another fetch
-    // did already, the tip kept of it serves (`keep_base`); without one, a
-    // plain rebase has to do.
-    let mut old = ws.merge_base(worktree, "HEAD", &old_ref).await;
-    if old.is_err() {
-        old = ws.merge_base(worktree, "HEAD", KEPT_BASE).await;
-    }
+    let base_ref = |t: &Ticket| {
+        t.base_ref(&project.base_branch)
+            .context("ticket has no base")
+    };
+    // Before the fetch, which can move the same ref.
+    let old = ws.merge_base(worktree, "HEAD", &base_ref(before)?).await;
     let old = old
         .inspect_err(|e| {
+            let name = before.reference();
             crate::scheduler::log(&format!(
-                "{}: cannot tell where the branch left {old_ref}: {e:#}",
-                before.reference()
+                "{name}: cannot tell where the branch began: {e:#}"
             ));
         })
         .ok();
-    ws.fetch_upstream(&project.repo).await?;
-    if let Some(branch) = moved.base.as_ref().filter(|_| moved.is_stacked()) {
-        ws.fetch_ref(&stack_target(project, moved), branch).await?;
+    match moved.foreign_base(&project.base_branch) {
+        Some(branch) => drop(ws.fetch_base(&project.repo, branch).await?),
+        None => ws.fetch_upstream(&project.repo).await?,
     }
-    let new_ref = moved.base_ref().context("ticket has no base")?;
+    let new_ref = base_ref(moved)?;
     let new = ws.merge_base(worktree, "HEAD", &new_ref).await?;
     if let Some(old) = old
         && moved.fork_point.is_none()
@@ -216,6 +227,28 @@ impl Job<'_> {
             let files = self.svc.workspace.changed(&worktree, &base).await?;
             self.remember_files(&files);
         }
+        Ok(())
+    }
+
+    /// Fetch the base of an adopted pull request that is not the project's.
+    /// When that fails, the last tip seen of it has to do: the branch may have
+    /// been merged and deleted, and the next publish follows the pull request
+    /// to its new base.
+    pub(super) async fn fetch_foreign_base(&self) -> Result<()> {
+        let Some(base) = self.ticket.foreign_base(&self.project.base_branch) else {
+            return Ok(());
+        };
+        let ws = &self.svc.workspace;
+        let Err(e) = ws.fetch_base(&self.project.repo, base).await else {
+            return Ok(());
+        };
+        let mirror = ws.mirror(&self.project.repo);
+        if ws.resolve(&mirror, &kept_base(base)).await.is_err() {
+            return Err(e);
+        }
+        self.log(&format!(
+            "cannot fetch {base}, using what was seen last: {e:#}"
+        ));
         Ok(())
     }
 
