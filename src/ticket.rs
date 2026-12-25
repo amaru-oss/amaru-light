@@ -512,7 +512,7 @@ pub struct Ticket {
     pub stacked_on: Vec<u64>,
     /// The branches of the tickets in `stacked_on`, in the same order: the
     /// branch names the very ticket stacked on, which a DONE sibling for the
-    /// same issue does not (see `Store::branch_done`). Empty on rows saved
+    /// same issue does not (see `Store::merged_parent`). Empty on rows saved
     /// before it existed; [`Ticket::parent_branches`] then reads `base`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stacked_branches: Vec<String>,

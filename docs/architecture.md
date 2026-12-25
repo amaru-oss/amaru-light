@@ -432,7 +432,7 @@ two with the read it does anyway, and each publish reads the pull request
 once more. The ticket then records the new base (`RETARGETED`) and rebases
 only the pull request's own commits onto it. A base other than the project's
 is read through a ref of its own, `refs/amaru/base/<branch>`
-(`Workspace::fetch_base`): only the upstream's branch is ever written there,
+(`Workspace::fetch_base`, with the slashes of the name escaped): only the upstream's branch is ever written there,
 while `origin/<branch>` is also any head of that name in a contributor's fork,
 and it outlives the branch, so where the pull request's own commits begin is
 still known once the base was merged and deleted. A takeover follows the

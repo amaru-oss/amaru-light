@@ -25,8 +25,8 @@ struct Base {
 /// The base `ticket` has to move to so that it matches `pr`; None when it is
 /// there already. One that is not known, or that Amaru itself is changing
 /// (`Ticket::retarget_pending`), is left alone. A takeover follows the pull
-/// request it replaces until it has its own, but not to the branch of a ticket
-/// that merged, such as the parent it left already.
+/// request it replaces until it has its own, but not back to the branch of a
+/// merged parent, which it left already.
 fn wanted(
     svc: &Services,
     project: &ProjectSettings,
@@ -42,7 +42,7 @@ fn wanted(
     let branch = pr.base_ref.clone();
     let same = ticket.base.as_ref() == Some(&branch);
     let replaced = ticket.impl_data().and_then(|d| d.supersedes);
-    if !same && replaced == Some(pr.number) && svc.store.branch_done(&project.repo, &branch)? {
+    if !same && replaced == Some(pr.number) && left_merged_parent(svc, ticket, &branch)? {
         return Ok(None);
     }
     let parent = if branch == project.base_branch {
@@ -58,6 +58,13 @@ fn wanted(
     // dropped by the rebase, which needs to know it.
     let settled = same && (parent.is_none() || ticket.is_stacked());
     Ok((!settled).then_some(Base { branch, parent }))
+}
+
+/// Whether the ticket's last change of base took it off `branch` because the
+/// parent there merged.
+fn left_merged_parent(svc: &Services, ticket: &Ticket, branch: &str) -> Result<bool> {
+    let last = svc.store.last_event(ticket.id, "RETARGETED")?;
+    Ok(last.is_some_and(|e| e.payload["merged"].is_array() && e.payload["from"] == branch))
 }
 
 fn sit_on(ticket: &mut Ticket, base: Base) {
@@ -261,25 +268,27 @@ impl Job<'_> {
             return Ok(project);
         }
         let (store, repo) = (&self.svc.store, &self.ticket.repo);
-        let mut branch = self.ticket.base.clone().unwrap_or_default();
+        let mut landing = None;
+        let mut below = self.ticket.clone();
         // The parent can have merged into its own parent, which merged since.
         // Only a recorded parent counts: any other branch, such as a release
         // branch, can outlive a merge.
         for _ in 0..MAX_DEPTH {
-            let Some(parent) = store.merged_owner(repo, &branch)? else {
+            let (Some(&number), Some(branch)) = (below.stacked_on.first(), &below.base) else {
+                break;
+            };
+            let Some(parent) = store.merged_parent(repo, number, branch)? else {
                 break;
             };
             // The branch the daemon built for several parents is not one to
             // stay on.
-            let Some(base) = parent.base.clone().filter(|_| !parent.on_integration()) else {
-                break;
-            };
-            if !parent.is_stacked() || !store.branch_done(repo, &base)? {
-                return Ok(base);
+            if parent.on_integration() {
+                return Ok(project);
             }
-            branch = base;
+            landing.clone_from(&parent.base);
+            below = parent;
         }
-        Ok(project)
+        Ok(landing.unwrap_or(project))
     }
 }
 

@@ -1161,6 +1161,8 @@ impl Job<'_> {
     /// committed, work on it, and on the latest base. True when the agent
     /// changed the branch on the way, so it goes through the checks first.
     async fn ready_to_push(&mut self) -> Result<bool> {
+        // First: the rebase onto a new base would abort what the agent left.
+        Box::pin(self.finish_unfinished()).await?;
         Box::pin(self.follow_pr_base()).await?;
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Complete the agent's changes")

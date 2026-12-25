@@ -202,7 +202,8 @@ impl Job<'_> {
             // owns the parent branch), not any DONE ticket for the parent's
             // issue: a merged "Part of" PR leaves a DONE sibling while the
             // issue is claimed again, and that must not count as it merging.
-            if self.svc.store.branch_done(&self.ticket.repo, &branch)? {
+            let (store, repo) = (&self.svc.store, &self.ticket.repo);
+            if store.merged_parent(repo, *number, &branch)?.is_some() {
                 merged.push(*number);
             } else {
                 numbers.push(*number);
@@ -301,7 +302,7 @@ impl Job<'_> {
         ));
         self.event(
             "RETARGETED",
-            &json!({ "from": old, "to": base, "because": because }),
+            &json!({ "from": old, "to": base, "merged": merged, "because": because }),
         )?;
         self.save()?;
         self.retarget_pr(&base).await?;
@@ -725,7 +726,7 @@ impl Job<'_> {
 
     /// A rebase or merge the agent left half done: the agent gets a turn to
     /// finish it, and the daemon aborts what is still unfinished after it.
-    async fn finish_unfinished(&mut self) -> Result<()> {
+    pub(super) async fn finish_unfinished(&mut self) -> Result<()> {
         let worktree = self.worktree()?;
         let Some(what) = self.svc.workspace.unfinished(&worktree).await? else {
             return Ok(());

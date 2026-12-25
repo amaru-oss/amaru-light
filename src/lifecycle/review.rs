@@ -551,14 +551,12 @@ async fn stacked_base_moved(
     project: &ProjectSettings,
     ticket: &Ticket,
 ) -> Result<bool> {
-    if !ticket.is_stacked() {
-        return Ok(false);
-    }
     let branches = ticket.parent_branches();
     // A parent this branch stacks on, identified by its branch rather than
     // any DONE ticket for the issue, has merged: republish so it drops it.
-    for branch in &branches {
-        if svc.store.branch_done(&ticket.repo, branch)? {
+    for (number, branch) in ticket.stacked_on.iter().zip(&branches) {
+        let merged = svc.store.merged_parent(&ticket.repo, *number, branch)?;
+        if merged.is_some() {
             return Ok(true);
         }
     }

@@ -5574,6 +5574,77 @@ async fn a_merged_release_branch_is_still_a_base() {
     assert_eq!(other.base.as_deref(), Some("release"));
 }
 
+/// The release branch merged once before. The second pull request from it is
+/// closed without a merge, which is not taken for the first one.
+#[tokio::test]
+async fn an_earlier_merge_of_a_branch_is_not_the_parents() {
+    let fake = Fake::new("").await;
+    let first = pull_request_into(&fake, "release", "main", "main").await;
+    let first = adopted(&fake, first, Babysit).await;
+    fake.forge.squash_merge_at(0).await;
+    poll_review(&fake.svc, first).await.unwrap();
+    contributor_commit(&fake, "release", "next.txt", "next\n").await;
+    let second = opened(&fake, "release", "main", None);
+    let head = format!("refs/pull/{second}/head");
+    fake.upstream_git(&["update-ref", &head, "refs/heads/release"])
+        .await
+        .unwrap();
+    let second = adopted(&fake, second, Babysit).await;
+    let fix = pull_request_into(&fake, "fix", "release", "release").await;
+    let fix = adopted(&fake, fix, Babysit).await;
+    assert_eq!(fix.stacked_on, [second.number]);
+
+    fake.forge.state().pr_states[1].ending = crate::testing::Ending::Closed;
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Cancelled);
+    let fix = Box::pin(poll_review(&fake.svc, fix)).await.unwrap();
+    assert_eq!(fix.state, State::AwaitingReview);
+    assert_eq!(fix.base.as_deref(), Some("release"));
+    assert!(fake.forge.state().retargets.is_empty());
+}
+
+/// GitHub moves the original of a takeover to a release branch, which a ticket
+/// merged into main once.
+#[tokio::test]
+async fn a_takeover_follows_the_original_to_a_branch_that_merged_once() {
+    let fake = Fake::new("").await;
+    let sync = pull_request_into(&fake, "release", "main", "main").await;
+    let sync = adopted(&fake, sync, Babysit).await;
+    fake.forge.squash_merge_at(0).await;
+    poll_review(&fake.svc, sync).await.unwrap();
+    pull_request_into(&fake, "below", "release", "release").await;
+    let above = pull_request_into(&fake, "above", "below", "below").await;
+    let url = format!("https://github.com/me/app/pull/{above}");
+    let ticket = claim_adopted(&fake, &url, Takeover).await;
+    let ticket = stop_at(&fake, ticket, "publish").await;
+    base_goes_away(&fake, "below", 1, above).await;
+    fake.forge.state().prs[2].base = "release".into();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(fake.forge.state().prs.last().unwrap().base, "release");
+}
+
+/// The base changes while the agent's merge is not finished: the agent is told,
+/// before a rebase takes the merge away.
+#[tokio::test]
+async fn an_unfinished_merge_is_seen_before_the_base_is_followed() {
+    let fake = Fake::new("").await;
+    pull_request_into(&fake, "below", "main", "main").await;
+    let above = pull_request_into(&fake, "above", "below", "below").await;
+    let url = format!("https://github.com/me/app/pull/{above}");
+    let ticket = claim_adopted(&fake, &url, Takeover).await;
+    let ticket = stop_at(&fake, ticket, "publish").await;
+    let tip = contributor_commit(&fake, "side", "side.txt", "side\n").await;
+    fake.svc.workspace.fetch_upstream("me/app").await.unwrap();
+    let worktree = ticket.worktree.clone().unwrap();
+    run_git(&worktree, &["merge", "--no-ff", "--no-commit", &tip]).await;
+    base_goes_away(&fake, "below", 0, above).await;
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let told = |p: &String| p.contains("you left a merge unfinished");
+    assert!(fake.prompts().iter().any(told));
+}
+
 #[tokio::test]
 async fn stacks_on_a_pull_request_adopted_later() {
     let fake = Fake::new("").await;

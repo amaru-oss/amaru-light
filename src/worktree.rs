@@ -24,9 +24,11 @@ pub const UPSTREAM_REMOTE: &str = "upstream";
 /// pull requests that have it as their base. Only the upstream's own branch is
 /// ever written there, unlike `origin/<branch>`, which every push and fetch of
 /// a head with the same name moves; and no fetch prunes it once the branch is
-/// deleted, unlike `upstream/<branch>`.
+/// deleted, unlike `upstream/<branch>`. The name has no slash, as Git cannot
+/// hold a ref for `feature` next to one for a later `feature/x`.
 pub fn kept_base(branch: &str) -> String {
-    format!("refs/amaru/base/{branch}")
+    let name = branch.replace('%', "%25").replace('/', "%2F");
+    format!("refs/amaru/base/{name}")
 }
 /// The fork remote of clones made before `origin` was the fork.
 const OLD_FORK_REMOTE: &str = "fork";
@@ -176,29 +178,27 @@ impl Workspace {
         Ok(())
     }
 
-    /// Fetch `branch` of the upstream `repo` into its own ref (`kept_base`),
-    /// which is given back.
+    /// Fetch the branches of the upstream `repo` and bring the ref of its own
+    /// that `branch` has (`kept_base`) up to date, which is given back. An
+    /// error when the branch is gone.
     pub async fn fetch_base(&self, repo: &str, branch: &str) -> Result<String> {
-        let kept = kept_base(branch);
-        let refspec = format!("+refs/heads/{branch}:{kept}");
-        git(
-            &self.mirror(repo),
-            &["fetch", "--quiet", UPSTREAM_REMOTE, &refspec],
-        )
-        .await
-        .with_context(|| format!("{branch} not found on {repo}"))?;
-        Ok(kept)
+        self.fetch_upstream(repo).await?;
+        if !self.keep_base(repo, branch).await? {
+            bail!("{branch} not found on {repo}");
+        }
+        Ok(kept_base(branch))
     }
 
     /// Bring the kept ref of `branch` to what the clone of `repo` last saw of
-    /// it. No fetch; nothing happens when the branch is gone already.
-    pub async fn keep_base(&self, repo: &str, branch: &str) -> Result<()> {
+    /// it. No fetch; false, and the ref stays, when the branch is gone.
+    pub async fn keep_base(&self, repo: &str, branch: &str) -> Result<bool> {
         let mirror = self.mirror(repo);
         let seen = format!("refs/remotes/{UPSTREAM_REMOTE}/{branch}");
-        if self.resolve(&mirror, &seen).await.is_ok() {
-            git(&mirror, &["update-ref", &kept_base(branch), &seen]).await?;
+        if self.resolve(&mirror, &seen).await.is_err() {
+            return Ok(false);
         }
-        Ok(())
+        git(&mirror, &["update-ref", &kept_base(branch), &seen]).await?;
+        Ok(true)
     }
 
     /// Make sure the clone, and `worktree` when given, push to `origin` (the
