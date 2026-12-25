@@ -101,6 +101,9 @@ pub struct PullRequest {
     /// The repository the head branch lives on (`owner/name`).
     #[serde(default)]
     pub head_repo: String,
+    /// The branch the pull request merges into. Empty when not known.
+    #[serde(default)]
+    pub base_ref: String,
     /// Whether repo maintainers can push to the PR's head branch.
     #[serde(default)]
     pub maintainer_can_modify: bool,

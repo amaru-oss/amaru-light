@@ -11,7 +11,7 @@ use super::{Job, Services, blocked};
 use crate::{
     forge::Target,
     settings::ProjectSettings,
-    ticket::{BranchName, Integration, StackConflict, Ticket},
+    ticket::{BranchName, Integration, Origin, StackConflict, Ticket},
     worktree::Merged,
 };
 use anyhow::Result;
@@ -42,12 +42,32 @@ pub(super) fn stackable_parents(
 }
 
 /// The repository the ticket's branches, and so its parents' and its
-/// integration branch, are pushed to. A stacked ticket is never adopted, so
-/// it is the project's push repository.
+/// integration branch, are pushed to: the project's push repository. Not for
+/// an adopted pull request (`fetch_parent`), which never has an integration
+/// branch.
 fn project_target(project: &ProjectSettings) -> Target {
     Target {
         upstream: project.repo.clone(),
         fork: project.fork.clone(),
+    }
+}
+
+/// Fetch the branch of a parent of the stacked `ticket` and give back the ref
+/// to read it by. The base of an adopted pull request is a branch of the
+/// upstream itself; that of the others is one the daemon pushed. Not from the
+/// shared clone's `origin`, which a babysit may point at a contributor's
+/// repository.
+pub(super) async fn fetch_parent(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &Ticket,
+    branch: &str,
+) -> Result<String> {
+    if ticket.origin == Origin::Adopted {
+        svc.workspace.fetch_base(&project.repo, branch).await
+    } else {
+        let target = project_target(project);
+        svc.workspace.fetch_ref(&target, branch).await
     }
 }
 
@@ -338,11 +358,14 @@ impl Job<'_> {
 
     /// The pull request still has `old` as its base on the forge until the
     /// retarget goes through (`Ticket::retarget_pending`), so that branch
-    /// stays on the remote. None when there is no pull request to move, or
-    /// in a fork project, whose pull requests already target the base.
+    /// stays on the remote. None when there is no pull request to move: none
+    /// yet, only the one a takeover replaces, or in a fork project one that
+    /// targets the base already, as all but an adopted one do.
     pub(super) fn pending_retarget(&self, old: Option<String>) -> Option<Box<BranchName>> {
-        old.filter(|_| self.ticket.pr_number.is_some() && self.project.fork.is_none())
-            .map(BranchName::boxed)
+        let t = &self.ticket;
+        let own = t.pr_number.is_some() && t.pr_number != t.impl_data().and_then(|d| d.supersedes);
+        let on_parent = self.project.fork.is_none() || t.origin == Origin::Adopted;
+        old.filter(|_| own && on_parent).map(BranchName::boxed)
     }
 
     /// The forge refused to retarget the pull request when the last parent

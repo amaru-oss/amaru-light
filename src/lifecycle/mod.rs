@@ -10,6 +10,7 @@ mod history;
 mod mcp;
 mod opinion;
 mod plan;
+mod pr_base;
 mod pr_review;
 mod profile;
 mod resolve;
@@ -593,7 +594,9 @@ impl<'a> Job<'a> {
     }
 
     fn base_ref(&self) -> Result<String> {
-        self.ticket.base_ref().context("ticket has no base")
+        self.ticket
+            .base_ref(&self.project.base_branch)
+            .context("ticket has no base")
     }
 
     /// The branch name on the remote: the PR's head ref for adopted tickets,

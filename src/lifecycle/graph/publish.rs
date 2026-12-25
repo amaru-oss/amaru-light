@@ -75,7 +75,10 @@ fn runs_again(graph: &Graph, node: &Node, ticket: &Ticket) -> Result<()> {
 /// The branch has work on it. Without any, the stopped step would count as done
 /// and unblocking the ticket could never give the agent another turn at it.
 async fn check_work(svc: &Services, ticket: &Ticket) -> Result<()> {
-    let (Some(worktree), Some(base)) = (&ticket.worktree, ticket.base_ref()) else {
+    let project = svc.settings.project(&ticket.repo);
+    let project = project.context("unknown project")?;
+    let base = ticket.base_ref(&project.base_branch);
+    let (Some(worktree), Some(base)) = (&ticket.worktree, base) else {
         return Ok(());
     };
     if ticket.pr_number.is_some() || !worktree.exists() {

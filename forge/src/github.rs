@@ -200,6 +200,7 @@ fn to_pr(raw: &Value) -> Result<PullRequest> {
         review_comments: raw["review_comments"].as_u64().unwrap_or(0),
         head_ref: text(&raw["head"]["ref"]),
         head_repo: text(&raw["head"]["repo"]["full_name"]),
+        base_ref: text(&raw["base"]["ref"]),
         maintainer_can_modify: raw["maintainer_can_modify"] == true,
         mergeable: raw["mergeable"].as_bool(),
     })

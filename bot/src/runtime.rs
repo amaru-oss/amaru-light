@@ -12,6 +12,15 @@ pub const PORT_LABEL: &str = "amaru-bot.port";
 /// Container and volume names are this prefix and the bot's name.
 pub const PREFIX: &str = "amaru-light-";
 
+/// A container of a bot, as the runtime describes it.
+pub struct Container {
+    /// running, exited, ...
+    pub state: String,
+    /// The host port, from its label; `None` when amaru-bot did not start it.
+    pub port: Option<u16>,
+    pub image: String,
+}
+
 #[derive(Clone)]
 pub struct Runtime {
     program: String,
@@ -129,22 +138,51 @@ impl Runtime {
             .map(str::to_string)
     }
 
-    /// The bots with a container, running ones only unless `all`.
-    pub fn bots(&self, all: bool) -> Vec<String> {
+    /// What the list shows of a container, read in one call so that a
+    /// container that goes away meanwhile is not half there. `None`
+    /// without the container.
+    pub fn container(&self, name: &str) -> Option<Container> {
+        let format = format!(
+            "{{{{.State.Status}}}}|{{{{index .Config.Labels \"{PORT_LABEL}\"}}}}|{{{{.Config.Image}}}}"
+        );
+        let text = self.inspect(name, &format)?;
+        let mut fields = text.splitn(3, '|');
+        Some(Container {
+            state: fields.next()?.to_string(),
+            port: fields.next()?.parse().ok(),
+            image: fields.next()?.to_string(),
+        })
+    }
+
+    /// The bots with a container, running ones only unless `all`. Fails when
+    /// the runtime does, rather than report that there are none.
+    pub fn bots(&self, all: bool) -> Result<Vec<String>> {
         let filter = format!("label={BOT_LABEL}");
         let mut args = vec!["ps", "--filter", &filter, "--format", "{{.Names}}"];
         if all {
             args.insert(1, "-a");
         }
-        let mut bots: Vec<String> = self
-            .output(args)
-            .unwrap_or_default()
+        let output = self
+            .command()
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("cannot run {}", self.program))?;
+        if !output.status.success() {
+            let error = String::from_utf8_lossy(&output.stderr);
+            bail!(
+                "{} cannot list its containers: {}",
+                self.program,
+                error.trim()
+            );
+        }
+        let mut bots: Vec<String> = String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter_map(|n| n.trim().strip_prefix(PREFIX).map(str::to_string))
             .collect();
         bots.sort();
         bots.dedup();
-        bots
+        Ok(bots)
     }
 }
 

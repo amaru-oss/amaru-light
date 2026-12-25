@@ -3,7 +3,7 @@
 //! done. The daemon does what it can itself and gives the agent a turn for
 //! the rest; a person is the last resort.
 
-use super::{Job, blocked, turn::Session};
+use super::{Job, blocked, stack::fetch_parent, turn::Session};
 use crate::{settings::GuardInput, ticket::Owed};
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -118,15 +118,24 @@ impl Job<'_> {
 
     /// Fetch the ref the branch should sit on and return it: a stacked ticket's
     /// parent branch, or its integration branch, from the push repository
-    /// (read as `origin/<branch>`), or the project base from `upstream`.
+    /// (read as `origin/<branch>`), or the project base from `upstream`; for an
+    /// adopted pull request, its own base (`fetch_foreign_base`).
     async fn freshen_base(&self) -> Result<String> {
-        if self.ticket.is_stacked() {
+        if self
+            .ticket
+            .foreign_base(&self.project.base_branch)
+            .is_some()
+        {
+            self.ensure_remotes().await?;
+            self.fetch_foreign_base().await?;
+            self.base_ref()
+        } else if self.ticket.is_stacked() {
             let branch = self
                 .ticket
                 .base
                 .clone()
                 .context("stacked ticket has no base")?;
-            self.svc.workspace.fetch_ref(&self.target(), &branch).await
+            fetch_parent(self.svc, self.project, &self.ticket, &branch).await
         } else {
             let base = self.base_ref()?;
             self.svc.workspace.sync(&self.target()).await?;
@@ -193,7 +202,8 @@ impl Job<'_> {
             // owns the parent branch), not any DONE ticket for the parent's
             // issue: a merged "Part of" PR leaves a DONE sibling while the
             // issue is claimed again, and that must not count as it merging.
-            if self.svc.store.branch_done(&self.ticket.repo, &branch)? {
+            let (store, repo) = (&self.svc.store, &self.ticket.repo);
+            if store.merged_parent(repo, *number, &branch)?.is_some() {
                 merged.push(*number);
             } else {
                 numbers.push(*number);
@@ -260,25 +270,24 @@ impl Job<'_> {
             .await
     }
 
-    /// Refresh the parent's `origin/<branch>` tracking ref before retargeting.
-    /// It survives the branch's deletion on merge, so the fork point stays the
+    /// Refresh the ref the parent's branch is read by before retargeting. It
+    /// survives the branch's deletion on merge, so the fork point stays the
     /// parent tip our commits sit on. A failed fetch is fine (the branch may be
     /// gone), but log it so a stale fork point has a visible cause.
     async fn refresh_base(&self, parent_branch: &str) {
-        let target = self.target();
-        if let Err(e) = self.svc.workspace.fetch_ref(&target, parent_branch).await {
+        if let Err(e) = fetch_parent(self.svc, self.project, &self.ticket, parent_branch).await {
             self.log(&format!(
                 "could not refresh base {parent_branch} before retarget: {e:#}"
             ));
         }
     }
 
-    /// Point the ticket at the project's base branch, keeping `fork` as the
+    /// Point the ticket at the base its parents merged into, keeping `fork` as the
     /// point its own commits sit on for the `--onto` rebase, then move the
     /// pull request's base to match. True when the pull request no longer
     /// targets the old base.
     async fn record_retarget(&mut self, merged: &[u64], fork: String) -> Result<bool> {
-        let base = self.project.base_branch.clone();
+        let base = self.landing_base()?;
         let old = self.ticket.base.replace(base.clone());
         self.ticket.unstack();
         self.ticket.rebase_turns = 0;
@@ -293,7 +302,7 @@ impl Job<'_> {
         ));
         self.event(
             "RETARGETED",
-            &json!({ "from": old, "to": base, "because": because }),
+            &json!({ "from": old, "to": base, "merged": merged, "because": because }),
         )?;
         self.save()?;
         self.retarget_pr(&base).await?;
@@ -363,8 +372,8 @@ impl Job<'_> {
     pub(super) async fn catch_up(&mut self, resolve: bool) -> Result<bool> {
         // A stacked ticket keeps itself on its parents with its own `--onto`
         // rebase (`freshen`); its branch is the daemon's alone, so there is
-        // nothing of someone else's to take in.
-        if self.ticket.is_stacked() {
+        // nothing of someone else's to take in. Not so for a babysat one.
+        if self.ticket.stacked_on_own_branch() {
             return Ok(false);
         }
         self.ensure_remotes().await?;
@@ -717,7 +726,7 @@ impl Job<'_> {
 
     /// A rebase or merge the agent left half done: the agent gets a turn to
     /// finish it, and the daemon aborts what is still unfinished after it.
-    async fn finish_unfinished(&mut self) -> Result<()> {
+    pub(super) async fn finish_unfinished(&mut self) -> Result<()> {
         let worktree = self.worktree()?;
         let Some(what) = self.svc.workspace.unfinished(&worktree).await? else {
             return Ok(());

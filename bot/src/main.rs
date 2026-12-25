@@ -101,7 +101,17 @@ enum Command {
     Status { bot: Option<String> },
     /// Every known bot, its port and its state.
     #[command(visible_alias = "ls")]
-    List,
+    List {
+        /// Print a JSON array, for other programs.
+        ///
+        /// Each bot has name, state (running, exited, ... or stopped), port
+        /// (the host port kept for it, or null), url and image. url and image
+        /// are null without a container, and url also when amaru-bot did not
+        /// start the container. The host in url is the bind setting, so it
+        /// can be 0.0.0.0.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run `amaru -c /config/amaru.yaml <args>` in the bot (doctor, claim, ...).
     Amaru {
         bot: String,
@@ -144,7 +154,7 @@ fn dispatch(command: Command) -> Result<()> {
             let bot = bot.as_deref().map(Bot::new).transpose()?;
             commands::status(&mut ctx, bot.as_ref())
         }
-        Command::List => commands::list(&mut ctx),
+        Command::List { json } => commands::list(&mut ctx, json),
         Command::Amaru { bot, args } => commands::amaru(&mut ctx, &Bot::new(&bot)?, &args),
         Command::Forget { bot } => commands::forget(&mut ctx, &Bot::new(&bot)?),
         Command::Token { bot } => commands::token(&mut ctx, &Bot::new(&bot)?),

@@ -915,6 +915,7 @@ fn external_pr(number: u64) -> crate::forge::PullRequest {
         head_sha: "ext".into(),
         head_ref: String::new(),
         head_repo: String::new(),
+        base_ref: String::new(),
         maintainer_can_modify: false,
         mergeable: None,
         updated_at: String::new(),

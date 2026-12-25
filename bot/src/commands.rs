@@ -441,7 +441,7 @@ pub fn token(ctx: &mut Session, bot: &Bot) -> Result<()> {
 
 pub fn stop(ctx: &mut Session, bots: &[String], all: bool) -> Result<()> {
     let names = if all {
-        let running = ctx.runtime()?.bots(false);
+        let running = ctx.runtime()?.bots(false)?;
         if running.is_empty() {
             println!("No bot is running");
         }
@@ -544,7 +544,7 @@ pub fn status(ctx: &mut Session, bot: Option<&Bot>) -> Result<()> {
     if let Some(bot) = bot {
         return status_of(ctx, bot);
     }
-    let running = ctx.runtime()?.bots(false);
+    let running = ctx.runtime()?.bots(false)?;
     if running.is_empty() {
         println!("No bot is running");
         return Ok(());
@@ -600,28 +600,62 @@ fn print_stopped(ctx: &Session, bot: &Bot) {
     println!("image:     {image}");
 }
 
-pub fn list(ctx: &mut Session) -> Result<()> {
-    let ports = ctx.ports();
-    let mut bots: Vec<String> = ports.entries().into_iter().map(|(b, _)| b).collect();
-    bots.extend(ctx.runtime()?.bots(true));
-    bots.sort();
-    bots.dedup();
+/// Every bot with a recorded port or a container.
+fn known_bots(ctx: &mut Session) -> Result<Vec<Bot>> {
+    let mut names: Vec<String> = ctx.ports().entries().into_iter().map(|(b, _)| b).collect();
+    names.extend(ctx.runtime()?.bots(true)?);
+    names.sort();
+    names.dedup();
+    Ok(names
+        .iter()
+        .filter_map(|name| Bot::new(name).ok())
+        .collect())
+}
+
+pub fn list(ctx: &mut Session, json: bool) -> Result<()> {
+    let bots = known_bots(ctx)?;
+    if json {
+        return list_json(ctx, &bots);
+    }
     if bots.is_empty() {
         println!("No bot is known yet; start one with: amaru-bot run <bot>");
         return Ok(());
     }
+    let ports = ctx.ports();
     println!("{:<32} {:<6} STATE", "BOT", "PORT");
-    for name in bots {
-        let Ok(bot) = Bot::new(&name) else { continue };
-        let state = ctx.runtime()?.state(&bot.container);
+    for bot in bots {
+        let container = ctx.runtime()?.container(&bot.container);
         let port = ports
-            .port_of(&name)
+            .port_of(&bot.name)
             .map_or("-".to_string(), |p| p.to_string());
         println!(
-            "{name:<32} {port:<6} {}",
-            state.as_deref().unwrap_or("stopped")
+            "{:<32} {port:<6} {}",
+            bot.name,
+            container.map_or("stopped".to_string(), |c| c.state)
         );
     }
+    Ok(())
+}
+
+/// `list --json`: the list for programs. The port in `url` is the
+/// container's; its host is the `bind` setting, as in `status`.
+fn list_json(ctx: &mut Session, bots: &[Bot]) -> Result<()> {
+    let (runtime, ports, bind) = (ctx.runtime()?, ctx.ports(), ctx.bind());
+    let rows: Vec<serde_json::Value> = bots
+        .iter()
+        .map(|bot| {
+            let container = runtime.container(&bot.container);
+            let c = container.as_ref();
+            serde_json::json!({
+                "name": bot.name,
+                "state": c.map_or("stopped", |c| c.state.as_str()),
+                "port": ports.port_of(&bot.name),
+                "url": c.and_then(|c| c.port).map(|p| format!("http://{bind}:{p}")),
+                "image": c.map(|c| c.image.as_str()),
+            })
+        })
+        .collect();
+    println!("{}", serde_json::Value::from(rows));
     Ok(())
 }
 
