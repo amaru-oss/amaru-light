@@ -319,6 +319,30 @@ fn status_and_list_show_the_bots() {
     assert!(fake.ok(&["config"]).contains("\ngh_token:   set\n"));
 }
 
+#[test]
+fn list_json_gives_programs_the_address_and_the_image() {
+    let (fake, first, _held) = configured();
+    assert_eq!(fake.ok(&["list", "--json"]).trim(), "[]");
+    fake.ok(&["run", "midnight-saci"]);
+    fake.ok(&["run", "wanaku"]);
+    fake.ok(&["stop", "midnight-saci"]);
+    let list: serde_json::Value = serde_json::from_str(&fake.ok(&["list", "--json"])).unwrap();
+    let port = first + 2;
+    assert_eq!(
+        list,
+        serde_json::json!([
+            { "name": "midnight-saci", "state": "stopped", "port": first, "url": null, "image": null },
+            {
+                "name": "wanaku",
+                "state": "running",
+                "port": port,
+                "url": format!("http://127.0.0.1:{port}"),
+                "image": "localhost/amaru-light-wanaku:dev",
+            },
+        ])
+    );
+}
+
 /// A fake whose bot `saci` gets its GitHub token from a command.
 fn token_command() -> Fake {
     let fake = Fake::new(&["podman"]);

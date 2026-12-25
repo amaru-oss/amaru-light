@@ -38,6 +38,7 @@ dependencies = [
  "amaru-light",
  "anyhow",
  "clap",
+ "serde_json",
  "tempfile",
 ]
 
