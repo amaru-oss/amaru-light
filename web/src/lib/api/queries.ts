@@ -71,9 +71,11 @@ export const keys = {
   events: (id: number) => ['tickets', id, 'events'] as const,
   pending: (id: number) => ['tickets', id, 'pending'] as const,
   runtimes: ['runtimes'] as const,
+  installs: ['install'] as const,
   install: (name: string) => ['install', name] as const,
   accounts: ['accounts'] as const,
   accountStatus: (id: string) => ['account-status', id] as const,
+  logins: ['login'] as const,
   login: (id: string) => ['login', id] as const,
   roles: ['roles'] as const,
   role: (id: string) => ['roles', id] as const,
@@ -156,10 +158,54 @@ const TICKET_EVENTS_PER_PAGE = 200
 /** The most events the daemon sends at once (`MAX_EVENTS` in src/web/api.rs). */
 const MAX_EVENTS = 1_000
 
+/** By ticket, the first event of its log to read again. A new object for each
+ *  change, so that a load knows whether one came while it ran. */
+const changedLogs = new WeakMap<QueryClient, Map<number, { from: number }>>()
+
+const changedIn = (client: QueryClient) => {
+  const logs = changedLogs.get(client) ?? new Map<number, { from: number }>()
+  changedLogs.set(client, logs)
+  return logs
+}
+
+/** Have the next load of a ticket's log read the events from `from` on again:
+ *  they changed after the page may have loaded them. Those older than what
+ *  the page has come with an older page, if at all. */
+export function rereadEvents(client: QueryClient, id: number, from: number) {
+  const log = client.getQueryState<TicketEvents>(keys.events(id))
+  if (!log || from < (log.data?.events[0]?.id ?? 0)) return
+  const logs = changedIn(client)
+  logs.set(id, { from: Math.min(from, logs.get(id)?.from ?? from) })
+}
+
+/** Have each log read its last page again, when changes may have been missed. */
+export function rereadRecentEvents(client: QueryClient) {
+  for (const query of client.getQueryCache().findAll({ queryKey: keys.tickets })) {
+    const [, id, part] = query.queryKey
+    if (typeof id !== 'number' || part !== 'events') continue
+    const events = (query.state.data as TicketEvents | undefined)?.events
+    const first = events?.at(-TICKET_EVENTS_PER_PAGE) ?? events?.[0]
+    if (first) rereadEvents(client, id, first.id)
+  }
+}
+
+/** Every event of a ticket after the event `last`. */
+async function eventsAfter(id: number, last: number) {
+  const events: TicketEvents['events'] = []
+  for (;;) {
+    const after = events.at(-1)?.id ?? last
+    // oxlint-disable-next-line no-await-in-loop -- each page starts where the last one ended
+    const page = await api.get<TicketEvents>(`/api/tickets/${id}/events?after=${after}`)
+    events.push(...page.events)
+    if (page.events.length < MAX_EVENTS) return events
+  }
+}
+
 /**
  * The ticket's event log, loaded newest-first with pagination.
  * Initial load fetches the last {@link TICKET_EVENTS_PER_PAGE} events;
- * each later one appends the new events via `after`.
+ * each later one adds the new events via `after`, and replaces those that
+ * {@link rereadEvents} named.
  * Use {@link loadOlderEvents} to prepend older pages on scroll.
  */
 export const eventsQuery = (client: QueryClient, id: number) =>
@@ -167,20 +213,28 @@ export const eventsQuery = (client: QueryClient, id: number) =>
     queryKey: keys.events(id),
     queryFn: async (): Promise<TicketEvents> => {
       const prev = client.getQueryData<TicketEvents>(keys.events(id))
+      const logs = changedIn(client)
+      const changed = logs.get(id)
+      // One that came while this load ran is left for the next.
+      const done = () => {
+        if (logs.get(id) === changed) logs.delete(id)
+      }
       if (!prev) {
-        return api.get<TicketEvents>(`/api/tickets/${id}/events?limit=${TICKET_EVENTS_PER_PAGE}`)
+        const page = await api.get<TicketEvents>(
+          `/api/tickets/${id}/events?limit=${TICKET_EVENTS_PER_PAGE}`,
+        )
+        done()
+        return page
       }
-      const added: TicketEvents['events'] = []
-      for (;;) {
-        const after = added.at(-1)?.id ?? prev.events.at(-1)?.id ?? 0
-        // oxlint-disable-next-line no-await-in-loop -- each page starts where the last one ended
-        const page = await api.get<TicketEvents>(`/api/tickets/${id}/events?after=${after}`)
-        added.push(...page.events)
-        if (page.events.length < MAX_EVENTS) break
-      }
+      const oldest = prev.events[0]?.id ?? 0
+      const newest = prev.events.at(-1)?.id ?? 0
+      const from = Math.max(changed?.from ?? Infinity, oldest)
+      const read = await eventsAfter(id, Math.min(from - 1, newest))
+      done()
       const latest = client.getQueryData<TicketEvents>(keys.events(id)) ?? prev
-      if (!added.length) return latest
-      return { ...latest, events: [...latest.events, ...added] }
+      const first = read[0]
+      if (!first) return latest
+      return { ...latest, events: [...latest.events.filter((e) => e.id < first.id), ...read] }
     },
   })
 
@@ -188,7 +242,7 @@ export async function loadOlderEvents(client: QueryClient, id: number): Promise<
   const data = client.getQueryData<TicketEvents>(keys.events(id))
   const oldest = data?.events[0]
   if (!data?.has_more || !oldest) return
-  await client.cancelQueries({ queryKey: keys.events(id) })
+  // A load of newer events goes on: it adds them to what is there when it ends.
   const page = await api.get<TicketEvents>(
     `/api/tickets/${id}/events?before=${oldest.id}&limit=${TICKET_EVENTS_PER_PAGE}`,
   )

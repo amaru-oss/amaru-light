@@ -7,14 +7,15 @@
 
 use super::{Result, Store};
 use crate::changes::{Changes, Config, Notice};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, hooks::Action};
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 
-/// The table and rowid of the rows written since the last notices.
-type Rows = BTreeSet<(String, i64)>;
+/// The table and rowid of the rows written since the last notices, and
+/// whether the row was there before.
+type Rows = BTreeMap<(String, i64), bool>;
 
 /// What the store tells the pages, and how it learns of it.
 #[derive(Debug, Default)]
@@ -31,8 +32,11 @@ impl Teller {
         let teller = Self::default();
         *crate::scheduler::lock(&teller.version) = data_version(conn)?;
         let written = Arc::clone(&teller.written);
-        conn.update_hook(Some(move |_, _: &str, table: &str, row| {
-            crate::scheduler::lock(&written).insert((table.to_owned(), row));
+        conn.update_hook(Some(move |action, _: &str, table: &str, row| {
+            // The first write says: a new row may be updated before it is told.
+            crate::scheduler::lock(&written)
+                .entry((table.to_owned(), row))
+                .or_insert(action != Action::SQLITE_INSERT);
         }))?;
         Ok(teller)
     }
@@ -44,8 +48,8 @@ impl Teller {
         }
         let rows = std::mem::take(&mut *crate::scheduler::lock(&self.written));
         let mut all = Vec::new();
-        for (table, row) in rows {
-            all.extend(notices(c, &table, row).unwrap_or_else(|e| {
+        for ((table, row), changed) in rows {
+            all.extend(notices(c, &table, row, changed).unwrap_or_else(|e| {
                 // The change itself is stored. The pages read everything again.
                 crate::scheduler::log(&format!("cannot tell a change of {table}: {e:#}"));
                 vec![Notice::Resync]
@@ -65,8 +69,8 @@ fn data_version(c: &Connection) -> Result<i64> {
 }
 
 /// What the row `row` of `table` means for the pages; nothing for a row they
-/// do not show, or one that is gone.
-fn notices(c: &Connection, table: &str, row: i64) -> Result<Vec<Notice>> {
+/// do not show, or one that is gone. `changed` when the row was there before.
+fn notices(c: &Connection, table: &str, row: i64, changed: bool) -> Result<Vec<Notice>> {
     if let Some(what) = config(table) {
         return Ok(vec![Notice::Config { what }]);
     }
@@ -77,7 +81,7 @@ fn notices(c: &Connection, table: &str, row: i64) -> Result<Vec<Notice>> {
             let ticket: Option<i64> = c.query_row(&sql, [row], |r| r.get(0)).optional()?;
             ticket.map(|id| Notice::Ticket { id }).into_iter().collect()
         }
-        "events" => event(c, row)?.into_iter().collect(),
+        "events" => event(c, row, changed)?.into_iter().collect(),
         "workflow_runs" | "step_runs" | "interventions" => run(c, table, row)?,
         "session_costs" => {
             let sql = "SELECT ticket_id FROM session_costs WHERE id = ?1";
@@ -113,12 +117,13 @@ fn config(table: &str) -> Option<Config> {
     })
 }
 
-fn event(c: &Connection, id: i64) -> Result<Option<Notice>> {
+fn event(c: &Connection, id: i64, changed: bool) -> Result<Option<Notice>> {
     let sql = "SELECT ticket_id, run_id, step_id FROM events WHERE id = ?1";
     let found = c.query_row(sql, [id], |r| {
         Ok(Notice::Events {
             ticket: r.get(0)?,
             last: id,
+            changed,
             run: r.get(1)?,
             step: r.get(2)?,
         })

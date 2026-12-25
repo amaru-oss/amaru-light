@@ -34,10 +34,14 @@ pub enum Notice {
         id: i64,
     },
     /// A ticket's event log, up to the event `last`; the run and step the
-    /// event belongs to, if any.
+    /// event belongs to, if any. With `changed`, `last` is an older event
+    /// that was written again, as a tool's when its output arrives: a page
+    /// that has it must read it once more.
     Events {
         ticket: i64,
         last: i64,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        changed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         run: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]

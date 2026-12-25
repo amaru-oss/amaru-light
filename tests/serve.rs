@@ -513,14 +513,15 @@ async fn told_in_order(world: &World, live: &Live, id: &Value) {
         })
         .await;
     let notices = live.notices();
-    let mut told = told_events(&notices, id);
-    // An event that got its result later is told twice.
-    let mut newest = 0;
-    told.retain(|last| {
-        let new = *last > newest;
-        newest = newest.max(*last);
-        new
-    });
+    // An event that got its result later is told again, as changed.
+    let (again, new): (Vec<_>, Vec<_>) = notices
+        .iter()
+        .cloned()
+        .partition(|(_, n)| n["changed"] == true);
+    let told = told_events(&new, id);
+    let again = told_events(&again, id);
+    assert!(!again.is_empty(), "a tool had its output");
+    assert!(again.iter().all(|id| told.contains(id)), "{again:?}");
     assert!(told.starts_with(&ids), "{told:?} {ids:?}");
     for kind in ["ticket", "run", "step"] {
         assert!(notices.iter().any(|(_, n)| n["kind"] == kind), "{kind}");

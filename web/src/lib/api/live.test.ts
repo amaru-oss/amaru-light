@@ -4,6 +4,7 @@ import type { Notice } from './notices'
 const openStream = vi.fn()
 const checkDaemon = vi.fn()
 vi.mock('./client', () => ({
+  daemonUp: { set: () => {} },
   openStream: (...args: unknown[]) => openStream(...args),
   checkDaemon: () => checkDaemon(),
   api: {},

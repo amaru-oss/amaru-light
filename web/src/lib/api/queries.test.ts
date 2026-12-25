@@ -10,8 +10,9 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 // Import after the mock is in place.
-const { eventsQuery, installQuery, loadOlderEvents, keys } = await import('./queries')
+const { eventsQuery, installQuery, loginQuery, loadOlderEvents, keys } = await import('./queries')
 const { liveStatus } = await import('./live')
+const { followStatus } = await import('./notices')
 
 const ev = (id: number) => ({ id, at: '2026-01-01T00:00:00Z', kind: 'STATE', payload: {} })
 
@@ -71,6 +72,28 @@ it('the output of a running command polls only while no notices come', async () 
   liveStatus.set('polling')
   const polling = await fetchesOver(installQuery('codex', running), 10_000)
   expect(polling.total).toBeGreaterThan(3)
+})
+
+it('a command that runs when the notices stop is polled until they come back', async () => {
+  const running = { running: true, output: '', exit: null, started_at: '' }
+  mockGet.mockResolvedValue(running)
+  liveStatus.set('live')
+  inTheBrowser()
+  vi.useFakeTimers()
+  const unfollow = followStatus(client)
+  const stop = new QueryObserver(client, loginQuery('a1', running)).subscribe(() => {})
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(mockGet).not.toHaveBeenCalled()
+  liveStatus.set('polling')
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(mockGet.mock.calls.length).toBeGreaterThan(3)
+  liveStatus.set('live')
+  await vi.advanceTimersByTimeAsync(2_000)
+  const before = mockGet.mock.calls.length
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(mockGet.mock.calls.length).toBe(before)
+  stop()
+  unfollow()
 })
 
 it('asks again until every event since the last seen one is there', async () => {

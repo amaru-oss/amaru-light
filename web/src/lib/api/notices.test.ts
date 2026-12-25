@@ -3,7 +3,7 @@ import type { QueryKey } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { pollAll, refresher, type Notice } from './notices'
 import { configKeys } from './config-queries'
-import { keys } from './queries'
+import { eventsQuery, keys } from './queries'
 import { wfKeys } from './workflow-queries'
 
 const defaultIsServer = environmentManager.isServer()
@@ -30,7 +30,8 @@ function show(
 
 /** The queries that load again after `notices`. */
 async function after(...notices: Notice[]) {
-  await vi.advanceTimersByTimeAsync(1_000)
+  // Longer than what is asked for least often waits.
+  await vi.advanceTimersByTimeAsync(2_500)
   fetched = []
   for (const notice of notices) refresh.add(notice)
   await vi.advanceTimersByTimeAsync(1_000)
@@ -51,6 +52,7 @@ afterEach(() => {
   for (const stop of stops) stop()
   client.clear()
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   environmentManager.setIsServer(() => defaultIsServer)
 })
 
@@ -125,6 +127,103 @@ it('follows the lists, the open step, the jobs and the commands', async () => {
 it('does not ask for events the page has', async () => {
   ticketPage()
   expect(await after({ kind: 'events', ticket: 4, last: 10 })).toEqual([])
+})
+
+it('reads an event again that changed after it was loaded, and no older ones', async () => {
+  const log = [1, 2, 3, 4].map((id) => ({ id, payload: {} as { output?: string } }))
+  const asked: string[] = []
+  vi.stubGlobal('fetch', async (path: string) => {
+    asked.push(path)
+    const { searchParams } = new URL(path, 'http://daemon')
+    const after = Number(searchParams.get('after') ?? 1)
+    return Response.json({ events: log.filter((e) => e.id > after), has_more: true })
+  })
+  const observer = new QueryObserver(client, { ...eventsQuery(client, 4), staleTime: Infinity })
+  stops.push(observer.subscribe(() => {}))
+  await vi.advanceTimersByTimeAsync(1_000)
+  const shown = () => observer.getCurrentResult().data?.events.map((e) => [e.id, e.payload])
+  expect(shown()).toEqual([
+    [2, {}],
+    [3, {}],
+    [4, {}],
+  ])
+  log[2]!.payload = { output: 'ok' }
+  log.push({ id: 5, payload: {} })
+  asked.length = 0
+  await after(
+    { kind: 'events', ticket: 4, last: 5 },
+    { kind: 'events', ticket: 4, last: 3, changed: true },
+  )
+  const now = [
+    [2, {}],
+    [3, { output: 'ok' }],
+    [4, {}],
+    [5, {}],
+  ]
+  expect(shown()).toEqual(now)
+  expect(asked).toEqual(['/api/tickets/4/events?after=2'])
+  // One the page does not show, and a repeated notice of a new one.
+  await after(
+    { kind: 'events', ticket: 4, last: 1, changed: true },
+    { kind: 'events', ticket: 4, last: 4 },
+  )
+  expect(asked).toHaveLength(1)
+  // A change alone, with nothing new.
+  log[2]!.payload = { output: 'more' }
+  await after({ kind: 'events', ticket: 4, last: 3, changed: true })
+  expect(shown()?.[1]).toEqual([3, { output: 'more' }])
+  // The change is read once; then only newer events are.
+  await after({ kind: 'events', ticket: 4, last: 6 })
+  expect(asked.at(-1)).toBe('/api/tickets/4/events?after=5')
+  // Changes may have been missed.
+  log[3]!.payload = { output: 'late' }
+  await after({ kind: 'resync' })
+  expect(shown()?.[2]).toEqual([4, { output: 'late' }])
+})
+
+it('an event that changes while the log loads is read again after', async () => {
+  const output = { output: 'ok' }
+  const answers: ((response: Response) => void)[] = []
+  const asked: string[] = []
+  vi.stubGlobal('fetch', (path: string) => {
+    asked.push(path)
+    return new Promise((resolve) => answers.push(resolve))
+  })
+  const page = (payload: unknown) =>
+    Response.json({ events: [{ id: 1, payload }], has_more: false })
+  const observer = new QueryObserver(client, { ...eventsQuery(client, 4), staleTime: Infinity })
+  stops.push(observer.subscribe(() => {}))
+  refresh.add({ kind: 'events', ticket: 4, last: 1, changed: true })
+  await vi.advanceTimersByTimeAsync(1_000)
+  answers[0]?.(page({}))
+  await vi.advanceTimersByTimeAsync(1_000)
+  answers[1]?.(page(output))
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(observer.getCurrentResult().data?.events).toEqual([{ id: 1, payload: output }])
+  expect(asked).toEqual(['/api/tickets/4/events?limit=200', '/api/tickets/4/events?after=0'])
+})
+
+it('a working agent reloads the activity and the open step at most every 2 s', async () => {
+  show('activity', keys.projectEvents('me/app'))
+  show('step', wfKeys.step(7, 3))
+  await vi.advanceTimersByTimeAsync(2_000)
+  fetched = []
+  const event = (last: number): Notice => ({ kind: 'events', ticket: 4, last, run: 7, step: 3 })
+  refresh.add(event(1))
+  await vi.advanceTimersByTimeAsync(200)
+  expect(fetched.toSorted()).toEqual(['activity', 'step'])
+  for (let i = 0; i < 100; i += 1) {
+    refresh.add(event(i + 2))
+    await vi.advanceTimersByTimeAsync(100)
+  }
+  const loads = fetched.filter((name) => name === 'step').length
+  expect(loads).toBeGreaterThanOrEqual(4)
+  expect(loads).toBeLessThanOrEqual(6)
+  // The last event is not left out.
+  fetched = []
+  refresh.add(event(200))
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(fetched.toSorted()).toEqual(['activity', 'step'])
 })
 
 it('a resync loads all that is shown once, but not what runs tools', async () => {

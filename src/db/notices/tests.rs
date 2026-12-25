@@ -41,6 +41,7 @@ async fn tells_of_a_ticket_and_its_events_once_they_are_saved() {
     let events = |last| Notice::Events {
         ticket: id,
         last,
+        changed: false,
         run: None,
         step: None,
     };
@@ -60,6 +61,41 @@ async fn tells_of_a_ticket_and_its_events_once_they_are_saved() {
         })
         .unwrap();
     assert_eq!(told(&mut reader).await, [events(3), row]);
+}
+
+/// The `last` and `changed` of the notices of events.
+async fn told_events(reader: &mut Reader) -> Vec<(i64, bool)> {
+    let told = told(reader).await.into_iter();
+    told.filter_map(|n| match n {
+        Notice::Events { last, changed, .. } => Some((last, changed)),
+        _ => None,
+    })
+    .collect()
+}
+
+/// A page that has the event must know that reading only newer ones is not
+/// enough.
+#[tokio::test]
+async fn tells_an_event_that_changed_from_a_new_one() {
+    let (_dir, store) = store();
+    let mut reader = store.changes().read(None);
+    let claimed = store.claim("me/app", 4, "Title", Origin::Manual);
+    let id = claimed.unwrap().unwrap().id;
+    let tool = |id| json!({"tool_use_id": id});
+    let output = json!({"output": "ok"});
+    store.event(id, "AGENT_TOOL", &tool("t1")).unwrap();
+    store.event(id, "NOTE", &json!({})).unwrap();
+    assert!(store.patch_tool_event(id, Some("t1"), &output).unwrap());
+    let expected = [(1, false), (2, false), (3, false), (2, true)];
+    assert_eq!(told_events(&mut reader).await, expected);
+    // Added and changed before it was told: no page has the older one.
+    store
+        .together(|| {
+            store.event(id, "AGENT_TOOL", &tool("t2"))?;
+            store.patch_tool_event(id, Some("t2"), &output)
+        })
+        .unwrap();
+    assert_eq!(told_events(&mut reader).await, [(4, false)]);
 }
 
 #[tokio::test]

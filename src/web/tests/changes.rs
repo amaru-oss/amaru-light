@@ -76,7 +76,9 @@ async fn a_changed_ticket_is_told_without_its_data() {
     assert!(told.contains(&json!({"kind": "ticket", "id": id})));
     let events = json!({"kind": "events", "ticket": id, "last": 1});
     assert!(told.contains(&events), "{told:#?}");
-    let allowed = ["kind", "id", "ticket", "last", "run", "step", "what"];
+    let allowed = [
+        "kind", "id", "ticket", "last", "changed", "run", "step", "what",
+    ];
     for notice in &told {
         let mut keys = notice.as_object().unwrap().keys();
         assert!(keys.all(|k| allowed.contains(&k.as_str())), "{notice}");

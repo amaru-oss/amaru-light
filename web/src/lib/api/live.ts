@@ -1,7 +1,7 @@
 // The stream of change notices (`GET /api/live`, src/web/changes.rs): one
 // connection while the page is in view, opened again when it breaks.
 
-import { checkDaemon, openStream } from './client'
+import { checkDaemon, daemonUp, openStream } from './client'
 import type { Notice } from './notices'
 import { store } from '@/lib/store'
 
@@ -107,6 +107,8 @@ export function followNotices(
       for (;;) {
         const { done, value } = await reader.read()
         if (done || abort.signal.aborted) return
+        // No other request may follow to say so: a live page does not poll.
+        daemonUp.set(true)
         for (const event of parse(decoder.decode(value, { stream: true }))) {
           if (event.event === 'hello') {
             live = true
