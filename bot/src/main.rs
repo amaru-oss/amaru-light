@@ -101,7 +101,11 @@ enum Command {
     Status { bot: Option<String> },
     /// Every known bot, its port and its state.
     #[command(visible_alias = "ls")]
-    List,
+    List {
+        /// Print a JSON array, for other programs.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run `amaru -c /config/amaru.yaml <args>` in the bot (doctor, claim, ...).
     Amaru {
         bot: String,
@@ -144,7 +148,7 @@ fn dispatch(command: Command) -> Result<()> {
             let bot = bot.as_deref().map(Bot::new).transpose()?;
             commands::status(&mut ctx, bot.as_ref())
         }
-        Command::List => commands::list(&mut ctx),
+        Command::List { json } => commands::list(&mut ctx, json),
         Command::Amaru { bot, args } => commands::amaru(&mut ctx, &Bot::new(&bot)?, &args),
         Command::Forget { bot } => commands::forget(&mut ctx, &Bot::new(&bot)?),
         Command::Token { bot } => commands::token(&mut ctx, &Bot::new(&bot)?),

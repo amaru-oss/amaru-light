@@ -600,28 +600,63 @@ fn print_stopped(ctx: &Session, bot: &Bot) {
     println!("image:     {image}");
 }
 
-pub fn list(ctx: &mut Session) -> Result<()> {
-    let ports = ctx.ports();
-    let mut bots: Vec<String> = ports.entries().into_iter().map(|(b, _)| b).collect();
-    bots.extend(ctx.runtime()?.bots(true));
-    bots.sort();
-    bots.dedup();
+/// Every bot with a recorded port or a container.
+fn known_bots(ctx: &mut Session) -> Result<Vec<Bot>> {
+    let mut names: Vec<String> = ctx.ports().entries().into_iter().map(|(b, _)| b).collect();
+    names.extend(ctx.runtime()?.bots(true));
+    names.sort();
+    names.dedup();
+    Ok(names
+        .iter()
+        .filter_map(|name| Bot::new(name).ok())
+        .collect())
+}
+
+pub fn list(ctx: &mut Session, json: bool) -> Result<()> {
+    let bots = known_bots(ctx)?;
+    if json {
+        return list_json(ctx, &bots);
+    }
     if bots.is_empty() {
         println!("No bot is known yet; start one with: amaru-bot run <bot>");
         return Ok(());
     }
+    let ports = ctx.ports();
     println!("{:<32} {:<6} STATE", "BOT", "PORT");
-    for name in bots {
-        let Ok(bot) = Bot::new(&name) else { continue };
+    for bot in bots {
         let state = ctx.runtime()?.state(&bot.container);
         let port = ports
-            .port_of(&name)
+            .port_of(&bot.name)
             .map_or("-".to_string(), |p| p.to_string());
         println!(
-            "{name:<32} {port:<6} {}",
+            "{:<32} {port:<6} {}",
+            bot.name,
             state.as_deref().unwrap_or("stopped")
         );
     }
+    Ok(())
+}
+
+/// `list --json`: the table for programs. The address and the image are
+/// those of the container, so a bot without one has neither.
+fn list_json(ctx: &mut Session, bots: &[Bot]) -> Result<()> {
+    let mut rows = Vec::with_capacity(bots.len());
+    for bot in bots {
+        let runtime = ctx.runtime()?;
+        let state = runtime.state(&bot.container);
+        let url = match &state {
+            Some(_) => Some(ctx.url(bot)?),
+            None => None,
+        };
+        rows.push(serde_json::json!({
+            "name": bot.name,
+            "state": state.as_deref().unwrap_or("stopped"),
+            "port": ctx.ports().port_of(&bot.name),
+            "url": url,
+            "image": runtime.inspect(&bot.container, "{{.Config.Image}}"),
+        }));
+    }
+    println!("{}", serde_json::Value::from(rows));
     Ok(())
 }
 
