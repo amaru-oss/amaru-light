@@ -117,7 +117,7 @@ impl fmt::Display for State {
     }
 }
 
-/// What a ticket does with its issue.
+/// What a ticket does with its issue or pull request.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Goal {
@@ -126,6 +126,8 @@ pub enum Goal {
     Implement,
     /// Analyze it and post the analysis as a comment.
     Analyze,
+    /// Review the pull request it is, and post the review there.
+    Review,
 }
 
 impl Goal {
@@ -135,6 +137,7 @@ impl Goal {
         match self {
             Self::Implement => "implement",
             Self::Analyze => "analyze",
+            Self::Review => "review",
         }
     }
 }
@@ -362,13 +365,13 @@ pub struct BranchToDelete {
 /// Goal-specific payload, stored as the `data` sub-key in the ticket JSON.
 /// It keeps the fields that only one goal uses out of the flat [`Ticket`]
 /// struct, and leaves room for a later goal to add its own variant without
-/// crowding the flat struct. (Reviews (#97) and discussions (#135) are built
-/// as workflows over #221 and #230, not as goals of their own.)
+/// crowding the flat struct.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "goal", rename_all = "snake_case")]
 pub enum TicketData {
     Implement(ImplementationData),
     Analyze,
+    Review,
 }
 
 impl Default for TicketData {
@@ -783,6 +786,7 @@ impl Ticket {
         match self.data {
             TicketData::Implement(_) => Goal::Implement,
             TicketData::Analyze => Goal::Analyze,
+            TicketData::Review => Goal::Review,
         }
     }
 
@@ -1237,6 +1241,11 @@ mod tests {
         assert_eq!(json, serde_json::json!({ "goal": "analyze" }));
         assert_eq!(serde_json::from_value::<TicketData>(json).unwrap(), analyze);
 
+        let review = TicketData::Review;
+        let json = serde_json::to_value(&review).unwrap();
+        assert_eq!(json, serde_json::json!({ "goal": "review" }));
+        assert_eq!(serde_json::from_value::<TicketData>(json).unwrap(), review);
+
         assert_eq!(
             TicketData::default(),
             TicketData::Implement(ImplementationData::default())
@@ -1246,7 +1255,7 @@ mod tests {
     /// `Goal::as_str` names the goal the way the ticket JSON does.
     #[test]
     fn goal_as_str_matches_serde() {
-        for goal in [Goal::Implement, Goal::Analyze] {
+        for goal in [Goal::Implement, Goal::Analyze, Goal::Review] {
             assert_eq!(serde_json::to_value(goal).unwrap(), goal.as_str());
         }
     }

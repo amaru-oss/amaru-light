@@ -106,6 +106,8 @@ fn check_adopt_supported(project: &ProjectSettings) -> Result<()> {
 #[derive(Default)]
 pub struct ClaimOpts<'a> {
     pub analyze: bool,
+    /// Review the pull request the reference names.
+    pub review: bool,
     pub agent: Option<&'a str>,
     pub adopt_mode: Option<AdoptMode>,
     /// The effort level a person set on the ticket.
@@ -129,6 +131,9 @@ pub async fn claim(svc: &Services, reference: &str, opts: ClaimOpts<'_>) -> Resu
     if opts.analyze && opts.adopt_mode.is_some() {
         bail!("--analyze cannot be combined with --babysit or --takeover");
     }
+    if opts.review {
+        return Box::pin(claim_review(svc, reference, &opts)).await;
+    }
     let r = resolve_ref(svc, reference)?;
     if let Some(agent) = opts.agent {
         let agent = known_agent(svc, agent)?;
@@ -138,6 +143,61 @@ pub async fn claim(svc: &Services, reference: &str, opts: ClaimOpts<'_>) -> Resu
         return Box::pin(claimed_again(svc, existing, opts.adopt_mode)).await;
     }
     Box::pin(claim_new(svc, &r, &opts)).await
+}
+
+/// Queue the review of a pull request, whether or not the project reviews the
+/// ones people open. Its number is always one of the project's own repository,
+/// wherever the project takes its issues from.
+async fn claim_review(svc: &Services, reference: &str, opts: &ClaimOpts<'_>) -> Result<Claimed> {
+    let others = opts.analyze || opts.adopt_mode.is_some();
+    if others || opts.effort.is_some() || opts.plan.is_some() {
+        bail!("--review takes no other option than --agent");
+    }
+    let parsed = parse_reference(reference.trim(), &svc.settings.daemon.github_url())
+        .context("expected owner/name#number or the URL of a pull request")?;
+    let project = svc
+        .settings
+        .project(&parsed.repo)
+        .with_context(|| format!("{} is not a configured project", parsed.repo))?;
+    let agent = opts.agent.map(|a| known_agent(svc, a)).transpose()?;
+    if let Some(agent) = agent {
+        svc.check_agent_account(project, agent)?;
+    }
+    let pull = open_pull(svc, &project.repo, parsed.number).await?;
+    enqueue_review(svc, &project.repo, &pull, agent)
+}
+
+async fn open_pull(svc: &Services, repo: &str, number: u64) -> Result<crate::forge::Pull> {
+    let pull = match svc.forge.pull(repo, number).await {
+        Err(e) if crate::forge::is_not_found(&e) => bail!("{repo}#{number} is not a pull request"),
+        found => found?,
+    };
+    if !pull.open {
+        bail!("{repo}#{number} is not an open pull request");
+    }
+    Ok(pull)
+}
+
+fn enqueue_review(
+    svc: &Services,
+    repo: &str,
+    pull: &crate::forge::Pull,
+    agent: Option<&str>,
+) -> Result<Claimed> {
+    let new = crate::db::NewReviewTicket {
+        repo,
+        pull,
+        origin: Origin::Manual,
+    };
+    if let Some(ticket) = svc.store.claim_review(&new)?.map(Box::new) {
+        let ticket = setup(svc, ticket, agent)?;
+        return wake_on_queued(svc, Ok(Claimed::Queued(ticket)));
+    }
+    let existing = svc
+        .store
+        .open_ticket(repo, &Kind::PullRequest, pull.number)?;
+    let existing = existing.map(Box::new).context("ticket vanished")?;
+    Ok(Claimed::Exists(existing))
 }
 
 /// Claim what nothing claimed yet: the pull request, or the issue.
@@ -186,6 +246,13 @@ async fn claimed_again(
     mut ticket: Ticket,
     mode: Option<AdoptMode>,
 ) -> Result<Claimed> {
+    if mode.is_some() && ticket.goal() == Goal::Review {
+        bail!(
+            "ticket {} reviews {}: cancel it to have Amaru work on the pull request",
+            ticket.id,
+            ticket.reference()
+        );
+    }
     let awaiting = ticket.awaiting_mode().is_some();
     let Some(mode) = mode.filter(|_| awaiting) else {
         return Ok(Claimed::Exists(Box::new(ticket)));
@@ -613,11 +680,23 @@ async fn after_reopening(svc: &Services, ticket: &Ticket) {
 /// Longest guidance the daemon accepts, in bytes.
 pub const MAX_GUIDANCE: usize = 20_000;
 
-/// Reopen a terminal ticket so the agent can act on new guidance.
-fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> {
+/// Fail for a ticket that reached its goal: there is nothing left to guide.
+fn refuse_finished(ticket: &Ticket) -> Result<()> {
+    if ticket.state == State::Done && ticket.goal() == Goal::Review {
+        bail!(
+            "the review of {0} is over: ask for another with `amaru claim {0} --review`",
+            ticket.reference()
+        );
+    }
     if ticket.state == State::Done && ticket.pr_number.is_some() {
         bail!("the pull request has merged; open a new issue for follow-up work");
     }
+    Ok(())
+}
+
+/// Reopen a terminal ticket so the agent can act on new guidance.
+fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> {
+    refuse_finished(ticket)?;
     if svc
         .store
         .open_ticket(&ticket.repo, &ticket.kind, ticket.number)?
@@ -625,7 +704,9 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
     {
         bail!("another ticket is already open for this issue");
     }
-    let next = if ticket.pr_number.is_some() {
+    let next = if ticket.goal() == Goal::Review {
+        State::Queued
+    } else if ticket.pr_number.is_some() {
         State::AddressingReview
     } else if ticket.worktree.is_some() {
         State::Implementing
@@ -773,8 +854,10 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
     if ticket.state != State::Blocked {
         bail!("ticket {id} is {}, not blocked", ticket.state);
     }
-    if ticket.goal() != Goal::Implement {
-        bail!("ticket {id} analyzes its issue: it has no branch to publish");
+    match ticket.goal() {
+        Goal::Implement => {}
+        Goal::Analyze => bail!("ticket {id} analyzes its issue: it has no branch to publish"),
+        Goal::Review => bail!("ticket {id} reviews a pull request: it has no branch to publish"),
     }
     let from = ticket.blocked_from;
     if from == Some(State::Analyzing) {
@@ -916,6 +999,10 @@ pub async fn retry(svc: &Services, id: i64) -> Result<Ticket> {
 /// or, when the run does not say, the one it was blocked in. It starts over when
 /// it was not blocked either, and when its pull request is not open any more.
 async fn taken_up_in(svc: &Services, ticket: &Ticket) -> Result<State> {
+    // The pull request may have changed since: a review reads it again.
+    if ticket.goal() == Goal::Review {
+        return Ok(State::Queued);
+    }
     if let Some(pr) = ticket.pr_number
         && !svc.forge.pr(&ticket.repo, pr).await?.open
     {
@@ -978,6 +1065,7 @@ mod tests {
     fn opts(agent: Option<&str>, adopt_mode: Option<AdoptMode>) -> ClaimOpts<'_> {
         ClaimOpts {
             analyze: false,
+            review: false,
             agent,
             adopt_mode,
             effort: None,
@@ -1025,6 +1113,7 @@ mod tests {
             "me/app#6",
             ClaimOpts {
                 analyze: true,
+                review: false,
                 agent: None,
                 adopt_mode: None,
                 effort: None,
@@ -1050,6 +1139,7 @@ mod tests {
             "me/app#6",
             ClaimOpts {
                 analyze: true,
+                review: false,
                 ..opts(None, Some(AdoptMode::Takeover))
             },
         )

@@ -1,4 +1,4 @@
-import type { JiraSettings, ProjectSettings, TicketsWork } from '@/lib/api/types'
+import type { JiraSettings, PrReviewSettings, ProjectSettings, TicketsWork } from '@/lib/api/types'
 import { isRepo } from '@/lib/setup'
 
 /** Where a project's tickets come from. */
@@ -49,6 +49,15 @@ export const emptyJira = (): JiraSettings => ({
   jql: null,
   comment: true,
 })
+
+/** What a project without `pr_review` settings has: it reviews none. */
+export const noPrReview: PrReviewSettings = {
+  enabled: false,
+  labels: [],
+  agents: [],
+  max_rounds: 1,
+  verdict: false,
+}
 
 export function sourceOf(p: ProjectSettings): Source {
   if (p.jira) return 'jira'
@@ -149,6 +158,7 @@ export const SECTIONS = [
   'accounts',
   'checks',
   'review',
+  'pr_review',
   'workspace',
 ] as const
 export type SectionKey = (typeof SECTIONS)[number]
@@ -161,6 +171,7 @@ const PICK: Record<SectionKey, (p: ProjectSettings) => unknown> = {
   accounts: (p) => Boolean(p.own_accounts_only),
   checks: (p) => [p.checks, p.max_fix_rounds],
   review: (p) => p.review,
+  pr_review: (p) => p.pr_review ?? noPrReview,
   workspace: (p) => p.workspace,
 }
 

@@ -8,12 +8,18 @@ import type {
   Contract,
   HumanNode,
   ImplementContract,
-  SystemAction,
   SystemNode,
   WorkflowEdge,
   WorkflowNode,
 } from '@/lib/api/workflow-types'
-import { EDGE_LABEL, KIND_LABEL, SYSTEM_LABEL, withAction, withContract } from '@/lib/workflows'
+import {
+  EDGE_LABEL,
+  KIND_LABEL,
+  SYSTEM_LABEL,
+  offeredActions,
+  withAction,
+  withContract,
+} from '@/lib/workflows'
 import { Drawer, Problems } from './drawer'
 import { FieldList } from './field-list'
 import { ChoiceField, LinesField, NumberField, Row, TextField } from './form-bits'
@@ -24,11 +30,6 @@ interface Props<N extends WorkflowNode = WorkflowNode> {
   onChange: (node: N) => void
   readOnly: boolean
 }
-
-const SYSTEM_ACTIONS = (Object.keys(SYSTEM_LABEL) as SystemAction[]).map((value) => ({
-  value,
-  label: SYSTEM_LABEL[value],
-}))
 
 function ContractTab({ node, onChange, readOnly }: Props<AgentNode>) {
   const contract = node.contract ?? {}
@@ -258,7 +259,10 @@ function KindFields(props: Props & { agents: AgentOption[]; edges: WorkflowEdge[
           <ChoiceField
             label="Action"
             value={node.action}
-            options={SYSTEM_ACTIONS}
+            options={offeredActions(node.action).map((value) => ({
+              value,
+              label: SYSTEM_LABEL[value],
+            }))}
             onChange={(action) => onChange(withAction(node, action))}
             disabled={readOnly}
           />

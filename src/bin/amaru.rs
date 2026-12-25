@@ -57,6 +57,9 @@ enum Command {
         /// Analyze the issue and comment on it instead of implementing it.
         #[arg(long)]
         analyze: bool,
+        /// Review a pull request and post the review on it.
+        #[arg(long, conflicts_with_all = ["analyze", "babysit", "takeover", "effort", "plan", "no_plan"])]
+        review: bool,
         /// The agent to work on it, by its name in the daemon file, instead
         /// of the project's default.
         #[arg(long)]
@@ -348,6 +351,7 @@ async fn run_claim(live: Arc<Live>, cmd: Command) -> Result<()> {
         issue,
         now,
         analyze,
+        review,
         agent,
         babysit,
         takeover,
@@ -360,6 +364,7 @@ async fn run_claim(live: Arc<Live>, cmd: Command) -> Result<()> {
     };
     let opts = actions::ClaimOpts {
         analyze,
+        review,
         agent: agent.as_deref(),
         adopt_mode: adopt_mode(babysit, takeover),
         effort,

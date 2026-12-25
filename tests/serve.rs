@@ -4083,3 +4083,82 @@ async fn claiming_an_issue_under_analysis_finds_the_analysis() {
     assert!(world.hub.pulls("me/app").is_empty());
     check_invariants(&world);
 }
+
+fn reviews_by_the_bot(world: &World, pr: u64) -> Vec<Comment> {
+    let pull = world.hub.item("me/app", pr).unwrap().pr.unwrap();
+    let mut reviews = pull.reviews;
+    reviews.retain(|r| r.user == "bot");
+    reviews
+}
+
+const REVIEWING: Setup = Setup {
+    project: "pr_review:\n  enabled: true\n  labels: [needs-review]\n  agents: [claude, second]\n  max_rounds: 2\n  verdict: true\n",
+    extra_agents: "  second: {driver: codex, command: \"{bin}\"}\n",
+    ..DEFAULT
+};
+
+fn reviewer(verdict: &str, review: &str) -> Value {
+    json!({ "when": "review_pr", "verdict": verdict, "review": review })
+}
+
+/// Nothing happened to `pr` besides its reviews.
+fn only_reviewed(world: &World, pr: u64) {
+    let item = world.hub.item("me/app", pr).unwrap();
+    assert_eq!(bot_comments(&item).count(), 0);
+    assert_eq!(item.labels, ["needs-review"]);
+    assert!(item.open, "a person merges it");
+    assert!(!world.hub.repo_path("bot/app").exists(), "it needs no fork");
+}
+
+/// A project whose reviewers disagree in the first round, with a pull request
+/// that asks for a review and one that does not.
+async fn labelled_and_not() -> (World, u64, u64) {
+    let world = World::new(&REVIEWING).await;
+    world.scenario(&json!({ "turns": [
+        reviewer("approve", "The design holds."),
+        reviewer("request_changes", "feature.txt:1 is wrong."),
+        reviewer("approve", "Still good."),
+        reviewer("approve", "Fixed."),
+    ] }));
+    let pr = me_opens_a_pull_request(&world).await;
+    let other = ("me/app", "me-other");
+    let files = [("other.txt", "x\n")];
+    let unlabelled = world
+        .hub
+        .open_pull("me/app", other, issue("Other", &[]), &files);
+    let unlabelled = unlabelled.await.unwrap();
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    (world, pr, unlabelled)
+}
+
+/// The built-in reviewer: a labelled pull request gets a review from every
+/// reviewer and one verdict, then another round after a push, across a
+/// restart, and nothing else happens to it.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn reviews_a_labelled_pull_request_in_two_rounds() {
+    let (mut world, pr, unlabelled) = labelled_and_not().await;
+    world.start();
+    world.wait_for(pr, "AWAITING_REVIEW").await;
+    let first = reviews_by_the_bot(&world, pr).remove(0);
+    assert_eq!(first.state.as_deref(), Some("CHANGES_REQUESTED"));
+    assert!(first.body.contains("The design holds."));
+    assert!(first.body.contains("feature.txt:1 is wrong."));
+
+    world.kill().await;
+    let (branch, files) = (UPSTREAM_BRANCH, [("feature.txt", "right\n")]);
+    world.hub.push("me/app", branch, &files).await.unwrap();
+    let pushed = head(&world, "me/app", branch).await;
+    world.start();
+    let ticket = world.wait_for(pr, "DONE").await;
+    assert_eq!(ticket["goal"], "review");
+    let reviews = reviews_by_the_bot(&world, pr);
+    assert_eq!(reviews.len(), 2, "{reviews:#?}");
+    assert_eq!(reviews[1].state.as_deref(), Some("APPROVED"));
+    assert_eq!(kinds(&world), ["review_pr"; 4]);
+    assert_eq!(head(&world, "me/app", branch).await, pushed);
+    only_reviewed(&world, pr);
+    assert!(reviews_by_the_bot(&world, unlabelled).is_empty());
+    assert_eq!(world.tickets().await.len(), 1);
+    check_invariants(&world);
+}

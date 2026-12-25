@@ -145,6 +145,7 @@ export function TicketFilterBar({
           options={[
             { value: 'implement', label: 'Implement' },
             { value: 'analyze', label: 'Analyze' },
+            { value: 'review', label: 'Review' },
           ]}
         />
         {active ? (

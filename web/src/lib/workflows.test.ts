@@ -11,6 +11,7 @@ import {
   latestSteps,
   newNode,
   nextEdgeOn,
+  offeredActions,
   parseValue,
   predicateRows,
   quickIssues,
@@ -211,5 +212,13 @@ describe('layout', () => {
     expect(at.get('b')).toEqual({ x: 300, y: 0 })
     expect(at.get('c')).toEqual({ x: 300, y: 120 })
     expect(at.get('d')).toEqual({ x: 600, y: 0 })
+  })
+})
+
+describe('the actions a system step offers', () => {
+  it('has the review of a pull request only where it is', () => {
+    expect(offeredActions('publish')).not.toContain('post_review')
+    expect(offeredActions('publish')).toContain('await_review')
+    expect(offeredActions('post_review')).toContain('post_review')
   })
 })

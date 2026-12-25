@@ -268,6 +268,13 @@ pub enum SystemAction {
     /// Have the ticket's agent analyze the issue without changing code, and
     /// post what it wrote on the issue, as an analysis ticket does.
     Analyze,
+    /// Have each reviewer of the project (`pr_review.agents`) review the pull
+    /// request of a review ticket.
+    Review,
+    /// Post what the reviewers wrote as one review on the pull request.
+    /// Outputs `verdict`, `round` and `more`: whether a new push gets another
+    /// round.
+    PostReview,
 }
 
 impl SystemAction {
@@ -277,6 +284,7 @@ impl SystemAction {
             Self::Plan => &["level", "plan_needed", "plan"],
             Self::RunChecks => &["passed"],
             Self::AwaitReview => &["result"],
+            Self::PostReview => &["verdict", "round", "more"],
             _ => &[],
         }
     }
@@ -285,7 +293,11 @@ impl SystemAction {
     pub const fn is_exclusive(self) -> bool {
         matches!(
             self,
-            Self::Publish | Self::AwaitReview | Self::AddressReview
+            Self::Publish
+                | Self::AwaitReview
+                | Self::AddressReview
+                | Self::Review
+                | Self::PostReview
         )
     }
 }

@@ -55,6 +55,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
         workspace: Workspace::new(&state).with_url_base(&format!("{web}/")),
         prompts: Prompts::new(Some(file.base_dir.join("prompts")).filter(|d| d.is_dir())),
         source: make_source(&file),
+        pulls: Arc::clone(&github) as Arc<dyn TicketSource>,
         forge: github,
         settings: Arc::new(file.clone()),
         classifier: None,

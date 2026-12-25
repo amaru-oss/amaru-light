@@ -7,14 +7,14 @@ use crate::{
 };
 use std::time::Duration;
 
-fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
+pub(super) fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
     let mut scheduler = Scheduler::new(Arc::clone(&fake.svc), intake);
     scheduler.retry_pauses = vec![Duration::ZERO; 4];
     Arc::new(scheduler)
 }
 
 /// Run one poll and wait for the tickets it started.
-async fn settle(scheduler: &Arc<Scheduler>) {
+pub(super) async fn settle(scheduler: &Arc<Scheduler>) {
     scheduler.tick().await.unwrap();
     for _ in 0..200 {
         if lock(&scheduler.running).is_empty() {
@@ -1008,6 +1008,7 @@ async fn claiming_a_ticket_wakes_the_scheduler() {
     fake.forge.update_issue(1, |_| {});
     let opts = crate::actions::ClaimOpts {
         analyze: false,
+        review: false,
         agent: None,
         adopt_mode: None,
         effort: None,
@@ -1031,7 +1032,7 @@ async fn hand_over_wakes_when_no_slot_needed() {
     assert!(woke.is_ok(), "hand_over did not wake the scheduler");
 }
 
-fn review_feedback(id: &str) -> Feedback {
+pub(super) fn review_feedback(id: &str) -> Feedback {
     Feedback {
         id: id.into(),
         kind: FeedbackKind::LineComment,
@@ -1499,6 +1500,7 @@ async fn taken_over(fake: &Fake, scheduler: &Arc<Scheduler>) -> crate::ticket::T
     });
     let opts = crate::actions::ClaimOpts {
         analyze: false,
+        review: false,
         agent: None,
         adopt_mode: Some(crate::ticket::AdoptMode::Takeover),
         effort: None,

@@ -15,6 +15,11 @@ use std::collections::BTreeMap;
 const POLICY: &str = "policy";
 const SETUP: &str = "setup";
 
+/// Where the time since when a repository reviews pull requests is kept.
+fn reviews_since_key(repo: &str) -> String {
+    format!("reviews_since:{}", repo.to_lowercase())
+}
+
 /// Whether the first setup was finished, or skipped.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SetupState {
@@ -136,6 +141,16 @@ impl Store {
 
     pub fn save_policy(&self, policy: &Policy) -> Result<()> {
         self.set_setting(POLICY, policy)
+    }
+
+    /// Since when `repo` reviews every pull request people open: older ones
+    /// are not taken. `None` when it does not.
+    pub fn reviews_since(&self, repo: &str) -> Result<Option<String>> {
+        self.setting(&reviews_since_key(repo))
+    }
+
+    pub fn set_reviews_since(&self, repo: &str, since: Option<&str>) -> Result<()> {
+        self.set_setting(&reviews_since_key(repo), &since)
     }
 
     pub fn setup_state(&self) -> Result<SetupState> {

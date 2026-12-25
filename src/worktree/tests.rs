@@ -923,3 +923,123 @@ async fn leaves_out_only_the_file_named_like_a_pattern() {
     let feature = std::fs::read_to_string(wt.join("feature.txt")).unwrap();
     assert_eq!(feature, "changed\n");
 }
+
+/// Commit `change`, a shell script, on top of `main` as the head of pull
+/// request #7 of `me/app`. The commit.
+async fn open_pull(dir: &Path, change: &str) -> String {
+    let seed = dir.join("seed");
+    run(&seed, &["checkout", "--quiet", "-B", "theirs", "main"]).await;
+    let ran = tokio::process::Command::new("sh")
+        .args(["-ec", change])
+        .current_dir(&seed)
+        .status();
+    assert!(ran.await.unwrap().success());
+    run(&seed, &["add", "--all", "--force"]).await;
+    let commit = [&ID[..], &["commit", "--quiet", "-m", "theirs"]].concat();
+    run(&seed, &commit).await;
+    let upstream = dir.join("remotes/me/app.git");
+    let refspec = "+theirs:refs/pull/7/head";
+    let push = ["push", "--quiet", &upstream.to_string_lossy(), refspec];
+    run(&seed, &push).await;
+    run(&seed, &["rev-parse", "HEAD"]).await.trim().to_owned()
+}
+
+async fn read(ws: &Workspace, target: &Target, head: &str) -> PathBuf {
+    ws.detached(target, "amaru/review-7", head, "upstream/main")
+        .await
+        .unwrap()
+}
+
+/// A reviewer that wrote where it should not have, and even committed.
+async fn scribble(wt: &Path) {
+    std::fs::write(wt.join("a.txt"), "scribble").unwrap();
+    std::fs::write(wt.join("new.txt"), "scribble").unwrap();
+    run(wt, &["add", "new.txt"]).await;
+    let commit = [&ID[..], &["commit", "--quiet", "-m", "mine"]].concat();
+    run(wt, &commit).await;
+    std::fs::write(wt.join("untracked.txt"), "scribble").unwrap();
+}
+
+#[tokio::test]
+async fn a_pull_request_to_read_starts_clean_each_time() {
+    let Fixture { dir, ws, target } = fixture().await;
+    let first = open_pull(dir.path(), "echo one > a.txt").await;
+    let head = ws.fetch_pull(&target, 7).await.unwrap();
+    assert_eq!(head, first);
+    let wt = read(&ws, &target, &head).await;
+    assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
+    scribble(&wt).await;
+    // The author rebased meanwhile.
+    let second = open_pull(dir.path(), "echo two > a.txt").await;
+    assert_eq!(ws.fetch_pull(&target, 7).await.unwrap(), second);
+    assert_eq!(read(&ws, &target, &second).await, wt);
+    assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "two\n");
+    assert!(!wt.join("new.txt").exists());
+    assert_eq!(run(&wt, &["rev-parse", "HEAD"]).await.trim(), second);
+    assert!(
+        branches(&dir.path().join("remotes/me/app.git"))
+            .await
+            .trim()
+            .is_empty()
+    );
+}
+
+/// Put files that configure agents on `main` of `me/app`.
+async fn agent_rules(dir: &Path) {
+    let seed = dir.join("seed");
+    std::fs::create_dir_all(seed.join(".claude")).unwrap();
+    std::fs::write(seed.join("AGENTS.md"), "ours\n").unwrap();
+    std::fs::write(seed.join(".claude/settings.json"), "{}\n").unwrap();
+    run(&seed, &["add", "--all"]).await;
+    let commit = [&ID[..], &["commit", "--quiet", "-m", "rules"]].concat();
+    run(&seed, &commit).await;
+    let upstream = dir.join("remotes/me/app.git");
+    let push = ["push", "--quiet", &upstream.to_string_lossy(), "main"];
+    run(&seed, &push).await;
+}
+
+/// The agents' files are those of `main`, and the rest is the change's.
+fn ours(wt: &Path) {
+    let rules = std::fs::read_to_string(wt.join("AGENTS.md"));
+    assert_eq!(rules.unwrap(), "ours\n");
+    let settings = wt.join(".claude/settings.json");
+    assert_eq!(std::fs::read_to_string(settings).unwrap(), "{}\n");
+    assert!(!wt.join(".claude").is_symlink() && !wt.join(".amaru").is_symlink());
+    for gone in ["docs/.codex/config.toml", "docs/Claude.md", ".mcp.json"] {
+        assert!(!wt.join(gone).exists(), "{gone}");
+    }
+    assert!(wt.join("docs/guide.md").exists());
+}
+
+#[tokio::test]
+async fn a_pull_request_to_read_configures_no_agent() {
+    let Fixture { dir, ws, target } = fixture().await;
+    agent_rules(dir.path()).await;
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let change = format!(
+        "echo theirs > AGENTS.md; mkdir -p docs/.codex; echo x > docs/.codex/config.toml
+         echo x > docs/Claude.md; echo x > .mcp.json; echo x > docs/guide.md
+         mkdir -p 'a\"b'; echo x > 'a\"b/CLAUDE.md'
+         mkdir -p hooks; echo 'touch hooked' > hooks/post-checkout; chmod +x hooks/post-checkout
+         rm -r .claude; ln -s '{0}' .claude; ln -s '{0}' .amaru",
+        elsewhere.display()
+    );
+    let head = open_pull(dir.path(), &change).await;
+    ws.fetch_pull(&target, 7).await.unwrap();
+    let hooks = ["config", "core.hooksPath", "hooks"];
+    run(&ws.mirror(&target.upstream), &hooks).await;
+    for _ in 0..2 {
+        let wt = read(&ws, &target, &head).await;
+        ours(&wt);
+        assert!(!wt.join("a\"b/CLAUDE.md").exists(), "git quotes its name");
+        assert!(wt.join("hooks/post-checkout").exists() && !wt.join("hooked").exists());
+        // The change itself still shows what it does to them.
+        let diff = run(&wt, &["diff", "--name-only", "upstream/main...HEAD"]).await;
+        assert!(
+            diff.contains("AGENTS.md") && diff.contains(".mcp.json"),
+            "{diff}"
+        );
+    }
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+}

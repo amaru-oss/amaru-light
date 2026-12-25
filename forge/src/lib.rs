@@ -110,6 +110,46 @@ pub struct PullRequest {
     pub mergeable: Option<bool>,
 }
 
+/// A pull request as the intake of reviews and a reviewer read it: what
+/// people wrote about it, and what it changes. [`PullRequest`] holds what
+/// following one needs instead.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pull {
+    pub number: u64,
+    pub open: bool,
+    pub draft: bool,
+    pub title: String,
+    pub body: String,
+    /// The login that opened it.
+    pub author: String,
+    pub labels: Vec<String>,
+    /// The branch it merges into.
+    pub base_ref: String,
+    pub head_sha: String,
+    /// When it was opened, as an RFC 3339 time.
+    pub created_at: String,
+}
+
+/// What a review says of the pull request as a whole.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// Findings and remarks, without a decision.
+    #[default]
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
+/// A review to submit on a pull request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewReview {
+    pub body: String,
+    pub verdict: Verdict,
+    /// The commit it is about; the newest one when `None`.
+    pub commit: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FeedbackKind {
@@ -437,6 +477,19 @@ pub trait Forge: Send + Sync {
     /// person removing `amaru:blocked`, and unblock the ticket.
     async fn pr_labels(&self, repo: &str, pr_number: u64) -> Result<Vec<String>> {
         anyhow::bail!("this forge cannot read the labels of {repo}#{pr_number}")
+    }
+    /// The open pull requests of `repo`, drafts included.
+    async fn open_pulls(&self, repo: &str) -> Result<Vec<Pull>> {
+        anyhow::bail!("this forge cannot list the pull requests of {repo}")
+    }
+    /// What people wrote about a pull request, and what it changes.
+    async fn pull(&self, repo: &str, number: u64) -> Result<Pull> {
+        anyhow::bail!("this forge cannot read {repo}#{number}")
+    }
+    /// Submit a review on a pull request. A forge refuses a verdict other than
+    /// a comment from the account that opened it.
+    async fn submit_review(&self, repo: &str, pr: u64, _review: &NewReview) -> Result<()> {
+        anyhow::bail!("this forge cannot review {repo}#{pr}")
     }
 }
 

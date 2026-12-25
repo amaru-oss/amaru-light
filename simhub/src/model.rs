@@ -33,6 +33,7 @@ pub struct Pr {
     pub line_comments: Vec<Comment>,
     /// Logins currently requested to review, as GitHub's `requested_reviewers`.
     pub requested_reviewers: Vec<String>,
+    pub draft: bool,
 }
 
 /// An issue or a pull request: they share one number sequence, as on GitHub.
@@ -47,6 +48,9 @@ pub struct Item {
     pub open: bool,
     pub comments: Vec<Comment>,
     pub pr: Option<Pr>,
+    /// When a person opened the pull request, RFC 3339. Empty reads as a fixed
+    /// base time.
+    pub created_at: String,
     /// When the item last changed, RFC 3339; simhub bumps it on every review,
     /// comment and label change, as GitHub moves `updated_at`. Empty until the
     /// first change, when it reads as a fixed base time.
@@ -226,6 +230,9 @@ pub fn pr_json(repo: &Repo, item: &Item, head_sha: &str, mergeable: Option<bool>
         "review_comments": pr.line_comments.len(),
         "mergeable": mergeable,
         "maintainer_can_modify": false,
+        "labels": names(&item.labels, "name"),
+        "draft": pr.draft,
+        "created_at": if item.created_at.is_empty() { "2026-01-01T00:00:00Z" } else { &item.created_at },
         "requested_reviewers": names(&pr.requested_reviewers, "login"),
         "head": {
             "ref": pr.head_ref,

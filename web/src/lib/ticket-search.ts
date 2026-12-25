@@ -4,7 +4,7 @@ import { PAGE_SIZES, SORT_KEYS, type TicketFilters } from './tickets'
 
 export const GROUPS = ['open', 'active', 'review', 'blocked', 'done', 'cancelled'] as const
 const ORIGINS = ['manual', 'milestone', 'autonomous'] as const
-const GOALS = ['implement', 'analyze'] as const
+const GOALS = ['implement', 'analyze', 'review'] as const
 
 export function pick<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
   return allowed.find((a) => a === value)

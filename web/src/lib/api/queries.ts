@@ -330,6 +330,7 @@ export function useClaim() {
     mutationFn: (body: {
       issue: string
       analyze: boolean
+      review: boolean
       agent: string
       adopt_mode?: 'babysit' | 'takeover'
     }) => api.post<Claimed>('/api/tickets', body),

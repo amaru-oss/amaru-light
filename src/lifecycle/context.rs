@@ -77,6 +77,30 @@ impl Job<'_> {
             write_comments(dir, comments)?;
             self.context_files.push("issue-comments.md".into());
         }
+        self.write_referenced(dir, referenced)
+    }
+
+    /// Write what the reviewers of a pull request read besides its code: its
+    /// `feedback` so far, and the issues `refs` that the guard lets through.
+    pub(super) async fn write_pull_files(
+        &mut self,
+        pr: &PullRequest,
+        feedback: &[Feedback],
+        refs: &[u64],
+    ) -> Result<()> {
+        let repo = self.ticket.repo.clone();
+        let referenced = Box::pin(self.referenced(&repo, refs)).await?;
+        let dir = fresh_dir(&self.worktree()?)?;
+        self.context_files.clear();
+        self.write_context_pr(&dir, Some(pr))?;
+        if !feedback.is_empty() {
+            write_pr_reviews(&dir, feedback)?;
+            self.context_files.push("pr-reviews.md".into());
+        }
+        self.write_referenced(&dir, &referenced)
+    }
+
+    fn write_referenced(&mut self, dir: &Path, referenced: &[Referenced]) -> Result<()> {
         for r in referenced {
             write_referenced_issue(dir, r.number, &r.issue, &r.comments)?;
             self.context_files
@@ -230,7 +254,7 @@ pub fn manifest(files: &[String]) -> String {
             "issue.md" => "issue title, body, labels, assignees",
             "issue-comments.md" => "all issue comments",
             "pr.md" => "pull request metadata",
-            "pr-reviews.md" => "review comments to address",
+            "pr-reviews.md" => "reviews and comments on the pull request",
             "pr-diff.md" => "current diff",
             other if other.starts_with("referenced-issues/") => "referenced issue",
             _ => "",

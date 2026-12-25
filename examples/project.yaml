@@ -36,6 +36,14 @@ review:
   reaction: thumbs_up      # emoji on each comment picked up; off for none
   rerequest: true          # re-request a review from people whose feedback was addressed
 
+# Review the pull requests that other people open, and post one review on each.
+pr_review:
+  enabled: false           # on: take them automatically; off: only when claimed with --review
+  labels: [needs-review]   # only with one of these labels; empty: every one opened from now on, by anyone
+  agents: []               # who reviews, e.g. [profile:architecture, profile:documentation]; empty: the project's review agent
+  max_rounds: 1            # a number or unlimited: each push after a review starts the next round
+  verdict: false           # true: may approve or request changes instead of only commenting
+
 workspace:
   keep_blocked: 7d         # e.g. 0, 7d or forever
 

@@ -10,6 +10,7 @@ mod history;
 mod mcp;
 mod opinion;
 mod plan;
+mod pr_review;
 mod profile;
 mod resolve;
 mod review;
@@ -28,7 +29,7 @@ use crate::{
     process::Cancel,
     prompts::Prompts,
     settings::{ProjectSettings, SelfReview, Settings},
-    ticket::{State, Ticket},
+    ticket::{Goal, State, Ticket},
     workflow::records::Intervention,
     worktree::Workspace,
 };
@@ -69,6 +70,9 @@ pub struct Services {
     pub settings: Arc<Settings>,
     pub store: Arc<Store>,
     pub source: Arc<dyn TicketSource>,
+    /// The pull requests of the projects, which are on GitHub whatever tracker
+    /// holds their issues.
+    pub pulls: Arc<dyn TicketSource>,
     pub forge: Arc<dyn Forge>,
     pub workspace: Workspace,
     pub prompts: Prompts,
@@ -93,6 +97,16 @@ impl fmt::Debug for Services {
 }
 
 impl Services {
+    /// The tracker that holds what `ticket` works on: where its comments and
+    /// labels go.
+    pub(crate) fn items(&self, ticket: &Ticket) -> &dyn TicketSource {
+        if ticket.number_is_pr() {
+            self.pulls.as_ref()
+        } else {
+            self.source.as_ref()
+        }
+    }
+
     /// Push a ticket id for immediate `maintain()` and wake the scheduler.
     pub fn queue_wake(&self, id: i64) {
         crate::scheduler::lock(&self.wake_ids).push(id);
@@ -133,20 +147,38 @@ impl Services {
         Ok(with_reviewer(project, self.default_agent(project)?))
     }
 
-    /// The agents whose account `project` needs: those new work gets, and
-    /// `project.agent`, which tickets with a session from before agents
-    /// could change fall back to.
+    /// The agents whose account `project` needs: those new work gets, those
+    /// that review pull requests, and `project.agent`, which tickets with a
+    /// session from before agents could change fall back to.
     pub fn account_agents(&self, project: &ProjectSettings) -> Result<Vec<String>> {
         let mut names = self.project_agents(project)?;
         if !names.contains(&project.agent) {
             names.push(project.agent.clone());
         }
-        Ok(names)
+        Ok(with_pr_reviewers(project, names))
     }
 
-    /// The agents `ticket` needs: its own and its project's independent reviewer.
+    /// The agents `ticket` needs: its own and its project's independent
+    /// reviewer, or those that review its pull request.
     pub fn ticket_agents(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<Vec<String>> {
+        if ticket.goal() == Goal::Review {
+            return self.reviewers(project, ticket);
+        }
         Ok(with_reviewer(project, self.ticket_agent(project, ticket)?))
+    }
+
+    /// Who reviews the pull request of `ticket`, in order: the agent a person
+    /// chose for it, else those of `pr_review.agents`, else the project's review
+    /// agent.
+    pub fn reviewers(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<Vec<String>> {
+        let chosen = self.store.chosen_agent(&AgentScope::Ticket(ticket.id))?;
+        if let Some(agent) = self.defined(chosen)? {
+            return Ok(vec![agent]);
+        }
+        if !project.pr_review.agents.is_empty() {
+            return Ok(project.pr_review.agents.clone());
+        }
+        Ok(vec![self.phase_agent(project, ticket, Phase::Review)?])
     }
 
     /// `name` when the daemon file still defines it, or the profile still
@@ -262,6 +294,17 @@ pub(crate) fn with_reviewer(project: &ProjectSettings, agent: String) -> Vec<Str
     for extra in project.effort_agents() {
         if !names.iter().any(|n| n == extra) {
             names.push(extra.to_owned());
+        }
+    }
+    names
+}
+
+/// Add the agents that review pull requests to `names`. Not among those new
+/// issues need: a signed-out one must not stop their work.
+pub(crate) fn with_pr_reviewers(project: &ProjectSettings, mut names: Vec<String>) -> Vec<String> {
+    for reviewer in &project.pr_review.agents {
+        if !names.contains(reviewer) {
+            names.push(reviewer.clone());
         }
     }
     names
@@ -476,6 +519,10 @@ impl<'a> Job<'a> {
     /// pull requests go to. Runs before every agent turn and every push, so
     /// whatever the agent did to the remotes, the work goes to the same place.
     async fn ensure_remotes(&self) -> Result<()> {
+        if self.ticket.goal() == Goal::Review {
+            // It pushes nothing, so it needs no fork; `sync` set the remotes.
+            return Ok(());
+        }
         self.ensure_fork().await?;
         let target = self.target();
         let worktree = self.ticket.worktree.as_deref();
@@ -889,7 +936,7 @@ async fn comment_blocked(
     let labelled = ticket.labels.iter().any(|l| l == BLOCKED_LABEL);
     let reason = ticket.reason.as_deref().unwrap_or_default();
     let body = block_comment(project, ticket, reason, labelled, answer);
-    svc.source
+    svc.items(ticket)
         .comment(&ticket.repo, ticket.number, body.trim_end())
         .await
 }
@@ -934,7 +981,7 @@ fn block_comment(
 /// and the label only tells people what Amaru is doing.
 pub async fn try_unlabel(svc: &Services, ticket: &Ticket, label: &str) {
     if let Err(e) = svc
-        .source
+        .items(ticket)
         .remove_label(&ticket.repo, ticket.number, label)
         .await
     {
@@ -953,7 +1000,7 @@ pub async fn try_unlabel(svc: &Services, ticket: &Ticket, label: &str) {
 /// the failure is logged and recorded as an event.
 pub async fn try_label(svc: &Services, ticket: &mut Ticket, label: &str) -> bool {
     match svc
-        .source
+        .items(ticket)
         .add_label(&ticket.repo, ticket.number, label)
         .await
     {

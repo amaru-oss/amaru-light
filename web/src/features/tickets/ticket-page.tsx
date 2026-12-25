@@ -91,7 +91,7 @@ export function TicketPage({ id }: { id: number }) {
           <span className="flex flex-wrap items-center gap-2">
             <code className="font-mono text-code text-foreground">{t.reference}</code>
             <StateBadge state={t.state} />
-            {t.goal === 'analyze' ? <span className="text-label">analyze only</span> : null}
+            {t.goal === 'implement' ? null : <span className="text-label">{t.goal} only</span>}
             <span className="text-label" title={stamp(t.updated_at)}>
               updated {relative(t.updated_at)}
             </span>

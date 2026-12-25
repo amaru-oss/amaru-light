@@ -300,3 +300,19 @@ it('shows a failed turn without a detail that says only that it failed', () => {
   const told = describe(event('AGENT_TURN', { exit: 'code(1)', error: 'out of credit' }))
   expect(told).toMatchObject({ tone: 'bad', detail: 'out of credit' })
 })
+
+it('tells what each reviewer said and what was posted', () => {
+  const written = describe(
+    event('REVIEW_WRITTEN', {
+      name: 'Architect',
+      verdict: 'request_changes',
+      summary: 'The cache never expires',
+      text: 'src/cache.rs:4 …',
+    }),
+  )
+  expect(written.text).toBe('Architect asked for changes: The cache never expires')
+  expect(written).toMatchObject({ detail: 'src/cache.rs:4 …', markdownDetail: true, fold: true })
+  expect(describe(event('REVIEW_POSTING', { marker: 'x' })).hidden).toBe(true)
+  const posted = describe(event('REVIEW_POSTED', { round: 2, verdict: 'approve' }))
+  expect(posted.text).toBe('Posted the review of round 2: approved')
+})

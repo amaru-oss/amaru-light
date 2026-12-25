@@ -3,7 +3,7 @@
 //! The daemon never parses the agent's prose. Each step ends with the agent
 //! writing `.amaru/result.json` in the worktree, which is validated here.
 
-use crate::settings::Level;
+use crate::{forge::Verdict, settings::Level};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -312,6 +312,51 @@ pub fn read_review_triage(worktree: &Path) -> Result<StepReport> {
         anyhow::bail!("{RESULT_FILE} must report \"level\": lite, balanced or max");
     }
     Ok(report)
+}
+
+/// Where a reviewer writes its review, relative to the worktree.
+pub const REVIEW_FILE: &str = ".amaru/review.md";
+
+/// What a reviewer of a pull request made of it.
+#[derive(Clone, Debug)]
+pub struct Reviewed {
+    pub report: StepReport,
+    /// Its `verdict` output.
+    pub verdict: Verdict,
+    /// The review it wrote, in Markdown; empty when it did not finish one.
+    pub text: String,
+}
+
+/// Read and validate a reviewer's result: a contract-2 report that, when it
+/// completes, must come with a `verdict` output and a review in
+/// [`REVIEW_FILE`].
+pub fn read_review(worktree: &Path) -> Result<Reviewed> {
+    let report = read_step(worktree)?;
+    if report.outcome != StepOutcome::Completed {
+        return Ok(Reviewed {
+            report,
+            verdict: Verdict::Comment,
+            text: String::new(),
+        });
+    }
+    let verdict = report.outputs.get("verdict").cloned().unwrap_or_default();
+    let verdict = serde_json::from_value(verdict).map_err(|_| {
+        anyhow::anyhow!(
+            "{RESULT_FILE} must report \"outputs\": {{\"verdict\": ...}}, one of \"approve\", \"request_changes\" and \"comment\""
+        )
+    })?;
+    let text = match std::fs::read_to_string(worktree.join(REVIEW_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        read => read.with_context(|| format!("cannot read {REVIEW_FILE}"))?,
+    };
+    if text.trim().is_empty() {
+        anyhow::bail!("the agent did not write its review to {REVIEW_FILE}");
+    }
+    Ok(Reviewed {
+        report,
+        verdict,
+        text,
+    })
 }
 
 pub fn path(worktree: &Path) -> PathBuf {
