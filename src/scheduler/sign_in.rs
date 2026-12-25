@@ -18,7 +18,7 @@ impl Scheduler {
             .projects
             .iter()
             .filter(|p| p.pr_review.enabled)
-            .flat_map(|p| p.pr_review.agents.clone());
+            .flat_map(|p| self.reviewers_of(p));
         let mut names: BTreeSet<String> = settings
             .projects
             .iter()
@@ -81,6 +81,23 @@ impl Scheduler {
             log(&format!("{}: {e:#}", project.repo));
             project.agents().into_iter().map(str::to_owned).collect()
         })
+    }
+
+    /// Who reviews the next pull request of `project`. When the database cannot
+    /// say, the agents in the project file.
+    fn reviewers_of(&self, project: &ProjectSettings) -> Vec<String> {
+        self.svc().new_reviewers(project).unwrap_or_else(|e| {
+            log(&format!("{}: {e:#}", project.repo));
+            project.agents().into_iter().map(str::to_owned).collect()
+        })
+    }
+
+    /// Whether every agent that reviews the next pull request of `project`
+    /// could take work at the last check.
+    pub(super) fn can_review(&self, project: &ProjectSettings) -> bool {
+        self.reviewers_of(project)
+            .iter()
+            .all(|name| self.svc().sign_ins.ready(name))
     }
 
     /// Whether every agent new work for `project` needs could take work at

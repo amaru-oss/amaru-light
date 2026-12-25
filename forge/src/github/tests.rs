@@ -1015,15 +1015,37 @@ async fn submits_a_review_with_its_verdict_and_commit() {
     let mut review = NewReview {
         body: "Looks right".into(),
         verdict: Verdict::RequestChanges,
-        commit: Some("fee".into()),
+        commit: "fee".into(),
     };
     gh.submit_review("me/app", 40, &review).await.unwrap();
     review.verdict = Verdict::Comment;
-    review.commit = None;
+    review.commit = "old".into();
     gh.submit_review("me/app", 40, &review).await.unwrap();
     let calls = calls(dir.path());
     let sent: Vec<&str> = calls.lines().collect();
     assert_eq!(sent.len(), 2);
     assert!(sent[0].contains("event=REQUEST_CHANGES") && sent[0].contains("commit_id=fee"));
-    assert!(sent[1].contains("event=COMMENT") && !sent[1].contains("commit_id"));
+    assert!(sent[1].contains("event=COMMENT") && sent[1].contains("commit_id=old"));
+}
+
+#[test]
+fn reads_who_submitted_a_review_and_what_it_said() {
+    let read = |state: &str| {
+        submitted(&serde_json::json!({
+            "user": { "login": "bot" }, "body": "Hm", "state": state, "commit_id": "fee",
+        }))
+    };
+    let approved = read("APPROVED");
+    assert_eq!(
+        (approved.author.as_str(), approved.body.as_str()),
+        ("bot", "Hm")
+    );
+    assert_eq!(
+        (approved.verdict, approved.commit.as_str()),
+        (Verdict::Approve, "fee")
+    );
+    assert_eq!(read("CHANGES_REQUESTED").verdict, Verdict::RequestChanges);
+    for other in ["COMMENTED", "DISMISSED"] {
+        assert_eq!(read(other).verdict, Verdict::Comment, "{other}");
+    }
 }

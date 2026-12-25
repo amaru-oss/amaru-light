@@ -454,11 +454,8 @@ fn request_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
 /// Submit a review. Like GitHub, refuse an approval or a request for changes by
 /// the author of the pull request.
 fn submit_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
-    let state_of = match req.field("event").as_str() {
-        "APPROVE" => "APPROVED",
-        "REQUEST_CHANGES" => "CHANGES_REQUESTED",
-        "COMMENT" => "COMMENTED",
-        _ => return invalid("Event is invalid"),
+    let Some(state_of) = review_state(&req.field("event")) else {
+        return invalid("Event is invalid");
     };
     let mut state = hub.lock();
     let id = state.next_id();
@@ -477,6 +474,7 @@ fn submit_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
         user: req.login.clone(),
         body: req.field("body"),
         state: Some(state_of.into()),
+        commit: Some(req.field("commit_id")).filter(|c| !c.is_empty()),
         created_at: model::now(),
         ..Comment::default()
     };
@@ -484,6 +482,16 @@ fn submit_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
     pr.reviews.push(review);
     item.touch();
     (StatusCode::OK, answer)
+}
+
+/// The state of a review submitted with `event`.
+fn review_state(event: &str) -> Option<&'static str> {
+    match event {
+        "APPROVE" => Some("APPROVED"),
+        "REQUEST_CHANGES" => Some("CHANGES_REQUESTED"),
+        "COMMENT" => Some("COMMENTED"),
+        _ => None,
+    }
 }
 
 /// The stored pull request as JSON without touching Git: enough for the

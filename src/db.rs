@@ -560,9 +560,43 @@ impl Store {
         Ok(self.insert(&mut ticket, &claimed)?.then_some(ticket))
     }
 
-    /// Queue the review of a pull request, unless an unfinished ticket works
-    /// on it already.
+    /// The unfinished ticket that has pull request `pr` of `repo`, whatever its
+    /// own number names: it opened it, adopted it or reviews it. Not ticket
+    /// `but`.
+    pub fn pull_owner(&self, repo: &str, pr: u64, but: i64) -> Result<Option<Ticket>> {
+        let sql = format!(
+            "SELECT data, version FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND json_extract(data, '$.pr_number') = ?2 AND id <> ?3
+             AND state NOT IN ({}) ORDER BY id LIMIT 1",
+            terminal_states()
+        );
+        let row: Option<(String, i64)> = self.with(|c| {
+            let read = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+            Ok(c.query_row(&sql, params![repo, pr, but], read).optional()?)
+        })?;
+        row.map(|(data, version)| decode(&data, version))
+            .transpose()
+    }
+
+    /// Queue the review of a pull request, unless an unfinished ticket has it
+    /// already ([`Store::pull_owner`]). Checked in the transaction that adds the
+    /// ticket, as the adoption of one is, so that only one of the two wins.
     pub fn claim_review(&self, new: &NewReviewTicket) -> Result<Option<Ticket>> {
+        let has_one = || Ok(self.pull_owner(new.repo, new.pull.number, 0)?.is_some());
+        // Most often it has, and a read is enough to know.
+        let has: Result<bool> = has_one();
+        if has? {
+            return Ok(None);
+        }
+        self.together(|| {
+            if has_one()? {
+                return Ok(None);
+            }
+            self.insert_review(new)
+        })
+    }
+
+    fn insert_review(&self, new: &NewReviewTicket) -> Result<Option<Ticket>> {
         let (repo, pull) = (new.repo.to_owned(), new.pull);
         let mut ticket = Ticket::new(0, repo, pull.number, pull.title.clone(), new.origin);
         ticket.kind = Kind::PullRequest;

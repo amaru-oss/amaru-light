@@ -181,6 +181,20 @@ impl Services {
         Ok(vec![self.phase_agent(project, ticket, Phase::Review)?])
     }
 
+    /// Who reviews a pull request of `project` that has no ticket yet.
+    pub fn new_reviewers(&self, project: &ProjectSettings) -> Result<Vec<String>> {
+        let origin = crate::ticket::Origin::Autonomous;
+        let mut ticket = Box::new(Ticket::new(
+            0,
+            project.repo.clone(),
+            0,
+            String::new(),
+            origin,
+        ));
+        ticket.data = crate::ticket::TicketData::Review;
+        self.reviewers(project, &ticket)
+    }
+
     /// `name` when the daemon file still defines it, or the profile still
     /// exists: a choice stored before it was removed is ignored.
     fn defined(&self, name: Option<String>) -> Result<Option<String>> {
@@ -880,8 +894,16 @@ async fn say_why(
     }
     // The ticket is saved as blocked already: failing here would count an
     // error and block it a second time, with a second comment.
-    try_unlabel(svc, ticket, WORKING_LABEL).await;
+    drop_working_label(svc, ticket).await;
     Ok(())
+}
+
+/// Take the working label off what `ticket` worked on. A review never puts it
+/// on: a pull request that has it got it from someone else.
+async fn drop_working_label(svc: &Services, ticket: &Ticket) {
+    if ticket.goal() != Goal::Review {
+        try_unlabel(svc, ticket, WORKING_LABEL).await;
+    }
 }
 
 /// Label the issue of a ticket saved as blocked. False when a person let the

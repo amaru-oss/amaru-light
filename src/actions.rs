@@ -193,9 +193,13 @@ fn enqueue_review(
         let ticket = setup(svc, ticket, agent)?;
         return wake_on_queued(svc, Ok(Claimed::Queued(ticket)));
     }
-    let existing = svc
-        .store
-        .open_ticket(repo, &Kind::PullRequest, pull.number)?;
+    // It may be an issue's ticket, which opened or adopted the pull request.
+    let existing = match svc.store.pull_owner(repo, pull.number, 0)? {
+        None => svc
+            .store
+            .open_ticket(repo, &Kind::PullRequest, pull.number)?,
+        owner => owner,
+    };
     let existing = existing.map(Box::new).context("ticket vanished")?;
     Ok(Claimed::Exists(existing))
 }
@@ -694,6 +698,30 @@ fn refuse_finished(ticket: &Ticket) -> Result<()> {
     Ok(())
 }
 
+/// Fail when `ticket`, about to go on, would work on a pull request that another
+/// one reviews, or review one that another works on.
+fn refuse_reviewed_and_worked_on(svc: &Services, ticket: &Ticket) -> Result<()> {
+    let Some(pr) = ticket.pr_number else {
+        return Ok(());
+    };
+    let Some(other) = svc.store.pull_owner(&ticket.repo, pr, ticket.id)? else {
+        return Ok(());
+    };
+    let reviews = |t: &Ticket| t.goal() == Goal::Review;
+    if reviews(ticket) || reviews(&other) {
+        bail!(
+            "ticket {} {} pull request #{pr}: cancel it first",
+            other.id,
+            if reviews(&other) {
+                "reviews"
+            } else {
+                "works on"
+            }
+        );
+    }
+    Ok(())
+}
+
 /// Reopen a terminal ticket so the agent can act on new guidance.
 fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> {
     refuse_finished(ticket)?;
@@ -704,6 +732,7 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
     {
         bail!("another ticket is already open for this issue");
     }
+    refuse_reviewed_and_worked_on(svc, ticket)?;
     let next = if ticket.goal() == Goal::Review {
         State::Queued
     } else if ticket.pr_number.is_some() {
@@ -979,8 +1008,10 @@ pub async fn retry(svc: &Services, id: i64) -> Result<Ticket> {
             // A person asks for another try: the checks run afresh.
             ticket.checks = None;
             let retried = serde_json::json!({ "from": "CANCELLED", "to": ticket.state });
-            svc.store
-                .save_with_event(&mut ticket, None, "RETRIED", &retried)?;
+            let note = crate::db::Note::of("RETRIED", &retried);
+            svc.store.save_with(&mut ticket, Some(&note), |t| {
+                refuse_reviewed_and_worked_on(svc, t)
+            })?;
             svc.wake.notify_one();
             Ok(ticket)
         }

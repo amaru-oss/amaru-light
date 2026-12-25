@@ -146,8 +146,19 @@ pub enum Verdict {
 pub struct NewReview {
     pub body: String,
     pub verdict: Verdict,
-    /// The commit it is about; the newest one when `None`.
-    pub commit: Option<String>,
+    /// The commit it is about, which need not be the newest one.
+    pub commit: String,
+}
+
+/// A review on a pull request, as it was submitted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Submitted {
+    pub author: String,
+    pub body: String,
+    /// A review dismissed since reads as a comment.
+    pub verdict: Verdict,
+    /// The commit it is about.
+    pub commit: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -490,6 +501,10 @@ pub trait Forge: Send + Sync {
     /// a comment from the account that opened it.
     async fn submit_review(&self, repo: &str, pr: u64, _review: &NewReview) -> Result<()> {
         anyhow::bail!("this forge cannot review {repo}#{pr}")
+    }
+    /// Every review on a pull request, oldest first.
+    async fn submitted_reviews(&self, repo: &str, pr: u64) -> Result<Vec<Submitted>> {
+        anyhow::bail!("this forge cannot list the reviews of {repo}#{pr}")
     }
 }
 

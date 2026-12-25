@@ -87,25 +87,6 @@ impl Scheduler {
         }
         Ok(())
     }
-
-    /// Whether every agent that reviews for `project` could take work at the
-    /// last check.
-    fn can_review(&self, project: &ProjectSettings) -> bool {
-        let reviewers = &project.pr_review.agents;
-        if reviewers.is_empty() {
-            return self.can_work(project);
-        }
-        let svc = self.svc();
-        reviewers.iter().all(|name| svc.sign_ins.ready(name))
-    }
-}
-
-/// The pull requests of `repo` that a ticket opened, or works on: they have
-/// their own reviews.
-fn worked_on(svc: &Services, repo: &str) -> Result<Vec<u64>> {
-    let mut tickets = svc.store.unfinished()?;
-    tickets.retain(|t| t.repo.eq_ignore_ascii_case(repo));
-    Ok(tickets.iter().filter_map(|t| t.pr_number).collect())
 }
 
 /// Claim what of `pulls`, all the open ones, asks for a review, oldest first.
@@ -125,16 +106,11 @@ fn claim_pulls(
             svc.store.release_held(ticket.id)?;
         }
     }
-    if pulls.is_empty() {
-        return Ok(());
-    }
-    let worked_on = worked_on(svc, repo)?;
     for pull in &pulls {
-        if worked_on.contains(&pull.number)
-            || svc.store.is_held(repo, &Kind::PullRequest, pull.number)?
-        {
+        if svc.store.is_held(repo, &Kind::PullRequest, pull.number)? {
             continue;
         }
+        // Not claimed when a ticket opened it or works on it.
         let new = NewReviewTicket {
             repo,
             pull,

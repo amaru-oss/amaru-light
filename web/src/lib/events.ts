@@ -295,6 +295,8 @@ export function describe(e: TicketEvent): EventView {
       )
     case 'REVIEW_DIRECTED':
       return v('quiet', 'The directions are for every reviewer', { hidden: true })
+    case 'REVIEW_READY':
+      return v('quiet', 'Every reviewer is done', { hidden: true })
     case 'REVIEW_POSTING':
       return v('quiet', 'Posting the review', { hidden: true })
     case 'REVIEW_POSTED':

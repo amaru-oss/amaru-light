@@ -12,6 +12,8 @@ pub struct Comment {
     pub body: String,
     /// For a review: `APPROVED`, `CHANGES_REQUESTED` or `COMMENTED`.
     pub state: Option<String>,
+    /// For a review: the commit it is about, when the request named one.
+    pub commit: Option<String>,
     /// For a line comment: the file and line.
     pub path: Option<String>,
     pub line: Option<u64>,
@@ -272,6 +274,7 @@ pub fn comment_json(comment: &Comment, prefix: &str) -> Value {
         "user": { "login": comment.user },
         "body": comment.body,
         "state": comment.state,
+        "commit_id": comment.commit,
         "path": comment.path,
         "line": comment.line,
         "in_reply_to_id": comment.in_reply_to,

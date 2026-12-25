@@ -275,11 +275,7 @@ impl Workspace {
         let mirror = self.mirror(&target.upstream);
         let path = self.worktree_path(&target.upstream, name);
         if path.join(".git").exists() {
-            // A file the last turn left staged or changed must not stay.
-            git(&path, &["reset", "--quiet", "--hard"]).await?;
-            let checkout = ["checkout", "--quiet", "--detach", "--force", head];
-            git(&path, &[&NO_HOOKS, &checkout[..]].concat()).await?;
-            git(&path, &["clean", "-ffdq"]).await?;
+            start_over(&path, head).await?;
         } else {
             let dest = path.to_string_lossy().into_owned();
             git(&mirror, &["worktree", "prune"]).await?;
@@ -806,6 +802,18 @@ impl Workspace {
     pub fn path_of(&self, repo: &str, branch: &str) -> PathBuf {
         self.worktree_path(repo, branch)
     }
+}
+
+/// Put a detached worktree on `head` with nothing an earlier turn left there:
+/// what it changed or staged, and new files, ignored ones too. Only the context
+/// Amaru wrote for every reviewer stays.
+async fn start_over(worktree: &Path, head: &str) -> Result<()> {
+    git(worktree, &["reset", "--quiet", "--hard"]).await?;
+    let checkout = ["checkout", "--quiet", "--detach", "--force", head];
+    git(worktree, &[&NO_HOOKS, &checkout[..]].concat()).await?;
+    let clean = ["clean", "-ffdxq", "-e", "/.amaru/context/"];
+    git(worktree, &clean).await?;
+    Ok(())
 }
 
 /// Whether an agent CLI, or Amaru, takes directions, hooks, commands or tools

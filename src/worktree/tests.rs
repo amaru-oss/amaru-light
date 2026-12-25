@@ -958,23 +958,32 @@ async fn scribble(wt: &Path) {
     let commit = [&ID[..], &["commit", "--quiet", "-m", "mine"]].concat();
     run(wt, &commit).await;
     std::fs::write(wt.join("untracked.txt"), "scribble").unwrap();
+    std::fs::create_dir_all(wt.join("build")).unwrap();
+    std::fs::write(wt.join("build/report.txt"), "scribble").unwrap();
+    // What Amaru prepares for every reviewer, and what one of them wrote.
+    std::fs::create_dir_all(wt.join(".amaru/context")).unwrap();
+    std::fs::write(wt.join(".amaru/context/pr.md"), "context").unwrap();
+    std::fs::write(wt.join(".amaru/review.md"), "scribble").unwrap();
 }
 
 #[tokio::test]
 async fn a_pull_request_to_read_starts_clean_each_time() {
     let Fixture { dir, ws, target } = fixture().await;
-    let first = open_pull(dir.path(), "echo one > a.txt").await;
+    let first = open_pull(dir.path(), "echo one > a.txt; echo build/ > .gitignore").await;
     let head = ws.fetch_pull(&target, 7).await.unwrap();
     assert_eq!(head, first);
     let wt = read(&ws, &target, &head).await;
     assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
     scribble(&wt).await;
     // The author rebased meanwhile.
-    let second = open_pull(dir.path(), "echo two > a.txt").await;
+    let second = open_pull(dir.path(), "echo two > a.txt; echo build/ > .gitignore").await;
     assert_eq!(ws.fetch_pull(&target, 7).await.unwrap(), second);
     assert_eq!(read(&ws, &target, &second).await, wt);
     assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "two\n");
-    assert!(!wt.join("new.txt").exists());
+    for gone in ["new.txt", "untracked.txt", "build", ".amaru/review.md"] {
+        assert!(!wt.join(gone).exists(), "{gone}");
+    }
+    assert!(wt.join(".amaru/context/pr.md").exists());
     assert_eq!(run(&wt, &["rev-parse", "HEAD"]).await.trim(), second);
     assert!(
         branches(&dir.path().join("remotes/me/app.git"))
