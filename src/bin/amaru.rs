@@ -16,7 +16,12 @@ use amaru_light::{
 };
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use std::{path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+};
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::watch,
@@ -132,7 +137,19 @@ enum Command {
     Doctor,
 }
 
+/// Whether this process was started as `amaru-guard`. The container image
+/// links that name to `amaru`, which has the guard's code in it already, so
+/// that the image holds ONNX Runtime once.
+fn started_as_guard() -> bool {
+    std::env::args_os()
+        .next()
+        .is_some_and(|name| Path::new(&name).file_name() == Some(OsStr::new("amaru-guard")))
+}
+
 fn main() -> ExitCode {
+    if started_as_guard() {
+        return amaru_guard::cli::main();
+    }
     // As process 1 in a container, stay behind as its init.
     if let Some(code) = amaru_light::init::supervise() {
         return code;

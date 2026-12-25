@@ -644,6 +644,10 @@ file, or finds the guard's config file edited, `Live::reload` drops the
 model and checks run the command, which reads the new settings, until the
 next start loads the model again.
 
+Started under the name `amaru-guard`, `amaru` runs the guard's command line
+(`amaru_guard::cli`). The container image has a link of that name instead of
+the separate binary, so it holds the ONNX Runtime once.
+
 ## Effort and the agent per phase
 
 A project can scale how much effort it spends on a ticket (`effort` in the
