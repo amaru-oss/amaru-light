@@ -562,7 +562,6 @@ impl Job<'_> {
         seen: &str,
         onto_foreign: bool,
     ) -> Result<()> {
-        self.ticket.rebase_turns += 1;
         self.log(&format!(
             "the commits pushed to {branch} conflict with the daemon's: the agent takes them in"
         ));
@@ -587,6 +586,8 @@ impl Job<'_> {
         ];
         let prompt = self.svc.prompts.render("catch_up", &vars);
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
+        // Only a turn that ran counts, as in `rebase_turn`.
+        self.ticket.rebase_turns += 1;
         self.accept(report).await?;
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Complete the catch-up rebase")
@@ -630,7 +631,6 @@ impl Job<'_> {
     /// change then goes through the checks again. With a fork point, the
     /// agent rebases `--onto` it, as the daemon's clean rebase would have.
     async fn rebase_turn(&mut self, base: &str, fork: Option<&str>) -> Result<()> {
-        self.ticket.rebase_turns += 1;
         self.log(&format!(
             "the branch conflicts with {base}: the agent rebases it"
         ));
@@ -651,6 +651,9 @@ impl Job<'_> {
         self.ticket.recheck = Owed::Due;
         self.save()?;
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
+        // Only a turn that ran counts: one that failed, as at a usage limit, did
+        // not try the rebase.
+        self.ticket.rebase_turns += 1;
         self.accept(report).await?;
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Complete the rebase").await

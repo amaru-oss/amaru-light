@@ -1191,6 +1191,7 @@ impl Fake {
             classifier: None,
             sign_ins: Arc::default(),
             retries: Arc::default(),
+            limit_stops: Arc::default(),
             wake: Arc::default(),
             wake_ids: Arc::default(),
         });

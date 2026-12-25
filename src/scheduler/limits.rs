@@ -2,7 +2,7 @@
 //! (`crate::lifecycle::limit` records the limits).
 
 use super::{Scheduler, log};
-use crate::{db::UsageLimit, ticket::Ticket};
+use crate::ticket::Ticket;
 use anyhow::Result;
 
 impl Scheduler {
@@ -21,7 +21,7 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Whether the next turn of `ticket` needs an account without usage left.
+    /// Whether `ticket` must not start for want of usage, as the page shows it.
     pub(super) fn waits_for_limit(&self, ticket: &Ticket) -> bool {
         let svc = self.svc();
         let Some(project) = svc.settings.project(&ticket.repo) else {
@@ -40,22 +40,6 @@ impl Scheduler {
             .is_some()
     }
 
-    /// The agent chosen for `ticket`. After a failed read it seems to have
-    /// none, so the ticket may start early: a turn on a limited account is
-    /// refused before the CLI starts.
-    pub(super) fn agent_of(&self, ticket: &Ticket) -> Option<String> {
-        let svc = self.svc();
-        let project = svc.settings.project(&ticket.repo)?;
-        svc.ticket_agent(project, ticket)
-            .inspect_err(|e| {
-                log(&format!(
-                    "{}: cannot tell its agent: {e:#}",
-                    ticket.reference()
-                ));
-            })
-            .ok()
-    }
-
     /// Whether all of the agents `names` have usage left. When the database
     /// cannot say, they are taken to: a turn is refused if not.
     pub(super) fn have_usage(&self, names: &[String]) -> bool {
@@ -64,18 +48,6 @@ impl Scheduler {
             Err(e) => {
                 log(&format!("cannot read the usage limits: {e:#}"));
                 true
-            }
-        }
-    }
-
-    /// Whether the limit of `login` still holds; see [`Self::have_usage`] for
-    /// a failed read.
-    pub(super) fn is_limited(&self, login: &str) -> bool {
-        match self.svc().store.usage_limit(login) {
-            Ok(limit) => limit.as_ref().is_some_and(UsageLimit::holds),
-            Err(e) => {
-                log(&format!("cannot read the usage limits: {e:#}"));
-                false
             }
         }
     }

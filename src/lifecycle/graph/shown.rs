@@ -124,25 +124,57 @@ impl Active {
 
 /// The agents the ticket's next turn could be, going by the step its run is
 /// at. None when that step may need no agent, or when only the step itself
-/// can tell: planning may be skipped, checks may pass.
+/// can tell: planning may be skipped, checks may pass. Before the steps, it is
+/// the first one that counts, and where that names nobody the agent that
+/// implements or reviews: no ticket is prepared only to wait right after.
 pub fn next_agents(
     svc: &Services,
     project: &ProjectSettings,
     ticket: &Ticket,
 ) -> Result<Vec<String>> {
+    let run = svc.store.active_run(ticket.id)?;
+    let at_a_step = run.is_some() && !before_the_steps(ticket);
+    let node = match run {
+        Some(run) => {
+            let run = Active::read(svc, &run)?;
+            let step = run.current().filter(|s| s.outcome.is_none());
+            step.and_then(|s| run.graph.node(&s.node).cloned())
+        }
+        None => first_node(svc, project, ticket)?,
+    };
+    let agents = match node {
+        Some(node) => node_agents(svc, project, ticket, &node)?,
+        None => Vec::new(),
+    };
+    if at_a_step || !agents.is_empty() {
+        return Ok(agents);
+    }
+    if ticket.goal() == Goal::Review {
+        return svc.reviewers(project, ticket);
+    }
+    Ok(vec![svc.phase_agent(project, ticket, Phase::Implement)?])
+}
+
+/// The first step of the workflow that a new ticket is going to get, when the
+/// project assigns it one.
+fn first_node(svc: &Services, project: &ProjectSettings, ticket: &Ticket) -> Result<Option<Node>> {
+    if !before_the_steps(ticket) {
+        return Ok(None);
+    }
+    let assigned = svc
+        .store
+        .workflow_for(project, &ticket.labels, ticket.goal())?;
+    Ok(assigned.and_then(|(_, graph)| graph.node(&graph.start).cloned()))
+}
+
+/// [`next_agents`] of one step.
+fn node_agents(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &Ticket,
+    node: &Node,
+) -> Result<Vec<String>> {
     let implementer = || Ok(vec![svc.phase_agent(project, ticket, Phase::Implement)?]);
-    let run = match svc.store.active_run(ticket.id)? {
-        Some(run) if !before_the_steps(ticket) => run,
-        _ if ticket.goal() == Goal::Review => return svc.reviewers(project, ticket),
-        _ => return implementer(),
-    };
-    let run = Active::read(svc, &run)?;
-    let Some(step) = run.current().filter(|s| s.outcome.is_none()) else {
-        return Ok(Vec::new());
-    };
-    let Some(node) = run.graph.node(&step.node) else {
-        return Ok(Vec::new());
-    };
     let named = node.kind.named_agent();
     match node.kind.action() {
         Some(action) => acting_agents(svc, project, ticket, (acting(ticket, action), named)),

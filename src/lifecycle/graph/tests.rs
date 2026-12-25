@@ -107,7 +107,7 @@ fn open_request(fake: &Fake, run: &Run) -> Intervention {
 impl Job<'_> {
     /// Drive the ticket until its run comes to the step `node`, and stop there
     /// as when the job gives its worker slot to another ticket.
-    pub(in crate::lifecycle) async fn stop_at(&mut self, node: &str) {
+    pub(crate) async fn stop_at(&mut self, node: &str) {
         while matches!(self.ticket.state, State::Queued | State::Preparing) {
             let next = match self.ticket.state {
                 State::Queued => Box::pin(self.prepare()).await,

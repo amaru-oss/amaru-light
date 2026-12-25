@@ -61,16 +61,22 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
         classifier: None,
         sign_ins: Arc::default(),
         retries: Arc::default(),
+        limit_stops: Arc::default(),
         wake: Arc::default(),
         wake_ids: Arc::default(),
     };
     let live = Live::with_sources(svc, file, make_source);
     let svc = live.reload()?;
-    // A daemon that already has projects needs no first setup.
+    skip_first_setup(&svc)?;
+    Ok(live)
+}
+
+/// A daemon that already has projects needs no first setup.
+fn skip_first_setup(svc: &Services) -> Result<()> {
     if !svc.settings.projects.is_empty() {
         svc.store.complete_setup("existing")?;
     }
-    Ok(live)
+    Ok(())
 }
 
 /// The ticket trackers of the projects: each project's own, else GitHub.
