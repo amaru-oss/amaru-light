@@ -40,6 +40,22 @@ impl Scheduler {
             .is_some()
     }
 
+    /// The agent chosen for `ticket`. After a failed read it seems to have
+    /// none, so the ticket may start early: a turn on a limited account is
+    /// refused before the CLI starts.
+    pub(super) fn agent_of(&self, ticket: &Ticket) -> Option<String> {
+        let svc = self.svc();
+        let project = svc.settings.project(&ticket.repo)?;
+        svc.ticket_agent(project, ticket)
+            .inspect_err(|e| {
+                log(&format!(
+                    "{}: cannot tell its agent: {e:#}",
+                    ticket.reference()
+                ));
+            })
+            .ok()
+    }
+
     /// Whether all of the agents `names` have usage left. When the database
     /// cannot say, they are taken to: a turn is refused if not.
     pub(super) fn have_usage(&self, names: &[String]) -> bool {

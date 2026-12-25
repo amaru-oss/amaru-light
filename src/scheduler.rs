@@ -26,8 +26,17 @@ const RETRY_PAUSES: [Duration; 4] = [
 struct Errors {
     count: u32,
     retry_at: Option<Instant>,
-    /// The login whose usage limit stopped it last.
-    limited: Option<String>,
+    /// The usage limit that stopped it last.
+    limited: Option<Limited>,
+}
+
+/// A ticket stopped by a usage limit rests until the reset, or until a person
+/// gives it another agent.
+#[derive(Clone, Debug)]
+struct Limited {
+    login: String,
+    /// The ticket's agent when its job started.
+    agent: Option<String>,
 }
 
 /// Where new work comes from.

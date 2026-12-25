@@ -373,7 +373,7 @@ async fn retry_clears_error_backoff_via_the_retries_channel() {
     let scheduler = Arc::new(scheduler);
     settle(&scheduler).await;
     let ticket = open(&fake, 1).unwrap();
-    assert!(scheduler.resting(ticket.id));
+    assert!(scheduler.resting(&ticket));
     std::fs::remove_file(fake.dir.path().join("agent/fail")).unwrap();
     // The retry action signals via the shared retries set.
     crate::actions::retry(&fake.svc, ticket.id).await.unwrap();
@@ -619,7 +619,7 @@ async fn a_ticket_rests_after_an_error_and_recovers() {
     let scheduler = Arc::new(scheduler);
     settle(&scheduler).await;
     let ticket = open(&fake, 1).unwrap();
-    assert!(scheduler.resting(ticket.id));
+    assert!(scheduler.resting(&ticket));
     std::fs::remove_file(fake.dir.path().join("agent/fail")).unwrap();
     settle(&scheduler).await;
     // Still resting: the agent was not run again.

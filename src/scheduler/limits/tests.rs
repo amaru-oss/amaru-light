@@ -184,6 +184,37 @@ async fn a_limit_stops_every_ticket_on_the_login_and_no_other() {
     assert_eq!(states(&fake), all);
 }
 
+#[tokio::test]
+async fn a_ticket_moved_to_another_account_starts() {
+    let fake = Fake::new("").await;
+    let id = fake.claim(1).await.id;
+    fake.limit(HOUR, "");
+    let scheduler = scheduler(&fake, Intake::Manual);
+    settle(&scheduler).await;
+    assert_eq!(kinds(&fake, id).last().unwrap(), "AGENT_LIMITED");
+    crate::actions::choose_agent(&fake.svc, id, &work_profile(&fake), "web").unwrap();
+    assert_eq!(waits_for(&fake, 1), None);
+    settle(&scheduler).await;
+    assert_eq!(fake.turns().len(), 2);
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
+/// `amaru agent` runs in a process of its own, which shares only the
+/// database with the daemon; so does a choice made while the turn that is
+/// about to be refused still runs, once the daemon has taken note of it.
+#[tokio::test]
+async fn a_ticket_moved_from_the_command_line_starts() {
+    let fake = Fake::new("").await;
+    let id = fake.claim(1).await.id;
+    fake.limit(HOUR, "");
+    let scheduler = scheduler(&fake, Intake::Manual);
+    settle(&scheduler).await;
+    crate::actions::choose_agent(&fake.svc, id, &work_profile(&fake), "command line").unwrap();
+    crate::scheduler::lock(&fake.svc.retries).clear();
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
 /// The operator tries before the reset, and the account is still out of
 /// usage: one more refused turn, and the wait goes on.
 #[tokio::test]

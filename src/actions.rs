@@ -976,6 +976,9 @@ pub fn choose_agent(svc: &Services, id: i64, agent: &str, by: &str) -> Result<Ti
     if from != agent {
         let details = serde_json::json!({ "agent": agent, "from": from, "by": by });
         svc.store.event(id, "AGENT_CHOSEN", &details)?;
+        // What stopped the old agent says nothing about the new one.
+        crate::scheduler::lock(&svc.retries).insert(id);
+        svc.wake.notify_one();
     }
     Ok(ticket)
 }
