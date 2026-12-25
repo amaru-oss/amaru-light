@@ -326,6 +326,77 @@ async fn addresses_review_feedback_from_allowed_reviewers_only() {
     assert_eq!(ticket.state, State::AwaitingReview);
 }
 
+/// A notice of CodeRabbit's, as the comment it posts on the conversation.
+fn notice(id: &str) -> Feedback {
+    let marker = "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->";
+    Feedback {
+        kind: FeedbackKind::Comment,
+        body: format!("{marker}\n\n> ## Review limit reached"),
+        ..bot_feedback(id, "coderabbitai[bot]")
+    }
+}
+
+const WITH_BOT: &str = "review: {reviewers: [me, \"coderabbitai[bot]\"]}\n";
+
+/// A review bot's notice costs no turn, no comment and no round. It is
+/// recorded once.
+#[tokio::test]
+async fn a_bots_notice_starts_no_round() {
+    let fake = Fake::with_project("", WITH_BOT).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let comments = fake.forge.state().comments.len();
+    fake.forge.add_feedback(notice("comment-7"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.review_rounds, 0);
+    let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!(stored.handled_feedback, ["comment-7"]);
+    assert_eq!(fake.forge.state().comments.len(), comments);
+    let skipped = fake.svc.store.events_of_kind(ticket.id, "NOTICE_SKIPPED");
+    let skipped: Vec<_> = skipped.unwrap().into_iter().map(|e| e.payload).collect();
+    let expected = serde_json::json!({
+        "author": "coderabbitai[bot]",
+        "feedback": "comment-7",
+        "says": "the bot reached its rate limit",
+    });
+    assert_eq!(skipped, [expected]);
+}
+
+/// The round of a real review leaves the notice next to it out, and so does
+/// one that arrives after the poll.
+#[tokio::test]
+async fn a_review_next_to_a_notice_gets_a_round_of_its_own() {
+    let fake = Fake::with_project("", WITH_BOT).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(notice("comment-7"));
+    fake.forge
+        .add_feedback(bot_feedback("line-7", "coderabbitai[bot]"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert_eq!(ticket.addressing_feedback, ["line-7"]);
+    fake.forge.add_feedback(notice("comment-8"));
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompt = fake.prompts().last().unwrap().clone();
+    assert!(prompt.contains("line-7"), "{prompt}");
+    assert!(!prompt.contains("Review limit reached"), "{prompt}");
+}
+
+/// A person who quotes a notice has something to say about it.
+#[tokio::test]
+async fn a_person_quoting_a_notice_starts_a_round() {
+    let fake = Fake::with_project("", WITH_BOT).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(Feedback {
+        author: "me".into(),
+        author_is_bot: false,
+        ..notice("comment-7")
+    });
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+}
+
 /// The payloads of the ticket's `FEEDBACK_IGNORED` events.
 fn ignored(fake: &Fake, ticket: &Ticket) -> Vec<serde_json::Value> {
     let events = fake.svc.store.events_of_kind(ticket.id, "FEEDBACK_IGNORED");

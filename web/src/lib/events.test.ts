@@ -232,6 +232,22 @@ it('explains a skipped re-request with its error', () => {
   expect(v.detail).toBe('Resource not accessible')
 })
 
+it('says what a skipped notice is', () => {
+  const v = describe(
+    event('NOTICE_SKIPPED', {
+      author: 'coderabbitai[bot]',
+      feedback: 'comment-8',
+      says: 'the review is in progress',
+    }),
+  )
+  expect(v).toMatchObject({
+    tone: 'quiet',
+    kind: 'notice skipped',
+    text: 'Skipped a notice of @coderabbitai[bot]: the review is in progress',
+    detail: 'comment-8',
+  })
+})
+
 it('names whose feedback is ignored', () => {
   const v = describe(
     event('FEEDBACK_IGNORED', { authors: ['coderabbitai[bot]', 'you'], feedback: ['line-8'] }),
