@@ -1,6 +1,6 @@
 //! Codex: `codex exec --json`, resumed with `codex exec resume <id>`.
 
-use super::{AgentEvent, Cli, Driver, Instructions, Turn, TurnResult};
+use super::{AgentEvent, Cli, Driver, Instructions, Turn, TurnResult, limit};
 use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
@@ -56,6 +56,18 @@ fn item_event(item: &Value, result: &mut TurnResult) -> Option<AgentEvent> {
     }
 }
 
+/// Record a turn's failure, and the usage limit when that was it.
+fn failed(message: &Value, result: &mut TurnResult) {
+    result.is_error = true;
+    // `turn.failed` nests its message; `error` does not.
+    let text = message["error"]["message"]
+        .as_str()
+        .or_else(|| message["message"].as_str());
+    if let Some(found) = text.and_then(|t| limit::codex(t, chrono::Utc::now())) {
+        result.limit = Some(found);
+    }
+}
+
 impl Driver for Codex {
     fn args(&self, turn: &Turn<'_>, settings: &AgentSettings) -> Vec<String> {
         let mut args = vec!["exec".to_owned(), "--json".to_owned()];
@@ -108,7 +120,7 @@ impl Driver for Codex {
                 vec![AgentEvent::Retry(notice)]
             }
             "turn.failed" | "error" => {
-                result.is_error = true;
+                failed(&message, result);
                 vec![AgentEvent::Finished]
             }
             _ => Vec::new(),
@@ -144,6 +156,28 @@ mod tests {
         assert_eq!(result.session_id.as_deref(), Some("t1"));
         assert_eq!(result.text, "done");
         assert!(!result.is_error);
+    }
+
+    #[test]
+    fn reads_a_usage_limit() {
+        let read = |lines: &[&str]| {
+            let mut result = TurnResult {
+                exit: Some(crate::process::Exit::Code(1)),
+                ..TurnResult::default()
+            };
+            for line in lines {
+                Codex.parse(line, &mut result);
+            }
+            result.limited().cloned()
+        };
+        // Codex reports it twice, before and as the end of the turn.
+        let limit = read(&[
+            r#"{"type":"error","message":"You’ve hit your usage limit. Try again in 2 hours."}"#,
+            r#"{"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Try again in 2 hours."}}"#,
+        ]);
+        assert!(limit.unwrap().resets_at.is_some());
+        let other = r#"{"type":"turn.failed","error":{"message":"stream disconnected"}}"#;
+        assert_eq!(read(&[other]), None);
     }
 
     #[test]

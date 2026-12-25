@@ -24,6 +24,7 @@ choices — and fix the right one.
     resumed by hand with the same CLI and config directory.
 - Events that matter: `STEP_STARTED`/`STEP_FINISHED`, `REPORT_CHALLENGED`,
   `TIMEOUT_RESUMED`, `SESSION_LOST`, `ERROR`, `WAITING_FOR_SIGN_IN`,
+  `AGENT_LIMITED`, `GUIDANCE_TAKEN_BACK`,
   `PROFILE_APPLIED`, `AGENT_SWITCHED`, `GUARD_*`, `SCOPE_CHECK`,
   `FILES_LEFT_OUT`, `HANDOVER`, `INTERVENTION_OPENED`. Find emitters with
   `grep -rn '"KIND"' src`.
@@ -44,6 +45,7 @@ choices — and fix the right one.
    | timeouts, idle stops | `step_timeout`, step `timeout_minutes`, `Retry` events the driver may misparse |
    | `SESSION_LOST`, new session every turn | driver `parse` of the session id, account config directory, `session_pin` |
    | `WAITING_FOR_SIGN_IN` | `login_status` for the runtime and account |
+   | `AGENT_LIMITED`, a ticket that does not start | `usage_limits` in `/api/info`; `src/agent/limit.rs` when the reset was misread |
    | agent asked or blocked needlessly | the prompt: contract scope, `stop` list, role text, missing context |
    | agent did the wrong thing | `before`, `handover`, `answers` in the step prompt; `.amaru/context/`; the issue text after the guard |
 3. **Read the actual prompt.** In tests the scripted agent records each

@@ -8,7 +8,9 @@ import type {
   StateInfo,
   Ticket,
   TicketState,
+  UsageLimit,
 } from './api/types'
+import { utcTime } from './format'
 
 export type Group = 'active' | 'review' | 'blocked' | 'done' | 'cancelled'
 
@@ -45,6 +47,17 @@ export function groupOf(state: TicketState, states?: StateInfo[]): Group {
 /** `SELF_REVIEW` reads as "self review". */
 export function stateLabel(state: string): string {
   return state.toLowerCase().replace(/_/g, ' ')
+}
+
+/** What a usage limit means for the work on its account. */
+export function limitText(
+  l: Pick<UsageLimit, 'name' | 'resets_at' | 'until'>,
+  now: number = Date.now(),
+): string {
+  const at = utcTime(l.until, now)
+  return l.resets_at
+    ? `${l.name} hit its usage limit; work resumes at ${at}`
+    : `${l.name} hit its usage limit and did not say until when; work is tried again at ${at}`
 }
 
 export function isOpen(t: Pick<Ticket, 'state'>): boolean {

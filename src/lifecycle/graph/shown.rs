@@ -4,11 +4,12 @@
 
 use super::{mirror, run_graph};
 use crate::{
-    lifecycle::Services,
-    ticket::{State, Ticket},
+    lifecycle::{Phase, Services},
+    settings::ProjectSettings,
+    ticket::{Goal, State, Ticket},
     workflow::{
         model::{Graph, Node, NodeKind, SystemAction},
-        plan::{self, RunStatus, StepStatus},
+        plan::{self, RunStatus, Step, StepStatus},
         records::{Intervention, Run, StepRun},
     },
 };
@@ -89,14 +90,18 @@ impl Active {
         })
     }
 
-    /// The state of the step at work or next; none when nothing is ready to run.
-    fn at_work(&self, svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
+    /// The step at work or next; none when nothing is ready to run.
+    fn current(&self) -> Option<Step> {
         let working = self.steps.iter().find(|s| s.status == StepStatus::Running);
         let planned = super::plan_steps(&self.steps);
-        let Some(step) = working
+        working
             .map(StepRun::plan)
             .or_else(|| plan::eligible(&planned).first().map(|s| (*s).clone()))
-        else {
+    }
+
+    /// The state of the step at work or next.
+    fn at_work(&self, svc: &Services, ticket: &Ticket) -> Result<Option<State>> {
+        let Some(step) = self.current() else {
             return Ok(None);
         };
         // It only has to be settled, whatever it did.
@@ -114,6 +119,58 @@ impl Active {
             .and_then(|s| self.graph.node(&s.node))
             .map(|n| step_state(svc, ticket, n))
             .transpose()
+    }
+}
+
+/// The agents the ticket's next turn could be, going by the step its run is
+/// at. None when that step may need no agent, or when only the step itself
+/// can tell: planning may be skipped, checks may pass.
+pub fn next_agents(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &Ticket,
+) -> Result<Vec<String>> {
+    let implementer = || Ok(vec![svc.phase_agent(project, ticket, Phase::Implement)?]);
+    let run = match svc.store.active_run(ticket.id)? {
+        Some(run) if !before_the_steps(ticket) => run,
+        _ if ticket.goal() == Goal::Review => return svc.reviewers(project, ticket),
+        _ => return implementer(),
+    };
+    let run = Active::read(svc, &run)?;
+    let Some(step) = run.current().filter(|s| s.outcome.is_none()) else {
+        return Ok(Vec::new());
+    };
+    let Some(node) = run.graph.node(&step.node) else {
+        return Ok(Vec::new());
+    };
+    let named = node.kind.named_agent();
+    match node.kind.action() {
+        Some(action) => acting_agents(svc, project, ticket, (acting(ticket, action), named)),
+        None if !matches!(node.kind, NodeKind::Agent(_)) => Ok(Vec::new()),
+        None => named.map_or_else(implementer, |agent| Ok(vec![agent.to_owned()])),
+    }
+}
+
+/// [`next_agents`] of a system step, by what it does and the agent it names.
+fn acting_agents(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &Ticket,
+    step: (SystemAction, Option<&str>),
+) -> Result<Vec<String>> {
+    let implementer = || Ok(vec![svc.phase_agent(project, ticket, Phase::Implement)?]);
+    match step {
+        (SystemAction::Review, named) => svc.step_reviewers(project, ticket, named),
+        (SystemAction::Implement | SystemAction::Analyze, Some(agent)) => {
+            Ok(vec![agent.to_owned()])
+        }
+        (SystemAction::Implement | SystemAction::AddressReview, _) => implementer(),
+        (SystemAction::Analyze, None) => Ok(vec![svc.ticket_agent(project, ticket)?]),
+        (SystemAction::RunChecks, _) if ticket.fixing_checks() => implementer(),
+        (SystemAction::SelfReview, _) if !ticket.recheck.is_due() && !ticket.self_reviewed => {
+            Ok(vec![svc.phase_agent(project, ticket, Phase::Review)?])
+        }
+        _ => Ok(Vec::new()),
     }
 }
 

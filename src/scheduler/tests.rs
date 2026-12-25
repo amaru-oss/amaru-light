@@ -29,12 +29,12 @@ pub(super) async fn settle(scheduler: &Arc<Scheduler>) {
 }
 
 /// The unfinished ticket for issue `number` of `me/app`.
-fn open(fake: &Fake, number: u64) -> Option<crate::ticket::Ticket> {
+pub(super) fn open(fake: &Fake, number: u64) -> Option<crate::ticket::Ticket> {
     let kind = Kind::GitHub;
     fake.svc.store.open_ticket("me/app", &kind, number).unwrap()
 }
 
-fn states(fake: &Fake) -> Vec<(u64, State)> {
+pub(super) fn states(fake: &Fake) -> Vec<(u64, State)> {
     let mut all: Vec<_> = fake
         .svc
         .store
@@ -381,7 +381,7 @@ async fn retry_clears_error_backoff_via_the_retries_channel() {
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }
 
-fn kinds(fake: &Fake, id: i64) -> Vec<String> {
+pub(super) fn kinds(fake: &Fake, id: i64) -> Vec<String> {
     let events = fake.svc.store.events(id, 0).unwrap();
     events.into_iter().map(|e| e.kind).collect()
 }

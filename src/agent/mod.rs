@@ -8,10 +8,12 @@ mod bob;
 mod claude;
 mod cli;
 mod codex;
+mod limit;
 pub mod mcp;
 mod opencode;
 
 pub use cli::{Cli, Instructions};
+pub use limit::Limit;
 
 use crate::{
     mcp::{McpArgs, McpSet},
@@ -85,12 +87,29 @@ pub struct TurnResult {
     pub stderr: String,
     /// The latest retry notice, such as `Reconnecting... waiting for network`.
     pub retry: Option<String>,
+    /// The account has no usage left. Set by the drivers; read it with
+    /// [`TurnResult::limited`].
+    pub limit: Option<Limit>,
+    /// How many tools the agent ran.
+    pub tools: u32,
 }
 
 impl TurnResult {
     /// The process exited cleanly and the CLI reported no error.
     pub fn succeeded(&self) -> bool {
         self.exit == Some(Exit::Code(0)) && !self.is_error
+    }
+
+    /// Whether the agent did anything in this turn: then its session is worth
+    /// keeping.
+    pub fn worked(&self) -> bool {
+        self.tools > 0 || self.output_tokens.is_some_and(|n| n > 0)
+    }
+
+    /// The usage limit that ended the turn, if one did.
+    pub fn limited(&self) -> Option<&Limit> {
+        let ended = !self.succeeded() && self.exit != Some(Exit::Cancelled);
+        self.limit.as_ref().filter(|_| ended)
     }
 }
 
@@ -212,6 +231,7 @@ impl Agent {
             let events = self.driver.parse(line, &mut result);
             let is_progress = !events.iter().any(|e| matches!(e, AgentEvent::Retry(_)));
             for event in &events {
+                result.tools += u32::from(matches!(event, AgentEvent::Tool { .. }));
                 on_event(event);
             }
             is_progress

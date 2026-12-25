@@ -28,6 +28,7 @@ import type {
   TicketEvents,
   TicketPage,
   TicketState,
+  UsageLimit,
   Worktrees,
 } from '@/lib/api/types'
 import type {
@@ -62,6 +63,16 @@ const architect: AgentOption = {
   role: 'Software architect',
 }
 
+// The project's reviewer is out of usage; ticket 4 waits for it.
+const limit: UsageLimit = {
+  account: 'claude-work',
+  name: 'Claude Work',
+  message: "You've hit your 5-hour limit · resets 8:40pm (UTC)",
+  hit_at: '2026-12-01T11:30:00Z',
+  resets_at: '2026-12-01T20:40:00Z',
+  until: '2026-12-01T20:40:00Z',
+}
+
 const project: Project = {
   repo: REPO,
   fork: null,
@@ -79,6 +90,7 @@ const project: Project = {
   self_review: 'same_agent',
   reviewers: ['octocat'],
   waiting_for_sign_in: [],
+  usage_limits: [limit],
   jira_token_set: false,
   settings: {
     repo: REPO,
@@ -181,6 +193,7 @@ const info: Info = {
   bot_login: 'amaru-bot',
   projects: [project, fileProject],
   agents: { claude: { ready: true, detail: 'signed in', checked_at: at(5) } },
+  usage_limits: [limit],
   agent_names: ['claude'],
   agent_options: [architect, agent],
   states: TICKET_STATES.map((name) => ({
@@ -283,6 +296,7 @@ function ticket(
     branch_url: null,
     agent: 'claude',
     answer_on_page: false,
+    waits_for_limit: null,
     ...extra,
   }
 }
@@ -305,7 +319,10 @@ const tickets: Ticket[] = [
     blocked_from: 'CHECKING',
     blocked_at: at(90),
   }),
-  ticket(4, 'QUEUED', 'Document the export command', 120),
+  ticket(4, 'QUEUED', 'Document the export command', 120, {
+    agent: 'profile:software-architect',
+    waits_for_limit: limit,
+  }),
   ticket(5, 'DONE', 'Fix the pagination of the search results', 600, {
     pr_number: 198,
     pr_url: `https://github.com/${REPO}/pull/198`,

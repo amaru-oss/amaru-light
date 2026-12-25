@@ -20,7 +20,7 @@ mod migrate;
 mod page;
 mod workflows;
 
-pub use config::{SecretInfo, SetupState};
+pub use config::{SecretInfo, SetupState, UsageLimit};
 pub use costs::{
     CostBreakdown, CostSummary, ProfileBreakdown, RecordCost, SessionCost, SessionTotals,
 };
@@ -1129,6 +1129,19 @@ impl Store {
                 c.execute(
                     "UPDATE guidance SET delivered_at = ?1 WHERE id = ?2",
                     params![at, id],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Guidance that did not reach the agent after all waits for it again.
+    pub fn take_back_guidance(&self, ids: &[i64]) -> Result<()> {
+        self.with(|c| {
+            for id in ids {
+                c.execute(
+                    "UPDATE guidance SET delivered_at = NULL WHERE id = ?1",
+                    [id],
                 )?;
             }
             Ok(())

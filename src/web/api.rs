@@ -7,7 +7,7 @@ use super::{
 use crate::{
     actions::{self, Claimed},
     agents::InUse,
-    db::{CheckSkip, Event, Guidance, Listed},
+    db::{CheckSkip, Event, Guidance, Listed, UsageLimit},
     lifecycle::Services,
     settings::{AgentSettings, DaemonSettings, Level, ProjectSettings, span_text},
     ticket::State as TicketState,
@@ -31,6 +31,7 @@ pub(super) fn routes() -> Router<Web> {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/info", get(info))
+        .route("/api/usage-limits/clear", post(clear_limit))
         .route("/api/tickets", get(tickets).post(claim))
         .route("/api/tickets/{id}", get(ticket))
         .route("/api/tickets/{id}/events", get(events))
@@ -121,6 +122,9 @@ pub(super) struct TicketView {
     /// the web page settles (an approval, a required form): unblocking,
     /// publishing and guidance do not let it go on.
     answer_on_page: bool,
+    /// The usage limit its next turn waits for: it goes on by itself after
+    /// the reset.
+    waits_for_limit: Option<UsageLimit>,
 }
 
 pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
@@ -142,6 +146,7 @@ pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
         reference: listed.ticket.reference(),
         agent,
         answer_on_page: answer_on_page(svc, t),
+        waits_for_limit: waits_for_limit(svc, t),
         listed: Box::new(listed),
         issue_url,
         pr_url,
@@ -181,6 +186,60 @@ fn answer_on_page(svc: &Services, t: &crate::ticket::Ticket) -> bool {
     }
 }
 
+/// The usage limit the ticket waits for. Only shown: a store error is logged,
+/// and the page shows the ticket without it.
+fn waits_for_limit(svc: &Services, t: &crate::ticket::Ticket) -> Option<UsageLimit> {
+    let project = svc.settings.project(&t.repo)?;
+    svc.waits_for_limit(project, t).unwrap_or_else(|e| {
+        crate::scheduler::log(&format!(
+            "{}: cannot tell whether it waits for a usage limit: {e:#}",
+            t.reference()
+        ));
+        None
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitBody {
+    /// `UsageLimit::account`.
+    account: String,
+}
+
+/// Forget a usage limit before its reset, after someone bought more usage or
+/// signed in with another account: the tickets that wait for it start now, and
+/// the first turn finds out whether the limit is gone.
+async fn clear_limit(
+    State(web): State<Web>,
+    Json(body): Json<LimitBody>,
+) -> ApiResult<Vec<UsageLimit>> {
+    let store = &web.svc.store;
+    if !store.clear_usage_limit(&body.account)? {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "no usage limit for this account".into(),
+        ));
+    }
+    web.svc.wake.notify_one();
+    Ok(Json(limits(&web)?))
+}
+
+/// `limits` for a page that has more to show: a failed read is logged and
+/// leaves the banner out, the rest of the page is still right.
+fn or_none(limits: anyhow::Result<Vec<UsageLimit>>) -> Vec<UsageLimit> {
+    limits.unwrap_or_else(|e| {
+        crate::scheduler::log(&format!("cannot read the usage limits: {e:#}"));
+        Vec::new()
+    })
+}
+
+/// The usage limits that hold now.
+fn limits(web: &Web) -> anyhow::Result<Vec<UsageLimit>> {
+    let mut all = web.svc.store.usage_limits()?;
+    all.retain(UsageLimit::holds);
+    Ok(all)
+}
+
 async fn health() -> Json<Value> {
     Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
 }
@@ -211,6 +270,7 @@ pub(super) fn project(web: &Web, p: &ProjectSettings) -> Value {
         "plan": p.plan,
         "effort": p.effort,
         "waiting_for_sign_in": waiting,
+        "usage_limits": or_none(svc.project_limits(p)),
         "jira_token_set": p.jira.as_ref().is_some_and(|j| j.token().is_some()),
         "source": if svc.settings.sources.file_project(&p.repo) { "file" } else { "web" },
         "access": web.live.access(svc, p),
@@ -272,6 +332,7 @@ async fn info(State(web): State<Web>) -> Json<Value> {
         "bot_login": settings.daemon.bot_login,
         "projects": projects,
         "agents": web.svc.sign_ins.all(),
+        "usage_limits": or_none(limits(&web)),
         "agent_names": settings.daemon.agents.keys().collect::<Vec<_>>(),
         "agent_options": super::profiles::options(&web.svc),
         "states": states(),

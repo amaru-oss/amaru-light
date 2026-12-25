@@ -46,6 +46,23 @@ if [ -f "$dir/stall" ]; then
   sleep 30
 fi
 while [ -f "$dir/hold" ]; do sleep 0.1; done
+if [ -f "$dir/lose-session" ]; then case "$*" in *"--resume "*)
+  rm "$dir/lose-session"; echo "No conversation found with session ID" >&2; exit 1 ;; esac; fi
+# Out of usage on the default sign-in: `limit-for` holds the seconds the limit
+# lasts from the first turn that meets it (whose prompt has `limit-on`), and
+# `limit` when it ends. A refused turn opens a session of its own and does no
+# work; with `limit-midway` the first one worked in its session before.
+if [ -f "$dir/limit-for" ] && printf '%s' "$prompt" | grep -qF -- "$(cat "$dir/limit-on")"; then
+  echo $(( $(date +%s) + $(cat "$dir/limit-for") )) > "$dir/limit"; rm "$dir/limit-for"
+fi
+if [ -f "$dir/limit" ] && [ -z "${CLAUDE_CONFIG_DIR:-}" ] && [ "$(date +%s)" -lt "$(cat "$dir/limit")" ]; then
+  s=sess-refused
+  if [ -f "$dir/limit-midway" ]; then rm "$dir/limit-midway"; s=sess-1; fi
+  echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$s\"}"
+  if [ $s = sess-1 ]; then echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}'; fi
+  if [ ! -f "$dir/limit-untold" ]; then echo "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":$(cat "$dir/limit")}}"; fi
+  echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"You've hit your limit\",\"session_id\":\"$s\"}"; exit 1
+fi
 if [ -f "$dir/fail" ]; then
   echo '{"type":"result","is_error":true,"result":"API overloaded","session_id":"sess-1"}'; exit 2
 fi
@@ -1256,6 +1273,19 @@ impl Fake {
             let path = self.dir.path().join(format!("agent/{prefix}-{n:02}"));
             std::fs::write(path, result).unwrap();
         }
+    }
+
+    /// Run the default sign-in out of usage for `seconds`, from the first
+    /// turn on whose prompt contains `on`.
+    pub fn limit(&self, seconds: u32, on: &str) {
+        std::fs::write(self.dir.path().join("agent/limit-on"), on).unwrap();
+        let path = self.dir.path().join("agent/limit-for");
+        std::fs::write(path, seconds.to_string()).unwrap();
+    }
+
+    /// The account has usage again, before its limit was to reset.
+    pub fn buy_usage(&self) {
+        std::fs::remove_file(self.dir.path().join("agent/limit")).unwrap();
     }
 
     pub fn prompts(&self) -> Vec<String> {

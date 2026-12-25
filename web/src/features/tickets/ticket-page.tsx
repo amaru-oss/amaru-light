@@ -26,6 +26,7 @@ import { PendingPanel } from './pending-panel'
 import { TicketActions } from './ticket-actions'
 import { TicketDetails } from './ticket-details'
 import { Timeline } from './timeline'
+import { UsageLimits } from './usage-limits'
 
 function ExternalLinkButton({ href, children }: { href: string; children: ReactNode }) {
   return (
@@ -126,6 +127,7 @@ export function TicketPage({ id }: { id: number }) {
           </div>
         </Callout>
       ) : null}
+      {t.waits_for_limit ? <UsageLimits limits={[t.waits_for_limit]} /> : null}
       {t.state === 'WAITING' && t.reason ? (
         <Callout tone="info" icon={Hourglass} title="Waiting: the daemon goes on by itself">
           <div className="mt-1 max-h-72 overflow-auto">

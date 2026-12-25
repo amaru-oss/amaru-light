@@ -5,7 +5,7 @@ use super::{
     slots::{SlotGuard, Take, Waiting, step_rank},
 };
 use crate::{
-    lifecycle::{Job, Outranked, Services},
+    lifecycle::{Job, Outranked, Services, UsageLimited},
     ticket::Ticket,
 };
 use anyhow::Result;
@@ -44,7 +44,7 @@ impl Scheduler {
             }
             let svc = self.svc();
             let project = svc.settings.project(&ticket.repo);
-            if project.is_some_and(|p| !self.can_run(p, &ticket)) {
+            if project.is_some_and(|p| !self.can_run(p, &ticket)) || self.waits_for_limit(&ticket) {
                 continue;
             }
             let (stop, cancel) = watch::channel(false);
@@ -109,10 +109,13 @@ impl Scheduler {
         let yielded = Arc::new(AtomicBool::new(false));
         let outranked = worker.then(|| self.outranked(seat.bonus, &yielded));
         // The ticket may have waited for the slot for a long time; work on
-        // it as it is now, not as it was when it was dispatched.
+        // it as it is now, not as it was when it was dispatched. The ticket
+        // that had the slot may have hit the usage limit this one needs too.
         match self.svc().store.get(id) {
             Ok(Some(current))
-                if current.state.needs_slot() && self.uses_worker(&current) == worker =>
+                if current.state.needs_slot()
+                    && self.uses_worker(&current) == worker
+                    && !self.waits_for_limit(&current) =>
             {
                 Box::pin(self.run_ticket(current, cancel, worker, outranked)).await;
             }
@@ -282,6 +285,11 @@ impl Scheduler {
         let Err(error) = Box::pin(job.drive()).await else {
             return Ok(job.into_ticket().state);
         };
+        // Neither is a usage limit the ticket's fault: the ticket waits for the
+        // reset, with its errors in a row as they were.
+        if self.met_limit(id, &error) {
+            return Err(error);
+        }
         // An agent signed out mid-run is not the ticket's fault: do not count
         // the error, and start the ticket again once the agent is signed in.
         if !Box::pin(self.still_signed_in(job.ticket())).await {
@@ -295,16 +303,23 @@ impl Scheduler {
         let pause = self.count_error(id, &error)?;
         if pause.is_none() {
             // Start from the stored ticket: the job may have saved progress.
-            let stored = self
-                .svc()
-                .store
-                .get(id)?
-                .unwrap_or_else(|| job.into_ticket());
+            let stored = self.svc().store.get(id)?;
+            let stored = stored.unwrap_or_else(|| job.into_ticket());
             let mut fresh = new_job(&svc, stored, None, None, None)?;
             Box::pin(fresh.fail(&error)).await?;
             lock(&self.errors).remove(&id);
         }
         Err(error)
+    }
+
+    /// Whether a usage limit stopped the ticket; it then rests until the reset.
+    fn met_limit(&self, id: i64, error: &anyhow::Error) -> bool {
+        let Some(limited) = error.downcast_ref::<UsageLimited>() else {
+            return false;
+        };
+        let login = limited.limit.account.clone();
+        lock(&self.errors).entry(id).or_default().limited = Some(login);
+        true
     }
 
     /// Count one more error in a row for the ticket, record it, and set when
@@ -336,12 +351,14 @@ impl Scheduler {
         Ok(pause)
     }
 
-    /// Whether the ticket rests after an error, and must not start yet.
+    /// Whether the ticket rests after an error or a usage limit, and must not
+    /// start yet.
     pub(super) fn resting(&self, id: i64) -> bool {
-        lock(&self.errors)
-            .get(&id)
-            .and_then(|e| e.retry_at)
-            .is_some_and(|at| Instant::now() < at)
+        let Some(errors) = lock(&self.errors).get(&id).cloned() else {
+            return false;
+        };
+        errors.retry_at.is_some_and(|at| Instant::now() < at)
+            || errors.limited.is_some_and(|login| self.is_limited(&login))
     }
 }
 

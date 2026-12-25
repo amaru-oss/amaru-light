@@ -1,16 +1,20 @@
 //! A second opinion: when the ticket's agent runs out of fix rounds on a
 //! failing check, another agent looks at it once before a person is asked.
 
-use super::{Job, StepEnd, blocked, turn::Session, turn::as_refs};
-use crate::{checks, contract::Status};
+use super::{Job, StepEnd, UsageLimited, blocked, turn::Session, turn::as_refs};
+use crate::{
+    checks,
+    contract::{Report, Status},
+};
 use anyhow::Result;
 use serde_json::json;
 
 impl Job<'_> {
     /// The agent that gives the second opinion: the project's reviewer
     /// agent when it is another one, else the first other agent that is
-    /// signed in. An agent whose account may not run on the project is
-    /// skipped. None when the ticket had one already, or there is none.
+    /// signed in, one with usage left before one that waits for its limit. An
+    /// agent whose account may not run on the project is skipped. None when
+    /// the ticket had one already, or there is none.
     fn second_agent(&self) -> Result<Option<String>> {
         if self.ticket.second_opinion.is_some() {
             return Ok(None);
@@ -18,16 +22,22 @@ impl Job<'_> {
         let own = self.agent()?;
         let agents = &self.svc.settings.daemon.agents;
         let reviewer = self.project.review.reviewer_agent.iter();
+        let mut limited = None;
         for a in reviewer.chain(agents.keys()) {
             if *a == own || !agents.contains_key(a) || !self.svc.sign_ins.ready(a) {
                 continue;
             }
-            let account = self.svc.resolve(a)?.account;
-            if self.svc.account_refusal(self.project, &account)?.is_none() {
+            let resolved = self.svc.resolve(a)?;
+            let refused = self.svc.account_refusal(self.project, &resolved.account)?;
+            if refused.is_some() {
+                continue;
+            }
+            if self.svc.limit_on(&resolved)?.is_none() {
                 return Ok(Some(a.clone()));
             }
+            limited.get_or_insert_with(|| a.clone());
         }
-        Ok(None)
+        Ok(limited)
     }
 
     fn second_opinion_prompt(&self, failure: &checks::Failure) -> String {
@@ -54,6 +64,16 @@ impl Job<'_> {
         ))
     }
 
+    /// The opinion of a turn that `ran`. One that hit a usage limit gave none:
+    /// the ticket still has one to ask for.
+    fn given(&mut self, ran: Result<Report>) -> Result<Report> {
+        if ran.as_ref().is_err_and(anyhow::Error::is::<UsageLimited>) {
+            self.ticket.second_opinion = None;
+            self.save()?;
+        }
+        ran
+    }
+
     /// The fix budget is spent: another agent tries once, in its own
     /// session, and the change goes through the checks again. Without
     /// another agent, or after its turn, the ticket stops.
@@ -73,7 +93,8 @@ impl Job<'_> {
         self.ticket.second_opinion = Some(other.clone());
         self.save()?;
         let prompt = self.second_opinion_prompt(failure);
-        let report = self.turn(&other, &prompt, Session::Separate).await?;
+        let ran = self.turn(&other, &prompt, Session::Separate).await;
+        let report = self.given(ran)?;
         self.forget_check_failure();
         self.commit_leftovers("Fix the project checks (second opinion)")
             .await?;

@@ -152,6 +152,22 @@ export interface Ticket {
   agent: string | null
   /** Blocked for a workflow approval or required form, answered only on the page. */
   answer_on_page: boolean
+  /** The usage limit its next turn waits for; it goes on by itself. */
+  waits_for_limit: UsageLimit | null
+}
+
+/** An account without usage left (src/db/config.rs): no turn starts on it
+ *  before `until`. */
+export interface UsageLimit {
+  /** The login, for `POST /api/usage-limits/clear`. */
+  account: string
+  name: string
+  /** What the agent CLI said. */
+  message: string
+  hit_at: string
+  /** `null` when the CLI did not say. */
+  resets_at: string | null
+  until: string
 }
 
 export interface TicketEvent {
@@ -328,6 +344,8 @@ export interface Project {
   self_review: SelfReview
   reviewers: string[]
   waiting_for_sign_in: string[]
+  /** Limits of the accounts its agents use. */
+  usage_limits: UsageLimit[]
   /** Whether the Jira token's environment variable is set; never the token. */
   jira_token_set: boolean
   settings: ProjectSettings
@@ -366,6 +384,7 @@ export interface Info {
   bot_login: string | null
   projects: Project[]
   agents: Record<string, Readiness>
+  usage_limits: UsageLimit[]
   agent_names: string[]
   /** Profiles first, then the runtimes with their default sign-in. */
   agent_options: AgentOption[]

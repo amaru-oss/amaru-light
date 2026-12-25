@@ -1502,6 +1502,53 @@ async fn addresses_a_review_and_ignores_strangers() {
     check_invariants(&world);
 }
 
+/// The ticket waits for a usage limit in a review round that does not count
+/// yet, with its session, and the page is told.
+async fn waits_in_its_session(world: &World, number: u64) {
+    let waiting = world
+        .ticket_where(number, "the ticket waits for the limit", |t| {
+            !t["waits_for_limit"].is_null()
+        })
+        .await;
+    assert_eq!(waiting["state"], "ADDRESSING_REVIEW");
+    assert_eq!(waiting["session_id"], "sess-1", "{waiting}");
+    assert_eq!(waiting["review_rounds"], 0);
+    let (_, info) = api_json(world, "GET", "/api/info").await;
+    assert_eq!(info["usage_limits"][0], waiting["waits_for_limit"]);
+}
+
+/// The agent runs out of usage in a review round, on a session it cannot
+/// resume until the reset. The ticket waits, through a restart of the daemon,
+/// and then answers the review in the same session; nobody hears of it.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_usage_limit_in_a_review_waits_for_the_reset() {
+    let mut world = World::new(&DEFAULT).await;
+    let limited = json!({ "when": "address_review", "limit": 12 });
+    let docs = json!({ "when": "address_review", "files": { "docs.txt": "docs\n" } });
+    world.scenario(&json!({ "turns": [limited, docs] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    review(&world, pr);
+    waits_in_its_session(&world, number).await;
+    world.kill().await;
+    world.start();
+    world.answered(pr).await;
+
+    // The refused turn and the one after the reset: none in between.
+    let turns = ["implement", "address_review", "address_review"];
+    assert_eq!(kinds(&world), turns);
+    assert!(world.turns()[1..].iter().all(resumes_sess_1));
+    let started = |n: usize| world.turns()[n]["at"].as_i64().unwrap();
+    assert!(started(2) >= started(1) + 12, "before the reset");
+    let done = world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(done["review_rounds"], 1);
+    wait_for_rerequest(&world, pr, "me").await;
+    let issue = world.hub.item("me/app", number).unwrap();
+    assert!(!issue.labels.iter().any(|l| l == "amaru:blocked"));
+    check_invariants(&world);
+}
+
 /// A follow-up added to a thread while the agent works, before the thread is
 /// resolved, is still read: the round that resolved the thread does not bury
 /// it. Fails if resolved threads are dropped from the feedback.

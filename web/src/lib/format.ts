@@ -24,6 +24,13 @@ export function clock(iso: string): string {
   })
 }
 
+/** "20:40 UTC", with the date when that is not today: "2026-12-16 20:40 UTC". */
+export function utcTime(iso: string, now: number = Date.now()): string {
+  const [day, time] = new Date(iso).toISOString().split('T') as [string, string]
+  const today = new Date(now).toISOString().startsWith(day)
+  return `${today ? '' : `${day} `}${time.slice(0, 5)} UTC`
+}
+
 export function stamp(iso: string | null | undefined): string {
   return iso ? new Date(iso).toLocaleString() : ''
 }

@@ -72,6 +72,19 @@ it('describes the guard and sign-in events', () => {
   expect(describe(event('AGENT_RETRY', { notice: 'rate limited' })).text).toContain('rate limited')
 })
 
+it('says when an account out of usage goes on', () => {
+  const limited = { account: 'Claude (account default)', message: 'You hit your limit' }
+  const at = '2026-01-01T20:40:00Z'
+  expect(describe(event('AGENT_LIMITED', { ...limited, resets_at: at, until: at }))).toMatchObject({
+    tone: 'state',
+    detail: 'You hit your limit',
+  })
+  expect(describe(event('AGENT_LIMITED', { ...limited, resets_at: at, until: at })).text).toContain(
+    'Claude (account default) hit its usage limit; work resumes at',
+  )
+  expect(describe(event('GUIDANCE_TAKEN_BACK', { ids: [1] })).tone).toBe('quiet')
+})
+
 it('keeps GUARD_PASSED quiet so the verbose switch hides it', () => {
   expect(describe(event('GUARD_PASSED', { what: 'issue body' }))).toMatchObject({
     tone: 'quiet',

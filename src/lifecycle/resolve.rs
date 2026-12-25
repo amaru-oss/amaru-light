@@ -31,6 +31,18 @@ pub fn default_account(runtime: &str) -> String {
 }
 
 impl Resolved {
+    /// The login the CLI uses, which a usage limit belongs to: the stored
+    /// account, or the place that runtimes without one keep their sign-in
+    /// in, which `claude` and `claude-opus` can share.
+    pub fn login(&self) -> String {
+        if self.account.starts_with(DEFAULT_ACCOUNT_PREFIX)
+            && let Some(shared) = crate::login::shared_login(&self.settings)
+        {
+            return shared;
+        }
+        self.account.clone()
+    }
+
     /// Where a session started with these settings lives.
     pub fn pin(&self) -> SessionPin {
         SessionPin {
@@ -184,7 +196,7 @@ impl Services {
     }
 
     /// What the page calls an account.
-    fn account_name(&self, id: &str) -> Result<String> {
+    pub(super) fn account_name(&self, id: &str) -> Result<String> {
         if let Some(runtime) = id.strip_prefix(DEFAULT_ACCOUNT_PREFIX) {
             return Ok(format!("{runtime} (default sign-in)"));
         }

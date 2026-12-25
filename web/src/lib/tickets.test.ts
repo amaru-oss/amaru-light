@@ -5,6 +5,7 @@ import {
   canUnblock,
   guideDelivery,
   guideHint,
+  limitText,
   canSkipChecks,
   countsToGroups,
   groupOf,
@@ -56,9 +57,19 @@ function ticket(over: Partial<Ticket> = {}): Ticket {
     branch_url: null,
     agent: 'claude',
     answer_on_page: false,
+    waits_for_limit: null,
     ...over,
   }
 }
+
+it('says when the work of a limited account goes on', () => {
+  const now = Date.parse('2026-12-15T17:34:00Z')
+  const limit = { name: 'Work', resets_at: '2026-12-15T20:40:00Z', until: '2026-12-15T20:40:00Z' }
+  expect(limitText(limit, now)).toBe('Work hit its usage limit; work resumes at 20:40 UTC')
+  expect(limitText({ ...limit, resets_at: null }, now)).toBe(
+    'Work hit its usage limit and did not say until when; work is tried again at 20:40 UTC',
+  )
+})
 
 const states: StateInfo[] = [
   { name: 'QUEUED', active: true, terminal: false },

@@ -101,12 +101,13 @@ impl Job<'_> {
     }
 
     /// Append pending guidance to the first prompt of a ticket.
-    pub(super) fn with_guidance(&self, prompt: String) -> Result<String> {
+    pub(super) fn with_guidance(&mut self, prompt: String) -> Result<String> {
         let guidance = self.pending_guidance()?;
         if guidance.is_empty() {
             return Ok(prompt);
         }
         self.deliver(&guidance)?;
+        self.delivered = guidance.iter().map(|g| g.id).collect();
         Ok(directed(prompt, &directions(&guidance)))
     }
 
@@ -187,6 +188,7 @@ impl Job<'_> {
         self.ticket.recheck = Owed::Due;
         self.save()?;
         self.deliver(&guidance)?;
+        self.delivered = guidance.iter().map(|g| g.id).collect();
         self.ticket.fix_rounds = 0;
         let agent = self.phase_agent(Phase::Implement)?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;

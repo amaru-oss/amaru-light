@@ -93,19 +93,17 @@ impl Scheduler {
     }
 
     /// Whether every agent that reviews the next pull request of `project`
-    /// could take work at the last check.
+    /// could take work at the last check, and has usage left.
     pub(super) fn can_review(&self, project: &ProjectSettings) -> bool {
-        self.reviewers_of(project)
-            .iter()
-            .all(|name| self.svc().sign_ins.ready(name))
+        let names = self.reviewers_of(project);
+        names.iter().all(|name| self.svc().sign_ins.ready(name)) && self.have_usage(&names)
     }
 
     /// Whether every agent new work for `project` needs could take work at
-    /// the last check.
+    /// the last check, and has usage left.
     pub(super) fn can_work(&self, project: &ProjectSettings) -> bool {
-        self.agents_of(project, None)
-            .iter()
-            .all(|name| self.svc().sign_ins.ready(name))
+        let names = self.agents_of(project, None);
+        names.iter().all(|name| self.svc().sign_ins.ready(name)) && self.have_usage(&names)
     }
 
     /// Whether every agent `ticket` needs could take work at the last check.

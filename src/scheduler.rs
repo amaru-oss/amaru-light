@@ -22,10 +22,12 @@ const RETRY_PAUSES: [Duration; 4] = [
 ];
 
 /// The errors in a row of one ticket, and when it may run again.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Errors {
     count: u32,
     retry_at: Option<Instant>,
+    /// The login whose usage limit stopped it last.
+    limited: Option<String>,
 }
 
 /// Where new work comes from.
@@ -204,6 +206,8 @@ impl Scheduler {
 
     async fn poll(self: &Arc<Self>) -> Result<()> {
         self.check_agents().await;
+        // Before the first dispatch of the poll, which starts what waited.
+        log_err(self.lift_limits(), "cannot update the usage limits");
         self.claim_new().await?;
         self.claim_reviews().await?;
         for ticket in self.svc().store.unfinished()? {
@@ -240,7 +244,8 @@ impl Scheduler {
     }
 
     fn drained(&self) -> Result<bool> {
-        // Work cannot start while an agent is signed out: wait for it.
+        // Work cannot start while an agent is signed out or out of usage:
+        // wait for it.
         if !self
             .svc()
             .settings
@@ -273,6 +278,7 @@ impl Scheduler {
 }
 
 mod intake;
+mod limits;
 mod maintain;
 mod reviews;
 mod run;

@@ -793,6 +793,8 @@ impl Job<'_> {
         let prompt = self.start_round(&pr, feedback).await?;
         let agent = self.phase_agent(Phase::Implement)?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
+        // Before anything else takes in more commits: it knows of these.
+        self.ticket.taken_in.clear();
         let (report, challenges) = self.settle(report).await?;
         if let Some(round) = self.ticket.review.as_mut() {
             round.replies.clone_from(&report.replies);
@@ -802,25 +804,27 @@ impl Job<'_> {
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Address review feedback").await?;
         self.ticket.fix_rounds = 0;
+        self.count_round();
+        self.save()?;
         Ok(StepEnd::Changed)
     }
 
-    /// Fetch the base and write the agent's context, then count the round
-    /// and keep it on the ticket; the prompt for the agent's turn. The
-    /// context comes first: when it stops the ticket, the feedback has no
-    /// reaction yet and the round is not counted, so a retry starts it
-    /// afresh.
+    /// Fetch the base and write the agent's context, then keep the round on
+    /// the ticket; the prompt for the agent's turn. The context comes first:
+    /// when it stops the ticket, the feedback has no reaction yet. The round
+    /// counts once the agent went through it (`count_round`): a turn that
+    /// failed, stalled or hit a usage limit is the same round when it runs
+    /// again.
     async fn start_round(&mut self, pr: &PullRequest, feedback: Vec<Feedback>) -> Result<String> {
         self.refresh().await?;
         // `refresh` may have taken in commits someone else pushed to the
-        // branch: tell the agent so it works on top of them. Cleared here and
-        // persisted by the save below, so the note reaches the agent once.
+        // branch: tell the agent so it works on top of them. Cleared once its
+        // turn is over, so that a turn that failed does not lose the note.
         let note = contributor_note(&self.ticket.taken_in);
-        self.ticket.taken_in.clear();
         Box::pin(self.prepare_input(Some(pr))).await?;
         self.write_review_context(&feedback).await?;
         self.acknowledge(&feedback).await?;
-        self.next_review_round(&feedback)?;
+        self.require_round_left(&feedback)?;
         let prompt = self.review_prompt(pr, &feedback)?;
         self.ticket.review = Some(Box::new(ReviewRound {
             feedback,
@@ -914,24 +918,32 @@ impl Job<'_> {
         self.save()
     }
 
-    /// Count this round against `max_rounds`, unless it only offers comments
-    /// again (every item was already skipped in a previous round, so it is in
+    /// Whether this round counts against `max_rounds`: not when it only offers
+    /// comments again (every item was already skipped in a previous round, so it is in
     /// `unanswered_feedback`). Offering a nit once more must not, across many
     /// reviewer rounds, block the ticket on what was an approval; `answer_round`
     /// still handles each offered-again item after a second skip, so this cannot
     /// loop. With `review.resolve_threads` off, `unanswered_feedback` is always
     /// empty, so every round counts, as before.
-    fn next_review_round(&mut self, feedback: &[Feedback]) -> Result<()> {
-        let offered_again_only = !self.ticket.unanswered_feedback.is_empty()
-            && feedback
+    fn round_counts(&self, feedback: &[Feedback]) -> bool {
+        self.ticket.unanswered_feedback.is_empty()
+            || feedback
                 .iter()
-                .all(|f| self.ticket.unanswered_feedback.contains(&f.id));
-        if offered_again_only {
-            return Ok(());
+                .any(|f| !self.ticket.unanswered_feedback.contains(&f.id))
+    }
+
+    /// Count the round the agent just went through.
+    fn count_round(&mut self) {
+        let round = self.ticket.review.as_ref();
+        if round.is_some_and(|r| self.round_counts(&r.feedback)) {
+            self.ticket.review_rounds += 1;
         }
-        self.ticket.review_rounds += 1;
+    }
+
+    /// Stop the ticket when the round would be one more than `max_rounds`.
+    fn require_round_left(&self, feedback: &[Feedback]) -> Result<()> {
         let max = self.project.review.max_rounds;
-        if self.ticket.review_rounds > max {
+        if self.round_counts(feedback) && self.ticket.review_rounds >= max {
             return Err(blocked(format!(
                 "review feedback is still open after {max} rounds"
             )));
@@ -1106,7 +1118,7 @@ impl Job<'_> {
             // The setting is off: handle every item, and drop any ids left in
             // `unanswered_feedback` from when it was on, so the thread filter in
             // `sort` and the `max_rounds` exemption do not act on stale
-            // ids (keeping `next_review_round`'s invariant true).
+            // ids (keeping `round_counts`'s invariant true).
             self.ticket.unanswered_feedback.clear();
             self.ticket
                 .handled_feedback
