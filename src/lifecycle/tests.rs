@@ -3719,6 +3719,206 @@ async fn stacked_ticket_rebases_onto_base_after_squash_merge() {
     assert_eq!(ahead, 1, "only the stacked ticket's own commit on the base");
 }
 
+/// A second ticket stacked on the first, stopped at `node`, and the first one's
+/// branch squash-merged. `main` gained a file since.
+async fn parent_merged_at(fake: &Fake, node: &str) -> Ticket {
+    let first = drive(fake, fake.claim(1).await).await;
+    let parent = first.branch.clone().unwrap();
+    contributor_commit(fake, &parent, "below.txt", "of the parent\n").await;
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = stop_at(fake, fake.claim(2).await, node).await;
+    assert_eq!(second.stacked_on, [1]);
+    fake.forge.squash_merge_at(0).await;
+    let first = poll_review(&fake.svc, first).await.unwrap();
+    assert_eq!(first.state, State::Done);
+    fake.upstream_commit("later.txt", "after the merge\n").await;
+    fake.svc.workspace.fetch_upstream("me/app").await.unwrap();
+    second
+}
+
+/// The ticket left its merged parent: only its own commit is on top of main,
+/// and nothing of main was taken for the agent's or reverted.
+async fn assert_left_the_parent(fake: &Fake, ticket: &Ticket) {
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.base.as_deref(), Some("main"));
+    assert!(ticket.stacked_on.is_empty() && ticket.stacked_branches.is_empty());
+    assert!(!asked_about(fake, "later.txt"), "main's file is unexpected");
+    assert!(!asked_about(fake, "below.txt"), "so is the parent's");
+    let branch = ticket.branch.as_deref().unwrap();
+    assert_eq!(
+        shown(fake, &format!("{branch}:later.txt")).await,
+        "after the merge\n"
+    );
+    assert_eq!(commits_on(fake, "main", branch).await, 1);
+}
+
+fn asked_about(fake: &Fake, file: &str) -> bool {
+    fake.prompts().iter().any(|p| p.contains(file))
+}
+
+/// The agent put its branch on main by itself, as guidance can ask, before
+/// Amaru noticed that the parent merged. main moved on once more since.
+#[tokio::test]
+async fn leaves_a_merged_parent_the_agent_left_already() {
+    let fake = Fake::new("").await;
+    let ticket = Box::pin(parent_merged_at(&fake, "publish")).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    let parent = ticket.base_ref("main").unwrap();
+    let onto = ["rebase", "--quiet", "--onto", "upstream/main", &parent];
+    run_git(&worktree, &onto).await;
+    fake.upstream_commit("last.txt", "last\n").await;
+    let ticket = drive(&fake, ticket).await;
+    assert_left_the_parent(&fake, &ticket).await;
+}
+
+#[tokio::test]
+async fn leaves_a_parent_that_merged_before_the_publish() {
+    let fake = Fake::new("").await;
+    let ticket = Box::pin(parent_merged_at(&fake, "publish")).await;
+    let ticket = drive(&fake, ticket).await;
+    assert_left_the_parent(&fake, &ticket).await;
+}
+
+/// Commit `files` to the ticket's branch, one of which conflicts with main.
+async fn conflicting(fake: &Fake, ticket: &Ticket, files: &[&str]) {
+    let worktree = ticket.worktree.clone().unwrap();
+    for file in files {
+        std::fs::write(worktree.join(file), "the agent's\n").unwrap();
+    }
+    run_git(&worktree, &["add", "."]).await;
+    run_git(&worktree, &["commit", "--quiet", "-m", "more"]).await;
+    fake.upstream_commit(files[0], "main's\n").await;
+}
+
+/// A branch that conflicts with main stays on its parent until the agent
+/// rebased it: the agent is asked about what it did not list and not about the
+/// parent's files, and one it still does not list goes back to the parent's
+/// version, not to the one before the parent.
+#[tokio::test]
+async fn a_conflict_on_leaving_the_parent_keeps_the_parents_files() {
+    let fake = Fake::new("").await;
+    let mut ticket = Box::pin(parent_merged_at(&fake, "publish")).await;
+    conflicting(&fake, &ticket, &["clash.txt", "below.txt"]).await;
+    // The agent had its turns.
+    ticket.scope.turns = u32::MAX;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    job.leave_merged_parents().await.unwrap();
+    assert_eq!(job.ticket.stacked_on, [1], "it conflicts");
+    job.keep_to_the_change().await.unwrap();
+    let ticket = job.into_ticket();
+    let worktree = ticket.worktree.as_deref().unwrap();
+    let kept = std::fs::read_to_string(worktree.join("below.txt")).unwrap();
+    assert_eq!(kept, "of the parent\n");
+    assert!(worktree.join("feature.txt").exists());
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let left = events.iter().find(|e| e.kind == "FILES_LEFT_OUT").unwrap();
+    let expected = serde_json::json!(["below.txt", "clash.txt"]);
+    assert_eq!(left.payload["files"], expected);
+}
+
+/// The same, with an agent that lists none of its files: they all stay.
+#[tokio::test]
+async fn a_conflict_on_leaving_the_parent_keeps_an_unlisted_change() {
+    let fake = Fake::new("").await;
+    let mut ticket = Box::pin(parent_merged_at(&fake, "publish")).await;
+    conflicting(&fake, &ticket, &["clash.txt"]).await;
+    ticket.scope.turns = u32::MAX;
+    ticket.scope.files.clear();
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    job.leave_merged_parents().await.unwrap();
+    job.keep_to_the_change().await.unwrap();
+    let ticket = job.into_ticket();
+    assert!(has_event(&fake, &ticket, "SCOPE_UNKNOWN"));
+    assert!(!has_event(&fake, &ticket, "FILES_LEFT_OUT"));
+}
+
+/// The parent merged while the agent worked: the self review compares the
+/// change with main.
+#[tokio::test]
+async fn a_self_review_starts_on_the_base_once_the_parent_merged() {
+    let fake = Fake::with_project("", "review: {reviewers: [me], self: same_agent}\n").await;
+    let ticket = Box::pin(parent_merged_at(&fake, "self_review")).await;
+    let ticket = drive(&fake, ticket).await;
+    assert_left_the_parent(&fake, &ticket).await;
+    let prompts = fake.prompts();
+    let review = prompts.iter().rfind(|p| p.contains("...HEAD")).unwrap();
+    assert!(review.contains("upstream/main...HEAD"), "{review}");
+}
+
+/// The ticket is blocked when its parent merges, and retried after.
+#[tokio::test]
+async fn a_blocked_ticket_leaves_the_parent_that_merged_meanwhile() {
+    let fake = Fake::new("").await;
+    let mut ticket = Box::pin(parent_merged_at(&fake, "publish")).await;
+    ticket.blocked_from = Some(ticket.state);
+    ticket.state = State::Blocked;
+    fake.svc.store.save(&mut ticket).unwrap();
+    fake.unblock(&mut ticket);
+    let ticket = drive(&fake, ticket).await;
+    assert_left_the_parent(&fake, &ticket).await;
+}
+
+/// Guidance reaches a ticket without a pull request after its parent merged.
+#[tokio::test]
+async fn guidance_starts_on_the_base_once_the_parent_merged() {
+    let fake = Fake::new("").await;
+    let ticket = Box::pin(parent_merged_at(&fake, "publish")).await;
+    crate::actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    let ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    let turn = prompts.iter().find(|p| p.contains("Add guided.txt"));
+    let turn = turn.unwrap();
+    assert!(turn.contains("upstream/main"), "{turn}");
+    assert!(!turn.contains("origin/amaru/1-"), "{turn}");
+}
+
+/// A merge the agent left in the worktree is its to finish: leaving the
+/// parent does not throw it away, and happens once it is done.
+#[tokio::test]
+async fn leaving_a_merged_parent_waits_for_an_unfinished_merge() {
+    let fake = Fake::new("").await;
+    let ticket = Box::pin(parent_merged_at(&fake, "publish")).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    let merged = git_ok(&worktree, &["merge", "upstream/main"]).await;
+    assert!(!merged, "it conflicts with the squashed parent");
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    job.leave_merged_parents().await.unwrap();
+    let left = fake.svc.workspace.unfinished(&worktree).await.unwrap();
+    assert_eq!(left, Some("a merge"));
+    assert_eq!(job.ticket.stacked_on, [1]);
+    run_git(&worktree, &["merge", "--abort"]).await;
+    job.leave_merged_parents().await.unwrap();
+    assert!(job.ticket.stacked_on.is_empty());
+}
+
+/// The agent of a review round works on the project's base, not on the
+/// merged parent's branch.
+#[tokio::test]
+async fn a_review_round_starts_on_the_base_once_the_parent_merged() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::AddressingReview);
+    fake.forge.squash_merge_at(0).await;
+    poll_review(&fake.svc, first).await.unwrap();
+    fake.upstream_commit("later.txt", "after the merge\n").await;
+    let second = drive(&fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert_eq!(second.base.as_deref(), Some("main"));
+    let prompts = fake.prompts();
+    let round = prompts.iter().find(|p| p.contains("line-7")).unwrap();
+    assert!(round.contains("upstream/main"), "{round}");
+    let branch = second.branch.as_deref().unwrap();
+    assert_eq!(commits_on(&fake, "main", branch).await, 2);
+}
+
 #[tokio::test]
 async fn stacked_ticket_freshens_when_base_advances() {
     let fake = Fake::new("").await;
@@ -5511,6 +5711,32 @@ async fn an_adopted_stack_follows_its_parent() {
     assert!(!has_event(&fake, &child, "REBASE_CONFLICT"));
 }
 
+/// The parent merged, and the author took main into the child's branch, as
+/// GitHub's "Update branch" does: that push is taken in before the branch
+/// leaves the parent, on which it replays cleanly.
+#[tokio::test]
+async fn an_adopted_stack_takes_in_the_authors_update_first() {
+    let fake = Fake::new("").await;
+    let below = pull_request_into(&fake, "below", "main", "main").await;
+    let above = pull_request_into(&fake, "above", "below", "below").await;
+    let parent = adopted(&fake, below, Babysit).await;
+    let child = adopted(&fake, above, Babysit).await;
+    fake.forge.squash_merge_at(0).await;
+    poll_review(&fake.svc, parent).await.unwrap();
+    fake.upstream_commit("later.txt", "after the merge\n").await;
+    let work = author_clone(&fake, "above").await;
+    run_git(&work, &["fetch", "--quiet", "origin", "main"]).await;
+    let alice = ["-c", "user.name=alice", "-c", "user.email=a@example.com"];
+    let merge = ["merge", "--quiet", "--no-edit", "FETCH_HEAD"];
+    run_git(&work, &[&alice[..], &merge[..]].concat()).await;
+    run_git(&work, &["push", "--quiet", "origin", "above"]).await;
+    contributor_commit(&fake, "above", "theirs.txt", "theirs\n").await;
+    let child = refreshed(&fake, child).await;
+    assert_eq!(child.base.as_deref(), Some("main"));
+    assert!(!has_event(&fake, &child, "REBASE_CONFLICT"));
+    assert_eq!(commits_on(&fake, "main", "above").await, 2);
+}
+
 #[tokio::test]
 async fn an_adopted_stack_lands_where_its_parent_merged() {
     let fake = Fake::new("").await;
@@ -5526,6 +5752,33 @@ async fn an_adopted_stack_lands_where_its_parent_merged() {
     let child = refreshed(&fake, child).await;
     assert_eq!(child.base.as_deref(), Some("release"));
     assert_eq!(commits_on(&fake, "release", "above").await, 1);
+}
+
+/// The branch the parent merged into was merged and deleted before the child
+/// looked: the last tip seen of it has to do.
+#[tokio::test]
+async fn an_adopted_stack_lands_on_a_branch_that_is_gone() {
+    let fake = Fake::new("").await;
+    fake.upstream_git(&["branch", "release", "main"])
+        .await
+        .unwrap();
+    let below = pull_request_into(&fake, "below", "release", "release").await;
+    let above = pull_request_into(&fake, "above", "below", "below").await;
+    let parent = adopted(&fake, below, Babysit).await;
+    let child = adopted(&fake, above, Babysit).await;
+    fake.forge.squash_merge_at(0).await;
+    poll_review(&fake.svc, parent).await.unwrap();
+    fake.svc.workspace.fetch_upstream("me/app").await.unwrap();
+    fake.svc
+        .workspace
+        .keep_base("me/app", "release")
+        .await
+        .unwrap();
+    fake.upstream_git(&["branch", "-D", "release"])
+        .await
+        .unwrap();
+    let child = refreshed(&fake, child).await;
+    assert_eq!(child.base.as_deref(), Some("release"));
 }
 
 /// The pull request below has no ticket: when it merged and its branch is

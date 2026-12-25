@@ -149,6 +149,7 @@ impl Job<'_> {
     /// reply here.
     async fn prepare_guidance_context(&mut self) -> Result<()> {
         let Some(pr_number) = self.ticket.pr_number else {
+            Box::pin(self.leave_merged_parents()).await?;
             return Box::pin(self.prepare_input(None)).await;
         };
         self.refresh().await?;

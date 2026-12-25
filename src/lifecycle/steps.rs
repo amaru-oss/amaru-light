@@ -752,6 +752,8 @@ impl Job<'_> {
     /// published. An adaptive project (#30) first weighs the actual diff: it
     /// may skip a trivial change, or raise the review to a stronger profile.
     pub(super) async fn self_review(&mut self) -> Result<StepEnd> {
+        // The review reads the diff with the base.
+        Box::pin(self.leave_merged_parents()).await?;
         match Box::pin(self.assess_review()).await? {
             None => self.skip_review(),
             Some(level) => Box::pin(self.run_review(level)).await,
@@ -1164,6 +1166,7 @@ impl Job<'_> {
         // First: the rebase onto a new base would abort what the agent left.
         Box::pin(self.finish_unfinished()).await?;
         Box::pin(self.follow_pr_base()).await?;
+        Box::pin(self.leave_merged_parents()).await?;
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Complete the agent's changes")
             .await?;
