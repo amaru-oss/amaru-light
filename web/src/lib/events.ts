@@ -2,7 +2,7 @@
 // Timeline component draws it.
 
 import type { TicketEvent } from './api/types'
-import { stateLabel } from './tickets'
+import { limitText, stateLabel } from './tickets'
 
 export type EventTone =
   | 'state' // the ticket moved on
@@ -145,6 +145,21 @@ export function describe(e: TicketEvent): EventView {
       return v('bad', 'Waiting for the agent to be signed in', { detail: str(p.error) })
     case 'AGENT_SIGNED_OUT':
       return v('bad', `Agent ${str(p.agent)} is not signed in`, { detail: str(p.detail) })
+    case 'AGENT_LIMITED':
+      return v(
+        'state',
+        limitText(
+          {
+            name: str(p.account),
+            resets_at: p.resets_at ? str(p.resets_at) : null,
+            until: str(p.until),
+          },
+          Date.parse(e.at),
+        ),
+        { detail: str(p.message) || undefined },
+      )
+    case 'GUIDANCE_TAKEN_BACK':
+      return v('quiet', 'The guidance waits for the next turn: the agent did not get to read it')
     case 'CHECKS_SKIPPED':
       return v('quiet', 'Skipped the checks, as the operator asked')
     case 'REVIEW_STALLED': {

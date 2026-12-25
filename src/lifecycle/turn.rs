@@ -1,6 +1,6 @@
 //! One agent turn: run, keep the session, and read the result file.
 
-use super::{Cancelled, Job, Resolved, blocked};
+use super::{Cancelled, Job, Resolved, UsageLimited, blocked};
 use crate::{
     agent::{Agent, AgentEvent, Turn, TurnResult, Workplace},
     contract::{self, Report, StepReport},
@@ -8,7 +8,6 @@ use crate::{
     login,
     process::Exit,
     process::tail,
-    settings::AgentSettings,
     ticket::Goal,
 };
 use anyhow::Result;
@@ -96,7 +95,7 @@ fn one_line(text: &str, limit: usize) -> String {
 impl Job<'_> {
     /// The settings `agent` runs with, once its account may run on this
     /// project. A refused account blocks the ticket before anything runs.
-    fn allowed(&self, agent: &str, session: Option<&str>) -> Result<AgentSettings> {
+    fn allowed(&self, agent: &str, session: Option<&str>) -> Result<Box<Resolved>> {
         let resolved = self.resolved(agent, session)?;
         if let Some(why) = self.svc.account_refusal(self.project, &resolved.account)? {
             self.event(
@@ -106,7 +105,7 @@ impl Job<'_> {
             )?;
             return Err(blocked(format!("agent {agent} cannot run here: {why}")));
         }
-        Ok(resolved.settings)
+        Ok(Box::new(resolved))
     }
 
     /// The variables the agents of this ticket do not get: a review of someone
@@ -129,22 +128,44 @@ impl Job<'_> {
         }
     }
 
+    /// Run one turn of the CLI. A login without usage left fails it with
+    /// [`UsageLimited`]: before the CLI starts when the limit is known.
     async fn run_agent(
         &self,
         agent_name: &str,
         prompt: &str,
         session: Option<&str>,
     ) -> Result<TurnResult> {
-        let agent = Agent::new(self.allowed(agent_name, session)?);
+        let resolved = self.allowed(agent_name, session)?;
+        self.within_limit(agent_name, &resolved)?;
+        let agent = Agent::new(resolved.settings.clone());
+        // Boxed: a running process is large, and every step holds this future.
+        let result = Box::pin(self.launch(agent_name, &agent, prompt, session)).await?;
+        self.record_turn(agent_name, &result, session)?;
+        if let Some(hit) = result.limited() {
+            let worked = result.session_id.clone().filter(|_| result.worked());
+            self.hit_limit(agent_name, &resolved, hit, worked)?;
+        }
+        Ok(result)
+    }
+
+    /// Start the CLI and follow it to its end.
+    async fn launch(
+        &self,
+        agent_name: &str,
+        agent: &Agent,
+        prompt: &str,
+        session: Option<&str>,
+    ) -> Result<TurnResult> {
         let without = self.withheld();
-        let mcp = self.mcp_servers(agent_name, &agent, session, &without)?;
+        let mcp = self.mcp_servers(agent_name, agent, session, &without)?;
         let cwd = self.worktree()?;
         let place = self.place(&cwd, without);
         let how = session.map_or_else(|| "new session".to_owned(), |s| format!("session {s}"));
         self.log(&format!("{agent_name} turn started ({how})"));
         self.record_prompt(prompt);
         let mut notice = String::new();
-        let result = agent
+        agent
             .run(
                 &Turn {
                     prompt,
@@ -156,9 +177,7 @@ impl Job<'_> {
                     self.note(agent_name, &mut notice, event);
                 },
             )
-            .await?;
-        self.record_turn(agent_name, &result, session)?;
-        Ok(result)
+            .await
     }
 
     /// What this call cost on its own. A CLI that reports the session's
@@ -414,19 +433,28 @@ impl Job<'_> {
         }
         // Keep the session even when the turn failed: whatever runs next,
         // a retry or a human unblock, resumes the session the agent was in.
-        if mode == Session::Ticket && result.session_id.is_some() {
-            let fresh = self.ticket.session_id != result.session_id
-                || self.ticket.session_agent.as_deref() != Some(agent)
-                || self.ticket.session_pin.is_none();
-            if fresh {
-                self.ticket.session_pin = Some(Box::new(self.new_pin(agent)?));
-            }
-            self.ticket.session_id.clone_from(&result.session_id);
-            self.ticket.session_agent = Some(agent.to_owned());
-            self.save()?;
+        if mode == Session::Ticket
+            && let Some(session) = &result.session_id
+        {
+            self.keep_session(agent, session)?;
         }
         self.judge(&result)?;
         Ok(result)
+    }
+
+    /// Make `session` of `agent` the ticket's, for its next turn to resume.
+    pub(super) fn keep_session(&mut self, agent: &str, session: &str) -> Result<()> {
+        let fresh = self.ticket.session_id.as_deref() != Some(session)
+            || self.ticket.session_agent.as_deref() != Some(agent)
+            || self.ticket.session_pin.is_none();
+        if fresh {
+            self.ticket.session_pin = Some(Box::new(self.new_pin(agent)?));
+        }
+        self.ticket.session_id = Some(session.to_owned());
+        self.ticket.session_agent = Some(agent.to_owned());
+        // The session has what was in the prompt.
+        self.delivered.clear();
+        self.save()
     }
 
     /// A turn of the ticket's session that ran out of time is resumed, up to
@@ -439,6 +467,8 @@ impl Job<'_> {
                 break;
             };
             resumes += 1;
+            // The resumed turn may hit a usage limit before it does anything.
+            self.keep_session(agent, &session)?;
             let limit = self.project.step_timeout.to_string();
             self.log(&format!("the agent ran out of time ({limit}): resuming it"));
             self.event(
@@ -580,8 +610,26 @@ impl Job<'_> {
     }
 
     /// Run a turn and read its result file with `read`, asking the agent
-    /// again when the file is missing or invalid.
+    /// again when the file is missing or invalid. A turn stopped by a usage
+    /// limit leaves the ticket as it was, or with the session it worked in.
     async fn turn_reading<T>(
+        &mut self,
+        agent: &str,
+        prompt: &str,
+        mode: Session,
+        read: fn(&std::path::Path) -> Result<T>,
+    ) -> Result<T> {
+        let ran = self.turn_and_read(agent, prompt, mode, read).await;
+        if let Err(e) = &ran
+            && let Some(limited) = e.downcast_ref::<UsageLimited>()
+        {
+            self.keep_after_limit(agent, mode, limited)?;
+        }
+        self.delivered.clear();
+        ran
+    }
+
+    async fn turn_and_read<T>(
         &mut self,
         agent: &str,
         prompt: &str,

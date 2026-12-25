@@ -15,6 +15,7 @@ import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PausedProjects } from '@/features/tickets/paused-projects'
+import { UsageLimits } from '@/features/tickets/usage-limits'
 import { infoQuery, ticketCountsQuery } from '@/lib/api/queries'
 import { githubUrl } from '@/lib/github'
 import type { Project } from '@/lib/api/types'
@@ -111,6 +112,7 @@ export function ProjectTabs({ owner, name }: { owner: string; name: string }) {
         actions={<Links project={project} web={githubUrl(info.data?.daemon.github_host)} />}
       />
       <PausedProjects info={info.data} repo={project.repo} />
+      <UsageLimits limits={project.usage_limits} />
       <Tabs value={tab} activationMode="manual">
         <TabsList aria-label="Project">
           {TABS.map(({ value, label, icon: Icon, to }) => (

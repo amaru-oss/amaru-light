@@ -1,0 +1,341 @@
+//! Tickets on an account that ran out of usage, through the scheduler.
+
+use crate::{
+    db::UsageLimit,
+    forge::{Feedback, FeedbackKind},
+    scheduler::{
+        Intake, Scheduler,
+        tests::{kinds, open, scheduler, settle, states},
+    },
+    testing::Fake,
+    ticket::{State, Ticket},
+};
+use chrono::{Duration, Utc};
+use std::sync::Arc;
+
+const HOUR: u32 = 3_600;
+
+fn feedback() -> Feedback {
+    Feedback {
+        id: "line-7".into(),
+        kind: FeedbackKind::LineComment,
+        author: "me".into(),
+        author_is_bot: false,
+        body: "please rename".into(),
+        path: Some("feature.txt".into()),
+        line: Some(1),
+        node_id: Some("node-line-7".into()),
+        thread_node_id: Some("PRRT-line-7".into()),
+        thread_root: None,
+        thread_resolved: false,
+        on_pr: None,
+    }
+}
+
+/// Issue 1 with its pull request open, in the session `sess-1`.
+async fn in_review(fake: &Fake) -> Arc<Scheduler> {
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(fake), [(1, State::AwaitingReview)]);
+    scheduler
+}
+
+fn ticket(fake: &Fake) -> Ticket {
+    open(fake, 1).unwrap()
+}
+
+fn the_limit(fake: &Fake) -> UsageLimit {
+    let mut limits = fake.svc.store.usage_limits().unwrap();
+    assert_eq!(limits.len(), 1, "{limits:?}");
+    limits.remove(0)
+}
+
+/// What the operator's "Try now" does.
+fn try_now(fake: &Fake) {
+    let account = the_limit(fake).account;
+    assert!(fake.svc.store.clear_usage_limit(&account).unwrap());
+}
+
+fn count(kinds: &[String], kind: &str) -> usize {
+    kinds.iter().filter(|k| *k == kind).count()
+}
+
+/// Poll until the pull request waits for a review again; with `restart`,
+/// each poll is by a daemon that just started. The agent refuses a turn that
+/// starts too early, so a wait that is too short shows as one turn more.
+async fn until_reviewed(fake: &Fake, mut scheduler: Arc<Scheduler>, restart: bool) {
+    for _ in 0..150 {
+        if ticket(fake).state == State::AwaitingReview {
+            return;
+        }
+        if restart {
+            scheduler = crate::scheduler::tests::scheduler(fake, Intake::Autonomous);
+        }
+        settle(&scheduler).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_eq!(ticket(fake).state, State::AwaitingReview);
+}
+
+/// A limit hit in a review round: one refused turn, a wait, and one turn that
+/// resumes the session.
+async fn a_round_waits_for_the_reset(restart: bool) {
+    let fake = Fake::new("").await;
+    let scheduler = in_review(&fake).await;
+    let before = fake.turns().len();
+    fake.limit(4, "");
+    fake.forge.add_feedback(feedback());
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let waiting = ticket(&fake);
+    assert_eq!(waiting.state, State::AddressingReview);
+    assert_eq!(waiting.session_id.as_deref(), Some("sess-1"));
+    assert_eq!(waiting.review_rounds, 0);
+
+    until_reviewed(&fake, scheduler, restart).await;
+    let turns = fake.turns();
+    assert_eq!(turns.len(), before + 2, "{turns:?}");
+    assert!(fake.resumed_every_turn_after_the_first(), "{turns:?}");
+    let done = ticket(&fake);
+    assert_eq!(done.review_rounds, 1);
+    let kinds = kinds(&fake, done.id);
+    assert_eq!(count(&kinds, "AGENT_LIMITED"), 1, "{kinds:?}");
+    for never in ["ERROR", "SESSION_LOST", "BLOCKED"] {
+        assert_eq!(count(&kinds, never), 0, "{never}: {kinds:?}");
+    }
+    assert!(fake.svc.store.usage_limits().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_review_round_waits_for_the_reset_and_resumes_its_session() {
+    Box::pin(a_round_waits_for_the_reset(false)).await;
+}
+
+#[tokio::test]
+async fn a_restart_waits_for_the_reset_too() {
+    Box::pin(a_round_waits_for_the_reset(true)).await;
+}
+
+/// A profile signed in with an account of its own.
+fn work_profile(fake: &Fake) -> String {
+    use crate::agents::{AccountSpec, ProfileSpec, SignInMethod};
+    let account = AccountSpec {
+        name: "Work".into(),
+        driver: crate::settings::DriverKind::Claude,
+        method: SignInMethod::Browser,
+    };
+    fake.svc.store.create_account(&account).unwrap();
+    let profile = ProfileSpec {
+        name: "Engineer".into(),
+        role: "senior-software-engineer".into(),
+        runtime: "claude".into(),
+        model: None,
+        reasoning_effort: None,
+        account: Some("work".into()),
+        resources: vec![],
+        mcp_servers: vec![],
+    };
+    fake.svc.store.create_profile(&profile).unwrap().key
+}
+
+async fn claim_for(fake: &Fake, number: u64, agent: &str) {
+    let id = fake.claim(number).await.id;
+    crate::actions::choose_agent(&fake.svc, id, agent, "web").unwrap();
+}
+
+fn waits_for(fake: &Fake, number: u64) -> Option<UsageLimit> {
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let ticket = open(fake, number).unwrap();
+    fake.svc.waits_for_limit(project, &ticket).unwrap()
+}
+
+#[tokio::test]
+async fn a_limit_stops_every_ticket_on_the_login_and_no_other() {
+    let fake = Fake::new("").await;
+    let first = fake.claim(1).await;
+    fake.limit(HOUR, "");
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(fake.turns().len(), 1);
+    assert_eq!(kinds(&fake, first.id).last().unwrap(), "AGENT_LIMITED");
+
+    // The runtime "other" uses the same sign-in, the profile its own.
+    claim_for(&fake, 2, "other").await;
+    claim_for(&fake, 3, &work_profile(&fake)).await;
+    // New work for the project's own agent is not taken either.
+    fake.forge.update_issue(4, |_| {});
+    for _ in 0..3 {
+        settle(&scheduler).await;
+    }
+    let state = |n| open(&fake, n).map(|t| t.state);
+    assert_eq!(state(2), Some(State::Queued));
+    assert_eq!(state(3), Some(State::AwaitingReview));
+    assert_eq!(state(4), None);
+    let config = fake.config_dirs();
+    assert!(config[1..].iter().all(|d| d.ends_with("accounts/work")));
+    assert_eq!(waits_for(&fake, 2), Some(the_limit(&fake)));
+    assert_eq!(waits_for(&fake, 3), None);
+
+    fake.buy_usage();
+    try_now(&fake);
+    settle(&scheduler).await;
+    let all = [1, 2, 3, 4].map(|n| (n, State::AwaitingReview));
+    assert_eq!(states(&fake), all);
+}
+
+/// The operator tries before the reset, and the account is still out of
+/// usage: one more refused turn, and the wait goes on.
+#[tokio::test]
+async fn a_limit_without_a_reset_time_is_tried_again_after_a_while() {
+    let fake = Fake::new("").await;
+    std::fs::write(fake.dir.path().join("agent/limit-untold"), "").unwrap();
+    fake.limit(HOUR, "");
+    let ticket = fake.claim(1).await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    for turns in 1..=6 {
+        settle(&scheduler).await;
+        settle(&scheduler).await;
+        assert_eq!(fake.turns().len(), turns);
+        let limit = the_limit(&fake);
+        assert_eq!(limit.resets_at, None);
+        let wait = limit.until - Utc::now();
+        assert!(wait > Duration::minutes(25) && wait <= Duration::minutes(30));
+        try_now(&fake);
+    }
+    let kinds = kinds(&fake, ticket.id);
+    assert_eq!(count(&kinds, "AGENT_LIMITED"), 6);
+    assert_eq!(count(&kinds, "ERROR"), 0, "{kinds:?}");
+    fake.buy_usage();
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
+#[tokio::test]
+async fn only_a_session_the_agent_worked_in_is_kept() {
+    for midway in [false, true] {
+        let fake = Fake::new("").await;
+        if midway {
+            std::fs::write(fake.dir.path().join("agent/limit-midway"), "").unwrap();
+        }
+        fake.limit(HOUR, "");
+        fake.claim(1).await;
+        let scheduler = scheduler(&fake, Intake::Manual);
+        settle(&scheduler).await;
+        let kept = ticket(&fake).session_id;
+        assert_eq!(kept.as_deref(), midway.then_some("sess-1"));
+        fake.buy_usage();
+        try_now(&fake);
+        settle(&scheduler).await;
+        assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+        assert_eq!(fake.turns()[1].contains("--resume sess-1"), midway);
+        assert!(!fake.turns()[1].contains("sess-refused"));
+    }
+}
+
+#[tokio::test]
+async fn guidance_the_limit_refused_is_given_again() {
+    let fake = Fake::new("").await;
+    let scheduler = in_review(&fake).await;
+    let id = ticket(&fake).id;
+    fake.limit(HOUR, "");
+    crate::actions::guide(&fake.svc, id, "Add guided.txt", "web")
+        .await
+        .unwrap();
+    settle(&scheduler).await;
+    assert_eq!(count(&kinds(&fake, id), "AGENT_LIMITED"), 1);
+    let pending = fake.svc.store.pending_guidance(id).unwrap();
+    assert_eq!(pending.len(), 1);
+
+    fake.buy_usage();
+    try_now(&fake);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    assert!(fake.svc.store.pending_guidance(id).unwrap().is_empty());
+    let told = fake.prompts();
+    let told = told.iter().filter(|p| p.contains("Add guided.txt"));
+    assert_eq!(told.count(), 2, "the refused turn, and the one after it");
+    assert!(fake.resumed_every_turn_after_the_first());
+}
+
+#[tokio::test]
+async fn a_second_opinion_the_limit_refused_is_asked_for_again() {
+    let fake = Fake::new("test -f second.txt").await;
+    fake.limit(HOUR, "You are a second engineer");
+    fake.claim(1).await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_ne!(ticket(&fake).state, State::Blocked);
+    assert_eq!(ticket(&fake).second_opinion, None);
+    fake.buy_usage();
+    try_now(&fake);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    assert_eq!(ticket(&fake).second_opinion.as_deref(), Some("other"));
+}
+
+/// Another failure of a resumed session, also with exit code 1, still means
+/// that the session is lost: the ticket goes on in a new one at once.
+#[tokio::test]
+async fn a_failed_resume_without_a_limit_is_a_lost_session() {
+    let fake = Fake::new("").await;
+    let scheduler = in_review(&fake).await;
+    std::fs::write(fake.dir.path().join("agent/lose-session"), "").unwrap();
+    fake.forge.add_feedback(feedback());
+    settle(&scheduler).await;
+    let ticket = ticket(&fake);
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(count(&kinds(&fake, ticket.id), "SESSION_LOST"), 1);
+    assert!(fake.svc.store.usage_limits().unwrap().is_empty());
+}
+
+/// A turn that stalled is the same round when it runs again.
+#[tokio::test]
+async fn a_stalled_round_counts_once() {
+    let fake = Fake::with_project("", "idle_timeout: 5s\n").await;
+    let scheduler = in_review(&fake).await;
+    std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
+    fake.forge.add_feedback(feedback());
+    settle(&scheduler).await;
+    assert_eq!(count(&kinds(&fake, ticket(&fake).id), "ERROR"), 1);
+    assert_eq!(ticket(&fake).review_rounds, 0);
+    settle(&scheduler).await;
+    assert_eq!(ticket(&fake).state, State::AwaitingReview);
+    assert_eq!(ticket(&fake).review_rounds, 1);
+}
+
+/// A round too many stops the ticket where it is, not where it implements.
+#[tokio::test]
+async fn a_ticket_out_of_review_rounds_is_blocked_in_its_review() {
+    let fake = Fake::with_project("", "review: {reviewers: [me], max_rounds: 0}\n").await;
+    let scheduler = in_review(&fake).await;
+    let turns = fake.turns().len();
+    fake.forge.add_feedback(feedback());
+    settle(&scheduler).await;
+    let ticket = fake.svc.store.recent(1).unwrap().remove(0);
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(fake.turns().len(), turns);
+    let reason = ticket.reason.unwrap();
+    assert!(reason.contains("still open after 0 rounds"), "{reason}");
+    assert_eq!(ticket.blocked_from, Some(State::AddressingReview));
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let last = events.iter().rfind(|e| e.kind == "STATE").unwrap();
+    assert_eq!(last.payload["from"], "ADDRESSING_REVIEW", "{last:?}");
+}
+
+/// Too many errors in a review round say so too.
+#[tokio::test]
+async fn a_ticket_that_keeps_failing_is_blocked_in_its_review() {
+    let fake = Fake::new("").await;
+    let scheduler = in_review(&fake).await;
+    std::fs::write(fake.dir.path().join("agent/fail"), "").unwrap();
+    fake.forge.add_feedback(feedback());
+    for _ in 0..5 {
+        settle(&scheduler).await;
+    }
+    let ticket = fake.svc.store.recent(1).unwrap().remove(0);
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.review_rounds, 0);
+    assert_eq!(ticket.blocked_from, Some(State::AddressingReview));
+}

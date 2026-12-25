@@ -1,10 +1,26 @@
 import { expect, it } from 'vitest'
-import { duration, linkParts, plainTitle, relative, size, titleParts, tokens, usd } from './format'
+import {
+  duration,
+  linkParts,
+  plainTitle,
+  relative,
+  size,
+  titleParts,
+  tokens,
+  usd,
+  utcTime,
+} from './format'
 
 it('formats sizes', () => {
   expect(size(512)).toBe('512 B')
   expect(size(1536)).toBe('1.5 KB')
   expect(size(5 * 1024 ** 3)).toBe('5.0 GB')
+})
+
+it('formats a time in UTC, with the date when it is not today', () => {
+  const now = Date.parse('2026-12-31T19:00:00Z')
+  expect(utcTime('2026-12-31T20:40:59Z', now)).toBe('20:40 UTC')
+  expect(utcTime('2027-01-01T01:40:00Z', now)).toBe('2027-01-01 01:40 UTC')
 })
 
 it('formats relative times', () => {

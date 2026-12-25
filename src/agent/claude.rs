@@ -1,6 +1,6 @@
 //! Claude Code: `claude -p --output-format stream-json`.
 
-use super::{AgentEvent, Cli, Driver, Instructions, Turn, TurnResult};
+use super::{AgentEvent, Cli, Driver, Instructions, Limit, Turn, TurnResult, limit};
 use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
@@ -104,6 +104,14 @@ fn finish(message: &Value, result: &mut TurnResult) -> AgentEvent {
     }
     result.text = message["result"].as_str().unwrap_or_default().to_owned();
     result.is_error = message["is_error"].as_bool().unwrap_or(false);
+    // The event's time is exact, the text's is rounded.
+    let event = result.limit.take().and_then(|l| l.resets_at);
+    if result.is_error {
+        result.limit = limit::claude(&result.text, chrono::Utc::now()).map(|l| Limit {
+            resets_at: event.or(l.resets_at),
+            ..l
+        });
+    }
     result.cost_usd = message["total_cost_usd"].as_f64();
     result.turns = message["num_turns"].as_u64();
     let usage = &message["usage"];
@@ -118,6 +126,25 @@ fn finish(message: &Value, result: &mut TurnResult) -> AgentEvent {
     // session so far, while `num_turns` and `usage` cover this call.
     result.session_totals = true;
     AgentEvent::Finished
+}
+
+/// The limit a `rate_limit_event` reports. Only a refusal is one, and not
+/// when the account goes on with usage it pays for.
+fn refused(event: &Value) -> Option<Limit> {
+    let info = &event["rate_limit_info"];
+    let pays = info["isUsingOverage"] == true
+        || matches!(
+            info["overageStatus"].as_str(),
+            Some("allowed" | "allowed_warning")
+        );
+    if info["status"] != "rejected" || pays {
+        return None;
+    }
+    let resets_at = info["resetsAt"].as_i64();
+    Some(Limit {
+        message: "the usage limit was reached".into(),
+        resets_at: resets_at.and_then(|s| limit::from_epoch(s, chrono::Utc::now())),
+    })
 }
 
 /// The MCP servers that did not connect, from the `init` message.
@@ -178,6 +205,10 @@ impl Driver for Claude {
             }
             Some("assistant") => assistant_events(&message),
             Some("user") => user_events(&message),
+            Some("rate_limit_event") => {
+                result.limit = refused(&message);
+                Vec::new()
+            }
             Some("result") => vec![finish(&message, result)],
             _ => Vec::new(),
         }
@@ -206,6 +237,56 @@ mod tests {
             uninstall: None,
             logout: None,
             endpoint: None,
+        }
+    }
+
+    /// The result of a turn that printed `lines` and exited with 1.
+    fn failed(lines: &[&str]) -> TurnResult {
+        let mut result = TurnResult {
+            exit: Some(crate::process::Exit::Code(1)),
+            ..TurnResult::default()
+        };
+        for line in lines {
+            Claude.parse(line, &mut result);
+        }
+        result
+    }
+
+    #[test]
+    fn reads_a_usage_limit_with_its_exact_reset() {
+        let text = r#"{"type":"result","subtype":"success","is_error":true,"session_id":"s2","result":"You've hit your weekly limit · resets 8:40pm (UTC)"}"#;
+        let result = failed(&[text]);
+        let limit = result.limited().unwrap();
+        assert!(limit.message.starts_with("You've hit your weekly limit"));
+        assert!(limit.resets_at.is_some());
+
+        // The event says it to the second.
+        let at = chrono::Utc::now().timestamp() + 4_321;
+        let event = |status: &str| {
+            format!(
+                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","resetsAt":{at}}}}}"#
+            )
+        };
+        let result = failed(&[&event("rejected"), text]);
+        let resets_at = result.limited().unwrap().resets_at.unwrap();
+        assert_eq!(resets_at.timestamp(), at);
+        // A warning is about usage that is left.
+        let result = failed(&[&event("allowed_warning"), text]);
+        let resets_at = result.limited().unwrap().resets_at.unwrap();
+        assert_ne!(resets_at.timestamp(), at);
+    }
+
+    #[test]
+    fn a_turn_that_went_on_or_failed_otherwise_hit_no_limit() {
+        let at = chrono::Utc::now().timestamp() + 4_321;
+        let event = format!(
+            r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","resetsAt":{at}}}}}"#
+        );
+        for result in [
+            r#"{"type":"result","is_error":false,"result":"You've hit your limit"}"#,
+            r#"{"type":"result","is_error":true,"result":"API Error: 529 overloaded"}"#,
+        ] {
+            assert_eq!(failed(&[&event, result]).limited(), None, "{result}");
         }
     }
 

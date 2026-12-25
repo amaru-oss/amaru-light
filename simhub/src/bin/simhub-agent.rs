@@ -9,9 +9,10 @@
 //!
 //! Scenario: `{"turns": [{"when": "implement", "files": {"a.txt": "x\n"},
 //! "run": ["sh command"], "result": {...}, "stall": 40, "fail": "message",
-//! "exit": 2, "cost": 0.25, "api_ms": 1500}]}`. The n-th turn of a kind takes the n-th scenario turn with
-//! that `when`. Every turn is logged to `turns.jsonl` in the same folder
-//! (kind, driver, arguments, the MCP servers it was given, the prompt). A prompt of no
+//! "exit": 2, "limit": 12, "cost": 0.25, "api_ms": 1500}]}`. The n-th turn of a kind takes the n-th scenario turn with
+//! that `when`. A turn with `limit` is refused (Claude Code only): the account is out of
+//! usage for that many seconds. Every turn is logged to `turns.jsonl` in the same folder
+//! (kind, driver, start in Unix seconds, arguments, the MCP servers it was given, the prompt). A prompt of no
 //! known kind is logged as `unknown` and fails the turn, so that a test sees
 //! it instead of a silent default.
 //!
@@ -168,12 +169,39 @@ async fn stop_early(out: &Out<'_>, kind: &str, turn: &Value) -> Result<Option<i3
         emit_start(out.driver, out.session);
         tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
     }
+    if let Some(secs) = turn["limit"].as_i64() {
+        refuse(secs)?;
+        return Ok(Some(1));
+    }
     let Some(message) = turn["fail"].as_str() else {
         return Ok(None);
     };
     emit(out, Some(message));
     let code = turn["exit"].as_i64().and_then(|c| i32::try_from(c).ok());
     Ok(Some(code.unwrap_or(1)))
+}
+
+/// What Claude Code prints when the account has no usage left for `secs`
+/// more seconds: a session of its own, whatever it was asked to resume.
+fn refuse(secs: i64) -> Result<()> {
+    let session = "sess-refused";
+    let init = json!({ "type": "system", "subtype": "init", "session_id": session });
+    let info = json!({ "status": "rejected", "resetsAt": now()? + secs });
+    let event = json!({ "type": "rate_limit_event", "rate_limit_info": info });
+    let result = json!({
+        "type": "result", "subtype": "success", "is_error": true, "session_id": session,
+        "result": "You've hit your limit", "num_turns": 1, "total_cost_usd": 0.0,
+    });
+    for line in [init, event, result] {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// Unix seconds.
+fn now() -> Result<i64> {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    Ok(i64::try_from(since.as_secs())?)
 }
 
 fn is_status(args: &[String]) -> bool {
@@ -268,6 +296,7 @@ fn log_turn(
     let entry = json!({
         "kind": kind,
         "driver": driver.name(),
+        "at": now()?,
         "args": args,
         "cwd": std::env::current_dir()?.display().to_string(),
         "mcp": mcp_servers(driver),

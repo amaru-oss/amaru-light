@@ -8,6 +8,7 @@
 use super::{Store, now};
 use crate::settings::{AgentSettings, Policy, ProjectSettings, Stored};
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
@@ -18,6 +19,31 @@ const SETUP: &str = "setup";
 /// Where the time since when a repository reviews pull requests is kept.
 fn reviews_since_key(repo: &str) -> String {
     format!("reviews_since:{}", repo.to_lowercase())
+}
+
+/// Where the usage limit of a login is kept.
+const USAGE_LIMIT: &str = "usage_limit:";
+
+/// A login that has no usage left, and until when no turn starts on it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct UsageLimit {
+    /// The login (`Resolved::login`): several runtimes can share one.
+    pub account: String,
+    /// What the page calls the account whose turn hit the limit.
+    pub name: String,
+    /// What the CLI said.
+    pub message: String,
+    pub hit_at: DateTime<Utc>,
+    /// When the CLI said it resets; none when it did not say.
+    pub resets_at: Option<DateTime<Utc>>,
+    /// When turns start again: the reset, or when to try without one.
+    pub until: DateTime<Utc>,
+}
+
+impl UsageLimit {
+    pub fn holds(&self) -> bool {
+        Utc::now() < self.until
+    }
 }
 
 /// Whether the first setup was finished, or skipped.
@@ -151,6 +177,31 @@ impl Store {
 
     pub fn set_reviews_since(&self, repo: &str, since: Option<&str>) -> Result<()> {
         self.set_setting(&reviews_since_key(repo), &since)
+    }
+
+    /// The usage limit recorded for `login`, also when it is over.
+    pub fn usage_limit(&self, login: &str) -> Result<Option<UsageLimit>> {
+        self.setting(&format!("{USAGE_LIMIT}{login}"))
+    }
+
+    /// Every recorded usage limit, also those that are over.
+    pub fn usage_limits(&self) -> Result<Vec<UsageLimit>> {
+        self.with(|c| {
+            let mut stmt =
+                c.prepare("SELECT value FROM settings WHERE key GLOB ?1 || '*' ORDER BY key")?;
+            let rows = stmt.query_map([USAGE_LIMIT], |r| r.get::<_, String>(0))?;
+            rows.map(|value| decode("usage limit", &value?)).collect()
+        })
+    }
+
+    pub fn save_usage_limit(&self, limit: &UsageLimit) -> Result<()> {
+        self.set_setting(&format!("{USAGE_LIMIT}{}", limit.account), limit)
+    }
+
+    /// Forget the limit of `login`; false when there was none.
+    pub fn clear_usage_limit(&self, login: &str) -> Result<bool> {
+        let key = format!("{USAGE_LIMIT}{login}");
+        self.with(|c| Ok(c.execute("DELETE FROM settings WHERE key = ?1", [key])? > 0))
     }
 
     pub fn setup_state(&self) -> Result<SetupState> {

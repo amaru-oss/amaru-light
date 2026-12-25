@@ -7,6 +7,7 @@ pub(crate) mod context;
 mod graph;
 mod guide;
 mod history;
+mod limit;
 mod mcp;
 mod notice;
 mod opinion;
@@ -53,6 +54,7 @@ pub use graph::{
     ReviewEnd, Taken, answer, end_review, give_runs, go_on, refuse_other_goal, resume_run,
     run_graph, start as start_run, stopped_in, take_stopped, waits_on_page,
 };
+pub use limit::UsageLimited;
 pub use mcp::McpChoice;
 pub use resolve::Resolved;
 use review::release;
@@ -460,6 +462,9 @@ pub struct Job<'a> {
     step: Option<(i64, i64)>,
     /// A workflow step's own limit for one agent turn.
     timeout: Option<std::time::Duration>,
+    /// The guidance in the prompt of the next turn, until the ticket's session
+    /// has it.
+    delivered: Vec<i64>,
     /// Files written to `.amaru/context/` by the last `prepare_agent_input()`.
     context_files: Vec<String>,
 }
@@ -486,6 +491,7 @@ impl<'a> Job<'a> {
             profile_used: None,
             step: None,
             timeout: None,
+            delivered: Vec::new(),
             context_files: Vec::new(),
         })
     }

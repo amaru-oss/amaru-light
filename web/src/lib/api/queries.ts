@@ -40,6 +40,7 @@ import type {
   RoleSpec,
   Runtimes,
   Ticket,
+  UsageLimit,
   TicketCounts,
   TicketPage,
   TicketEvents,
@@ -379,6 +380,19 @@ export function useDefaultAgent() {
     mutationFn: (body: { repo: string; agent: string }) =>
       api.post<DefaultAgentResult>('/api/projects/agent', body),
     onSuccess: () => client.invalidateQueries({ queryKey: keys.info }),
+  })
+}
+
+/** Forget an account's usage limit: its tickets are tried again now. */
+export function useClearLimit() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (account: string) => api.post<UsageLimit[]>('/api/usage-limits/clear', { account }),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: keys.info }),
+        client.invalidateQueries({ queryKey: keys.tickets }),
+      ]),
   })
 }
 

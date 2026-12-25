@@ -4,6 +4,7 @@ import { infoQuery, ticketCountsQuery } from '@/lib/api/queries'
 import { countsToGroups, type TicketFilters } from '@/lib/tickets'
 import { GroupCounters } from './group-counters'
 import { PausedProjects } from './paused-projects'
+import { UsageLimits } from './usage-limits'
 import { TicketList } from './ticket-list'
 
 export function TicketsPage({
@@ -20,6 +21,7 @@ export function TicketsPage({
     <>
       <PageHeader title="Tickets" description="Issues the daemon is working on, newest first." />
       <PausedProjects info={info} />
+      <UsageLimits limits={info?.usage_limits} />
       <GroupCounters
         counts={counts ? countsToGroups(counts.by_state, info?.states) : null}
         selected={filters.group}

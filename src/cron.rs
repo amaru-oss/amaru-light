@@ -6,7 +6,7 @@ use crate::{
     agent::{Agent, AgentEvent, Turn, Workplace},
     db::CronJob,
     forge::Target,
-    lifecycle::Services,
+    lifecycle::{Resolved, Services},
     live::Live,
     mcp::McpSet,
     scheduler::log,
@@ -189,7 +189,21 @@ async fn run_shell(job: &CronJob, cwd: &PathBuf) -> Output {
 /// The agent a job on `repo` runs, and its MCP servers: its profile's, or
 /// Wanaku's gateway (`None` for a runtime without Wanaku: the CLI keeps its
 /// own configuration).
-type CronAgent = (Agent, Option<McpSet>);
+type CronAgent = (Agent, Option<McpSet>, Box<Resolved>);
+
+/// Refuse a job on an account without usage left: it runs on its next time.
+fn within_limit(svc: &Services, resolved: &Resolved) -> Result<(), Output> {
+    match svc.limit_on(resolved) {
+        Ok(None) => Ok(()),
+        Ok(Some(limit)) => Err(fail(format!(
+            "{} hit its usage limit, which holds until {}: {}",
+            limit.name,
+            limit.until.format("%Y-%m-%d %H:%M UTC"),
+            limit.message
+        ))),
+        Err(e) => Err(fail(format!("{e:#}"))),
+    }
+}
 
 /// Resolve the agent for a project.
 fn resolve_agent(svc: &Services, repo: &str) -> Result<CronAgent, Output> {
@@ -209,6 +223,7 @@ fn resolve_agent(svc: &Services, repo: &str) -> Result<CronAgent, Output> {
         Ok(Some(why)) => return Err(fail(format!("agent '{name}' cannot run on {repo}: {why}"))),
         Err(e) => return Err(fail(format!("{e:#}"))),
     }
+    within_limit(svc, &resolved)?;
     let agent = Agent::new(resolved.settings.clone());
     // The servers a ticket's turn would get.
     let choice = svc
@@ -222,11 +237,17 @@ fn resolve_agent(svc: &Services, repo: &str) -> Result<CronAgent, Output> {
         }
         c.set
     });
-    Ok((agent, launches))
+    Ok((agent, launches, Box::new(resolved)))
 }
 
 /// Run an agent turn and return the captured output.
-async fn exec_agent(job: &CronJob, (agent, mcp): CronAgent, prompt: &str, cwd: &PathBuf) -> Output {
+async fn exec_agent(
+    svc: &Services,
+    job: &CronJob,
+    (agent, mcp, resolved): CronAgent,
+    prompt: &str,
+    cwd: &PathBuf,
+) -> Output {
     let turn = Turn {
         prompt,
         session: None,
@@ -248,6 +269,13 @@ async fn exec_agent(job: &CronJob, (agent, mcp): CronAgent, prompt: &str, cwd: &
             }
         })
         .await;
+    if let Ok(ended) = &result
+        && let Some(hit) = ended.limited()
+        && let Err(e) = svc.record_limit(&resolved, hit)
+    {
+        // The next turn on the account finds the limit again.
+        log(&format!("cron: cannot record the usage limit: {e:#}"));
+    }
     finish_agent(result, text)
 }
 
@@ -282,7 +310,7 @@ async fn run_session(svc: &Services, job: &CronJob, cwd: &PathBuf) -> Output {
         Ok(a) => a,
         Err(out) => return out,
     };
-    exec_agent(job, agent, prompt, cwd).await
+    exec_agent(svc, job, agent, prompt, cwd).await
 }
 
 /// Whether `schedule` is due at `now`, to the minute.
@@ -417,6 +445,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_agent_job_does_not_run_on_an_account_out_of_usage() {
+        let fake = crate::testing::Fake::new("").await;
+        let svc = &fake.svc;
+        let (_, _, resolved) = resolve_agent(svc, "me/app").unwrap();
+        let hit = crate::agent::Limit {
+            message: "You've hit your limit".into(),
+            resets_at: None,
+        };
+        svc.record_limit(&resolved, &hit).unwrap();
+        let (code, _, why) = resolve_agent(svc, "me/app").unwrap_err();
+        assert_eq!(code, 1);
+        assert!(why.contains("hit its usage limit"), "{why}");
+    }
+
+    #[tokio::test]
     async fn an_agent_job_gets_its_profiles_mcp_servers() {
         use crate::agents::ProfileSpec;
         let fake = crate::testing::Fake::new("").await;
@@ -431,7 +474,7 @@ mod tests {
             .create_mcp_server(&fetch, None, std::slice::from_ref(&role))
             .unwrap();
         // A runtime keeps the CLI's own servers.
-        let (_, mcp) = resolve_agent(svc, "me/app").unwrap();
+        let (_, mcp, _) = resolve_agent(svc, "me/app").unwrap();
         assert!(mcp.is_none());
         let profile = svc
             .store
@@ -443,7 +486,7 @@ mod tests {
             })
             .unwrap();
         crate::actions::choose_default_agent(svc, "me/app", Some(&profile.key)).unwrap();
-        let (_, mcp) = resolve_agent(svc, "me/app").unwrap();
+        let (_, mcp, _) = resolve_agent(svc, "me/app").unwrap();
         let keys: Vec<String> = mcp.unwrap().launches.into_iter().map(|l| l.key).collect();
         assert_eq!(keys, ["fetch"]);
     }

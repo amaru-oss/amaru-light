@@ -578,6 +578,24 @@ fn env_value(agent: &AgentSettings, name: &str) -> Option<String> {
         .or_else(|| crate::process::env_var(name))
 }
 
+/// Where a runtime without a stored account keeps its sign-in, the same for
+/// every runtime that shares it. `None` for one that brings credentials of
+/// its own, in its `env` or for its endpoint.
+pub fn shared_login(agent: &AgentSettings) -> Option<String> {
+    let cli = agent.driver.cli();
+    let credential = |name: &String| {
+        name.ends_with("_KEY") || name.ends_with("_TOKEN") || cli.cloud.contains(&name.as_str())
+    };
+    if agent.endpoint.is_some() || agent.env.keys().any(credential) {
+        return None;
+    }
+    let dir = env_value(agent, cli.account_variable).or_else(|| {
+        let home = crate::setup::home(agent)?;
+        Some(home.join(cli.instructions.dir).display().to_string())
+    })?;
+    Some(format!("{}:{}", cli.name, dir.trim_end_matches('/')))
+}
+
 /// Whether a boolean runtime switch such as `CLAUDE_CODE_USE_VERTEX` is on.
 fn switched_on(agent: &AgentSettings, name: &str) -> bool {
     env_value(agent, name).is_some_and(|v| {

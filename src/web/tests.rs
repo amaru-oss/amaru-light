@@ -1729,3 +1729,34 @@ async fn resolves_a_tickets_from_source_reference() {
 }
 
 mod mcp;
+
+#[tokio::test]
+async fn shows_a_usage_limit_and_what_waits_for_it_until_it_is_cleared() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let id = fake.claim(1).await.id;
+    let (_, info) = call(&app, get("/api/info")).await;
+    assert_eq!(info["usage_limits"], json!([]));
+
+    fake.limit(3_600, "");
+    let mut job =
+        crate::lifecycle::Job::new(&fake.svc, fake.svc.store.get(id).unwrap().unwrap(), None)
+            .unwrap();
+    job.drive().await.unwrap_err();
+    let (_, info) = call(&app, get("/api/info")).await;
+    let limit = &info["usage_limits"][0];
+    assert_eq!(limit["message"], "You've hit your limit");
+    assert_eq!(limit["resets_at"], limit["until"]);
+    assert_eq!(&info["projects"][0]["usage_limits"][0], limit);
+    let (_, ticket) = call(&app, get(&format!("/api/tickets/{id}"))).await;
+    assert_eq!(&ticket["waits_for_limit"], limit);
+
+    let path = "/api/usage-limits/clear";
+    let (status, _) = send(&app, path, r#"{"account":"nobody"}"#).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let body = json!({ "account": limit["account"] }).to_string();
+    let (status, left) = send(&app, path, &body).await;
+    assert_eq!((status, left), (StatusCode::OK, json!([])));
+    let (_, ticket) = call(&app, get(&format!("/api/tickets/{id}"))).await;
+    assert_eq!(ticket["waits_for_limit"], json!(null));
+}
