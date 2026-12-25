@@ -59,7 +59,8 @@ website, in another repository.
 
 - Every changed statement checked against the code.
 - Links and paths resolve (`ls` each path; relative links from the doc's
-  folder).
+  folder; `amaru-docs/...` paths in the folder that
+  [amaru-kb](../amaru-kb/SKILL.md) prints).
 - `make check` (examples load).
 
 ## Deliverables

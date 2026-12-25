@@ -44,7 +44,9 @@ Each finding is something the author can act on.
      Pencil frame exists for new UI; no inline scripts/styles.
    - *Tests*: each behaviour change has a test that would fail without it;
      tests assert behaviour.
-   - *Docs*: architecture, development, design-system, examples updated.
+   - *Docs*: `examples/` updated; for architecture, development and
+     design-system documents, the linked `amaru-docs` pull request says what
+     the change does, or the description says why none is needed.
    - *Performance*: polling frequency, queries in loops, worker slot use.
 4. **Verify each finding** by reading the code path or running a test;
    drop anything you cannot support.
