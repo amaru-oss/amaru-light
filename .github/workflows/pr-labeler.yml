@@ -5,9 +5,9 @@ name: Label pull request
 # of the default branch, and never checks out the pull request.
 #
 # The labels start a review by an agent that has the rights of any other agent
-# turn (#556). So only the pull requests of people who can write to this
-# repository get them here. On any other, someone who may set labels looks
-# first and adds them by hand.
+# turn (#556). So only the pull requests of known contributors get them here:
+# the maintainers, and people who had a commit merged before. On any other,
+# someone who may set labels looks first and adds them by hand.
 on:
   workflow_run:
     workflows: [Label pull request trigger]
@@ -38,20 +38,19 @@ jobs:
         run: |
           # The event does not name a pull request that comes from a fork.
           pull=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$HEAD_OWNER:$HEAD_BRANCH" \
-            --jq "[.[] | select(.head.sha == \"$HEAD_SHA\")] | first // empty | \"\(.number) \(.user.login) \(.user.type)\"")
+            --jq "[.[] | select(.head.sha == \"$HEAD_SHA\")] | first // empty | \"\(.number) \(.user.login) \(.user.type) \(.author_association)\"")
           if [ -z "$pull" ]; then
             echo "No open pull request is at $HEAD_SHA: a newer push has a run of its own."
             exit 0
           fi
-          read -r number author type <<< "$pull"
+          read -r number author type association <<< "$pull"
           if [ "$type" != User ]; then
             echo "#$number is by $author, which is not a person: not labelled."
             exit 0
           fi
-          permission=$(gh api "repos/$REPO/collaborators/$author/permission" --jq .permission)
-          case "$permission" in
-            admin | write) echo "number=$number" >> "$GITHUB_OUTPUT" ;;
-            *) echo "#$number is by $author, who cannot write here: a person adds the labels." ;;
+          case "$association" in
+            OWNER | MEMBER | COLLABORATOR | CONTRIBUTOR) echo "number=$number" >> "$GITHUB_OUTPUT" ;;
+            *) echo "#$number is by $author, who is new here ($association): a person adds the labels." ;;
           esac
 
       - name: Add the labels
