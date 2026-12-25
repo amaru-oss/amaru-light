@@ -211,10 +211,9 @@ async fn nothing_is_posted_until_a_person_approves() {
     assert_eq!(latest(&fake).state, State::Done);
 }
 
-/// Who rejects a review may send it back to its reviewer, who hears why.
-#[tokio::test]
-async fn a_rejected_review_is_written_again_with_what_was_wrong() {
-    let (fake, scheduler) = reviewing("").await;
+/// Map `gated` to a review that goes back to its reviewer when a person rejects
+/// it, and is posted when they approve.
+fn map_sent_back(fake: &Fake) {
     let nodes = [
         step("review", "review", ""),
         approval(),
@@ -229,19 +228,58 @@ async fn a_rejected_review_is_written_again_with_what_was_wrong() {
         again,
         edge("post", "done"),
     ];
-    map(&fake, "gated", &nodes, &edges);
+    map(fake, "gated", &nodes, &edges);
+}
+
+/// Who rejects a review may send it back to its reviewer, who hears why and
+/// has the review it is about.
+#[tokio::test]
+async fn a_rejected_review_is_written_again_with_what_was_wrong() {
+    let (fake, scheduler) = reviewing("").await;
+    map_sent_back(&fake);
     push_labelled(&fake, 300, &["gated"]).await;
     settle(&scheduler).await;
+    assert_eq!(agent_file(&fake, "earlier"), "");
     let response = json!({ "approved": false, "comment": "You missed the licence" });
     answer(&fake, &response).await;
     settle(&scheduler).await;
+    assert_eq!(agent_file(&fake, "earlier").trim(), "Finding by claude");
     let prompts = fake.prompts();
     let told = |p: &String| p.contains("You missed the licence");
     let told: Vec<bool> = prompts.iter().map(told).collect();
     assert_eq!(told, [false, true]);
+    let earlier = |p: &String| p.contains("your-earlier-review.md");
+    let earlier: Vec<bool> = prompts.iter().map(earlier).collect();
+    assert_eq!(earlier, [false, true]);
     answer(&fake, &json!({ "approved": true })).await;
     settle(&scheduler).await;
     assert_eq!(reviews(&fake).len(), 1);
+}
+
+/// A step that starts again because the pull request could not be fetched says
+/// the comment once.
+#[tokio::test]
+async fn a_failed_fetch_does_not_repeat_why_a_review_was_rejected() {
+    let (fake, scheduler) = reviewing("").await;
+    map_sent_back(&fake);
+    push_labelled(&fake, 300, &["gated"]).await;
+    settle(&scheduler).await;
+    let pull = "refs/pull/300/head";
+    let head = fake.upstream_git(&["rev-parse", pull]).await.unwrap();
+    let gone = ["update-ref", "-d", pull];
+    fake.upstream_git(&gone).await.unwrap();
+    let response = json!({ "approved": false, "comment": "You missed the licence" });
+    answer(&fake, &response).await;
+    for _ in 0..2 {
+        settle(&scheduler).await;
+    }
+    assert_eq!(fake.prompts().len(), 1, "there is nothing to review yet");
+    let back = ["update-ref", pull, head.trim()];
+    fake.upstream_git(&back).await.unwrap();
+    settle(&scheduler).await;
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[1].matches("You missed the licence").count(), 1);
 }
 
 /// A rejection that nothing follows stops the ticket, and only the page says so.
@@ -320,6 +358,35 @@ async fn a_wait_ends_the_round_even_without_a_post() {
     assert_eq!(posted.len(), 1);
     assert_eq!(posted[0].commit, newest);
     assert!(!posted[0].body.contains("## "), "{}", posted[0].body);
+}
+
+/// Directions are for the round they were given in, also when it ended without
+/// a post.
+#[tokio::test]
+async fn a_wait_ends_the_directions_of_its_round() {
+    let (fake, scheduler) = reviewing("").await;
+    map_loop(&fake);
+    let blocked = r#"{"contract":2,"outcome":"blocked","summary":"Cannot tell"}"#;
+    fake.verdicts(&[blocked, APPROVE, blocked]);
+    push_labelled(&fake, 300, &["loop"]).await;
+    settle(&scheduler).await;
+    let ticket = latest(&fake);
+    assert_eq!(ticket.state, State::Blocked);
+    guide(&fake.svc, ticket.id, "Look at the licence", "me")
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        settle(&scheduler).await;
+    }
+    assert_eq!(latest(&fake).state, State::AwaitingReview);
+    fake.push_pull(300, "parser.txt", "newer").await;
+    for _ in 0..2 {
+        settle(&scheduler).await;
+    }
+    let prompts = fake.prompts();
+    let told = |p: &String| p.contains("Look at the licence");
+    let told: Vec<bool> = prompts.iter().map(told).collect();
+    assert_eq!(told, [false, true, true, false]);
 }
 
 /// The project's reviewer has no part in a workflow whose steps all name theirs.

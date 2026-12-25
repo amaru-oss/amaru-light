@@ -692,8 +692,9 @@ reviewer.
   documentation or performance. It writes `.amaru/review.md` and a verdict.
   A step may name its own reviewer instead (`agent`), so that each one is a
   step. The review steps of one round read the same commit, and one that the
-  workflow goes back to starts over, with those after it. Who rejects a review
-  with a comment and so sends it back gives its reviewer that comment.
+  workflow goes back to starts over, with those after it. Its reviewer gets the
+  review that was not posted (`.amaru/context/your-earlier-review.md`), and the
+  comment of the person who rejected it.
 - **`post_review`** posts one review with a section for each reviewer of the
   review steps since the last post. It is a
   comment unless `pr_review.verdict` is on: then one reviewer that asks for
@@ -721,9 +722,10 @@ What a round did is in the run's events (`REVIEW_WRITTEN`, `REVIEW_READY`,
 `REVIEW_POSTED`), so a daemon that stops in the middle repeats neither a
 finished reviewer's turn nor the post. `REVIEW_READY` names the reviewers of a
 step whose texts and verdicts count (`src/lifecycle/pr_review/round.rs`).
-Guidance reaches the review step that runs next and those after it. After a post whose answer never came, only a review by
-the bot's own account, with the round's marker and on the same commit, counts as
-posted.
+Guidance and the comment of a rejection reach the review step that runs next and
+those after it, until the round ends: with a post, or a wait for new commits.
+After a post whose answer never came, only a review by the bot's own account,
+with the round's marker and on the same commit, counts as posted.
 
 A review does not contain what it reads. A reviewer has the same rights as any
 other agent turn, and is only told not to run or publish anything. The code of
