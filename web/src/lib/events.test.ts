@@ -232,6 +232,18 @@ it('explains a skipped re-request with its error', () => {
   expect(v.detail).toBe('Resource not accessible')
 })
 
+it('names whose feedback is ignored', () => {
+  const v = describe(
+    event('FEEDBACK_IGNORED', { authors: ['coderabbitai[bot]', 'you'], feedback: ['line-8'] }),
+  )
+  expect(v).toMatchObject({
+    tone: 'quiet',
+    kind: 'feedback ignored',
+    text: 'Ignored feedback from @coderabbitai[bot], @you: not in review.reviewers',
+    detail: 'line-8',
+  })
+})
+
 it('names the feedback left open', () => {
   const v = describe(event('FEEDBACK_LEFT_OPEN', { feedback: ['line-8'] }))
   expect(v).toMatchObject({

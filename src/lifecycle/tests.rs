@@ -326,6 +326,82 @@ async fn addresses_review_feedback_from_allowed_reviewers_only() {
     assert_eq!(ticket.state, State::AwaitingReview);
 }
 
+/// The payloads of the ticket's `FEEDBACK_IGNORED` events.
+fn ignored(fake: &Fake, ticket: &Ticket) -> Vec<serde_json::Value> {
+    let events = fake.svc.store.events_of_kind(ticket.id, "FEEDBACK_IGNORED");
+    events.unwrap().into_iter().map(|e| e.payload).collect()
+}
+
+/// Feedback from people who are not reviewers is reported once, by author,
+/// and more of it again. The ticket keeps waiting.
+#[tokio::test]
+async fn reports_the_feedback_it_ignores_once() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let review = Feedback {
+        kind: FeedbackKind::Review,
+        ..feedback("review-1", "stranger")
+    };
+    fake.forge.add_feedback(feedback("line-7", "stranger"));
+    fake.forge
+        .add_feedback(bot_feedback("line-8", "coderabbitai[bot]"));
+    fake.forge.add_feedback(review);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let first = serde_json::json!({
+        "authors": ["coderabbitai[bot]", "stranger"],
+        "feedback": ["line-7", "line-8", "review-1"],
+    });
+    assert_eq!(ignored(&fake, &ticket), std::slice::from_ref(&first));
+
+    fake.forge.add_feedback(feedback("line-9", "stranger"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let second = serde_json::json!({ "authors": ["stranger"], "feedback": ["line-9"] });
+    assert_eq!(ignored(&fake, &ticket), [first, second]);
+}
+
+/// Not worth a report: a resolved thread, a passer-by's comment on the
+/// conversation, and the bot's own words.
+#[tokio::test]
+async fn ignores_talk_and_its_own_words_silently() {
+    let fake = Fake::with_bot_login("amaru-bot").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(Feedback {
+        thread_resolved: true,
+        ..feedback("line-7", "stranger")
+    });
+    fake.forge.add_feedback(Feedback {
+        kind: FeedbackKind::Comment,
+        ..feedback("comment-1", "stranger")
+    });
+    fake.forge.add_feedback(feedback("line-8", "Amaru-Bot"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert!(ignored(&fake, &ticket).is_empty());
+}
+
+/// Without `bot_login`, the account that opened the pull request is the bot.
+#[tokio::test]
+async fn an_unnamed_bot_does_not_report_its_own_replies() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.state().pr_author = "amaru-bot".into();
+    fake.forge.add_feedback(feedback("line-7", "amaru-bot"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert!(ignored(&fake, &ticket).is_empty());
+}
+
+/// A project that does not respond to reviews ignores all of them: that is
+/// what it asked for.
+#[tokio::test]
+async fn a_project_that_does_not_respond_reports_nothing() {
+    let fake = Fake::with_project("", "review: {respond: false}\n").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "stranger"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert!(ignored(&fake, &ticket).is_empty());
+}
+
 #[tokio::test]
 async fn rerequests_the_reviewer_whose_feedback_was_addressed() {
     let fake = Fake::new("").await;
@@ -3222,7 +3298,7 @@ async fn an_unanswered_line_comment_keeps_its_thread_open() {
 }
 
 /// With the setting off, a round clears any ids left in `unanswered_feedback`
-/// from when it was on, so they stop affecting `actionable` and the `max_rounds`
+/// from when it was on, so they stop affecting `sort` and the `max_rounds`
 /// exemption.
 #[tokio::test]
 async fn the_setting_off_clears_stale_unanswered_feedback() {
@@ -3390,7 +3466,7 @@ async fn a_refused_resolve_is_not_offered_again() {
 
 /// A follow-up left in a thread that is already resolved is still read and, if
 /// the agent skips it, recorded at once rather than silently dropped. Offering
-/// it again would be pointless: `actionable` drops a comment whose thread is
+/// it again would be pointless: `sort` drops a comment whose thread is
 /// resolved, so a second offer would vanish on the next poll with nothing to
 /// tell the operator.
 #[tokio::test]
@@ -3425,7 +3501,7 @@ async fn a_follow_up_in_a_resolved_thread_is_still_read() {
 
 /// Two comments share one open thread: the agent answers one, which resolves the
 /// thread, and skips the other. The skipped sibling is recorded at once, not
-/// offered again — once the thread is resolved `actionable` would drop it on the
+/// offered again — once the thread is resolved `sort` would drop it on the
 /// next poll, silently.
 #[tokio::test]
 async fn a_sibling_skipped_in_a_resolved_thread_is_recorded() {

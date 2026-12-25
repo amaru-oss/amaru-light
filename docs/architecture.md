@@ -329,6 +329,14 @@ upstream repository is only logged (`REVIEW_REREQUEST_SKIPPED`). The project
 setting `review.rerequest` (default on) turns it off for projects that prefer a
 comment to a review request.
 
+A review or line comment whose author is not in `review.reviewers` never
+reaches the agent. The review poll records it once, in a `FEEDBACK_IGNORED`
+event that names the authors, so a ticket that keeps waiting explains itself;
+comments on the pull request's conversation and in resolved threads are not
+reported. Without `bot_login`, neither is what the pull request's author
+writes, since that is usually the daemon's own account. `amaru doctor` warns
+about a project that responds to reviews and names no reviewer.
+
 With `review.resolve_threads` on, a line comment the agent leaves unanswered is
 not marked handled: it is offered once more, in a new round, until the agent
 answers it or a person resolves its thread on GitHub. If it is skipped that

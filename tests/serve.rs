@@ -1496,7 +1496,9 @@ async fn addresses_a_review_and_ignores_strangers() {
     // Handled feedback stays handled.
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(kinds(&world), ["implement", "address_review"]);
-    world.wait_for(number, "AWAITING_REVIEW").await;
+    let waiting = world.wait_for(number, "AWAITING_REVIEW").await;
+    stranger_is_reported(&world, pr, &waiting["id"]).await;
+    assert_eq!(kinds(&world), ["implement", "address_review"]);
     check_invariants(&world);
 }
 
@@ -3593,6 +3595,35 @@ fn step_turns(world: &World) -> Vec<Value> {
         .into_iter()
         .filter(|t| t["kind"] == "step")
         .collect()
+}
+
+/// A stranger's line comment on `pr` shows on ticket `id` as ignored.
+async fn stranger_is_reported(world: &World, pr: u64, id: &Value) {
+    let line = Comment {
+        path: Some("feature.txt".to_owned()),
+        line: Some(1),
+        ..by("stranger", "Delete this line")
+    };
+    let line = world.hub.add_line_comment("me/app", pr, line).unwrap();
+    let ignored = json!({ "authors": ["stranger"], "feedback": [format!("line-{line}")] });
+    wait_for_ignored(world, id, &ignored).await;
+}
+
+/// Wait until ticket `id` reported `payload`, and only that, as ignored.
+async fn wait_for_ignored(world: &World, id: &Value, payload: &Value) {
+    let events = format!("/api/tickets/{id}/events");
+    for _ in 0..60 {
+        let (_, page) = call(world, "GET", &events, &Value::Null).await;
+        let events = page["events"].as_array().unwrap();
+        let ignored = events.iter().filter(|e| e["kind"] == "FEEDBACK_IGNORED");
+        let ignored: Vec<&Value> = ignored.map(|e| &e["payload"]).collect();
+        if !ignored.is_empty() {
+            assert_eq!(ignored, [payload]);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("never: ignored feedback on ticket {id}\n{}", world.log());
 }
 
 /// Wait until ticket `id` recorded guidance.
