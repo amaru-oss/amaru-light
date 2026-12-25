@@ -508,3 +508,20 @@ export function valueText(value: unknown): string {
   if (value === null || value === undefined) return ''
   return String(value)
 }
+
+/** An address the designer is at or goes to. */
+interface Place {
+  pathname: string
+  search: object
+}
+
+/** The workflow version an address asks for. */
+const askedVersion = ({ search }: Place) => ('v' in search ? search.v : undefined)
+
+/**
+ * Whether going from one address to the other drops the graph being edited:
+ * another page or another version does, opening or closing a step does not.
+ */
+export function leavesGraph(current: Place, next: Place): boolean {
+  return current.pathname !== next.pathname || askedVersion(current) !== askedVersion(next)
+}
