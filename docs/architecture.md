@@ -337,6 +337,14 @@ reported. Without `bot_login`, neither is what the pull request's author
 writes, since that is usually the daemon's own account. `amaru doctor` warns
 about a project that responds to reviews and names no reviewer.
 
+A review bot also writes notices that hold no review: CodeRabbit's "review in
+progress", its rate limit and a review it skipped (`src/lifecycle/notice.rs`
+knows them by the hidden marker their text starts with). The review poll marks such a
+review body or conversation comment of a bot account as handled, with a
+`NOTICE_SKIPPED` event, and starts no round for it. The bot may later edit the
+notice into its summary, which is then not read; its findings are line
+comments or a review of their own.
+
 With `review.resolve_threads` on, a line comment the agent leaves unanswered is
 not marked handled: it is offered once more, in a new round, until the agent
 answers it or a person resolves its thread on GitHub. If it is skipped that

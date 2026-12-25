@@ -20,17 +20,20 @@ struct Pending {
     /// in `review.reviewers`. PR comments are not in it: on a public
     /// repository, passers-by would flood the ticket's events.
     ignored: Vec<Feedback>,
+    /// Notices of review bots, with what each says: there is nothing in them
+    /// to act on.
+    notices: Vec<(Feedback, &'static str)>,
 }
 
 /// Sort the feedback into what the agent should act on, from an allowed
-/// reviewer or a failing check, and what is ignored for its author. What was
-/// handled before, and what `bot` wrote, is in neither. With
-/// `review.resolve_threads` on, a line comment the agent skipped is offered
-/// again (it is in `unanswered_feedback`, not `handled_feedback`) only while
-/// its thread is open; once a person resolves the thread it is dropped. A
-/// comment skipped in a thread that was already resolved is not kept in
-/// `unanswered_feedback` at all: `answer_round` records and handles it at
-/// once, so it never reaches this filter.
+/// reviewer or a failing check, what is ignored for its author, and the
+/// notices of review bots. What was handled before, and what `bot` wrote, is
+/// in neither. With `review.resolve_threads` on, a line comment the agent
+/// skipped is offered again (it is in `unanswered_feedback`, not
+/// `handled_feedback`) only while its thread is open; once a person resolves
+/// the thread it is dropped. A comment skipped in a thread that was already
+/// resolved is not kept in `unanswered_feedback` at all: `answer_round`
+/// records and handles it at once, so it never reaches this filter.
 fn sort(
     project: &ProjectSettings,
     bot: Option<&str>,
@@ -61,10 +64,46 @@ fn sort(
         .filter(|f| matches!(f.kind, FeedbackKind::Review | FeedbackKind::LineComment))
         // A deleted account has no login to name, or to add to the reviewers.
         .filter(|f| !f.thread_resolved && !f.author.is_empty());
-    Pending {
-        actionable: listed,
+    let mut pending = Pending {
         ignored: ignored.collect(),
+        ..Pending::default()
+    };
+    pending.take(listed);
+    pending
+}
+
+impl Pending {
+    /// Add the feedback of reviewers and checks, the notices apart.
+    fn take(&mut self, listed: Vec<Feedback>) {
+        for item in listed {
+            match super::notice::of(&item) {
+                Some(says) => self.notices.push((item, says)),
+                None => self.actionable.push(item),
+            }
+        }
     }
+}
+
+/// Mark the notices of review bots as handled, each with a `NOTICE_SKIPPED`
+/// event that says what it is, instead of giving the agent a turn on them.
+fn skip_notices(
+    svc: &Services,
+    ticket: &mut Ticket,
+    notices: Vec<(Feedback, &'static str)>,
+) -> Result<()> {
+    for (item, says) in notices {
+        crate::scheduler::log(&format!(
+            "{}: skipped {} of {}: {says}",
+            ticket.reference(),
+            item.id,
+            item.author
+        ));
+        let payload = json!({ "author": item.author, "feedback": item.id, "says": says });
+        ticket.handled_feedback.push(item.id);
+        svc.store
+            .save_with_event(ticket, None, "NOTICE_SKIPPED", &payload)?;
+    }
+    Ok(())
 }
 
 /// Say once, on the ticket and in the daemon's log, that a review or a line
@@ -586,7 +625,9 @@ async fn handle_feedback(
     let Pending {
         actionable: feedback,
         ignored,
+        notices,
     } = pending(svc, project, &ticket, pr).await?;
+    skip_notices(svc, &mut ticket, notices)?;
     report_ignored(svc, &ticket, &ignored)?;
     if feedback.is_empty() {
         return Ok(ticket);
