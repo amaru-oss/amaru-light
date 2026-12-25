@@ -892,6 +892,7 @@ impl Job<'_> {
         // is left to the catch-up before the push, which gives the agent a
         // turn of its own: the review round's turn count stays predictable.
         Box::pin(self.catch_up(false)).await?;
+        Box::pin(self.leave_merged_parents()).await?;
         if self.ticket.lease.is_none() {
             let branch = self.remote_branch()?;
             self.ticket.lease = self

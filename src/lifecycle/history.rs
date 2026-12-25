@@ -4,7 +4,7 @@
 //! the rest; a person is the last resort.
 
 use super::{Job, blocked, stack::fetch_parent, turn::Session};
-use crate::{settings::GuardInput, ticket::Owed};
+use crate::{settings::GuardInput, ticket::Owed, worktree::kept_base};
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::path::Path;
@@ -217,10 +217,62 @@ impl Job<'_> {
         })
     }
 
+    /// Leave the parents once all of them merged, and put the branch on its new
+    /// base, before the agent works on it or it is compared with its base:
+    /// when the branch is on the new base already, comparing it with the parent
+    /// makes every file the base gained look like a change of the ticket's. A
+    /// branch that conflicts stays on its parent, and is compared with it, until
+    /// `freshen` has the agent rebase it. One with open parents left stays too,
+    /// and so does one with commits of someone else's to take in first: they
+    /// replay cleanly only on the branch they were pushed to.
+    /// Nothing happens while a rebase or merge of the agent's is unfinished:
+    /// another rebase would throw it away.
+    pub(super) async fn leave_merged_parents(&mut self) -> Result<()> {
+        if !self.ticket.is_stacked() {
+            return Ok(());
+        }
+        let Split {
+            merged, numbers, ..
+        } = self.merged_parents()?;
+        let worktree = self.worktree()?;
+        if merged.is_empty()
+            || !numbers.is_empty()
+            || self.svc.workspace.unfinished(&worktree).await?.is_some()
+            || Box::pin(self.pushed_by_others()).await?.is_some()
+        {
+            return Ok(());
+        }
+        // The rebase first: a restart after it finds a branch that left its
+        // parents already, as when the agent rebased it.
+        if Box::pin(self.rebase_off_parents(&worktree)).await? {
+            Box::pin(self.retarget_to_base(&merged)).await?;
+        }
+        Ok(())
+    }
+
+    /// Rebase the branch from its merged parents onto the base they merged into.
+    /// False when it conflicts, and the branch is as it was. A branch without
+    /// anything of the parents is left alone.
+    async fn rebase_off_parents(&mut self, worktree: &Path) -> Result<bool> {
+        let old_base = self.ticket.base.clone();
+        let old_base = old_base.context("stacked ticket has no base")?;
+        let fork = self.retarget_fork(&old_base).await?;
+        let base = self.fetch_landing(&self.landing_base()?).await?;
+        let Some(fork) = self.fork_off(&base, fork).await? else {
+            return Ok(true);
+        };
+        self.remember_lease().await?;
+        if !self.rebase_or_onto(worktree, &base, Some(&fork)).await? {
+            return Ok(false);
+        }
+        self.after_clean_rebase(&base).await?;
+        Ok(true)
+    }
+
     /// Every parent merged: retarget onto the project's base branch. The fork
     /// point, the parent's tip (or the integration commit) the branch's own
     /// commits sit on, is kept so the rebase uses `--onto` and does not replay
-    /// the parents' now-merged commits. An integration branch is deleted once
+    /// the parents' now-merged commits, unless the branch left it already. An integration branch is deleted once
     /// the pull request no longer targets it: GitHub closes a pull request
     /// whose base branch is deleted.
     async fn retarget_to_base(&mut self, merged: &[u64]) -> Result<()> {
@@ -230,8 +282,11 @@ impl Job<'_> {
             .clone()
             .context("stacked ticket has no base")?;
         let fork = self.retarget_fork(&old_base).await?;
+        let base = self.landing_base()?;
+        let landing = self.fetch_landing(&base).await?;
+        let fork = self.fork_off(&landing, fork).await?;
         let integration = self.ticket.integration.clone();
-        if self.record_retarget(merged, fork).await? {
+        if self.record_retarget(merged, base, fork).await? {
             if integration.is_some() && !self.delete_integration(&old_base).await {
                 // Left on the push repository: the ticket's end tries again.
                 self.ticket.integration = integration;
@@ -245,6 +300,27 @@ impl Job<'_> {
             self.save()?;
         }
         Ok(())
+    }
+
+    /// Fetch `base`, the branch the parents merged into, and return its ref.
+    async fn fetch_landing(&self, base: &str) -> Result<String> {
+        if base == self.project.base_branch {
+            let ws = &self.svc.workspace;
+            ws.fetch_upstream(&self.project.repo).await?;
+            return Ok(format!("upstream/{base}"));
+        }
+        self.fetch_or_kept(base).await?;
+        Ok(kept_base(base))
+    }
+
+    /// `fork`, unless `base` has that commit: the branch then began on the base
+    /// itself, as when the agent rebased it already, and a plain rebase is
+    /// right. One from the fork point would replay what `base` gained since.
+    async fn fork_off(&self, base: &str, fork: String) -> Result<Option<String>> {
+        let worktree = self.worktree()?;
+        let ws = &self.svc.workspace;
+        let has = ws.is_ancestor(&worktree, &fork, base).await?;
+        Ok((!has).then_some(fork))
     }
 
     /// The commit the branch's own work sits on, for the `--onto` rebase
@@ -282,16 +358,20 @@ impl Job<'_> {
         }
     }
 
-    /// Point the ticket at the base its parents merged into, keeping `fork` as the
-    /// point its own commits sit on for the `--onto` rebase, then move the
-    /// pull request's base to match. True when the pull request no longer
-    /// targets the old base.
-    async fn record_retarget(&mut self, merged: &[u64], fork: String) -> Result<bool> {
-        let base = self.landing_base()?;
+    /// Point the ticket at `base`, which its parents merged into, keeping
+    /// `fork` as the point its own commits sit on for the `--onto` rebase, then
+    /// move the pull request's base to match. True when the pull request no
+    /// longer targets the old base.
+    async fn record_retarget(
+        &mut self,
+        merged: &[u64],
+        base: String,
+        fork: Option<String>,
+    ) -> Result<bool> {
         let old = self.ticket.base.replace(base.clone());
         self.ticket.unstack();
         self.ticket.rebase_turns = 0;
-        self.ticket.fork_point = Some(fork);
+        self.ticket.fork_point = fork;
         // Saved with the new base, so the parent's branch is never seen as
         // free while the pull request still targets it on the forge.
         self.ticket.retarget_pending = self.pending_retarget(old.clone());
@@ -370,28 +450,10 @@ impl Job<'_> {
     /// over those commits. True when the branch changed, so it goes through
     /// the checks again.
     pub(super) async fn catch_up(&mut self, resolve: bool) -> Result<bool> {
-        // A stacked ticket keeps itself on its parents with its own `--onto`
-        // rebase (`freshen`); its branch is the daemon's alone, so there is
-        // nothing of someone else's to take in. Not so for a babysat one.
-        if self.ticket.stacked_on_own_branch() {
-            return Ok(false);
-        }
-        self.ensure_remotes().await?;
-        let worktree = self.worktree()?;
-        let branch = self.remote_branch()?;
-        let Some(tip) = self.svc.workspace.fetch_pushed(&worktree, &branch).await? else {
-            // The branch is gone on `origin`: the publish step reports it.
+        let Some((commits, tip, seen)) = self.pushed_by_others().await? else {
             return Ok(false);
         };
-        let seen = self.seen_commit(&worktree, &tip).await?;
-        let commits = self
-            .svc
-            .workspace
-            .foreign(&worktree, &tip, Some(&seen))
-            .await?;
-        if commits == 0 {
-            return Ok(false);
-        }
+        let branch = self.remote_branch()?;
         self.log(&format!(
             "{commits} commit(s) the daemon has not seen were pushed to {branch}"
         ));
@@ -400,6 +462,29 @@ impl Job<'_> {
             &json!({ "commits": commits, "tip": tip }),
         )?;
         Box::pin(self.take_in(&branch, &tip, &seen, resolve)).await
+    }
+
+    /// Fetch the branch, and count the commits someone else pushed to it that
+    /// the worktree lacks: how many, its tip, and the commit the daemon saw
+    /// last. None without any.
+    async fn pushed_by_others(&self) -> Result<Option<(u64, String, String)>> {
+        // A stacked ticket keeps itself on its parents with its own `--onto`
+        // rebase (`freshen`); its branch is the daemon's alone, so there is
+        // nothing of someone else's to take in. Not so for a babysat one.
+        if self.ticket.stacked_on_own_branch() {
+            return Ok(None);
+        }
+        self.ensure_remotes().await?;
+        let worktree = self.worktree()?;
+        let branch = self.remote_branch()?;
+        let ws = &self.svc.workspace;
+        let Some(tip) = ws.fetch_pushed(&worktree, &branch).await? else {
+            // The branch is gone on `origin`: the publish step reports it.
+            return Ok(None);
+        };
+        let seen = self.seen_commit(&worktree, &tip).await?;
+        let commits = ws.foreign(&worktree, &tip, Some(&seen)).await?;
+        Ok((commits > 0).then_some((commits, tip, seen)))
     }
 
     /// Take the author's commits into the worktree: a clean rebase when the

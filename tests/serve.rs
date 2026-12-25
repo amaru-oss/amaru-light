@@ -834,6 +834,51 @@ async fn keeps_a_merged_branch_until_its_stacked_ticket_retargets() {
     only_the_child_is_left(&world, second).await;
 }
 
+/// The parent merges and main moves on during the child's turn, in which the
+/// agent puts its branch on main by itself. The files main gained are not taken
+/// for the agent's: nobody asks about them, and none is taken out.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_child_already_on_main_leaves_its_merged_parent() {
+    let mut world = World::new(&DEFAULT).await;
+    let gate = world.root().join("go");
+    let hold = format!("while [ ! -f {} ]; do sleep 0.2; done", gate.display());
+    let onto_main = "git fetch -q upstream && git reset -q --hard upstream/main";
+    let second_turn = json!({
+        "when": "implement", "files": { "second.txt": "two\n" }, "run": [hold, onto_main],
+    });
+    world.scenario(&json!({ "turns": [{ "when": "implement" }, second_turn] }));
+    let (first, parent) = world.issue_to_pull_request().await;
+    let stacked = Item {
+        body: format!("Depends on #{first}"),
+        ..issue("Add more", &["amaru"])
+    };
+    let second = world.hub.open_issue("me/app", stacked).unwrap();
+    world
+        .until("the child's turn runs", |w| w.turns().len() == 2)
+        .await;
+    let pr = parent["pr_number"].as_u64().unwrap();
+    world.hub.merge("me/app", pr).await.unwrap();
+    let later = [("later.txt", "after the merge\n")];
+    world.hub.push("me/app", "main", &later).await.unwrap();
+    world.wait_for(first, "DONE").await;
+    std::fs::write(&gate, "").unwrap();
+
+    let child = world.wait_for(second, "AWAITING_REVIEW").await;
+    assert_eq!(world.turns().len(), 2, "no turn about main's files");
+    has_main_and_its_own_file(&world, &child).await;
+    check_invariants(&world);
+}
+
+async fn has_main_and_its_own_file(world: &World, child: &Value) {
+    assert_eq!(child["base"], "main", "{child:#}");
+    let fork = world.hub.repo_path("bot/app");
+    let branch = child["branch"].as_str().unwrap();
+    let tree = git(&fork, &["ls-tree", "--name-only", branch]).await;
+    assert!(tree.contains("later.txt"), "taken out: {tree}");
+    assert!(tree.contains("second.txt"), "{tree}");
+}
+
 /// The bot pushes to `me/app` itself: no fork, and write access there.
 fn same_repository(world: &World) {
     let path = world.root().join("project.yaml");

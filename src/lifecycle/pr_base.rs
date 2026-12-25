@@ -238,13 +238,18 @@ impl Job<'_> {
     }
 
     /// Fetch the base of an adopted pull request that is not the project's.
-    /// When that fails, the last tip seen of it has to do: the branch may have
-    /// been merged and deleted, and the next publish follows the pull request
-    /// to its new base.
     pub(super) async fn fetch_foreign_base(&self) -> Result<()> {
-        let Some(base) = self.ticket.foreign_base(&self.project.base_branch) else {
-            return Ok(());
-        };
+        match self.ticket.foreign_base(&self.project.base_branch) {
+            Some(base) => self.fetch_or_kept(base).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Fetch `base`, which is not the project's, into its `kept_base`. When
+    /// that fails, the last tip seen of it has to do: the branch may have been
+    /// merged and deleted, and the next publish follows the pull request to its
+    /// new base.
+    pub(super) async fn fetch_or_kept(&self, base: &str) -> Result<()> {
         let ws = &self.svc.workspace;
         let Err(e) = ws.fetch_base(&self.project.repo, base).await else {
             return Ok(());
