@@ -5,7 +5,7 @@ use crate::{
     db::RunQuery,
     workflow::{
         model::Graph,
-        records::{Mapping, Run, WorkflowSpec},
+        records::{Item, Mapping, Run, WorkflowSpec},
         validate::validate,
     },
 };
@@ -41,8 +41,10 @@ fn map(fake: &Fake, name: &str, nodes: &[Value], edges: &[Value]) {
     let store = &fake.svc.store;
     let flow = store.create_workflow("me/app", &spec, &graph).unwrap();
     store.publish(&flow.id, 1).unwrap();
-    let mut mappings = store.mappings("me/app").unwrap();
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let mut mappings = store.mappings(project).unwrap();
     mappings.push(Mapping {
+        item: Item::run_by(&graph),
         label: name.into(),
         workflow_id: flow.id,
     });
@@ -339,4 +341,34 @@ async fn a_running_review_needs_the_reviewers_its_steps_name() {
     let project = fake.svc.settings.project("me/app").unwrap();
     let agents = fake.svc.ticket_agents(project, &ticket).unwrap();
     assert_eq!(agents, ["other"]);
+}
+
+/// The project's own review workflow takes over what the settings select, with
+/// no label of its own, and keeps the project's values.
+#[tokio::test]
+async fn another_workflow_reviews_what_the_settings_select() {
+    let (fake, scheduler) = reviewing(", labels: [needs-review], verdict: true").await;
+    let nodes = [
+        step("read", "review", ""),
+        step("post", "post_review", ""),
+        end("done"),
+    ];
+    let edges = [edge("read", "post"), edge("post", "done")];
+    map(&fake, "own", &nodes, &edges);
+    let any = Mapping {
+        item: Item::PullRequest,
+        label: String::new(),
+        workflow_id: "own".into(),
+    };
+    fake.svc.store.set_mappings("me/app", &[any]).unwrap();
+    fake.verdicts(&[CHANGES]);
+    push_labelled(&fake, 300, &["needs-review"]).await;
+    push_labelled(&fake, 301, &["bug"]).await;
+    settle(&scheduler).await;
+    let ticket = latest(&fake);
+    assert_eq!(ticket.number, 300, "the intake still chooses what comes in");
+    assert_eq!(run_of(&fake, &ticket).workflow_id, "own");
+    let posted = reviews(&fake);
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].verdict, Verdict::RequestChanges);
 }

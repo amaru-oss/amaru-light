@@ -8,7 +8,10 @@ use crate::{
     lifecycle::poll_review,
     testing::Fake,
     ticket::{BranchName, State},
-    workflow::{builtin::DEFAULT_ID, records::Mapping},
+    workflow::{
+        builtin::DEFAULT_ID,
+        records::{Item, Mapping},
+    },
 };
 
 const BRANCH: &str = "amaru/1-add-a-feature";
@@ -216,6 +219,7 @@ async fn an_owed_delete_is_dropped_when_the_setting_is_turned_off() {
 async fn a_workflow_driven_ticket_deletes_its_branch_too() {
     let fake = Fake::new("").await;
     let mapping = Mapping {
+        item: Item::Issue,
         label: String::new(),
         workflow_id: DEFAULT_ID.into(),
     };

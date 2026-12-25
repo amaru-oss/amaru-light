@@ -44,7 +44,7 @@ These are skills for agents that *develop* Amaru Light. They are not the
 
 | Skill | Use when | Composes |
 | --- | --- | --- |
-| [define-workflow](define-workflow/SKILL.md) | Modelling a project's process as a workflow, label mappings, publishing | implement-execution-contract |
+| [define-workflow](define-workflow/SKILL.md) | Modelling a project's process as a workflow, assigning it, publishing | implement-execution-contract |
 | [create-workflow-step](create-workflow-step/SKILL.md) | A new node kind, system action or step option | create-step-executor, implement-react-flow-editor, implement-feature-tests, document-feature |
 | [create-step-executor](create-step-executor/SKILL.md) | How a step runs inside the ticket's job | improve-observability |
 | [implement-execution-contract](implement-execution-contract/SKILL.md) | Contract fields, step prompt, result file v2, validation and challenges | edit-agent-prompt |

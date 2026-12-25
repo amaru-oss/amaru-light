@@ -469,7 +469,7 @@ export function IntakeFields({ value: p, onChange, disabled }: FieldsProps) {
       <Field
         id="settings-analyze"
         label="Analyze label"
-        hint="An issue with it gets an analysis comment instead of a pull request."
+        hint="An issue with it runs Analysis, unless the Workflows tab assigns another workflow."
       >
         <Input
           id="settings-analyze"
@@ -882,7 +882,7 @@ export function PrReviewFields({
       <SwitchRow
         id="settings-pr-review"
         label="Review pull requests"
-        hint="Take the pull requests people open and post a review on each. Off, you can still ask for one from Claim work."
+        hint="Take the pull requests people open and review each. The Workflows tab says which workflow does it. Off, you can still ask for one from Claim work."
         checked={r.enabled}
         disabled={disabled}
         onChange={(enabled) => set({ enabled })}

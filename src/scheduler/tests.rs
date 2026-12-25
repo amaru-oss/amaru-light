@@ -771,6 +771,7 @@ fn approval_workflow(fake: &Fake) -> String {
     let flow = store.create_workflow("me/app", &spec, &graph).unwrap();
     store.publish(&flow.id, 1).unwrap();
     let mapping = crate::workflow::records::Mapping {
+        item: crate::workflow::records::Item::Issue,
         label: String::new(),
         workflow_id: flow.id.clone(),
     };
@@ -1194,6 +1195,7 @@ async fn new_feedback_breaks_through_the_addressing_guard() {
 /// The project's tickets run the built-in Default workflow.
 fn default_workflow(fake: &Fake) {
     let mapping = crate::workflow::records::Mapping {
+        item: crate::workflow::records::Item::Issue,
         label: String::new(),
         workflow_id: crate::workflow::builtin::DEFAULT_ID.into(),
     };
@@ -1804,6 +1806,7 @@ async fn a_job_gives_its_slot_to_a_review_round_at_its_next_step() {
 /// Map the project to `workflow`.
 fn map_workflow(fake: &Fake, workflow: &str) {
     let mapping = crate::workflow::records::Mapping {
+        item: crate::workflow::records::Item::Issue,
         label: String::new(),
         workflow_id: workflow.into(),
     };

@@ -7,6 +7,7 @@ import type {
   Graph,
   ImplementContract,
   Issue,
+  Item,
   Mapping,
   NodeKind,
   Op,
@@ -21,12 +22,68 @@ import type {
   WorkflowNode,
 } from './api/workflow-types'
 
-/** The built-in workflow that runs a ticket when no mapping picks another. */
+/** The built-in workflow that runs an issue unless the project assigns another. */
 export const DEFAULT_WORKFLOW = 'default'
 
-/** The workflow of a ticket whose labels pick none. */
-export function fallbackOf(mappings: Mapping[]): string {
-  return mappings.find((m) => !m.label)?.workflow_id ?? DEFAULT_WORKFLOW
+/** What runs each item type unless the project assigns another. */
+const BUILT_IN: Record<Item, string> = {
+  issue: DEFAULT_WORKFLOW,
+  pull_request: 'builtin_review',
+}
+
+export const ITEMS: readonly Item[] = ['issue', 'pull_request']
+
+/** A project's assignment as the page edits it. */
+export interface Assignment {
+  /** The rows with a label, in the order they are tried in. */
+  rows: Mapping[]
+  /** What runs an item that no row takes. */
+  any: Record<Item, string>
+}
+
+export function toAssignment(mappings: Mapping[]): Assignment {
+  const any = (item: Item) =>
+    mappings.find((m) => m.item === item && !m.label)?.workflow_id ?? BUILT_IN[item]
+  return {
+    rows: mappings.filter((m) => m.label),
+    any: { issue: any('issue'), pull_request: any('pull_request') },
+  }
+}
+
+/** The rows to save: without those that name no label, nor what is built in anyway. */
+export function fromAssignment({ rows, any }: Assignment): Mapping[] {
+  return [
+    ...rows
+      .map((r) => ({ item: r.item, label: r.label.trim(), workflow_id: r.workflow_id }))
+      .filter((r) => r.label),
+    ...ITEMS.filter((item) => any[item] !== BUILT_IN[item]).map((item) => ({
+      item,
+      label: '',
+      workflow_id: any[item],
+    })),
+  ]
+}
+
+/** The rows with the one at `index` before or after its neighbour of the same item type. */
+export function moveRow<T extends Mapping>(rows: T[], index: number, by: -1 | 1): T[] {
+  const item = rows[index]?.item
+  let other = index + by
+  while (rows[other] && rows[other]?.item !== item) other += by
+  const [a, b] = [rows[index], rows[other]]
+  if (!a || !b) return rows
+  return rows.map((r, i) => (i === index ? b : i === other ? a : r))
+}
+
+/** What a workflow runs in a project: `label: bug`, or `any issue` for the rest of a type. */
+export function assignedTo(id: string, mappings: Mapping[]): { text: string; any: boolean }[] {
+  const { rows, any } = toAssignment(mappings)
+  const anyText: Record<Item, string> = { issue: 'any issue', pull_request: 'any pull request' }
+  return [
+    ...ITEMS.filter((item) => any[item] === id).map((item) => ({ text: anyText[item], any: true })),
+    ...rows
+      .filter((r) => r.workflow_id === id)
+      .map((r) => ({ text: `${r.item === 'issue' ? 'issue' : 'PR'}: ${r.label}`, any: false })),
+  ]
 }
 
 export type Tone = 'info' | 'primary' | 'warning' | 'success' | 'destructive' | 'muted' | 'neutral'
@@ -82,7 +139,7 @@ export const SYSTEM_LABEL: Record<SystemAction, string> = {
 const REVIEW_ACTIONS: readonly SystemAction[] = ['review', 'post_review', 'await_review']
 
 /** Whether the workflow reviews a pull request: it then does nothing else. */
-const reviews = (graph: Graph) =>
+export const reviews = (graph: Graph) =>
   graph.nodes.some(
     (n) => n.kind === 'system' && (n.action === 'review' || n.action === 'post_review'),
   )

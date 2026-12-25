@@ -522,6 +522,7 @@ const workflows: Workflow[] = [
     builtin: true,
     archived: false,
     published: 1,
+    item: 'issue',
     draft: null,
     created_at: at(60 * 24 * 30),
     updated_at: at(60 * 24 * 30),
@@ -535,6 +536,21 @@ const workflows: Workflow[] = [
     builtin: true,
     archived: false,
     published: 1,
+    item: 'issue',
+    draft: null,
+    created_at: at(60 * 24 * 30),
+    updated_at: at(60 * 24 * 30),
+  },
+  {
+    id: 'builtin_review',
+    repo: '',
+    name: 'Review',
+    description:
+      'Review a pull request that someone opened and post the review on it, again after each push up to the round limit.',
+    builtin: true,
+    archived: false,
+    published: 1,
+    item: 'pull_request',
     draft: null,
     created_at: at(60 * 24 * 30),
     updated_at: at(60 * 24 * 30),
@@ -547,13 +563,18 @@ const workflows: Workflow[] = [
     builtin: false,
     archived: false,
     published: 3,
+    item: 'issue',
     draft: 4,
     created_at: at(60 * 24 * 10),
     updated_at: at(120),
   },
 ]
 
-const mappings: Mapping[] = [{ label: 'needs-review', workflow_id: 'review-then-ship' }]
+const mappings: Mapping[] = [
+  { item: 'issue', label: 'needs-analysis', workflow_id: 'builtin_analysis' },
+  { item: 'issue', label: 'design-first', workflow_id: 'review-then-ship' },
+  { item: 'pull_request', label: 'security', workflow_id: 'pr-security' },
+]
 
 // Ticket 1 runs a workflow that waits for an approval.
 const run: Run = {
@@ -982,6 +1003,7 @@ const reviewWorkflow: WorkflowDetail = {
     builtin: false,
     archived: false,
     published: null,
+    item: null,
     draft: 1,
     created_at: at(1000),
     updated_at: at(10),
@@ -998,6 +1020,9 @@ const securityWorkflow: WorkflowDetail = {
     id: 'pr-security',
     name: 'Security review',
     description: 'Two reviewers, and an approval before their review is posted.',
+    published: 1,
+    item: 'pull_request',
+    draft: null,
   },
   versions: [
     {
@@ -1053,15 +1078,18 @@ const securityWorkflow: WorkflowDetail = {
       },
     },
   ],
-  mappings: [{ repo: REPO, label: 'security' }],
+  mappings: [{ repo: REPO, item: 'pull_request', label: 'security' }],
 }
+
+/** What the list of workflows shows. */
+const listed: Workflow[] = [...workflows, securityWorkflow.workflow]
 
 /** A fixed answer, or one computed from the request URL. */
 export type Answer = unknown | ((url: URL) => unknown)
 
 // The "Review then ship" workflow open in the designer: the run's graph as its draft.
 const workflowDetail: WorkflowDetail = {
-  workflow: workflows[2]!,
+  workflow: workflows[3]!,
   versions: [3, 4].map((version) => ({
     workflow_id: 'review-then-ship',
     version,
@@ -1072,7 +1100,7 @@ const workflowDetail: WorkflowDetail = {
     updated_at: at(version === 4 ? 2 : 60 * 24 * 3),
     published_at: version === 3 ? at(60 * 24 * 3) : null,
   })),
-  mappings: [{ repo: REPO, label: 'needs-review' }],
+  mappings: [{ repo: REPO, item: 'issue', label: 'design-first' }],
 }
 
 const finishedRun: Run = {
@@ -1326,7 +1354,7 @@ export const ANSWERS: Record<string, Answer> = {
       )
     return resolveResponses[ref] ?? { kind: 'issue', title: ref, author: '', open: true }
   },
-  '/api/workflows': workflows,
+  '/api/workflows': listed,
   '/api/runs': (url: URL) => {
     if (url.searchParams.get('waiting') === 'true' || url.searchParams.get('active') === 'true')
       return { runs: [run], total: 1 }

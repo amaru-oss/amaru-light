@@ -578,7 +578,8 @@ that predates it reads the adoption fields as unset and every ticket as an
 implementation, so back up `amaru.db` before upgrading if a downgrade may be
 needed.
 
-An issue claimed for analysis (`intake.analyze_label` or `--analyze`) takes
+An issue to analyze (claimed with `--analyze`, or assigned to a workflow that
+does nothing else, as the label of `intake.analyze_label` is by default) takes
 `PREPARING -> ANALYZING -> DONE`: the agent writes `.amaru/analysis.md`,
 the daemon posts it on the issue, and nothing is pushed
 (`src/lifecycle/analyze.rs`). The `analyze` step of a workflow runs the same
@@ -884,11 +885,24 @@ at publish rather than failing a run into the default branch.
 - **Versions.** Edits make a draft; publishing checks it
   (`src/workflow/validate.rs`) and freezes it. A run pins the version it
   started with, so later edits never change it.
-- **Runs are ticket-bound.** An issue's first label with a mapping picks the
-  workflow, as does a pull request's when it is reviewed, else the project's
-  default mapping, else the built-in Default
-  workflow (Analysis for a ticket claimed for analysis, Adopt for an adopted
-  pull request, Review for a pull request to review). So every ticket has a run once it is prepared. A run can also
+- **Intake, assignment and workflow are apart.** The intake
+  (`src/scheduler/intake.rs`, `src/scheduler/reviews.rs`) finds the items to
+  work on, and does not know what runs them. The project's assignment
+  (`Store::workflow_for`, table `project_workflows`) says which workflow runs
+  an item, by its type (`Item`: an issue, or a pull request to review) and
+  labels. The workflow does the work, and does not know which filter brought
+  the item in. The assignment is an ordered list of rows. The first one whose
+  label the item has decides, whatever the order of the item's own labels, then
+  the row for any other label, then the built-in Default or Review. The label of
+  `intake.analyze_label` has a row that runs Analysis until the project saves
+  another one for it. A row takes only a workflow that suits its item type
+  (`Item::run_by`), and a workflow with rows takes no version that would not
+  suit them. The reviewers, rounds and verdict of `pr_review` are values of the
+  project, which every workflow that reviews its pull requests uses.
+- **Runs are ticket-bound.** A ticket runs the workflow that the assignment gives
+  its item, except that one claimed for analysis runs only a workflow that does
+  nothing else, or the built-in Analysis, and an adopted pull request runs the
+  built-in Adopt. So every ticket has a run once it is prepared. A run can also
   start from the web page. A ticket that was done and is opened again gets a
   new run of its workflow. So does a retried or reopened ticket whose run ended
   without success, and that run starts at the step that matches the state the
@@ -914,15 +928,12 @@ at publish rather than failing a run into the default branch.
   which posts the analysis itself (`post_analysis` is for a workflow whose own
   agent step wrote it). A ticket whose workflow does nothing else
   (`Graph::only_analyzes`) is an analysis ticket, as one claimed for analysis
-  is. A ticket claimed for analysis takes a mapping only to such a workflow,
-  and otherwise runs the built-in Analysis. In the same way, a pull request to
-  review takes only a workflow that does nothing but review
-  (`Graph::only_reviews`), and an issue never does, so that issues and pull
-  requests can share the labels and the mapping. Validation keeps the review
+  is. In the same way, a pull request to review runs only a workflow
+  that does nothing but review (`Graph::only_reviews`), and an issue never does. Validation keeps the review
   steps apart from steps that change code, and asks for a review step on every
   way to a `post_review`. Nothing closes an issue whose
   workflow ended without a pull request, so it is not claimed again while it
-  maps to that workflow (`src/scheduler/intake.rs`). In a workflow that also
+  is assigned to that workflow (`src/scheduler/intake.rs`). In a workflow that also
   changes code, the `analyze` step has a session of its own and leaves the
   ticket's report on the change alone.
 - **The run records the progress.** Its steps and open requests say how far the
