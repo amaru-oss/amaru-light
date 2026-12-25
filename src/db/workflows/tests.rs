@@ -209,6 +209,8 @@ fn refuses_a_row_that_could_not_run() {
     assert!(refused(&[row(Item::PullRequest, "a", default)]).contains("does not only review"));
     let review = row(Item::Issue, "a", builtin::REVIEW_ID);
     assert!(refused(&[review]).contains("does not run on an issue"));
+    let adopt = row(Item::Issue, "a", builtin::ADOPT_ID);
+    assert!(refused(&[adopt]).contains("is not assigned"));
     let twice = [
         row(Item::Issue, "a", default),
         row(Item::Issue, " A ", default),

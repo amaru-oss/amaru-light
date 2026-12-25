@@ -75,15 +75,18 @@ fn workflow_row(r: &Row<'_>) -> rusqlite::Result<Workflow> {
     let graph: Option<String> = r.get(8)?;
     // A graph this build cannot read is another build's: nothing runs it here.
     let graph = graph.and_then(|g| serde_json::from_str::<Graph>(&g).ok());
+    let id: String = r.get(0)?;
+    // It works on a branch that exists already, which an issue has none of.
+    let adopts = id == builtin::ADOPT_ID && r.get(4)?;
     Ok(Workflow {
-        id: r.get(0)?,
+        id,
         repo: r.get(1)?,
         name: r.get(2)?,
         description: r.get(3)?,
         builtin: r.get(4)?,
         archived: r.get(5)?,
         published: r.get(6)?,
-        item: graph.as_ref().map(Item::run_by),
+        item: graph.as_ref().filter(|_| !adopts).map(Item::run_by),
         draft: r.get(7)?,
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
@@ -521,10 +524,14 @@ impl Store {
         if flow.published.is_none() || flow.archived {
             bail!("{} has no published version", flow.name);
         }
-        if flow.item != Some(row.item) {
-            bail!("{} {}", flow.name, unsuited(row.item));
+        match flow.item {
+            Some(item) if item == row.item => Ok(()),
+            Some(_) => bail!("{} {}", flow.name, unsuited(row.item)),
+            None => bail!(
+                "{} runs only on the pull requests that Amaru adopts, and is not assigned",
+                flow.name
+            ),
         }
-        Ok(())
     }
 
     /// Refuse a graph that could not run on the items that projects assign to

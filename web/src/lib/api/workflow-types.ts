@@ -146,7 +146,7 @@ export interface Workflow {
   builtin: boolean
   archived: boolean
   published: number | null
-  /** What the published version runs on, and nothing else; null when none is published. */
+  /** What a project may assign the published version: null for Adopt, or when none is published. */
   item: Item | null
   draft: number | null
   created_at: string

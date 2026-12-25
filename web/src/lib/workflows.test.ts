@@ -220,8 +220,8 @@ describe('the assignment', () => {
     })
   })
 
-  it('saves what is filled in and differs from the built-in', () => {
-    const rows = [{ ...bug, label: ' bug ' }, row('issue', ' ', 'triage')]
+  it('saves what differs from the built-in', () => {
+    const rows = [{ ...bug, label: ' bug ' }]
     const any = { issue: 'default', pull_request: 'audit' }
     expect(fromAssignment({ rows, any })).toEqual([bug, row('pull_request', '', 'audit')])
   })

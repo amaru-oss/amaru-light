@@ -50,12 +50,10 @@ export function toAssignment(mappings: Mapping[]): Assignment {
   }
 }
 
-/** The rows to save: without those that name no label, nor what is built in anyway. */
+/** The rows to save, without what is built in anyway. */
 export function fromAssignment({ rows, any }: Assignment): Mapping[] {
   return [
-    ...rows
-      .map((r) => ({ item: r.item, label: r.label.trim(), workflow_id: r.workflow_id }))
-      .filter((r) => r.label),
+    ...rows.map((r) => ({ item: r.item, label: r.label.trim(), workflow_id: r.workflow_id })),
     ...ITEMS.filter((item) => any[item] !== BUILT_IN[item]).map((item) => ({
       item,
       label: '',
