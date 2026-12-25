@@ -47,7 +47,8 @@ pub struct Workflow {
     pub archived: bool,
     /// The newest published version, which new runs use.
     pub published: Option<i64>,
-    /// What that version runs on, and nothing else.
+    /// The items that a project may assign it, for that version. None for the
+    /// built-in Adopt, which runs only on the pull requests that Amaru adopts.
     pub item: Option<Item>,
     /// The version being edited, if any.
     pub draft: Option<i64>,

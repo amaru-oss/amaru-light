@@ -200,6 +200,7 @@ export function AssignmentCard({
   const [draft, setDraft] = useState<Draft | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
   const shown = draft ?? toDraft(mappings)
+  const unnamed = shown.rows.some((r) => !r.label.trim())
 
   const change = (next: Draft | null) => {
     setDraft(next)
@@ -249,6 +250,10 @@ export function AssignmentCard({
             <p role="alert" className="mr-auto text-label text-destructive">
               {refused}
             </p>
+          ) : unnamed ? (
+            <p id="assignment-unnamed" className="mr-auto text-label text-muted-foreground">
+              Give each row a label, or remove it. The last row is for any other label.
+            </p>
           ) : null}
           <Button size="sm" onClick={() => change(null)} disabled={save.isPending}>
             Discard
@@ -257,7 +262,8 @@ export function AssignmentCard({
             size="sm"
             variant="primary"
             onClick={() => void submit()}
-            disabled={save.isPending}
+            disabled={unnamed || save.isPending}
+            aria-describedby={unnamed ? 'assignment-unnamed' : undefined}
           >
             {save.isPending ? <LoaderCircle className="animate-spin" /> : null}
             Save
