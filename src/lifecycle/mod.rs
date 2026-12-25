@@ -201,8 +201,8 @@ impl Services {
     }
 
     /// Who reviews the pull request of `ticket` where its workflow names nobody,
-    /// in order: the agent a person chose for it, else
-    /// agent.
+    /// in order: the agent a person chose for it, else those of
+    /// `pr_review.agents`, else the project's review agent.
     pub fn reviewers(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<Vec<String>> {
         let chosen = self.store.chosen_agent(&AgentScope::Ticket(ticket.id))?;
         if let Some(agent) = self.defined(chosen)? {

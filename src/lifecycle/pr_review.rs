@@ -9,6 +9,7 @@
 
 use super::{
     Job, Services, blocked,
+    context::ensure_dir,
     guide::{BETWEEN, directed, directions},
     turn::as_refs,
 };
@@ -23,6 +24,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::path::Path;
 
 mod round;
 
@@ -43,6 +45,9 @@ const READY: &str = "REVIEW_READY";
 const POSTING: &str = "REVIEW_POSTING";
 /// The review is on the pull request: the payload is [`Posted`].
 const POSTED: &str = "REVIEW_POSTED";
+
+/// Where a reviewer finds what it wrote before the workflow came back to it.
+const EARLIER_FILE: &str = "your-earlier-review.md";
 
 /// The longest review GitHub takes is 65,536 characters. What Amaru adds
 /// around the reviewers' texts fits in the rest.
@@ -103,6 +108,24 @@ fn cut(text: &str, limit: usize) -> String {
             text.get(..end).unwrap_or(text)
         ),
         None => text.to_owned(),
+    }
+}
+
+/// What a reviewer has to know about a review of its own that was not posted.
+fn sent_back(before: &Written) -> String {
+    format!(
+        "\nYou reviewed commit `{}` before, and that review was sent back to you instead of being posted, so the author of the pull request has not seen it. It is in `.amaru/context/{EARLIER_FILE}`; directions at the end of this prompt may be about it. Write the whole review again: keep what still holds, and change what the directions ask for.\n",
+        before.head
+    )
+}
+
+/// Remove `file`, which may not be there.
+fn remove(file: &Path) -> Result<()> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("cannot remove {}", file.display()))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -222,28 +245,33 @@ impl Job<'_> {
         self.event(STARTED, &json!({ "head": head }))?;
         Box::pin(self.write_pull_context(&pull)).await?;
         let agents = self.svc.step_reviewers(self.project, &self.ticket, named)?;
-        let found = self.reviews_by(&agents, round.written_by(&me), &head);
+        let found = self.reviews_by(&agents, (&round, &me), &head);
         let found = Box::pin(found).await?;
         self.event(READY, &serde_json::to_value(Ready { head, agents })?)?;
         Ok(found.join("\n"))
     }
 
-    /// What each of `agents` found about `head`, in a line each. One that is
-    /// among the `written` does not repeat its turn.
+    /// What each of `agents` found about `head`, in a line each. One that did
+    /// its part of the step `me` in this round does not repeat its turn.
     async fn reviews_by(
         &mut self,
         agents: &[String],
-        written: &[Written],
+        (round, me): (&Round, &Visit),
         head: &str,
     ) -> Result<Vec<String>> {
-        let prompt = self.reviewer_prompt(head)?;
         let mut found = Vec::new();
         for agent in agents {
-            let mut done = written.iter();
+            let mut done = round.written_by(me).iter();
             let done = done.find(|w| w.head == head && w.agent == *agent);
             let review = match done {
                 Some(done) => done.clone(),
-                None => Box::pin(self.reviewer_turn(agent, &prompt, head)).await?,
+                None => {
+                    let before = round.dropped(me, agent);
+                    let prompt = self.reviewer_prompt(head, before, round.directions())?;
+                    self.read_commit(head).await?;
+                    self.write_earlier(before)?;
+                    Box::pin(self.reviewer_turn(agent, &prompt, head)).await?
+                }
             };
             found.push(format!("{}: {}", review.name, review.summary));
         }
@@ -262,17 +290,19 @@ impl Job<'_> {
         ))
     }
 
-    /// One reviewer's turn, in a session of its own.
+    /// Give the next reviewer what it wrote `before`, and no one else's.
+    fn write_earlier(&self, before: Option<&Written>) -> Result<()> {
+        let file = ensure_dir(&self.worktree()?)?.join(EARLIER_FILE);
+        // An earlier turn can have left a link there, which a write would follow.
+        remove(&file)?;
+        let Some(before) = before else { return Ok(()) };
+        std::fs::write(&file, &before.text).with_context(|| format!("cannot write {EARLIER_FILE}"))
+    }
+
+    /// One reviewer's turn, in a session of its own, in the worktree as it is.
     async fn reviewer_turn(&mut self, agent: &str, prompt: &str, head: &str) -> Result<Written> {
-        self.read_commit(head).await?;
         let name = self.reviewer_name(agent)?;
-        let file = self.worktree()?.join(REVIEW_FILE);
-        match std::fs::remove_file(&file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(e).with_context(|| format!("cannot remove {REVIEW_FILE}"));
-            }
-            _ => {}
-        }
+        remove(&self.worktree()?.join(REVIEW_FILE))?;
         let review = self.review_turn(agent, prompt).await?;
         let summary = review.report.summary.trim().to_owned();
         if review.report.outcome != StepOutcome::Completed {
@@ -314,11 +344,11 @@ impl Job<'_> {
     }
 
     /// What the person said who rejected the review and so sent the run back to
-    /// this step. None once the step started: it has it then.
+    /// this step. None once the step recorded it.
     fn sent_back_with(&self) -> Result<Option<String>> {
         let (_, step) = self.step.context("no workflow step runs")?;
-        let started = |e: &Event| e.kind == STARTED && e.step_id == Some(step);
-        if self.run_events()?.iter().any(started) {
+        let recorded = |e: &Event| e.kind == DIRECTED && e.step_id == Some(step);
+        if self.run_events()?.iter().any(recorded) {
             return Ok(None);
         }
         let store = &self.svc.store;
@@ -330,27 +360,20 @@ impl Job<'_> {
         Ok(comment.filter(|c| !c.is_empty()))
     }
 
-    /// The directions given since the last review was posted.
-    fn round_directions(&self) -> Result<String> {
-        let mut found: Vec<String> = Vec::new();
-        for event in self.run_events()? {
-            match event.kind.as_str() {
-                POSTED => found.clear(),
-                DIRECTED => found.extend(event.payload["text"].as_str().map(str::to_owned)),
-                _ => {}
-            }
-        }
-        Ok(found.join(BETWEEN))
-    }
-
-    /// The prompt of every reviewer of this round, with the operator's
-    /// guidance.
-    fn reviewer_prompt(&self, head: &str) -> Result<String> {
+    /// The prompt of a reviewer: what it wrote `before` the workflow came back
+    /// to it, and the `directions` given in this round.
+    fn reviewer_prompt(
+        &self,
+        head: &str,
+        before: Option<&Written>,
+        directions: &[String],
+    ) -> Result<String> {
         let mut vars = self.issue_vars();
         vars.push(("head".into(), head.to_owned()));
-        vars.push(("earlier".into(), self.earlier_round(head)?));
+        let earlier = self.earlier_round(head)? + &before.map(sent_back).unwrap_or_default();
+        vars.push(("earlier".into(), earlier));
         let prompt = self.svc.prompts.text("review_pr", &as_refs(&vars));
-        Ok(directed(prompt, &self.round_directions()?))
+        Ok(directed(prompt, &directions.join(BETWEEN)))
     }
 
     /// What a later round has to know about the one before; empty in the first.
