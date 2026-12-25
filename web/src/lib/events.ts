@@ -58,6 +58,12 @@ export function outcome(exit: unknown): string {
   return !text || text === 'None' ? 'no result reported' : text.toLowerCase()
 }
 
+const VERDICT: Record<string, string> = {
+  approve: 'approved',
+  request_changes: 'asked for changes',
+  comment: 'commented',
+}
+
 const GUARD_WHAT: Record<string, string> = {
   GUARD_ALLOWED: 'Let through by a human',
   GUARD_PASSED: 'Passed the guard',
@@ -186,7 +192,8 @@ export function describe(e: TicketEvent): EventView {
       const turns = p.turns ? `, ${str(p.turns)} turns` : ''
       const cost = p.cost_usd ? `, $${Number(p.cost_usd).toFixed(2)}` : ''
       return v(p.error ? 'bad' : 'quiet', `Agent turn ended: ${outcome(p.exit)}${turns}${cost}`, {
-        detail: p.error ? str(p.error) : undefined,
+        // `true` says only that it failed: the next entry has the message.
+        detail: typeof p.error === 'string' ? p.error : undefined,
       })
     }
     case 'AGENT_SESSION':
@@ -280,6 +287,29 @@ export function describe(e: TicketEvent): EventView {
       return v('quiet', `Could not add the ${str(p.label)} label; going on without it`)
     case 'REACTION_SKIPPED':
       return v('quiet', `Could not react to ${str(p.feedback)}; going on without it`)
+    case 'REVIEW_WRITTEN':
+      return v(
+        'agent',
+        `${str(p.name)} ${VERDICT[str(p.verdict)] ?? 'reviewed'}: ${str(p.summary)}`,
+        { detail: str(p.text) || undefined, markdownDetail: true, fold: true },
+      )
+    case 'REVIEW_DIRECTED':
+      return v('quiet', 'The directions are for every reviewer', { hidden: true })
+    case 'REVIEW_STARTED':
+      return v('quiet', 'Reading the pull request', { hidden: true })
+    case 'REVIEW_READY':
+      return v('quiet', 'Every reviewer is done', { hidden: true })
+    case 'REVIEW_POSTING':
+      return v('quiet', 'Posting the review', { hidden: true })
+    case 'REVIEW_POSTED':
+      return v(
+        'state',
+        `Posted the review of round ${str(p.round)}: ${VERDICT[str(p.verdict)] ?? 'reviewed'}`,
+      )
+    case 'REVIEW_VERDICT_REFUSED':
+      return v('quiet', 'GitHub did not take the verdict; posted the review as a comment', {
+        detail: str(p.error) || undefined,
+      })
     case 'REVIEW_REREQUESTED':
       return v('quiet', `Re-requested a review from ${logins(p.reviewers)}`)
     case 'REVIEW_REREQUEST_SKIPPED':

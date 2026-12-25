@@ -25,6 +25,9 @@ body=$(case "$*" in
   (*"check-runs"*) echo '{"check_runs":[{"id":7,"name":"ci","conclusion":"failure","output":{"title":"tests","summary":"2 failed"}},{"id":8,"name":"lint","conclusion":"success"}]}' ;;
   (*"search/issues"*"5 in:body"*) echo '{"items":[{"number":30,"body":"Fixes #5","state":"open"},{"number":31,"body":"Fixes me/app#5","state":"open"},{"number":32,"body":"Fixes fork/app#5","state":"open"}]}' ;;
   (*"search/issues"*"99 in:body"*) echo '{"items":[]}' ;;
+  (*"pulls/40/reviews"*) echo '{"id":4}' ;;
+  (*"pulls/40") echo '{"number":40,"title":"Add it","body":null,"state":"closed","draft":false,"user":null,"labels":[],"base":{"ref":"main"},"head":{"sha":"fee"},"created_at":"2026-01-03T00:00:00Z"}' ;;
+  (*"pulls -f state=open"*) echo '[{"number":41,"title":"Parse","body":"It parses","state":"open","draft":true,"user":{"login":"ann"},"labels":[{"name":"needs-review"}],"base":{"ref":"dev"},"head":{"sha":"cab"},"created_at":"2026-01-02T00:00:00Z"}]' ;;
   (*"pulls/30") echo '{"number":30,"html_url":"u","state":"open","review_comments":2,"head":{"sha":"abc"}}' ;;
   (*"pulls/31") echo '{"number":31,"html_url":"u31","state":"open","head":{"sha":"def"}}' ;;
   (*) echo '{}' ;;
@@ -98,6 +101,7 @@ async fn collects_feedback_and_failed_checks() {
     assert_eq!(found[1].path.as_deref(), Some("a.rs"));
     assert_eq!(found[1].node_id.as_deref(), Some("PRRC_3"));
     assert_eq!(found[1].thread_node_id.as_deref(), Some("PRRT_3"));
+    assert_eq!(found[1].thread_root, Some(3));
     // `isResolved` rides along on the same query: PRRT_3 is open, PRRT_9 is
     // resolved, so a follow-up there can be told from a skipped comment.
     assert!(!found[1].thread_resolved);
@@ -158,12 +162,9 @@ async fn requests_reviewers_in_one_call() {
     assert_eq!(calls(dir.path()).matches("requested_reviewers").count(), 1);
 }
 
-#[tokio::test]
-async fn replies_in_line_threads_and_encodes_labels() {
-    let dir = tempfile::tempdir().unwrap();
-    let gh = fake(dir.path());
-    let line = Feedback {
-        id: "line-3".into(),
+fn line_comment(id: &str) -> Feedback {
+    Feedback {
+        id: id.into(),
         kind: FeedbackKind::LineComment,
         author: "me".into(),
         author_is_bot: false,
@@ -172,9 +173,31 @@ async fn replies_in_line_threads_and_encodes_labels() {
         line: None,
         node_id: Some("PRRC_3".into()),
         thread_node_id: None,
+        thread_root: None,
         thread_resolved: false,
         on_pr: None,
+    }
+}
+
+/// GitHub refuses a reply to a reply: it goes to the thread's first comment.
+#[tokio::test]
+async fn answers_a_follow_up_at_the_root_of_its_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let follow_up = Feedback {
+        thread_root: Some(3),
+        ..line_comment("line-8")
     };
+    gh.reply("org/app", 30, &follow_up, "again").await.unwrap();
+    let log = calls(dir.path());
+    assert!(log.contains("pulls/30/comments/3/replies -f body=again"));
+}
+
+#[tokio::test]
+async fn replies_in_line_threads_and_encodes_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let line = line_comment("line-3");
     gh.reply("org/app", 30, &line, "done").await.unwrap();
     gh.react(&line, Reaction::Eyes).await.unwrap();
     gh.react(&line, Reaction::Off).await.unwrap();
@@ -960,4 +983,69 @@ fn refuses_a_next_page_without_a_cursor() {
     assert_eq!(page(last).unwrap(), None);
     assert_eq!(page(Value::Null).unwrap(), None);
     assert!(page(serde_json::json!({ "hasNextPage": true, "endCursor": null })).is_err());
+}
+
+#[tokio::test]
+async fn reads_the_pull_requests_people_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let open = gh.open_pulls("me/app").await.unwrap();
+    let expected = Pull {
+        number: 41,
+        open: true,
+        draft: true,
+        title: "Parse".into(),
+        body: "It parses".into(),
+        author: "ann".into(),
+        labels: vec!["needs-review".into()],
+        base_ref: "dev".into(),
+        head_sha: "cab".into(),
+        created_at: "2026-01-02T00:00:00Z".into(),
+    };
+    assert_eq!(open, [expected]);
+    // One without a description, whose author deleted their account.
+    let closed = gh.pull("me/app", 40).await.unwrap();
+    assert!(!closed.open && closed.body.is_empty() && closed.author.is_empty());
+}
+
+#[tokio::test]
+async fn submits_a_review_with_its_verdict_and_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let mut review = NewReview {
+        body: "Looks right".into(),
+        verdict: Verdict::RequestChanges,
+        commit: "fee".into(),
+    };
+    gh.submit_review("me/app", 40, &review).await.unwrap();
+    review.verdict = Verdict::Comment;
+    review.commit = "old".into();
+    gh.submit_review("me/app", 40, &review).await.unwrap();
+    let calls = calls(dir.path());
+    let sent: Vec<&str> = calls.lines().collect();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].contains("event=REQUEST_CHANGES") && sent[0].contains("commit_id=fee"));
+    assert!(sent[1].contains("event=COMMENT") && sent[1].contains("commit_id=old"));
+}
+
+#[test]
+fn reads_who_submitted_a_review_and_what_it_said() {
+    let read = |state: &str| {
+        submitted(&serde_json::json!({
+            "user": { "login": "bot" }, "body": "Hm", "state": state, "commit_id": "fee",
+        }))
+    };
+    let approved = read("APPROVED");
+    assert_eq!(
+        (approved.author.as_str(), approved.body.as_str()),
+        ("bot", "Hm")
+    );
+    assert_eq!(
+        (approved.verdict, approved.commit.as_str()),
+        (Verdict::Approve, "fee")
+    );
+    assert_eq!(read("CHANGES_REQUESTED").verdict, Verdict::RequestChanges);
+    for other in ["COMMENTED", "DISMISSED"] {
+        assert_eq!(read(other).verdict, Verdict::Comment, "{other}");
+    }
 }

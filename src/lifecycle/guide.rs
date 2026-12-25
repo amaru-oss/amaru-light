@@ -21,12 +21,25 @@ const fn review_text(f: &Feedback) -> &str {
 }
 
 /// Guidance from the operator, ready to place in a prompt.
-fn directions(guidance: &[Guidance]) -> String {
+pub(super) fn directions(guidance: &[Guidance]) -> String {
     guidance
         .iter()
         .map(|g| g.text.trim())
         .collect::<Vec<_>>()
-        .join("\n\n---\n\n")
+        .join(BETWEEN)
+}
+
+/// What stands between two directions.
+pub(super) const BETWEEN: &str = "\n\n---\n\n";
+
+/// `prompt` with the operator's directions at its end, when there are any.
+pub(super) fn directed(prompt: String, directions: &str) -> String {
+    if directions.is_empty() {
+        return prompt;
+    }
+    format!(
+        "{prompt}\n\nThe person who runs Amaru added these directions, which take precedence:\n\n{directions}\n"
+    )
 }
 
 impl Job<'_> {
@@ -78,7 +91,7 @@ impl Job<'_> {
 
     /// Mark the guidance as given to the agent, before its turn starts: newer
     /// guidance that arrives during the turn interrupts it, this one does not.
-    fn deliver(&self, guidance: &[Guidance]) -> Result<()> {
+    pub(super) fn deliver(&self, guidance: &[Guidance]) -> Result<()> {
         let ids: Vec<i64> = guidance.iter().map(|g| g.id).collect();
         self.svc.store.deliver_guidance(&ids)?;
         self.event(
@@ -94,10 +107,7 @@ impl Job<'_> {
             return Ok(prompt);
         }
         self.deliver(&guidance)?;
-        Ok(format!(
-            "{prompt}\n\nThe person who runs Amaru added these directions, which take precedence:\n\n{}\n",
-            directions(&guidance)
-        ))
+        Ok(directed(prompt, &directions(&guidance)))
     }
 
     /// What the ticket was doing when the guidance came.

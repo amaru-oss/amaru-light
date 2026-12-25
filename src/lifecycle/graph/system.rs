@@ -36,6 +36,19 @@ fn reported(summary: String) -> Exec {
     }))
 }
 
+/// Whether guidance takes a turn before the step's own work. The implement step
+/// decides that itself, and reviewers get it in their prompts, as nobody
+/// changes the branch they read.
+const fn takes_guidance(action: SystemAction) -> bool {
+    !matches!(
+        action,
+        SystemAction::Implement
+            | SystemAction::AwaitReview
+            | SystemAction::Review
+            | SystemAction::PostReview
+    )
+}
+
 impl Job<'_> {
     pub(super) async fn system_step(&mut self, t: &Task<'_>, step: SystemAction) -> Result<Exec> {
         let action = shown::acting(&self.ticket, step);
@@ -45,9 +58,7 @@ impl Job<'_> {
         let slotless_recheck = self.ticket.recheck.is_due()
             && self.worker == Some(false)
             && matches!(action, SystemAction::SelfReview | SystemAction::Publish);
-        // The implement step decides itself whether guidance takes a turn.
-        let guides = !matches!(action, SystemAction::Implement | SystemAction::AwaitReview);
-        if guides && !slotless_recheck {
+        if takes_guidance(action) && !slotless_recheck {
             // The step's own work follows whatever the guidance changed.
             Box::pin(self.guide("")).await?;
         }
@@ -68,7 +79,23 @@ impl Job<'_> {
             SystemAction::AwaitReview => Ok(Exec::Wait),
             SystemAction::AddressReview => Box::pin(self.address_step()).await,
             SystemAction::PostAnalysis => Box::pin(self.post_analysis()).await,
+            SystemAction::Review => Box::pin(self.pull_review_step(t)).await,
+            SystemAction::PostReview => Box::pin(self.post_review_step()).await,
         }
+    }
+
+    async fn pull_review_step(&mut self, t: &Task<'_>) -> Result<Exec> {
+        let named = t.node.kind.named_agent();
+        Ok(reported(Box::pin(self.review_pull(named)).await?))
+    }
+
+    async fn post_review_step(&mut self) -> Result<Exec> {
+        let posted = self.post_review().await?;
+        Ok(ended(&[
+            ("verdict", json!(posted.verdict)),
+            ("round", json!(posted.round)),
+            ("more", json!(posted.more)),
+        ]))
     }
 
     /// Have the agent work on the issue. Guidance on a step that already

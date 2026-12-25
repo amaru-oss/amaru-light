@@ -24,13 +24,14 @@ import { secretsQuery } from '@/lib/api/config-queries'
 import { accountsQuery } from '@/lib/api/queries'
 import type {
   AgentOption,
+  PrReviewSettings,
   ProjectSettings,
   Reaction,
   SelfReview,
   TicketsWork,
 } from '@/lib/api/types'
 import { accountRefusal, scopeLabel } from '@/lib/agents'
-import { withSource, type Source } from '@/lib/project-settings'
+import { noPrReview, withSource, type Source } from '@/lib/project-settings'
 import { optionLabel } from '@/lib/agents'
 import { items } from '@/lib/setup'
 
@@ -796,6 +797,148 @@ export function ReviewFields({
           </Pair>
         </>
       )}
+    </div>
+  )
+}
+
+const ROUNDS = ['1', '2', '3', '5', '10', 'unlimited']
+
+const roundsLabel = (n: string) =>
+  n === 'unlimited' ? 'Unlimited' : `${n} ${n === '1' ? 'round' : 'rounds'}`
+
+/** Who reviews the pull requests, in order: a row each, and a select that adds one. */
+function ReviewerList({
+  value: p,
+  reviewers,
+  onChange,
+  disabled,
+  options,
+}: {
+  value: ProjectSettings
+  reviewers: string[]
+  onChange: (agents: string[]) => void
+  disabled?: boolean
+  options: AgentOption[]
+}) {
+  const left = options.filter((o) => !reviewers.includes(o.key))
+  return (
+    <Field
+      id="settings-pr-reviewers"
+      label="Reviewers"
+      hint="Each reads the pull request on its own, with its profile's role in mind, such as architecture or documentation. Without one, the project's review agent does it."
+    >
+      <div className="flex flex-col gap-2">
+        {reviewers.length ? (
+          <ul className="flex flex-col gap-2" aria-label="Pull request reviewers">
+            {reviewers.map((key) => (
+              <li
+                key={key}
+                className="flex items-center gap-2 rounded-md border border-border py-1 pr-1 pl-3"
+              >
+                <span className="min-w-0 flex-1 truncate text-body-sm">
+                  {optionLabel(options, key)}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Remove reviewer ${optionLabel(options, key)}`}
+                  disabled={disabled}
+                  onClick={() => onChange(reviewers.filter((r) => r !== key))}
+                >
+                  <Trash2 />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <AgentSelect
+          id="settings-pr-reviewers"
+          label="Add a reviewer"
+          defaultLabel="Add a reviewer"
+          options={left}
+          project={p.repo ? { repo: p.repo, ownAccountsOnly: p.own_accounts_only } : undefined}
+          value=""
+          disabled={disabled || !left.length}
+          onChange={(key) => (key ? onChange([...reviewers, key]) : undefined)}
+        />
+      </div>
+    </Field>
+  )
+}
+
+/** The review of the pull requests people open (`pr_review`). */
+export function PrReviewFields({
+  value: p,
+  onChange,
+  disabled,
+  options,
+}: FieldsProps & { options: AgentOption[] }) {
+  const r = p.pr_review ?? noPrReview
+  const set = (patch: Partial<PrReviewSettings>) =>
+    onChange({ ...p, pr_review: { ...r, ...patch } })
+  const rounds = String(r.max_rounds)
+  return (
+    <div className="flex flex-col gap-4">
+      <SwitchRow
+        id="settings-pr-review"
+        label="Review pull requests"
+        hint="Take the pull requests people open and post a review on each. Off, you can still ask for one from Claim work."
+        checked={r.enabled}
+        disabled={disabled}
+        onChange={(enabled) => set({ enabled })}
+      />
+      <Pair>
+        <Field
+          id="settings-pr-labels"
+          label="Only with a label"
+          hint="Any of these. Empty: every pull request opened from now on, by anyone."
+        >
+          <ListInput
+            id="settings-pr-labels"
+            value={r.labels}
+            disabled={disabled}
+            placeholder="needs-review"
+            onChange={(labels) => set({ labels })}
+          />
+        </Field>
+        <Field
+          id="settings-pr-rounds"
+          label="Rounds"
+          hint="Each push after a review starts the next one."
+        >
+          <Select
+            value={rounds}
+            disabled={disabled}
+            onValueChange={(v) => set({ max_rounds: v === 'unlimited' ? v : Number(v) })}
+          >
+            <SelectTrigger id="settings-pr-rounds" aria-label="Rounds">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(ROUNDS.includes(rounds) ? ROUNDS : [rounds, ...ROUNDS]).map((n) => (
+                <SelectItem key={n} value={n}>
+                  {roundsLabel(n)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      </Pair>
+      <ReviewerList
+        value={p}
+        reviewers={r.agents}
+        disabled={disabled}
+        options={options}
+        onChange={(agents) => set({ agents })}
+      />
+      <SwitchRow
+        id="settings-pr-verdict"
+        label="Approve or request changes"
+        hint="One reviewer that asks for changes decides; an approval takes all of them. Off, the review only comments."
+        checked={r.verdict}
+        disabled={disabled}
+        onChange={(verdict) => set({ verdict })}
+      />
     </div>
   )
 }

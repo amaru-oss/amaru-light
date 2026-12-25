@@ -29,6 +29,7 @@ pub(super) const CLI: Cli = Cli {
     },
     reasoning_effort: true,
     endpoint: false,
+    cloud: &["CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_BEDROCK"],
     driver: || Box::new(Claude),
 };
 

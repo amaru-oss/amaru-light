@@ -1,15 +1,17 @@
 //! The steps from a laimed issue to an open pull request.
 
 use super::{
-    Brief, Job, Phase, StepEnd, WORKING_LABEL, blocked, try_label, turn::Session, turn::as_refs,
+    Blocked, Brief, Job, Phase, StepEnd, WORKING_LABEL, blocked, plan::LEVELS, risk, try_label,
+    turn::Session, turn::as_refs,
 };
 use crate::workflow::{builtin, model::Graph, plan::RunStatus, records::Run};
 use crate::{
     checks::{self, Progress},
     contract::Status,
-    forge::{NewPullRequest, PullRequest, Target},
-    settings::GuardInput,
-    ticket::{Goal, Owed, State, Subject, slug},
+    forge::{NewPullRequest, PullRequest, Target, notice},
+    lifecycle::risk::RiskAssessment,
+    settings::{GuardInput, Level, SelfReview},
+    ticket::{Effort, EffortSource, Goal, Owed, ReviewEffort, State, Subject, slug},
 };
 use anyhow::{Context, Result};
 
@@ -18,6 +20,9 @@ impl Job<'_> {
     pub(super) async fn prepare(&mut self) -> Result<State> {
         if self.ticket.origin == crate::ticket::Origin::Adopted {
             return self.prepare_adopted().await;
+        }
+        if self.ticket.goal() == Goal::Review {
+            return self.prepare_review().await;
         }
         self.prepare_issue().await
     }
@@ -69,9 +74,9 @@ impl Job<'_> {
     async fn announce_issue(&self, repo: &str, number: u64) -> Result<()> {
         let branch = self.ticket.branch.clone().unwrap_or_default();
         let note = if self.ticket.goal() == Goal::Analyze {
-            "Amaru is analyzing this issue.".to_owned()
+            format!("{}.", notice::ANALYZING)
         } else {
-            format!("Amaru is working on this issue on branch `{branch}`.")
+            format!("{} on branch `{branch}`.", notice::WORKING)
         };
         self.svc.source.comment(repo, number, &note).await
     }
@@ -165,6 +170,36 @@ impl Job<'_> {
         push_to: Option<String>,
     ) -> Result<State> {
         self.log(&format!("adopting existing PR #{} ({mode:?})", pr.number));
+        let before = Box::new(self.ticket.clone());
+        self.adopted(&pr, mode, push_to)?;
+        // In the transaction that takes it: a claim of its review checks the
+        // same in its own.
+        let store = &self.svc.store;
+        let saved = store.save_with(&mut self.ticket, None, |t| {
+            match store.pull_owner(&t.repo, pr.number, t.id)? {
+                Some(other) if other.goal() == Goal::Review => Err(blocked(format!(
+                    "ticket {} reviews PR #{}: cancel that review, or wait until it is over, \
+                     then unblock this ticket",
+                    other.id, pr.number
+                ))),
+                _ => Ok(()),
+            }
+        });
+        if let Err(e) = saved {
+            self.ticket = *before;
+            return Err(e);
+        }
+        self.start_adopt_workflow()?;
+        Ok(State::Preparing)
+    }
+
+    /// Make the ticket one that works on `pr`.
+    fn adopted(
+        &mut self,
+        pr: &PullRequest,
+        mode: crate::ticket::AdoptMode,
+        push_to: Option<String>,
+    ) -> Result<()> {
         self.ticket.origin = crate::ticket::Origin::Adopted;
         let d = self.ticket.impl_data_mut_or_err()?;
         d.adopt_mode = Some(mode);
@@ -187,9 +222,7 @@ impl Job<'_> {
                 self.ticket.complete = true;
             }
         }
-        self.save()?;
-        self.start_adopt_workflow()?;
-        Ok(State::Preparing)
+        Ok(())
     }
 
     /// Prepare an adopted PR: the branch and PR already exist; start the
@@ -272,7 +305,7 @@ impl Job<'_> {
         }
         let graph = match self.last_run()? {
             Some(run) => Some(super::run_graph(self.svc, &run)?),
-            None => self.mapped_graph(labels)?,
+            None => self.mapped(labels)?.map(|(_, graph)| graph),
         };
         Ok(self.ticket.goal() == Goal::Analyze || graph.is_some_and(|g| g.only_analyzes()))
     }
@@ -286,8 +319,10 @@ impl Job<'_> {
         Ok(self.svc.store.runs(&query)?.0.pop())
     }
 
-    fn mapped_graph(&self, labels: &[String]) -> Result<Option<Graph>> {
-        self.svc.store.mapped_graph(&self.ticket.repo, labels)
+    /// The workflow the project maps to these labels, if one fits the ticket.
+    fn mapped(&self, labels: &[String]) -> Result<Option<(String, Graph)>> {
+        let store = &self.svc.store;
+        store.workflow_for(&self.ticket.repo, labels, self.ticket.goal())
     }
 
     /// Start the workflow the project maps to the issue's labels, once, or the
@@ -309,16 +344,19 @@ impl Job<'_> {
                 return Ok(());
             }
         }
-        let fits = self.ticket.goal() == Goal::Implement
-            || self
-                .mapped_graph(labels)?
-                .is_some_and(|g| g.only_analyzes());
-        let mapped = self.svc.store.workflow_for(&self.ticket.repo, labels)?;
+        self.start_new(labels)
+    }
+
+    /// Start the workflow the project maps to these labels, or the built-in one
+    /// for what the ticket is there to do.
+    pub(super) fn start_new(&self, labels: &[String]) -> Result<()> {
+        let mapped = self.mapped(labels)?;
         let built_in = match self.ticket.goal() {
             Goal::Implement => builtin::DEFAULT_ID,
             Goal::Analyze => builtin::ANALYSIS_ID,
+            Goal::Review => builtin::REVIEW_ID,
         };
-        self.start_run(mapped.as_deref().filter(|_| fits).unwrap_or(built_in))?;
+        self.start_run(mapped.as_ref().map_or(built_in, |(id, _)| id))?;
         Ok(())
     }
 
@@ -353,6 +391,10 @@ impl Job<'_> {
     }
 
     pub(super) async fn create_worktree(&mut self) -> Result<State> {
+        if self.ticket.goal() == Goal::Review {
+            Box::pin(self.read_pull_head()).await?;
+            return Ok(State::Analyzing);
+        }
         let target = self.target();
         self.ensure_fork().await?;
         self.log(&format!("syncing {}", target.upstream));
@@ -467,18 +509,29 @@ impl Job<'_> {
         self.require_commits().await
     }
 
-    /// Stop the ticket when its branch has nothing on top of the base.
+    /// Stop the ticket when its branch has nothing on top of the base, with
+    /// what the agent said about it.
     pub(super) async fn require_commits(&self) -> Result<()> {
-        let worktree = self.worktree()?;
-        let ahead = self
-            .svc
-            .workspace
-            .ahead(&worktree, &self.base_ref()?)
-            .await?;
-        if ahead == 0 {
-            return Err(blocked("the agent finished without committing any change"));
+        if self.has_commits().await? {
+            return Ok(());
         }
-        Ok(())
+        Err(self.nothing_to_propose("the agent finished without committing any change"))
+    }
+
+    async fn has_commits(&self) -> Result<bool> {
+        let worktree = self.worktree()?;
+        let base = self.base_ref()?;
+        Ok(self.svc.workspace.ahead(&worktree, &base).await? > 0)
+    }
+
+    fn nothing_to_propose(&self, why: &str) -> anyhow::Error {
+        let summary = self.ticket.summary.as_deref().unwrap_or_default();
+        // One line: the notice on the issue quotes the reason.
+        let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+        if summary.is_empty() {
+            return blocked(why);
+        }
+        blocked(format!("{why}. The agent said: {summary}"))
     }
 
     /// On the ticket's first implement turn with no effort set yet, record
@@ -528,8 +581,9 @@ impl Job<'_> {
 
     /// Run the checks, unless the operator skipped them; on failure, resume
     /// the session to fix them. Each result is saved as it comes: a daemon
-    /// restarted in the middle does not run again the checks that passed on
-    /// the same commit, and sends a failure the agent was fixing back to it.
+    /// restarted in the middle, or a review round that ends without a commit,
+    /// does not run again the checks that passed on the same commit. A restart
+    /// also sends a failure the agent was fixing back to it.
     pub(super) async fn check(&mut self) -> Result<StepEnd> {
         let end = Box::pin(self.check_commit()).await?;
         if end == StepEnd::ChecksPassed {
@@ -559,7 +613,9 @@ impl Job<'_> {
         }
         self.log("checks passed");
         self.ticket.checks_skipped_by = None;
-        self.ticket.checks = None;
+        // Kept, so that a review round without a new commit does not run them
+        // again.
+        self.ticket.checks = Some(progress);
         Ok(StepEnd::ChecksPassed)
     }
 
@@ -616,7 +672,11 @@ impl Job<'_> {
         ));
         self.event("CHECK_FAILED", &serde_json::to_value(&failure)?)?;
         let Some(failure) = self.rerun(failure).await? else {
-            self.ticket.checks = None;
+            // The ones before it had passed, and it passed now with the rest.
+            for check in &self.project.checks {
+                progress.pass(check);
+            }
+            self.ticket.checks = Some(progress);
             return Ok(StepEnd::ChecksPassed);
         };
         self.ticket.fix_rounds += 1;
@@ -679,13 +739,34 @@ impl Job<'_> {
         Ok(StepEnd::Changed)
     }
 
-    /// An independent reviewer session looks at the change before it is published.
+    /// An independent reviewer session looks at the change before it is
+    /// published. An adaptive project (#30) first weighs the actual diff: it
+    /// may skip a trivial change, or raise the review to a stronger profile.
     pub(super) async fn self_review(&mut self) -> Result<StepEnd> {
+        match Box::pin(self.assess_review()).await? {
+            None => self.skip_review(),
+            Some(level) => Box::pin(self.run_review(level)).await,
+        }
+    }
+
+    /// A trivial change counts as reviewed, with no review turn.
+    fn skip_review(&mut self) -> Result<StepEnd> {
+        self.ticket.self_reviewed = true;
+        self.save()?;
+        self.event(
+            "SELF_REVIEW",
+            &serde_json::json!({ "status": "Skipped", "summary": "trivial change" }),
+        )?;
+        self.log("skipped the review of a trivial change");
+        Ok(StepEnd::ReviewPassed)
+    }
+
+    /// Run the review turn at `level`, then address what it found.
+    async fn run_review(&mut self, level: Level) -> Result<StepEnd> {
         let reviewer = self.phase_agent(Phase::Review)?;
-        let prompt = self
-            .svc
-            .prompts
-            .render("self_review", &as_refs(&self.issue_vars()));
+        let mut vars = self.issue_vars();
+        vars.push(("level".into(), review_framing(level).to_owned()));
+        let prompt = self.svc.prompts.render("self_review", &as_refs(&vars));
         let review = self.turn(&reviewer, &prompt, Session::Separate).await?;
         self.event("SELF_REVIEW", &serde_json::json!({ "status": format!("{:?}", review.status), "summary": review.summary }))?;
         if review.status == Status::Done {
@@ -706,6 +787,255 @@ impl Job<'_> {
         // findings are not kept.
         self.ticket.self_reviewed = true;
         Ok(StepEnd::Changed)
+    }
+
+    /// Weigh the change and decide the review: `None` skips it as trivial,
+    /// `Some(level)` reviews at `level`. A non-adaptive project reviews at the
+    /// ticket's level; an adaptive one runs the rules and, in the middle band,
+    /// a triage turn, raising the effort and recording why.
+    async fn assess_review(&mut self) -> Result<Option<Level>> {
+        if self.project.review.self_review != SelfReview::Adaptive {
+            let level = self.ticket.effort_level(self.project);
+            self.record_review(level, Vec::new(), false);
+            self.save()?;
+            return Ok(Some(level));
+        }
+        let diff = self.diff_facts().await?;
+        let report = self.report_facts()?;
+        let effort = self.ticket.effort.as_deref().cloned().unwrap_or_default();
+        let assessment = risk::assess(&diff, &report, &effort, &self.project.effort);
+        let forced = risk::forces_max(&diff.files, &self.project.effort).is_some();
+        if !forced
+            && risk::band(assessment.score) == risk::Band::Low
+            && assessment.floor == Level::Lite
+        {
+            // Skipped, but still recorded and announced with the rules' own
+            // reasons, so the decision is as traceable as a review that ran.
+            let mut reasons = assessment.reasons.clone();
+            reasons.push("trivial change: the review is skipped".into());
+            self.record_review(assessment.floor, reasons.clone(), true);
+            self.save()?;
+            self.announce_review(assessment.floor, &reasons, true, false)?;
+            return Ok(None);
+        }
+        let pick = Box::pin(self.review_target(forced, &assessment)).await?;
+        Box::pin(self.apply_review(&assessment, pick))
+            .await
+            .map(Some)
+    }
+
+    /// Raise the effort to the reviewed level, record it and announce it.
+    async fn apply_review(
+        &mut self,
+        assessment: &RiskAssessment,
+        pick: ReviewPick,
+    ) -> Result<Level> {
+        let mut reasons = assessment.reasons.clone();
+        reasons.extend(pick.reasons);
+        let (level, ceiling) = risk::review_level(
+            assessment.floor,
+            pick.target,
+            pick.forced,
+            self.project.effort.max,
+        );
+        self.ticket
+            .raise_effort(level, pick.source, pick.forced, reasons.clone());
+        let actual = self.ticket.effort_level(self.project);
+        self.record_review(actual, reasons.clone(), false);
+        self.save()?;
+        self.announce_review(actual, &reasons, false, ceiling)?;
+        self.log(&format!("reviewing at {actual} effort"));
+        Ok(actual)
+    }
+
+    /// The level the review aims for, with its source and the reasons triage
+    /// added: `max` for a forced or clearly risky change, the rules' floor for
+    /// a quiet one, and a triage turn's verdict in between.
+    async fn review_target(
+        &mut self,
+        forced: bool,
+        assessment: &RiskAssessment,
+    ) -> Result<ReviewPick> {
+        if forced {
+            return Ok(ReviewPick::new(
+                Level::Max,
+                EffortSource::Rules,
+                Vec::new(),
+                true,
+            ));
+        }
+        match risk::band(assessment.score) {
+            risk::Band::High => Ok(ReviewPick::new(
+                self.project.effort.max,
+                EffortSource::Rules,
+                vec!["a clearly risky change".into()],
+                false,
+            )),
+            risk::Band::Low => Ok(ReviewPick::new(
+                assessment.floor,
+                EffortSource::Rules,
+                Vec::new(),
+                false,
+            )),
+            risk::Band::Middle => {
+                let (level, reasons) = self.review_triage(assessment).await?;
+                Ok(ReviewPick::new(level, EffortSource::Triage, reasons, false))
+            }
+        }
+    }
+
+    /// Ask a triage turn how much review a middle-band change needs. The
+    /// agent's own "could not judge" (a `Blocked`) falls back to the default
+    /// effort with a fixed public reason, never the raw error, which can carry
+    /// local diagnostics. An infrastructure failure propagates instead, as the
+    /// plan triage does, so the scheduler retries rather than bank a guess.
+    async fn review_triage(&mut self, assessment: &RiskAssessment) -> Result<(Level, Vec<String>)> {
+        let default = self.project.effort.default;
+        let Some(agent) = self.project.effort.triage.clone() else {
+            return Ok((default, vec!["no triage agent: the default effort".into()]));
+        };
+        let vars = self.review_triage_vars(assessment).await?;
+        self.screen_triage_inputs(&vars).await?;
+        let prompt = self.svc.prompts.text("triage_review", &as_refs(&vars));
+        match self.review_triage_turn(&agent, &prompt).await {
+            Ok(report) => {
+                let level = report.level.unwrap_or(default);
+                let mut reasons = report.reasons.clone();
+                if reasons.is_empty() && !report.summary.trim().is_empty() {
+                    reasons.push(report.summary.trim().to_owned());
+                }
+                Ok((level, reasons))
+            }
+            Err(e) => match e.downcast::<Blocked>() {
+                Ok(_) => {
+                    self.log("review triage could not judge the change; using the default effort");
+                    Ok((
+                        default,
+                        vec!["review triage could not judge the change".into()],
+                    ))
+                }
+                Err(other) => Err(other),
+            },
+        }
+    }
+
+    /// Screen the untrusted parts of the review-triage prompt before the agent
+    /// reads them: the diff stat, the rule reasons and the agent's decisions
+    /// carry file names and text from the change, which an adopted branch may
+    /// have taken from other people's commits (AGENTS.md).
+    async fn screen_triage_inputs(&mut self, vars: &[(String, String)]) -> Result<()> {
+        let untrusted: String = vars
+            .iter()
+            .filter(|(k, _)| matches!(k.as_str(), "stat" | "reasons" | "decisions"))
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.screen_or_block(GuardInput::Review, "the change under review", &untrusted)
+            .await
+    }
+
+    /// Placeholders for the review-triage prompt: the diff stat, the rules'
+    /// reasons, the agent's decisions and the ticket's current level.
+    async fn review_triage_vars(
+        &self,
+        assessment: &RiskAssessment,
+    ) -> Result<Vec<(String, String)>> {
+        let (_, stat) = self
+            .svc
+            .workspace
+            .summary(&self.worktree()?, &self.base_ref()?)
+            .await?;
+        let level = self.ticket.effort_level(self.project);
+        let mut vars = self.issue_vars();
+        vars.push(("stat".into(), stat));
+        vars.push(("reasons".into(), bullets(&assessment.reasons)));
+        vars.push(("decisions".into(), bullets(&self.ticket.assumptions)));
+        vars.push(("level".into(), level.to_string()));
+        vars.push(("levels".into(), LEVELS.to_owned()));
+        Ok(vars)
+    }
+
+    /// The change's diff, measured for the rules.
+    async fn diff_facts(&self) -> Result<risk::DiffFacts> {
+        let rows = self
+            .svc
+            .workspace
+            .numstat(&self.worktree()?, &self.base_ref()?)
+            .await?;
+        let (mut lines, mut added) = (0u32, 0u32);
+        let mut files = Vec::with_capacity(rows.len());
+        for (path, a, d) in rows {
+            added = added.saturating_add(a);
+            lines = lines.saturating_add(a).saturating_add(d);
+            files.push(path);
+        }
+        let deleted_only = added == 0 && lines > 0;
+        Ok(risk::DiffFacts {
+            lines,
+            files,
+            deleted_only,
+        })
+    }
+
+    /// What the agent said about its work, for the rules.
+    fn report_facts(&self) -> Result<risk::ReportFacts> {
+        let challenges = self
+            .svc
+            .store
+            .events(self.ticket.id, 0)?
+            .iter()
+            .filter(|e| e.kind == "REPORT_CHALLENGED")
+            .count();
+        Ok(risk::ReportFacts {
+            decisions: self.ticket.assumptions.len(),
+            fix_rounds: self.ticket.fix_rounds,
+            challenges: u32::try_from(challenges).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Record what the review decided, for the pull-request body.
+    fn record_review(&mut self, level: Level, reasons: Vec<String>, skipped: bool) {
+        let effort = self.ticket.effort.get_or_insert_with(|| {
+            Box::new(Effort {
+                level,
+                source: EffortSource::Default,
+                ..Effort::default()
+            })
+        });
+        effort.review = Some(ReviewEffort {
+            level,
+            reasons,
+            skipped,
+        });
+    }
+
+    /// Announce the review decision as an `EFFORT_ASSESSED` event for the
+    /// review phase. It carries the review's own level and reasons — not the
+    /// planning reasons the ticket's effort may still hold — and fires for a
+    /// skipped review too, so every adaptive decision leaves a trace.
+    fn announce_review(
+        &mut self,
+        level: Level,
+        reasons: &[String],
+        skipped: bool,
+        ceiling: bool,
+    ) -> Result<()> {
+        let source = self
+            .ticket
+            .effort
+            .as_ref()
+            .map_or(EffortSource::Rules, |e| e.source);
+        self.event(
+            "EFFORT_ASSESSED",
+            &serde_json::json!({
+                "phase": "review",
+                "level": level,
+                "source": source,
+                "reasons": reasons,
+                "skipped": skipped,
+                "ceiling_applied": ceiling,
+            }),
+        )
     }
 
     /// Push the branch and open (or find) the pull request. On a branch
@@ -836,7 +1166,17 @@ impl Job<'_> {
         if Box::pin(self.catch_up(true)).await? {
             return Ok(true);
         }
-        Box::pin(self.freshen()).await
+        if Box::pin(self.freshen()).await? {
+            return Ok(true);
+        }
+        // The rebase drops commits the base already has. Without any left,
+        // GitHub would refuse the pull request, at every retry.
+        if self.ticket.pr_number.is_none() && !self.has_commits().await? {
+            return Err(self.nothing_to_propose(
+                "nothing is left to propose: the base branch already has every change of the agent",
+            ));
+        }
+        Ok(false)
     }
 
     async fn ensure_pr(&self, target: &Target, branch: &str) -> Result<PullRequest> {
@@ -976,8 +1316,9 @@ impl Job<'_> {
             .unwrap_or_default();
         let level = self.ticket.effort_level(self.project);
         format!(
-            "\n\n## Effort\n- Effort: {level} ({source}){reason}\n- Planned: {}",
-            if planned { "yes" } else { "no" }
+            "\n\n## Effort\n- Effort: {level} ({source}){reason}\n- Planned: {}{}",
+            if planned { "yes" } else { "no" },
+            reviewed_line(effort.review.as_ref()),
         )
     }
 
@@ -1003,6 +1344,70 @@ impl Job<'_> {
             .collect();
         checks.join("\n")
     }
+}
+
+/// What the review assessment picked: the level it aims for, who chose it, the
+/// reasons it added, and whether a risk path forced the maximum.
+struct ReviewPick {
+    target: Level,
+    source: EffortSource,
+    reasons: Vec<String>,
+    forced: bool,
+}
+
+impl ReviewPick {
+    const fn new(target: Level, source: EffortSource, reasons: Vec<String>, forced: bool) -> Self {
+        Self {
+            target,
+            source,
+            reasons,
+            forced,
+        }
+    }
+}
+
+/// The pull-request line that says how the change was reviewed (#30): the
+/// level and the reasons, or that a trivial change skipped the review. Empty
+/// when the review has not run.
+fn reviewed_line(review: Option<&ReviewEffort>) -> String {
+    let Some(review) = review else {
+        return String::new();
+    };
+    if review.skipped {
+        return "\n- Reviewed: skipped (trivial change)".to_owned();
+    }
+    let reasons = if review.reasons.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", review.reasons.join("; "))
+    };
+    format!("\n- Reviewed at {}{reasons}", review.level)
+}
+
+/// How the self-review prompt is framed for the chosen level: a light pass at
+/// `lite`, a thorough one at `max`, today's review at `balanced`.
+const fn review_framing(level: Level) -> &'static str {
+    match level {
+        Level::Lite => {
+            "Keep this to a single pass: look only for obvious bugs and plainly unmet requirements."
+        }
+        Level::Balanced => "",
+        Level::Max => {
+            "Be thorough: check the tests, the edge cases and the error paths, not only the happy path."
+        }
+    }
+}
+
+/// Markdown bullets for a list of lines, or `(none)` when it is empty.
+fn bullets(items: &[String]) -> String {
+    if items.is_empty() {
+        return "(none)".to_owned();
+    }
+    items
+        .iter()
+        .map(|i| format!("- {}", i.trim()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The choices the agent made where the issue was silent, as a section for

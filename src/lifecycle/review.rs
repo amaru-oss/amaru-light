@@ -1,11 +1,11 @@
 //! Watching the pull request and acting on the feedback it receives.
 
-use super::{Job, Phase, ReviewEnd, Services, StepEnd, WORKING_LABEL, blocked, turn::Session};
+use super::{Job, Phase, ReviewEnd, Services, StepEnd, blocked, turn::Session};
 use crate::{
     db::Note,
     forge::{Feedback, FeedbackKind, PullRequest, Target},
     settings::ProjectSettings,
-    ticket::{Owed, ReviewRound, State, Ticket},
+    ticket::{Goal, Owed, ReviewRound, State, Ticket},
 };
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -172,6 +172,7 @@ fn conflict(ticket: &Ticket, pr: &PullRequest) -> Option<Feedback> {
         line: None,
         node_id: None,
         thread_node_id: None,
+        thread_root: None,
         thread_resolved: false,
         on_pr: None,
     })
@@ -258,6 +259,18 @@ async fn acknowledge(
     }
 }
 
+/// Record that the guidance no agent got yet will reach none, and why.
+pub(super) fn expire_guidance(svc: &Services, ticket: i64, reason: &str) -> Result<()> {
+    let pending = svc.store.pending_guidance(ticket)?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = pending.iter().map(|g| g.id).collect();
+    let expired = json!({ "ids": ids, "reason": reason });
+    svc.store.event(ticket, "GUIDANCE_EXPIRED", &expired)?;
+    Ok(())
+}
+
 /// Mark a ticket whose pull request merged as done, delete its branch from
 /// the remote when the project says so, and let it go. `head` is the pull
 /// request's head commit when it merged: the branch is deleted only while it
@@ -265,17 +278,18 @@ async fn acknowledge(
 /// If undelivered guidance exists, log it: the PR has merged, so
 /// the guidance cannot be delivered to the merged branch.
 pub async fn finish(svc: &Services, ticket: &mut Ticket, head: &str) -> Result<()> {
-    let pending = svc.store.pending_guidance(ticket.id)?;
     ticket.state = State::Done;
     ticket.branch_to_delete = super::branch::to_delete(svc, ticket, head);
     svc.store.save_with(ticket, None, |t| {
-        if !pending.is_empty() {
-            let ids: Vec<i64> = pending.iter().map(|g| g.id).collect();
-            let expired = json!({ "ids": ids, "reason": "pull request merged" });
-            svc.store.event(t.id, "GUIDANCE_EXPIRED", &expired)?;
-        }
+        expire_guidance(svc, t.id, "pull request merged")?;
         svc.store
             .event(t.id, "STATE", &json!({ "to": State::Done }))?;
+        // A pull request that only refers to its issue leaves it open, with
+        // its label on: the merged work must not be done a second time.
+        // One that a merge never closes is not claimed twice anyway.
+        if !t.kind.stays_open() {
+            svc.store.hold(t.id)?;
+        }
         super::end_review(svc, t, ReviewEnd::Merged)
     })?;
     // Tickets stacked on this one drop it or retarget themselves, each from
@@ -315,7 +329,7 @@ fn wake_dependents(svc: &Services, ticket: &Ticket) {
 /// pull request still targets it.
 pub(super) async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     // The ticket's end is saved already; the worktree goes either way.
-    super::try_unlabel(svc, ticket, WORKING_LABEL).await;
+    super::drop_working_label(svc, ticket).await;
     // A merged ticket's integration branch goes; a cancelled one's stays
     // while its open pull request targets it (`cancel_closed` deletes it
     // first when the pull request closed).
@@ -356,7 +370,8 @@ fn has_new_feedback(ticket: &Ticket, feedback: &[Feedback]) -> bool {
     pending != addressing
 }
 
-/// Check a ticket waiting for review: merged, closed, or new feedback.
+/// Check a ticket waiting for review: merged, closed, or new feedback. One that
+/// reviews the pull request waits for new commits instead.
 pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     let project = svc
         .settings
@@ -368,6 +383,10 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
         finish(svc, &mut ticket, &pr.head_sha).await?;
     } else if !pr.open {
         cancel_closed(svc, &mut ticket).await?;
+    } else if ticket.goal() == Goal::Review {
+        if super::pr_review::wants_another_round(svc, &ticket, &pr.head_sha)? {
+            start_addressing(svc, &mut ticket)?;
+        }
     } else if ticket.is_stacked() && stacked_base_moved(svc, project, &ticket).await? {
         republish_stacked(svc, &mut ticket)?;
     } else {
@@ -988,7 +1007,10 @@ impl Job<'_> {
             ""
         };
         let decisions = super::steps::decisions(assumptions);
-        let note = format!("Amaru addressed the latest feedback:\n\n{summary}{decisions}{skipped}");
+        let note = format!(
+            "{}:\n\n{summary}{decisions}{skipped}",
+            crate::forge::notice::ADDRESSED
+        );
         // On the pull request, through the forge: the ticket source would read
         // the number as one of its own issues (in Jira, or the `tickets_from`
         // repository).
@@ -1085,6 +1107,7 @@ mod tests {
             line: None,
             node_id: None,
             thread_node_id: None,
+            thread_root: None,
             thread_resolved: false,
             on_pr: None,
         }

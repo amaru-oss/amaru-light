@@ -177,7 +177,8 @@ async fn check_access(
 /// agent (`configure::save_project`), so that one is not checked then.
 fn check_accounts(web: &Web, project: &ProjectSettings) -> Result<(), ApiError> {
     let keys = if configure::replaces_chosen_agent(&web.svc, project)? {
-        crate::lifecycle::with_reviewer(project, project.agent.clone())
+        let work = crate::lifecycle::with_reviewer(project, project.agent.clone());
+        crate::lifecycle::with_pr_reviewers(project, work)
     } else {
         web.svc.account_agents(project)?
     };

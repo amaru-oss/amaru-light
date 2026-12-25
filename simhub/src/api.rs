@@ -389,6 +389,7 @@ async fn pulls(
             None => not_found(),
         },
         ([_, "reviews"], Some(n)) if get => reviews(hub, req, repo, n, |p| (&p.reviews, "PRR")),
+        ([_, "reviews"], Some(n)) if post => submit_review(hub, req, repo, n),
         ([_, "comments"], Some(n)) if get => {
             reviews(hub, req, repo, n, |p| (&p.line_comments, "PRRC"))
         }
@@ -448,6 +449,49 @@ fn request_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
     }
     let value = pull_sync(&state, repo, number);
     (StatusCode::CREATED, value)
+}
+
+/// Submit a review. Like GitHub, refuse an approval or a request for changes by
+/// the author of the pull request.
+fn submit_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
+    let Some(state_of) = review_state(&req.field("event")) else {
+        return invalid("Event is invalid");
+    };
+    let mut state = hub.lock();
+    let id = state.next_id();
+    let Some(item) = state.repo_mut(repo).and_then(|r| r.item_mut(number)) else {
+        return not_found();
+    };
+    let own = item.user.eq_ignore_ascii_case(&req.login);
+    let Some(pr) = item.pr.as_mut() else {
+        return not_found();
+    };
+    if own && state_of != "COMMENTED" {
+        return invalid("Review Can not review your own pull request");
+    }
+    let review = Comment {
+        id,
+        user: req.login.clone(),
+        body: req.field("body"),
+        state: Some(state_of.into()),
+        commit: Some(req.field("commit_id")).filter(|c| !c.is_empty()),
+        created_at: model::now(),
+        ..Comment::default()
+    };
+    let answer = model::comment_json(&review, "PRR");
+    pr.reviews.push(review);
+    item.touch();
+    (StatusCode::OK, answer)
+}
+
+/// The state of a review submitted with `event`.
+fn review_state(event: &str) -> Option<&'static str> {
+    match event {
+        "APPROVE" => Some("APPROVED"),
+        "REQUEST_CHANGES" => Some("CHANGES_REQUESTED"),
+        "COMMENT" => Some("COMMENTED"),
+        _ => None,
+    }
 }
 
 /// The stored pull request as JSON without touching Git: enough for the
@@ -762,7 +806,7 @@ async fn list_pulls(hub: &Hub, req: &Req, repo: &str) -> Result<Answer> {
     for number in numbers {
         listed.extend(pull(hub, repo, number).await?);
     }
-    Ok((StatusCode::OK, Value::Array(listed)))
+    Ok((StatusCode::OK, Value::Array(req.page(listed))))
 }
 
 /// The pull requests in `wanted` state (`open`, `closed` or `all`), newest
@@ -870,14 +914,16 @@ fn reviews(
     })
 }
 
+/// Answer line comment `to`, which must start its thread: GitHub does not
+/// support replies to replies.
 fn reply(hub: &Hub, req: &Req, repo: &str, number: u64, to: &str) -> Answer {
     let mut state = hub.lock();
     let id = state.next_id();
-    let Some(item) = state.repo_mut(repo).and_then(|r| r.item_mut(number)) else {
-        return not_found();
-    };
-    item.touch();
-    let Some(pr) = item.pr.as_mut() else {
+    let item = state.repo_mut(repo).and_then(|r| r.item_mut(number));
+    let Some(pr) = item.and_then(|item| {
+        item.touch();
+        item.pr.as_mut()
+    }) else {
         return not_found();
     };
     let Some(original) = pr
@@ -888,17 +934,25 @@ fn reply(hub: &Hub, req: &Req, repo: &str, number: u64, to: &str) -> Answer {
     else {
         return not_found();
     };
-    let comment = Comment {
+    if original.in_reply_to.is_some() {
+        return invalid("Validation Failed: replies to replies are not supported");
+    }
+    let comment = answer_to(original, req, id);
+    let value = model::comment_json(&comment, "PRRC");
+    pr.line_comments.push(comment);
+    (StatusCode::CREATED, value)
+}
+
+/// The answer the request gives to `original`, on the same line.
+fn answer_to(original: Comment, req: &Req, id: u64) -> Comment {
+    Comment {
         id,
         user: req.login.clone(),
         body: req.field("body"),
         in_reply_to: Some(original.id),
         created_at: model::now(),
         ..original
-    };
-    let value = model::comment_json(&comment, "PRRC");
-    pr.line_comments.push(comment);
-    (StatusCode::CREATED, value)
+    }
 }
 
 fn check_runs(hub: &Hub, req: &Req, repo: &str, sha: &str) -> Answer {

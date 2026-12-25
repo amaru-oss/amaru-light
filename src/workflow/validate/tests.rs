@@ -669,3 +669,72 @@ fn only_an_implement_step_has_a_contract() {
     // A blank one is not stored, so it is not a problem either.
     assert!(!has(&with("run_checks", " "), refused));
 }
+
+fn system(id: &str, action: &str) -> Value {
+    json!({"id": id, "name": id, "kind": "system", "action": action, "max_visits": 3})
+}
+
+/// The steps `nodes` one after the other, and an end.
+fn line(nodes: &[Value]) -> Graph {
+    let mut nodes = nodes.to_vec();
+    nodes.push(end("done"));
+    let id = |n: &Value| n["id"].as_str().unwrap().to_owned();
+    let pairs = nodes.windows(2);
+    let edges: Vec<Value> = pairs.map(|p| edge(&id(&p[0]), &id(&p[1]))).collect();
+    graph(json!({"start": nodes[0]["id"], "nodes": nodes, "edges": edges}))
+}
+
+#[test]
+fn a_workflow_that_reviews_changes_nothing() {
+    let (review, post) = (system("r", "review"), system("p", "post_review"));
+    let good = line(&[review.clone(), system("r2", "review"), post.clone()]);
+    assert_eq!(messages(&good), Vec::<String>::new());
+    assert!(good.only_reviews());
+    for other in [agent("a"), system("a", "publish"), system("a", "analyze")] {
+        let mixed = line(&[review.clone(), other, post.clone()]);
+        assert!(has(&mixed, "cannot have this step"));
+        assert!(!mixed.only_reviews() && !mixed.only_analyzes());
+    }
+}
+
+#[test]
+fn a_post_needs_a_review_on_every_way_to_it() {
+    let (review, post) = (system("r", "review"), system("p", "post_review"));
+    let missing = "Put a review step";
+    assert!(has(&line(std::slice::from_ref(&post)), missing));
+    let again = system("p2", "post_review");
+    assert!(has(&line(&[review.clone(), post.clone(), again]), missing));
+    let stale = line(&[review.clone(), system("w", "await_review"), post.clone()]);
+    assert!(has(&stale, missing), "newer commits came");
+    let mut failed = edge("r2", "p");
+    failed["on"] = json!("failed");
+    failed["id"] = json!("failed");
+    let mut two = line(&[review.clone(), system("r2", "review"), post.clone()]);
+    two.edges
+        .push(serde_json::from_value(failed.clone()).unwrap());
+    assert!(!has(&two, missing), "the first step's review is posted");
+    two.start = "r2".into();
+    assert!(has(&two, missing));
+    let around = graph(json!({
+        "start": "c",
+        "nodes": [{"id": "c", "name": "c", "kind": "condition"}, review, post, end("done")],
+        "edges": [{"id": "e", "from": "c", "to": "r",
+                   "when": {"test": {"path": "p.round", "op": "eq", "value": 1}}},
+                  edge("c", "p"), edge("r", "p"), edge("p", "done")]
+    }));
+    assert!(has(&around, missing));
+}
+
+#[test]
+fn only_a_review_step_names_a_known_reviewer() {
+    let with = |action: &str, agent: &str| {
+        let mut step = system("s", action);
+        step["agent"] = json!(agent);
+        line(&[step])
+    };
+    assert!(has(&with("run_checks", "claude"), "Only a review step"));
+    assert!(has(&with("review", "nobody"), "No runtime or profile"));
+    assert_eq!(messages(&with("review", "claude")), Vec::<String>::new());
+    let stored = |agent| serde_json::to_value(with("review", agent)).unwrap();
+    assert!(stored("")["nodes"][0].get("agent").is_none());
+}

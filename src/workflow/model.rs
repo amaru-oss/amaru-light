@@ -81,21 +81,29 @@ impl Graph {
     /// Whether all the work of the workflow is analyzing the issue: it changes
     /// no code, so its tickets are analysis tickets.
     pub fn only_analyzes(&self) -> bool {
-        let action = |n: &Node| match &n.kind {
-            NodeKind::System(s) => Some(s.action),
-            _ => None,
-        };
-        let changes = |n: &Node| match &n.kind {
-            NodeKind::Agent(_) => true,
-            NodeKind::System(s) => s.action != SystemAction::Analyze,
-            _ => false,
-        };
-        self.nodes
-            .iter()
-            .any(|n| action(n) == Some(SystemAction::Analyze))
-            && !self.nodes.iter().any(changes)
+        self.does_only(SystemAction::Analyze, &[SystemAction::Analyze])
+    }
+
+    /// Whether all the work of the workflow is reviewing a pull request: it
+    /// leaves the branch as its author made it. Only such a workflow runs on the
+    /// tickets that review, and only on them.
+    pub fn only_reviews(&self) -> bool {
+        self.does_only(SystemAction::Review, REVIEW_ACTIONS)
+    }
+
+    /// Whether a step does `work`, and no step does anything but `allowed`.
+    fn does_only(&self, work: SystemAction, allowed: &[SystemAction]) -> bool {
+        let does = |n: &Node| n.kind.action() == Some(work);
+        self.nodes.iter().any(does) && self.nodes.iter().all(|n| n.kind.keeps_to(allowed))
     }
 }
+
+/// What a workflow that reviews pull requests may do.
+pub(super) const REVIEW_ACTIONS: &[SystemAction] = &[
+    SystemAction::Review,
+    SystemAction::PostReview,
+    SystemAction::AwaitReview,
+];
 
 impl NodeKind {
     pub const fn name(&self) -> &'static str {
@@ -108,6 +116,34 @@ impl NodeKind {
             Self::Join(_) => "join",
             Self::Terminal(_) => "terminal",
         }
+    }
+
+    /// What a system step does; none for any other step.
+    pub const fn action(&self) -> Option<SystemAction> {
+        match self {
+            Self::System(s) => Some(s.action),
+            _ => None,
+        }
+    }
+
+    /// Whether the step's work, if it has any, is one of `allowed`.
+    pub(super) fn keeps_to(&self, allowed: &[SystemAction]) -> bool {
+        match self {
+            Self::Agent(_) => false,
+            Self::System(s) => allowed.contains(&s.action),
+            _ => true,
+        }
+    }
+
+    /// The agent the step names; none when it leaves the choice to the ticket or
+    /// the project, or has no agent.
+    pub fn named_agent(&self) -> Option<&str> {
+        let agent = match self {
+            Self::Agent(a) => &a.agent,
+            Self::System(s) => &s.agent,
+            _ => return None,
+        };
+        Some(agent.as_str()).filter(|a| !a.is_empty())
     }
 
     /// An agent does the step's work and reports on it.
@@ -268,6 +304,13 @@ pub enum SystemAction {
     /// Have the ticket's agent analyze the issue without changing code, and
     /// post what it wrote on the issue, as an analysis ticket does.
     Analyze,
+    /// Have the agent the step names, else each reviewer of the project
+    /// (`pr_review.agents`), review the pull request of a review ticket.
+    Review,
+    /// Post what the reviewers wrote as one review on the pull request.
+    /// Outputs `verdict`, `round` and `more`: whether a new push gets another
+    /// round.
+    PostReview,
 }
 
 impl SystemAction {
@@ -277,6 +320,7 @@ impl SystemAction {
             Self::Plan => &["level", "plan_needed", "plan"],
             Self::RunChecks => &["passed"],
             Self::AwaitReview => &["result"],
+            Self::PostReview => &["verdict", "round", "more"],
             _ => &[],
         }
     }
@@ -285,7 +329,11 @@ impl SystemAction {
     pub const fn is_exclusive(self) -> bool {
         matches!(
             self,
-            Self::Publish | Self::AwaitReview | Self::AddressReview
+            Self::Publish
+                | Self::AwaitReview
+                | Self::AddressReview
+                | Self::Review
+                | Self::PostReview
         )
     }
 }
@@ -301,6 +349,10 @@ pub struct SystemStep {
     /// says nothing, so that builds without the field still read the graph.
     #[serde(default, skip_serializing_if = "says_nothing")]
     pub contract: Option<Box<ImplementContract>>,
+    /// Who reviews in a review step: a runtime or a profile. Empty: the
+    /// project's reviewers. Left out then, as `contract` is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
 }
 
 /// The project's own boundaries for an implement step. The objective is the

@@ -4,9 +4,9 @@
 use crate::{
     db::Store,
     forge::{
-        Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, NotAnIssue, PullRequest,
-        Reaction, RefKind, Repository, ResolvedRef, Selector, Target, TicketSource, body_closes,
-        pr_addresses,
+        Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, NewReview, NotAnIssue,
+        Pull, PullRequest, Reaction, RefKind, Refused, Repository, ResolvedRef, Selector,
+        Submitted, Target, TicketSource, Verdict, body_closes, pr_addresses,
     },
     lifecycle::Services,
     process,
@@ -50,12 +50,30 @@ if [ -f "$dir/fail" ]; then
   echo '{"type":"result","is_error":true,"result":"API overloaded","session_id":"sess-1"}'; exit 2
 fi
 c() { git -c user.name=agent -c user.email=agent@example.com "$@"; }
+# Which diff trigger (if any) a review test asked the implement turn to make.
+which_diff() { for k in docs migrate spread; do [ -f "$dir/diff-$k" ] && { echo "$k"; return; }; done; }
+# Make the change for a diff trigger and echo the JSON list of its files (#30).
+diff_change() { case "$1" in
+    docs) mkdir -p docs; printf 'line a\nline b\nline c\n' >> docs/guide.md; c add docs/guide.md; c commit -qm docs; echo '["docs/guide.md"]' ;;
+    migrate) mkdir -p src/db; printf '// a migration step\n' >> src/db/migrate.rs; c add src/db/migrate.rs; c commit -qm migrate; echo '["src/db/migrate.rs"]' ;;
+    spread) for d in a b c d; do mkdir -p "src/$d"; printf 'one\ntwo\nthree\n' >> "src/$d/f.rs"; c add "src/$d/f.rs"; done; c commit -qm spread; echo '["src/a/f.rs","src/b/f.rs","src/c/f.rs","src/d/f.rs"]' ;;
+  esac; }
 if [ -f "$dir/tamper" ]; then
   git remote set-url origin "file://$dir/nowhere.git"
   git remote set-url --push upstream "file://$dir/nowhere.git"
 fi
 mkdir -p .amaru
 case "$prompt" in
+  *"assessing a change for review"*)
+    next=$(ls "$dir"/reviewtriage-* 2>/dev/null | sort | head -n 1)
+    if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
+    else echo '{"contract":2,"outcome":"completed","summary":"Reviewed the risk","level":"balanced","reasons":["a normal change"],"files":[]}' > .amaru/result.json; fi ;;
+  *"You are reviewing pull request"*) ls -A > "$dir/tree"
+    c rev-parse HEAD > "$dir/reviewed"; cat CLAUDE.md > "$dir/instructions" 2>/dev/null || :
+    echo "scribble" > feature.txt; echo "Finding by ${FAKE_AGENT:-claude}" > .amaru/review.md
+    next=$(ls "$dir"/verdict-* 2>/dev/null | sort | head -n 1)
+    if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
+    else echo '{"contract":2,"outcome":"completed","summary":"Looks right","outputs":{"verdict":"approve"}}' > .amaru/result.json; fi ;;
   *"You are triaging"*) if [ ! -f "$dir/triage-fail" ]; then
       next=$(ls "$dir"/triage-* 2>/dev/null | sort | head -n 1)
       if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
@@ -65,10 +83,14 @@ case "$prompt" in
     next=$(ls "$dir"/plan-* 2>/dev/null | sort | head -n 1)
     if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
     else echo '{"contract":2,"outcome":"completed","summary":"Planned","plan":"Scope: do the work. Files: src/x.rs. Tests: a unit test. Open questions: none.","files":[]}' > .amaru/result.json; fi ;;
-  *'"contract": 2'*) echo step >> feature.txt; c add feature.txt; c commit -qm step
-    next=$(ls "$dir"/step-* 2>/dev/null | sort | head -n 1)
-    if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
-    else echo '{"contract":2,"outcome":"completed","summary":"Did the step"}' > .amaru/result.json; fi ;;
+  *'"contract": 2'*) d=$(which_diff)
+    if [ -n "$d" ]; then files=$(diff_change "$d")
+      echo "{\"contract\":2,\"outcome\":\"completed\",\"summary\":\"Made the change\",\"files\":$files}" > .amaru/result.json
+    else echo step >> feature.txt; c add feature.txt; c commit -qm step
+      next=$(ls "$dir"/step-* 2>/dev/null | sort | head -n 1)
+      if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
+      else echo '{"contract":2,"outcome":"completed","summary":"Did the step"}' > .amaru/result.json; fi
+    fi ;;
   *"did not accept your report"*) if [ -f "$dir/insist" ]; then cp "$dir/block" .amaru/result.json
     else echo '{"status":"done","summary":"Continued"}' > .amaru/result.json; fi ;;
   *"cannot push the branch"*) if [ ! -f "$dir/stubborn" ]; then c rebase --abort 2>/dev/null; c merge --abort 2>/dev/null
@@ -88,11 +110,16 @@ case "$prompt" in
     echo '{"status":"done","summary":"Added the tests","complete":true}' > .amaru/result.json ;;
   *"Continue your work on issue"*) echo more >> feature.txt; c add feature.txt; c commit -qm more
     echo '{"status":"done","summary":"Finished","complete":true}' > .amaru/result.json ;;
-  *"You are working on issue"*) if [ ! -f "$dir/no-commit" ]; then echo done >> feature.txt; c add feature.txt; c commit -qm feature; fi
-    if [ -f "$dir/mute" ]; then rm "$dir/mute"
-    elif [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Needs a product decision","blocker":{"kind":"decision","detail":"Choose the API"}}' > .amaru/result.json
-    elif [ -f "$dir/block" ]; then cp "$dir/block" .amaru/result.json
-    else echo '{"status":"done","summary":"Added the feature","complete":true,"assumptions":["Kept the old name"]}' > .amaru/result.json; fi ;;
+  *"You are working on issue"*) d=$(which_diff)
+    if [ -n "$d" ]; then files=$(diff_change "$d")
+      echo "{\"status\":\"done\",\"summary\":\"Made the change\",\"complete\":true,\"files\":$files}" > .amaru/result.json
+    else
+      if [ ! -f "$dir/no-commit" ]; then echo done >> feature.txt; c add feature.txt; c commit -qm feature; fi
+      if [ -f "$dir/mute" ]; then rm "$dir/mute"
+      elif [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Needs a product decision","blocker":{"kind":"decision","detail":"Choose the API"}}' > .amaru/result.json
+      elif [ -f "$dir/block" ]; then cp "$dir/block" .amaru/result.json
+      else echo '{"status":"done","summary":"Added the feature","complete":true,"assumptions":["Kept the old name"]}' > .amaru/result.json; fi
+    fi ;;
   *"Do not modify any file"*) if [ -f "$dir/findings" ]; then rm "$dir/findings"
       echo '{"status":"blocked","summary":"The name is wrong"}' > .amaru/result.json
     else echo '{"status":"done","summary":"Looks good"}' > .amaru/result.json; fi ;;
@@ -135,7 +162,10 @@ case "$prompt" in
     next=$(ls "$dir"/reply-* 2>/dev/null | sort | head -n 1)
     if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
     else echo '{"status":"done","summary":"Renamed","replies":[{"thread_id":"line-7","body":"renamed"}]}' > .amaru/result.json; fi ;;
-  *"must hold only your change"*) if [ -f "$dir/keep-stray" ]; then
+  *"must hold only your change"*) if [ -f "$dir/fail-scope" ]; then rm "$dir/fail-scope"
+      echo '{"type":"result","is_error":true,"result":"API overloaded","session_id":"sess-1"}'; exit 2
+    fi
+    if [ -f "$dir/keep-stray" ]; then
       echo '{"status":"done","summary":"It belongs","files":["notes.md"]}' > .amaru/result.json
     else
       if [ ! -f "$dir/stubborn-stray" ]; then c rm -q --cached notes.md; c commit -q --amend --no-edit; fi
@@ -256,6 +286,18 @@ pub struct ForgeState {
     /// Pull requests created outside Amaru, with the title and body the real
     /// search and matcher read, so the fake accepts only what GitHub would.
     pub external_prs: Vec<ExternalPr>,
+    /// Pull requests people opened for others to review.
+    pub pulls: Vec<Pull>,
+    /// Reviews submitted, by pull request number.
+    pub reviews: Vec<(u64, NewReview)>,
+    /// The error a review with a verdict fails with, as GitHub's 422 for an
+    /// account that may only comment.
+    pub verdict_error: Option<String>,
+    /// The error a review of a commit that is not the newest one fails with, as
+    /// after a force push.
+    pub commit_error: Option<String>,
+    /// What `submitted_reviews` gives besides `reviews`.
+    pub submitted: Vec<Submitted>,
     /// Repos the bot can push to. When empty, `can_push` uses the trait
     /// default (true for all).
     pub pushable_repos: Vec<String>,
@@ -413,6 +455,7 @@ impl FakeForge {
             .checked_sub(100)
             .and_then(|i| usize::try_from(i).ok())
             .is_some_and(|i| i < state.prs.len());
+        let own = own || state.pulls.iter().any(|p| p.number == number);
         own || state.external_prs.iter().any(|e| e.pr.number == number)
     }
     pub fn set_blocked_by(&self, number: u64, by: Vec<u64>) {
@@ -425,7 +468,7 @@ impl FakeForge {
         state.issues.retain(|i| i.number != number);
         state.issues.push(issue);
     }
-    fn lookup(&self, number: u64) -> Issue {
+    pub fn lookup(&self, number: u64) -> Issue {
         let known = self
             .state()
             .issues
@@ -466,6 +509,25 @@ impl FakeForge {
             updated_at: String::new(),
             review_comments: 0,
         }
+    }
+    /// One of `ForgeState::pulls`, as a pull request to follow.
+    fn their_pr(&self, number: u64) -> Option<PullRequest> {
+        let state = self.state();
+        let pull = state.pulls.iter().find(|p| p.number == number)?.clone();
+        Some(PullRequest {
+            number,
+            open: pull.open,
+            author: pull.author,
+            head_sha: pull.head_sha,
+            url: format!("https://example.com/pr/{number}"),
+            merged: false,
+            head_ref: format!("theirs-{number}"),
+            head_repo: "me/app".into(),
+            maintainer_can_modify: false,
+            mergeable: Some(true),
+            updated_at: String::new(),
+            review_comments: 0,
+        })
     }
     fn resolve_ref(&self, number: u64) -> ResolvedRef {
         let state = self.state();
@@ -699,7 +761,46 @@ impl Forge for FakeForge {
         }
         Ok(self.pr_for(index))
     }
+    async fn open_pulls(&self, _: &str) -> Result<Vec<Pull>> {
+        let state = self.state();
+        Ok(state.pulls.iter().filter(|p| p.open).cloned().collect())
+    }
+    async fn pull(&self, _: &str, number: u64) -> Result<Pull> {
+        let state = self.state();
+        let found = state.pulls.iter().find(|p| p.number == number);
+        found.cloned().ok_or_else(not_found)
+    }
+    async fn submit_review(&self, _: &str, pr: u64, review: &NewReview) -> Result<()> {
+        let mut state = self.state();
+        if let Some(message) = state.verdict_error.clone()
+            && review.verdict != Verdict::Comment
+        {
+            return Err(Refused {
+                status: 422,
+                message,
+            }
+            .into());
+        }
+        let newest = |p: &Pull| p.number != pr || p.head_sha == review.commit;
+        if let Some(message) = state.commit_error.clone()
+            && !state.pulls.iter().all(newest)
+        {
+            return Err(Refused {
+                status: 422,
+                message,
+            }
+            .into());
+        }
+        state.reviews.push((pr, review.clone()));
+        Ok(())
+    }
+    async fn submitted_reviews(&self, _: &str, _: u64) -> Result<Vec<Submitted>> {
+        Ok(self.state().submitted.clone())
+    }
     async fn pr(&self, _: &str, number: u64) -> Result<PullRequest> {
+        if let Some(pr) = self.their_pr(number) {
+            return Ok(pr);
+        }
         if let Some(e) = self
             .state()
             .external_prs
@@ -1067,6 +1168,7 @@ impl Fake {
             workspace: Workspace::new(&settings.state_dir()).with_url_base(&url_base),
             settings: Arc::new(settings),
             source: forge.clone(),
+            pulls: forge.clone(),
             forge: forge.clone(),
             prompts: Prompts::default(),
             classifier: None,
@@ -1137,6 +1239,16 @@ impl Fake {
     /// Queue the result files of the next planner turns, in order (#29).
     pub fn plan_results(&self, results: &[&str]) {
         self.queue("plan", results);
+    }
+
+    /// Queue the result files of the next review-triage turns, in order (#30).
+    pub fn review_triage_results(&self, results: &[&str]) {
+        self.queue("reviewtriage", results);
+    }
+
+    /// Queue the result files of the next reviewers of pull requests, in order.
+    pub fn verdicts(&self, results: &[&str]) {
+        self.queue("verdict", results);
     }
 
     fn queue(&self, prefix: &str, results: &[&str]) {
@@ -1245,6 +1357,42 @@ impl Fake {
         .unwrap();
         let refname = format!("refs/pull/{pr_number}/head");
         git(&bare, &["update-ref", &refname, head.trim()]).await;
+    }
+
+    /// Someone opens pull request `number`, or pushes to it when it is open:
+    /// its head gets one more commit, that writes `content` to `file`. The new
+    /// head commit.
+    pub async fn push_pull(&self, number: u64, file: &str, content: &str) -> String {
+        let branch = format!("theirs-{number}");
+        let pull = format!("refs/pull/{number}/head");
+        if self.forge.pull("", number).await.is_err() {
+            self.upstream_git(&["branch", &branch, "main"])
+                .await
+                .unwrap();
+            self.forge.state().pulls.push(Pull {
+                number,
+                open: true,
+                title: "Add a parser".into(),
+                body: "It parses.".into(),
+                author: "contributor".into(),
+                base_ref: "main".into(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+                ..Pull::default()
+            });
+        }
+        self.push_commit(&branch, file, content).await;
+        let head = self.upstream_git(&["rev-parse", &branch]).await.unwrap();
+        let head = head.trim().to_owned();
+        self.upstream_git(&["update-ref", &pull, &head])
+            .await
+            .unwrap();
+        self.update_pull(number, |p| p.head_sha.clone_from(&head));
+        head
+    }
+
+    pub fn update_pull(&self, number: u64, change: impl FnOnce(&mut Pull)) {
+        let mut state = self.forge.state();
+        change(state.pulls.iter_mut().find(|p| p.number == number).unwrap());
     }
 
     /// Whether the bare repository `owner/name` has `branch`.

@@ -4,10 +4,12 @@
 //! project file per repository. Both reject unknown keys, so a typo is an
 //! error instead of a silent default.
 
+mod pr_review;
 mod stored;
 
 pub use amaru_forge::jira::JiraSettings;
 pub use amaru_support::process::DEFAULT_GITHUB_HOST;
+pub use pr_review::{PrReviewSettings, Rounds};
 pub use stored::{Policy, Sources, Stored};
 
 use crate::{
@@ -1096,6 +1098,9 @@ pub struct ProjectSettings {
     /// How the project scales its effort per ticket and phase.
     #[serde(default, skip_serializing_if = "effort_is_default")]
     pub effort: EffortSettings,
+    /// Review the pull requests that others open on the project.
+    #[serde(default, skip_serializing_if = "PrReviewSettings::is_default")]
+    pub pr_review: PrReviewSettings,
 }
 
 fn effort_is_default(effort: &EffortSettings) -> bool {
@@ -1121,8 +1126,8 @@ impl ProjectSettings {
         !self.checks.is_empty() && self.checks.iter().all(|c| c.remote)
     }
 
-    /// The agents this project runs: its own, and the reviewer of an
-    /// `other_agent` self-review.
+    /// The agents this project runs: its own, the reviewer of an
+    /// `other_agent` self-review, and those that review pull requests.
     pub fn agents(&self) -> Vec<&str> {
         let mut names = vec![self.agent.as_str()];
         if self.review.self_review == SelfReview::OtherAgent
@@ -1131,7 +1136,8 @@ impl ProjectSettings {
         {
             names.push(reviewer);
         }
-        for extra in self.effort_agents() {
+        let reviewers = self.pr_review.agents.iter().map(String::as_str);
+        for extra in self.effort_agents().into_iter().chain(reviewers) {
             if !names.contains(&extra) {
                 names.push(extra);
             }
@@ -1282,6 +1288,17 @@ fn validate_github_host(host: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_jira(repo: &str, jira: &JiraSettings) -> Result<()> {
+    let key = &jira.project;
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        bail!("{repo}: jira.project '{key}' must be a Jira project key");
+    }
+    if !jira.url.starts_with("https://") && !jira.url.starts_with("http://") {
+        bail!("{repo}: jira.url must be an http(s) URL");
+    }
+    Ok(())
+}
+
 fn validate_repos(project: &ProjectSettings) -> Result<()> {
     let repo = &project.repo;
     if !is_repo_name(repo) {
@@ -1310,7 +1327,11 @@ impl Settings {
             .with_context(|| format!("cannot read {}", path.display()))?;
         let daemon: DaemonSettings =
             serde_yaml::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
-        let base_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        // Absolute, as Git runs in other directories than the daemon's.
+        let base_dir = std::path::absolute(path)?
+            .parent()
+            .unwrap_or(Path::new("/"))
+            .to_path_buf();
         let projects = daemon
             .projects
             .iter()
@@ -1512,6 +1533,7 @@ impl Settings {
     pub fn validate_project(&self, project: &ProjectSettings) -> Result<()> {
         let repo = &project.repo;
         validate_repos(project)?;
+        self.validate_pr_review(project)?;
         if !project.agent.starts_with(crate::agents::PROFILE_PREFIX) {
             self.agent(&project.agent)?;
         }
@@ -1527,13 +1549,7 @@ impl Settings {
         }
         self.validate_effort(project)?;
         if let Some(jira) = &project.jira {
-            let key = &jira.project;
-            if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                bail!("{repo}: jira.project '{key}' must be a Jira project key");
-            }
-            if !jira.url.starts_with("https://") && !jira.url.starts_with("http://") {
-                bail!("{repo}: jira.url must be an http(s) URL");
-            }
+            validate_jira(repo, jira)?;
             // A Jira project may be claimed by hand only.
             return Ok(());
         }
@@ -1543,14 +1559,26 @@ impl Settings {
         Ok(())
     }
 
+    /// Check who reviews the pull requests. Profiles live in the database:
+    /// `configure` checks those.
+    fn validate_pr_review(&self, project: &ProjectSettings) -> Result<()> {
+        let repo = &project.repo;
+        project.pr_review.validate().with_context(|| repo.clone())?;
+        for name in &project.pr_review.agents {
+            if !name.starts_with(crate::agents::PROFILE_PREFIX) && self.agent(name).is_err() {
+                bail!(
+                    "{repo}: pr_review names agent '{name}', which the daemon file does not define"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Check a project's effort settings: the levels it names must exist, the
     /// ceiling must not sit below the default, and the modes that have no
     /// behaviour yet are refused so nobody configures a no-op.
     fn validate_effort(&self, project: &ProjectSettings) -> Result<()> {
         let repo = &project.repo;
-        if project.review.self_review == SelfReview::Adaptive {
-            bail!("{repo}: review.self adaptive is not available yet; it arrives in #30");
-        }
         if project.effort.max < project.effort.default {
             bail!(
                 "{repo}: effort.max ({}) must not be below effort.default ({})",
@@ -1723,12 +1751,16 @@ mod tests {
         assert!(err.contains("triage is required"), "{err}");
         let with_triage = format!("{PROJECT}plan: adaptive\neffort:\n  triage: claude\n");
         assert!(load(DAEMON, &with_triage).is_ok());
-        // `on` self-review is available now; `adaptive` is not.
+        // `on` and `adaptive` self-review are available now (#30); `adaptive`
+        // needs a triage agent, like adaptive planning.
         let review_on = format!("{PROJECT}review:\n  self: on\n");
         assert!(load(DAEMON, &review_on).is_ok());
         let adaptive = format!("{PROJECT}review:\n  self: adaptive\n");
         let err = load(DAEMON, &adaptive).unwrap_err().to_string();
-        assert!(err.contains("#30"), "{err}");
+        assert!(err.contains("triage is required"), "{err}");
+        let with_triage =
+            format!("{PROJECT}review:\n  self: adaptive\neffort:\n  triage: claude\n");
+        assert!(load(DAEMON, &with_triage).is_ok());
     }
 
     #[test]
@@ -2051,5 +2083,13 @@ mod example_tests {
         assert!(settings.projects[0].delete_merged_branches);
         let minimal = Settings::load(&path.with_file_name("amaru.yaml")).unwrap();
         assert!(minimal.projects.is_empty() && minimal.daemon.agents.is_empty());
+    }
+
+    #[test]
+    fn a_relative_settings_path_gives_an_absolute_state_directory() {
+        // Tests run in the package's directory.
+        let settings = Settings::load(Path::new("examples/daemon.yaml")).unwrap();
+        let expected = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/data");
+        assert_eq!(settings.state_dir(), expected);
     }
 }

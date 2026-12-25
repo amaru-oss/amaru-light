@@ -9,6 +9,7 @@ use crate::{forge::Target, process};
 use anyhow::{Context, Result, bail};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -28,11 +29,18 @@ pub struct Workspace {
     root: PathBuf,
     /// Prefix of clone URLs; tests point it at local directories.
     url_base: String,
+    /// Held while a repository is cloned for the first time: another job must
+    /// not take the unfinished clone for one that failed.
+    cloning: Arc<tokio::sync::Mutex<()>>,
 }
 
 async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
     process::capture("git", args, cwd, GIT_TIMEOUT).await
 }
+
+/// Git options that run no hook: a repository can keep its hooks in a tracked
+/// directory, and someone else's branch then brings its own.
+const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 
 /// The non-empty lines of git output.
 fn lines(out: &str) -> Vec<String> {
@@ -57,6 +65,7 @@ impl Workspace {
         Self {
             root: state_dir.join("repos"),
             url_base: "https://github.com/".into(),
+            cloning: Arc::default(),
         }
     }
 
@@ -88,20 +97,37 @@ impl Workspace {
         ]
     }
 
+    /// Clone the upstream repository unless that is done. It waits for a clone
+    /// that runs: git creates `.git` first, so the folder alone does not say
+    /// that a clone is complete.
+    async fn clone_to(&self, mirror: &Path, target: &Target) -> Result<()> {
+        let _cloning = self.cloning.lock().await;
+        if mirror.join(".git").is_dir() {
+            return Ok(());
+        }
+        // What a failed clone left: git refuses to clone into it.
+        match tokio::fs::remove_dir_all(mirror).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("cannot remove {}", mirror.display()));
+            }
+            _ => {}
+        }
+        let parent = mirror.parent().context("mirror has no parent")?;
+        tokio::fs::create_dir_all(parent).await?;
+        let dest = mirror.to_string_lossy().into_owned();
+        let url = self.url(&target.upstream);
+        git(
+            parent,
+            &["clone", "--quiet", "--origin", UPSTREAM_REMOTE, &url, &dest],
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Clone the repository if needed, set its remotes and fetch upstream.
     pub async fn sync(&self, target: &Target) -> Result<PathBuf> {
         let mirror = self.mirror(&target.upstream);
-        if !mirror.join(".git").is_dir() {
-            let parent = mirror.parent().context("mirror has no parent")?;
-            tokio::fs::create_dir_all(parent).await?;
-            let dest = mirror.to_string_lossy().into_owned();
-            let url = self.url(&target.upstream);
-            git(
-                parent,
-                &["clone", "--quiet", "--origin", UPSTREAM_REMOTE, &url, &dest],
-            )
-            .await?;
-        }
+        self.clone_to(&mirror, target).await?;
         self.set_remotes(&mirror, target).await?;
         git(&mirror, &["fetch", "--quiet", "--prune", UPSTREAM_REMOTE]).await?;
         ensure_identity(&mirror).await?;
@@ -217,6 +243,61 @@ impl Workspace {
             git(&mirror, &["worktree", "add", "--quiet", &dest, branch]).await?;
         }
         exclude_amaru(&mirror).await?;
+        Ok(path)
+    }
+
+    /// Fetch the head of pull request `number` and the branches of `target`'s
+    /// upstream, and give back the head commit. It is kept under a ref of its
+    /// own, so that an earlier head stays to compare with.
+    pub async fn fetch_pull(&self, target: &Target, number: u64) -> Result<String> {
+        let mirror = self.sync(target).await?;
+        let kept = format!("refs/amaru/pull/{number}");
+        let refspec = format!("+refs/pull/{number}/head:{kept}");
+        git(&mirror, &["fetch", "--quiet", UPSTREAM_REMOTE, &refspec])
+            .await
+            .with_context(|| format!("cannot fetch pull request #{number}"))?;
+        self.resolve(&mirror, &kept).await
+    }
+
+    /// The worktree `name` on `head`, a commit someone else wrote, for an agent
+    /// that only reads it: no branch is checked out, and what an earlier turn
+    /// changed is gone. The files that configure agents stay as they are where
+    /// `head` left `base_ref` ([`configures_agents`]): the author of the change
+    /// must not direct the agent that reviews it. The change itself still has
+    /// them, in `git diff`.
+    pub async fn detached(
+        &self,
+        target: &Target,
+        name: &str,
+        head: &str,
+        base_ref: &str,
+    ) -> Result<PathBuf> {
+        let mirror = self.mirror(&target.upstream);
+        let path = self.worktree_path(&target.upstream, name);
+        if path.join(".git").exists() {
+            start_over(&path, head).await?;
+        } else {
+            let dest = path.to_string_lossy().into_owned();
+            git(&mirror, &["worktree", "prune"]).await?;
+            let add = ["worktree", "add", "--quiet", "--detach", &dest, head];
+            git(&mirror, &[&NO_HOOKS, &add[..]].concat()).await?;
+        }
+        exclude_amaru(&mirror).await?;
+        let fork = self.merge_base(&path, base_ref, head).await?;
+        let mut theirs = self.changed(&path, base_ref).await?;
+        theirs.retain(|f| configures_agents(f));
+        // New files go first: one of them can be a link where the base has a
+        // directory, or the other way round.
+        let (known, new): (Vec<_>, Vec<_>) = {
+            let listed = git(&path, &["ls-tree", "-r", "-z", "--name-only", &fork]).await?;
+            let before: std::collections::HashSet<&str> = listed.split('\0').collect();
+            theirs
+                .into_iter()
+                .partition(|f| before.contains(f.as_str()))
+        };
+        for file in new.iter().chain(&known) {
+            leave_out_file(&path, &fork, file).await?;
+        }
         Ok(path)
     }
 
@@ -360,21 +441,21 @@ impl Workspace {
     /// the files of its pull request. A rename counts as both names.
     pub async fn changed(&self, worktree: &Path, base_ref: &str) -> Result<Vec<String>> {
         let range = format!("{base_ref}...HEAD");
-        let args = [
-            "-c",
-            "core.quotePath=off",
-            "diff",
-            "--name-only",
-            "--no-renames",
-            &range,
-        ];
-        Ok(lines(&git(worktree, &args).await?))
+        // `-z`: git quotes a name with a quote or a control character in it
+        // otherwise, whatever `core.quotePath` says.
+        let args = ["diff", "--name-only", "-z", "--no-renames", &range];
+        let out = git(worktree, &args).await?;
+        // The output ends in a line break of its own, after the last NUL.
+        let out = out.strip_suffix('\n').unwrap_or(&out);
+        let names = out.split('\0').filter(|name| !name.is_empty());
+        Ok(names.map(str::to_owned).collect())
     }
 
     /// Take `files` out of the branch with one commit, so that its pull
     /// request no longer changes them: each goes back to how it is where
-    /// the branch left `base_ref`, and one that is new there stops being
-    /// tracked but stays in the worktree. True when a commit was made.
+    /// the branch left `base_ref`, and one that is new there is deleted, so
+    /// that the checks do not pass because of it; it stays in the branch's earlier
+    /// commits. True when a commit was made.
     pub async fn leave_out(
         &self,
         worktree: &Path,
@@ -383,18 +464,8 @@ impl Workspace {
         message: &str,
     ) -> Result<bool> {
         let fork = git(worktree, &["merge-base", base_ref, "HEAD"]).await?;
-        let fork = fork.trim();
         for file in files {
-            let spec = format!("{fork}:{file}");
-            if git(worktree, &["cat-file", "-e", &spec]).await.is_ok() {
-                git(worktree, &["checkout", fork, "--", file]).await?;
-            } else {
-                git(
-                    worktree,
-                    &["rm", "--cached", "--quiet", "--ignore-unmatch", "--", file],
-                )
-                .await?;
-            }
+            leave_out_file(worktree, fork.trim(), file).await?;
         }
         let staged = git(worktree, &["diff", "--cached", "--quiet"])
             .await
@@ -625,6 +696,45 @@ impl Workspace {
         Ok((text, total))
     }
 
+    /// Added and deleted line counts per changed file against `base_ref`, from
+    /// `git diff --numstat <base>...HEAD`: `(path, added, deleted)`. A binary
+    /// file reports `-` counts, which are read as zero. The adaptive self
+    /// review (#30) measures the change from this.
+    pub async fn numstat(
+        &self,
+        worktree: &Path,
+        base_ref: &str,
+    ) -> Result<Vec<(String, u32, u32)>> {
+        let range = format!("{base_ref}...HEAD");
+        let args = [
+            "-c",
+            "core.quotePath=off",
+            "diff",
+            "--numstat",
+            "--no-renames",
+            &range,
+        ];
+        let out = git(worktree, &args).await?;
+        let mut rows = Vec::new();
+        for line in out.lines() {
+            let mut cols = line.split('\t');
+            let (Some(added), Some(deleted), Some(path)) = (cols.next(), cols.next(), cols.next())
+            else {
+                continue;
+            };
+            let path = path.trim();
+            if path.is_empty() {
+                continue;
+            }
+            rows.push((
+                path.to_owned(),
+                added.trim().parse().unwrap_or(0),
+                deleted.trim().parse().unwrap_or(0),
+            ));
+        }
+        Ok(rows)
+    }
+
     /// Delete a ticket's worktree with everything in it, build output
     /// included, and make the clone forget it. The branch stays. A worktree
     /// that is already gone, or that git no longer knows, is not an error.
@@ -692,6 +802,57 @@ impl Workspace {
     pub fn path_of(&self, repo: &str, branch: &str) -> PathBuf {
         self.worktree_path(repo, branch)
     }
+}
+
+/// Put a detached worktree on `head` with nothing an earlier turn left there:
+/// what it changed or staged, and new files, ignored ones too. Only the context
+/// Amaru wrote for every reviewer stays.
+async fn start_over(worktree: &Path, head: &str) -> Result<()> {
+    git(worktree, &["reset", "--quiet", "--hard"]).await?;
+    let checkout = ["checkout", "--quiet", "--detach", "--force", head];
+    git(worktree, &[&NO_HOOKS, &checkout[..]].concat()).await?;
+    let clean = ["clean", "-ffdxq", "-e", "/.amaru/context/"];
+    git(worktree, &clean).await?;
+    Ok(())
+}
+
+/// Whether an agent CLI, or Amaru, takes directions, hooks, commands or tools
+/// from the file `path` of a repository, wherever in it the file is.
+fn configures_agents(path: &str) -> bool {
+    const NAMES: [&str; 14] = [
+        "agents.md",
+        "agents.override.md",
+        "claude.md",
+        "claude.local.md",
+        ".mcp.json",
+        ".claude",
+        ".codex",
+        ".agents",
+        ".opencode",
+        "opencode.json",
+        "opencode.jsonc",
+        ".bob",
+        ".bobrules",
+        ".amaru",
+    ];
+    // Without regard to case, as macOS opens them.
+    path.split('/')
+        .any(|part| NAMES.iter().any(|name| part.eq_ignore_ascii_case(name)))
+}
+
+/// Put `file` back to how it is at `commit`, or delete it if it is new. The
+/// name is not a pattern: a file can be called `*.txt`.
+async fn leave_out_file(worktree: &Path, commit: &str, file: &str) -> Result<()> {
+    let spec = format!("{commit}:{file}");
+    let known = git(worktree, &["cat-file", "-e", &spec]).await.is_ok();
+    let command: &[&str] = if known {
+        &["checkout", commit, "--", file]
+    } else {
+        &["rm", "--force", "--quiet", "--ignore-unmatch", "--", file]
+    };
+    let args = [&NO_HOOKS, &["--literal-pathspecs"][..], command].concat();
+    git(worktree, &args).await?;
+    Ok(())
 }
 
 /// The directories in `dir`, none when it does not exist.

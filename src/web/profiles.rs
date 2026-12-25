@@ -11,7 +11,6 @@ use crate::{
     agents::{Profile, ProfileSpec},
     lifecycle::Services,
     settings::{DriverKind, SelfReview},
-    workflow::model::NodeKind,
 };
 use axum::{
     Json, Router,
@@ -100,7 +99,7 @@ fn view(web: &Web, p: &Profile) -> Result<Value, ApiError> {
 }
 
 /// The projects whose default agent is `key`, the projects that review with
-/// it as their independent reviewer, and the unfinished tickets that run on
+/// it, their own work or pull requests, and the unfinished tickets that run on
 /// it.
 pub(super) fn users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
@@ -112,6 +111,9 @@ pub(super) fn users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
             && p.review.reviewer_agent.as_deref() == Some(key)
         {
             out.push(format!("{} (reviewer)", p.repo));
+        }
+        if p.pr_review.agents.iter().any(|a| a == key) {
+            out.push(format!("{} (reviews pull requests)", p.repo));
         }
     }
     for t in svc.store.unfinished()? {
@@ -126,7 +128,7 @@ pub(super) fn users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
 }
 
 /// The workflows with a version (published or draft, not archived) whose
-/// agent step names `key`: a run there would fail without it.
+/// step names `key`: a run there would fail without it.
 fn workflow_users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
     for w in svc.store.workflows(None)? {
@@ -137,7 +139,7 @@ fn workflow_users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
             v.graph
                 .nodes
                 .iter()
-                .any(|n| matches!(&n.kind, NodeKind::Agent(step) if step.agent == key))
+                .any(|n| n.kind.named_agent() == Some(key))
         });
         if uses {
             out.push(format!("workflow {}", w.name));

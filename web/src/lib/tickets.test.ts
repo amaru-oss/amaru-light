@@ -99,6 +99,10 @@ group('a ticket that waits for an answer on the page', () => {
   it('says the guidance waits for the next agent step', () => {
     expect(guideHint(ticket(waiting))).toContain('stays blocked')
     expect(guideHint(ticket({ state: 'BLOCKED' }))).toContain('continues')
+    // A review pushes nothing, and its pull request is still open at the end.
+    const review = { goal: 'review', pr_number: 5 } as const
+    expect(guideHint(ticket({ ...review, state: 'DONE' }))).not.toContain('merged')
+    expect(guideHint(ticket({ ...review, state: 'AWAITING_REVIEW' }))).not.toContain('pushed')
   })
   it('does not promise the next poll', () => {
     expect(guideDelivery(ticket(waiting))).toContain('answered on this page')
@@ -117,6 +121,7 @@ group('canPublish', () => {
   })
   it('never publishes an analysis', () => {
     expect(canPublish(ticket({ ...blocked, goal: 'analyze' }))).toBe(false)
+    expect(canPublish(ticket({ ...blocked, goal: 'review' }))).toBe(false)
   })
   it('needs a blocked ticket stopped while working', () => {
     expect(canPublish(ticket({ ...blocked, blocked_from: 'PREPARING' }))).toBe(false)

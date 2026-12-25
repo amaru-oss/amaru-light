@@ -19,7 +19,7 @@ export const TICKET_STATES = [
 ] as const
 
 export type TicketState = (typeof TICKET_STATES)[number]
-export type Goal = 'implement' | 'analyze'
+export type Goal = 'implement' | 'analyze' | 'review'
 export type Origin = 'manual' | 'milestone' | 'autonomous' | 'adopted'
 export type AdoptMode = 'babysit' | 'takeover'
 export type RefKind = 'issue' | 'pull_request'
@@ -100,8 +100,13 @@ export interface AnalyzeData {
   goal: 'analyze'
 }
 
+/** A `Goal::Review` ticket carries no extra fields. */
+export interface ReviewData {
+  goal: 'review'
+}
+
 /** The goal-specific payload, as `TicketData` in src/ticket.rs. */
-export type TicketData = ImplementationData | AnalyzeData
+export type TicketData = ImplementationData | AnalyzeData | ReviewData
 
 /** A ticket with links, as `TicketView` in src/web/api.rs. */
 export interface Ticket {
@@ -207,6 +212,17 @@ export interface JiraSettings {
   comment: boolean
 }
 
+/** How a project reviews the pull requests people open (`PrReviewSettings`). */
+export interface PrReviewSettings {
+  enabled: boolean
+  /** Any of these; empty takes every pull request opened from then on. */
+  labels: string[]
+  /** Runtimes and profiles, in order; empty is the project's review agent. */
+  agents: string[]
+  max_rounds: number | 'unlimited'
+  verdict: boolean
+}
+
 /** A project file, with every default filled in (`ProjectSettings`). */
 export interface ProjectSettings {
   repo: string
@@ -245,6 +261,8 @@ export interface ProjectSettings {
     rerequest: boolean
   }
   workspace: { keep_blocked: string }
+  /** Absent while nothing in it is set. */
+  pr_review?: PrReviewSettings
 }
 
 /** An agent of the daemon file; only the names of its environment variables. */
@@ -341,6 +359,8 @@ export interface StateInfo {
 
 export interface Info {
   version: string
+  /** The commit the daemon was built from, when the build says so. */
+  revision: string | null
   poll_interval_seconds: number
   max_parallel: number
   bot_login: string | null

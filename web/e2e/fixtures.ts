@@ -54,6 +54,14 @@ const agent: AgentOption = {
   runtime: 'claude',
 }
 
+const architect: AgentOption = {
+  key: 'profile:software-architect',
+  label: 'Architecture reviewer',
+  kind: 'profile',
+  runtime: 'claude',
+  role: 'Software architect',
+}
+
 const project: Project = {
   repo: REPO,
   fork: null,
@@ -104,6 +112,13 @@ const project: Project = {
       rerequest: true,
     },
     workspace: { keep_blocked: '7d' },
+    pr_review: {
+      enabled: true,
+      labels: ['needs-review'],
+      agents: ['profile:software-architect', 'claude'],
+      max_rounds: 2,
+      verdict: false,
+    },
   },
   source: 'web',
   access: {
@@ -160,13 +175,14 @@ const QUIET: TicketState[] = ['QUEUED', 'WAITING', 'AWAITING_REVIEW', 'BLOCKED',
 
 const info: Info = {
   version: '0.0.0-screenshots',
+  revision: '0123456789abcdef0123456789abcdef01234567',
   poll_interval_seconds: 60,
   max_parallel: 2,
   bot_login: 'amaru-bot',
   projects: [project, fileProject],
   agents: { claude: { ready: true, detail: 'signed in', checked_at: at(5) } },
   agent_names: ['claude'],
-  agent_options: [agent],
+  agent_options: [architect, agent],
   states: TICKET_STATES.map((name) => ({
     name,
     active: !QUIET.includes(name),
@@ -304,12 +320,72 @@ const tickets: Ticket[] = [
     blocked_at: at(30),
     answer_on_page: true,
   }),
+  // A review bot's comments, with the HTML such bots write.
+  ticket(7, 'ADDRESSING_REVIEW', 'Read `SnapshotBuffer` without copying', 5, {
+    pr_number: 212,
+    pr_url: `https://github.com/${REPO}/pull/212`,
+    review: {
+      feedback: [
+        {
+          id: 'line-41',
+          kind: 'line_comment',
+          author: 'review-bot[bot]',
+          body: [
+            '<!-- review comment id 41 -->',
+            '**<picture><img alt="Major" src="https://bot.example/major.svg"></picture>&nbsp;Check the index before the read.**',
+            '',
+            '`SnapshotBuffer::at` reads past the end when the buffer is empty.',
+            '',
+            '<details>',
+            '<summary>Suggested change</summary>',
+            '',
+            'Return `None` when `index >= len`.',
+            '',
+            '</details>',
+            '',
+            '<details>',
+            '<summary>Prompt for agents</summary>',
+            '',
+            'Look at every caller of `SnapshotBuffer::at` &amp; handle the missing value.',
+            '',
+            '</details>',
+          ].join('\n'),
+          path: 'src/snapshot.rs',
+          line: 41,
+        },
+        {
+          id: 'review-9',
+          kind: 'review',
+          author: 'sam',
+          body: 'Looks good. Please add a test for the **empty** buffer.',
+          path: null,
+          line: null,
+        },
+        {
+          id: 'line-52',
+          kind: 'line_comment',
+          author: 'sam',
+          body: '```html\n<script>\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n```',
+          path: 'docs/embed.md',
+          line: 52,
+        },
+      ],
+      replies: [],
+    },
+  }),
 ]
 
 const counts: TicketCounts = {
-  by_state: { IMPLEMENTING: 1, AWAITING_REVIEW: 1, BLOCKED: 2, QUEUED: 1, DONE: 1 },
+  by_state: {
+    IMPLEMENTING: 1,
+    ADDRESSING_REVIEW: 1,
+    AWAITING_REVIEW: 1,
+    BLOCKED: 2,
+    QUEUED: 1,
+    DONE: 1,
+  },
   total: tickets.length,
-  by_agent: { claude: 5 },
+  by_agent: { claude: 6 },
   waiting: 1,
 }
 
@@ -914,6 +990,72 @@ const reviewWorkflow: WorkflowDetail = {
   mappings: [],
 }
 
+// Reviews a pull request: a reviewer for each step, and a person's approval
+// before the review is posted.
+const securityWorkflow: WorkflowDetail = {
+  workflow: {
+    ...reviewWorkflow.workflow,
+    id: 'pr-security',
+    name: 'Security review',
+    description: 'Two reviewers, and an approval before their review is posted.',
+  },
+  versions: [
+    {
+      ...reviewVersion,
+      workflow_id: 'pr-security',
+      graph: {
+        start: 'design',
+        nodes: [
+          {
+            id: 'design',
+            name: 'Review the design',
+            kind: 'system',
+            action: 'review',
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: 'security',
+            name: 'Review the security',
+            kind: 'system',
+            action: 'review',
+            agent: 'claude',
+            position: { x: 0, y: 140 },
+          },
+          {
+            id: 'approve',
+            name: 'Post it?',
+            kind: 'human',
+            request: 'approval',
+            prompt: 'Post this review on the pull request?',
+            position: { x: 0, y: 280 },
+          },
+          {
+            id: 'post',
+            name: 'Post review',
+            kind: 'system',
+            action: 'post_review',
+            position: { x: 0, y: 420 },
+          },
+          {
+            id: 'done',
+            name: 'Done',
+            kind: 'terminal',
+            result: 'success',
+            position: { x: 0, y: 560 },
+          },
+        ],
+        edges: [
+          { id: 'design-security', from: 'design', to: 'security' },
+          { id: 'security-approve', from: 'security', to: 'approve' },
+          { id: 'approve-post', from: 'approve', to: 'post' },
+          { id: 'post-done', from: 'post', to: 'done' },
+        ],
+      },
+    },
+  ],
+  mappings: [{ repo: REPO, label: 'security' }],
+}
+
 /** A fixed answer, or one computed from the request URL. */
 export type Answer = unknown | ((url: URL) => unknown)
 
@@ -1193,6 +1335,7 @@ export const ANSWERS: Record<string, Answer> = {
   },
   '/api/workflows/review-then-ship': workflowDetail,
   '/api/workflows/wf-review': reviewWorkflow,
+  '/api/workflows/pr-security': securityWorkflow,
   '/api/cron': cronJobs,
   '/api/runtimes': runtimes,
   '/api/secrets': {

@@ -51,6 +51,9 @@ struct Setup {
     runtime: &'static str,
     /// `review.resolve_threads`: offer again a line comment left unanswered.
     resolve_threads: bool,
+    /// `review.self`: the self-review mode (off | same_agent | other_agent |
+    /// on | adaptive).
+    review_self: &'static str,
     /// More of the daemon file; `{wanaku}` stands for simhub's Wanaku URL.
     daemon: &'static str,
     /// Extra runtime entries in the daemon file, after the main one; `{bin}`
@@ -67,6 +70,7 @@ const DEFAULT: Setup = Setup {
     guard: "{enabled: false}",
     runtime: "",
     resolve_threads: false,
+    review_self: "off",
     daemon: "",
     extra_agents: "",
     fork: "bot/app",
@@ -127,9 +131,8 @@ impl World {
         let log = std::fs::File::create(self.root().join("daemon.log")).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_amaru"));
         command
-            .arg("--config")
-            .arg(self.root().join("daemon.yaml"))
-            .arg("serve")
+            // Relative, as people type it: the daemon runs git elsewhere.
+            .args(["--config", "daemon.yaml", "serve"])
             .current_dir(self.root())
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
@@ -336,8 +339,9 @@ fn write_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
     };
     let project = format!(
         "repo: me/app\n{fork}agent: {driver}\nintake: {{labels: [amaru]}}\n\
-         review: {{reviewers: [me], resolve_threads: {}}}\nchecks:\n  - {{name: check, run: \"{}\"}}\n{}",
+         review: {{reviewers: [me], resolve_threads: {}, self: {}}}\nchecks:\n  - {{name: check, run: \"{}\"}}\n{}",
         setup.resolve_threads,
+        setup.review_self,
         setup.check.replace("{root}", &root.display().to_string()),
         setup.project.replace("{jira}", jira)
     );
@@ -401,6 +405,109 @@ async fn takes_a_labelled_issue_to_a_merged_pull_request() {
     let branch = ticket["branch"].as_str().unwrap().to_owned();
     branch_deleted(&world, &branch).await;
     assert_eq!(bot_branches(&world, "bot/app").await, "");
+    check_invariants(&world);
+}
+
+/// The pull request does part of the issue, so merging it leaves the issue open
+/// with its label on. The bot does not start over, until a person takes the
+/// label off and puts it on again.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_partly_done_issue_is_not_claimed_again_after_the_merge() {
+    let mut world = World::new(&DEFAULT).await;
+    let half = json!({"status": "done", "summary": "The first half", "complete": false,
+        "files": ["feature.txt"]});
+    let first = json!({ "when": "implement", "files": { "feature.txt": "half\n" },
+        "result": half });
+    let second = json!({ "when": "implement", "files": { "feature.txt": "all\n" } });
+    world.scenario(&json!({ "turns": [first, second] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = ticket["pr_number"].as_u64().unwrap();
+    world.hub.merge("me/app", pr).await.unwrap();
+    world.wait_for(number, "DONE").await;
+    assert!(world.hub.item("me/app", number).unwrap().open);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(world.tickets().await.len(), 1);
+
+    world.hub.remove_label("me/app", number, "amaru").unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    world.hub.add_label("me/app", number, "amaru").unwrap();
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(world.tickets().await.len(), 2);
+    // Two tickets of one issue announce themselves on it twice.
+    world.hub.check_no_unknown().unwrap();
+}
+
+/// The agent answers a review without changing anything: the checks passed on
+/// that commit already, and do not run again.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_review_answered_without_a_commit_runs_no_checks() {
+    let mut world = World::new(&Setup {
+        check: "echo run >> {root}/checks.log",
+        ..DEFAULT
+    })
+    .await;
+    let implement = json!({ "when": "implement", "files": { "feature.txt": "done\n" } });
+    let answer = json!({ "when": "address_review", "summary": "It is right as it is" });
+    world.scenario(&json!({ "turns": [implement, answer] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    review(&world, pr);
+    world.answered(pr).await;
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    let runs = std::fs::read_to_string(world.root().join("checks.log")).unwrap();
+    assert_eq!(runs, "run\n");
+    check_invariants(&world);
+}
+
+/// The agent leaves a file it does not list on the branch, with a name that
+/// is a pattern for Git: Amaru takes out that file and no other.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn pushes_without_the_file_the_agent_did_not_list() {
+    let mut world = World::new(&DEFAULT).await;
+    let listed = json!({ "status": "done", "summary": "Added it", "complete": true,
+        "files": ["feature.txt"] });
+    let implement = json!({ "when": "implement", "result": listed,
+        "files": { "feature.txt": "done\n", "*.txt": "scratch\n" } });
+    let asked = json!({ "when": "stray_files", "result": listed });
+    world.scenario(&json!({ "turns": [implement, asked, asked] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(kinds(&world), ["implement", "stray_files", "stray_files"]);
+    let fork = world.hub.repo_path("bot/app");
+    let branch = ticket["branch"].as_str().unwrap();
+    let files = git(&fork, &["ls-tree", "--name-only", branch]).await;
+    assert!(files.lines().any(|f| f == "feature.txt"), "{files}");
+    assert!(!files.lines().any(|f| f == "*.txt"), "{files}");
+    check_invariants(&world);
+}
+
+/// Someone else lands the same change while the agent works: there is nothing
+/// to open a pull request for, and the ticket says so.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn stops_when_main_got_the_same_change_meanwhile() {
+    let mut world = World::new(&DEFAULT).await;
+    let main = world.hub.repo_path("me/app").display().to_string();
+    // A commit of its own, as from another pull request: with the agent's
+    // very commit, a fetch before the turn ends would hide the agent's work.
+    let land = format!(
+        "git push -q 'file://{main}' \"$(git commit-tree 'HEAD^{{tree}}' -p HEAD~1 -m Same)\":refs/heads/main"
+    );
+    let implement = json!({ "when": "implement", "files": { "feature.txt": "done\n" },
+        "summary": "Added it", "run": ["git add -A && git commit -qm feature", land] });
+    world.scenario(&json!({ "turns": [implement] }));
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    world.start();
+    let ticket = world.wait_for(number, "BLOCKED").await;
+    let reason = ticket["reason"].as_str().unwrap();
+    assert!(reason.contains("nothing is left to propose"), "{reason}");
+    assert_eq!(kinds(&world), ["implement"]);
     check_invariants(&world);
 }
 
@@ -656,6 +763,41 @@ async fn plans_a_vague_issue_before_implementing() {
     let body = &world.hub.pulls("me/app")[0].body;
     assert!(body.contains("Effort: balanced (triage)"), "{body}");
     assert!(body.contains("Planned: yes"), "{body}");
+    check_invariants(&world);
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn reviews_by_risk() {
+    // The adaptive self review (#30) weighs the change before reviewing. A
+    // dependency-manifest-only change is a middle-band change: it runs a review
+    // triage, then the review itself, at the level the triage judged.
+    let setup = Setup {
+        project: "effort:\n  triage: claude\n",
+        review_self: "adaptive",
+        // The change touches only a dependency manifest, so the check looks for
+        // that file, not the default feature.txt.
+        check: "test -f requirements.txt",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    world.scenario(&json!({ "turns": [
+        { "when": "implement", "files": { "requirements.txt": "requests==2.32.0\n" } },
+        { "when": "review_triage", "level": "balanced" },
+    ] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    // A review triage ran, then the review turn — the agent-turn sequence a
+    // middle-band change takes.
+    let kinds = kinds(&world);
+    assert!(kinds.contains(&"review_triage".to_owned()), "{kinds:?}");
+    assert!(kinds.contains(&"self_review".to_owned()), "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|k| *k == "review_triage").count(), 1);
+    // The daemon recorded the decision and the pull request shows it.
+    let log = world.log();
+    assert!(log.contains("reviewing at balanced effort"), "{log}");
+    let body = &world.hub.pulls("me/app")[0].body;
+    assert!(body.contains("Reviewed at balanced"), "{body}");
     check_invariants(&world);
 }
 
@@ -1218,6 +1360,63 @@ async fn a_refused_account_blocks_the_ticket_before_any_turn() {
     check_invariants(&world);
 }
 
+/// Start a Vertex runtime that passes readiness — `claude auth status` stays
+/// green and its application default credentials are present, so the presence
+/// check is happy — but whose turn is rejected because those credentials no
+/// longer work, and wait until the ticket is waiting for a sign-in.
+async fn cloud_credential_rejected() -> (World, u64) {
+    let setup = Setup {
+        runtime: ", env: {CLAUDE_CODE_USE_VERTEX: \"1\"}",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let adc = world.root().join("home/.config/gcloud");
+    std::fs::create_dir_all(&adc).unwrap();
+    std::fs::write(adc.join("application_default_credentials.json"), "{}").unwrap();
+    // The turn fails the way Vertex does when the credentials are rejected.
+    let rejected = json!({ "when": "implement",
+        "fail": "API Error: Could not load the default credentials. Browse to \
+                 https://cloud.google.com/docs/authentication for help." });
+    world.scenario(&json!({ "turns": [rejected] }));
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    world.start();
+    // The rejection is read as a sign-out: the ticket waits for a sign-in.
+    world
+        .until("the ticket waits for a sign-in", |w| {
+            w.log().contains("the ticket waits for it")
+        })
+        .await;
+    (world, number)
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_rejected_cloud_credential_waits_for_a_sign_in() {
+    let (world, number) = cloud_credential_rejected().await;
+    // Across several polls, with the status command still green, it keeps
+    // waiting: the presence check does not undo the sign-out, so there is no
+    // retry (no "in a row"), no second turn, and the ticket is not blocked.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let implements = world
+        .turns()
+        .iter()
+        .filter(|t| t["kind"] == "implement")
+        .count();
+    assert_eq!(implements, 1, "{:#?}", world.turns());
+    assert!(!world.log().contains("in a row"), "{}", world.log());
+    let ticket = world
+        .tickets()
+        .await
+        .into_iter()
+        .find(|t| t["number"] == number)
+        .expect("the ticket exists");
+    assert_ne!(ticket["state"], "BLOCKED", "{ticket:#?}");
+    check_invariants(&world);
+}
+
 /// What must hold after any scenario: simhub knew every call, no head has
 /// two open pull requests, and the bot never posted the same comment twice
 /// on one issue or pull request.
@@ -1341,6 +1540,10 @@ async fn reads_a_follow_up_added_to_an_answered_thread() {
     // so the test still covers reading a resolved thread.
     let threads = world.hub.resolved_threads();
     assert!(threads.contains(&format!("PRRT_{on_line}")), "{threads:?}");
+    // Both answers are in the thread: GitHub takes none on a reply.
+    let comments = world.hub.item("me/app", pr).unwrap().pr.unwrap();
+    let by_bot = |c: &&Comment| c.user == "bot" && c.in_reply_to == Some(on_line);
+    assert_eq!(comments.line_comments.iter().filter(by_bot).count(), 2);
     check_invariants(&world);
 }
 
@@ -2333,9 +2536,13 @@ async fn alice_opens_a_pull_request(world: &World, closes: Option<u64>) -> u64 {
 /// the adoption mode `mode` (none when empty). Gives back the HTTP status
 /// and the answer.
 async fn claim(world: &World, reference: &str, mode: &str) -> (u16, String) {
-    let url = format!("http://127.0.0.1:{}/api/tickets", world.port);
     let mode = Some(mode).filter(|m| !m.is_empty());
-    let body = json!({ "issue": reference, "adopt_mode": mode }).to_string();
+    claim_with(world, &json!({ "issue": reference, "adopt_mode": mode })).await
+}
+
+async fn claim_with(world: &World, body: &Value) -> (u16, String) {
+    let url = format!("http://127.0.0.1:{}/api/tickets", world.port);
+    let body = body.to_string();
     for _ in 0..40 {
         let mut curl = Command::new("curl");
         let out = curl.args(CLAIM_POST).args(["-d", &body, &url]);
@@ -3878,5 +4085,243 @@ async fn claiming_an_issue_under_analysis_finds_the_analysis() {
     assert_eq!(tickets.iter().filter(|t| t["number"] == number).count(), 1);
     assert_eq!(kinds(&world), ["analyze"]);
     assert!(world.hub.pulls("me/app").is_empty());
+    check_invariants(&world);
+}
+
+fn reviews_by_the_bot(world: &World, pr: u64) -> Vec<Comment> {
+    let pull = world.hub.item("me/app", pr).unwrap().pr.unwrap();
+    let mut reviews = pull.reviews;
+    reviews.retain(|r| r.user == "bot");
+    reviews
+}
+
+const REVIEWING: Setup = Setup {
+    project: "pr_review:\n  enabled: true\n  labels: [needs-review]\n  agents: [claude, second]\n  max_rounds: 2\n  verdict: true\n",
+    extra_agents: "  second: {driver: codex, command: \"{bin}\"}\n",
+    ..DEFAULT
+};
+
+fn reviewer(verdict: &str, review: &str) -> Value {
+    json!({ "when": "review_pr", "verdict": verdict, "review": review })
+}
+
+/// Nothing happened to `pr` besides its reviews.
+fn only_reviewed(world: &World, pr: u64) {
+    let item = world.hub.item("me/app", pr).unwrap();
+    assert_eq!(bot_comments(&item).count(), 0);
+    assert_eq!(item.labels, ["needs-review"]);
+    assert!(item.open, "a person merges it");
+    assert!(!world.hub.repo_path("bot/app").exists(), "it needs no fork");
+}
+
+/// A project whose reviewers disagree in the first round, with a pull request
+/// that asks for a review and one that does not.
+async fn labelled_and_not() -> (World, u64, u64) {
+    let world = World::new(&REVIEWING).await;
+    world.scenario(&json!({ "turns": [
+        reviewer("approve", "The design holds."),
+        reviewer("request_changes", "feature.txt:1 is wrong."),
+        reviewer("approve", "Still good."),
+        reviewer("approve", "Fixed."),
+    ] }));
+    let pr = me_opens_a_pull_request(&world).await;
+    let other = ("me/app", "me-other");
+    let files = [("other.txt", "x\n")];
+    let unlabelled = world
+        .hub
+        .open_pull("me/app", other, issue("Other", &[]), &files);
+    let unlabelled = unlabelled.await.unwrap();
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    (world, pr, unlabelled)
+}
+
+/// The second reviewer reads until the file this returns second exists, and
+/// makes the first one when it starts.
+fn hold_second_reviewer(world: &World) -> (PathBuf, PathBuf) {
+    let (started, gate) = (world.root().join("started"), world.root().join("go"));
+    let hold = format!(
+        "touch {}; while [ ! -f {} ]; do sleep 0.2; done",
+        started.display(),
+        gate.display()
+    );
+    let mut held = reviewer("approve", "Fine.");
+    held["run"] = json!([hold]);
+    let fine = || reviewer("approve", "Fine.");
+    world.scenario(&json!({ "turns": [fine(), held, fine(), fine()] }));
+    (started, gate)
+}
+
+/// The author pushes while the second reviewer still reads: the review says
+/// what it covers and stays on the commit that was read, and the next round
+/// takes the new one.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_push_during_a_review_gets_a_round_of_its_own() {
+    let mut world = World::new(&REVIEWING).await;
+    let (started, gate) = hold_second_reviewer(&world);
+    let pr = me_opens_a_pull_request(&world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    let read = head(&world, "me/app", UPSTREAM_BRANCH).await;
+    world.start();
+    world
+        .until("the second reviewer reads", |_| started.exists())
+        .await;
+    let files = [("feature.txt", "better\n")];
+    let push = world.hub.push("me/app", UPSTREAM_BRANCH, &files);
+    push.await.unwrap();
+    let pushed = head(&world, "me/app", UPSTREAM_BRANCH).await;
+    std::fs::write(&gate, "").unwrap();
+    world.wait_for(pr, "DONE").await;
+    let reviews = reviews_by_the_bot(&world, pr);
+    let said = |r: &Comment| (r.commit.clone().unwrap(), r.state.clone().unwrap());
+    let said: Vec<_> = reviews.iter().map(said).collect();
+    assert_eq!(
+        said,
+        [(read, "COMMENTED".into()), (pushed, "APPROVED".into())]
+    );
+    assert!(reviews[0].body.contains("Newer commits"));
+    only_reviewed(&world, pr);
+    check_invariants(&world);
+}
+
+/// A pull request has one ticket at a time: an issue's ticket does not take
+/// over the one under review, and a review is not claimed of one that an
+/// issue's ticket works on.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_pull_request_is_reviewed_or_worked_on_but_never_both() {
+    let setup = Setup {
+        project: "pr_review: {max_rounds: unlimited}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let number = plain_issue(&world);
+    let pr = alice_opens_a_pull_request(&world, Some(number)).await;
+    world.start();
+    let review = json!({ "issue": format!("me/app#{pr}"), "review": true });
+    let (status, answer) = claim_with(&world, &review).await;
+    assert!(status < 300, "{status}: {answer}");
+    world.wait_for(pr, "AWAITING_REVIEW").await;
+    let issue = format!("me/app#{number}");
+    claimed(&world, &issue, "takeover").await;
+    let blocked = world.wait_for(number, "BLOCKED").await;
+    let reason = blocked["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains(&format!("reviews PR #{pr}")), "{reason}");
+    let tickets = world.tickets().await;
+    let reviewing = tickets.iter().find(|t| t["goal"] == "review").unwrap();
+    for (ticket, action) in [(reviewing, "cancel"), (&blocked, "unblock")] {
+        let path = format!("/api/tickets/{}/{action}", ticket["id"]);
+        let (status, answer) = call(&world, "POST", &path, &json!({})).await;
+        assert!(status < 300, "{action}: {status}: {answer}");
+    }
+    // The issue's ticket has a pull request of its own now, and a claim of its
+    // review adds no ticket.
+    let done = world.wait_for(number, "AWAITING_REVIEW").await;
+    let own = json!({ "issue": format!("me/app#{}", done["pr_number"]), "review": true });
+    claim_with(&world, &own).await;
+    assert_eq!(reviews_by_the_bot(&world, pr).len(), 1);
+    assert_eq!(world.tickets().await.len(), 2);
+    check_invariants(&world);
+}
+
+/// The built-in reviewer: a labelled pull request gets a review from every
+/// reviewer and one verdict, then another round after a push, across a
+/// restart, and nothing else happens to it.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn reviews_a_labelled_pull_request_in_two_rounds() {
+    let (mut world, pr, unlabelled) = labelled_and_not().await;
+    world.start();
+    world.wait_for(pr, "AWAITING_REVIEW").await;
+    let first = reviews_by_the_bot(&world, pr).remove(0);
+    assert_eq!(first.state.as_deref(), Some("CHANGES_REQUESTED"));
+    assert!(first.body.contains("The design holds."));
+    assert!(first.body.contains("feature.txt:1 is wrong."));
+
+    world.kill().await;
+    let (branch, files) = (UPSTREAM_BRANCH, [("feature.txt", "right\n")]);
+    world.hub.push("me/app", branch, &files).await.unwrap();
+    let pushed = head(&world, "me/app", branch).await;
+    world.start();
+    let ticket = world.wait_for(pr, "DONE").await;
+    assert_eq!(ticket["goal"], "review");
+    let reviews = reviews_by_the_bot(&world, pr);
+    assert_eq!(reviews.len(), 2, "{reviews:#?}");
+    assert_eq!(reviews[1].state.as_deref(), Some("APPROVED"));
+    assert_eq!(kinds(&world), ["review_pr"; 4]);
+    assert_eq!(head(&world, "me/app", branch).await, pushed);
+    only_reviewed(&world, pr);
+    assert!(reviews_by_the_bot(&world, unlabelled).is_empty());
+    assert_eq!(world.tickets().await.len(), 1);
+    check_invariants(&world);
+}
+
+fn system_step(id: &str, action: &str, agent: &str) -> Value {
+    json!({"id": id, "name": id, "kind": "system", "action": action, "agent": agent})
+}
+
+/// Give the pull request label to a workflow with a reviewer for each step and
+/// a person's approval before the post, and leave the default to the built-in.
+async fn map_gated_review(world: &World) {
+    let nodes = vec![
+        system_step("design", "review", "claude"),
+        system_step("security", "review", "second"),
+        json!({"id": "approve", "name": "approve", "kind": "human", "request": "approval", "prompt": "Post it?"}),
+        system_step("post", "post_review", ""),
+    ];
+    publish_line(world, nodes).await;
+    let path = "/api/projects/workflows";
+    let (_, mapped) = call(world, "GET", &format!("{path}?repo=me/app"), &Value::Null).await;
+    let id = &mapped[0]["workflow_id"];
+    let mapping =
+        json!({"repo": "me/app", "mappings": [{"label": "needs-review", "workflow_id": id}]});
+    let (status, mapped) = call(world, "PUT", path, &mapping).await;
+    assert_eq!(status, 200, "{mapped}");
+}
+
+/// Wait until the ticket of `pr` stops for an approval, and give it.
+async fn approve_review(world: &World, pr: u64) {
+    world.wait_for(pr, "BLOCKED").await;
+    assert!(reviews_by_the_bot(world, pr).is_empty());
+    let approval = open_approval(world).await;
+    let path = format!("/api/interventions/{}/answer", approval["id"]);
+    let (status, answered) = call(world, "POST", &path, &json!({"approved": true})).await;
+    assert_eq!(status, 200, "{answered}");
+}
+
+/// A label picks the project's own review workflow: its two steps, each with a
+/// reviewer of its own, read one commit across a push and a restart, and what
+/// they wrote goes out as one review once a person approves it.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_project_reviews_with_a_workflow_of_its_own() {
+    let mut world = World::new(&REVIEWING).await;
+    let (started, gate) = hold_second_reviewer(&world);
+    world.start();
+    map_gated_review(&world).await;
+    let pr = me_opens_a_pull_request(&world).await;
+    let read = head(&world, "me/app", UPSTREAM_BRANCH).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    world
+        .until("the second step's reviewer reads", |_| started.exists())
+        .await;
+    world.kill().await;
+    let files = [("feature.txt", "better\n")];
+    let push = world.hub.push("me/app", UPSTREAM_BRANCH, &files);
+    push.await.unwrap();
+    std::fs::write(&gate, "").unwrap();
+    world.start();
+    approve_review(&world, pr).await;
+    world.wait_for(pr, "DONE").await;
+    let item = world.hub.item("me/app", pr).unwrap();
+    assert_eq!(bot_comments(&item).count(), 0, "it says nothing before");
+    let reviews = reviews_by_the_bot(&world, pr);
+    assert_eq!(reviews.len(), 1, "{reviews:#?}");
+    assert_eq!(reviews[0].commit.as_deref(), Some(read.as_str()));
+    for name in ["## claude", "## second", "Newer commits"] {
+        assert!(reviews[0].body.contains(name), "{}", reviews[0].body);
+    }
+    // The first step's reviewer took no second turn.
+    assert_eq!(kinds(&world), ["review_pr"; 3]);
     check_invariants(&world);
 }

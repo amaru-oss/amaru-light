@@ -261,6 +261,7 @@ impl Simhub {
         r.items.push(Item {
             number,
             open: true,
+            created_at: model::now(),
             pr: Some(Pr {
                 head_repo: head_repo.into(),
                 head_ref: head_ref.into(),

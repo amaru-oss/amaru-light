@@ -4,6 +4,7 @@ import {
   cleaned,
   isSpan,
   newProject,
+  noPrReview,
   settingsProblem,
   sourceOf,
   withSource,
@@ -87,6 +88,10 @@ describe('project settings', () => {
     expect(changedSections(p, p)).toEqual([])
     const next = { ...p, base_branch: 'dev', review: { ...p.review, respond: false } }
     expect(changedSections(p, next)).toEqual(['repository', 'review'])
+    // A project without the section reviews none: turning it on and off is no change.
+    expect(changedSections(p, { ...p, pr_review: noPrReview })).toEqual([])
+    const reviews = { ...p, pr_review: { ...noPrReview, enabled: true } }
+    expect(changedSections(p, reviews)).toEqual(['pr_review'])
     const kept = { ...p, delete_merged_branches: false }
     expect(changedSections(p, kept)).toEqual(['repository'])
   })

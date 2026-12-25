@@ -3,6 +3,7 @@
 //! model before Amaru Light gives it to an agent.
 
 pub mod classify;
+pub mod cli;
 pub mod config;
 pub mod download;
 #[cfg(feature = "stand-in")]

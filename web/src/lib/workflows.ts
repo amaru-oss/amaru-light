@@ -74,7 +74,21 @@ export const SYSTEM_LABEL: Record<SystemAction, string> = {
   await_review: 'Await review',
   address_review: 'Address review',
   post_analysis: 'Post analysis',
+  review: 'Review pull request',
+  post_review: 'Post review',
 }
+
+/** What a workflow that reviews pull requests may do. */
+const REVIEW_ACTIONS: readonly SystemAction[] = ['review', 'post_review', 'await_review']
+
+/** Whether the workflow reviews a pull request: it then does nothing else. */
+const reviews = (graph: Graph) =>
+  graph.nodes.some(
+    (n) => n.kind === 'system' && (n.action === 'review' || n.action === 'post_review'),
+  )
+
+const reviewKeepsTo = (n: WorkflowNode) =>
+  n.kind === 'system' ? REVIEW_ACTIONS.includes(n.action) : n.kind !== 'agent'
 
 export const EDGE_LABEL: Record<EdgeOn, string> = {
   completed: 'Completed',
@@ -313,10 +327,14 @@ export function withContract(node: SystemNode, contract: ImplementContract): Sys
   return texts.some((t) => t.trim()) ? { ...rest, contract } : rest
 }
 
-/** A system step with another action. Only an implement step has boundaries of its own. */
+/**
+ * A system step with another action. Only an implement step has boundaries of
+ * its own, and only a review step a reviewer.
+ */
 export function withAction(node: SystemNode, action: SystemAction): SystemNode {
-  const { contract, ...rest } = node
-  return action === 'implement' && contract ? { ...rest, action, contract } : { ...rest, action }
+  const { contract, agent, ...rest } = node
+  if (action === 'implement' && contract) return { ...rest, action, contract }
+  return action === 'review' && agent ? { ...rest, action, agent } : { ...rest, action }
 }
 
 /** The outcome a new connection from a node follows: the first one free. */
@@ -341,7 +359,10 @@ export function quickIssues(graph: Graph): Issue[] {
   if (graph.nodes.length === 0)
     return [{ node: null, edge: null, message: 'The workflow has no steps.' }]
   const seen = new Set<string>()
+  const reviewing = reviews(graph)
   for (const n of graph.nodes) {
+    if (reviewing && !reviewKeepsTo(n))
+      node(n.id, 'A workflow that reviews pull requests cannot have this step.')
     if (!ID.test(n.id)) node(n.id, 'A step id uses letters, digits, - and _.')
     else if (seen.has(n.id)) node(n.id, `Two steps have the id ${n.id}.`)
     seen.add(n.id)
@@ -412,6 +433,8 @@ export function conditionPaths(graph: Pick<Graph, 'nodes'>): string[] {
     }
     if (n.kind === 'system' && n.action === 'run_checks') paths.push(`${n.id}.passed`)
     if (n.kind === 'system' && n.action === 'await_review') paths.push(`${n.id}.result`)
+    if (n.kind === 'system' && n.action === 'post_review')
+      paths.push(`${n.id}.verdict`, `${n.id}.round`, `${n.id}.more`)
   }
   return paths
 }

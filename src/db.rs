@@ -207,6 +207,14 @@ pub struct NewIssue<'a> {
     pub origin: Origin,
 }
 
+/// A pull request to review ([`Store::claim_review`]).
+#[derive(Clone, Debug)]
+pub struct NewReviewTicket<'a> {
+    pub repo: &'a str,
+    pub pull: &'a crate::forge::Pull,
+    pub origin: Origin,
+}
+
 /// The fields needed to adopt a pull request as a ticket.
 pub struct AdoptPr {
     pub repo: String,
@@ -306,9 +314,9 @@ impl std::fmt::Display for Conflict {
 impl std::error::Error for Conflict {}
 
 /// Write the ticket's row if it is still at the version the ticket was
-/// read at, moving it to the next version. A ticket that is not cancelled
-/// any more, because a person retried or guided it, holds its issue no longer
-/// (see [`Store::cancel`]).
+/// read at, moving it to the next version. A ticket that works again,
+/// because a person retried or guided it, holds its issue no longer (see
+/// [`Store::hold`]).
 fn write_ticket(c: &Connection, ticket: &Ticket) -> Result<()> {
     let data = serde_json::to_string(ticket)?;
     let changed = update_ticket_row(c, ticket, &data)?;
@@ -324,7 +332,7 @@ fn write_ticket(c: &Connection, ticket: &Ticket) -> Result<()> {
 fn update_ticket_row(c: &Connection, ticket: &Ticket, data: &str) -> Result<usize> {
     match c.execute(
         "UPDATE tickets SET state = ?1, data = ?2, updated_at = ?3, version = version + 1,
-         held = held AND ?1 = ?6
+         held = held AND ?1 IN (?6, ?7)
          WHERE id = ?4 AND version = ?5",
         params![
             ticket.state.as_str(),
@@ -332,7 +340,8 @@ fn update_ticket_row(c: &Connection, ticket: &Ticket, data: &str) -> Result<usiz
             now(),
             ticket.id,
             ticket.version,
-            State::Cancelled.as_str()
+            State::Cancelled.as_str(),
+            State::Done.as_str()
         ],
     ) {
         Ok(changed) => Ok(changed),
@@ -551,6 +560,54 @@ impl Store {
         Ok(self.insert(&mut ticket, &claimed)?.then_some(ticket))
     }
 
+    /// The unfinished ticket that has pull request `pr` of `repo`, whatever its
+    /// own number names: it opened it, adopted it or reviews it. Not ticket
+    /// `but`.
+    pub fn pull_owner(&self, repo: &str, pr: u64, but: i64) -> Result<Option<Ticket>> {
+        let sql = format!(
+            "SELECT data, version FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND json_extract(data, '$.pr_number') = ?2 AND id <> ?3
+             AND state NOT IN ({}) ORDER BY id LIMIT 1",
+            terminal_states()
+        );
+        let row: Option<(String, i64)> = self.with(|c| {
+            let read = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+            Ok(c.query_row(&sql, params![repo, pr, but], read).optional()?)
+        })?;
+        row.map(|(data, version)| decode(&data, version))
+            .transpose()
+    }
+
+    /// Queue the review of a pull request, unless an unfinished ticket has it
+    /// already ([`Store::pull_owner`]). Checked in the transaction that adds the
+    /// ticket, as the adoption of one is, so that only one of the two wins.
+    pub fn claim_review(&self, new: &NewReviewTicket) -> Result<Option<Ticket>> {
+        let has_one = || Ok(self.pull_owner(new.repo, new.pull.number, 0)?.is_some());
+        // Most often it has, and a read is enough to know.
+        let has: Result<bool> = has_one();
+        if has? {
+            return Ok(None);
+        }
+        self.together(|| {
+            if has_one()? {
+                return Ok(None);
+            }
+            self.insert_review(new)
+        })
+    }
+
+    fn insert_review(&self, new: &NewReviewTicket) -> Result<Option<Ticket>> {
+        let (repo, pull) = (new.repo.to_owned(), new.pull);
+        let mut ticket = Ticket::new(0, repo, pull.number, pull.title.clone(), new.origin);
+        ticket.kind = Kind::PullRequest;
+        ticket.data = crate::ticket::TicketData::Review;
+        ticket.pr_number = Some(pull.number);
+        let claimed = serde_json::json!({
+            "origin": new.origin, "goal": Goal::Review.as_str(), "pr": pull.number,
+        });
+        Ok(self.insert(&mut ticket, &claimed)?.then_some(ticket))
+    }
+
     /// Queue an issue of the given kind and goal, keeping its Jira key, unless
     /// an unfinished ticket for it already exists, whatever its goal.
     /// `--analyze` passes `Goal::Analyze` so the ticket is created with its
@@ -662,16 +719,23 @@ impl Store {
         ticket.state = State::Cancelled;
         let note = Note::of("CANCELLED", payload);
         self.save_with(ticket, Some(&note), |t| {
-            self.with(|c| {
-                c.execute("UPDATE tickets SET held = 1 WHERE id = ?1", [t.id])?;
-                Ok(())
-            })?;
+            self.hold(t.id)?;
             also(t)
         })
     }
 
-    /// Whether the item's latest ticket is one the operator cancelled, and
-    /// the item is still held. An unsettled ticket matches any kind, as in
+    /// Hold the item of a finished ticket, which the operator cancelled or
+    /// whose pull request merged: the intake does not claim it again only
+    /// because it is still listed.
+    pub fn hold(&self, id: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE tickets SET held = 1 WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+
+    /// Whether the item's latest ticket is one that holds it (see
+    /// [`Store::hold`]). An unsettled ticket matches any kind, as in
     /// [`Store::open_ticket`].
     pub fn is_held(&self, repo: &str, kind: &Kind, number: u64) -> Result<bool> {
         self.with(|c| {
@@ -688,7 +752,7 @@ impl Store {
         })
     }
 
-    /// The cancelled tickets that hold an item of this kind in `repo`: the
+    /// The finished tickets that hold an item of this kind in `repo`: the
     /// latest ticket of each, as in [`Store::is_held`].
     pub fn held(&self, repo: &str, kind: &Kind) -> Result<Vec<Ticket>> {
         let rows: Vec<(String, i64)> = self.with(|c| {
@@ -707,7 +771,7 @@ impl Store {
         rows.iter().map(|(d, v)| decode(d, *v)).collect()
     }
 
-    /// Stop holding the item of a cancelled ticket: the intake may claim it
+    /// Stop holding the item of a finished ticket: the intake may claim it
     /// when it is listed again. The ticket itself does not change, so its
     /// version stays.
     pub fn release_held(&self, id: i64) -> Result<()> {

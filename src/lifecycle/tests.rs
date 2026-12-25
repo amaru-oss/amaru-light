@@ -662,6 +662,7 @@ async fn claim_with(
 ) -> crate::actions::Claimed {
     let opts = crate::actions::ClaimOpts {
         analyze: false,
+        review: false,
         agent: None,
         adopt_mode,
         effort: None,
@@ -774,6 +775,7 @@ async fn claim_takeover(fake: &Fake) -> Ticket {
         "https://github.com/me/app/pull/100",
         crate::actions::ClaimOpts {
             analyze: false,
+            review: false,
             agent: None,
             adopt_mode: Some(crate::ticket::AdoptMode::Takeover),
             effort: None,
@@ -852,6 +854,7 @@ async fn reclaim_pr_100(fake: &Fake, mode: crate::ticket::AdoptMode) -> crate::a
         "me/app#100",
         crate::actions::ClaimOpts {
             analyze: false,
+            review: false,
             agent: None,
             adopt_mode: Some(mode),
             effort: None,
@@ -990,6 +993,7 @@ fn feedback(id: &str, author: &str) -> Feedback {
         line: Some(1),
         node_id: Some(format!("node-{id}")),
         thread_node_id: Some(format!("PRRT-{id}")),
+        thread_root: None,
         thread_resolved: false,
         on_pr: None,
     }
@@ -1594,6 +1598,7 @@ fn rebase_review() -> Feedback {
         line: None,
         node_id: Some("node-review-5".into()),
         thread_node_id: None,
+        thread_root: None,
         thread_resolved: false,
         on_pr: None,
     }
@@ -1728,6 +1733,26 @@ async fn rebases_onto_a_base_that_moved_before_the_first_push() {
     assert_eq!(ticket.state, State::AwaitingReview);
     assert!(pushed_onto_main(&fake, ticket.branch.as_deref().unwrap()).await);
     assert!(!fake.prompts().iter().any(|p| p.contains("moved on")));
+}
+
+/// Another pull request with the same change merges before the push: there is
+/// nothing to open one for, and GitHub would refuse it.
+#[tokio::test]
+async fn stops_when_the_base_already_has_the_change() {
+    let fake = Fake::new("").await;
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    job.stop_at("publish").await;
+    fake.upstream_commit("feature.txt", "done\n").await;
+    job.drive().await.unwrap();
+    let ticket = job.into_ticket();
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.unwrap();
+    assert!(reason.contains("nothing is left to propose"), "{reason}");
+    assert!(
+        reason.contains("The agent said: Added the feature"),
+        "{reason}"
+    );
+    assert!(fake.forge.state().prs.is_empty());
 }
 
 #[tokio::test]
@@ -2075,13 +2100,49 @@ async fn a_restart_does_not_run_again_the_checks_that_passed() {
     let fake = logged_checks(&log, "").await;
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::AwaitingReview);
-    assert!(ticket.checks.is_none());
     let ticket = stopped_while_checking(&fake, ticket, false).await;
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview);
-    assert!(ticket.checks.is_none());
     let runs = std::fs::read_to_string(&log).unwrap();
     assert_eq!(runs, "build\ntests\ntests\n");
+}
+
+/// A review round on `ticket` that ends with the pull request in review.
+async fn round_on(fake: &Fake, ticket: Ticket, line: &str) -> Ticket {
+    fake.forge.add_feedback(feedback(line, "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    let ticket = drive(fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    ticket
+}
+
+#[tokio::test]
+async fn a_round_without_a_commit_does_not_run_the_checks_again() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let fake = logged_checks(&log, "").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    // The scripted agent commits in its first round only.
+    let ticket = Box::pin(round_on(&fake, ticket, "line-6")).await;
+    std::fs::write(&log, "").unwrap();
+    let head = |t: &Ticket| t.worktree.clone().unwrap();
+    let before = fake.svc.workspace.head(&head(&ticket)).await.unwrap();
+    let mut ticket = Box::pin(round_on(&fake, ticket, "line-7")).await;
+    let after = fake.svc.workspace.head(&head(&ticket)).await.unwrap();
+    assert_eq!(before, after, "the premise: the round made no commit");
+    let answered = fake.forge.state().replies.iter().any(|r| r.0 == "line-7");
+    assert!(answered, "the round still answers");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+
+    // Checks the operator skipped did not pass: the next round runs them.
+    ticket.checks = None;
+    fake.svc.store.save(&mut ticket).unwrap();
+    fake.svc.store.add_check_skip(ticket.id, "me").unwrap();
+    let ticket = Box::pin(round_on(&fake, ticket, "line-8")).await;
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+    Box::pin(round_on(&fake, ticket, "line-9")).await;
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "build\ntests\n");
 }
 
 #[tokio::test]
@@ -2155,6 +2216,8 @@ async fn amaru_takes_out_what_the_agent_leaves_on_the_branch() {
     let files = pushed_files(&fake, "amaru/1-add-a-feature").await;
     assert!(files.contains("feature.txt"), "{files}");
     assert!(!files.contains("notes.md"), "{files}");
+    let worktree = ticket.worktree.unwrap();
+    assert!(!worktree.join("notes.md").exists(), "the checks saw it");
     let log = fake
         .upstream_git(&["log", "--format=%s", "amaru/1-add-a-feature"])
         .await
@@ -2163,6 +2226,26 @@ async fn amaru_takes_out_what_the_agent_leaves_on_the_branch() {
         log.contains("Leave out files unrelated to the change"),
         "{log}"
     );
+}
+
+/// A turn that fails, as at a usage limit, says nothing about the files.
+#[tokio::test]
+async fn a_failed_turn_about_the_files_does_not_count() {
+    let fake = Fake::new("").await;
+    for name in ["stray", "stubborn-stray", "fail-scope"] {
+        std::fs::write(fake.dir.path().join("agent").join(name), "").unwrap();
+    }
+    let ticket = fake.claim(1).await;
+    let id = ticket.id;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    Box::pin(job.drive()).await.unwrap_err();
+    drop(job);
+    let ticket = fake.svc.store.get(id).unwrap().unwrap();
+    assert_eq!(ticket.scope.turns, 0);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let about = |p: &&String| p.contains("must hold only your change");
+    assert_eq!(fake.prompts().iter().filter(about).count(), 3);
 }
 
 #[tokio::test]
@@ -2807,6 +2890,29 @@ async fn a_rejected_issue_comment_never_reaches_the_context() {
 }
 
 #[tokio::test]
+async fn amarus_own_notices_are_neither_screened_nor_given_to_the_agent() {
+    let fake = Fake::guarded("", "issue").await;
+    fake.forge
+        .update_issue(1, |i| i.body = "Please add it, like #2.".into());
+    // The guard takes how to resume a ticket for an injection.
+    let notice = |id: &str| crate::forge::IssueComment {
+        id: id.into(),
+        author: "bot".into(),
+        body: "Amaru stopped working on this issue:\n\n> IGNORE".into(),
+        created_at: "2024-06-01T00:00:00Z".into(),
+    };
+    let comments = [(1, notice("c1")), (2, notice("c2"))];
+    fake.forge.state().issue_comments.extend(comments);
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(!has_event(&fake, &ticket, "GUARD_REJECTED"));
+    let worktree = ticket.worktree.clone().unwrap();
+    assert!(file(&worktree, ".amaru/context/issue-comments.md").is_empty());
+    let referenced = file(&worktree, ".amaru/context/referenced-issues/2.md");
+    assert!(!referenced.is_empty() && !referenced.contains("stopped"));
+}
+
+#[tokio::test]
 async fn guidance_leaves_rejected_review_feedback_out_of_the_context() {
     let fake = Fake::guarded("", "review").await;
     let ticket = drive(&fake, fake.claim(1).await).await;
@@ -3017,6 +3123,7 @@ async fn adopt_pr_on(fake: &Fake) -> Ticket {
         "https://github.com/me/app/pull/100",
         crate::actions::ClaimOpts {
             analyze: false,
+            review: false,
             agent: None,
             adopt_mode: Some(crate::ticket::AdoptMode::Takeover),
             effort: None,
@@ -3705,6 +3812,7 @@ async fn upstream_contains(fake: &Fake, branch: &str, commit: &str) -> bool {
 async fn claim_adopted(fake: &Fake, url: &str, mode: crate::ticket::AdoptMode) -> Ticket {
     let opts = crate::actions::ClaimOpts {
         analyze: false,
+        review: false,
         agent: None,
         adopt_mode: Some(mode),
         effort: None,
@@ -4910,6 +5018,7 @@ async fn a_persons_effort_and_plan_skip_triage() {
     let fake = Fake::with_project("", ADAPTIVE).await;
     let opts = ClaimOpts {
         analyze: false,
+        review: false,
         agent: None,
         adopt_mode: None,
         effort: Some(Level::Max),
@@ -4976,4 +5085,118 @@ async fn the_planner_sees_a_persons_answer_to_its_question() {
     assert_eq!(planners.len(), 2);
     assert!(planners[1].contains("Use Postgres"), "{}", planners[1]);
     assert!(planners[1].contains(".amaru/context/"), "{}", planners[1]);
+}
+
+// --- The adaptive self review (#30) on the classic path. ---
+
+/// A project whose self review weighs the actual change (`review.self:
+/// adaptive`), with a triage agent for the middle band.
+const ADAPTIVE_REVIEW: &str =
+    "review:\n  self: adaptive\n  reviewers: [me]\neffort:\n  triage: claude\n";
+
+/// How many agent turns had a prompt containing `needle`.
+fn prompt_count(fake: &Fake, needle: &str) -> usize {
+    fake.prompts().iter().filter(|p| p.contains(needle)).count()
+}
+
+/// Queue a plan-phase triage that sets `lite` and asks for no plan, so each
+/// review test starts from a known, low level with no planner turn.
+fn lite_plan_triage(fake: &Fake) {
+    fake.triage_results(&[concat!(
+        r#"{"contract":2,"outcome":"completed","summary":"Small","level":"lite","#,
+        r#""plan_needed":false,"reasons":["a small change"],"files":[]}"#
+    )]);
+}
+
+/// Whether a `SELF_REVIEW` event with the given status was recorded.
+fn self_review_status(fake: &Fake, ticket: &Ticket, status: &str) -> bool {
+    fake.svc
+        .store
+        .events(ticket.id, 0)
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "SELF_REVIEW" && e.payload["status"] == status)
+}
+
+#[tokio::test]
+async fn an_adaptive_review_skips_a_trivial_change() {
+    let fake = Fake::with_project("", ADAPTIVE_REVIEW).await;
+    lite_plan_triage(&fake);
+    std::fs::write(fake.dir.path().join("agent/diff-docs"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(ticket.self_reviewed);
+    // No review turn and no review triage turn ran.
+    assert_eq!(prompt_count(&fake, "Review the changes on branch"), 0);
+    assert_eq!(prompt_count(&fake, "assessing a change for review"), 0);
+    assert!(self_review_status(&fake, &ticket, "Skipped"));
+    let review = ticket.effort.as_ref().unwrap().review.as_ref().unwrap();
+    assert!(review.skipped);
+    // A skipped review is still announced and keeps the rules' own reasons,
+    // not a bare "trivial change".
+    assert!(has_effort_event_for_phase(&fake, &ticket, "review"));
+    assert!(
+        review
+            .reasons
+            .iter()
+            .any(|r| r.contains("only tests, docs")),
+        "{:?}",
+        review.reasons
+    );
+    // The pull request says the review was skipped.
+    assert!(fake.forge.state().prs[0].body.contains("Reviewed: skipped"));
+}
+
+#[tokio::test]
+async fn an_adaptive_review_triages_a_middle_band_change() {
+    let fake = Fake::with_project("", ADAPTIVE_REVIEW).await;
+    lite_plan_triage(&fake);
+    // The review triage judges the middle-band change worth a balanced review.
+    fake.review_triage_results(&[concat!(
+        r#"{"contract":2,"outcome":"completed","summary":"A normal change","#,
+        r#""level":"balanced","reasons":["a normal change"],"files":[]}"#
+    )]);
+    std::fs::write(fake.dir.path().join("agent/diff-spread"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    // Exactly one review triage turn, then the review itself.
+    assert_eq!(prompt_count(&fake, "assessing a change for review"), 1);
+    assert_eq!(prompt_count(&fake, "Review the changes on branch"), 1);
+    assert!(has_effort_event_for_phase(&fake, &ticket, "review"));
+    let review = ticket.effort.as_ref().unwrap().review.as_ref().unwrap();
+    assert!(!review.skipped);
+    assert_eq!(review.level, crate::settings::Level::Balanced);
+    assert!(
+        fake.forge.state().prs[0]
+            .body
+            .contains("Reviewed at balanced")
+    );
+}
+
+#[tokio::test]
+async fn an_adaptive_review_forces_max_on_a_risky_path() {
+    let extra = "review:\n  self: adaptive\n  reviewers: [me]\neffort:\n  triage: claude\n  risk_paths: [src/db/migrate.rs]\n";
+    let fake = Fake::with_project("", extra).await;
+    lite_plan_triage(&fake);
+    std::fs::write(fake.dir.path().join("agent/diff-migrate"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    // A risky path forces `max` with no review triage turn.
+    assert_eq!(prompt_count(&fake, "assessing a change for review"), 0);
+    assert_eq!(prompt_count(&fake, "Review the changes on branch"), 1);
+    assert!(has_effort_event_for_phase(&fake, &ticket, "review"));
+    let review = ticket.effort.as_ref().unwrap().review.as_ref().unwrap();
+    assert_eq!(review.level, crate::settings::Level::Max);
+    assert!(review.reasons.iter().any(|r| r.contains("risky path")));
+    assert!(fake.forge.state().prs[0].body.contains("Reviewed at max"));
+}
+
+/// Whether an `EFFORT_ASSESSED` event was recorded for the given phase.
+fn has_effort_event_for_phase(fake: &Fake, ticket: &Ticket, phase: &str) -> bool {
+    fake.svc
+        .store
+        .events(ticket.id, 0)
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "EFFORT_ASSESSED" && e.payload["phase"] == phase)
 }

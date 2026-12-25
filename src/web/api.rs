@@ -266,6 +266,7 @@ async fn info(State(web): State<Web>) -> Json<Value> {
     let projects: Vec<Value> = settings.projects.iter().map(|p| project(&web, p)).collect();
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "revision": crate::REVISION,
         "poll_interval_seconds": settings.daemon.poll_interval.0.as_secs(),
         "max_parallel": settings.daemon.max_parallel,
         "bot_login": settings.daemon.bot_login,
@@ -363,6 +364,9 @@ struct ClaimBody {
     /// Analyze the issue and comment on it instead of implementing it.
     #[serde(default)]
     analyze: bool,
+    /// Review the pull request instead of adopting it.
+    #[serde(default)]
+    review: bool,
     /// The agent to work on it instead of the project's default.
     #[serde(default)]
     agent: Option<String>,
@@ -380,6 +384,7 @@ struct ClaimBody {
 async fn claim(State(web): State<Web>, Json(body): Json<ClaimBody>) -> Response {
     let opts = actions::ClaimOpts {
         analyze: body.analyze,
+        review: body.review,
         agent: body.agent.as_deref().filter(|a| !a.is_empty()),
         adopt_mode: body.adopt_mode,
         effort: body.effort,

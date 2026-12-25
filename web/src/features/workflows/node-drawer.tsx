@@ -19,16 +19,13 @@ import { FieldList } from './field-list'
 import { ChoiceField, LinesField, NumberField, Row, TextField } from './form-bits'
 import { KIND_ICON } from './step-node'
 
+const SYSTEM_ACTIONS = Object.keys(SYSTEM_LABEL) as SystemAction[]
+
 interface Props<N extends WorkflowNode = WorkflowNode> {
   node: N
   onChange: (node: N) => void
   readOnly: boolean
 }
-
-const SYSTEM_ACTIONS = (Object.keys(SYSTEM_LABEL) as SystemAction[]).map((value) => ({
-  value,
-  label: SYSTEM_LABEL[value],
-}))
 
 function ContractTab({ node, onChange, readOnly }: Props<AgentNode>) {
   const contract = node.contract ?? {}
@@ -258,12 +255,29 @@ function KindFields(props: Props & { agents: AgentOption[]; edges: WorkflowEdge[
           <ChoiceField
             label="Action"
             value={node.action}
-            options={SYSTEM_ACTIONS}
+            options={SYSTEM_ACTIONS.map((value) => ({ value, label: SYSTEM_LABEL[value] }))}
             onChange={(action) => onChange(withAction(node, action))}
             disabled={readOnly}
           />
           {node.action === 'implement' ? (
             <ImplementFields node={node} onChange={onChange} readOnly={readOnly} />
+          ) : null}
+          {node.action === 'review' ? (
+            <Row
+              label="Reviewer"
+              id="node-reviewer"
+              hint="Choose a profile to review in its role; create one on the role's page, under Agents. For several roles, add a review step for each before the post, or list them in the project's settings."
+            >
+              <AgentSelect
+                id="node-reviewer"
+                options={props.agents}
+                value={node.agent ?? ''}
+                onChange={(agent) => onChange({ ...node, agent })}
+                label="Reviewer of the step"
+                defaultLabel="The project's reviewers"
+                disabled={readOnly}
+              />
+            </Row>
           ) : null}
           <NumberField
             label="Visits"

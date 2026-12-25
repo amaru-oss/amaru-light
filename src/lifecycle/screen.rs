@@ -3,7 +3,7 @@
 
 use super::{Job, blocked};
 use crate::{
-    forge::{Feedback, FeedbackKind, Issue},
+    forge::{Feedback, FeedbackKind, Issue, notice},
     guard::{Guard, Verdict, fingerprint},
     settings::{GuardInput, GuardOnError},
 };
@@ -179,7 +179,8 @@ impl Job<'_> {
     /// comments, on every turn; otherwise after a human unblocked the
     /// ticket the guard stopped, maybe after editing the issue.
     pub(super) async fn screen_issue(&mut self, issue: &Issue) -> Result<()> {
-        let refresh = self.ticket.key.is_some() || !self.ticket.guard_allowed.is_empty();
+        let refresh =
+            self.ticket.subject().body_has_comments() || !self.ticket.guard_allowed.is_empty();
         let now = format!("{}\n\n{}", issue.title, issue.body);
         if self.svc.settings.daemon.guard.checks(GuardInput::Issue) {
             let text = format!("{}\n\n{}", self.ticket.title, self.ticket.body);
@@ -245,8 +246,8 @@ impl Job<'_> {
             self.ticket.handled_feedback.push(item.id.clone());
             self.save()?;
             let note = format!(
-                "Amaru did not act on this feedback: {}. \
-                 A maintainer can restate it in a new comment.",
+                "{}: {}. A maintainer can restate it in a new comment.",
+                notice::REJECTED,
                 rejection.reason
             );
             let repo = self.ticket.repo.clone();

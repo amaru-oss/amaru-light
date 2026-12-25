@@ -2,7 +2,8 @@
 //! stops a version from being published.
 
 use super::model::{
-    AgentStep, EdgeOn, Field, FieldType, Graph, Node, NodeKind, SystemAction, says_nothing,
+    AgentStep, EdgeOn, Field, FieldType, Graph, Node, NodeKind, REVIEW_ACTIONS, SystemAction,
+    SystemStep, says_nothing,
 };
 use cel::common::ast::{EntryExpr, Expr, IdedEntryExpr, IdedExpr, LiteralValue};
 use serde::{Deserialize, Serialize};
@@ -71,6 +72,7 @@ pub fn validate(graph: &Graph, agent_known: &dyn Fn(&str) -> bool) -> Vec<Issue>
     issues.extend(cycles(graph));
     issues.extend(forks(graph));
     issues.extend(conditions(graph));
+    issues.extend(reviews(graph));
     issues.extend(cel_node_ids(graph));
     issues
 }
@@ -138,17 +140,29 @@ fn node_fields(node: &Node, agent_known: &dyn Fn(&str) -> bool) -> Vec<Issue> {
             }
             messages.extend(fields(&h.fields, "field"));
         }
-        NodeKind::System(s)
-            if s.action != SystemAction::Implement && !says_nothing(&s.contract) =>
-        {
-            messages.push("Only an implement step has a scope, constraints and criteria.".into());
-        }
+        NodeKind::System(s) => messages.extend(system_fields(s, agent_known)),
         _ => {}
     }
     messages
         .into_iter()
         .map(|m| Issue::node(&node.id, m))
         .collect()
+}
+
+fn system_fields(s: &SystemStep, agent_known: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if s.action != SystemAction::Implement && !says_nothing(&s.contract) {
+        out.push("Only an implement step has a scope, constraints and criteria.".to_owned());
+    }
+    if s.agent.is_empty() {
+        return out;
+    }
+    if s.action != SystemAction::Review {
+        out.push("Only a review step names its reviewer.".to_owned());
+    } else if !agent_known(&s.agent) {
+        out.push(format!("No runtime or profile {}.", s.agent));
+    }
+    out
 }
 
 fn agent_fields(a: &AgentStep, agent_known: &dyn Fn(&str) -> bool) -> Vec<String> {
@@ -424,6 +438,49 @@ fn forks(graph: &Graph) -> Vec<Issue> {
         }
     }
     issues
+}
+
+/// A workflow that reviews pull requests does nothing else, and posts only what
+/// a step reviewed since the last post or wait for new commits.
+fn reviews(graph: &Graph) -> Vec<Issue> {
+    let posts = |n: &&Node| n.kind.action() == Some(SystemAction::PostReview);
+    let reviews = |n: &Node| n.kind.action() == Some(SystemAction::Review);
+    if !graph.nodes.iter().any(|n| reviews(n) || posts(&n)) {
+        return Vec::new();
+    }
+    let other = graph
+        .nodes
+        .iter()
+        .filter(|n| !n.kind.keeps_to(REVIEW_ACTIONS))
+        .map(|n| {
+            let message = "A workflow that reviews pull requests cannot have this step.";
+            Issue::node(&n.id, message)
+        });
+    let unreviewed = unreviewed(graph);
+    let early = graph
+        .nodes
+        .iter()
+        .filter(posts)
+        .filter(|n| unreviewed.contains(n.id.as_str()))
+        .map(|n| Issue::node(&n.id, "Put a review step on every way to this one."));
+    other.chain(early).collect()
+}
+
+/// The steps that a run can come to with nothing reviewed since it started, or
+/// since the last post or wait.
+fn unreviewed(graph: &Graph) -> HashSet<&str> {
+    let action = |id: &str| graph.node(id).and_then(|n| n.kind.action());
+    let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut from = vec![graph.start.as_str()];
+    for e in &graph.edges {
+        match action(&e.from) {
+            Some(SystemAction::Review) if e.on == EdgeOn::Completed => continue,
+            Some(SystemAction::PostReview | SystemAction::AwaitReview) => from.push(&e.to),
+            _ => {}
+        }
+        next.entry(&e.from).or_default().push(&e.to);
+    }
+    reach(&from, &next)
 }
 
 /// What a condition may read from a node.

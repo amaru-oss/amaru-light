@@ -12,10 +12,22 @@ const SCREENS: Screen[] = [
   { name: 'ticket', path: '/#/tickets/1' },
   // Blocked until a workflow approval is answered on the page.
   { name: 'ticket-approval', path: '/#/tickets/6' },
+  { name: 'ticket-feedback', path: '/#/tickets/7', setup: findCutFeedback },
   { name: 'projects', path: '/#/projects' },
   { name: 'project', path: '/#/projects/acme/widgets' },
   { name: 'workflows', path: '/#/projects/acme/widgets/workflows' },
   { name: 'project-settings', path: '/#/projects/acme/widgets/settings' },
+  {
+    name: 'project-settings-pr-review',
+    path: '/#/projects/acme/widgets/settings',
+    setup: (page) =>
+      page.getByRole('switch', { name: 'Approve or request changes' }).scrollIntoViewIfNeeded(),
+  },
+  {
+    name: 'project-settings-leave',
+    path: '/#/projects/acme/widgets/settings',
+    setup: leaveUnsavedSettings,
+  },
   { name: 'project-settings-file', path: '/#/projects/acme/gadgets/settings' },
   // Its Jira refuses the token: the Connection card says why.
   { name: 'project-access-failed', path: '/#/projects/acme/gadgets' },
@@ -108,6 +120,14 @@ const SCREENS: Screen[] = [
     setup: (page) => openClaimDialog(page, 'acme/widgets#260'),
   },
   {
+    name: 'claim-review',
+    path: '/',
+    setup: async (page) => {
+      await openClaimDialog(page, 'acme/widgets#260')
+      await page.getByRole('switch', { name: 'Review only' }).click()
+    },
+  },
+  {
     name: 'claim-resolve-error',
     path: '/',
     setup: (page) => openClaimDialog(page, 'acme/gadgets#7'),
@@ -126,6 +146,11 @@ const SCREENS: Screen[] = [
     name: 'workflow-implement-step',
     path: '/#/projects/acme/widgets/workflows/wf-review',
     setup: openImplementStep,
+  },
+  {
+    name: 'workflow-review-step',
+    path: '/#/projects/acme/widgets/workflows/pr-security',
+    setup: openReviewStep,
   },
   {
     name: 'workflow-labels',
@@ -161,10 +186,36 @@ async function openClaimDialog(page: Page, reference: string) {
   await page.waitForLoadState('networkidle')
 }
 
+/**
+ * Change a setting and leave the page: the dialog that asks first has a role, a
+ * name and the focus, so that keyboard and screen reader users reach it.
+ */
+async function leaveUnsavedSettings(page: Page) {
+  await page.getByRole('switch').first().click()
+  // On a narrow screen the links are in a drawer.
+  const menu = page.getByRole('button', { name: 'Open navigation' })
+  if (await menu.isVisible()) await menu.click()
+  await page.getByRole('link', { name: 'Tickets' }).first().click()
+  const dialog = page.getByRole('alertdialog', { name: 'Leave without saving?' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Stay' })).toBeFocused()
+}
+
 /** Open the drawer of the implement step. */
 async function openImplementStep(page: Page) {
   await page.locator('.react-flow__node[data-id="fix"]').click()
   await page.getByRole('textbox', { name: 'Scope' }).waitFor()
+}
+
+/** Open the drawer of a review step that names its reviewer. */
+async function openReviewStep(page: Page) {
+  await page.locator('.react-flow__node[data-id="security"]').click()
+  await page.getByRole('combobox', { name: 'Reviewer of the step' }).waitFor()
+}
+
+/** Only the comments that do not fit offer to show the rest, code included. */
+async function findCutFeedback(page: Page) {
+  await expect(page.getByRole('button', { name: 'Show all' })).toHaveCount(2)
 }
 
 /** Open the dialog that maps labels to workflows, with a new row. */

@@ -65,7 +65,7 @@ export function canPublish(
   return (
     t.state === 'BLOCKED' &&
     !t.answer_on_page &&
-    t.goal !== 'analyze' &&
+    t.goal === 'implement' &&
     t.branch !== null &&
     t.blocked_from !== null &&
     PUBLISHABLE_FROM.includes(t.blocked_from)
@@ -117,7 +117,10 @@ function isRetryableActive(state: TicketState): boolean {
 }
 
 /** What happens to guidance sent now, by the ticket's state. */
-export function guideHint(t: Pick<Ticket, 'state' | 'pr_number' | 'answer_on_page'>): string {
+export function guideHint(
+  t: Pick<Ticket, 'state' | 'goal' | 'pr_number' | 'answer_on_page'>,
+): string {
+  if (t.goal === 'review') return reviewGuideHint(t.state)
   switch (t.state) {
     case 'BLOCKED':
       if (t.answer_on_page) return 'The ticket stays blocked and keeps your directions.'
@@ -136,6 +139,21 @@ export function guideHint(t: Pick<Ticket, 'state' | 'pr_number' | 'answer_on_pag
       return 'The agent will resume work with your directions.'
     default:
       return 'A running agent is stopped and resumed with them.'
+  }
+}
+
+function reviewGuideHint(state: Ticket['state']): string {
+  switch (state) {
+    case 'AWAITING_REVIEW':
+      return 'The reviewers read the pull request again with them, as the next round.'
+    case 'DONE':
+      return 'The review is over; ask for another one with Claim work.'
+    case 'QUEUED':
+    case 'WAITING':
+    case 'PREPARING':
+      return 'Every reviewer gets them with the pull request.'
+    default:
+      return 'Every reviewer reads the pull request again with them.'
   }
 }
 

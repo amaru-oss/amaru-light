@@ -314,15 +314,13 @@ impl Slots {
         }
     }
 
-    /// Whether a waiting job ranks above `rank` now, ageing included: a
-    /// holder entering a step of that rank should give its slot to it.
+    /// Whether a waiting job's own step ranks above `rank`: a holder entering
+    /// a step of that rank should give its slot to it. The time a job waited
+    /// does not count here: it only orders the waiting jobs when a slot
+    /// frees. Otherwise a backlog of new tickets, once old enough, would take
+    /// the slot from each ticket right before its checks.
     pub fn outranked(&self, rank: u32) -> bool {
-        let inner = lock(&self.inner);
-        let now = Instant::now();
-        inner
-            .waiting
-            .iter()
-            .any(|w| w.rank_at(now).0 > u64::from(rank))
+        lock(&self.inner).waiting.iter().any(|w| w.rank > rank)
     }
 
     /// Follow a changed `max_parallel`. Holders above a smaller capacity
@@ -536,6 +534,21 @@ mod tests {
         // It got the free slot: it never waited.
         assert_eq!(standing, None);
         drop(first.granted().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_backlog_that_waited_long_does_not_take_the_slot_before_the_checks() {
+        let slots = Arc::new(Slots::new(1));
+        let held = now(&slots, 99);
+        let (_, old) = wait(&slots, 1, State::Implementing, 4);
+        slots.age(1, 5 * AGEING);
+        assert!(!slots.outranked(step_rank(State::Checking)));
+        // It still gets the next free slot before a younger ticket's checks.
+        let (_, young) = wait(&slots, 2, State::Checking, 5);
+        drop(held);
+        old.granted().await;
+        young.granted().await;
+        assert_eq!(slots.granted(), [99, 1, 2]);
     }
 
     #[tokio::test]

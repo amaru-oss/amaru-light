@@ -8,10 +8,11 @@ use crate::contract;
 use anyhow::{Context, Result};
 use std::{io::ErrorKind, path::PathBuf};
 
-const BUILT_IN: [(&str, &str); 23] = [
+const BUILT_IN: [(&str, &str); 25] = [
     ("role", include_str!("../prompts/role.md")),
     ("challenge", include_str!("../prompts/challenge.md")),
     ("triage_plan", include_str!("../prompts/triage_plan.md")),
+    ("triage_review", include_str!("../prompts/triage_review.md")),
     ("plan", include_str!("../prompts/plan.md")),
     ("rebase", include_str!("../prompts/rebase.md")),
     ("catch_up", include_str!("../prompts/catch_up.md")),
@@ -22,6 +23,7 @@ const BUILT_IN: [(&str, &str); 23] = [
         "second_opinion",
         include_str!("../prompts/second_opinion.md"),
     ),
+    ("review_pr", include_str!("../prompts/review_pr.md")),
     ("analyze", include_str!("../prompts/analyze.md")),
     ("continue", include_str!("../prompts/continue.md")),
     ("guide", include_str!("../prompts/guide.md")),

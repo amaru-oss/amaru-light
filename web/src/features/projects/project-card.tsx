@@ -7,6 +7,7 @@ import { toast } from '@/components/ui/toast'
 import { infoQuery, ticketCountsQuery, useDefaultAgent } from '@/lib/api/queries'
 import type { AgentOption, CheckSettings, Project } from '@/lib/api/types'
 import { optionLabel, optionSummary } from '@/lib/agents'
+import { noPrReview } from '@/lib/project-settings'
 import { reactionLabel, spanLabel } from '@/lib/settings'
 import { countsToGroups, selfReviewLabel } from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
@@ -261,6 +262,29 @@ function Checks({ project: p }: { project: Project }) {
   )
 }
 
+function PrReview({ project: p, options }: { project: Project; options: AgentOption[] }) {
+  const r = p.settings.pr_review ?? noPrReview
+  return (
+    <Section title="Pull request reviews">
+      <Setting name="Reviews pull requests" yaml="pr_review.enabled">
+        <YesNo value={r.enabled} yes="Yes" no="Only when asked" />
+      </Setting>
+      <Setting name="Only with labels" yaml="pr_review.labels">
+        <Tags values={r.labels} />
+      </Setting>
+      <Setting name="Reviewers" yaml="pr_review.agents">
+        <Tags values={r.agents.map((key) => optionLabel(options, key))} />
+      </Setting>
+      <Setting name="Rounds" yaml="pr_review.max_rounds">
+        {r.max_rounds === 'unlimited' ? 'Unlimited' : `At most ${r.max_rounds}`}
+      </Setting>
+      <Setting name="Approves or requests changes" yaml="pr_review.verdict">
+        <YesNo value={r.verdict} yes="Yes" no="No, it only comments" />
+      </Setting>
+    </Section>
+  )
+}
+
 function Review({ project: p }: { project: Project }) {
   const r = p.settings.review
   return (
@@ -356,6 +380,7 @@ export function ProjectSettingsSections({
       <Intake project={p} />
       <Checks project={p} />
       <Review project={p} />
+      <PrReview project={p} options={options} />
       <Workspace project={p} />
     </>
   )

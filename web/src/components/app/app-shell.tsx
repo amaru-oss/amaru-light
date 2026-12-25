@@ -114,7 +114,23 @@ function DaemonFooter() {
   } at once`
   return (
     <div className="flex items-center gap-1 pl-3 text-caption text-muted-foreground">
-      <span className="min-w-0 flex-1 truncate">Amaru Light {info.version}</span>
+      <span className="min-w-0 flex-1 truncate">
+        Amaru Light {info.version}
+        {info.revision && (
+          <>
+            {' ('}
+            <a
+              href={`${REPO_URL}/commit/${info.revision}`}
+              target="_blank"
+              rel="noreferrer"
+              className="font-mono underline-offset-4 hover:underline"
+            >
+              {info.revision.slice(0, 7)}
+            </a>
+            )
+          </>
+        )}
+      </span>
       <Tooltip content={poll}>
         <Button variant="ghost" size="icon-sm" aria-label={poll}>
           <Timer />

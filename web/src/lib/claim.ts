@@ -44,24 +44,38 @@ export function canAnalyze(ctx: ClaimContext): boolean {
   return !ctx.isPr && !ctx.awaitingMode
 }
 
+/** Whether "Review only" can apply: it is for a pull request, and a ticket that
+ * waits for an adoption mode is settled by choosing one. */
+export function canReview(ctx: ClaimContext): boolean {
+  return ctx.isPr && !ctx.awaitingMode
+}
+
 /**
- * The adoption choice once "Analyze only" is taken into account: an analysis
- * changes no code and adopts no pull request, so it asks for no mode and
- * sends none (the daemon refuses `analyze` together with a mode).
+ * The adoption choice once "Analyze only" and "Review only" are taken into
+ * account: neither changes code nor adopts a pull request, so they ask for no
+ * mode and send none (the daemon refuses them together with a mode).
  */
-export function claimChoice(ctx: ClaimContext, analyze: boolean): AdoptChoice {
-  if (analyze && canAnalyze(ctx)) return { show: false, implicitBabysit: false }
+export function claimChoice(
+  ctx: ClaimContext,
+  only: { analyze: boolean; review: boolean },
+): AdoptChoice {
+  if ((only.analyze && canAnalyze(ctx)) || (only.review && canReview(ctx)))
+    return { show: false, implicitBabysit: false }
   return adoptChoice(ctx)
 }
 
-/** The `analyze` and `adopt_mode` fields of the claim request. */
+/** The `analyze`, `review` and `adopt_mode` fields of the claim request. */
 export function claimModes(
   ctx: ClaimContext,
-  values: { analyze: boolean; adopt_mode: '' | AdoptMode },
-): { analyze: boolean; adopt_mode?: AdoptMode } {
+  values: { analyze: boolean; review: boolean; adopt_mode: '' | AdoptMode },
+): { analyze: boolean; review: boolean; adopt_mode?: AdoptMode } {
   const analyze = values.analyze && canAnalyze(ctx)
-  if (analyze) return { analyze, adopt_mode: undefined }
-  const choice = adoptChoice(ctx)
+  const review = values.review && canReview(ctx)
+  const choice = claimChoice(ctx, values)
   const chosen = choice.show ? values.adopt_mode : ''
-  return { analyze, adopt_mode: chosen || (choice.implicitBabysit ? 'babysit' : undefined) }
+  return {
+    analyze,
+    review,
+    adopt_mode: chosen || (choice.implicitBabysit ? 'babysit' : undefined),
+  }
 }

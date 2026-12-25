@@ -21,7 +21,7 @@ impl Scheduler {
         if self.is_running(ticket.id) {
             return self.forward_stop(&ticket);
         }
-        if ticket.origin == crate::ticket::Origin::Adopted {
+        if ticket.origin == crate::ticket::Origin::Adopted || ticket.number_is_pr() {
             return Box::pin(self.maintain_adopted(ticket)).await;
         }
         let issue = self.svc().source.issue(&ticket.repo, ticket.number).await?;
@@ -205,7 +205,7 @@ impl Scheduler {
         let since = cursor.as_ref().map_or(blocked_at, |c| c.at.as_str());
         let bot = svc.settings.daemon.bot_login.as_deref();
         let comments = svc
-            .source
+            .items(ticket)
             .comments_since(&ticket.repo, ticket.number, since)
             .await?;
         let replies = answers(comments, reviewers, bot, blocked_at, cursor.as_ref())?;

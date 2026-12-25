@@ -16,7 +16,12 @@ use amaru_light::{
 };
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use std::{path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+};
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::watch,
@@ -25,7 +30,7 @@ use tokio::{
 #[derive(Parser)]
 #[command(
     name = "amaru",
-    version,
+    version = amaru_light::VERSION.as_str(),
     about = "Personal AI software delivery daemon"
 )]
 struct Cli {
@@ -52,6 +57,9 @@ enum Command {
         /// Analyze the issue and comment on it instead of implementing it.
         #[arg(long)]
         analyze: bool,
+        /// Review a pull request and post the review on it.
+        #[arg(long, conflicts_with_all = ["analyze", "babysit", "takeover", "effort", "plan", "no_plan"])]
+        review: bool,
         /// The agent to work on it, by its name in the daemon file, instead
         /// of the project's default.
         #[arg(long)]
@@ -132,7 +140,19 @@ enum Command {
     Doctor,
 }
 
+/// Whether this process was started as `amaru-guard`. The container image
+/// links that name to `amaru`, which has the guard's code in it already, so
+/// that the image holds ONNX Runtime once.
+fn started_as_guard() -> bool {
+    std::env::args_os()
+        .next()
+        .is_some_and(|name| Path::new(&name).file_name() == Some(OsStr::new("amaru-guard")))
+}
+
 fn main() -> ExitCode {
+    if started_as_guard() {
+        return amaru_guard::cli::main();
+    }
     // As process 1 in a container, stay behind as its init.
     if let Some(code) = amaru_light::init::supervise() {
         return code;
@@ -331,6 +351,7 @@ async fn run_claim(live: Arc<Live>, cmd: Command) -> Result<()> {
         issue,
         now,
         analyze,
+        review,
         agent,
         babysit,
         takeover,
@@ -343,6 +364,7 @@ async fn run_claim(live: Arc<Live>, cmd: Command) -> Result<()> {
     };
     let opts = actions::ClaimOpts {
         analyze,
+        review,
         agent: agent.as_deref(),
         adopt_mode: adopt_mode(babysit, takeover),
         effort,

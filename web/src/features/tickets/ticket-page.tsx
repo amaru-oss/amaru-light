@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { ReactNode } from 'react'
+import { IssueTitle } from '@/components/app/issue-title'
 import { Markdown } from '@/components/app/markdown'
 import { ApiError } from '@/lib/api/client'
 import { ticketQuery } from '@/lib/api/queries'
@@ -83,14 +84,14 @@ export function TicketPage({ id }: { id: number }) {
   return (
     <>
       <PageHeader
-        title={t.title || '(untitled)'}
+        title={<IssueTitle title={t.title || '(untitled)'} />}
         documentTitle={`${t.reference} ${stateLabel(t.state)}`}
         crumbs={[{ label: 'Tickets', to: '/' }, { label: `Ticket ${t.id}` }]}
         description={
           <span className="flex flex-wrap items-center gap-2">
             <code className="font-mono text-code text-foreground">{t.reference}</code>
             <StateBadge state={t.state} />
-            {t.goal === 'analyze' ? <span className="text-label">analyze only</span> : null}
+            {t.goal === 'implement' ? null : <span className="text-label">{t.goal} only</span>}
             <span className="text-label" title={stamp(t.updated_at)}>
               updated {relative(t.updated_at)}
             </span>

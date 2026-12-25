@@ -17,11 +17,12 @@ use serde_json::json;
 
 /// The repository and branch to delete once the ticket's pull request
 /// merged, or `None` when Amaru must leave the branch: the project keeps
-/// merged branches, or the branch is not Amaru's (an adopted pull request's
-/// belongs to a person).
+/// merged branches, or the branch is not Amaru's (an adopted or reviewed pull
+/// request's belongs to a person).
 pub(super) fn owned_branch(project: &ProjectSettings, ticket: &Ticket) -> Option<(String, String)> {
-    let adopted = ticket.origin == Origin::Adopted || ticket.head_ref.is_some();
-    if !project.delete_merged_branches || adopted {
+    let theirs =
+        ticket.origin == Origin::Adopted || ticket.head_ref.is_some() || ticket.number_is_pr();
+    if !project.delete_merged_branches || theirs {
         return None;
     }
     let branch = ticket.branch.clone()?;

@@ -14,10 +14,16 @@ impl Scheduler {
     /// Check the sign-in of every agent a project or an unfinished ticket uses.
     pub(super) async fn check_agents(&self) {
         let settings = &self.svc().settings;
+        let reviewers = settings
+            .projects
+            .iter()
+            .filter(|p| p.pr_review.enabled)
+            .flat_map(|p| self.reviewers_of(p));
         let mut names: BTreeSet<String> = settings
             .projects
             .iter()
             .flat_map(|p| self.agents_of(p, None))
+            .chain(reviewers)
             .collect();
         // Without the tickets, the projects' agents are still checked; the
         // poll that follows reads the tickets again and reports the error.
@@ -43,9 +49,13 @@ impl Scheduler {
             return true;
         };
         let found = crate::login::readiness(&resolved.settings).await;
-        let ready = found.ready;
         let detail = found.detail.lines().next().unwrap_or_default().to_owned();
-        if self.svc().sign_ins.record(name, found) {
+        let changed = self.svc().sign_ins.record(name, found);
+        // Read the effective readiness after recording: a mid-run credential
+        // rejection keeps an agent not-ready even when this check's presence
+        // probe is happy, so the raw `found.ready` would reverse the sign-out.
+        let ready = self.svc().sign_ins.ready(name);
+        if changed {
             if ready {
                 log(&format!(
                     "agent {name} is signed in; taking work for it again"
@@ -71,6 +81,23 @@ impl Scheduler {
             log(&format!("{}: {e:#}", project.repo));
             project.agents().into_iter().map(str::to_owned).collect()
         })
+    }
+
+    /// Who reviews the next pull request of `project`. When the database cannot
+    /// say, the agents in the project file.
+    fn reviewers_of(&self, project: &ProjectSettings) -> Vec<String> {
+        self.svc().new_reviewers(project).unwrap_or_else(|e| {
+            log(&format!("{}: {e:#}", project.repo));
+            project.agents().into_iter().map(str::to_owned).collect()
+        })
+    }
+
+    /// Whether every agent that reviews the next pull request of `project`
+    /// could take work at the last check.
+    pub(super) fn can_review(&self, project: &ProjectSettings) -> bool {
+        self.reviewers_of(project)
+            .iter()
+            .all(|name| self.svc().sign_ins.ready(name))
     }
 
     /// Whether every agent new work for `project` needs could take work at

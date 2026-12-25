@@ -252,6 +252,7 @@ async fn reports_settings_and_serves_the_page() {
             ready: false,
             detail: "Not logged in".into(),
             checked_at: String::new(),
+            cloud_fingerprint: None,
         },
     );
     let (_, info) = call(&app, get("/api/info")).await;

@@ -75,7 +75,16 @@ async fn checks_graphs_and_keeps_the_built_in_workflow() {
     let (_, list) = call(&app, get("/api/workflows?repo=me/app")).await;
     let list = list.as_array().unwrap();
     let ids: Vec<&str> = list.iter().filter_map(|w| w["id"].as_str()).collect();
-    assert_eq!(ids, ["adopt", "builtin_analysis", "default", "review-flow"]);
+    assert_eq!(
+        ids,
+        [
+            "adopt",
+            "builtin_analysis",
+            "default",
+            "builtin_review",
+            "review-flow"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -266,4 +275,30 @@ async fn a_copy_of_default_takes_an_agent_step_in_place_of_implement() {
     assert_eq!(saved["issues"], json!([]));
     let (status, published) = call(&app, post(PUBLISH, "")).await;
     assert_eq!(status, StatusCode::OK, "{published}");
+}
+
+/// A copy of the built-in Review workflow may name a reviewer. It is offered for
+/// pull requests only: an issue is not claimed for it.
+#[tokio::test]
+async fn a_copy_of_review_names_a_reviewer_and_takes_no_issue() {
+    let (_fake, app) = app().await;
+    let spec = r#"{"name":"Rev","role":"code-reviewer","runtime":"claude"}"#;
+    call(&app, post("/api/profiles", spec)).await;
+    let body = r#"{"name":"Review flow","repo":"me/app","from":"builtin_review"}"#;
+    let (_, body) = call(&app, post("/api/workflows", body)).await;
+    let mut graph = body["version"]["graph"].clone();
+    assert_eq!(graph["nodes"][0]["action"], "review", "{body}");
+    graph["nodes"][0]["agent"] = json!("profile:rev");
+    let draft = json!({ "graph": graph }).to_string();
+    let (_, body) = call(&app, put(DRAFT, &draft)).await;
+    assert_eq!(body["issues"], json!([]));
+    let (status, body) = call(&app, post(PUBLISH, "")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = call(&app, delete("/api/profiles/rev")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "the review step names it");
+    let on_issue = r#"{"issue":"me/app#1","workflow":"review-flow"}"#;
+    let (status, body) = call(&app, post("/api/runs", on_issue)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (_, tickets) = call(&app, get("/api/tickets")).await;
+    assert_eq!(tickets.as_array().map(Vec::len), Some(0), "{tickets}");
 }

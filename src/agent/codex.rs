@@ -25,6 +25,7 @@ pub(super) const CLI: Cli = Cli {
     },
     reasoning_effort: true,
     endpoint: false,
+    cloud: &[],
     driver: || Box::new(Codex),
 };
 

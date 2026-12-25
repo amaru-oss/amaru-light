@@ -307,11 +307,29 @@ impl Job<'_> {
             .resolved(agent, self.ticket.session_id.as_deref())?
             .settings;
         let found = login::readiness(&settings).await;
-        if found.ready {
-            return Ok(());
-        }
-        let detail = found.detail.lines().next().unwrap_or_default().to_owned();
-        self.svc.sign_ins.record(agent, found);
+        let detail = if found.ready {
+            // The status command can still report a cloud runtime as configured
+            // after its credentials stop working. An auth error in the turn's
+            // output is the proof they were rejected: treat it as a sign-out,
+            // so the failure waits for a sign-in instead of being retried,
+            // counted as a ticket error, or mistaken for a lost session. The
+            // rejection is sticky until the credentials change, so the next
+            // scheduler poll's presence check cannot undo it right away.
+            let Some(detail) =
+                login::auth_failure(&result.text).or_else(|| login::auth_failure(&result.stderr))
+            else {
+                return Ok(());
+            };
+            self.svc
+                .sign_ins
+                .reject(agent, detail.clone(), found.cloud_fingerprint);
+            detail
+        } else {
+            let detail = found.detail.clone();
+            self.svc.sign_ins.record(agent, found);
+            detail
+        };
+        let detail = detail.lines().next().unwrap_or_default().to_owned();
         self.event(
             "AGENT_SIGNED_OUT",
             &json!({ "agent": agent, "detail": detail }),
@@ -505,6 +523,25 @@ impl Job<'_> {
         Ok(report)
     }
 
+    /// A review-triage turn (#30): a separate session that judges how much
+    /// review a change needs and reads a contract-2 result with its `level`.
+    pub(super) async fn review_triage_turn(
+        &mut self,
+        agent: &str,
+        prompt: &str,
+    ) -> Result<StepReport> {
+        let report = self
+            .turn_reading(
+                agent,
+                prompt,
+                Session::Separate,
+                contract::read_review_triage,
+            )
+            .await?;
+        self.remember_files(&report.files);
+        Ok(report)
+    }
+
     /// A planner turn (#29): a separate session that reads a contract-2 result
     /// with the plan it wrote.
     pub(super) async fn plan_turn(&mut self, agent: &str, prompt: &str) -> Result<StepReport> {
@@ -513,6 +550,17 @@ impl Job<'_> {
             .await?;
         self.remember_files(&report.files);
         Ok(report)
+    }
+
+    /// A reviewer's turn on a pull request: a separate session that reads its
+    /// review and verdict.
+    pub(super) async fn review_turn(
+        &mut self,
+        agent: &str,
+        prompt: &str,
+    ) -> Result<contract::Reviewed> {
+        self.turn_reading(agent, prompt, Session::Separate, contract::read_review)
+            .await
     }
 
     /// Run a turn and read its result file with `read`, asking the agent

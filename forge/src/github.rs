@@ -1,9 +1,9 @@
 //! GitHub through its API, as the bot. [`GitHubApi`] carries the calls.
 
 use super::{
-    Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, NotAnIssue,
-    PullRequest, Reaction, RefKind, Repository, ResolvedRef, Selector, Target, TicketSource,
-    body_closes, body_dependencies, pr_addresses,
+    Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, NewReview,
+    NotAnIssue, Pull, PullRequest, Reaction, RefKind, Repository, ResolvedRef, Selector, Submitted,
+    Target, TicketSource, Verdict, body_closes, body_dependencies, pr_addresses,
 };
 use crate::IssueRef;
 use amaru_support::lock;
@@ -205,6 +205,26 @@ fn to_pr(raw: &Value) -> Result<PullRequest> {
     })
 }
 
+fn to_pull(raw: &Value) -> Result<Pull> {
+    Ok(Pull {
+        number: raw["number"]
+            .as_u64()
+            .context("pull request without number")?,
+        open: raw["state"] == "open",
+        draft: raw["draft"] == true,
+        title: text(&raw["title"]),
+        body: text(&raw["body"]),
+        author: text(&raw["user"]["login"]),
+        labels: items(&raw["labels"])
+            .iter()
+            .map(|l| text(&l["name"]))
+            .collect(),
+        base_ref: text(&raw["base"]["ref"]),
+        head_sha: text(&raw["head"]["sha"]),
+        created_at: text(&raw["created_at"]),
+    })
+}
+
 fn feedback(id: String, kind: FeedbackKind, raw: &Value) -> Feedback {
     Feedback {
         id,
@@ -216,6 +236,7 @@ fn feedback(id: String, kind: FeedbackKind, raw: &Value) -> Feedback {
         line: raw["line"].as_u64(),
         node_id: raw["node_id"].as_str().map(str::to_owned),
         thread_node_id: None,
+        thread_root: None,
         thread_resolved: false,
         on_pr: None,
     }
@@ -235,6 +256,7 @@ fn line_feedback(thread_id: Option<&str>, resolved: bool, c: &Value) -> Feedback
         line: c["line"].as_u64(),
         node_id: c["id"].as_str().map(str::to_owned),
         thread_node_id: thread_id.map(str::to_owned),
+        thread_root: None,
         thread_resolved: resolved,
         on_pr: None,
     }
@@ -299,10 +321,14 @@ fn next_page(connection: &Value) -> Result<Option<String>> {
 fn thread_feedback(thread: &Value, comments: &[Value]) -> Vec<Feedback> {
     let thread_id = thread["id"].as_str();
     let resolved = thread["isResolved"] == true;
+    let root = comments.first().and_then(|c| c["databaseId"].as_u64());
     comments
         .iter()
         .filter(|c| c["state"] != "PENDING")
-        .map(|c| line_feedback(thread_id, resolved, c))
+        .map(|c| Feedback {
+            thread_root: root,
+            ..line_feedback(thread_id, resolved, c)
+        })
         .collect()
 }
 
@@ -781,7 +807,11 @@ impl Forge for GitHub {
 
     async fn reply(&self, repo: &str, pr: u64, to: &Feedback, body: &str) -> Result<()> {
         let path = match (to.kind, to.id.strip_prefix("line-")) {
-            (FeedbackKind::LineComment, Some(id)) => {
+            (FeedbackKind::LineComment, Some(own)) => {
+                // Feedback stored before it named its root has only its own id.
+                let id = to
+                    .thread_root
+                    .map_or_else(|| own.to_owned(), |r| r.to_string());
                 format!("repos/{repo}/pulls/{pr}/comments/{id}/replies")
             }
             _ => format!("repos/{repo}/issues/{pr}/comments"),
@@ -894,6 +924,49 @@ impl Forge for GitHub {
             .filter_map(|l| l["name"].as_str().map(str::to_owned))
             .collect())
     }
+
+    async fn open_pulls(&self, repo: &str) -> Result<Vec<Pull>> {
+        let request = Request::get(format!("repos/{repo}/pulls")).field("state", "open");
+        let found = self.every(request, |page| page).await?;
+        found.iter().map(to_pull).collect()
+    }
+
+    async fn pull(&self, repo: &str, number: u64) -> Result<Pull> {
+        let path = format!("repos/{repo}/pulls/{number}");
+        to_pull(&self.get(Request::get(path)).await?)
+    }
+
+    async fn submit_review(&self, repo: &str, pr: u64, review: &NewReview) -> Result<()> {
+        let event = match review.verdict {
+            Verdict::Comment => "COMMENT",
+            Verdict::Approve => "APPROVE",
+            Verdict::RequestChanges => "REQUEST_CHANGES",
+        };
+        let request = Request::post(format!("repos/{repo}/pulls/{pr}/reviews"))
+            .field("event", event)
+            .field("body", review.body.as_str())
+            .field("commit_id", review.commit.as_str());
+        self.send(request).await?;
+        Ok(())
+    }
+
+    async fn submitted_reviews(&self, repo: &str, pr: u64) -> Result<Vec<Submitted>> {
+        let reviews = self.review_list(repo, pr).await?;
+        Ok(reviews.iter().map(submitted).collect())
+    }
+}
+
+fn submitted(raw: &Value) -> Submitted {
+    Submitted {
+        author: text(&raw["user"]["login"]),
+        body: text(&raw["body"]),
+        verdict: match raw["state"].as_str() {
+            Some("APPROVED") => Verdict::Approve,
+            Some("CHANGES_REQUESTED") => Verdict::RequestChanges,
+            _ => Verdict::Comment,
+        },
+        commit: text(&raw["commit_id"]),
+    }
 }
 
 /// The GitHub code search that finds candidate pull requests for an issue: by
@@ -998,14 +1071,14 @@ impl GitHub {
         Ok(threads)
     }
 
+    async fn review_list(&self, repo: &str, pr: u64) -> Result<Vec<Value>> {
+        let list = Request::get(format!("repos/{repo}/pulls/{pr}/reviews"));
+        self.every(list, |page| page).await
+    }
+
     /// Reviews that carry feedback: a body, or "changes requested".
     async fn reviews(&self, repo: &str, pr: u64) -> Result<Vec<Feedback>> {
-        let reviews = self
-            .every(
-                Request::get(format!("repos/{repo}/pulls/{pr}/reviews")),
-                |page| page,
-            )
-            .await?;
+        let reviews = self.review_list(repo, pr).await?;
         Ok(reviews
             .iter()
             .filter(|r| r["state"] == "CHANGES_REQUESTED" || !text(&r["body"]).trim().is_empty())
@@ -1082,6 +1155,7 @@ fn check_feedback(sha: &str, r: &Value) -> Feedback {
         line: None,
         node_id: None,
         thread_node_id: None,
+        thread_root: None,
         thread_resolved: false,
         on_pr: None,
     }

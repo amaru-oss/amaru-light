@@ -123,7 +123,6 @@ impl Job<'_> {
     /// One agent turn to say which of the unlisted files belong to the
     /// change and to take the others out of the branch.
     async fn scope_turn(&mut self, unlisted: &Unlisted) -> Result<()> {
-        self.ticket.scope.turns += 1;
         let (committed, untracked) = (&unlisted.committed, &unlisted.untracked);
         self.log(&format!(
             "asking the agent about files it did not list: {}",
@@ -133,6 +132,9 @@ impl Job<'_> {
         self.event("SCOPE_CHECK", &what)?;
         let prompt = self.scope_prompt(unlisted)?;
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
+        // Only an answer counts: a turn that failed, as at a usage limit, says
+        // nothing about the files.
+        self.ticket.scope.turns += 1;
         self.accept(report).await?;
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Complete the agent's changes")
@@ -159,7 +161,7 @@ impl Job<'_> {
 
     /// The agent left files that are not part of the change on the branch:
     /// take them out with a commit of their own, and set aside the new
-    /// files it left in the worktree. Never the whole change, though: an
+    /// files it left uncommitted. Never the whole change, though: an
     /// agent that lists none of the branch's files does not report them.
     async fn leave_out(&mut self, unlisted: Unlisted) -> Result<()> {
         let worktree = self.worktree()?;

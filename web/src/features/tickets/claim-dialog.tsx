@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { LoaderCircle, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { IssueTitle } from '@/components/app/issue-title'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -21,12 +22,58 @@ import { errorText } from '@/components/app/page'
 import { infoQuery, resolveRef, useClaim } from '@/lib/api/queries'
 import { githubUrl, parseRef } from '@/lib/github'
 import type { AdoptMode, ResolvedRef } from '@/lib/api/types'
-import { canAnalyze, claimChoice, claimModes } from '@/lib/claim'
+import { canAnalyze, canReview, claimChoice, claimModes } from '@/lib/claim'
 import { stateLabel } from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
 
 /** Minimum length before we try to resolve the reference. */
 const MIN_REF_LENGTH = 5
+
+const ANALYZE_ONLY = {
+  id: 'claim-analyze',
+  label: 'Analyze only',
+  hint: 'The agent studies the issue and posts its analysis as a comment, without changing code.',
+}
+
+const REVIEW_ONLY = {
+  id: 'claim-review',
+  label: 'Review only',
+  hint: "The project's reviewers read the pull request and post one review on it, without changing code.",
+}
+
+/** The switch for work that changes no code. */
+function ReadOnlySwitch({
+  id,
+  label,
+  hint,
+  checked,
+  onChange,
+  possible,
+}: typeof ANALYZE_ONLY & {
+  checked: boolean
+  onChange: (on: boolean) => void
+  possible: boolean
+}) {
+  return (
+    <div
+      className={
+        'flex items-start justify-between gap-4 rounded-md border border-border p-3' +
+        (possible ? '' : ' opacity-50')
+      }
+    >
+      <div className="flex flex-col gap-0.5">
+        <Label htmlFor={id}>{label}</Label>
+        <p className="text-label font-normal text-muted-foreground">{hint}</p>
+      </div>
+      <Switch
+        id={id}
+        checked={checked && possible}
+        onCheckedChange={onChange}
+        disabled={!possible}
+      />
+    </div>
+  )
+}
 
 /** Claim an issue or adopt a PR — the daemon queues a ticket for it. */
 export function ClaimDialog({
@@ -63,6 +110,7 @@ export function ClaimDialog({
     awaitingMode: awaitingMode != null,
   }
   const analyzable = canAnalyze(claimContext)
+  const reviewable = canReview(claimContext)
   // Whether the resolved reference's project tracks GitHub issues. For a Jira
   // or tickets_from project, a `me/app#N` reference is refused, so existing-PR
   // numbers link to the pull request on GitHub instead of re-resolving.
@@ -72,13 +120,19 @@ export function ClaimDialog({
   const githubKind = resolvedProject ? !resolvedProject.jira && !resolvedProject.tickets_from : true
 
   const form = useForm({
-    defaultValues: { issue: '', agent: '', analyze: false, adopt_mode: '' as '' | AdoptMode },
+    defaultValues: {
+      issue: '',
+      agent: '',
+      analyze: false,
+      review: false,
+      adopt_mode: '' as '' | AdoptMode,
+    },
     onSubmit: async ({ value, formApi }) => {
       try {
         const result = await claim.mutateAsync({
           issue: value.issue.trim(),
           agent: value.agent,
-          // An analysis adopts nothing, and a pull request is never analyzed.
+          // An analysis or a review adopts nothing.
           ...claimModes(claimContext, value),
         })
         const t = result.ticket
@@ -99,9 +153,11 @@ export function ClaimDialog({
 
   // Own work offers no choice: hide the selector and babysit implicitly. When
   // ownership is unknown, `own` is false, so the selector stays as an escape.
-  // An analysis of an issue adopts nothing, so it asks for no mode.
+  // An analysis of an issue and a review of a pull request adopt nothing, so
+  // they ask for no mode.
   const analyze = useStore(form.store, (s) => s.values.analyze)
-  const showAdoptMode = claimChoice(claimContext, analyze).show
+  const review = useStore(form.store, (s) => s.values.review) && reviewable
+  const showAdoptMode = claimChoice(claimContext, { analyze, review }).show
 
   const prevOpenRef = useRef(false)
   useEffect(() => {
@@ -211,7 +267,11 @@ export function ClaimDialog({
                     <p className="text-label text-muted-foreground">
                       {isPr ? 'Pull request' : 'Issue'}
                       {resolved.name ? ` ${resolved.name}` : ''}
-                      {resolved.title ? `: ${resolved.title}` : ''}
+                      {resolved.title ? (
+                        <>
+                          : <IssueTitle title={resolved.title} />
+                        </>
+                      ) : null}
                     </p>
                   ) : null}
                   <p id="claim-issue-error" role="alert" className="text-label text-destructive">
@@ -221,7 +281,7 @@ export function ClaimDialog({
               )
             }}
           </form.Field>
-          {isPr && resolved.closes && resolved.closes.length > 0 ? (
+          {isPr && !review && resolved.closes && resolved.closes.length > 0 ? (
             <div className="flex gap-2.5 rounded-md border border-info/40 bg-info/5 p-3 text-body-sm">
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-info" />
               <p>
@@ -296,7 +356,7 @@ export function ClaimDialog({
               </p>
             </div>
           ) : null}
-          {isExternal ? (
+          {isExternal && !review ? (
             <div
               className={`flex gap-2.5 rounded-md border p-3 text-body-sm ${
                 resolved.maintainer_can_modify
@@ -425,28 +485,14 @@ export function ClaimDialog({
               )}
             </form.Field>
           ) : null}
-          <form.Field name="analyze">
+          <form.Field name={isPr ? 'review' : 'analyze'} key={isPr ? 'review' : 'analyze'}>
             {(field) => (
-              <div
-                className={
-                  'flex items-start justify-between gap-4 rounded-md border border-border p-3' +
-                  (analyzable ? '' : ' opacity-50')
-                }
-              >
-                <div className="flex flex-col gap-0.5">
-                  <Label htmlFor="claim-analyze">Analyze only</Label>
-                  <p className="text-label font-normal text-muted-foreground">
-                    The agent studies the issue and posts its analysis as a comment, without
-                    changing code.
-                  </p>
-                </div>
-                <Switch
-                  id="claim-analyze"
-                  checked={field.state.value && analyzable}
-                  onCheckedChange={field.handleChange}
-                  disabled={!analyzable}
-                />
-              </div>
+              <ReadOnlySwitch
+                {...(isPr ? REVIEW_ONLY : ANALYZE_ONLY)}
+                checked={field.state.value}
+                onChange={field.handleChange}
+                possible={isPr ? reviewable : analyzable}
+              />
             )}
           </form.Field>
           <DialogFooter>
@@ -472,9 +518,11 @@ export function ClaimDialog({
                       ? showAdoptMode
                         ? 'Choose'
                         : 'Continue'
-                      : isPr
-                        ? 'Adopt'
-                        : 'Claim'}
+                      : review
+                        ? 'Review'
+                        : isPr
+                          ? 'Adopt'
+                          : 'Claim'}
                   </Button>
                 )
               }}

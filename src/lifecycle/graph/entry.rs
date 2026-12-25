@@ -174,7 +174,9 @@ fn stopped_at<'g>(graph: &'g Graph, steps: &[StepRun]) -> Option<&'g Node> {
         SystemAction::Plan
         | SystemAction::Implement
         | SystemAction::Analyze
-        | SystemAction::PostAnalysis => None,
+        | SystemAction::PostAnalysis
+        | SystemAction::Review
+        | SystemAction::PostReview => None,
         _ => graph.node(&stopped.node),
     }
 }

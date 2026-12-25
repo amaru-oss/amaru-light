@@ -72,9 +72,12 @@ impl Driver {
 /// Prompt markers, most specific first, and the turn kind each one means.
 /// Keep in step with `prompts/`: an unmatched prompt fails the turn.
 const KINDS: &[(&str, &str)] = &[
+    ("You are reviewing pull request", "review_pr"),
     // Before the "step" marker: the triage and plan result shapes are contract 2.
     ("You are triaging", "triage"),
+    ("assessing a change for review", "review_triage"),
     ("Write an implementation plan", "plan"),
+    ("Review the changes on branch", "self_review"),
     ("\"contract\": 2", "step"),
     ("did not accept your report", "challenge"),
     ("cannot push the branch", "push_fix"),
@@ -311,6 +314,10 @@ async fn act(kind: &str, turn: &Value, prompt: &str) -> Result<()> {
     run_commands(turn).await?;
     commit(kind).await?;
     std::fs::create_dir_all(".amaru")?;
+    if kind == "review_pr" {
+        let text = turn["review"].as_str().unwrap_or("Found nothing.");
+        std::fs::write(".amaru/review.md", text)?;
+    }
     let result = turn
         .get("result")
         .cloned()
@@ -373,6 +380,12 @@ async fn commit(kind: &str) -> Result<()> {
     Ok(())
 }
 
+fn reviewed(turn: &Value, summary: Option<&str>) -> Value {
+    json!({ "contract": 2, "outcome": "completed",
+            "summary": summary.unwrap_or("Reviewed the pull request"),
+            "outputs": { "verdict": turn["verdict"].as_str().unwrap_or("comment") } })
+}
+
 fn default_result(kind: &str, turn: &Value, prompt: &str) -> Value {
     // A turn may set `summary` to tell its rounds apart, since a scenario can
     // run the same kind more than once.
@@ -381,6 +394,7 @@ fn default_result(kind: &str, turn: &Value, prompt: &str) -> Value {
         "step" => {
             json!({ "contract": 2, "outcome": "completed", "summary": summary.unwrap_or("Did the step") })
         }
+        "review_pr" => reviewed(turn, summary),
         "triage" => json!({ "contract": 2, "outcome": "completed",
             "summary": summary.unwrap_or("Triaged the effort"),
             "level": turn["level"].as_str().unwrap_or("balanced"),
@@ -390,6 +404,10 @@ fn default_result(kind: &str, turn: &Value, prompt: &str) -> Value {
             "summary": summary.unwrap_or("Wrote the plan"),
             "plan": turn["plan"].as_str().unwrap_or(
                 "Scope: do the work. Files: src/x.rs. Tests: a unit test. Open questions: none.") }),
+        "review_triage" => json!({ "contract": 2, "outcome": "completed",
+            "summary": summary.unwrap_or("Judged the review effort"),
+            "level": turn["level"].as_str().unwrap_or("balanced"),
+            "reasons": ["a normal change"] }),
         "address_review" => {
             let replies: Vec<Value> = feedback_ids(prompt)
                 .map(|id| json!({ "thread_id": id, "body": format!("Addressed {id}") }))

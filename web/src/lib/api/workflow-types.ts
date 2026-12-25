@@ -16,6 +16,8 @@ export type SystemAction =
   | 'await_review'
   | 'address_review'
   | 'post_analysis'
+  | 'review'
+  | 'post_review'
 export type JoinPolicy = 'all' | 'any'
 export type TerminalResult = 'success' | 'failure' | 'cancelled'
 export type Op = 'eq' | 'ne' | 'gt' | 'lt' | 'in' | 'exists'
@@ -87,6 +89,8 @@ export interface SystemNode extends NodeBase {
   max_visits?: number | null
   /** An implement step's own boundaries, on top of the built-in prompt. */
   contract?: ImplementContract
+  /** Who reviews in a review step; empty: the project's reviewers. */
+  agent?: string
 }
 
 export interface ConditionNode extends NodeBase {
