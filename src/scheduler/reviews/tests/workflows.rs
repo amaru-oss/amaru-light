@@ -360,6 +360,28 @@ async fn a_wait_ends_the_round_even_without_a_post() {
     assert!(!posted[0].body.contains("## "), "{}", posted[0].body);
 }
 
+/// Guidance starts a stopped step over: who had finished gets the review that
+/// the guidance is about.
+#[tokio::test]
+async fn guidance_gives_a_finished_reviewer_its_review_back() {
+    let (fake, scheduler) = reviewing(", agents: [claude, other]").await;
+    let blocked = r#"{"contract":2,"outcome":"blocked","summary":"Cannot tell"}"#;
+    fake.verdicts(&[APPROVE, blocked]);
+    fake.push_pull(300, "parser.txt", "new").await;
+    settle(&scheduler).await;
+    let ticket = latest(&fake);
+    assert_eq!(ticket.state, State::Blocked);
+    guide(&fake.svc, ticket.id, "Look at the licence", "me")
+        .await
+        .unwrap();
+    settle(&scheduler).await;
+    let prompts = fake.prompts();
+    let earlier = |p: &String| p.contains("your-earlier-review.md");
+    let earlier: Vec<bool> = prompts.iter().map(earlier).collect();
+    assert_eq!(earlier, [false, false, true, false], "the other wrote none");
+    assert_eq!(reviews(&fake).len(), 1);
+}
+
 /// Directions are for the round they were given in, also when it ended without
 /// a post.
 #[tokio::test]

@@ -46,7 +46,7 @@ const POSTING: &str = "REVIEW_POSTING";
 /// The review is on the pull request: the payload is [`Posted`].
 const POSTED: &str = "REVIEW_POSTED";
 
-/// Where a reviewer finds what it wrote before the workflow came back to it.
+/// Where a reviewer finds what it wrote before its step started over.
 const EARLIER_FILE: &str = "your-earlier-review.md";
 
 /// The longest review GitHub takes is 65,536 characters. What Amaru adds
@@ -112,9 +112,9 @@ fn cut(text: &str, limit: usize) -> String {
 }
 
 /// What a reviewer has to know about a review of its own that was not posted.
-fn sent_back(before: &Written) -> String {
+fn not_posted(before: &Written) -> String {
     format!(
-        "\nYou reviewed commit `{}` before, and that review was sent back to you instead of being posted, so the author of the pull request has not seen it. It is in `.amaru/context/{EARLIER_FILE}`; directions at the end of this prompt may be about it. Write the whole review again: keep what still holds, and change what the directions ask for.\n",
+        "\nYou reviewed commit `{}` before, and that review was not posted, so the author of the pull request has not seen it. It is in `.amaru/context/{EARLIER_FILE}`; directions at the end of this prompt may be about it. Write the whole review again: keep what still holds, and change what the directions ask for.\n",
         before.head
     )
 }
@@ -360,8 +360,8 @@ impl Job<'_> {
         Ok(comment.filter(|c| !c.is_empty()))
     }
 
-    /// The prompt of a reviewer: what it wrote `before` the workflow came back
-    /// to it, and the `directions` given in this round.
+    /// The prompt of a reviewer: what it wrote `before` its step started
+    /// over, and the `directions` given in this round.
     fn reviewer_prompt(
         &self,
         head: &str,
@@ -370,7 +370,7 @@ impl Job<'_> {
     ) -> Result<String> {
         let mut vars = self.issue_vars();
         vars.push(("head".into(), head.to_owned()));
-        let earlier = self.earlier_round(head)? + &before.map(sent_back).unwrap_or_default();
+        let earlier = self.earlier_round(head)? + &before.map(not_posted).unwrap_or_default();
         vars.push(("earlier".into(), earlier));
         let prompt = self.svc.prompts.text("review_pr", &as_refs(&vars));
         Ok(directed(prompt, &directions.join(BETWEEN)))

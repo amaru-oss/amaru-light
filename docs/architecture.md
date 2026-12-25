@@ -694,7 +694,8 @@ reviewer.
   step. The review steps of one round read the same commit, and one that the
   workflow goes back to starts over, with those after it. Its reviewer gets the
   review that was not posted (`.amaru/context/your-earlier-review.md`), and the
-  comment of the person who rejected it.
+  comment of the person who rejected it. So does one that had finished when
+  guidance started its step over.
 - **`post_review`** posts one review with a section for each reviewer of the
   review steps since the last post. It is a
   comment unless `pr_review.verdict` is on: then one reviewer that asks for

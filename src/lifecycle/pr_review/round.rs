@@ -57,8 +57,8 @@ struct Part {
 pub(super) struct Round {
     /// What the review steps did, in order.
     parts: Vec<Part>,
-    /// What steps wrote before the workflow went back to them or to one before
-    /// them, oldest first.
+    /// What steps wrote before they started over, oldest first: the workflow
+    /// went back to them or to one before them, or a person gave directions.
     dropped: Vec<Part>,
     /// What people told the reviewers, oldest first.
     directions: Vec<String>,
@@ -91,7 +91,8 @@ impl Round {
         match event.kind.as_str() {
             POSTED => *self = Self::default(),
             DIRECTED => {
-                self.parts.retain(|p| p.by != *by);
+                let own = self.parts.extract_if(.., |p| p.by == *by);
+                self.dropped.extend(own);
                 let text = event.payload["text"].as_str();
                 self.directions.extend(text.map(str::to_owned));
             }
@@ -119,8 +120,8 @@ impl Round {
         part.map_or(&[], |p| &p.written)
     }
 
-    /// What `agent` last wrote on an earlier visit of the step `by`, which was
-    /// not posted.
+    /// What `agent` last wrote for the step of `by` before that started over,
+    /// which was not posted.
     pub fn dropped(&self, by: &Visit, agent: &str) -> Option<&Written> {
         let mut earlier = self.dropped.iter().rev().filter(|p| p.by.node == by.node);
         earlier.find_map(|p| p.written.iter().find(|w| w.agent == agent))
@@ -236,6 +237,12 @@ mod tests {
         assert!(round.written_by(&docs).is_empty());
         assert_eq!(texts(&round), ["design 1"]);
         assert_eq!(round.directions(), ["Be brief"]);
+        // What it wrote is what the directions are about, not an older visit.
+        let before = |round: &Round| round.dropped(&visit("docs", 2), "claude").cloned();
+        assert_eq!(before(&round).unwrap().text, "docs 1");
+        review(&mut round, &visit("docs", 2), "claude", "aaa");
+        record(&mut round, &visit("docs", 2), DIRECTED, json!({}));
+        assert_eq!(before(&round).unwrap().text, "docs 2");
         record(&mut round, &visit("post", 1), POSTED, json!({}));
         assert!(round.directions().is_empty(), "they were for that review");
     }
