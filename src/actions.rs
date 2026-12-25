@@ -416,7 +416,10 @@ async fn claim_pr(
         number: pr_number,
         title,
         branch,
-        base: project.base_branch.clone(),
+        // The job stacks the ticket when that is another ticket's branch.
+        base: Some(pr.base_ref.clone())
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| project.base_branch.clone()),
         origin: Origin::Adopted,
         adopt_mode: mode,
         head_ref,
@@ -1608,6 +1611,7 @@ mod tests {
             head_sha: "abc".into(),
             head_ref: "feature".into(),
             head_repo: "me/app".into(),
+            base_ref: String::new(),
             maintainer_can_modify: false,
             mergeable: None,
             updated_at: String::new(),

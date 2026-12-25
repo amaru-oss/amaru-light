@@ -1340,6 +1340,7 @@ fn adoptable(fake: &Fake) {
         head_sha: "ext".into(),
         head_ref: "fix-branch".into(),
         head_repo: "me/app".into(),
+        base_ref: String::new(),
         maintainer_can_modify: false,
         mergeable: None,
         updated_at: String::new(),

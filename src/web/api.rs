@@ -716,6 +716,7 @@ mod tests {
             head_sha: String::new(),
             head_ref: String::new(),
             head_repo: head_repo.to_owned(),
+            base_ref: String::new(),
             maintainer_can_modify: false,
             mergeable: None,
             updated_at: String::new(),

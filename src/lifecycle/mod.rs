@@ -10,6 +10,7 @@ mod history;
 mod mcp;
 mod opinion;
 mod plan;
+mod pr_base;
 mod pr_review;
 mod profile;
 mod resolve;

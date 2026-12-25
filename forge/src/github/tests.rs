@@ -531,6 +531,7 @@ fn gated_pr(updated_at: &str, head_sha: &str) -> PullRequest {
         review_comments: 0,
         head_ref: String::new(),
         head_repo: String::new(),
+        base_ref: String::new(),
         maintainer_can_modify: false,
         mergeable: None,
     }

@@ -387,7 +387,9 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
         if super::pr_review::wants_another_round(svc, &ticket, &pr.head_sha)? {
             start_addressing(svc, &mut ticket)?;
         }
-    } else if ticket.is_stacked() && stacked_base_moved(svc, project, &ticket).await? {
+    } else if Box::pin(base_changed(svc, project, &mut ticket, &pr)).await
+        || (ticket.is_stacked() && Box::pin(stacked_base_moved(svc, project, &ticket)).await?)
+    {
         republish_stacked(svc, &mut ticket)?;
     } else {
         retry_retarget(svc, &mut ticket).await?;
@@ -396,6 +398,29 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
         return Box::pin(handle_feedback(svc, project, ticket, &pr)).await;
     }
     Ok(ticket)
+}
+
+/// Whether the branch has to be rebased because the base of the adopted pull
+/// request changed on the forge.
+async fn base_changed(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &mut Ticket,
+    pr: &PullRequest,
+) -> bool {
+    match super::pr_base::follow_base(svc, project, ticket, pr).await {
+        Ok(owed) => owed,
+        Err(e) => {
+            // The ticket is as it was, and the next poll tries again: a failed
+            // fetch must not keep the feedback from being handled.
+            crate::scheduler::log(&format!(
+                "{}: cannot follow the base of PR #{}: {e:#}",
+                ticket.reference(),
+                pr.number
+            ));
+            false
+        }
+    }
 }
 
 /// Move the pull request's base off a merged parent's branch, or off the
@@ -473,7 +498,8 @@ async fn stall(
     super::block(svc, project, ticket, &super::Why::anywhere(&reason), None).await
 }
 
-/// A parent this branch is stacked on merged or advanced: publish again so
+/// A parent this branch is stacked on merged or advanced, or the base of an
+/// adopted pull request changed: publish again so
 /// `freshen` rebuilds the integration branch if there is one, rebases (and
 /// retargets, when the last parent merged) and pushes with a lease. Driving it
 /// through the real publish path keeps idle stacked pull requests up to date
@@ -566,13 +592,9 @@ async fn parent_tips(
     ticket: &Ticket,
     branches: &[String],
 ) -> Result<Option<Vec<String>>> {
-    // Read the parents' branches from the project's push repository, where
-    // the daemon pushes a ticket's own branch, not from the shared clone's
-    // `origin`, which a babysit may point at a contributor's repository.
-    let target = Target {
-        upstream: project.repo.clone(),
-        fork: project.fork.clone(),
-    };
+    // Not from the shared clone's `origin`, which a babysit may point at a
+    // contributor's repository.
+    let target = super::stack::stack_target(project, ticket);
     let mirror = svc.workspace.mirror(&project.repo);
     let mut tips = Vec::with_capacity(branches.len());
     for branch in branches {
@@ -882,7 +904,7 @@ impl Job<'_> {
         // rejected lease the daemon forces over the branch's current tip, read
         // fresh each retry, rather than expecting a remembered commit a push
         // during the round made stale and never recovering from it.
-        if self.ticket.is_stacked() {
+        if self.ticket.stacked_on_own_branch() {
             return Ok(self.ticket.lease.clone().unwrap_or_else(|| tip.to_owned()));
         }
         // What the daemon last knew was on the branch: the commit it

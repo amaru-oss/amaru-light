@@ -3,7 +3,7 @@
 //! done. The daemon does what it can itself and gives the agent a turn for
 //! the rest; a person is the last resort.
 
-use super::{Job, blocked, turn::Session};
+use super::{Job, blocked, stack::stack_target, turn::Session};
 use crate::{settings::GuardInput, ticket::Owed};
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -126,7 +126,8 @@ impl Job<'_> {
                 .base
                 .clone()
                 .context("stacked ticket has no base")?;
-            self.svc.workspace.fetch_ref(&self.target(), &branch).await
+            let target = stack_target(self.project, &self.ticket);
+            self.svc.workspace.fetch_ref(&target, &branch).await
         } else {
             let base = self.base_ref()?;
             self.svc.workspace.sync(&self.target()).await?;
@@ -265,7 +266,7 @@ impl Job<'_> {
     /// parent tip our commits sit on. A failed fetch is fine (the branch may be
     /// gone), but log it so a stale fork point has a visible cause.
     async fn refresh_base(&self, parent_branch: &str) {
-        let target = self.target();
+        let target = stack_target(self.project, &self.ticket);
         if let Err(e) = self.svc.workspace.fetch_ref(&target, parent_branch).await {
             self.log(&format!(
                 "could not refresh base {parent_branch} before retarget: {e:#}"
@@ -273,12 +274,12 @@ impl Job<'_> {
         }
     }
 
-    /// Point the ticket at the project's base branch, keeping `fork` as the
+    /// Point the ticket at the base its parents merged into, keeping `fork` as the
     /// point its own commits sit on for the `--onto` rebase, then move the
     /// pull request's base to match. True when the pull request no longer
     /// targets the old base.
     async fn record_retarget(&mut self, merged: &[u64], fork: String) -> Result<bool> {
-        let base = self.project.base_branch.clone();
+        let base = self.landing_base()?;
         let old = self.ticket.base.replace(base.clone());
         self.ticket.unstack();
         self.ticket.rebase_turns = 0;
@@ -363,8 +364,8 @@ impl Job<'_> {
     pub(super) async fn catch_up(&mut self, resolve: bool) -> Result<bool> {
         // A stacked ticket keeps itself on its parents with its own `--onto`
         // rebase (`freshen`); its branch is the daemon's alone, so there is
-        // nothing of someone else's to take in.
-        if self.ticket.is_stacked() {
+        // nothing of someone else's to take in. Not so for a babysat one.
+        if self.ticket.stacked_on_own_branch() {
             return Ok(false);
         }
         self.ensure_remotes().await?;

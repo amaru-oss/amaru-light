@@ -243,6 +243,12 @@ pub struct Store {
     conn: ReentrantMutex<Connection>,
 }
 
+/// Whether a ticket of the repository `?1` has the branch `?2`: its own, or
+/// the head of the pull request it babysits when that is on the repository.
+const HAS_BRANCH: &str = "(json_extract(data, '$.branch') = ?2
+     OR (json_extract(data, '$.head_ref') = ?2
+         AND COALESCE(json_extract(data, '$.push_to'), ?1) = ?1 COLLATE NOCASE))";
+
 /// Run `f` as a part of the transaction that is open on `c`.
 fn join<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     c.execute_batch("SAVEPOINT part")?;
@@ -868,6 +874,48 @@ impl Store {
         })
     }
 
+    /// The unfinished ticket whose pull request has `branch` of the repository
+    /// `repo` itself as its head, not one of the same name in a fork.
+    /// `push_repo` is where the project's tickets push by default.
+    pub fn branch_owner(
+        &self,
+        repo: &str,
+        branch: &str,
+        push_repo: &str,
+    ) -> Result<Option<Ticket>> {
+        let sql = format!(
+            "SELECT data, version FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND json_extract(data, '$.pr_number') IS NOT NULL
+             AND COALESCE(json_extract(data, '$.head_ref'), json_extract(data, '$.branch')) = ?2
+             AND COALESCE(json_extract(data, '$.push_to'), ?3) = ?1 COLLATE NOCASE
+             AND state NOT IN ({}) ORDER BY id DESC LIMIT 1",
+            terminal_states()
+        );
+        let row: Option<(String, i64)> = self.with(|c| {
+            let read = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+            let args = params![repo, branch, push_repo];
+            Ok(c.query_row(&sql, args, read).optional()?)
+        })?;
+        row.map(|(data, version)| decode(&data, version))
+            .transpose()
+    }
+
+    /// The newest merged ticket that had `branch`; its base is where the
+    /// change went.
+    pub fn merged_owner(&self, repo: &str, branch: &str) -> Result<Option<Ticket>> {
+        let sql = format!(
+            "SELECT data, version FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND {HAS_BRANCH} AND state = ?3 ORDER BY id DESC LIMIT 1"
+        );
+        let row: Option<(String, i64)> = self.with(|c| {
+            let read = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+            let args = params![repo, branch, State::Done.as_str()];
+            Ok(c.query_row(&sql, args, read).optional()?)
+        })?;
+        row.map(|(data, version)| decode(&data, version))
+            .transpose()
+    }
+
     /// Whether the ticket that owns `branch` merged: a DONE ticket has this
     /// branch and no unfinished one does. Identifies the specific parent a
     /// stacked branch sits on, so a sibling ticket for the same issue (a
@@ -876,16 +924,18 @@ impl Store {
     pub fn branch_done(&self, repo: &str, branch: &str) -> Result<bool> {
         let active = format!(
             "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE
-             AND json_extract(data, '$.branch') = ?2 AND state NOT IN ({}))",
+             AND {HAS_BRANCH} AND state NOT IN ({}))",
             terminal_states()
         );
+        let done = format!(
+            "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND {HAS_BRANCH} AND state = ?3)"
+        );
         self.with(|c| {
-            let done: bool = c.query_row(
-                "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE
-                 AND json_extract(data, '$.branch') = ?2 AND state = ?3)",
-                params![repo, branch, State::Done.as_str()],
-                |r| r.get(0),
-            )?;
+            let done: bool =
+                c.query_row(&done, params![repo, branch, State::Done.as_str()], |r| {
+                    r.get(0)
+                })?;
             let active: bool = c.query_row(&active, params![repo, branch], |r| r.get(0))?;
             Ok(done && !active)
         })
@@ -1746,6 +1796,41 @@ mod tests {
             head_ref: None,
             push_to: None,
         }
+    }
+
+    /// The head of a pull request that a ticket adopted, on the repository
+    /// itself or on `push_to`.
+    fn babysat(store: &Store, number: u64, head: &str, push_to: Option<&str>) -> Ticket {
+        let pr = AdoptPr {
+            head_ref: Some(head.into()),
+            push_to: push_to.map(Into::into),
+            adopt_mode: crate::ticket::AdoptMode::Babysit,
+            ..adopt_pr("me/app", number)
+        };
+        store.claim_pr(&pr).unwrap().unwrap()
+    }
+
+    #[test]
+    fn finds_the_ticket_that_has_a_branch_of_the_repository() {
+        let (_dir, store) = store();
+        let mut one = babysat(&store, 1, "feature", None);
+        babysat(&store, 2, "patch-1", Some("alice/app"));
+        babysat(&store, 3, "maintained", Some("Me/App"));
+        let owner = |branch: &str, push_repo: &str| {
+            let found = store.branch_owner("ME/app", branch, push_repo).unwrap();
+            found.map(|t| t.number)
+        };
+        assert_eq!(owner("feature", "me/app"), Some(1));
+        assert_eq!(owner("feature", "bot/app"), None, "it is on the fork");
+        assert_eq!(owner("patch-1", "me/app"), None, "it is on Alice's fork");
+        assert_eq!(owner("maintained", "bot/app"), Some(3));
+        assert!(!store.branch_done("me/app", "feature").unwrap());
+        one.state = State::Done;
+        store.save(&mut one).unwrap();
+        assert_eq!(owner("feature", "me/app"), None);
+        assert!(store.branch_done("me/app", "feature").unwrap());
+        let merged = store.merged_owner("me/app", "feature").unwrap();
+        assert_eq!(merged.map(|t| t.number), Some(1));
     }
 
     #[test]

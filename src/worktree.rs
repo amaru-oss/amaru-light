@@ -20,6 +20,9 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(600);
 pub const PUSH_REMOTE: &str = "origin";
 /// The remote pull requests go to, which ticket branches start from.
 pub const UPSTREAM_REMOTE: &str = "upstream";
+/// Where a worktree keeps the last known tip of a base branch other than the
+/// project's (`Workspace::keep_base`).
+pub const KEPT_BASE: &str = "refs/worktree/amaru-base";
 /// The fork remote of clones made before `origin` was the fork.
 const OLD_FORK_REMOTE: &str = "fork";
 
@@ -158,6 +161,21 @@ impl Workspace {
     /// The commit `rev` resolves to in `dir`.
     pub async fn resolve(&self, dir: &Path, rev: &str) -> Result<String> {
         Ok(git(dir, &["rev-parse", rev]).await?.trim().to_owned())
+    }
+
+    /// Fetch the branches of the upstream `repo` into its clone, whose remotes
+    /// stay as they are.
+    pub async fn fetch_upstream(&self, repo: &str) -> Result<()> {
+        let args = ["fetch", "--quiet", "--prune", UPSTREAM_REMOTE];
+        git(&self.mirror(repo), &args).await?;
+        Ok(())
+    }
+
+    /// Remember where `rev` is now in a ref of `worktree` alone, which goes
+    /// with it, for when the branch it names is deleted (`KEPT_BASE`).
+    pub async fn keep_base(&self, worktree: &Path, rev: &str) -> Result<()> {
+        git(worktree, &["update-ref", KEPT_BASE, rev]).await?;
+        Ok(())
     }
 
     /// Make sure the clone, and `worktree` when given, push to `origin` (the

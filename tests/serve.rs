@@ -2700,6 +2700,68 @@ async fn babysits_a_contributor_pull_request_on_its_own_branch() {
     check_invariants(&world);
 }
 
+/// Alice stacks one pull request on another, on branches of `me/app`, and has
+/// both babysat. The second follows the first: it is rebased when the first
+/// moves, and goes to main once the first is merged, with what Alice pushed
+/// to it meanwhile.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn babysits_a_stack_of_pull_requests() {
+    let setup = Setup {
+        check: "test -f below.txt",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    same_repository(&world);
+    let (below, above) = alice_stacks_two(&world).await;
+    world.start();
+    claimed(&world, &format!("me/app#{below}"), "babysit").await;
+    world.wait_for(below, "AWAITING_REVIEW").await;
+    claimed(&world, &format!("me/app#{above}"), "babysit").await;
+    let child = world.wait_for(above, "AWAITING_REVIEW").await;
+    assert_eq!(child["base"], "below", "{child:#}");
+    assert_eq!(child["stacked_on"], json!([below]), "{child:#}");
+
+    let more = [("more.txt", "more\n")];
+    let moved = world.hub.push("me/app", "below", &more).await.unwrap();
+    assert!(until_contains(&world, "me/app", "above", &moved).await);
+    world.wait_for(above, "AWAITING_REVIEW").await;
+
+    let theirs = [("theirs.txt", "alice\n")];
+    world.hub.push("me/app", "above", &theirs).await.unwrap();
+    world.hub.merge("me/app", below).await.unwrap();
+    logged_at(&world, "retargeted from below to main").await;
+    world.wait_for(above, "AWAITING_REVIEW").await;
+    let pull = world.hub.item("me/app", above).unwrap();
+    assert!(pull.open);
+    assert_eq!(pull.pr.unwrap().base, "main");
+    let upstream = world.hub.repo_path("me/app");
+    let changed = git(&upstream, &["diff", "--name-only", "main...above"]).await;
+    assert_eq!(changed, "above.txt\ntheirs.txt");
+    check_invariants(&world);
+}
+
+/// Alice's pull requests from the branches `below`, into main, and `above`,
+/// into `below`. Gives back their numbers.
+async fn alice_stacks_two(world: &World) -> (u64, u64) {
+    let upstream = world.hub.repo_path("me/app");
+    let mut numbers = Vec::new();
+    for (branch, base) in [("below", "main"), ("above", "below")] {
+        git(&upstream, &["branch", branch, base]).await;
+        let file = format!("{branch}.txt");
+        let files = [(file.as_str(), "work\n")];
+        world.hub.push("me/app", branch, &files).await.unwrap();
+        let pull = Item {
+            title: format!("Add {branch}"),
+            user: "alice".into(),
+            ..Item::default()
+        };
+        let pull = world.hub.propose("me/app", ("me/app", branch), base, pull);
+        numbers.push(pull.unwrap());
+    }
+    (numbers[0], numbers[1])
+}
+
 /// A stacked ticket follows its parent's branch on the bot's fork after a
 /// babysit of Alice's pull request. The babysit points the shared clone's
 /// `origin` at `alice/app`, and the stacked ticket once read its parent from

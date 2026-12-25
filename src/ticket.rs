@@ -831,6 +831,13 @@ impl Ticket {
         !self.stacked_on.is_empty()
     }
 
+    /// Whether the ticket is stacked and its branch is the daemon's alone, to
+    /// rewrite as its parents move. The branch of a babysat pull request is
+    /// its author's too, whose pushes are taken in first.
+    pub const fn stacked_on_own_branch(&self) -> bool {
+        self.is_stacked() && self.head_ref.is_none()
+    }
+
     /// The branch the daemon builds for a ticket stacked on several parents:
     /// the ticket's branch with `-base` appended.
     pub fn integration_branch(&self) -> Option<String> {

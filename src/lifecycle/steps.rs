@@ -207,7 +207,9 @@ impl Job<'_> {
         self.ticket.pr_number = Some(pr.number);
         let branch = format!("{}adopt-{}", self.project.branch_prefix, pr.number);
         self.ticket.branch = Some(branch);
+        self.ticket.unstack();
         self.ticket.base = Some(self.project.base_branch.clone());
+        super::pr_base::take_base(self.svc, self.project, &mut self.ticket, pr)?;
         match mode {
             crate::ticket::AdoptMode::Babysit => {
                 self.ticket.head_ref = Some(pr.head_ref.clone()).filter(|r| !r.is_empty());
@@ -244,6 +246,7 @@ impl Job<'_> {
             self.ticket.head_ref = Some(pr.head_ref.clone());
             self.save()?;
         }
+        super::pr_base::take_base(self.svc, self.project, &mut self.ticket, &pr)?;
         self.start_adopt_workflow()?;
         Ok(State::Preparing)
     }
@@ -438,7 +441,8 @@ impl Job<'_> {
             return Ok(());
         };
         if !self.ticket.on_integration() {
-            self.svc.workspace.fetch_ref(target, &base).await?;
+            let from = super::stack::stack_target(self.project, &self.ticket);
+            self.svc.workspace.fetch_ref(&from, &base).await?;
             return Ok(());
         }
         if self.ticket.integration.is_some() {
@@ -1156,6 +1160,7 @@ impl Job<'_> {
     /// committed, work on it, and on the latest base. True when the agent
     /// changed the branch on the way, so it goes through the checks first.
     async fn ready_to_push(&mut self) -> Result<bool> {
+        Box::pin(self.follow_pr_base()).await?;
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Complete the agent's changes")
             .await?;
@@ -1201,9 +1206,11 @@ impl Job<'_> {
         // A pull request from a fork cannot target another fork branch, so a
         // stacked fork ticket targets the base branch and says so. Otherwise
         // it targets its parent's branch, or its integration branch, so that
-        // its diff shows only its own commits.
-        let stacked_base = t.is_stacked() && self.project.fork.is_none();
-        let base = if stacked_base { t.base.clone() } else { None };
+        // its diff shows only its own commits. One that takes over a pull
+        // request targets the same branch as that one, which is upstream.
+        let keeps_base = t.origin == crate::ticket::Origin::Adopted
+            || (t.is_stacked() && self.project.fork.is_none());
+        let base = if keeps_base { t.base.clone() } else { None };
         let worktree = self.worktree()?;
         let (log, _) = self
             .svc
