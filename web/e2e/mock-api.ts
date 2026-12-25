@@ -3,9 +3,24 @@
 import type { Page } from '@playwright/test'
 import { ANSWERS, READS, Refused } from './fixtures'
 
+/** Runs in the page: `/api/live` greets and stays open, with no news. A
+ *  routed answer always ends, and the page would show that it is not live. */
+function keepStreamOpen() {
+  const real = window.fetch
+  window.fetch = async (input, init) => {
+    if (input !== '/api/live') return real(input, init)
+    const hello = 'event: hello\nid: 1-0\ndata: {}\n\n'
+    const body = new ReadableStream({
+      start: (stream) => stream.enqueue(new TextEncoder().encode(hello)),
+    })
+    return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+  }
+}
+
 /** Route the page's API requests to the fixtures; returns the requests without one. */
 export async function mockApi(page: Page): Promise<Set<string>> {
   const missing = new Set<string>()
+  await page.addInitScript(keepStreamOpen)
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url())
     // Checks that only read, sent as POST for their body.

@@ -3,7 +3,7 @@
 
 import { queryOptions, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api } from './client'
-import { keys } from './queries'
+import { keys, ON_DEMAND } from './queries'
 import type {
   AccessReport,
   Deleted,
@@ -41,6 +41,7 @@ export const checksQuery = queryOptions({
   queryKey: configKeys.checks,
   queryFn: () => api.get<SetupChecks>('/api/setup/checks'),
   staleTime: 30_000,
+  meta: ON_DEMAND,
 })
 
 /** Look a repository up as the daemon's account sees it. */

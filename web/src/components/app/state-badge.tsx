@@ -37,7 +37,7 @@ export function StateBadge({
   waits?: boolean
   className?: string
 }) {
-  const { data: info } = useQuery({ ...infoQuery, refetchInterval: false })
+  const { data: info } = useQuery(infoQuery)
   const group = groupOf(state, info?.states)
   const { tone, icon: Icon } = waits
     ? { tone: 'muted' as const, icon: Hourglass }

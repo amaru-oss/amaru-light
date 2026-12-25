@@ -144,7 +144,7 @@ function Editor({ version, readOnly, selected, onSelect, onDirty, renderActions 
   const [edgeId, setEdgeId] = useState<string | null>(null)
   const { screenToFlowPosition } = useReactFlow()
   const box = useRef<HTMLDivElement>(null)
-  const { data: info } = useQuery({ ...infoQuery, refetchInterval: false })
+  const { data: info } = useQuery(infoQuery)
 
   const graph = useMemo(() => fromFlow(nodes, edges, start), [nodes, edges, start])
   const issues = useIssues(graph)

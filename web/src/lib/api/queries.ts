@@ -9,6 +9,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { api, ApiError } from './client'
+import { liveStatus } from './live'
 import { limiter } from '@/lib/limit'
 import type {
   Account,
@@ -48,18 +49,22 @@ import type {
   WorktreeSize,
 } from './types'
 
-/** How often the pages ask again, as the old page did. */
-export const POLL = {
-  list: 5_000,
-  ticket: 3_000,
-  stream: 1_500,
-} as const
+/** How often to ask for the output of a command that runs while no notices
+ *  come (`live.ts`): a person waits for the link or the code in it. */
+const OUTPUT_POLL_MS = 1_500
+
+/** Runs only when asked, never because something changed: it runs a tool or
+ *  walks the disk. */
+export const ON_DEMAND = { onDemand: true }
 
 export const keys = {
   info: ['info'] as const,
   tickets: ['tickets'] as const,
+  ticketPages: ['tickets', 'page'] as const,
   ticketPage: (params: string) => ['tickets', 'page', params] as const,
+  ticketCountsAll: ['tickets', 'counts'] as const,
   ticketCounts: (repo: string | undefined) => ['tickets', 'counts', repo ?? ''] as const,
+  projects: ['projects'] as const,
   projectEvents: (repo: string) => ['projects', repo, 'events'] as const,
   ticket: (id: number) => ['tickets', id] as const,
   awaited: (id: number, since: string | null) => ['awaited', id, since] as const,
@@ -81,9 +86,13 @@ export const keys = {
   mcpServer: (id: string) => ['mcp-servers', id] as const,
   mcpCatalog: ['mcp-catalog'] as const,
   worktrees: ['worktrees'] as const,
+  worktreeList: ['worktrees', 'list'] as const,
   worktreeSize: (path: string) => ['worktrees', 'size', path] as const,
   cronJobs: ['cron-jobs'] as const,
+  cronLogsAll: ['cron-logs'] as const,
   cronLogs: (id: number) => ['cron-logs', id] as const,
+  costsOverviews: ['costs', 'overview'] as const,
+  ticketCosts: (id: number) => ['costs', 'ticket', id] as const,
 }
 
 const runtimePath = (name: string) => `/api/runtimes/${encodeURIComponent(name)}`
@@ -93,7 +102,6 @@ const enc = encodeURIComponent
 export const infoQuery = queryOptions({
   queryKey: keys.info,
   queryFn: () => api.get<Info>('/api/info'),
-  refetchInterval: POLL.list,
 })
 
 /** One page of tickets; `params` from `ticketParams`. The old page stays up while the next loads. */
@@ -101,7 +109,6 @@ export const ticketPageQuery = (params: string) =>
   queryOptions({
     queryKey: keys.ticketPage(params),
     queryFn: () => api.get<TicketPage>(`/api/tickets?${params}`),
-    refetchInterval: POLL.list,
     placeholderData: keepPreviousData,
   })
 
@@ -113,8 +120,10 @@ export const ticketCountsQuery = (repo?: string) =>
       api.get<TicketCounts>(
         repo ? `/api/tickets/counts?repo=${encodeURIComponent(repo)}` : '/api/tickets/counts',
       ),
-    refetchInterval: POLL.list,
   })
+
+/** Off while notices tell of new output. */
+const outputPoll = () => (liveStatus.get() === 'live' ? false : OUTPUT_POLL_MS)
 
 const EVENTS_PER_PAGE = 30
 
@@ -129,29 +138,28 @@ export const projectEventsQuery = (repo: string) =>
     },
     initialPageParam: null as number | null,
     getNextPageParam: (last) => last.next_before,
-    refetchInterval: POLL.list,
   })
 
 export const ticketQuery = (id: number) =>
   queryOptions({
     queryKey: keys.ticket(id),
     queryFn: () => api.get<Ticket>(`/api/tickets/${id}`),
-    refetchInterval: POLL.ticket,
   })
 
 export const pendingQuery = (id: number) =>
   queryOptions({
     queryKey: keys.pending(id),
     queryFn: () => api.get<Pending>(`/api/tickets/${id}/pending`),
-    refetchInterval: POLL.ticket,
   })
 
 const TICKET_EVENTS_PER_PAGE = 200
+/** The most events the daemon sends at once (`MAX_EVENTS` in src/web/api.rs). */
+const MAX_EVENTS = 1_000
 
 /**
  * The ticket's event log, loaded newest-first with pagination.
  * Initial load fetches the last {@link TICKET_EVENTS_PER_PAGE} events;
- * polling appends new events via `after`.
+ * each later one appends the new events via `after`.
  * Use {@link loadOlderEvents} to prepend older pages on scroll.
  */
 export const eventsQuery = (client: QueryClient, id: number) =>
@@ -162,13 +170,18 @@ export const eventsQuery = (client: QueryClient, id: number) =>
       if (!prev) {
         return api.get<TicketEvents>(`/api/tickets/${id}/events?limit=${TICKET_EVENTS_PER_PAGE}`)
       }
-      const after = prev.events.at(-1)?.id ?? 0
-      const page = await api.get<TicketEvents>(`/api/tickets/${id}/events?after=${after}`)
+      const added: TicketEvents['events'] = []
+      for (;;) {
+        const after = added.at(-1)?.id ?? prev.events.at(-1)?.id ?? 0
+        // oxlint-disable-next-line no-await-in-loop -- each page starts where the last one ended
+        const page = await api.get<TicketEvents>(`/api/tickets/${id}/events?after=${after}`)
+        added.push(...page.events)
+        if (page.events.length < MAX_EVENTS) break
+      }
       const latest = client.getQueryData<TicketEvents>(keys.events(id)) ?? prev
-      if (!page.events.length) return latest
-      return { ...latest, events: [...latest.events, ...page.events] }
+      if (!added.length) return latest
+      return { ...latest, events: [...latest.events, ...added] }
     },
-    refetchInterval: POLL.ticket,
   })
 
 export async function loadOlderEvents(client: QueryClient, id: number): Promise<void> {
@@ -205,9 +218,9 @@ export const installQuery = (name: string, initial: InstallResult | null) =>
     queryKey: keys.install(name),
     queryFn: () => orNone(api.get<InstallResult>(`${runtimePath(name)}/install`)),
     initialData: initial,
-    // The list carries the session; mutations and polling keep it fresh.
+    // The list carries the session; mutations and notices keep it fresh.
     staleTime: Infinity,
-    refetchInterval: (query) => (query.state.data?.view.running ? POLL.stream : false),
+    refetchInterval: (query) => (query.state.data?.view.running ? outputPoll() : false),
   })
 
 export const accountsQuery = queryOptions({
@@ -221,6 +234,7 @@ export const accountStatusQuery = (id: string, enabled: boolean) =>
     queryFn: () => api.get<LoginStatus>(`${accountPath(id)}/status`),
     enabled,
     staleTime: Infinity,
+    meta: ON_DEMAND,
   })
 
 export const loginQuery = (id: string, initial: LoginView | null) =>
@@ -228,9 +242,9 @@ export const loginQuery = (id: string, initial: LoginView | null) =>
     queryKey: keys.login(id),
     queryFn: () => orNone(api.get<LoginView>(`${accountPath(id)}/login`)),
     initialData: initial,
-    // The list carries the session; mutations and polling keep it fresh.
+    // The list carries the session; mutations and notices keep it fresh.
     staleTime: Infinity,
-    refetchInterval: (query) => (query.state.data?.running ? POLL.stream : false),
+    refetchInterval: (query) => (query.state.data?.running ? outputPoll() : false),
   })
 
 export const rolesQuery = queryOptions({
@@ -284,16 +298,17 @@ export const mcpCatalogQuery = queryOptions({
 })
 
 /**
- * The worktrees on disk, without their sizes: quick, so it polls like the
- * other lists. The daemon deletes left-over worktrees on every poll and
- * frees space by itself; a page left open has to show that, not the state
- * it was opened on. The sizes below do not follow: measuring walks every
- * file.
+ * The worktrees on disk, without their sizes: quick, so it follows the
+ * daemon's notices like the other lists. The daemon deletes left-over
+ * worktrees and frees space by itself; a page left open has to show that,
+ * not the state it was opened on. `amaru clean` on the command line sends no
+ * notice, so it also loads again when the page comes back into view. The
+ * sizes below do not follow: measuring walks every file.
  */
 export const worktreesQuery = queryOptions({
-  queryKey: [...keys.worktrees, 'list'] as const,
+  queryKey: keys.worktreeList,
   queryFn: () => api.get<Worktrees>('/api/worktrees'),
-  refetchInterval: POLL.list,
+  refetchOnWindowFocus: 'always',
 })
 
 /**
@@ -318,6 +333,7 @@ export const worktreeSizeQuery = (path: string) =>
       ),
     staleTime: Infinity,
     retry: false,
+    meta: ON_DEMAND,
   })
 
 export function resolveRef(reference: string) {
@@ -356,9 +372,9 @@ export type TicketAction = 'unblock' | 'publish' | 'skip-checks' | 'retry' | 'ca
 function refreshTicket(client: QueryClient, ticket: Ticket) {
   client.setQueryData(keys.ticket(ticket.id), ticket)
   void client.invalidateQueries({ queryKey: keys.ticket(ticket.id) })
-  void client.invalidateQueries({ queryKey: ['tickets', 'page'] })
-  void client.invalidateQueries({ queryKey: ['tickets', 'counts'] })
-  void client.invalidateQueries({ queryKey: ['projects'] })
+  void client.invalidateQueries({ queryKey: keys.ticketPages })
+  void client.invalidateQueries({ queryKey: keys.ticketCountsAll })
+  void client.invalidateQueries({ queryKey: keys.projects })
 }
 
 export function useTicketAction(id: number) {
@@ -685,7 +701,7 @@ import type { CostsOverview, TicketCostView } from './types'
 /** Costs over `period` (all time without it), for `project` (`owner/name`) or every project. */
 export const costsOverviewQuery = (period?: string, project?: string) =>
   queryOptions({
-    queryKey: ['costs', period ?? 'all', project ?? 'all'] as const,
+    queryKey: [...keys.costsOverviews, period ?? 'all', project ?? 'all'] as const,
     queryFn: () => {
       const params = new URLSearchParams()
       if (period) params.set('period', period)
@@ -693,14 +709,12 @@ export const costsOverviewQuery = (period?: string, project?: string) =>
       const query = params.toString()
       return api.get<CostsOverview>(query ? `/api/costs?${query}` : '/api/costs')
     },
-    refetchInterval: POLL.list,
   })
 
 export const ticketCostsQuery = (id: number) =>
   queryOptions({
-    queryKey: ['costs', 'ticket', id] as const,
+    queryKey: keys.ticketCosts(id),
     queryFn: () => api.get<TicketCostView>(`/api/costs/tickets/${id}`),
-    refetchInterval: POLL.ticket,
   })
 
 // --- Cron jobs ---
@@ -708,21 +722,18 @@ export const ticketCostsQuery = (id: number) =>
 export const cronJobsQuery = queryOptions({
   queryKey: keys.cronJobs,
   queryFn: () => api.get<CronJob[]>('/api/cron'),
-  refetchInterval: POLL.list,
 })
 
 export const cronJobQuery = (id: number) =>
   queryOptions({
     queryKey: [...keys.cronJobs, id] as const,
     queryFn: () => api.get<CronJob>(`/api/cron/${id}`),
-    refetchInterval: POLL.list,
   })
 
 export const cronLogsQuery = (id: number) =>
   queryOptions({
     queryKey: keys.cronLogs(id),
     queryFn: () => api.get<CronLog[]>(`/api/cron/${id}/logs`),
-    refetchInterval: POLL.list,
   })
 
 export function useCreateCronJob() {

@@ -16275,6 +16275,33 @@
                                     },
                                     {
                                       "type": "frame",
+                                      "id": "nLv1a",
+                                      "name": "ConnectionPolling",
+                                      "gap": 6,
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "ellipse",
+                                          "id": "nLv2b",
+                                          "name": "ConnectionDot",
+                                          "fill": "$warning",
+                                          "width": 8,
+                                          "height": 8
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "nLv3c",
+                                          "name": "ConnectionLabel",
+                                          "fill": "$muted-foreground",
+                                          "content": "Not live",
+                                          "fontFamily": "$font-sans",
+                                          "fontSize": 12,
+                                          "fontWeight": "500"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
                                       "id": "m3FfS",
                                       "name": "ConnectionDown",
                                       "gap": 6,
@@ -18546,7 +18573,7 @@
                                       "id": "NpCcX",
                                       "name": "InventoryUses",
                                       "fill": "$muted-foreground",
-                                      "content": "Live / Offline",
+                                      "content": "Live / Not live / Offline",
                                       "fontFamily": "$font-sans",
                                       "fontSize": 11,
                                       "fontWeight": "normal"
@@ -21477,7 +21504,7 @@
                                       "fill": "$muted-foreground",
                                       "textGrowth": "fixed-width",
                                       "width": "fill_container",
-                                      "content": "poll 5s lists · 3s ticket · 1.5s stream; Live/Offline",
+                                      "content": "change notices, no polling; every 30s while not live; Live/Not live/Offline",
                                       "fontFamily": "$font-sans",
                                       "fontSize": 12,
                                       "fontWeight": "normal"
@@ -52060,6 +52087,36 @@
                                     },
                                     {
                                       "type": "frame",
+                                      "id": "nLv4d",
+                                      "name": "ConnectionIndicatorPolling",
+                                      "reusable": {
+                                        "status": "polling"
+                                      },
+                                      "gap": 6,
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "ellipse",
+                                          "id": "nLv5e",
+                                          "name": "ConnectionDot",
+                                          "fill": "$warning",
+                                          "width": 8,
+                                          "height": 8
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "nLv6f",
+                                          "name": "ConnectionLabelText",
+                                          "fill": "$muted-foreground",
+                                          "content": "Not live",
+                                          "fontFamily": "$font-sans",
+                                          "fontSize": 12,
+                                          "fontWeight": "500"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
                                       "id": "VZXIk",
                                       "name": "ConnectionIndicatorDown",
                                       "reusable": {
@@ -52136,7 +52193,7 @@
                                   "content": "components/app/connection.tsx"
                                 },
                                 "yu6sc": {
-                                  "content": "Daemon reachability in the header. up: success dot pinging every 2.5s + “Live”; down: destructive dot + “Offline”; unknown: muted dot + “…”. Text always present, never colour alone."
+                                  "content": "Daemon reachability in the header. live: success dot pinging every 2.5s + “Live”; polling: warning dot + “Not live” (the daemon answers, its change notices do not come through); down: destructive dot + “Offline”; unknown: muted dot + “…”. Text always present, never colour alone."
                                 }
                               }
                             }

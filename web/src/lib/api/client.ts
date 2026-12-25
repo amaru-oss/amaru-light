@@ -1,4 +1,5 @@
 import { KEYS, load, save } from '@/lib/storage'
+import { store } from '@/lib/store'
 
 /** An error the daemon answered with, or a failed connection (status 0). */
 export class ApiError extends Error {
@@ -21,22 +22,14 @@ export class ApiError extends Error {
 
 type Listener = () => void
 const authListeners = new Set<Listener>()
-const connectionListeners = new Set<(up: boolean) => void>()
+
+/** Whether the daemon answered the last request; not known before the first. */
+export const daemonUp = store<boolean | undefined>(undefined)
 
 /** Called when the daemon asks for a token. */
 export function onUnauthorized(listener: Listener): () => void {
   authListeners.add(listener)
   return () => authListeners.delete(listener)
-}
-
-/** Called after every request with whether the daemon answered. */
-export function onConnection(listener: (up: boolean) => void): () => void {
-  connectionListeners.add(listener)
-  return () => connectionListeners.delete(listener)
-}
-
-function connected(up: boolean) {
-  for (const listener of connectionListeners) listener(up)
 }
 
 export function token(): string | null {
@@ -49,6 +42,36 @@ export function setToken(value: string | null): void {
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
+/** Send a request with the saved token. */
+async function send(path: string, init: RequestInit & { headers: Record<string, string> }) {
+  const saved = token()
+  if (saved) init.headers.Authorization = `Bearer ${saved}`
+  const response = await fetch(path, init)
+  if (response.status === 401) {
+    for (const listener of authListeners) listener()
+    throw new ApiError(401, 'A valid token is required.')
+  }
+  return response
+}
+
+/** Find out whether the daemon answers, for `daemonUp`: a stream that breaks
+ *  does not tell, as something between may refuse only the stream. */
+export async function checkDaemon(): Promise<void> {
+  await api.get('/api/health').catch(() => undefined)
+}
+
+/** Open an event stream after the event `last`. It is read with `fetch`
+ *  because an `EventSource` cannot send the token, except in the address. */
+export async function openStream(path: string, last: string | undefined, signal: AbortSignal) {
+  const headers: Record<string, string> = { Accept: 'text/event-stream' }
+  if (last !== undefined) headers['Last-Event-ID'] = last
+  const response = await send(path, { headers, signal, cache: 'no-store' })
+  if (!response.ok || !response.body) {
+    throw new ApiError(response.status, `HTTP ${response.status}`)
+  }
+  return response.body.getReader()
+}
+
 async function request<T>(
   method: Method,
   path: string,
@@ -56,8 +79,6 @@ async function request<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
-  const saved = token()
-  if (saved) headers.Authorization = `Bearer ${saved}`
   if (method !== 'GET') {
     headers['Content-Type'] = 'application/json'
     // The daemon refuses changes without it (see src/web/mod.rs).
@@ -65,7 +86,7 @@ async function request<T>(
   }
   let response: Response
   try {
-    response = await fetch(
+    response = await send(
       path,
       method === 'GET'
         ? { method, headers, signal }
@@ -74,14 +95,12 @@ async function request<T>(
   } catch (error) {
     // Cancelled by the caller: the daemon did not go away.
     if (signal?.aborted) throw error
-    connected(false)
+    // Refused for the token, so it answers.
+    daemonUp.set(error instanceof ApiError)
+    if (error instanceof ApiError) throw error
     throw new ApiError(0, 'The daemon is not reachable.')
   }
-  connected(true)
-  if (response.status === 401) {
-    for (const listener of authListeners) listener()
-    throw new ApiError(401, 'A valid token is required.')
-  }
+  daemonUp.set(true)
   const data: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const message =

@@ -13,6 +13,7 @@ import { AppShell } from '@/components/app/app-shell'
 import { EmptyState } from '@/components/app/page'
 import { TokenGate } from '@/components/app/token-gate'
 import { infoQuery } from '@/lib/api/queries'
+import { useLiveUpdates } from '@/lib/api/use-live-updates'
 import { useDocumentTitle } from '@/lib/use-document-title'
 
 /** Shown alone, without the app shell, for an address that leads nowhere. */
@@ -50,6 +51,12 @@ function SetupRedirect() {
   return null
 }
 
+/** Follows the daemon's notices for every page, once the token is accepted. */
+function LiveUpdates() {
+  useLiveUpdates()
+  return null
+}
+
 /** The app shell, except on the not-found page: an address the router does
  *  not know (`_notFound`) or a route that threw `notFound()`. */
 function Root() {
@@ -61,6 +68,7 @@ function Root() {
   const fullScreen = useMatches({ select: (m) => m.some((x) => x.staticData.fullScreen) })
   return (
     <TokenGate>
+      <LiveUpdates />
       {notFound || fullScreen ? (
         <Outlet />
       ) : (

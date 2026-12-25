@@ -308,7 +308,6 @@ export function StepDrawer({
   node,
   step,
   open,
-  live,
   chain,
   names,
   tab,
@@ -320,7 +319,6 @@ export function StepDrawer({
   node: WorkflowNode
   step: StepRun | undefined
   open: Intervention | undefined
-  live: boolean
   /** Handovers to or from this step, oldest first. */
   chain: StepRun[]
   names: Map<string, string>
@@ -330,7 +328,7 @@ export function StepDrawer({
   onClose: () => void
 }) {
   const detail = useQuery({
-    ...stepQuery(runId, step?.id ?? 0, live),
+    ...stepQuery(runId, step?.id ?? 0),
     enabled: step !== undefined,
   })
   const retry = useRetryStep(runId)

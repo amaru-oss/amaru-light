@@ -4,11 +4,14 @@ import type { QueryObserverOptions } from '@tanstack/react-query'
 import type { TicketEvents } from './types'
 
 const mockGet = vi.fn()
-vi.mock('@/lib/api/client', () => ({ api: { get: (...args: unknown[]) => mockGet(...args) } }))
+vi.mock('@/lib/api/client', () => ({
+  api: { get: (...args: unknown[]) => mockGet(...args) },
+  ApiError: class extends Error {},
+}))
 
 // Import after the mock is in place.
-const { eventsQuery, loadOlderEvents, keys, worktreesQuery, worktreeSizeQuery, POLL } =
-  await import('./queries')
+const { eventsQuery, installQuery, loadOlderEvents, keys } = await import('./queries')
+const { liveStatus } = await import('./live')
 
 const ev = (id: number) => ({ id, at: '2026-01-01T00:00:00Z', kind: 'STATE', payload: {} })
 
@@ -25,13 +28,14 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  liveStatus.set('connecting')
   environmentManager.setIsServer(() => defaultIsServer)
 })
 
 // The tests run on `environment: 'node'`, where query-core sees no `window`
 // and takes itself for a server: it then schedules no refetch timer at all,
 // and every `refetchInterval` test would pass whatever the option says. Tell
-// it this is a browser for the two tests below.
+// it this is a browser for the tests below.
 const defaultIsServer = environmentManager.isServer()
 const inTheBrowser = () => environmentManager.setIsServer(() => false)
 
@@ -52,28 +56,31 @@ async function fetchesOver<T, K extends readonly unknown[]>(
 }
 
 /**
- * The Disk page is left open while the daemon deletes left-over worktrees
- * and frees space on its own. Without a refetchInterval the list, and the
- * free space it carries, stay on what they were when the page was opened:
- * only the Refresh button moved them.
+ * A person waits for the output of an install or a sign-in. The daemon's
+ * notices bring it; without them, only polling does.
  */
-it('the worktree list polls, so a page left open follows the disk', async () => {
-  mockGet.mockResolvedValue({ worktrees: [], disk: { size_bytes: 1, free_bytes: 1 } })
-  const { onMount, total } = await fetchesOver(worktreesQuery, POLL.list * 3)
-  expect(onMount).toBe(1)
-  expect(total).toBeGreaterThan(onMount)
-  expect(mockGet).toHaveBeenLastCalledWith('/api/worktrees')
+it('the output of a running command polls only while no notices come', async () => {
+  const running = {
+    view: { running: true, output: '', exit: null, started_at: '' },
+    diagnosis: null,
+  }
+  mockGet.mockResolvedValue(running)
+  liveStatus.set('live')
+  const live = await fetchesOver(installQuery('claude', running), 10_000)
+  expect(live.total).toBe(0)
+  liveStatus.set('polling')
+  const polling = await fetchesOver(installQuery('codex', running), 10_000)
+  expect(polling.total).toBeGreaterThan(3)
 })
 
-/**
- * Measuring a worktree walks every one of its files, so the sizes stay on
- * demand: the poll above must not drag them along.
- */
-it('the sizes do not poll with it', async () => {
-  mockGet.mockResolvedValue({ path: '/w', bytes: 1 })
-  const { onMount, total } = await fetchesOver(worktreeSizeQuery('/w'), POLL.list * 3)
-  expect(onMount).toBe(1)
-  expect(total).toBe(onMount)
+it('asks again until every event since the last seen one is there', async () => {
+  client.setQueryData<TicketEvents>(keys.events(7), { events: [ev(1)], has_more: false })
+  const full = Array.from({ length: 1_000 }, (_, i) => ev(i + 2))
+  mockGet.mockResolvedValueOnce({ events: full, has_more: false })
+  mockGet.mockResolvedValueOnce({ events: [ev(1_002)], has_more: false })
+  const result = await callQueryFn(7)
+  expect(mockGet).toHaveBeenLastCalledWith('/api/tickets/7/events?after=1001')
+  expect(result.events.map((e) => e.id)).toEqual(Array.from({ length: 1_002 }, (_, i) => i + 1))
 })
 
 it('initial load fetches the last page', async () => {
