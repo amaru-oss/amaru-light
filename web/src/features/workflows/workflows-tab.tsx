@@ -10,7 +10,6 @@ import {
   Play,
   Plus,
   Tag,
-  Tags,
   Workflow as WorkflowIcon,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -34,30 +33,24 @@ import {
   useArchiveWorkflow,
   workflowsQuery,
 } from '@/lib/api/workflow-queries'
-import type { Mapping, Workflow } from '@/lib/api/workflow-types'
+import type { Workflow } from '@/lib/api/workflow-types'
 import { relative, stamp } from '@/lib/format'
-import { fallbackOf } from '@/lib/workflows'
-import { MappingDialog } from './mapping-dialog'
+import { assignedTo } from '@/lib/workflows'
+import { AssignmentCard } from './assignment-card'
 import { NewWorkflowDialog } from './new-workflow-dialog'
 import { RenameWorkflowDialog } from './rename-workflow-dialog'
 import { StartRunDialog } from './start-run-dialog'
-
-/** Labels that pick a workflow; the empty label is the project's default. */
-function labelsOf(id: string, mappings: Mapping[]): string[] {
-  const labels = mappings.filter((m) => m.label && m.workflow_id === id).map((m) => m.label)
-  return fallbackOf(mappings) === id ? ['', ...labels] : labels
-}
 
 type RowAction = 'duplicate' | 'rename' | 'archive'
 
 function WorkflowRow({
   flow,
-  labels,
+  assigned,
   running,
   onAction,
 }: {
   flow: Workflow
-  labels: string[]
+  assigned: ReturnType<typeof assignedTo>
   running: number
   onAction: (action: RowAction) => void
 }) {
@@ -96,10 +89,10 @@ function WorkflowRow({
         ) : null}
       </div>
       <div className="flex w-56 shrink-0 flex-wrap gap-1.5">
-        {labels.map((l) => (
-          <Badge key={l} tone={l ? 'neutral' : 'primary'}>
+        {assigned.map((a) => (
+          <Badge key={a.text} tone={a.any ? 'primary' : 'neutral'}>
             <Tag aria-hidden="true" />
-            {l ? `label: ${l}` : 'default'}
+            {a.text}
           </Badge>
         ))}
       </div>
@@ -152,7 +145,6 @@ function WorkflowsCard() {
   const active = useQuery(activeRunsQuery(project.repo))
   const archive = useArchiveWorkflow()
   const [creating, setCreating] = useState(false)
-  const [mapping, setMapping] = useState(false)
   const [starting, setStarting] = useState(false)
   const [acting, setActing] = useState<{ action: RowAction; flow: Workflow } | null>(null)
   const list = (flows.data ?? []).filter((f) => !f.archived)
@@ -182,10 +174,6 @@ function WorkflowsCard() {
             <Play />
             Run on an issue
           </Button>
-          <Button size="sm" onClick={() => setMapping(true)} disabled={!flows.data}>
-            <Tags />
-            Labels
-          </Button>
           <Button size="sm" variant="primary" onClick={() => setCreating(true)}>
             <Plus />
             New workflow
@@ -206,7 +194,7 @@ function WorkflowsCard() {
             <WorkflowRow
               key={f.id}
               flow={f}
-              labels={mappings.data ? labelsOf(f.id, mappings.data) : []}
+              assigned={assignedTo(f.id, mappings.data ?? [])}
               running={running(f.id)}
               onAction={(action) => setActing({ action, flow: f })}
             />
@@ -234,7 +222,7 @@ function WorkflowsCard() {
         open={acting?.action === 'archive'}
         onOpenChange={(open) => (open ? null : setActing(null))}
         title={`Archive ${acting?.flow.name ?? ''}?`}
-        description="It leaves the list and no new run can start on it. Runs going on it finish on their version. A workflow a label picks cannot be archived."
+        description="It leaves the list and no new run can start on it. Runs going on it finish on their version. A workflow in the assignment cannot be archived."
         confirm="Archive"
         destructive
         onConfirm={() => {
@@ -242,14 +230,40 @@ function WorkflowsCard() {
         }}
       />
       {starting ? <StartRunDialog onOpenChange={setStarting} /> : null}
-      {mapping && flows.data && mappings.data ? (
-        <MappingDialog open onOpenChange={setMapping} workflows={list} mappings={mappings.data} />
-      ) : null}
     </Card>
   )
 }
 
-/** The project's workflows and the labels that pick them. Runs belong to their tickets. */
+/** What the project runs on what comes in, or why that cannot show. */
+function Assigned() {
+  const { project } = useProject()
+  const flows = useQuery(workflowsQuery(project.repo))
+  const mappings = useQuery(mappingsQuery(project.repo))
+  if (mappings.isError) {
+    return (
+      <Card>
+        <ErrorState error={mappings.error} retry={() => void mappings.refetch()} />
+      </Card>
+    )
+  }
+  // The list below says what is wrong with the workflows.
+  if (flows.isError) return null
+  if (!flows.data || !mappings.data) return <Skeleton className="h-48" />
+  return (
+    <AssignmentCard
+      key={project.repo}
+      workflows={flows.data.filter((f) => !f.archived)}
+      mappings={mappings.data}
+    />
+  )
+}
+
+/** Which workflow runs what, and the project's workflows. Runs belong to their tickets. */
 export function WorkflowsTab() {
-  return <WorkflowsCard />
+  return (
+    <div className="flex flex-col gap-6">
+      <Assigned />
+      <WorkflowsCard />
+    </div>
+  )
 }

@@ -121,7 +121,7 @@ const AREAS: {
     title: 'Danger zone',
     icon: TriangleAlert,
     description: () =>
-      'Amaru stops taking issues. Tickets, workflows and label mappings stay for when you add it again. Refused while a ticket is unfinished.',
+      'Amaru stops taking issues. Tickets, workflows and their assignment stay for when you add it again. Refused while a ticket is unfinished.',
   },
 ]
 
@@ -276,7 +276,7 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
             {key === 'danger' ? (
               <Confirm
                 title={`Remove ${p.repo}?`}
-                description="Amaru stops taking its issues. Its tickets, workflows and label mappings stay for when you add it again. Refused while a ticket is unfinished."
+                description="Amaru stops taking its issues. Its tickets, workflows and their assignment stay for when you add it again. Refused while a ticket is unfinished."
                 confirm="Remove project"
                 destructive
                 onConfirm={() =>

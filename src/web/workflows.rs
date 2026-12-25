@@ -1,4 +1,4 @@
-//! Workflows under `/api/workflows`, the labels that pick them under
+//! Workflows under `/api/workflows`, what a project assigns them to under
 //! `/api/projects/workflows`, their runs under `/api/runs`, and what runs
 //! ask of people under `/api/interventions`.
 
@@ -11,6 +11,7 @@ use crate::{
     actions::{self, Claimed},
     db::RunQuery,
     lifecycle::{self, Services},
+    settings::ProjectSettings,
     workflow::{
         builtin::default_graph,
         model::Graph,
@@ -109,11 +110,10 @@ fn found_version(web: &Web, id: &str, v: i64) -> Result<Version, ApiError> {
 }
 
 /// A project the daemon runs, by its name in any case.
-fn project_repo(web: &Web, repo: &str) -> Result<String, ApiError> {
+fn project<'a>(web: &'a Web, repo: &str) -> Result<&'a ProjectSettings, ApiError> {
     web.svc
         .settings
         .project(repo.trim())
-        .map(|p| p.repo.clone())
         .ok_or_else(|| unprocessable(format!("{repo} is not a configured project")))
 }
 
@@ -167,7 +167,7 @@ async fn create(State(web): State<Web>, Json(body): Json<CreateBody>) -> ApiResu
     )?;
     let repo = match body.repo.trim() {
         "" => String::new(),
-        repo => project_repo(&web, repo)?,
+        repo => project(&web, repo)?.repo.clone(),
     };
     let graph = first_graph(&web, &body)?;
     let store = &web.svc.store;
@@ -200,13 +200,13 @@ async fn workflow(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<V
     ))
 }
 
-/// The projects and labels that run `id`.
+/// The projects, items and labels that run `id`.
 fn mapped_by(web: &Web, id: &str) -> Result<Vec<Value>, ApiError> {
     let mut out = Vec::new();
     for p in &web.svc.settings.projects {
-        for m in web.svc.store.mappings(&p.repo)? {
+        for m in web.svc.store.mappings(p)? {
             if m.workflow_id == id {
-                out.push(json!({ "repo": p.repo, "label": m.label }));
+                out.push(json!({ "repo": p.repo, "item": m.item, "label": m.label }));
             }
         }
     }
@@ -301,8 +301,8 @@ async fn mappings(
     State(web): State<Web>,
     Query(q): Query<ProjectQuery>,
 ) -> ApiResult<Vec<Mapping>> {
-    let repo = project_repo(&web, &q.repo)?;
-    Ok(Json(web.svc.store.mappings(&repo)?))
+    let project = project(&web, &q.repo)?;
+    Ok(Json(web.svc.store.mappings(project)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -316,12 +316,12 @@ async fn set_mappings(
     State(web): State<Web>,
     Json(body): Json<MappingsBody>,
 ) -> ApiResult<Vec<Mapping>> {
-    let repo = project_repo(&web, &body.repo)?;
-    web.svc
-        .store
-        .set_mappings(&repo, &body.mappings)
-        .map(Json)
-        .map_err(|e| ApiError::rejected(&e))
+    let project = project(&web, &body.repo)?;
+    let store = &web.svc.store;
+    store
+        .assign(project, &body.mappings)
+        .map_err(|e| ApiError::rejected(&e))?;
+    Ok(Json(store.mappings(project)?))
 }
 
 #[derive(Debug, Default, Deserialize)]

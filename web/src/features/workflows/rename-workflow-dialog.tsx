@@ -46,7 +46,7 @@ export function RenameWorkflowDialog({
         <DialogHeader>
           <DialogTitle>Rename {workflow.name}</DialogTitle>
           <DialogDescription>
-            Runs and label mappings keep using it under the new name.
+            Runs and the assignment keep using it under the new name.
           </DialogDescription>
         </DialogHeader>
         <form

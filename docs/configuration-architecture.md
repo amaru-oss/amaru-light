@@ -35,7 +35,7 @@ signed-in runtime exist.
 | Secrets | The GitHub token, the Jira token, a runtime's secret variables, the web token | The environment or the secrets table; write only, never returned by an API |
 | Agent credentials | `<state>/accounts/<id>` | The agent CLI's own files; never in the database or an API |
 
-Roles, resources, profiles, accounts, workflows and their label mappings
+Roles, resources, profiles, accounts, workflows and their assignment
 are not file settings. They live in the store and are edited on the web
 page. Which projects an account may run on is stored with it
 (`account_projects`); a project's `own_accounts_only` is a project setting.

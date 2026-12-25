@@ -153,9 +153,9 @@ const SCREENS: Screen[] = [
     setup: openReviewStep,
   },
   {
-    name: 'workflow-labels',
+    name: 'workflow-assignment',
     path: '/#/projects/acme/widgets/workflows',
-    setup: openLabels,
+    setup: changeAssignment,
   },
 ]
 
@@ -218,10 +218,11 @@ async function findCutFeedback(page: Page) {
   await expect(page.getByRole('button', { name: 'Show all' })).toHaveCount(2)
 }
 
-/** Open the dialog that maps labels to workflows, with a new row. */
-async function openLabels(page: Page) {
-  await page.getByRole('button', { name: 'Labels' }).click()
-  await page.getByRole('button', { name: 'Add a label' }).click()
+/** Add a row to the assignment, which then offers to save. */
+async function changeAssignment(page: Page) {
+  const reviews = page.getByRole('region', { name: 'Pull requests to review' })
+  await reviews.getByRole('button', { name: 'Add a label' }).click()
+  await reviews.getByPlaceholder('label').last().fill('docs')
 }
 
 /** Open the drawer of the condition branch that uses a CEL expression. */

@@ -37,11 +37,10 @@ fn skip_by_label_or_history(
     issue: &Issue,
     store: &crate::db::Store,
 ) -> Result<bool> {
-    let analyzed = project
-        .intake
-        .analyze_label
-        .as_deref()
-        .is_some_and(|l| has_label(issue, l));
+    let assigned = store.workflow_for(project, &issue.labels, Goal::Implement)?;
+    let label = project.intake.analyze_label.as_deref();
+    let analyzed = label.is_some_and(|l| has_label(issue, l))
+        && assigned.as_ref().is_some_and(|(_, g)| g.only_analyzes());
     let kind = project.provider().kind();
     // The operator cancelled its last ticket, or its pull request merged without
     // closing the issue: both leave the label on, and only a person starts it
@@ -55,8 +54,7 @@ fn skip_by_label_or_history(
     }
     // Nor does anything close an issue whose workflow, such as Analysis, ended
     // without a pull request: claiming it again would repeat the work.
-    if let Some((workflow, _)) =
-        store.workflow_for(&project.repo, &issue.labels, Goal::Implement)?
+    if let Some((workflow, _)) = assigned
         && store.ended_without_pr(&project.repo, &kind, issue.number, &workflow)?
     {
         return Ok(true);

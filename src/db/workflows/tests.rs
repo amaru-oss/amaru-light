@@ -144,38 +144,124 @@ fn lists_a_projects_own_and_shared_workflows() {
     assert_eq!(names, ["Adopt", "Analysis", "Default", "Review", "Mine"]);
 }
 
+fn project(intake: &str) -> ProjectSettings {
+    serde_yaml::from_str(&format!("repo: me/app\nagent: claude\n{intake}")).unwrap()
+}
+
+fn row(item: Item, label: &str, workflow: &str) -> Mapping {
+    Mapping {
+        item,
+        label: label.into(),
+        workflow_id: workflow.into(),
+    }
+}
+
+/// Publish `graph` as a workflow named `name`.
+fn published(store: &Store, name: &str, graph: &Graph) -> String {
+    let flow = store.create_workflow("me/app", &spec(name), graph).unwrap();
+    store.publish(&flow.id, 1).unwrap();
+    flow.id
+}
+
+fn picked(store: &Store, project: &ProjectSettings, labels: &[&str], goal: Goal) -> String {
+    let labels: Vec<String> = labels.iter().map(|&l| l.to_owned()).collect();
+    let found = store.workflow_for(project, &labels, goal).unwrap();
+    found.map_or_else(|| "built in".into(), |(id, _)| id)
+}
+
 #[test]
-fn maps_labels_to_workflows_with_a_default() {
+fn the_first_row_that_takes_an_item_assigns_its_workflow() {
+    let (_dir, store) = store();
+    let docs = published(&store, "Docs", &builtin::default_graph());
+    let mine = published(&store, "Mine", &builtin::review_graph());
+    let rows = [
+        // The row for any other label is tried last wherever it stands.
+        row(Item::Issue, "", builtin::DEFAULT_ID),
+        row(Item::Issue, "docs", &docs),
+        row(Item::Issue, "bug", builtin::ANALYSIS_ID),
+        row(Item::PullRequest, "docs", &mine),
+    ];
+    store.set_mappings("me/app", &rows).unwrap();
+    let pick = |labels: &[&str], goal| picked(&store, &project(""), labels, goal);
+    // The order of the rows decides, not that of the item's labels.
+    assert_eq!(pick(&["bug", "Docs"], Goal::Implement), docs);
+    assert_eq!(pick(&["bug"], Goal::Implement), builtin::ANALYSIS_ID);
+    assert_eq!(pick(&["other"], Goal::Implement), builtin::DEFAULT_ID);
+    assert_eq!(pick(&["docs"], Goal::Review), mine);
+    assert_eq!(pick(&["bug"], Goal::Review), "built in");
+    // A person asked for an analysis, whatever the labels say.
+    assert_eq!(pick(&["docs"], Goal::Analyze), "built in");
+    assert!(store.archive_workflow(&docs).unwrap_err().is::<InUse>());
+}
+
+#[test]
+fn refuses_a_row_that_could_not_run() {
     let (_dir, store) = store();
     let graph = builtin::default_graph();
-    let flow = store.create_workflow("me/app", &spec("Docs"), &graph);
-    let flow = flow.unwrap();
-    let docs = Mapping {
-        label: "docs".into(),
-        workflow_id: flow.id.clone(),
+    let draft = store.create_workflow("me/app", &spec("Draft"), &graph);
+    let draft = draft.unwrap().id;
+    let default = builtin::DEFAULT_ID;
+    let refused = |rows: &[Mapping]| {
+        let error = store.set_mappings("me/app", rows).unwrap_err();
+        error.to_string()
     };
-    let unpublished = store.set_mappings("me/app", std::slice::from_ref(&docs));
-    assert!(unpublished.is_err());
-    store.save_draft(&flow.id, &graph, &[], "").unwrap();
-    store.publish(&flow.id, 1).unwrap();
-    let default = Mapping {
-        label: String::new(),
-        workflow_id: builtin::DEFAULT_ID.into(),
-    };
-    store.set_mappings("me/app", &[docs, default]).unwrap();
-    let pick = |labels: &[&str]| {
-        let labels: Vec<String> = labels.iter().map(|&l| l.to_owned()).collect();
-        let found = store.workflow_for("Me/App", &labels, Goal::Implement);
-        found.unwrap().map(|(id, _)| id)
-    };
-    assert_eq!(pick(&["bug", "Docs"]).as_deref(), Some("docs"));
-    assert_eq!(pick(&["bug"]).as_deref(), Some("default"));
-    assert!(store.archive_workflow(&flow.id).unwrap_err().is::<InUse>());
-    // What implements neither only analyzes nor only reviews.
-    for goal in [Goal::Analyze, Goal::Review] {
-        let found = store.workflow_for("me/app", &["docs".to_owned()], goal);
-        assert_eq!(found.unwrap(), None);
-    }
+    assert!(refused(&[row(Item::Issue, "a", &draft)]).contains("no published version"));
+    assert!(refused(&[row(Item::PullRequest, "a", default)]).contains("does not only review"));
+    let review = row(Item::Issue, "a", builtin::REVIEW_ID);
+    assert!(refused(&[review]).contains("does not run on an issue"));
+    let twice = [
+        row(Item::Issue, "a", default),
+        row(Item::Issue, " A ", default),
+    ];
+    assert!(refused(&twice).contains("two rows are for issues labelled A"));
+    assert_eq!(store.mappings(&project("")).unwrap(), []);
+}
+
+/// What the intake takes for analysis has a row, until the project saves one.
+#[test]
+fn the_analysis_label_is_a_row_that_can_change() {
+    let (_dir, store) = store();
+    let project = project("intake: {analyze_label: look}");
+    let bug = row(Item::Issue, "bug", builtin::DEFAULT_ID);
+    store
+        .set_mappings("me/app", std::slice::from_ref(&bug))
+        .unwrap();
+    let look = row(Item::Issue, "look", builtin::ANALYSIS_ID);
+    assert_eq!(store.mappings(&project).unwrap(), [look, bug.clone()]);
+    let labels = ["bug", "look"];
+    let analysis = builtin::ANALYSIS_ID;
+    assert_eq!(picked(&store, &project, &labels, Goal::Implement), analysis);
+    // Saving it unchanged does not keep it once the settings drop the label.
+    let shown = store.mappings(&project).unwrap();
+    store.assign(&project, &shown).unwrap();
+    assert_eq!(store.mappings(&project).unwrap(), shown);
+    assert_eq!(store.mappings(&self::project("")).unwrap().len(), 1);
+    let own = published(&store, "Own", &builtin::analysis_graph());
+    let rows = [bug, row(Item::Issue, "Look", &own)];
+    store.set_mappings("me/app", &rows).unwrap();
+    assert_eq!(store.mappings(&project).unwrap(), rows);
+    assert_eq!(picked(&store, &project, &["look"], Goal::Implement), own);
+}
+
+/// A version that could not run on what the workflow is assigned to would
+/// leave those items to another one without a word.
+#[test]
+fn a_new_version_still_suits_the_rows_of_its_workflow() {
+    let (_dir, store) = store();
+    let mine = published(&store, "Mine", &builtin::review_graph());
+    let item = || store.workflow(&mine).unwrap().unwrap().item;
+    assert_eq!(item(), Some(Item::PullRequest));
+    let rows = [row(Item::PullRequest, "", &mine)];
+    store.set_mappings("me/app", &rows).unwrap();
+    store
+        .save_draft(&mine, &builtin::default_graph(), &[], "")
+        .unwrap();
+    let refused = store.publish(&mine, 2).unwrap_err();
+    assert!(refused.is::<InUse>(), "{refused}");
+    assert!(refused.to_string().contains("me/app"), "{refused}");
+    store.set_mappings("me/app", &[]).unwrap();
+    store.publish(&mine, 2).unwrap();
+    assert_eq!(item(), Some(Item::Issue));
 }
 
 fn running(store: &Store) -> (i64, Run) {

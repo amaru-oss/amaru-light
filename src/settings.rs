@@ -706,9 +706,9 @@ pub struct IntakeSettings {
     /// Labels that move an issue to the front, highest first.
     #[serde(default)]
     pub priority_labels: Vec<String>,
-    /// An issue with this label is analyzed and gets the analysis as a
-    /// comment, instead of being implemented. It is picked up like `labels`.
-    /// Not set: no issue is analyzed because of a label.
+    /// An issue with this label is picked up like one of `labels`, and runs
+    /// the built-in Analysis, which posts a comment and implements nothing,
+    /// unless the project assigns the label to another workflow.
     #[serde(default)]
     pub analyze_label: Option<String>,
 }
