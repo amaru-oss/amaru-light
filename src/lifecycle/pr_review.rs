@@ -28,7 +28,10 @@ const WRITTEN: &str = "REVIEW_WRITTEN";
 /// Someone gave directions: the payload has them. They are for every reviewer
 /// of the round, so what was written before does not count.
 const DIRECTED: &str = "REVIEW_DIRECTED";
-/// The review is about to go out: the payload names its marker.
+/// Every reviewer of the round is done: the payload is [`Ready`].
+const READY: &str = "REVIEW_READY";
+/// The review is about to go out: the payload names its marker, and says
+/// whether it goes as a comment on the conversation.
 const POSTING: &str = "REVIEW_POSTING";
 /// The review is on the pull request: the payload is [`Posted`].
 const POSTED: &str = "REVIEW_POSTED";
@@ -47,6 +50,14 @@ struct Written {
     verdict: Verdict,
     summary: String,
     text: String,
+}
+
+/// Whose texts make a round's review, in this order: a reviewer that was taken
+/// out while the round was stopped has no say in it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Ready {
+    head: String,
+    agents: Vec<String>,
 }
 
 /// A round's review, as it was posted.
@@ -133,6 +144,11 @@ fn refuses_verdict(e: &anyhow::Error) -> bool {
         .is_some_and(|r| matches!(r.status, 403 | 422))
 }
 
+/// Whether the forge will not take the request however often it is sent.
+fn refuses_request(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refused>().is_some_and(|r| r.status == 422)
+}
+
 impl Job<'_> {
     /// Read the pull request and start the Review workflow. Nothing is
     /// announced: the review itself is what its author hears.
@@ -194,20 +210,23 @@ impl Job<'_> {
         self.save()?;
         Box::pin(self.write_pull_context(&pull)).await?;
         self.take_directions()?;
-        let mut done = self.written()?;
-        done.retain(|w| w.head == head);
+        let written = self.written()?;
         let prompt = self.reviewer_prompt(&head)?;
-        for agent in self.svc.reviewers(self.project, &self.ticket)? {
-            if done.iter().any(|w| w.agent == agent) {
-                continue;
-            }
-            self.read_commit(&head).await?;
-            let written = Box::pin(self.reviewer_turn(&agent, &prompt, &head)).await?;
-            self.event(WRITTEN, &serde_json::to_value(&written)?)?;
-            done.push(written);
+        let agents = self.svc.reviewers(self.project, &self.ticket)?;
+        let mut found = Vec::new();
+        for agent in &agents {
+            let mut done = written.iter();
+            let review = match done.find(|w| w.head == head && w.agent == *agent) {
+                Some(done) => done.clone(),
+                None => {
+                    self.read_commit(&head).await?;
+                    Box::pin(self.reviewer_turn(agent, &prompt, &head)).await?
+                }
+            };
+            found.push(format!("{}: {}", review.name, review.summary));
         }
-        let found = |w: &Written| format!("{}: {}", w.name, w.summary);
-        Ok(done.iter().map(found).collect::<Vec<_>>().join("\n"))
+        self.event(READY, &serde_json::to_value(Ready { head, agents })?)?;
+        Ok(found.join("\n"))
     }
 
     /// Stop a workflow that uses the review steps for something else than the
@@ -237,14 +256,16 @@ impl Job<'_> {
         if review.report.outcome != StepOutcome::Completed {
             return Err(blocked(format!("{name} could not review: {summary}")));
         }
-        Ok(Written {
+        let written = Written {
             agent: agent.to_owned(),
             name,
             head: head.to_owned(),
             verdict: review.verdict,
             summary,
             text: review.text,
-        })
+        };
+        self.event(WRITTEN, &serde_json::to_value(&written)?)?;
+        Ok(written)
     }
 
     /// How people know a reviewer: its profile's name, else its runtime's.
@@ -342,6 +363,26 @@ impl Job<'_> {
         Ok(found)
     }
 
+    /// The commit this round's review is about and what goes into it; `None`
+    /// before every reviewer is done.
+    fn ready(&self) -> Result<Option<(String, Vec<Written>)>> {
+        let mut ready: Option<Ready> = None;
+        for event in self.run_events()? {
+            match event.kind.as_str() {
+                POSTED | DIRECTED => ready = None,
+                READY => ready = Some(serde_json::from_value(event.payload)?),
+                _ => {}
+            }
+        }
+        let Some(Ready { head, agents }) = ready else {
+            return Ok(None);
+        };
+        let written = self.written()?;
+        let of = |agent: &String| written.iter().find(|w| w.agent == *agent).cloned();
+        let written = agents.iter().filter_map(of).collect();
+        Ok(Some((head, written)))
+    }
+
     fn run_events(&self) -> Result<Vec<Event>> {
         let run = self.step.map(|(run, _)| run);
         self.svc.store.events_where(self.ticket.id, 0, run)
@@ -371,8 +412,7 @@ impl Job<'_> {
                 more: true,
             });
         }
-        let mut written = self.written()?;
-        let Some(head) = written.last().map(|w| w.head.clone()) else {
+        let Some((head, written)) = self.ready()? else {
             // Posted already: the daemon stopped before it recorded the step.
             return before.map(|last| self.post_end(&last)).ok_or_else(|| {
                 blocked(
@@ -380,7 +420,6 @@ impl Job<'_> {
                 )
             });
         };
-        written.retain(|w| w.head == head);
         let verdict = self.post_round(&pull, &written, round, &head).await?;
         self.end_round(&Posted {
             round,
@@ -424,23 +463,73 @@ impl Job<'_> {
         let review = NewReview {
             body: body(written, round, moved, &marker),
             verdict,
-            commit: (!moved).then(|| head.to_owned()),
+            commit: head.to_owned(),
         };
-        self.submit(review, &marker).await
+        if let Some(there) = self.posted_before(&review, &marker).await? {
+            return Ok(there);
+        }
+        match self.submit(review.clone(), &marker).await {
+            Err(e) if moved && refuses_request(&e) => {
+                self.log(&format!("the review was refused, commenting: {e:#}"));
+                self.comment_instead(&review.body, &marker).await?;
+                Ok(Verdict::Comment)
+            }
+            sent => sent,
+        }
     }
 
-    /// Submit the review, unless a try the daemon did not hear back from did.
-    /// The verdict it was taken with: a comment when the forge refused its own.
+    /// Put the review on the conversation. For when the author replaced the
+    /// commit it is about and the forge does not know that one as part of the
+    /// pull request any more: on the newest one it would speak of code nobody
+    /// read.
+    async fn comment_instead(&self, body: &str, marker: &str) -> Result<()> {
+        self.event(POSTING, &json!({ "marker": marker, "comment": true }))?;
+        let (repo, number) = (&self.ticket.repo, self.ticket.number);
+        self.svc.forge.comment_on_pr(repo, number, body).await
+    }
+
+    /// The verdict of this round's review when a try the daemon did not hear
+    /// back from did post it. Only what its own account wrote counts: anyone can
+    /// copy the marker into a comment.
+    async fn posted_before(&self, review: &NewReview, marker: &str) -> Result<Option<Verdict>> {
+        let last = self.svc.store.last_event(self.ticket.id, POSTING)?;
+        let Some(tried) = last.filter(|e| e.payload["marker"] == marker) else {
+            return Ok(None);
+        };
+        let (repo, number) = (&self.ticket.repo, self.ticket.number);
+        let forge = &self.svc.forge;
+        let me = self.own_login().await?;
+        let mine =
+            |author: &str, body: &str| author.eq_ignore_ascii_case(&me) && body.contains(marker);
+        let there = forge.submitted_reviews(repo, number).await?;
+        let mut there = there.iter();
+        if let Some(r) = there.find(|r| r.commit == review.commit && mine(&r.author, &r.body)) {
+            return Ok(Some(r.verdict));
+        }
+        if tried.payload["comment"] != true {
+            return Ok(None);
+        }
+        let pr: PullRequest = forge.pr(repo, number).await?;
+        let there = forge.feedback(repo, &pr).await?;
+        let commented = there
+            .iter()
+            .any(|f| f.kind == FeedbackKind::Comment && mine(&f.author, &f.body));
+        Ok(commented.then_some(Verdict::Comment))
+    }
+
+    /// The login reviews are posted with.
+    async fn own_login(&self) -> Result<String> {
+        match self.svc.forge.login().await {
+            Ok(login) => Ok(login),
+            // An app's token cannot ask who it is.
+            Err(e) => self.svc.settings.daemon.bot_login.clone().ok_or(e),
+        }
+    }
+
+    /// Submit the review. The verdict it was taken with: a comment when the
+    /// forge refused its own.
     async fn submit(&self, mut review: NewReview, marker: &str) -> Result<Verdict> {
         let (repo, number) = (&self.ticket.repo, self.ticket.number);
-        let tried = self.svc.store.last_event(self.ticket.id, POSTING)?;
-        if tried.is_some_and(|e| e.payload["marker"] == marker) {
-            let pr: PullRequest = self.svc.forge.pr(repo, number).await?;
-            let there = self.svc.forge.feedback(repo, &pr).await?;
-            if there.iter().any(|f| f.body.contains(marker)) {
-                return Ok(review.verdict);
-            }
-        }
         self.event(POSTING, &json!({ "marker": marker }))?;
         let sent = self.svc.forge.submit_review(repo, number, &review).await;
         match sent {

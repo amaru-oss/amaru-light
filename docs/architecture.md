@@ -666,6 +666,11 @@ no access to the author's branch. It starts in one of two ways:
 - **A person**, with "Review only" in the claim dialog or
   `amaru claim … --review`, also in a project that does not enable it.
 
+A pull request has one unfinished ticket at most when one of them reviews it:
+it is not claimed for review while a ticket opened it or works on it, and an
+issue's ticket that would adopt it blocks until the review is over. Both sides
+check in the transaction that takes the pull request (`Store::pull_owner`).
+
 A pull request that was reviewed is held until it stops asking (its label is
 removed, it becomes a draft or it closes); asking again reviews it again. Amaru
 does not remove the label itself: an account without a role on the repository
@@ -685,16 +690,21 @@ then `await_review` until the next round.
   comment unless `pr_review.verdict` is on: then one reviewer that asks for
   changes decides, and an approval takes all of them. It stays a comment on the
   bot's own pull request, when newer commits came meanwhile, and when GitHub
-  refuses the verdict.
+  refuses the verdict. It is always submitted for the commit that was read. When
+  GitHub does not take that one any more, after a force push, the review goes on
+  the conversation instead.
 - **Rounds.** `pr_review.max_rounds` is 1 unless set: a number, or
   `unlimited`. While a round is left the ticket waits in `AWAITING_REVIEW`,
   without a worker slot, reads the pull request once a poll, and starts the
   next round when its head changes. A comment alone does not start one. The
   ticket ends when the pull request merges or closes, or after the last round.
 
-What a round did is in the run's events (`REVIEW_WRITTEN`, `REVIEW_POSTED`),
-so a daemon that stops in the middle repeats neither a finished reviewer's
-turn nor the post.
+What a round did is in the run's events (`REVIEW_WRITTEN`, `REVIEW_READY`,
+`REVIEW_POSTED`), so a daemon that stops in the middle repeats neither a
+finished reviewer's turn nor the post. `REVIEW_READY` names the reviewers whose
+texts and verdicts count. After a post whose answer never came, only a review by
+the bot's own account, with the round's marker and on the same commit, counts as
+posted.
 
 A review does not contain what it reads. A reviewer has the same rights as any
 other agent turn, and is only told not to run or publish anything. The code of

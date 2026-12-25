@@ -170,6 +170,36 @@ impl Job<'_> {
         push_to: Option<String>,
     ) -> Result<State> {
         self.log(&format!("adopting existing PR #{} ({mode:?})", pr.number));
+        let before = Box::new(self.ticket.clone());
+        self.adopted(&pr, mode, push_to)?;
+        // In the transaction that takes it: a claim of its review checks the
+        // same in its own.
+        let store = &self.svc.store;
+        let saved = store.save_with(&mut self.ticket, None, |t| {
+            match store.pull_owner(&t.repo, pr.number, t.id)? {
+                Some(other) if other.goal() == Goal::Review => Err(blocked(format!(
+                    "ticket {} reviews PR #{}: cancel that review, or wait until it is over, \
+                     then unblock this ticket",
+                    other.id, pr.number
+                ))),
+                _ => Ok(()),
+            }
+        });
+        if let Err(e) = saved {
+            self.ticket = *before;
+            return Err(e);
+        }
+        self.start_adopt_workflow()?;
+        Ok(State::Preparing)
+    }
+
+    /// Make the ticket one that works on `pr`.
+    fn adopted(
+        &mut self,
+        pr: &PullRequest,
+        mode: crate::ticket::AdoptMode,
+        push_to: Option<String>,
+    ) -> Result<()> {
         self.ticket.origin = crate::ticket::Origin::Adopted;
         let d = self.ticket.impl_data_mut_or_err()?;
         d.adopt_mode = Some(mode);
@@ -192,9 +222,7 @@ impl Job<'_> {
                 self.ticket.complete = true;
             }
         }
-        self.save()?;
-        self.start_adopt_workflow()?;
-        Ok(State::Preparing)
+        Ok(())
     }
 
     /// Prepare an adopted PR: the branch and PR already exist; start the

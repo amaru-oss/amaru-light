@@ -2,7 +2,7 @@ use super::super::tests::{review_feedback, scheduler, settle};
 use super::*;
 use crate::{
     actions::{ClaimOpts, Claimed, claim, guide, resume, retry},
-    forge::{Feedback, NewReview, Verdict},
+    forge::{Feedback, NewReview, Submitted, Verdict},
     lifecycle::BLOCKED_LABEL,
     testing::Fake,
     ticket::{Goal, State, Ticket},
@@ -54,7 +54,7 @@ async fn reviews_a_new_pull_request_once_with_a_comment() {
     let posted = reviews(&fake);
     assert_eq!(posted.len(), 1, "one round unless the project says more");
     assert_eq!(posted[0].verdict, Verdict::Comment, "verdicts are off");
-    assert_eq!(posted[0].commit.as_deref(), Some(head.as_str()));
+    assert_eq!(posted[0].commit, head);
     assert!(
         posted[0].body.contains("Finding by claude"),
         "{}",
@@ -154,7 +154,7 @@ async fn each_push_gets_a_round_until_none_is_left() {
     settle(&scheduler).await;
     let posted = reviews(&fake);
     assert_eq!(posted.len(), 2);
-    assert_eq!(posted[1].commit.as_deref(), Some(second.as_str()));
+    assert_eq!(posted[1].commit, second);
     assert!(posted[1].body.contains("round 2"), "{}", posted[1].body);
     let prompt = fake.prompts().pop().unwrap();
     assert!(
@@ -312,12 +312,12 @@ async fn a_pull_request_under_review_is_not_adopted() {
     assert!(error.to_string().contains("cancel it"), "{error}");
 }
 
-/// The daemon stopped after GitHub took the review and before it kept that:
-/// the review on the pull request tells, and is not posted again.
-#[tokio::test]
-async fn a_review_that_went_out_is_not_posted_again() {
-    let (fake, scheduler) = reviewing("").await;
-    fake.push_pull(300, "parser.txt", "new").await;
+/// A review that waits to be posted, after a try whose answer never came.
+/// Its marker and the commit it is about.
+async fn tried_to_post(extra: &str) -> (Fake, Arc<Scheduler>, String, String) {
+    let (fake, scheduler) = reviewing(extra).await;
+    fake.forge.state().login = Some("amaru-bot".into());
+    let head = fake.push_pull(300, "parser.txt", "new").await;
     scheduler.claim_reviews().await.unwrap();
     let ticket = latest(&fake);
     // The first run of the first review: what the marker is made of.
@@ -331,13 +331,186 @@ async fn a_review_that_went_out_is_not_posted_again() {
     let store = &fake.svc.store;
     let tried = serde_json::json!({ "marker": marker });
     store.event(ticket.id, "REVIEW_POSTING", &tried).unwrap();
-    fake.forge.add_feedback(Feedback {
+    (fake, scheduler, marker, head)
+}
+
+fn posted_verdict(fake: &Fake) -> serde_json::Value {
+    let event = fake.svc.store.last_event(latest(fake).id, "REVIEW_POSTED");
+    event.unwrap().unwrap().payload["verdict"].clone()
+}
+
+/// The daemon stopped after GitHub took the review and before it kept that:
+/// the review on the pull request tells, with the verdict it went out with, and
+/// is not posted again.
+#[tokio::test]
+async fn a_review_that_went_out_is_not_posted_again() {
+    let (fake, scheduler, marker, commit) = tried_to_post(", verdict: true").await;
+    fake.verdicts(&[APPROVE]);
+    // It went out as a comment: GitHub had refused the approval.
+    fake.forge.state().submitted.push(Submitted {
+        author: "Amaru-Bot".into(),
         body: format!("Amaru's review\n\n{marker}"),
-        ..review_feedback("review-1")
+        verdict: Verdict::Comment,
+        commit,
     });
     settle(&scheduler).await;
     assert_eq!(reviews(&fake), []);
     assert_eq!(latest(&fake).state, State::Done);
+    assert_eq!(posted_verdict(&fake), "comment");
+}
+
+/// Neither a copy of the marker by someone else, nor a comment, nor a review of
+/// another commit is the review.
+#[tokio::test]
+async fn only_its_own_review_counts_as_posted() {
+    let (fake, scheduler, marker, commit) = tried_to_post("").await;
+    let review = |author: &str, commit: &str| Submitted {
+        author: author.into(),
+        body: marker.clone(),
+        verdict: Verdict::Approve,
+        commit: commit.into(),
+    };
+    fake.forge.state().submitted = vec![review("someone", &commit), review("amaru-bot", "old")];
+    fake.forge.add_feedback(Feedback {
+        kind: crate::forge::FeedbackKind::Comment,
+        author: "amaru-bot".into(),
+        body: marker.clone(),
+        ..review_feedback("comment-1")
+    });
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake).len(), 1);
+    assert_eq!(posted_verdict(&fake), "comment");
+}
+
+/// A push while the review is written: it stays on the commit that was read,
+/// and does not decide.
+#[tokio::test]
+async fn a_review_stays_on_the_commit_that_was_read() {
+    let (fake, scheduler) = reviewing(", verdict: true").await;
+    let read = fake.push_pull(300, "parser.txt", "new").await;
+    fake.update_pull(300, |p| p.head_sha = "newer".into());
+    fake.verdicts(&[APPROVE]);
+    settle(&scheduler).await;
+    let posted = reviews(&fake);
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].commit, read);
+    assert_eq!(posted[0].verdict, Verdict::Comment);
+    assert!(posted[0].body.contains("Newer commits"));
+    assert_eq!(latest(&fake).state, State::Done);
+}
+
+#[tokio::test]
+async fn a_review_of_a_replaced_commit_goes_on_the_conversation() {
+    let (fake, scheduler) = reviewing("").await;
+    fake.push_pull(300, "parser.txt", "new").await;
+    fake.update_pull(300, |p| p.head_sha = "rebased".into());
+    fake.forge.state().commit_error = Some("commit_id is not part of the pull request".into());
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake), []);
+    let comments = fake.forge.state().pr_comments.clone();
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0].1.contains("Finding by claude"));
+    assert_eq!(latest(&fake).state, State::Done);
+}
+
+/// A reviewer that a person took out while the round was stopped has no vote.
+#[tokio::test]
+async fn only_the_reviewers_of_the_round_decide() {
+    let (fake, scheduler) = reviewing(", agents: [claude, other], verdict: true").await;
+    let blocked = r#"{"contract":2,"outcome":"blocked","summary":"Cannot tell"}"#;
+    fake.verdicts(&[CHANGES, blocked, APPROVE]);
+    fake.push_pull(300, "parser.txt", "new").await;
+    settle(&scheduler).await;
+    let ticket = latest(&fake);
+    assert_eq!(ticket.state, State::Blocked);
+    crate::actions::choose_agent(&fake.svc, ticket.id, "other", "me").unwrap();
+    resume(&fake.svc, ticket.id).await.unwrap();
+    settle(&scheduler).await;
+    let posted = reviews(&fake);
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].verdict, Verdict::Approve);
+    assert!(!posted[0].body.contains("Finding by claude"));
+}
+
+#[tokio::test]
+async fn a_review_takes_no_label_off_that_it_did_not_put_on() {
+    let (fake, scheduler) = reviewing("").await;
+    let label = (300, crate::lifecycle::WORKING_LABEL.to_owned());
+    fake.forge.state().labels.push(label.clone());
+    fake.push_pull(300, "parser.txt", "new").await;
+    settle(&scheduler).await;
+    assert_eq!(latest(&fake).state, State::Done);
+    assert_eq!(fake.forge.state().labels, [label]);
+}
+
+/// An issue whose ticket works on a pull request, here one it adopted, has it
+/// alone: a claim of its review names that ticket.
+#[tokio::test]
+async fn a_pull_request_a_ticket_works_on_gets_no_review_ticket() {
+    let fake = Fake::new("").await;
+    fake.push_pull(300, "parser.txt", "new").await;
+    let mut issue = fake.claim(1).await;
+    issue.pr_number = Some(300);
+    fake.svc.store.save(&mut issue).unwrap();
+    let claimed = claim(&fake.svc, "me/app#300", review_only()).await.unwrap();
+    let Claimed::Exists(owner) = claimed else {
+        unreachable!("a second ticket on one pull request");
+    };
+    assert_eq!(owner.id, issue.id);
+    // Once it is over, the review is free to start, and it cannot come back.
+    crate::actions::cancel(&fake.svc, issue.id).await.unwrap();
+    let claimed = claim(&fake.svc, "me/app#300", review_only()).await.unwrap();
+    assert!(matches!(claimed, Claimed::Queued(_)));
+    let error = retry(&fake.svc, issue.id).await.unwrap_err();
+    assert!(error.to_string().contains("cancel it first"), "{error}");
+}
+
+/// The other way round: an issue's ticket does not adopt the pull request while
+/// it is reviewed, and does once the review is cancelled.
+#[tokio::test]
+async fn an_issue_waits_to_adopt_a_pull_request_under_review() {
+    let fake = Fake::new("").await;
+    fake.push_pull(300, "parser.txt", "new").await;
+    let pr = crate::forge::Forge::pr(&*fake.forge, "me/app", 300).await;
+    fake.forge.add_external_pr(1, pr.unwrap());
+    let claimed = claim(&fake.svc, "me/app#300", review_only()).await.unwrap();
+    let Claimed::Queued(review) = claimed else {
+        unreachable!("nothing has it yet");
+    };
+    let takeover = ClaimOpts {
+        adopt_mode: Some(crate::ticket::AdoptMode::Takeover),
+        ..ClaimOpts::default()
+    };
+    let claimed = claim(&fake.svc, "me/app#1", takeover).await.unwrap();
+    let Claimed::Queued(issue) = claimed else {
+        unreachable!("the issue has no ticket yet");
+    };
+    let blocked = fake.drive(*issue).await;
+    assert_eq!(blocked.state, State::Blocked);
+    let reason = blocked.reason.clone().unwrap();
+    assert!(reason.contains("reviews PR #300"), "{reason}");
+    assert_eq!(blocked.pr_number, None);
+    crate::actions::cancel(&fake.svc, review.id).await.unwrap();
+    let ticket = resume(&fake.svc, blocked.id).await.unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.origin, Origin::Adopted, "{:?}", ticket.reason);
+}
+
+/// The reviewer the project names for reviews is enough: the agent that writes
+/// code need not be signed in.
+#[tokio::test]
+async fn a_review_needs_only_its_reviewer_signed_in() {
+    let project =
+        "review: {self: other_agent, reviewer_agent: other}\npr_review: {enabled: true}\n";
+    let fake = Fake::with_project("", project).await;
+    std::fs::write(fake.dir.path().join("agent/signed-out-claude"), "").unwrap();
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    scheduler.check_agents().await;
+    scheduler.claim_reviews().await.unwrap();
+    fake.push_pull(300, "parser.txt", "new").await;
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake).len(), 1);
+    assert!(fake.turns()[0].starts_with("other "));
 }
 
 #[tokio::test]

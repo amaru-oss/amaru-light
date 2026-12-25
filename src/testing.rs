@@ -5,8 +5,8 @@ use crate::{
     db::Store,
     forge::{
         Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, NewReview, NotAnIssue,
-        Pull, PullRequest, Reaction, RefKind, Refused, Repository, ResolvedRef, Selector, Target,
-        TicketSource, Verdict, body_closes, pr_addresses,
+        Pull, PullRequest, Reaction, RefKind, Refused, Repository, ResolvedRef, Selector,
+        Submitted, Target, TicketSource, Verdict, body_closes, pr_addresses,
     },
     lifecycle::Services,
     process,
@@ -293,6 +293,11 @@ pub struct ForgeState {
     /// The error a review with a verdict fails with, as GitHub's 422 for an
     /// account that may only comment.
     pub verdict_error: Option<String>,
+    /// The error a review of a commit that is not the newest one fails with, as
+    /// after a force push.
+    pub commit_error: Option<String>,
+    /// What `submitted_reviews` gives besides `reviews`.
+    pub submitted: Vec<Submitted>,
     /// Repos the bot can push to. When empty, `can_push` uses the trait
     /// default (true for all).
     pub pushable_repos: Vec<String>,
@@ -776,8 +781,21 @@ impl Forge for FakeForge {
             }
             .into());
         }
+        let newest = |p: &Pull| p.number != pr || p.head_sha == review.commit;
+        if let Some(message) = state.commit_error.clone()
+            && !state.pulls.iter().all(newest)
+        {
+            return Err(Refused {
+                status: 422,
+                message,
+            }
+            .into());
+        }
         state.reviews.push((pr, review.clone()));
         Ok(())
+    }
+    async fn submitted_reviews(&self, _: &str, _: u64) -> Result<Vec<Submitted>> {
+        Ok(self.state().submitted.clone())
     }
     async fn pr(&self, _: &str, number: u64) -> Result<PullRequest> {
         if let Some(pr) = self.their_pr(number) {

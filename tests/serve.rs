@@ -2536,9 +2536,13 @@ async fn alice_opens_a_pull_request(world: &World, closes: Option<u64>) -> u64 {
 /// the adoption mode `mode` (none when empty). Gives back the HTTP status
 /// and the answer.
 async fn claim(world: &World, reference: &str, mode: &str) -> (u16, String) {
-    let url = format!("http://127.0.0.1:{}/api/tickets", world.port);
     let mode = Some(mode).filter(|m| !m.is_empty());
-    let body = json!({ "issue": reference, "adopt_mode": mode }).to_string();
+    claim_with(world, &json!({ "issue": reference, "adopt_mode": mode })).await
+}
+
+async fn claim_with(world: &World, body: &Value) -> (u16, String) {
+    let url = format!("http://127.0.0.1:{}/api/tickets", world.port);
+    let body = body.to_string();
     for _ in 0..40 {
         let mut curl = Command::new("curl");
         let out = curl.args(CLAIM_POST).args(["-d", &body, &url]);
@@ -4129,6 +4133,95 @@ async fn labelled_and_not() -> (World, u64, u64) {
     let unlabelled = unlabelled.await.unwrap();
     world.hub.add_label("me/app", pr, "needs-review").unwrap();
     (world, pr, unlabelled)
+}
+
+/// The second reviewer reads until the file this returns second exists, and
+/// makes the first one when it starts.
+fn hold_second_reviewer(world: &World) -> (PathBuf, PathBuf) {
+    let (started, gate) = (world.root().join("started"), world.root().join("go"));
+    let hold = format!(
+        "touch {}; while [ ! -f {} ]; do sleep 0.2; done",
+        started.display(),
+        gate.display()
+    );
+    let mut held = reviewer("approve", "Fine.");
+    held["run"] = json!([hold]);
+    let fine = || reviewer("approve", "Fine.");
+    world.scenario(&json!({ "turns": [fine(), held, fine(), fine()] }));
+    (started, gate)
+}
+
+/// The author pushes while the second reviewer still reads: the review says
+/// what it covers and stays on the commit that was read, and the next round
+/// takes the new one.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_push_during_a_review_gets_a_round_of_its_own() {
+    let mut world = World::new(&REVIEWING).await;
+    let (started, gate) = hold_second_reviewer(&world);
+    let pr = me_opens_a_pull_request(&world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    let read = head(&world, "me/app", UPSTREAM_BRANCH).await;
+    world.start();
+    world
+        .until("the second reviewer reads", |_| started.exists())
+        .await;
+    let files = [("feature.txt", "better\n")];
+    let push = world.hub.push("me/app", UPSTREAM_BRANCH, &files);
+    push.await.unwrap();
+    let pushed = head(&world, "me/app", UPSTREAM_BRANCH).await;
+    std::fs::write(&gate, "").unwrap();
+    world.wait_for(pr, "DONE").await;
+    let reviews = reviews_by_the_bot(&world, pr);
+    let said = |r: &Comment| (r.commit.clone().unwrap(), r.state.clone().unwrap());
+    let said: Vec<_> = reviews.iter().map(said).collect();
+    assert_eq!(
+        said,
+        [(read, "COMMENTED".into()), (pushed, "APPROVED".into())]
+    );
+    assert!(reviews[0].body.contains("Newer commits"));
+    only_reviewed(&world, pr);
+    check_invariants(&world);
+}
+
+/// A pull request has one ticket at a time: an issue's ticket does not take
+/// over the one under review, and a review is not claimed of one that an
+/// issue's ticket works on.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_pull_request_is_reviewed_or_worked_on_but_never_both() {
+    let setup = Setup {
+        project: "pr_review: {max_rounds: unlimited}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let number = plain_issue(&world);
+    let pr = alice_opens_a_pull_request(&world, Some(number)).await;
+    world.start();
+    let review = json!({ "issue": format!("me/app#{pr}"), "review": true });
+    let (status, answer) = claim_with(&world, &review).await;
+    assert!(status < 300, "{status}: {answer}");
+    world.wait_for(pr, "AWAITING_REVIEW").await;
+    let issue = format!("me/app#{number}");
+    claimed(&world, &issue, "takeover").await;
+    let blocked = world.wait_for(number, "BLOCKED").await;
+    let reason = blocked["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains(&format!("reviews PR #{pr}")), "{reason}");
+    let tickets = world.tickets().await;
+    let reviewing = tickets.iter().find(|t| t["goal"] == "review").unwrap();
+    for (ticket, action) in [(reviewing, "cancel"), (&blocked, "unblock")] {
+        let path = format!("/api/tickets/{}/{action}", ticket["id"]);
+        let (status, answer) = call(&world, "POST", &path, &json!({})).await;
+        assert!(status < 300, "{action}: {status}: {answer}");
+    }
+    // The issue's ticket has a pull request of its own now, and a claim of its
+    // review adds no ticket.
+    let done = world.wait_for(number, "AWAITING_REVIEW").await;
+    let own = json!({ "issue": format!("me/app#{}", done["pr_number"]), "review": true });
+    claim_with(&world, &own).await;
+    assert_eq!(reviews_by_the_bot(&world, pr).len(), 1);
+    assert_eq!(world.tickets().await.len(), 2);
+    check_invariants(&world);
 }
 
 /// The built-in reviewer: a labelled pull request gets a review from every

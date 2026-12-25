@@ -2,8 +2,8 @@
 
 use super::{
     Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, NewReview,
-    NotAnIssue, Pull, PullRequest, Reaction, RefKind, Repository, ResolvedRef, Selector, Target,
-    TicketSource, Verdict, body_closes, body_dependencies, pr_addresses,
+    NotAnIssue, Pull, PullRequest, Reaction, RefKind, Repository, ResolvedRef, Selector, Submitted,
+    Target, TicketSource, Verdict, body_closes, body_dependencies, pr_addresses,
 };
 use crate::IssueRef;
 use amaru_support::lock;
@@ -942,14 +942,30 @@ impl Forge for GitHub {
             Verdict::Approve => "APPROVE",
             Verdict::RequestChanges => "REQUEST_CHANGES",
         };
-        let mut request = Request::post(format!("repos/{repo}/pulls/{pr}/reviews"))
+        let request = Request::post(format!("repos/{repo}/pulls/{pr}/reviews"))
             .field("event", event)
-            .field("body", review.body.as_str());
-        if let Some(commit) = &review.commit {
-            request = request.field("commit_id", commit.as_str());
-        }
+            .field("body", review.body.as_str())
+            .field("commit_id", review.commit.as_str());
         self.send(request).await?;
         Ok(())
+    }
+
+    async fn submitted_reviews(&self, repo: &str, pr: u64) -> Result<Vec<Submitted>> {
+        let reviews = self.review_list(repo, pr).await?;
+        Ok(reviews.iter().map(submitted).collect())
+    }
+}
+
+fn submitted(raw: &Value) -> Submitted {
+    Submitted {
+        author: text(&raw["user"]["login"]),
+        body: text(&raw["body"]),
+        verdict: match raw["state"].as_str() {
+            Some("APPROVED") => Verdict::Approve,
+            Some("CHANGES_REQUESTED") => Verdict::RequestChanges,
+            _ => Verdict::Comment,
+        },
+        commit: text(&raw["commit_id"]),
     }
 }
 
@@ -1055,14 +1071,14 @@ impl GitHub {
         Ok(threads)
     }
 
+    async fn review_list(&self, repo: &str, pr: u64) -> Result<Vec<Value>> {
+        let list = Request::get(format!("repos/{repo}/pulls/{pr}/reviews"));
+        self.every(list, |page| page).await
+    }
+
     /// Reviews that carry feedback: a body, or "changes requested".
     async fn reviews(&self, repo: &str, pr: u64) -> Result<Vec<Feedback>> {
-        let reviews = self
-            .every(
-                Request::get(format!("repos/{repo}/pulls/{pr}/reviews")),
-                |page| page,
-            )
-            .await?;
+        let reviews = self.review_list(repo, pr).await?;
         Ok(reviews
             .iter()
             .filter(|r| r["state"] == "CHANGES_REQUESTED" || !text(&r["body"]).trim().is_empty())

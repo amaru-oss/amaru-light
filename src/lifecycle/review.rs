@@ -1,6 +1,6 @@
 //! Watching the pull request and acting on the feedback it receives.
 
-use super::{Job, Phase, ReviewEnd, Services, StepEnd, WORKING_LABEL, blocked, turn::Session};
+use super::{Job, Phase, ReviewEnd, Services, StepEnd, blocked, turn::Session};
 use crate::{
     db::Note,
     forge::{Feedback, FeedbackKind, PullRequest, Target},
@@ -329,7 +329,7 @@ fn wake_dependents(svc: &Services, ticket: &Ticket) {
 /// pull request still targets it.
 pub(super) async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     // The ticket's end is saved already; the worktree goes either way.
-    super::try_unlabel(svc, ticket, WORKING_LABEL).await;
+    super::drop_working_label(svc, ticket).await;
     // A merged ticket's integration branch goes; a cancelled one's stays
     // while its open pull request targets it (`cancel_closed` deletes it
     // first when the pull request closed).
