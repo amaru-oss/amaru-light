@@ -3479,15 +3479,27 @@ async fn gated_workflow(world: &World, steps: &[Value]) {
     publish_line(world, nodes).await;
 }
 
-/// Publish a workflow of `nodes`, one after the other, and make it the
-/// project's default.
-async fn publish_line(world: &World, mut nodes: Vec<Value>) {
+/// Publish a workflow of these steps in a line, and make it the one that runs
+/// the project's issues.
+async fn publish_line(world: &World, nodes: Vec<Value>) {
+    let id = publish_steps(world, nodes).await;
+    map_workflow(world, &id).await;
+}
+
+/// Publish a workflow of these steps in a line, which nothing runs yet.
+async fn publish_steps(world: &World, nodes: Vec<Value>) -> Value {
+    publish_with(world, nodes, &[]).await
+}
+
+/// [`publish_steps`], with the edges `more` besides those of the line.
+async fn publish_with(world: &World, mut nodes: Vec<Value>, more: &[Value]) -> Value {
     nodes.push(json!({"id": "done", "name": "done", "kind": "terminal", "result": "success"}));
-    let edges: Vec<Value> = nodes
+    let mut edges: Vec<Value> = nodes
         .windows(2)
         .enumerate()
         .map(|(n, pair)| json!({"id": format!("e{n}"), "from": pair[0]["id"], "to": pair[1]["id"]}))
         .collect();
+    edges.extend_from_slice(more);
     let graph = json!({"start": nodes[0]["id"], "nodes": nodes, "edges": edges});
     let body = json!({"name": "Gate", "repo": "me/app", "graph": graph});
     let (status, created) = call(world, "POST", "/api/workflows", &body).await;
@@ -3497,12 +3509,13 @@ async fn publish_line(world: &World, mut nodes: Vec<Value>) {
     let path = format!("/api/workflows/{id}/versions/{version}/publish");
     let (status, published) = call(world, "POST", &path, &json!({})).await;
     assert_eq!(status, 200, "{published}");
-    map_workflow(world, &created["workflow"]["id"]).await;
+    created["workflow"]["id"].clone()
 }
 
-/// Make workflow `id` the project's default.
+/// Make workflow `id` the one that runs the project's issues.
 async fn map_workflow(world: &World, id: &Value) {
-    let mapping = json!({"repo": "me/app", "mappings": [{"label": "", "workflow_id": id}]});
+    let mapping =
+        json!({"repo": "me/app", "mappings": [{"item": "issue", "label": "", "workflow_id": id}]});
     let (status, mapped) = call(world, "PUT", "/api/projects/workflows", &mapping).await;
     assert_eq!(status, 200, "{mapped}");
 }
@@ -3963,6 +3976,45 @@ async fn the_analysis_workflow_posts_the_analysis_and_finishes() {
     check_invariants(&world);
 }
 
+/// The order of the assignment decides which workflow runs an issue, not that
+/// of its labels, and the label that the settings take for analysis is a row
+/// like the others.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn the_first_row_of_the_assignment_runs_the_issue() {
+    let mut world = World::new(&DEFAULT).await;
+    let path = world.root().join("project.yaml");
+    let project = std::fs::read_to_string(&path).unwrap();
+    let project = project.replace("labels: [amaru]", "labels: [amaru], analyze_label: look");
+    std::fs::write(&path, project).unwrap();
+    let files = json!({ ".amaru/analysis.md": "The parser drops the last line.\n" });
+    let turns = [
+        json!({ "when": "analyze", "files": files }),
+        json!({ "when": "step" }),
+    ];
+    world.scenario(&json!({ "turns": turns }));
+    world.start();
+    let id = publish_steps(&world, vec![agent_step("build")]).await;
+    let labelled = issue("Fix the parser", &["bug", "look"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.wait_for(number, "DONE").await;
+    assert_eq!(kinds(&world), ["analyze"]);
+    // Else the workflow that its other label now goes to would run it too.
+    world.hub.close("me/app", number).unwrap();
+    let rows = json!([
+        {"item": "issue", "label": "bug", "workflow_id": id},
+        {"item": "issue", "label": "look", "workflow_id": "builtin_analysis"},
+    ]);
+    let body = json!({"repo": "me/app", "mappings": rows});
+    let (status, saved) = call(&world, "PUT", "/api/projects/workflows", &body).await;
+    assert_eq!((status, &saved), (200, &rows));
+    let labelled = issue("Fix the page", &["look", "bug"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.wait_for(number, "DONE").await;
+    assert_eq!(kinds(&world), ["analyze", "step"]);
+    check_invariants(&world);
+}
+
 /// Make every ticket one that an older daemon ran: its work is there, but no
 /// workflow run.
 fn forget_runs(world: &World) {
@@ -4269,24 +4321,80 @@ async fn map_gated_review(world: &World) {
         json!({"id": "approve", "name": "approve", "kind": "human", "request": "approval", "prompt": "Post it?"}),
         system_step("post", "post_review", ""),
     ];
-    publish_line(world, nodes).await;
+    let id = publish_steps(world, nodes).await;
+    map_label(world, &id).await;
+}
+
+/// Give the pull request label to the workflow `id`.
+async fn map_label(world: &World, id: &Value) {
     let path = "/api/projects/workflows";
-    let (_, mapped) = call(world, "GET", &format!("{path}?repo=me/app"), &Value::Null).await;
-    let id = &mapped[0]["workflow_id"];
-    let mapping =
-        json!({"repo": "me/app", "mappings": [{"label": "needs-review", "workflow_id": id}]});
+    let rows = json!([{"item": "pull_request", "label": "needs-review", "workflow_id": id}]);
+    let mapping = json!({"repo": "me/app", "mappings": rows});
     let (status, mapped) = call(world, "PUT", path, &mapping).await;
     assert_eq!(status, 200, "{mapped}");
 }
 
-/// Wait until the ticket of `pr` stops for an approval, and give it.
-async fn approve_review(world: &World, pr: u64) {
+/// Wait until the ticket of `pr` stops for an approval, and answer it.
+async fn answer_review(world: &World, pr: u64, answer: &Value) {
     world.wait_for(pr, "BLOCKED").await;
     assert!(reviews_by_the_bot(world, pr).is_empty());
     let approval = open_approval(world).await;
     let path = format!("/api/interventions/{}/answer", approval["id"]);
-    let (status, answered) = call(world, "POST", &path, &json!({"approved": true})).await;
+    let (status, answered) = call(world, "POST", &path, answer).await;
     assert_eq!(status, 200, "{answered}");
+}
+
+/// Give the pull request label to a workflow that goes back to its reviewer when
+/// a person rejects the review.
+async fn map_review_sent_back(world: &World) {
+    let mut review = system_step("review", "review", "claude");
+    review["max_visits"] = json!(3);
+    let nodes = vec![
+        review,
+        json!({"id": "approve", "name": "approve", "kind": "human", "request": "approval", "prompt": "Post it?"}),
+        system_step("post", "post_review", ""),
+    ];
+    let back = json!({"id": "back", "from": "approve", "to": "review", "on": "failed"});
+    let id = publish_with(world, nodes, &[back]).await;
+    map_label(world, &id).await;
+}
+
+/// A person rejects a review with a comment, and the workflow goes back to its
+/// reviewer, who has the comment and the review it is about. Only the second
+/// review goes out.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_rejected_review_goes_back_to_its_reviewer() {
+    let mut world = World::new(&REVIEWING).await;
+    let kept = world.root().join("earlier");
+    let keep = format!(
+        "cp .amaru/context/your-earlier-review.md {}",
+        kept.display()
+    );
+    let mut second = reviewer("comment", "Only the parser.");
+    second["run"] = json!([keep]);
+    let first = reviewer("comment", "The parser and the names.");
+    world.scenario(&json!({ "turns": [first, second] }));
+    world.start();
+    map_review_sent_back(&world).await;
+    let pr = me_opens_a_pull_request(&world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    let comment = "Drop the second finding";
+    answer_review(&world, pr, &json!({"approved": false, "comment": comment})).await;
+    world
+        .until("the reviewer starts over", |w| w.turns().len() == 2)
+        .await;
+    answer_review(&world, pr, &json!({"approved": true})).await;
+    world.wait_for(pr, "DONE").await;
+    let earlier = std::fs::read_to_string(kept).unwrap();
+    assert_eq!(earlier, "The parser and the names.");
+    let turns = world.turns();
+    let told = |n: usize| turns[n]["prompt"].as_str().unwrap().contains(comment);
+    assert_eq!([told(0), told(1)], [false, true]);
+    let reviews = reviews_by_the_bot(&world, pr);
+    assert_eq!(reviews.len(), 1, "{reviews:#?}");
+    assert!(reviews[0].body.contains("Only the parser."));
+    check_invariants(&world);
 }
 
 /// A label picks the project's own review workflow: its two steps, each with a
@@ -4311,7 +4419,7 @@ async fn a_project_reviews_with_a_workflow_of_its_own() {
     push.await.unwrap();
     std::fs::write(&gate, "").unwrap();
     world.start();
-    approve_review(&world, pr).await;
+    answer_review(&world, pr, &json!({"approved": true})).await;
     world.wait_for(pr, "DONE").await;
     let item = world.hub.item("me/app", pr).unwrap();
     assert_eq!(bot_comments(&item).count(), 0, "it says nothing before");

@@ -2,26 +2,31 @@ import { describe, expect, it } from 'vitest'
 import type {
   AgentNode,
   Graph,
+  Item,
+  Mapping,
   StepRun,
   SystemAction,
   SystemNode,
   WorkflowNode,
 } from './api/workflow-types'
 import {
+  assignedTo,
   conditionPaths,
   edgeLabel,
-  fallbackOf,
   freshId,
+  fromAssignment,
   fromFlow,
   issuesBy,
   layout,
   latestSteps,
+  moveRow,
   newNode,
   nextEdgeOn,
   parseValue,
   predicateRows,
   quickIssues,
   rowsPredicate,
+  toAssignment,
   toFlow,
   valueText,
   withAction,
@@ -194,11 +199,45 @@ describe('conditions', () => {
   })
 })
 
-describe('fallbackOf', () => {
-  it('is the mapping without a label, else the built-in Default', () => {
-    const bug = { label: 'bug', workflow_id: 'triage' }
-    expect(fallbackOf([bug])).toBe('default')
-    expect(fallbackOf([bug, { label: '', workflow_id: 'plan-first' }])).toBe('plan-first')
+describe('the assignment', () => {
+  const row = (item: Item, label: string, workflow_id: string): Mapping => ({
+    item,
+    label,
+    workflow_id,
+  })
+  const bug = row('issue', 'bug', 'triage')
+  const docs = row('issue', 'docs', 'write')
+  const security = row('pull_request', 'security', 'audit')
+
+  it('runs the built-in workflows where the project has no row', () => {
+    expect(toAssignment([bug])).toEqual({
+      rows: [bug],
+      any: { issue: 'default', pull_request: 'builtin_review' },
+    })
+    expect(toAssignment([row('pull_request', '', 'audit')]).any).toEqual({
+      issue: 'default',
+      pull_request: 'audit',
+    })
+  })
+
+  it('saves what differs from the built-in', () => {
+    const rows = [{ ...bug, label: ' bug ' }]
+    const any = { issue: 'default', pull_request: 'audit' }
+    expect(fromAssignment({ rows, any })).toEqual([bug, row('pull_request', '', 'audit')])
+  })
+
+  it('moves a row past its neighbour of the same item type', () => {
+    const rows = [bug, security, docs]
+    expect(moveRow(rows, 0, 1)).toEqual([docs, security, bug])
+    expect(moveRow(rows, 2, -1)).toEqual([docs, security, bug])
+    expect(moveRow(rows, 1, 1)).toEqual(rows)
+  })
+
+  it('says what a workflow runs', () => {
+    const mappings = [bug, security]
+    expect(assignedTo('default', mappings)).toEqual([{ text: 'any issue', any: true }])
+    expect(assignedTo('audit', mappings)).toEqual([{ text: 'PR: security', any: false }])
+    expect(assignedTo('write', mappings)).toEqual([])
   })
 })
 

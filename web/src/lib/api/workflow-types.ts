@@ -146,6 +146,8 @@ export interface Workflow {
   builtin: boolean
   archived: boolean
   published: number | null
+  /** What a project may assign the published version: null for Adopt, or when none is published. */
+  item: Item | null
   draft: number | null
   created_at: string
   updated_at: string
@@ -166,11 +168,15 @@ export interface WorkflowVersion {
 export interface WorkflowDetail {
   workflow: Workflow
   versions: WorkflowVersion[]
-  mappings: { repo: string; label: string }[]
+  mappings: { repo: string; item: Item; label: string }[]
 }
 
-/** Which workflow runs a project's tickets with a label; '' is the default. */
+/** What an assignment tells apart: issues, and pull requests to review. */
+export type Item = 'issue' | 'pull_request'
+
+/** Which workflow runs a project's items of one type with a label; '' is any other label. */
 export interface Mapping {
+  item: Item
   label: string
   workflow_id: string
 }

@@ -9,7 +9,7 @@ use crate::{
     ticket::{Goal, Owed, Ticket},
     workflow::{
         builtin::{ANALYSIS_ID, DEFAULT_ID},
-        records::{InterventionKind, Mapping, WorkflowSpec},
+        records::{InterventionKind, Item, Mapping, WorkflowSpec},
     },
 };
 use serde_json::{Value, json};
@@ -62,6 +62,7 @@ fn publish_again(fake: &Fake, id: &str, graph: &Value) {
 
 fn map(fake: &Fake, label: &str, workflow: &str) {
     let mapping = Mapping {
+        item: Item::Issue,
         label: label.into(),
         workflow_id: workflow.into(),
     };

@@ -283,7 +283,7 @@ pub fn replaces_chosen_agent(svc: &Services, project: &ProjectSettings) -> Resul
 }
 
 /// Delete a project set on the web page that has no unfinished ticket. Its
-/// tickets, workflows and label mappings stay, for when it comes back.
+/// tickets, workflows and assignment stay, for when it comes back.
 pub fn delete_project(svc: &Services, repo: &str) -> Result<()> {
     if svc.settings.sources.file_project(repo) {
         bail!(InUse(format!(

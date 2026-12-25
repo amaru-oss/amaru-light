@@ -5,7 +5,7 @@ use super::{
     plan::{Outcome, RunStatus, Step, StepStatus},
     validate::Issue,
 };
-use crate::agents::MAX_NAME;
+use crate::{agents::MAX_NAME, ticket::Goal};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -47,6 +47,9 @@ pub struct Workflow {
     pub archived: bool,
     /// The newest published version, which new runs use.
     pub published: Option<i64>,
+    /// The items that a project may assign it, for that version. None for the
+    /// built-in Adopt, which runs only on the pull requests that Amaru adopts.
+    pub item: Option<Item>,
     /// The version being edited, if any.
     pub draft: Option<i64>,
     pub created_at: String,
@@ -68,14 +71,56 @@ pub struct Version {
     pub published_at: Option<String>,
 }
 
-/// Which workflow runs a project's tickets with a label; an empty label
-/// is the project's default.
+/// What the intake hands over, as the assignment tells items apart.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Item {
+    /// An issue to work on, whatever tracker holds it.
+    Issue,
+    /// A pull request to review. One that Amaru adopts is not assigned: it
+    /// runs the built-in Adopt workflow.
+    PullRequest,
+}
+
+impl Item {
+    pub const fn of(goal: Goal) -> Self {
+        match goal {
+            Goal::Review => Self::PullRequest,
+            Goal::Implement | Goal::Analyze => Self::Issue,
+        }
+    }
+
+    /// What a workflow runs on.
+    pub fn run_by(graph: &Graph) -> Self {
+        if graph.only_reviews() {
+            Self::PullRequest
+        } else {
+            Self::Issue
+        }
+    }
+}
+
+/// A row of a project's assignment: which workflow runs its items of one type
+/// that have a label. The rows are in the order they are tried in. One with an
+/// empty label is for the items that no other row takes.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Mapping {
+    pub item: Item,
     #[serde(default)]
     pub label: String,
     pub workflow_id: String,
+}
+
+impl Mapping {
+    pub fn is_for(&self, item: Item, label: &str) -> bool {
+        self.item == item && self.label.eq_ignore_ascii_case(label)
+    }
+
+    /// Whether the row takes an `item` with these labels.
+    pub fn matches(&self, item: Item, labels: &[String]) -> bool {
+        self.is_for(item, "") || labels.iter().any(|l| self.is_for(item, l))
+    }
 }
 
 /// One run of a workflow on a ticket.

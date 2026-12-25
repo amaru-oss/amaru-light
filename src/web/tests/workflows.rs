@@ -105,7 +105,8 @@ async fn renames_and_archives_a_workflow_no_label_uses() {
 #[tokio::test]
 async fn maps_labels_to_workflows_of_known_projects() {
     let (_fake, app) = app().await;
-    let mapping = r#"{"repo":"me/app","mappings":[{"label":"","workflow_id":"default"}]}"#;
+    let mapping =
+        r#"{"repo":"me/app","mappings":[{"item":"issue","label":"","workflow_id":"default"}]}"#;
     let (status, _) = call(&app, put("/api/projects/workflows", mapping)).await;
     assert_eq!(status, StatusCode::OK);
     let (_, mapped) = call(&app, get("/api/projects/workflows?repo=me/app")).await;

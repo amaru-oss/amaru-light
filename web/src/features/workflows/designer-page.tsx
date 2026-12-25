@@ -22,9 +22,11 @@ import {
   useSaveDraft,
   workflowQuery,
 } from '@/lib/api/workflow-queries'
-import type { Workflow, WorkflowVersion } from '@/lib/api/workflow-types'
+import type { Item, Workflow, WorkflowVersion } from '@/lib/api/workflow-types'
+import { reviews } from '@/lib/workflows'
 import { Designer } from './designer'
 import { EditorActions } from './editor-layout'
+import { UseWorkflowDialog } from './use-workflow-dialog'
 
 export interface DesignerSearch {
   v?: number
@@ -113,6 +115,8 @@ export function DesignerPage({
   const publish = usePublish(id)
   const [dirty, setDirty] = useState(false)
   const [editing, setEditing] = useState(false)
+  /** What the version just published runs on, while the page offers to use it. */
+  const [offered, setOffered] = useState<Item | null>(null)
 
   useBlocker({
     shouldBlockFn: () => !window.confirm('Leave the designer? Your changes are not saved.'),
@@ -154,6 +158,7 @@ export function DesignerPage({
     if (!draft) return
     try {
       await publish.mutateAsync(draft.version)
+      setOffered(reviews(graph) ? 'pull_request' : 'issue')
       toast.success(`Published v${draft.version}`, 'New runs use it; running ones keep theirs.')
     } catch (error) {
       toast.error('Not published', errorText(error))
@@ -232,6 +237,14 @@ export function DesignerPage({
           </EditorActions>
         )}
       />
+      {offered ? (
+        <UseWorkflowDialog
+          id={flow.id}
+          name={flow.name}
+          item={offered}
+          onClose={() => setOffered(null)}
+        />
+      ) : null}
     </>
   )
 }

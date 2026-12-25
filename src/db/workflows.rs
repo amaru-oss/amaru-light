@@ -1,17 +1,18 @@
-//! Workflows, their versions, project mappings, runs, steps and
+//! Workflows, their versions, project assignments, runs, steps and
 //! interventions: see `crate::workflow`.
 
 use super::{Store, now};
 use crate::{
     agents::{InUse, slug},
+    settings::ProjectSettings,
     ticket::Goal,
     workflow::{
         builtin,
         model::Graph,
         plan::{Advance, NewStep, Outcome, RunStatus, StepStatus},
         records::{
-            Intervention, InterventionKind, InterventionStatus, Mapping, Run, StepRun, Version,
-            Workflow, WorkflowSpec,
+            Intervention, InterventionKind, InterventionStatus, Item, Mapping, Run, StepRun,
+            Version, Workflow, WorkflowSpec,
         },
         validate::Issue,
     },
@@ -64,21 +65,31 @@ const WORKFLOW: &str = "SELECT w.id, w.repo, w.name, w.description, w.builtin, w
          WHERE v.workflow_id = w.id AND v.published_at IS NOT NULL),
        (SELECT MAX(version) FROM workflow_versions v
          WHERE v.workflow_id = w.id AND v.published_at IS NULL),
+       (SELECT graph FROM workflow_versions v
+         WHERE v.workflow_id = w.id AND v.published_at IS NOT NULL
+         ORDER BY version DESC LIMIT 1),
        w.created_at, w.updated_at
   FROM workflows w";
 
 fn workflow_row(r: &Row<'_>) -> rusqlite::Result<Workflow> {
+    let graph: Option<String> = r.get(8)?;
+    // A graph this build cannot read is another build's: nothing runs it here.
+    let graph = graph.and_then(|g| serde_json::from_str::<Graph>(&g).ok());
+    let id: String = r.get(0)?;
+    // It works on a branch that exists already, which an issue has none of.
+    let adopts = id == builtin::ADOPT_ID && r.get(4)?;
     Ok(Workflow {
-        id: r.get(0)?,
+        id,
         repo: r.get(1)?,
         name: r.get(2)?,
         description: r.get(3)?,
         builtin: r.get(4)?,
         archived: r.get(5)?,
         published: r.get(6)?,
+        item: graph.as_ref().filter(|_| !adopts).map(Item::run_by),
         draft: r.get(7)?,
-        created_at: r.get(8)?,
-        updated_at: r.get(9)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
     })
 }
 
@@ -266,7 +277,7 @@ impl Store {
         self.workflow(id)?.context("the workflow was not saved")
     }
 
-    /// Archive a workflow no project maps; its runs stay.
+    /// Archive a workflow no project assigns; its runs stay.
     pub fn archive_workflow(&self, id: &str) -> Result<()> {
         let flow = self
             .workflow(id)?
@@ -355,6 +366,7 @@ impl Store {
         if !draft.issues.is_empty() {
             bail!("fix the problems of version {version} before publishing it");
         }
+        self.keeps_its_items(id, &draft.graph)?;
         self.with(|c| {
             c.execute(
                 "UPDATE workflow_versions SET published_at = ?3
@@ -411,68 +423,156 @@ fn new_version(c: &Connection, id: &str, d: &Draft<'_>) -> Result<i64> {
     Ok(last + 1)
 }
 
-// Project mappings.
+// Which workflow runs what: a project's assignment.
 impl Store {
-    pub fn mappings(&self, repo: &str) -> Result<Vec<Mapping>> {
-        self.with(|c| {
+    /// The rows a project saved, in the order they are tried in, each with
+    /// whether it comes from a label mapping of an older build.
+    fn saved_rows(&self, repo: &str) -> Result<Vec<(Mapping, bool)>> {
+        let rows = self.with(|c| {
             let mut stmt = c.prepare(
-                "SELECT label, workflow_id FROM project_workflows WHERE repo = ?1 ORDER BY label",
+                "SELECT item, label, workflow_id, converted FROM project_workflows
+                 WHERE repo = ?1 ORDER BY label = '', position",
             )?;
-            let rows = stmt.query_map([repo], |r| {
-                Ok(Mapping {
-                    label: r.get(0)?,
-                    workflow_id: r.get(1)?,
-                })
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })
+            let rows =
+                stmt.query_map([repo], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<(String, String, String, bool)>>>()?)
+        })?;
+        let mapping = |(item, label, workflow_id, converted): (String, String, String, bool)| {
+            let row = Mapping {
+                item: from_name(&item)?,
+                label,
+                workflow_id,
+            };
+            Ok((row, converted))
+        };
+        rows.into_iter().map(mapping).collect()
     }
 
-    /// Make exactly these mappings the project's.
-    pub fn set_mappings(&self, repo: &str, mappings: &[Mapping]) -> Result<Vec<Mapping>> {
-        for m in mappings {
-            let flow = self
-                .workflow(&m.workflow_id)?
-                .with_context(|| format!("no workflow {}", m.workflow_id))?;
-            if flow.published.is_none() || flow.archived {
-                bail!("{} has no published version", flow.name);
+    /// The project's assignment: the rows it saved, after the one that its
+    /// `intake.analyze_label` stands for unless it saved that one too. An item
+    /// that no row takes runs the built-in workflow of its goal.
+    pub fn mappings(&self, project: &ProjectSettings) -> Result<Vec<Mapping>> {
+        let analysis = analysis_row(project);
+        let mut rows = Vec::new();
+        for (row, converted) in self.saved_rows(&project.repo)? {
+            let asks = analysis
+                .as_ref()
+                .is_some_and(|a| row.is_for(a.item, &a.label));
+            // An older build passed over a mapping of this label to a workflow
+            // that does more, and analyzed: it writes no code until a person
+            // saves that row.
+            if asks && converted && !self.only_analyzes(&row.workflow_id)? {
+                continue;
             }
+            rows.push(row);
+        }
+        if let Some(a) = analysis
+            && !rows.iter().any(|m| m.is_for(a.item, &a.label))
+        {
+            rows.insert(0, a);
+        }
+        Ok(rows)
+    }
+
+    fn only_analyzes(&self, workflow: &str) -> Result<bool> {
+        let graph = self.published_graph(workflow)?;
+        Ok(graph.is_some_and(|g| g.only_analyzes()))
+    }
+
+    /// Make these rows the project's assignment. The one that its settings stand
+    /// for is not kept where it would be anyway, so that it goes when they change.
+    pub fn assign(&self, project: &ProjectSettings, rows: &[Mapping]) -> Result<()> {
+        let first = rows.iter().position(|m| m.item == Item::Issue);
+        let implied = first.filter(|&i| rows.get(i) == analysis_row(project).as_ref());
+        let kept = rows.iter().enumerate().filter(|(i, _)| Some(*i) != implied);
+        let kept: Vec<Mapping> = kept.map(|(_, m)| m.clone()).collect();
+        self.set_mappings(&project.repo, &kept)
+    }
+
+    /// Make exactly these rows the ones the project saved.
+    pub fn set_mappings(&self, repo: &str, mappings: &[Mapping]) -> Result<()> {
+        let mut rows: Vec<Mapping> = Vec::new();
+        for m in mappings {
+            let row = Mapping {
+                label: m.label.trim().to_owned(),
+                ..m.clone()
+            };
+            if rows.iter().any(|r| r.is_for(row.item, &row.label)) {
+                bail!("two rows are for {}", taken_by(&row));
+            }
+            self.can_run(&row)?;
+            rows.push(row);
         }
         self.write(|tx| {
             tx.execute("DELETE FROM project_workflows WHERE repo = ?1", [repo])?;
-            for m in mappings {
+            for (position, m) in rows.iter().enumerate() {
                 tx.execute(
-                    "INSERT INTO project_workflows (repo, label, workflow_id) VALUES (?1, ?2, ?3)",
-                    params![repo, m.label.trim(), m.workflow_id],
+                    "INSERT INTO project_workflows (repo, item, label, position, workflow_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![repo, name(m.item)?, m.label, position, m.workflow_id],
                 )?;
             }
             Ok(())
-        })?;
-        self.mappings(repo)
+        })
     }
 
-    /// The workflow that runs an issue or pull request with these labels, with
-    /// its newest published graph: that of the first label whose workflow fits
-    /// the ticket's `goal`, else the project's default when it fits. `None`
+    /// Refuse a row whose workflow cannot run on its items.
+    fn can_run(&self, row: &Mapping) -> Result<()> {
+        let flow = self
+            .workflow(&row.workflow_id)?
+            .with_context(|| format!("no workflow {}", row.workflow_id))?;
+        if flow.published.is_none() || flow.archived {
+            bail!("{} has no published version", flow.name);
+        }
+        match flow.item {
+            Some(item) if item == row.item => Ok(()),
+            Some(_) => bail!("{} {}", flow.name, unsuited(row.item)),
+            None => bail!(
+                "{} runs only on the pull requests that Amaru adopts, and is not assigned",
+                flow.name
+            ),
+        }
+    }
+
+    /// Refuse a graph that could not run on the items that projects assign to
+    /// workflow `id`.
+    fn keeps_its_items(&self, id: &str, graph: &Graph) -> Result<()> {
+        let rows = self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT DISTINCT item, repo FROM project_workflows WHERE workflow_id = ?1",
+            )?;
+            let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<(String, String)>>>()?)
+        })?;
+        for (item, repo) in rows {
+            let item: Item = from_name(&item)?;
+            if item != Item::run_by(graph) {
+                bail!(InUse(format!(
+                    "{repo} assigns this workflow, and this version {}: assign another one first",
+                    unsuited(item)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The workflow that the project assigns to an item with these labels, with
+    /// its newest published graph: that of the first row that takes it. A ticket
+    /// claimed for analysis passes over those that do more than analyze. `None`
     /// means the built-in one for that goal.
     pub fn workflow_for(
         &self,
-        repo: &str,
+        project: &ProjectSettings,
         labels: &[String],
         goal: Goal,
     ) -> Result<Option<(String, Graph)>> {
-        let mappings = self.mappings(repo)?;
-        let labelled = labels.iter().filter_map(|l| {
-            mappings
-                .iter()
-                .find(|m| !m.label.is_empty() && m.label.eq_ignore_ascii_case(l))
-        });
-        for mapping in labelled.chain(mappings.iter().filter(|m| m.label.is_empty())) {
-            let id = &mapping.workflow_id;
-            if let Some(graph) = self.published_graph(id)?
+        let item = Item::of(goal);
+        for row in self.mappings(project)? {
+            if row.matches(item, labels)
+                && let Some(graph) = self.published_graph(&row.workflow_id)?
                 && fits(goal, &graph)
             {
-                return Ok(Some((id.clone(), graph)));
+                return Ok(Some((row.workflow_id, graph)));
             }
         }
         Ok(None)
@@ -483,6 +583,37 @@ impl Store {
             return Ok(None);
         };
         Ok(self.version(id, version)?.map(|v| v.graph))
+    }
+}
+
+/// The row that the project's `intake.analyze_label` stands for.
+fn analysis_row(project: &ProjectSettings) -> Option<Mapping> {
+    let label = project.intake.analyze_label.as_deref()?.trim();
+    (!label.is_empty()).then(|| Mapping {
+        item: Item::Issue,
+        label: label.to_owned(),
+        workflow_id: builtin::ANALYSIS_ID.to_owned(),
+    })
+}
+
+/// What a row is for, as a message says it.
+fn taken_by(row: &Mapping) -> String {
+    let items = match row.item {
+        Item::Issue => "issues",
+        Item::PullRequest => "pull requests",
+    };
+    if row.label.is_empty() {
+        format!("{items} with any other label")
+    } else {
+        format!("{items} labelled {}", row.label)
+    }
+}
+
+/// Why a workflow cannot run on an item.
+const fn unsuited(item: Item) -> &'static str {
+    match item {
+        Item::Issue => "reviews pull requests, and does not run on an issue",
+        Item::PullRequest => "does not only review, and cannot run on a pull request to review",
     }
 }
 

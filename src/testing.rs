@@ -70,6 +70,7 @@ case "$prompt" in
     else echo '{"contract":2,"outcome":"completed","summary":"Reviewed the risk","level":"balanced","reasons":["a normal change"],"files":[]}' > .amaru/result.json; fi ;;
   *"You are reviewing pull request"*) ls -A > "$dir/tree"
     c rev-parse HEAD > "$dir/reviewed"; cat CLAUDE.md > "$dir/instructions" 2>/dev/null || :
+    cat .amaru/context/your-earlier-review.md > "$dir/earlier" 2>/dev/null || :
     echo "scribble" > feature.txt; echo "Finding by ${FAKE_AGENT:-claude}" > .amaru/review.md
     next=$(ls "$dir"/verdict-* 2>/dev/null | sort | head -n 1)
     if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"

@@ -297,15 +297,19 @@ impl Job<'_> {
     }
 
     /// Whether to analyze the issue instead of implementing it: it was claimed
-    /// for that, its labels say so, or its workflow does nothing else.
+    /// for that, or its workflow does nothing else. The label that asks for an
+    /// analysis counts again on a ticket that ran before, as long as the project
+    /// assigns it to such a workflow.
     fn choose_goal(&mut self, labels: &[String]) -> Result<bool> {
+        let assigned = self.mapped(labels)?.map(|(_, graph)| graph);
         let label = self.project.intake.analyze_label.as_deref();
-        if label.is_some_and(|a| labels.iter().any(|l| l.eq_ignore_ascii_case(a))) {
+        let asked = label.is_some_and(|a| labels.iter().any(|l| l.eq_ignore_ascii_case(a)));
+        if asked && assigned.as_ref().is_some_and(Graph::only_analyzes) {
             self.ticket.set_analyze();
         }
         let graph = match self.last_run()? {
             Some(run) => Some(super::run_graph(self.svc, &run)?),
-            None => self.mapped(labels)?.map(|(_, graph)| graph),
+            None => assigned,
         };
         Ok(self.ticket.goal() == Goal::Analyze || graph.is_some_and(|g| g.only_analyzes()))
     }
@@ -319,13 +323,13 @@ impl Job<'_> {
         Ok(self.svc.store.runs(&query)?.0.pop())
     }
 
-    /// The workflow the project maps to these labels, if one fits the ticket.
+    /// The workflow the project assigns to these labels, if one fits the ticket.
     fn mapped(&self, labels: &[String]) -> Result<Option<(String, Graph)>> {
         let store = &self.svc.store;
-        store.workflow_for(&self.ticket.repo, labels, self.ticket.goal())
+        store.workflow_for(self.project, labels, self.ticket.goal())
     }
 
-    /// Start the workflow the project maps to the issue's labels, once, or the
+    /// Start the workflow the project assigns to the issue's labels, once, or the
     /// Default one. A ticket claimed for analysis takes only one that does
     /// nothing else, or the built-in Analysis. A ticket that was done and is
     /// opened again starts its workflow anew. One whose issue was labelled for
@@ -347,7 +351,7 @@ impl Job<'_> {
         self.start_new(labels)
     }
 
-    /// Start the workflow the project maps to these labels, or the built-in one
+    /// Start the workflow the project assigns to these labels, or the built-in one
     /// for what the ticket is there to do.
     pub(super) fn start_new(&self, labels: &[String]) -> Result<()> {
         let mapped = self.mapped(labels)?;

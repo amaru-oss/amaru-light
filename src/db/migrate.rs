@@ -32,6 +32,7 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(TICKET_HELD),
     Step::Sql(TICKET_DATA),
     Step::OpenItemIndex,
+    Step::Sql(ASSIGNMENT),
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -307,6 +308,45 @@ WHERE json_extract(data, '$.data') IS NULL
 UPDATE tickets SET data = json_remove(data, '$.goal');
 ";
 
+/// The label mappings become the rows of an ordered assignment, each for one
+/// item type: the only one its workflow could run on until now. A label that
+/// asked for an analysis won over the others, so those rows go first. Which label
+/// that is only the settings say, so `converted` marks the rows that no person
+/// saved as such (`Store::mappings`).
+const ASSIGNMENT: &str = "
+ALTER TABLE project_workflows RENAME TO label_mappings;
+CREATE TABLE project_workflows (
+    repo TEXT NOT NULL COLLATE NOCASE,
+    item TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+    position INTEGER NOT NULL,
+    workflow_id TEXT NOT NULL REFERENCES workflows (id),
+    converted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (repo, item, label)
+);
+WITH steps AS (
+    SELECT m.repo, m.label, m.workflow_id,
+           json_extract(n.value, '$.kind') AS kind,
+           json_extract(n.value, '$.action') AS action
+    FROM label_mappings m
+    JOIN workflow_versions v ON v.workflow_id = m.workflow_id
+     AND v.version = (SELECT MAX(version) FROM workflow_versions
+                      WHERE workflow_id = m.workflow_id AND published_at IS NOT NULL)
+    JOIN json_each(v.graph, '$.nodes') n
+), kinds AS (
+    SELECT repo, label, workflow_id,
+           MAX(action IS 'review') AS reviews,
+           MAX(action IS 'analyze')
+             AND NOT MAX(kind = 'agent' OR (kind = 'system' AND action != 'analyze')) AS analyzes
+    FROM steps GROUP BY repo, label, workflow_id
+)
+INSERT OR IGNORE INTO project_workflows (repo, item, label, position, workflow_id, converted)
+SELECT repo, CASE WHEN reviews THEN 'pull_request' ELSE 'issue' END, label,
+       ROW_NUMBER() OVER (ORDER BY analyzes DESC, label), workflow_id, 1
+FROM kinds ORDER BY analyzes DESC, label;
+DROP TABLE label_mappings;
+";
+
 /// Bring the schema up to date.
 pub fn migrate(conn: &Connection) -> Result<()> {
     migrate_to(conn, MIGRATIONS.len())
@@ -430,7 +470,9 @@ mod tests {
     use super::migrate;
     use crate::db::Store;
     use crate::ticket::{AdoptMode, Goal, State, Ticket, TicketData};
+    use crate::workflow::records::{Item, Mapping};
     use rusqlite::Connection;
+    use serde_json::json;
 
     /// A database at version 9 with one ticket and one cost row.
     fn version_9(path: &std::path::Path) {
@@ -639,5 +681,103 @@ mod tests {
             [],
         );
         assert!(again.is_err(), "the index refuses a third");
+    }
+
+    /// A mapping of an older store: its label, its workflow, and the kind and
+    /// action of each step of it.
+    type OldMapping<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+    /// A database at version 14 whose project maps labels to these workflows.
+    fn mapped_at_14(path: &std::path::Path, rows: &[OldMapping<'_>]) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(super::super::SCHEMA).unwrap();
+        super::migrate_to(&conn, 14).unwrap();
+        for (label, id, steps) in rows {
+            let step = |(kind, action): &(&str, &str)| json!({ "id": action, "name": action, "kind": kind, "action": action });
+            let mut nodes: Vec<_> = steps.iter().map(step).collect();
+            nodes.push(
+                json!({ "id": "end", "name": "end", "kind": "terminal", "result": "success" }),
+            );
+            let graph = json!({ "start": nodes[0]["id"], "nodes": nodes, "edges": [] }).to_string();
+            conn.execute_batch(&format!(
+                "INSERT INTO workflows (id, name, created_at, updated_at)
+                    VALUES ('{id}', '{id}', '', '');
+                INSERT INTO workflow_versions (workflow_id, version, graph, issues,
+                    created_at, updated_at, published_at)
+                    VALUES ('{id}', 1, '{graph}', '[]', '', '', '');
+                INSERT INTO workflow_versions (workflow_id, version, graph, issues,
+                    created_at, updated_at) VALUES ('{id}', 2, '{{\"nodes\":[]}}', '[]', '', '');
+                INSERT INTO project_workflows (repo, label, workflow_id)
+                    VALUES ('me/app', '{label}', '{id}');"
+            ))
+            .unwrap();
+        }
+    }
+
+    /// The label mappings of an older store, once this build opened it.
+    fn converted() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("amaru.db");
+        let analyze = ("system", "analyze");
+        mapped_at_14(
+            &path,
+            &[
+                ("", "fix", &[("agent", "")]),
+                ("a", "both", &[analyze, ("system", "implement")]),
+                ("needs-review", "check", &[("system", "review")]),
+                ("z", "look", &[analyze]),
+            ],
+        );
+        let store = Store::open(&path).unwrap();
+        (dir, store)
+    }
+
+    /// The rows for a project with this intake, as `(item, label, workflow)`.
+    fn rows(store: &Store, intake: &str) -> Vec<(Item, String, String)> {
+        let yaml = format!("repo: Me/App\nagent: claude\nintake: {{{intake}}}");
+        let project = serde_yaml::from_str(&yaml).unwrap();
+        let rows = store.mappings(&project).unwrap();
+        rows.into_iter()
+            .map(|m| (m.item, m.label, m.workflow_id))
+            .collect()
+    }
+
+    fn row(item: Item, label: &str, workflow: &str) -> (Item, String, String) {
+        (item, label.into(), workflow.into())
+    }
+
+    /// Each becomes a row for the item its published workflow could run on,
+    /// analyses first.
+    #[test]
+    fn label_mappings_become_rows_by_item() {
+        let (_dir, store) = converted();
+        let expected = [
+            row(Item::Issue, "z", "look"),
+            row(Item::Issue, "a", "both"),
+            row(Item::PullRequest, "needs-review", "check"),
+            row(Item::Issue, "", "fix"),
+        ];
+        assert_eq!(rows(&store, ""), expected);
+    }
+
+    /// The older build analyzed an issue with the analysis label, whatever that
+    /// label mapped to: no code is written for one until a person saves the row.
+    #[test]
+    fn the_analysis_label_still_analyzes_after_the_upgrade() {
+        let (_dir, store) = converted();
+        let analysis = row(Item::Issue, "a", "builtin_analysis");
+        let upgraded = rows(&store, "analyze_label: a");
+        assert_eq!(upgraded[0], analysis);
+        assert_eq!(upgraded.iter().filter(|r| r.1 == "a").count(), 1);
+        let own = rows(&store, "analyze_label: z");
+        assert_eq!(own[0], row(Item::Issue, "z", "look"), "it only analyzes");
+        let saved = Mapping {
+            item: Item::Issue,
+            label: "a".into(),
+            workflow_id: "both".into(),
+        };
+        store.set_mappings("me/app", &[saved]).unwrap();
+        let both = row(Item::Issue, "a", "both");
+        assert_eq!(rows(&store, "analyze_label: a"), [both]);
     }
 }

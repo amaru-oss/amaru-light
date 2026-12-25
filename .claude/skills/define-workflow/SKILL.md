@@ -1,6 +1,6 @@
 ---
 name: define-workflow
-description: Create or change an Amaru Light workflow definition — the graph of agent, human, system, condition, fork/join and end steps, their contracts, outputs, edges, label mappings and versions — and publish it so tickets run through it. Use when asked to model a process for a project (e.g. "plan, implement, review, approve"), change the built-in Default workflow, or map labels to workflows. Not for adding a new step type (use create-workflow-step).
+description: Create or change an Amaru Light workflow definition — the graph of agent, human, system, condition, fork/join and end steps, their contracts, outputs, edges, assignment and versions — and publish it so tickets run through it. Use when asked to model a process for a project (e.g. "plan, implement, review, approve"), change the built-in Default workflow, or assign workflows to issues and pull requests. Not for adding a new step type (use create-workflow-step).
 ---
 
 # Define a workflow
@@ -55,11 +55,13 @@ person only at real boundaries, and always reaches an end step.
 8. **Validate and publish.** Save the draft, read the issues
    (`POST /api/workflows/validate` or the designer's list), fix them, then
    publish. Publishing freezes the version; running tickets keep theirs.
-9. **Map it.** Set label mappings (`PUT /api/projects/workflows`): the
-   issue's first mapped label picks the workflow; an empty label is the
-   project default. Without a mapping, tickets run the built-in Default.
-   The labels of a pull request to review pick only a workflow that does
-   nothing but review (`Graph::only_reviews`), and those of an issue never do.
+9. **Assign it.** Add it to the project's assignment
+   (`PUT /api/projects/workflows`), an ordered list of rows with an `item`
+   (`issue` or `pull_request`), a `label` and the workflow. The first row whose
+   label the item has decides; an empty label is any other. Without a row,
+   issues run the built-in Default, and pull requests to review the built-in
+   Review. Only a workflow that does nothing but review
+   (`Graph::only_reviews`) runs on `pull_request`, and it never runs on `issue`.
 
 ## Architectural constraints
 
@@ -81,7 +83,7 @@ person only at real boundaries, and always reaches an end step.
 
 ## Deliverables
 
-A published version, its label mappings, and a note on the version
+A published version, its rows in the assignment, and a note on the version
 (`note`) saying what changed.
 
 ## References

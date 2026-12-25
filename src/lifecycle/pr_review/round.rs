@@ -52,37 +52,50 @@ struct Part {
     ready: Option<Ready>,
 }
 
-/// What the review steps of this round did so far, in order.
+/// What happened in this round so far.
 #[derive(Debug, Default)]
-pub(super) struct Round(Vec<Part>);
+pub(super) struct Round {
+    /// What the review steps did, in order.
+    parts: Vec<Part>,
+    /// What steps wrote before they started over, oldest first: the workflow
+    /// went back to them or to one before them, or a person gave directions.
+    dropped: Vec<Part>,
+    /// What people told the reviewers, oldest first.
+    directions: Vec<String>,
+}
 
 impl Round {
     /// Forget what the step `by` did on an earlier visit, and what the steps
     /// after it did: the workflow went back to it.
     pub fn go_back_to(&mut self, by: &Visit) {
         let earlier = |p: &Part| p.by.node == by.node && p.by != *by;
-        if let Some(at) = self.0.iter().position(earlier) {
-            self.0.truncate(at);
+        if let Some(at) = self.parts.iter().position(earlier) {
+            self.dropped.extend(self.parts.drain(at..));
         }
     }
 
     fn part(&mut self, by: &Visit) -> Option<&mut Part> {
         self.go_back_to(by);
-        if !self.0.iter().any(|p| p.by == *by) {
-            self.0.push(Part {
+        if !self.parts.iter().any(|p| p.by == *by) {
+            self.parts.push(Part {
                 by: by.clone(),
                 written: Vec::new(),
                 ready: None,
             });
         }
-        self.0.iter_mut().find(|p| p.by == *by)
+        self.parts.iter_mut().find(|p| p.by == *by)
     }
 
     /// Take in an event of the run that the step `by` recorded.
     pub fn add(&mut self, by: &Visit, event: Event) -> Result<()> {
         match event.kind.as_str() {
-            POSTED => self.0.clear(),
-            DIRECTED => self.0.retain(|p| p.by != *by),
+            POSTED => *self = Self::default(),
+            DIRECTED => {
+                let own = self.parts.extract_if(.., |p| p.by == *by);
+                self.dropped.extend(own);
+                let text = event.payload["text"].as_str();
+                self.directions.extend(text.map(str::to_owned));
+            }
             WRITTEN => {
                 let new: Written = serde_json::from_value(event.payload)?;
                 if let Some(part) = self.part(by) {
@@ -103,14 +116,26 @@ impl Round {
 
     /// What `by` wrote before it was stopped.
     pub fn written_by(&self, by: &Visit) -> &[Written] {
-        let part = self.0.iter().find(|p| p.by == *by);
+        let part = self.parts.iter().find(|p| p.by == *by);
         part.map_or(&[], |p| &p.written)
+    }
+
+    /// What `agent` last wrote for the step of `by` before that started over,
+    /// which was not posted.
+    pub fn dropped(&self, by: &Visit, agent: &str) -> Option<&Written> {
+        let mut earlier = self.dropped.iter().rev().filter(|p| p.by.node == by.node);
+        earlier.find_map(|p| p.written.iter().find(|w| w.agent == agent))
+    }
+
+    /// What people told the reviewers in this round.
+    pub fn directions(&self) -> &[String] {
+        &self.directions
     }
 
     /// The commit the steps other than `by` reviewed. One review is about one
     /// commit, so `by` reads the same.
     pub fn head_before(&self, by: &Visit) -> Option<&str> {
-        let mut others = self.0.iter().filter(|p| p.by != *by);
+        let mut others = self.parts.iter().filter(|p| p.by != *by);
         others.find_map(|p| p.ready.as_ref().map(|r| r.head.as_str()))
     }
 
@@ -119,7 +144,7 @@ impl Round {
     pub fn ready(&self) -> Option<(String, Vec<Written>)> {
         let mut head = None;
         let mut all = Vec::new();
-        for part in &self.0 {
+        for part in &self.parts {
             let Some(ready) = &part.ready else { continue };
             head.get_or_insert_with(|| ready.head.clone());
             let of = |agent: &String| part.written.iter().find(|w| w.agent == *agent).cloned();
@@ -190,9 +215,15 @@ mod tests {
         round.go_back_to(&again);
         assert!(round.written_by(&again).is_empty());
         assert_eq!(round.head_before(&again), Some("aaa"));
+        let before = round.dropped(&again, "claude").unwrap();
+        assert_eq!(before.text, "docs 1");
+        assert_eq!(round.dropped(&again, "codex"), None);
         review(&mut round, &again, "claude", "aaa");
         assert_eq!(texts(&round), ["design 1", "docs 2"]);
         round.go_back_to(&visit("design", 2));
+        // Its latest, also when the workflow went back further.
+        let before = round.dropped(&visit("docs", 3), "claude").unwrap();
+        assert_eq!(before.text, "docs 2");
         assert_eq!(round.head_before(&visit("design", 2)), None);
     }
 
@@ -205,5 +236,14 @@ mod tests {
         record(&mut round, &docs, DIRECTED, json!({ "text": "Be brief" }));
         assert!(round.written_by(&docs).is_empty());
         assert_eq!(texts(&round), ["design 1"]);
+        assert_eq!(round.directions(), ["Be brief"]);
+        // What it wrote is what the directions are about, not an older visit.
+        let before = |round: &Round| round.dropped(&visit("docs", 2), "claude").cloned();
+        assert_eq!(before(&round).unwrap().text, "docs 1");
+        review(&mut round, &visit("docs", 2), "claude", "aaa");
+        record(&mut round, &visit("docs", 2), DIRECTED, json!({}));
+        assert_eq!(before(&round).unwrap().text, "docs 2");
+        record(&mut round, &visit("post", 1), POSTED, json!({}));
+        assert!(round.directions().is_empty(), "they were for that review");
     }
 }
