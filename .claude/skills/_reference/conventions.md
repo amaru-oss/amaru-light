@@ -88,6 +88,10 @@ and CI commands are in [validation.md](validation.md); the layout is in
   `AMARU_WEB_TOKEN` set, every API request needs `Authorization: Bearer`.
   Do not weaken `guard` in `src/web/mod.rs`.
 - Request bodies are `#[serde(deny_unknown_fields)]` structs.
+- Queries never set a `refetchInterval` to follow the daemon: `GET /api/live`
+  tells the page what changed (`src/changes.rs`). A table the page shows is
+  mapped to a notice in `src/db/notices.rs`; state outside the store publishes
+  its own through `Store::changes()`.
 - Shared actions (anything the CLI can also do) go in `src/actions.rs`,
   not in a handler.
 

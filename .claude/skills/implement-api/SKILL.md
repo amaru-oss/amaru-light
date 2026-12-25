@@ -46,7 +46,10 @@ domain, not in the handler.
    unchecked.
 6. **Client** — add the TypeScript type mirroring the Rust struct exactly
    (field names, optionality, snake_case enums), a query key, and a
-   `queryOptions` or `useMutation` that invalidates the right keys.
+   `queryOptions` or `useMutation` that invalidates the right keys. Do not
+   poll: a new table or in-memory state the page shows needs a `Notice`
+   (`src/db/notices.rs`, `src/changes.rs`) and its keys in
+   `web/src/lib/api/notices.ts`.
 7. **Docs** — the API list in `amaru-docs/08 Engineering/amaru-light/architecture.md` (Modules, `web/`) if
    a new area appears.
 
