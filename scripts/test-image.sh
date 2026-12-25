@@ -72,10 +72,8 @@ sleep 3
 # Wanaku runs next to the daemon, answers on 8080 and keeps its state on
 # /data; a stop signal stops both cleanly.
 "$RUNTIME" exec "$name" pgrep -x wanaku-server >/dev/null || fail "Wanaku does not run"
-"$RUNTIME" exec "$name" bash -c '
-    exec 3<>/dev/tcp/127.0.0.1/8080
-    printf "GET /healthz HTTP/1.0\r\n\r\n" >&3
-    cat <&3' | grep -q " 200 " || fail "Wanaku does not answer /healthz on port 8080"
+"$RUNTIME" exec "$name" curl -fsS -o /dev/null --max-time 10 http://127.0.0.1:8080/healthz \
+    || fail "Wanaku does not answer /healthz on port 8080"
 "$RUNTIME" exec "$name" test -d /data/wanaku || fail "Wanaku does not keep its state in /data/wanaku"
 "$RUNTIME" stop -t 30 "$name" >/dev/null
 [ "$("$RUNTIME" container inspect -f '{{.State.ExitCode}}' "$name")" = 0 ] \

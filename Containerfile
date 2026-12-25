@@ -1,5 +1,8 @@
-# The ripwire release to build; a tag of github.com/redhat-et/ripwire.
+# The ripwire release to bundle, a tag of github.com/redhat-et/ripwire, and
+# the SHA-256 of its Linux archives: change the three together.
 ARG RIPWIRE_VERSION=v0.7.0
+ARG RIPWIRE_SHA256_X64=480494c9a0606088bec95f9fcceca82add9e5c9e3e98b60961fba012773117a3
+ARG RIPWIRE_SHA256_ARM64=127e79428f0f0b7eeffedeee7b462c041c7066e8c645702999be8903ea659f6d
 # The Wanaku release to bundle; a tag of quay.io/wanaku/wanaku-server, the
 # full variant (with its Admin UI), built for x86_64 and aarch64.
 ARG WANAKU_VERSION=0.3.1
@@ -33,21 +36,28 @@ ENV CARGO_PROFILE_RELEASE_STRIP=symbols
 RUN cargo build --release --locked -p amaru-light
 
 # ripwire (https://github.com/redhat-et/ripwire), a code map tool that lets
-# agents find the code for a task in few tokens. It is built on the same
-# Fedora release as the runtime image, so it links the final libstdc++. On
-# x86-64 it needs an x86-64-v3 CPU (AVX2), as the ripwire release binaries do.
+# agents find the code for a task in few tokens. This is its release binary,
+# which runs on any Linux with glibc 2.28 or later; compiling it takes longer
+# than the rest of the image. On x86-64 it needs an x86-64-v3 CPU (AVX2).
 # The agent skills are kept next to the binary; the entrypoint activates them.
-FROM registry.fedoraproject.org/fedora:45 AS ripwire
+FROM docker.io/library/rust:1.98-bookworm AS ripwire
 ARG RIPWIRE_VERSION
-RUN dnf install --assumeyes --setopt=install_weak_deps=False gcc-c++ cmake make git-core \
-    && dnf clean all
-RUN git clone --quiet --depth 1 --branch "${RIPWIRE_VERSION}" \
-        https://github.com/redhat-et/ripwire.git /src/ripwire \
-    && cmake -S /src/ripwire -B /src/ripwire/build -DCMAKE_BUILD_TYPE=Release \
-    && cmake --build /src/ripwire/build --target ripwire --parallel \
-    && install -D -s -t /out/bin /src/ripwire/build/ripwire \
-    && mkdir -p /out/share/ripwire \
-    && cp -R /src/ripwire/skills /out/share/ripwire/skills
+ARG RIPWIRE_SHA256_X64
+ARG RIPWIRE_SHA256_ARM64
+RUN set -eu; \
+    case "$(uname -m)" in \
+        x86_64) arch=x64 sha256=$RIPWIRE_SHA256_X64 ;; \
+        aarch64) arch=arm64 sha256=$RIPWIRE_SHA256_ARM64 ;; \
+        *) echo "ripwire has no release for $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    name="ripwire-${RIPWIRE_VERSION#v}-linux-$arch"; \
+    curl -fsSL --retry 3 -o /tmp/ripwire.tar.gz \
+        "https://github.com/redhat-et/ripwire/releases/download/$RIPWIRE_VERSION/$name.tar.gz"; \
+    echo "$sha256  /tmp/ripwire.tar.gz" | sha256sum -c -; \
+    mkdir -p /src /out/share/ripwire; \
+    tar -xzf /tmp/ripwire.tar.gz -C /src --strip-components=1 --no-same-owner; \
+    install -D -s -t /out/bin /src/ripwire; \
+    cp -R /src/skills /out/share/ripwire/skills
 
 # Wanaku (https://github.com/wanaku-ai/wanaku), the MCP gateway every agent
 # reaches its MCP servers through. The binary embeds its Admin UI. Its image
