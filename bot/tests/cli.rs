@@ -343,6 +343,39 @@ fn list_json_gives_programs_the_address_and_the_image() {
     );
 }
 
+#[test]
+fn list_json_has_no_url_for_a_container_without_the_port_label() {
+    let (fake, first, _held) = configured();
+    fake.ok(&["run", "wanaku"]);
+    std::fs::write(
+        fake.path("containers/amaru-light-wanaku"),
+        "running - by-hand\n",
+    )
+    .unwrap();
+    let list: serde_json::Value = serde_json::from_str(&fake.ok(&["list", "--json"])).unwrap();
+    let row = serde_json::json!([
+        { "name": "wanaku", "state": "running", "port": first, "url": null, "image": "by-hand" },
+    ]);
+    assert_eq!(list, row);
+}
+
+#[test]
+fn a_runtime_that_does_not_answer_is_not_a_stopped_bot() {
+    let (fake, _first, _held) = configured();
+    fake.ok(&["run", "wanaku"]);
+    std::fs::write(fake.path("down"), "").unwrap();
+    let all: [&[&str]; 4] = [
+        &["list"],
+        &["list", "--json"],
+        &["status"],
+        &["stop", "--all"],
+    ];
+    for args in all {
+        let error = fake.fails(args);
+        assert!(error.contains("cannot connect"), "{args:?}: {error}");
+    }
+}
+
 /// A fake whose bot `saci` gets its GitHub token from a command.
 fn token_command() -> Fake {
     let fake = Fake::new(&["podman"]);

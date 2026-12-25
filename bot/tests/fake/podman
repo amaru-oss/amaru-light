@@ -10,6 +10,8 @@ case "$1" in
         [ -f "$c/$n" ] || exit 1
         read -r state port image < "$c/$n"
         case "$f" in
+            # A port of "-" stands for a container without the label.
+            *State.Status*Config.Image*) echo "$state|${port#-}|$image" ;;
             *State.Status*) echo "$state" ;;
             *amaru-bot.port*) echo "$port" ;;
             *amaru-bot.bot*) echo "${n#amaru-light-}" ;;
@@ -23,6 +25,7 @@ case "$1" in
         [ -n "$home" ] || exit 1
         printf 'PATH=/usr/bin\nHOME=%s\n' "$home" ;;
     ps)
+        [ -f "$FAKE_DIR/down" ] && { echo "cannot connect" >&2; exit 125; }
         for f in "$c"/*; do [ -f "$f" ] && basename "$f"; done; true ;;
     run)
         shift
