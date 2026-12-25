@@ -1475,6 +1475,7 @@ fn closing_pr(
         head_sha: "ext".into(),
         head_ref: "fix".into(),
         head_repo: head_repo.into(),
+        base_ref: String::new(),
         maintainer_can_modify,
         mergeable: None,
         updated_at: String::new(),

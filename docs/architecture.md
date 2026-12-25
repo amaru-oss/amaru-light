@@ -416,10 +416,31 @@ on the workflow path that repeats up to `MAX_PUBLISH_ROUNDS` before it blocks.
 A later base rebase
 (`freshen`) replays them onto the moved base like any other commit, keeping
 their content under new ids. Catching up runs before `freshen`, so the pushes
-come in before the base moves on. It is skipped only for stacked tickets,
-whose branch is the daemon's alone and which keep themselves on their parents
-with their own `--onto` rebase (`freshen`); a push to such a branch is not
-caught up: after one rejected push, the daemon forces over it.
+come in before the base moves on. It is skipped only for stacked tickets
+whose branch is the daemon's alone (`Ticket::stacked_on_own_branch`), which
+keep themselves on their parents with their own `--onto` rebase (`freshen`);
+a push to such a branch is not caught up: after one rejected push, the daemon
+forces over it. A babysat pull request that is stacked has its author's
+pushes taken in like any other.
+
+An adopted pull request keeps the base it has on the forge, not the
+project's (`src/lifecycle/pr_base.rs`). When that base is the branch of
+another ticket's pull request, the ticket is stacked on it, whichever of the
+two was adopted first. The ticket also follows a base that changes later,
+whether a person changed it or the forge did: each review poll compares the
+two with the read it does anyway, and each publish reads the pull request
+once more. The ticket then records the new base (`RETARGETED`) and rebases
+only the pull request's own commits onto it. A base other than the project's
+is read through a ref of its own, `refs/amaru/base/<branch>`
+(`Workspace::fetch_base`, with the slashes of the name escaped): only the upstream's branch is ever written there,
+while `origin/<branch>` is also any head of that name in a contributor's fork,
+and it outlives the branch, so where the pull request's own commits begin is
+still known once the base was merged and deleted. A takeover follows the
+original's base until it has a pull request of its own. Once its parent
+merges, an
+adopted pull request goes to the branch the parent merged into, which can be
+a release branch rather than the project's base. A takeover's own pull
+request gets the same base, and the original's is never changed.
 
 A ticket whose issue depends on others that are tickets with a pull request
 is stacked on them (`src/lifecycle/stack.rs`). On one parent, its branch

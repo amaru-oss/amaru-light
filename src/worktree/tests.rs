@@ -761,6 +761,22 @@ async fn fork_branch(dir: &Path, branch: &str, file: &str, content: &str) {
     .await;
 }
 
+/// A base named `feature` is gone when `feature/x` becomes one: Git itself
+/// cannot keep a ref for both.
+#[tokio::test]
+async fn keeps_bases_whose_names_begin_alike() {
+    assert_eq!(kept_base("a/b%2F"), "refs/amaru/base/a%2Fb%252F");
+    let Fixture { dir, ws, target } = fixture().await;
+    let bare = dir.path().join("remotes").join("me/app.git");
+    run(&bare, &["branch", "feature", "main"]).await;
+    let first = ws.fetch_base(&target.upstream, "feature").await.unwrap();
+    run(&bare, &["branch", "-D", "feature"]).await;
+    run(&bare, &["branch", "feature/x", "main"]).await;
+    ws.fetch_base(&target.upstream, "feature/x").await.unwrap();
+    let mirror = ws.mirror(&target.upstream);
+    ws.resolve(&mirror, &first).await.unwrap();
+}
+
 /// Fetch the parents and give them as `merge_parents` takes them.
 async fn parents(ws: &Workspace, target: &Target, branches: &[&str]) -> Vec<(String, String)> {
     let mirror = ws.mirror(&target.upstream);

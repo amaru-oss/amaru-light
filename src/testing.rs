@@ -485,28 +485,24 @@ impl FakeForge {
         })
     }
     fn pr_for(&self, index: usize) -> PullRequest {
-        let (ending, mergeable, author, head) = {
-            let state = self.state();
-            let PrState {
-                ending,
-                mergeable,
-                merged_head,
-                ..
-            } = state.pr_states[index].clone();
-            (ending, mergeable, state.pr_author.clone(), merged_head)
-        };
-        let merged = ending == Ending::Merged;
+        let state = self.state();
+        let (pr, now) = (&state.prs[index], &state.pr_states[index]);
         PullRequest {
             number: 100 + index as u64,
             url: format!("https://example.com/pr/{}", 100 + index),
-            open: ending == Ending::Open,
-            merged,
-            author,
-            head_sha: head.unwrap_or_else(|| "abc".into()),
-            head_ref: format!("pr-{}", 100 + index),
-            head_repo: "me/app".into(),
+            open: now.ending == Ending::Open,
+            merged: now.ending == Ending::Merged,
+            author: state.pr_author.clone(),
+            head_sha: now.merged_head.clone().unwrap_or_else(|| "abc".into()),
+            head_ref: pr.branch.clone(),
+            head_repo: now
+                .target
+                .as_ref()
+                .map_or("me/app", Target::push_repo)
+                .to_owned(),
+            base_ref: pr.base.clone(),
             maintainer_can_modify: false,
-            mergeable,
+            mergeable: now.mergeable,
             updated_at: String::new(),
             review_comments: 0,
         }
@@ -524,6 +520,7 @@ impl FakeForge {
             merged: false,
             head_ref: format!("theirs-{number}"),
             head_repo: "me/app".into(),
+            base_ref: pull.base_ref,
             maintainer_can_modify: false,
             mergeable: Some(true),
             updated_at: String::new(),

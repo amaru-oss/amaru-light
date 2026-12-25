@@ -255,6 +255,13 @@ impl Simhub {
         let bare = self.hub.path(head_repo);
         let message = format!("{}: {}", pull.user, pull.title);
         git::push_new_branch(&work, &bare, head_ref, files, &message).await?;
+        self.propose(repo, head, "main", pull)
+    }
+
+    /// Open a pull request on `repo` from a branch that exists already, into
+    /// `base`. Gives back its number.
+    pub fn propose(&self, repo: &str, head: (&str, &str), base: &str, pull: Item) -> Result<u64> {
+        let (head_repo, head_ref) = head;
         let mut state = self.hub.lock();
         let r = state.repo_mut(repo).context("no such repository")?;
         let number = r.next_number();
@@ -265,7 +272,7 @@ impl Simhub {
             pr: Some(Pr {
                 head_repo: head_repo.into(),
                 head_ref: head_ref.into(),
-                base: "main".into(),
+                base: base.into(),
                 ..Pr::default()
             }),
             ..pull

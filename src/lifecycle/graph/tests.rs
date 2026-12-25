@@ -1340,6 +1340,7 @@ fn adoptable(fake: &Fake) {
         head_sha: "ext".into(),
         head_ref: "fix-branch".into(),
         head_repo: "me/app".into(),
+        base_ref: String::new(),
         maintainer_can_modify: false,
         mergeable: None,
         updated_at: String::new(),
@@ -3960,7 +3961,7 @@ async fn a_ticket_on_two_parents_rebuilds_its_integration_branch_during_the_revi
     assert_eq!(parent.as_deref(), Some("parent\n"));
     // Only the ticket's own commit sits on the rebuilt integration branch.
     let worktree = third.worktree.clone().unwrap();
-    let base_ref = third.base_ref().unwrap();
+    let base_ref = third.base_ref("main").unwrap();
     let ahead = fake.svc.workspace.ahead(&worktree, &base_ref).await;
     assert_eq!(ahead.unwrap(), 1);
     let base = third.base.clone().unwrap();
