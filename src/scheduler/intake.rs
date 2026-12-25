@@ -5,7 +5,7 @@ use crate::{
     forge::{Issue, Selector, is_not_found},
     lifecycle::{BLOCKED_LABEL, Services, WORKING_LABEL, try_unlabel},
     settings::ProjectSettings,
-    ticket::{Kind, Origin, Ticket},
+    ticket::{Goal, Kind, Origin, Ticket},
 };
 use anyhow::Result;
 
@@ -55,7 +55,8 @@ fn skip_by_label_or_history(
     }
     // Nor does anything close an issue whose workflow, such as Analysis, ended
     // without a pull request: claiming it again would repeat the work.
-    if let Some(workflow) = store.workflow_for(&project.repo, &issue.labels)?
+    if let Some((workflow, _)) =
+        store.workflow_for(&project.repo, &issue.labels, Goal::Implement)?
         && store.ended_without_pr(&project.repo, &kind, issue.number, &workflow)?
     {
         return Ok(true);

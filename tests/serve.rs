@@ -4255,3 +4255,73 @@ async fn reviews_a_labelled_pull_request_in_two_rounds() {
     assert_eq!(world.tickets().await.len(), 1);
     check_invariants(&world);
 }
+
+fn system_step(id: &str, action: &str, agent: &str) -> Value {
+    json!({"id": id, "name": id, "kind": "system", "action": action, "agent": agent})
+}
+
+/// Give the pull request label to a workflow with a reviewer for each step and
+/// a person's approval before the post, and leave the default to the built-in.
+async fn map_gated_review(world: &World) {
+    let nodes = vec![
+        system_step("design", "review", "claude"),
+        system_step("security", "review", "second"),
+        json!({"id": "approve", "name": "approve", "kind": "human", "request": "approval", "prompt": "Post it?"}),
+        system_step("post", "post_review", ""),
+    ];
+    publish_line(world, nodes).await;
+    let path = "/api/projects/workflows";
+    let (_, mapped) = call(world, "GET", &format!("{path}?repo=me/app"), &Value::Null).await;
+    let id = &mapped[0]["workflow_id"];
+    let mapping =
+        json!({"repo": "me/app", "mappings": [{"label": "needs-review", "workflow_id": id}]});
+    let (status, mapped) = call(world, "PUT", path, &mapping).await;
+    assert_eq!(status, 200, "{mapped}");
+}
+
+/// Wait until the ticket of `pr` stops for an approval, and give it.
+async fn approve_review(world: &World, pr: u64) {
+    world.wait_for(pr, "BLOCKED").await;
+    assert!(reviews_by_the_bot(world, pr).is_empty());
+    let approval = open_approval(world).await;
+    let path = format!("/api/interventions/{}/answer", approval["id"]);
+    let (status, answered) = call(world, "POST", &path, &json!({"approved": true})).await;
+    assert_eq!(status, 200, "{answered}");
+}
+
+/// A label picks the project's own review workflow: its two steps, each with a
+/// reviewer of its own, read one commit across a push and a restart, and what
+/// they wrote goes out as one review once a person approves it.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_project_reviews_with_a_workflow_of_its_own() {
+    let mut world = World::new(&REVIEWING).await;
+    let (started, gate) = hold_second_reviewer(&world);
+    world.start();
+    map_gated_review(&world).await;
+    let pr = me_opens_a_pull_request(&world).await;
+    let read = head(&world, "me/app", UPSTREAM_BRANCH).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    world
+        .until("the second step's reviewer reads", |_| started.exists())
+        .await;
+    world.kill().await;
+    let files = [("feature.txt", "better\n")];
+    let push = world.hub.push("me/app", UPSTREAM_BRANCH, &files);
+    push.await.unwrap();
+    std::fs::write(&gate, "").unwrap();
+    world.start();
+    approve_review(&world, pr).await;
+    world.wait_for(pr, "DONE").await;
+    let item = world.hub.item("me/app", pr).unwrap();
+    assert_eq!(bot_comments(&item).count(), 0, "it says nothing before");
+    let reviews = reviews_by_the_bot(&world, pr);
+    assert_eq!(reviews.len(), 1, "{reviews:#?}");
+    assert_eq!(reviews[0].commit.as_deref(), Some(read.as_str()));
+    for name in ["## claude", "## second", "Newer commits"] {
+        assert!(reviews[0].body.contains(name), "{}", reviews[0].body);
+    }
+    // The first step's reviewer took no second turn.
+    assert_eq!(kinds(&world), ["review_pr"; 3]);
+    check_invariants(&world);
+}

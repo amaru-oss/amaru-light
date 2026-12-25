@@ -990,6 +990,72 @@ const reviewWorkflow: WorkflowDetail = {
   mappings: [],
 }
 
+// Reviews a pull request: a reviewer for each step, and a person's approval
+// before the review is posted.
+const securityWorkflow: WorkflowDetail = {
+  workflow: {
+    ...reviewWorkflow.workflow,
+    id: 'pr-security',
+    name: 'Security review',
+    description: 'Two reviewers, and an approval before their review is posted.',
+  },
+  versions: [
+    {
+      ...reviewVersion,
+      workflow_id: 'pr-security',
+      graph: {
+        start: 'design',
+        nodes: [
+          {
+            id: 'design',
+            name: 'Review the design',
+            kind: 'system',
+            action: 'review',
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: 'security',
+            name: 'Review the security',
+            kind: 'system',
+            action: 'review',
+            agent: 'claude',
+            position: { x: 0, y: 140 },
+          },
+          {
+            id: 'approve',
+            name: 'Post it?',
+            kind: 'human',
+            request: 'approval',
+            prompt: 'Post this review on the pull request?',
+            position: { x: 0, y: 280 },
+          },
+          {
+            id: 'post',
+            name: 'Post review',
+            kind: 'system',
+            action: 'post_review',
+            position: { x: 0, y: 420 },
+          },
+          {
+            id: 'done',
+            name: 'Done',
+            kind: 'terminal',
+            result: 'success',
+            position: { x: 0, y: 560 },
+          },
+        ],
+        edges: [
+          { id: 'design-security', from: 'design', to: 'security' },
+          { id: 'security-approve', from: 'security', to: 'approve' },
+          { id: 'approve-post', from: 'approve', to: 'post' },
+          { id: 'post-done', from: 'post', to: 'done' },
+        ],
+      },
+    },
+  ],
+  mappings: [{ repo: REPO, label: 'security' }],
+}
+
 /** A fixed answer, or one computed from the request URL. */
 export type Answer = unknown | ((url: URL) => unknown)
 
@@ -1269,6 +1335,7 @@ export const ANSWERS: Record<string, Answer> = {
   },
   '/api/workflows/review-then-ship': workflowDetail,
   '/api/workflows/wf-review': reviewWorkflow,
+  '/api/workflows/pr-security': securityWorkflow,
   '/api/cron': cronJobs,
   '/api/runtimes': runtimes,
   '/api/secrets': {

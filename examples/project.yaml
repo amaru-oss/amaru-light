@@ -37,6 +37,7 @@ review:
   rerequest: true          # re-request a review from people whose feedback was addressed
 
 # Review the pull requests that other people open, and post one review on each.
+# A label can pick a workflow of your own for it, on the project's Workflows page.
 pr_review:
   enabled: false           # on: take them automatically; off: only when claimed with --review
   labels: [needs-review]   # only with one of these labels; empty: every one opened from now on, by anyone

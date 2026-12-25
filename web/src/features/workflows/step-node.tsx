@@ -34,7 +34,7 @@ export function nodeSummary(node: WorkflowNode): string {
     case 'human':
       return node.request === 'input' ? 'Form' : 'Approval'
     case 'system':
-      return SYSTEM_LABEL[node.action]
+      return node.agent ? `Review by ${node.agent}` : SYSTEM_LABEL[node.action]
     case 'join':
       return node.policy === 'any' ? 'First branch' : 'All branches'
     case 'terminal':

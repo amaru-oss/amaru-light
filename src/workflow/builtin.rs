@@ -29,6 +29,7 @@ const fn system(action: SystemAction, max_visits: Option<u32>) -> NodeKind {
         action,
         max_visits,
         contract: None,
+        agent: String::new(),
     })
 }
 
@@ -320,6 +321,8 @@ mod tests {
     fn the_review_workflow_is_valid() {
         assert_eq!(validate(&review_graph(), &|_| true), vec![]);
         assert!(!review_graph().only_analyzes());
+        assert!(review_graph().only_reviews());
+        assert!(!default_graph().only_reviews());
     }
 
     #[test]

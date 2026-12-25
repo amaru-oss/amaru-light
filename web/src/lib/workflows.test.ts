@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentNode, Graph, StepRun, SystemNode } from './api/workflow-types'
+import type {
+  AgentNode,
+  Graph,
+  StepRun,
+  SystemAction,
+  SystemNode,
+  WorkflowNode,
+} from './api/workflow-types'
 import {
   conditionPaths,
   edgeLabel,
@@ -11,7 +18,6 @@ import {
   latestSteps,
   newNode,
   nextEdgeOn,
-  offeredActions,
   parseValue,
   predicateRows,
   quickIssues,
@@ -215,10 +221,36 @@ describe('layout', () => {
   })
 })
 
-describe('the actions a system step offers', () => {
-  it('has the review of a pull request only where it is', () => {
-    expect(offeredActions('publish')).not.toContain('post_review')
-    expect(offeredActions('publish')).toContain('await_review')
-    expect(offeredActions('post_review')).toContain('post_review')
+describe('a workflow that reviews pull requests', () => {
+  const system = (id: string, action: SystemAction): SystemNode => ({
+    id,
+    name: id,
+    kind: 'system',
+    action,
+  })
+  const flow = (...nodes: WorkflowNode[]): Graph => ({
+    start: nodes[0]!.id,
+    nodes: [...nodes, newNode('terminal', 'done')],
+    edges: nodes.map((n, i) => ({ id: n.id, from: n.id, to: nodes[i + 1]?.id ?? 'done' })),
+  })
+
+  it('has no step that changes code', () => {
+    const review = system('review', 'review')
+    const post = system('post', 'post_review')
+    const gate: WorkflowNode = { id: 'gate', name: 'gate', kind: 'human', prompt: 'Post it?' }
+    expect(quickIssues(flow(review, gate, post))).toEqual([])
+    expect(quickIssues(flow(review, system('publish', 'publish'), post))).toEqual([
+      {
+        node: 'publish',
+        edge: null,
+        message: 'A workflow that reviews pull requests cannot have this step.',
+      },
+    ])
+  })
+
+  it('keeps the reviewer with a review step alone', () => {
+    const review = { ...system('review', 'review'), agent: 'claude' }
+    expect(withAction(review, 'review')).toEqual(review)
+    expect(withAction(review, 'run_checks')).toStrictEqual(system('review', 'run_checks'))
   })
 })

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    ticket::Origin,
+    ticket::{Goal, Origin},
     workflow::{
         plan::{self, OutcomeKind},
         validate::validate,
@@ -148,18 +148,14 @@ fn lists_a_projects_own_and_shared_workflows() {
 fn maps_labels_to_workflows_with_a_default() {
     let (_dir, store) = store();
     let graph = builtin::default_graph();
-    let flow = store
-        .create_workflow("me/app", &spec("Docs"), &graph)
-        .unwrap();
+    let flow = store.create_workflow("me/app", &spec("Docs"), &graph);
+    let flow = flow.unwrap();
     let docs = Mapping {
         label: "docs".into(),
         workflow_id: flow.id.clone(),
     };
-    assert!(
-        store
-            .set_mappings("me/app", std::slice::from_ref(&docs))
-            .is_err()
-    );
+    let unpublished = store.set_mappings("me/app", std::slice::from_ref(&docs));
+    assert!(unpublished.is_err());
     store.save_draft(&flow.id, &graph, &[], "").unwrap();
     store.publish(&flow.id, 1).unwrap();
     let default = Mapping {
@@ -169,12 +165,17 @@ fn maps_labels_to_workflows_with_a_default() {
     store.set_mappings("me/app", &[docs, default]).unwrap();
     let pick = |labels: &[&str]| {
         let labels: Vec<String> = labels.iter().map(|&l| l.to_owned()).collect();
-        store.workflow_for("Me/App", &labels).unwrap()
+        let found = store.workflow_for("Me/App", &labels, Goal::Implement);
+        found.unwrap().map(|(id, _)| id)
     };
     assert_eq!(pick(&["bug", "Docs"]).as_deref(), Some("docs"));
     assert_eq!(pick(&["bug"]).as_deref(), Some("default"));
-    assert_eq!(store.workflow_for("me/none", &[]).unwrap(), None);
     assert!(store.archive_workflow(&flow.id).unwrap_err().is::<InUse>());
+    // What implements neither only analyzes nor only reviews.
+    for goal in [Goal::Analyze, Goal::Review] {
+        let found = store.workflow_for("me/app", &["docs".to_owned()], goal);
+        assert_eq!(found.unwrap(), None);
+    }
 }
 
 fn running(store: &Store) -> (i64, Run) {

@@ -13,7 +13,7 @@ use crate::{
     lifecycle::{self, Services},
     workflow::{
         builtin::default_graph,
-        model::{Graph, NodeKind},
+        model::Graph,
         records::{
             Intervention, InterventionKind, Mapping, Run, StepRun, Version, Workflow, WorkflowSpec,
         },
@@ -77,7 +77,7 @@ fn issues(svc: &Services, graph: &Graph) -> anyhow::Result<Vec<Issue>> {
     failed.into_inner().map_or(Ok(found), Err)
 }
 
-/// Why a project's workflow cannot run one of its agent steps: the agent's
+/// Why a project's workflow cannot run a step with the agent it names: the agent's
 /// account may not run on the project. A shared workflow (`repo` empty) is
 /// checked when each turn starts instead.
 fn account_issue(svc: &Services, repo: &str, graph: &Graph) -> anyhow::Result<Option<String>> {
@@ -85,9 +85,8 @@ fn account_issue(svc: &Services, repo: &str, graph: &Graph) -> anyhow::Result<Op
         return Ok(None);
     };
     for node in &graph.nodes {
-        if let NodeKind::Agent(step) = &node.kind
-            && !step.agent.is_empty()
-            && let Err(e) = svc.check_agent_account(project, &step.agent)
+        if let Some(agent) = node.kind.named_agent()
+            && let Err(e) = svc.check_agent_account(project, agent)
         {
             return Ok(Some(format!("step “{}”: {e:#}", node.name)));
         }
@@ -418,13 +417,17 @@ async fn start_on_issue(
     State(web): State<Web>,
     Json(body): Json<IssueBody>,
 ) -> Result<(StatusCode, Json<Run>), ApiError> {
-    found(&web, &body.workflow)?;
+    let flow = found(&web, &body.workflow)?;
     if let Some(r) = crate::app::parse_reference(&body.issue, &web.svc.settings.daemon.github_url())
         && r.hint == crate::app::RefHint::PullRequest
     {
         return Err(ApiError::rejected(&anyhow::anyhow!(
             "use the claim endpoint to adopt a pull request"
         )));
+    }
+    if let Some(version) = flow.published {
+        let graph = found_version(&web, &flow.id, version)?.graph;
+        lifecycle::refuse_other_goal(&graph, false).map_err(|e| ApiError::rejected(&e))?;
     }
     let opts = actions::ClaimOpts {
         agent: body.agent.as_deref().filter(|a| !a.is_empty()),

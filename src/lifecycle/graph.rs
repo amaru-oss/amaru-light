@@ -15,7 +15,7 @@ mod publish;
 mod shown;
 mod system;
 
-use super::{Answer, Blocked, Cancelled, Job, Services, Why, review::release, say_why};
+use super::{Answer, Blocked, Cancelled, Job, Services, Why, blocked, review::release, say_why};
 use crate::{
     db::Finish,
     ticket::{Goal, State, Ticket},
@@ -102,6 +102,8 @@ fn start_at(
         .filter(|v| v.published_at.is_some())
         .with_context(|| format!("{workflow} has no published version {version}"))?
         .graph;
+    let of = svc.store.get(ticket)?.context("no such ticket")?;
+    refuse_other_goal(&graph, of.goal() == Goal::Review)?;
     let picked = at(&graph);
     let first = picked.as_ref().unwrap_or(&graph.start);
     let run = svc.store.together(|| {
@@ -142,6 +144,21 @@ fn start_newest(
         flow.name
     ));
     Ok(started)
+}
+
+/// Refuse a workflow that reviews pull requests on any other ticket, and any
+/// other workflow on a ticket that `reviews`: it would change a branch that is
+/// not Amaru's.
+pub fn refuse_other_goal(graph: &Graph, reviews: bool) -> Result<()> {
+    match (reviews, graph.only_reviews()) {
+        (true, false) => Err(blocked(
+            "the ticket reviews a pull request, and this workflow does something else",
+        )),
+        (false, true) => Err(blocked(
+            "this workflow reviews pull requests, and the ticket is not there to review one",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The steps of a run as the planner sees them.
@@ -599,16 +616,25 @@ impl Job<'_> {
     /// people why it stopped, or let go of the issue and the worktree.
     async fn let_go(&mut self) -> Result<()> {
         if self.ticket.state == State::Blocked {
-            return say_why(self.svc, self.project, &mut self.ticket, Answer::Anywhere).await;
+            // Why a review came to nothing is for the page, not for the author
+            // of the pull request.
+            let answer = match self.ticket.goal() {
+                Goal::Review => Answer::OnPage,
+                _ => Answer::Anywhere,
+            };
+            return say_why(self.svc, self.project, &mut self.ticket, answer).await;
         }
         release(self.svc, &mut self.ticket).await
     }
 
-    /// The agent that works on a step: an agent step's own, else the ticket's
-    /// agent for that work. None for a step the daemon runs itself.
+    /// The agent that works on a step: the one it names, else the ticket's agent
+    /// for that work. None for a step the daemon runs itself, and for a review by
+    /// the project's reviewers, who may be several.
     fn step_agent(&self, node: &Node) -> Result<Option<String>> {
+        if let Some(named) = node.kind.named_agent() {
+            return Ok(Some(named.to_owned()));
+        }
         match &node.kind {
-            NodeKind::Agent(a) if !a.agent.is_empty() => Ok(Some(a.agent.clone())),
             NodeKind::Agent(_) => self.phase_agent(super::Phase::Implement).map(Some),
             NodeKind::System(s) if s.action == SystemAction::Implement => {
                 self.phase_agent(super::Phase::Implement).map(Some)

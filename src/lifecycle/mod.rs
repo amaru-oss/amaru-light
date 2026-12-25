@@ -30,7 +30,7 @@ use crate::{
     prompts::Prompts,
     settings::{ProjectSettings, SelfReview, Settings},
     ticket::{Goal, State, Ticket},
-    workflow::records::Intervention,
+    workflow::{model::SystemAction, records::Intervention},
     worktree::Workspace,
 };
 use anyhow::{Context, Result};
@@ -47,8 +47,8 @@ pub use branch::delete_owed;
 #[cfg(test)]
 pub use graph::disagreement;
 pub use graph::{
-    ReviewEnd, Taken, answer, end_review, give_runs, go_on, resume_run, run_graph,
-    start as start_run, stopped_in, take_stopped, waits_on_page,
+    ReviewEnd, Taken, answer, end_review, give_runs, go_on, refuse_other_goal, resume_run,
+    run_graph, start as start_run, stopped_in, take_stopped, waits_on_page,
 };
 pub use mcp::McpChoice;
 pub use resolve::Resolved;
@@ -162,13 +162,46 @@ impl Services {
     /// reviewer, or those that review its pull request.
     pub fn ticket_agents(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<Vec<String>> {
         if ticket.goal() == Goal::Review {
-            return self.reviewers(project, ticket);
+            return self.run_reviewers(project, ticket);
         }
         Ok(with_reviewer(project, self.ticket_agent(project, ticket)?))
     }
 
-    /// Who reviews the pull request of `ticket`, in order: the agent a person
-    /// chose for it, else those of `pr_review.agents`, else the project's review
+    /// Who reviews in the workflow run of `ticket`: the agents its review steps
+    /// name, and its reviewers when one names none or no run started yet.
+    fn run_reviewers(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<Vec<String>> {
+        let Some(run) = self.store.active_run(ticket.id)? else {
+            return self.reviewers(project, ticket);
+        };
+        let mut names: Vec<String> = Vec::new();
+        for node in &run_graph(self, &run)?.nodes {
+            if node.kind.action() != Some(SystemAction::Review) {
+                continue;
+            }
+            let step = self.step_reviewers(project, ticket, node.kind.named_agent())?;
+            names.extend(step);
+        }
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
+    /// Who reviews in a review step: the agent it names, else the ticket's
+    /// reviewers.
+    fn step_reviewers(
+        &self,
+        project: &ProjectSettings,
+        ticket: &Ticket,
+        named: Option<&str>,
+    ) -> Result<Vec<String>> {
+        match named {
+            Some(agent) => Ok(vec![agent.to_owned()]),
+            None => self.reviewers(project, ticket),
+        }
+    }
+
+    /// Who reviews the pull request of `ticket` where its workflow names nobody,
+    /// in order: the agent a person chose for it, else
     /// agent.
     pub fn reviewers(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<Vec<String>> {
         let chosen = self.store.chosen_agent(&AgentScope::Ticket(ticket.id))?;
@@ -880,7 +913,9 @@ fn save_blocked(
 }
 
 /// Tell people that a ticket saved as blocked stopped: label its issue, say why
-/// there, and drop the working label.
+/// there, and drop the working label. What a review waits for on the web page
+/// is not said on the pull request: its author would read about a review that
+/// nobody approved yet.
 async fn say_why(
     svc: &Services,
     project: &ProjectSettings,
@@ -888,7 +923,10 @@ async fn say_why(
     answer: Answer,
 ) -> Result<()> {
     if label_blocked(svc, ticket).await? {
-        comment_blocked(svc, project, ticket, answer).await?;
+        let private = ticket.goal() == Goal::Review && answer == Answer::OnPage;
+        if !private {
+            comment_blocked(svc, project, ticket, answer).await?;
+        }
     } else if ticket.state != State::Blocked {
         return Ok(());
     }
@@ -936,9 +974,13 @@ pub(crate) async fn label_blocked(svc: &Services, ticket: &mut Ticket) -> Result
     Ok(false)
 }
 
-/// Say on the issue why an already blocked ticket stays blocked, in the
-/// same words `block` uses.
+/// Say on the issue why a ticket blocked for an answer stays blocked after a
+/// person rejected it, in the same words `block` uses. The author of a pull
+/// request does not hear that its review was rejected.
 pub(crate) async fn say_blocked(svc: &Services, ticket: &Ticket) -> Result<()> {
+    if ticket.goal() == Goal::Review {
+        return Ok(());
+    }
     let project = svc
         .settings
         .project(&ticket.repo)

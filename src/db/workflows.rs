@@ -4,6 +4,7 @@
 use super::{Store, now};
 use crate::{
     agents::{InUse, slug},
+    ticket::Goal,
     workflow::{
         builtin,
         model::Graph,
@@ -450,29 +451,49 @@ impl Store {
         self.mappings(repo)
     }
 
-    /// The workflow that runs an issue with these labels: the first label
-    /// with a mapping, else the project's default. `None` means
-    /// the built-in one that fits the ticket, Default or Analysis.
-    pub fn workflow_for(&self, repo: &str, labels: &[String]) -> Result<Option<String>> {
+    /// The workflow that runs an issue or pull request with these labels, with
+    /// its newest published graph: that of the first label whose workflow fits
+    /// the ticket's `goal`, else the project's default when it fits. `None`
+    /// means the built-in one for that goal.
+    pub fn workflow_for(
+        &self,
+        repo: &str,
+        labels: &[String],
+        goal: Goal,
+    ) -> Result<Option<(String, Graph)>> {
         let mappings = self.mappings(repo)?;
-        let labelled = labels.iter().find_map(|l| {
+        let labelled = labels.iter().filter_map(|l| {
             mappings
                 .iter()
                 .find(|m| !m.label.is_empty() && m.label.eq_ignore_ascii_case(l))
         });
-        let chosen = labelled.or_else(|| mappings.iter().find(|m| m.label.is_empty()));
-        Ok(chosen.map(|m| m.workflow_id.clone()))
+        for mapping in labelled.chain(mappings.iter().filter(|m| m.label.is_empty())) {
+            let id = &mapping.workflow_id;
+            if let Some(graph) = self.published_graph(id)?
+                && fits(goal, &graph)
+            {
+                return Ok(Some((id.clone(), graph)));
+            }
+        }
+        Ok(None)
     }
 
-    /// The newest published graph of that workflow.
-    pub fn mapped_graph(&self, repo: &str, labels: &[String]) -> Result<Option<Graph>> {
-        let Some(id) = self.workflow_for(repo, labels)? else {
+    fn published_graph(&self, id: &str) -> Result<Option<Graph>> {
+        let Some(version) = self.workflow(id)?.and_then(|w| w.published) else {
             return Ok(None);
         };
-        let Some(version) = self.workflow(&id)?.and_then(|w| w.published) else {
-            return Ok(None);
-        };
-        Ok(self.version(&id, version)?.map(|v| v.graph))
+        Ok(self.version(id, version)?.map(|v| v.graph))
+    }
+}
+
+/// Whether a ticket with this goal may run the workflow. An issue that is not
+/// claimed for analysis may still take one that only analyzes, which makes it an
+/// analysis ticket.
+fn fits(goal: Goal, graph: &Graph) -> bool {
+    match goal {
+        Goal::Implement => !graph.only_reviews(),
+        Goal::Analyze => graph.only_analyzes(),
+        Goal::Review => graph.only_reviews(),
     }
 }
 
