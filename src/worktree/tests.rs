@@ -1068,3 +1068,39 @@ async fn a_pull_request_to_read_configures_no_agent() {
     }
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn a_remote_without_a_connection_is_told_from_one_that_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    // Nothing listens on port 1.
+    let down = git(dir.path(), &["ls-remote", "http://127.0.0.1:1/me/app.git"]);
+    let error = down.await.unwrap_err();
+    assert!(process::is_unreachable(&error), "{error:#}");
+    let gone = git(dir.path(), &["ls-remote", "file:///no/such/repo.git"]);
+    let error = gone.await.unwrap_err();
+    assert!(!process::is_unreachable(&error), "{error:#}");
+}
+
+#[test]
+fn only_gits_own_words_tell_that_a_remote_is_unreachable() {
+    let unreachable = |stderr: &str| {
+        let error = anyhow::anyhow!("git push origin x failed (Code(128)): {stderr}");
+        process::is_unreachable(&tell_unreachable(error))
+    };
+    for stderr in [
+        "fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com",
+        "ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.",
+    ] {
+        assert!(unreachable(stderr), "{stderr}");
+    }
+    for stderr in [
+        // A transfer that was cut off after it had started.
+        "warning: x\nerror: RPC failed; curl 56 Recv failure: Connection reset by peer",
+        // A pre-push hook that needs a database.
+        "psql: error: connection refused\nerror: failed to push some refs",
+        "remote: fatal: unable to access the store: connection refused",
+        "fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 403",
+    ] {
+        assert!(!unreachable(stderr), "{stderr}");
+    }
+}

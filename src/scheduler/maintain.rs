@@ -111,9 +111,10 @@ impl Scheduler {
 
     /// Whether the daemon stopped, or the store failed, between saving the
     /// ticket as blocked and saving that its item has the blocked label. A label
-    /// that could not be added is recorded (`LABEL_SKIPPED`) and not tried again.
-    /// One left out because the account may not label is not recorded: it goes on
-    /// once the account may, and until then asking for it makes no call.
+    /// that could not be added is recorded (`LABEL_SKIPPED`) and not tried again,
+    /// unless its tracker could not be reached. One left out because the account
+    /// may not label is not recorded: it goes on once the account may, and until
+    /// then asking for it makes no call.
     fn label_cut_short(&self, ticket: &Ticket) -> Result<bool> {
         if ticket.labels.iter().any(|l| l == BLOCKED_LABEL) {
             return Ok(false);
@@ -122,7 +123,8 @@ impl Scheduler {
         let Some(blocked) = last("STATE")? else {
             return Ok(false);
         };
-        Ok(last("LABEL_SKIPPED")?.is_none_or(|skipped| skipped.id < blocked.id))
+        Ok(last("LABEL_SKIPPED")?
+            .is_none_or(|skipped| skipped.id < blocked.id || skipped.payload["offline"] == true))
     }
 
     /// Label a blocked ticket whose label was cut short: without the label on

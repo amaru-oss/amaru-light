@@ -79,9 +79,12 @@ it('says when the work of a limited account goes on', () => {
 
 it('says when a ticket is tried again after errors', () => {
   const now = Date.parse('2026-12-15T17:34:00Z')
-  const rest = { errors: 4, until: '2026-12-15T18:34:00Z' }
+  const rest = { errors: 4, offline: false, until: '2026-12-15T18:34:00Z' }
   expect(restText(rest, now)).toBe('Waiting after 4 errors, next try at 18:34 UTC')
   expect(restText({ ...rest, errors: 1 }, now)).toBe('Waiting after 1 error, next try at 18:34 UTC')
+  expect(restText({ ...rest, errors: 0, offline: true }, now)).toBe(
+    'Waiting for a connection, next try at 18:34 UTC',
+  )
 })
 
 const states: StateInfo[] = [
@@ -255,6 +258,7 @@ it('tells a ticket that waits for its turn from one at work', () => {
   const rest = {
     errors: 1,
     error: 'API overloaded',
+    offline: false,
     until: '2026-12-15T18:34:00Z',
     hears_reviewers: true,
   }
