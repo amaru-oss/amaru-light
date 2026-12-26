@@ -137,8 +137,10 @@ export function TicketPage({ id }: { id: number }) {
       {t.waits_after_error ? (
         <Callout tone="warning" icon={Hourglass} title={restText(t.waits_after_error)}>
           <p>
-            Retry, guidance for the agent, or something new from a reviewer starts it now. The last
-            error:
+            {t.waits_after_error.hears_reviewers
+              ? 'Retry, guidance for the agent, or something new from a reviewer starts it now.'
+              : 'Retry or guidance for the agent starts it now.'}{' '}
+            The last error:
           </p>
           <pre className="mt-1 max-h-72 overflow-auto font-mono text-label whitespace-pre-wrap">
             {t.waits_after_error.error}

@@ -183,6 +183,8 @@ export interface ErrorRest {
   error: string
   /** When the ticket is tried again. */
   until: string
+  /** Whether what a reviewer says starts it earlier. */
+  hears_reviewers: boolean
 }
 
 /** A place in the queue for a worker slot (src/scheduler/slots.rs). */

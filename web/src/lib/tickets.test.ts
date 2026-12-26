@@ -252,6 +252,11 @@ it('says where a ticket stands in the queue for a slot', () => {
 it('tells a ticket that waits for its turn from one at work', () => {
   expect(isHeld(ticket({ state: 'PREPARING' }))).toBe(false)
   expect(isHeld(ticket({ waits_for_slot: { position: 1, waiting: 1 } }))).toBe(true)
-  const rest = { errors: 1, error: 'API overloaded', until: '2026-12-15T18:34:00Z' }
+  const rest = {
+    errors: 1,
+    error: 'API overloaded',
+    until: '2026-12-15T18:34:00Z',
+    hears_reviewers: true,
+  }
   expect(isHeld(ticket({ waits_after_error: rest }))).toBe(true)
 })

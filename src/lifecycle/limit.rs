@@ -260,6 +260,12 @@ impl Job<'_> {
         {
             return self.keep_session(agent, session);
         }
+        self.take_back_guidance()
+    }
+
+    /// Guidance in the prompt of a turn that failed without a session that has
+    /// it waits for the next turn.
+    pub(super) fn take_back_guidance(&mut self) -> Result<()> {
         let ids = std::mem::take(&mut self.delivered);
         if ids.is_empty() {
             return Ok(());

@@ -5,7 +5,7 @@ use super::{Scheduler, lock, log, maintain};
 use crate::{
     db::CommentCursor,
     lifecycle::{Services, new_reviews},
-    ticket::Ticket,
+    ticket::{Goal, Ticket},
 };
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -49,6 +49,8 @@ pub struct Resting {
     error: String,
     /// When the ticket is tried again.
     until: String,
+    /// Whether what a reviewer says ends the rest.
+    hears_reviewers: bool,
 }
 
 impl Errors {
@@ -76,8 +78,9 @@ impl Errors {
         (self.count, pause)
     }
 
-    fn resting(&self) -> Option<&Rest> {
-        self.rest.as_ref().filter(|r| Instant::now() < r.retry_at)
+    fn rested(&self) -> bool {
+        let rest = self.rest.as_ref();
+        rest.is_some_and(|r| r.retry_at <= Instant::now())
     }
 }
 
@@ -89,12 +92,24 @@ impl Services {
         }
         let errors = lock(&self.errors);
         let errors = errors.get(&ticket.id)?;
-        let rest = errors.resting()?;
+        let rest = errors.rest.as_ref()?;
         Some(Resting {
             errors: errors.count,
             error: rest.error.clone(),
             until: rest.until.clone(),
+            hears_reviewers: self.hears_reviewers(ticket),
         })
+    }
+
+    /// Whether a reviewer has a place to say something that the ticket hears.
+    fn hears_reviewers(&self, ticket: &Ticket) -> bool {
+        let Some(project) = self.settings.project(&ticket.repo) else {
+            return false;
+        };
+        let pull = ticket.number_is_pr() || ticket.pr_number.is_some();
+        !project.review.reviewers.is_empty()
+            && ticket.goal() != Goal::Review
+            && (pull || project.provider().reads_answers())
     }
 }
 
@@ -118,19 +133,36 @@ impl Heard {
 }
 
 impl Scheduler {
-    /// Whether the ticket rests after an error, and must not start yet.
+    /// Whether the ticket rests after an error, and must not start yet. A rest
+    /// lasts until the poll after its time (`end_rested`), however the
+    /// scheduler is woken before.
     pub(super) fn resting(&self, id: i64) -> bool {
         let errors = lock(&self.errors);
-        errors.get(&id).is_some_and(|e| e.resting().is_some())
+        errors.get(&id).is_some_and(|e| e.rest.is_some())
+    }
+
+    /// Whether the time of the ticket's rest is over. Not while it waits for a
+    /// usage limit: what a person says meanwhile is read after that.
+    pub(super) fn rested(&self, ticket: &Ticket) -> bool {
+        let rested = lock(&self.errors)
+            .get(&ticket.id)
+            .is_some_and(Errors::rested);
+        rested && !self.waits_for_limit(ticket)
+    }
+
+    /// Let a ticket whose rest is over start, its errors in a row as they were.
+    pub(super) fn end_rested(&self, id: i64) {
+        if let Some(errors) = lock(&self.errors).get_mut(&id) {
+            errors.rest = None;
+        }
     }
 
     /// Start a ticket that rests after an error at once when a person said
     /// something since: a reviewer's comment on its issue, which becomes guidance
     /// as it does for a blocked ticket, guidance, or a review. Not while it waits
     /// for a usage limit, where another turn would only fail too. Each poll of
-    /// such a ticket reads the comments, and its pull request once it has one.
-    /// The comments are read once more when the rest is over, so that one made
-    /// just before is not lost.
+    /// such a ticket reads the comments, and its pull request once it has one,
+    /// also the one that ends the rest: a comment made just before is not lost.
     pub(super) async fn hear(&self, ticket: &Ticket) -> Result<()> {
         let errors = lock(&self.errors).get(&ticket.id).cloned();
         let Some(errors) = errors.filter(|e| e.rest.is_some()) else {
@@ -143,7 +175,7 @@ impl Scheduler {
         if heard.is_none() {
             heard = self.new_guidance(ticket, &errors)?;
         }
-        if heard.is_none() && errors.resting().is_some() {
+        if heard.is_none() {
             heard = self.new_review(ticket, &errors).await?;
         }
         heard.map_or(Ok(()), |heard| self.end_rest(ticket, heard))
