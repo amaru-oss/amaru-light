@@ -466,6 +466,13 @@ export interface LoginView {
 export interface LoginStatus {
   signed_in: boolean | null
   detail: string
+  /** As whom, when the CLI tells (`Identity` in src/agent/cli.rs). */
+  email?: string
+  organization?: string
+  plan?: string
+  /** Signed in with an API key, and its last four characters. */
+  api_key?: boolean
+  key_end?: string
 }
 
 export type Driver = 'claude' | 'codex' | 'bob' | 'opencode'
@@ -731,6 +738,8 @@ export interface AgentOption {
   runtime?: string
   model?: string | null
   account?: string | null
+  /** The account's id, or `default:<runtime>`. */
+  account_id?: string
   /** Projects its account may run on; empty: any project. */
   projects?: string[]
   /** A profile's reasoning effort, when it sets one. */

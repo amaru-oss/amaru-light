@@ -25,19 +25,19 @@ import { toast } from '@/components/ui/toast'
 import {
   accountStatusQuery,
   loginQuery,
+  useCheckAccount,
   useDeleteAccount,
   useLogin,
   useLogout,
   useRenameAccount,
 } from '@/lib/api/queries'
-import type { Account, SignInMethod } from '@/lib/api/types'
-import { scopeLabel } from '@/lib/agents'
+import type { Account, LoginStatus, SignInMethod } from '@/lib/api/types'
+import { identityLine, scopeLabel } from '@/lib/agents'
 import { AccountProjectsDialog } from './account-projects-dialog'
 import { SignInDialog, useRefreshWhenDone } from './account-wizard'
 
-function StatusBadge({ account, installed }: { account: Account; installed: boolean }) {
-  const status = useQuery(accountStatusQuery(account.id, installed))
-  if (status.isFetching) {
+function StatusBadge({ status, checking }: { status: LoginStatus | undefined; checking: boolean }) {
+  if (checking) {
     return (
       <Badge tone="muted">
         <LoaderCircle className="animate-spin" aria-hidden="true" />
@@ -45,7 +45,7 @@ function StatusBadge({ account, installed }: { account: Account; installed: bool
       </Badge>
     )
   }
-  const signed = status.data?.signed_in
+  const signed = status?.signed_in
   if (signed === true) {
     return (
       <Badge tone="success">
@@ -65,7 +65,7 @@ function StatusBadge({ account, installed }: { account: Account; installed: bool
   return (
     <Badge tone="muted">
       <CircleHelp aria-hidden="true" />
-      {status.data?.detail.includes('not installed') ? 'runtime not installed' : 'unknown'}
+      {status?.detail.includes('not installed') ? 'runtime not installed' : 'unknown'}
     </Badge>
   )
 }
@@ -121,6 +121,9 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
   const logout = useLogout(a.id)
   const remove = useDeleteAccount(a.id)
   const status = useQuery(accountStatusQuery(a.id, installed))
+  const check = useCheckAccount(a.id)
+  const checking = status.isFetching || check.isPending
+  const who = identityLine(status.data)
   const [signIn, setSignIn] = useState<SignInMethod | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [scoping, setScoping] = useState(false)
@@ -145,7 +148,7 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
                   signing in…
                 </Badge>
               ) : (
-                <StatusBadge account={a} installed={installed} />
+                <StatusBadge status={status.data} checking={checking} />
               )}
               <Badge tone="neutral" title={limited ? a.projects.join(', ') : undefined}>
                 {limited ? <Lock aria-hidden /> : <Globe aria-hidden />}
@@ -153,16 +156,21 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
               </Badge>
             </h3>
           )}
+          {who ? <p className="text-body-sm wrap-anywhere">{who}</p> : null}
           <p className="text-label font-normal break-words text-muted-foreground">{detail(a)}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button
             size="sm"
             variant="ghost"
-            disabled={!installed || status.isFetching}
-            onClick={() => void status.refetch()}
+            disabled={!installed || checking}
+            onClick={() =>
+              check.mutate(undefined, {
+                onError: (e) => toast.error(`Could not check ${a.name}`, errorText(e)),
+              })
+            }
           >
-            <RefreshCw className={status.isFetching ? 'animate-spin' : undefined} />
+            <RefreshCw className={checking ? 'animate-spin' : undefined} />
             Check
           </Button>
           {a.key_login_command && a.method !== 'browser' ? (
