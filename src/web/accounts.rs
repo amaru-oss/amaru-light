@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     agents::{Account, AccountSpec, DEFAULT_ACCOUNT_PREFIX, MAX_NAME, account_dir},
+    lifecycle::{default_account, login_of},
     login::{self, LoginStatus, LoginView},
     settings::AgentSettings,
 };
@@ -330,7 +331,7 @@ async fn remove(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Val
     Ok(Json(json!({ "deleted": id })))
 }
 
-/// Delete the account's directory, and forget who was signed in there.
+/// Delete a stored account's directory, and forget who was signed in there.
 fn forget_dir(web: &Web, id: &str) -> Result<(), ApiError> {
     web.svc.sign_ins.forget_account(id);
     let dir = account_dir(&web.svc.settings.state_dir(), id).map_err(|e| ApiError::rejected(&e))?;
@@ -364,7 +365,8 @@ async fn status(
             a.command
         ))));
     }
-    match web.svc.sign_ins.account(&id).filter(|_| !query.refresh) {
+    let kept = web.svc.sign_ins.account(&login_of(&id, &a));
+    match kept.filter(|_| !query.refresh) {
         Some(kept) => Ok(Json(kept)),
         None => Ok(Json(check(&web, &id, &a).await)),
     }
@@ -374,13 +376,26 @@ async fn status(
 /// kept, nor one from the middle of a sign-in, which is about to change.
 async fn check(web: &Web, id: &str, a: &AgentSettings) -> LoginStatus {
     let sign_ins = &web.svc.sign_ins;
-    let signing_in = web.logins.get(id).is_some_and(|l| l.running);
+    let login = login_of(id, a);
+    let signing_in = signing_in(web, id, &login);
     let number = sign_ins.start_check();
     let found = login::account_status(a).await;
     if found.signed_in.is_some() && !signing_in {
-        sign_ins.keep_account(id, number, found.clone());
+        sign_ins.keep_account(&login, number, found.clone());
     }
     found
+}
+
+/// Whether a sign-in runs for account `id`, or for a runtime's own account on
+/// the same `login`.
+fn signing_in(web: &Web, id: &str, login: &str) -> bool {
+    let running = |id: &str| web.logins.get(id).is_some_and(|l| l.running);
+    let agents = &web.svc.settings.daemon.agents;
+    running(id)
+        || agents.iter().any(|(runtime, a)| {
+            let other = default_account(runtime);
+            login_of(&other, a) == login && running(&other)
+        })
 }
 
 async fn progress(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<LoginView> {
@@ -412,7 +427,7 @@ async fn start(
         .start(&id, &a, key.as_deref())
         .await
         .map_err(|e| ApiError::rejected(&e))?;
-    web.svc.sign_ins.forget_account(&id);
+    web.svc.sign_ins.forget_account(&login_of(&id, &a));
     Ok(Json(view))
 }
 
@@ -461,9 +476,11 @@ async fn logout(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Log
         forget_dir(&web, &id)?;
     } else {
         run_logout(&a, &args).await?;
-        web.svc.sign_ins.forget_account(&id);
+        web.svc.sign_ins.forget_account(&login_of(&id, &a));
     }
-    Ok(Json(check(&web, &id, &a).await))
+    let found = check(&web, &id, &a).await;
+    web.svc.tell_sign_ins();
+    Ok(Json(found))
 }
 
 async fn run_logout(a: &AgentSettings, args: &[String]) -> Result<(), ApiError> {

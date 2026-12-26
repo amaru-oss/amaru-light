@@ -76,6 +76,7 @@ export const keys = {
   installs: ['install'] as const,
   install: (name: string) => ['install', name] as const,
   accounts: ['accounts'] as const,
+  accountStatuses: ['account-status'] as const,
   accountStatus: (id: string) => ['account-status', id] as const,
   logins: ['login'] as const,
   login: (id: string) => ['login', id] as const,
@@ -289,8 +290,8 @@ export const accountStatusQuery = (id: string, enabled: boolean) =>
     queryKey: keys.accountStatus(id),
     queryFn: () => api.get<LoginStatus>(`${accountPath(id)}/status`),
     enabled,
-    staleTime: Infinity,
-    meta: ON_DEMAND,
+    // The daemon keeps its answers: asking again is cheap, and a notice about
+    // the accounts does so (`notices.ts`).
   })
 
 /** The status of every account by id, as far as it is known. The daemon keeps
@@ -514,12 +515,22 @@ export function useLogin(id: string) {
   })
 }
 
+/** Show `status` of account `id`, and reload the others: two runtimes can
+ *  share one sign-in. */
+function refreshStatuses(client: QueryClient, id: string, status: LoginStatus) {
+  client.setQueryData(keys.accountStatus(id), status)
+  void client.invalidateQueries({
+    queryKey: keys.accountStatuses,
+    predicate: (query) => query.queryKey[1] !== id,
+  })
+}
+
 /** Ask an account's CLI again, instead of taking the daemon's last answer. */
 export function useCheckAccount(id: string) {
   const client = useQueryClient()
   return useMutation({
     mutationFn: () => api.get<LoginStatus>(`${accountPath(id)}/status?refresh=true`),
-    onSuccess: (status) => client.setQueryData(keys.accountStatus(id), status),
+    onSuccess: (status) => refreshStatuses(client, id, status),
   })
 }
 
@@ -528,7 +539,7 @@ export function useLogout(id: string) {
   return useMutation({
     mutationFn: () => api.post<LoginStatus>(`${accountPath(id)}/logout`),
     onSuccess: (status) => {
-      client.setQueryData(keys.accountStatus(id), status)
+      refreshStatuses(client, id, status)
       void client.invalidateQueries({ queryKey: keys.info })
     },
   })

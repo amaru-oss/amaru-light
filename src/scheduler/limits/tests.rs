@@ -186,6 +186,51 @@ async fn a_limit_stops_every_ticket_on_the_login_and_no_other() {
     assert_eq!(states(&fake), all);
 }
 
+/// An account can be named after its email: the page shows that, while
+/// events, errors and the log do not.
+#[tokio::test]
+async fn an_email_as_the_accounts_name_stays_on_the_page() {
+    let fake = Fake::new("").await;
+    let agent = work_profile(&fake);
+    let email = "person@example.com";
+    fake.svc.store.rename_account("work", email).unwrap();
+    claim_for(&fake, 1, &agent).await;
+    let hit = crate::agent::Limit {
+        message: "You hit your limit".into(),
+        resets_at: None,
+    };
+    let resolved = fake.svc.resolve(&agent).unwrap();
+    let limit = fake.svc.record_limit(&resolved, &hit).unwrap();
+    assert_eq!(limit.name, email);
+    let ticket = ticket(&fake);
+    let id = ticket.id;
+    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+    let error = Box::pin(job.drive()).await.unwrap_err();
+    assert!(error.is::<crate::lifecycle::UsageLimited>(), "{error:#}");
+    assert!(
+        error.to_string().starts_with("[email hidden] hit"),
+        "{error}"
+    );
+    let events = fake.svc.store.events(id, 0).unwrap();
+    let limited = events.iter().find(|e| e.kind == "AGENT_LIMITED").unwrap();
+    assert_eq!(limited.payload["account"], "[email hidden]");
+}
+
+/// Nor is it in the reason a ticket is blocked for, which the issue shows.
+#[tokio::test]
+async fn an_email_as_the_accounts_name_is_not_in_a_refusal() {
+    let fake = Fake::new("").await;
+    work_profile(&fake);
+    let store = &fake.svc.store;
+    store.rename_account("work", "person@example.com").unwrap();
+    store
+        .set_account_projects("work", &["me/other".to_owned()])
+        .unwrap();
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let why = fake.svc.account_refusal(project, "work").unwrap().unwrap();
+    assert_eq!(why, "[email hidden] is only for me/other, not me/app");
+}
+
 #[tokio::test]
 async fn a_ticket_moved_to_another_account_starts() {
     let fake = Fake::new("").await;

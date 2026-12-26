@@ -374,15 +374,15 @@ async fn installed_readiness(agent: &AgentSettings) -> (bool, String) {
     (found.signed_in == Some(true), detail)
 }
 
-/// `detail` with the email addresses taken out: readiness goes to the log, to
-/// events and to the reason of a stopped ticket.
-fn without_emails(detail: &str) -> String {
+/// `text` with the email addresses taken out, for what goes to the log, to
+/// events and to the reason of a stopped ticket: what a CLI says of its
+/// sign-in, and the name of an account, which can be its email.
+pub fn without_emails(text: &str) -> String {
     let is_email = |word: &str| {
         let parts = word.split_once('@');
         parts.is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))
     };
-    detail
-        .split_inclusive(char::is_whitespace)
+    text.split_inclusive(char::is_whitespace)
         .map(|part| {
             let word = part.trim_end();
             if is_email(word) {
@@ -727,8 +727,9 @@ struct SignInState {
     /// checks until the credential material changes, so a cheap presence check
     /// cannot flip them back to ready before the operator has signed in again.
     rejected: BTreeMap<String, Rejection>,
-    /// The last answer of each account, by id, with the number of its check;
-    /// no answer once something made it stale.
+    /// The last answer of each login (`lifecycle::login_of`), with the number
+    /// of its check; no answer once something made it stale. Accounts that
+    /// share a login share the answer.
     accounts: BTreeMap<String, (u64, Option<LoginStatus>)>,
     /// How many account checks were started or made stale.
     checks: u64,
@@ -813,9 +814,9 @@ impl SignIns {
             .map(|r| (r.ready, r.detail.clone()))
     }
 
-    /// The answer kept for account `id`.
-    pub fn account(&self, id: &str) -> Option<LoginStatus> {
-        self.state().accounts.get(id)?.1.clone()
+    /// The answer kept for the accounts on `login`.
+    pub fn account(&self, login: &str) -> Option<LoginStatus> {
+        self.state().accounts.get(login)?.1.clone()
     }
 
     /// Number a check of an account, before it asks the CLI.
@@ -825,18 +826,20 @@ impl SignIns {
 
     /// Keep the answer of `check`, unless a later one is known or a sign-in
     /// or sign-out has happened since it started.
-    pub fn keep_account(&self, id: &str, check: u64, status: LoginStatus) {
+    pub fn keep_account(&self, login: &str, check: u64, status: LoginStatus) {
         let mut state = self.state();
-        if state.accounts.get(id).is_none_or(|(n, _)| *n < check) {
-            state.accounts.insert(id.to_owned(), (check, Some(status)));
+        if state.accounts.get(login).is_none_or(|(n, _)| *n < check) {
+            let answer = (check, Some(status));
+            state.accounts.insert(login.to_owned(), answer);
         }
     }
 
-    /// Ask the CLI again the next time account `id` is shown.
-    pub fn forget_account(&self, id: &str) {
+    /// Ask the CLI again the next time the page asks for an account on
+    /// `login`.
+    pub fn forget_account(&self, login: &str) {
         let mut state = self.state();
         let now = state.next_check();
-        state.accounts.insert(id.to_owned(), (now, None));
+        state.accounts.insert(login.to_owned(), (now, None));
     }
 
     /// Every agent checked so far.

@@ -15,8 +15,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { findProfiles } from '@/lib/agents'
-import { profilesQuery } from '@/lib/api/queries'
+import { findProfiles, nameWithIdentity } from '@/lib/agents'
+import { profilesQuery, useAccountStatuses } from '@/lib/api/queries'
 import type { Profile } from '@/lib/api/types'
 
 /** How many users a row names; the role's page has them all. */
@@ -41,7 +41,11 @@ function UsedBy({ users }: { users: string[] }) {
 function ProfileRow({ profile: p }: { profile: Profile }) {
   const role = p.role_name ?? p.role
   const model = p.model ?? 'CLI default'
-  const account = p.account_name ?? p.account ?? 'Default sign-in'
+  const statuses = useAccountStatuses()
+  const account = nameWithIdentity(
+    p.account_name ?? p.account ?? 'Default sign-in',
+    statuses[p.account ?? `default:${p.runtime}`],
+  )
   return (
     <TableRow className="relative">
       <TableCell>
@@ -58,14 +62,14 @@ function ProfileRow({ profile: p }: { profile: Profile }) {
           {p.key}
         </code>
         {/* On a narrow screen the row says here what its hidden columns do. */}
-        <span className="block text-label font-normal text-muted-foreground lg:hidden">
+        <span className="block text-label font-normal wrap-anywhere text-muted-foreground lg:hidden">
           {[role, p.runtime, model, account].join(' · ')}
         </span>
       </TableCell>
       <TableCell className="hidden lg:table-cell">{role}</TableCell>
       <TableCell className="hidden lg:table-cell">{p.runtime}</TableCell>
       <TableCell className="hidden lg:table-cell">{model}</TableCell>
-      <TableCell className="hidden lg:table-cell">{account}</TableCell>
+      <TableCell className="hidden wrap-anywhere lg:table-cell">{account}</TableCell>
       <TableCell>
         <UsedBy users={p.used_by} />
       </TableCell>

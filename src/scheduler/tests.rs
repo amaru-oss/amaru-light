@@ -523,8 +523,9 @@ fn keep_signed_in(fake: &Fake) {
     let kept = &fake.svc.sign_ins;
     let mut status = crate::login::LoginStatus::unknown("Logged in".to_owned());
     status.signed_in = Some(true);
-    kept.keep_account("default:claude", kept.start_check(), status);
-    assert!(kept.account("default:claude").is_some());
+    let login = fake.svc.resolve("claude").unwrap().login();
+    kept.keep_account(&login, kept.start_check(), status);
+    assert!(kept.account(&login).is_some());
 }
 
 #[tokio::test]
@@ -540,8 +541,9 @@ async fn claims_nothing_while_the_agent_is_signed_out() {
     assert!(!fake.svc.sign_ins.ready("claude"));
     let found = &fake.svc.sign_ins.all()["claude"];
     assert!(found.detail.contains("Not logged in"), "{}", found.detail);
-    // The page asks again instead of showing it as signed in.
-    assert_eq!(fake.svc.sign_ins.account("default:claude"), None);
+    // The CLI is asked again instead of showing it as signed in.
+    let login = fake.svc.resolve("claude").unwrap().login();
+    assert_eq!(fake.svc.sign_ins.account(&login), None);
     sign_out(&fake, false);
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);

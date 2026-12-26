@@ -47,12 +47,8 @@ pub struct LimitStop {
 
 impl fmt::Display for UsageLimited {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let UsageLimit {
-            name,
-            until,
-            message,
-            ..
-        } = &self.limit;
+        let UsageLimit { until, message, .. } = &self.limit;
+        let name = self.limit.logged_name();
         let until = until.format("%Y-%m-%d %H:%M UTC");
         write!(
             f,
@@ -88,7 +84,7 @@ impl Services {
         self.store.save_usage_limit(&limit)?;
         crate::scheduler::log(&format!(
             "{} hit its usage limit: no turn starts on it before {}",
-            limit.name,
+            limit.logged_name(),
             limit.until.format("%Y-%m-%d %H:%M UTC")
         ));
         Ok(limit)
@@ -233,7 +229,7 @@ impl Job<'_> {
     ) -> Result<()> {
         self.event(
             "AGENT_LIMITED",
-            &json!({ "agent": agent, "account": limit.name, "resets_at": limit.resets_at,
+            &json!({ "agent": agent, "account": limit.logged_name(), "resets_at": limit.resets_at,
                      "until": limit.until, "message": limit.message, "started": started }),
         )?;
         let agent = agent.to_owned();

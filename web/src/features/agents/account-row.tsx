@@ -128,7 +128,7 @@ export function AccountRow({ account: a, installed }: { account: Account; instal
   const [renaming, setRenaming] = useState(false)
   const [scoping, setScoping] = useState(false)
   const limited = (a.projects ?? []).length > 0
-  useRefreshWhenDone(a.id, view?.running)
+  useRefreshWhenDone(view?.running)
   const signedIn = status.data?.signed_in === true
   const busy = login.isPending || view?.running === true
 

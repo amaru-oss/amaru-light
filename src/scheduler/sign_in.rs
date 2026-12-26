@@ -52,6 +52,11 @@ impl Scheduler {
         let detail = found.detail.lines().next().unwrap_or_default().to_owned();
         let shown = self.svc().sign_ins.shown(name);
         let changed = self.svc().sign_ins.record(name, found);
+        if changed {
+            // The kept answer is about the sign-in as it was. Forgotten before
+            // the pages are told, which then ask for a new one.
+            self.svc().sign_ins.forget_account(&resolved.login());
+        }
         // Not on every poll: only the time of the check is new then.
         if self.svc().sign_ins.shown(name) != shown {
             self.svc().tell_sign_ins();
@@ -61,8 +66,6 @@ impl Scheduler {
         // probe is happy, so the raw `found.ready` would reverse the sign-out.
         let ready = self.svc().sign_ins.ready(name);
         if changed {
-            // The page must not keep showing the account as it was.
-            self.svc().sign_ins.forget_account(&resolved.account);
             if ready {
                 log(&format!(
                     "agent {name} is signed in; taking work for it again"

@@ -77,17 +77,18 @@ export function CodeInput({ id }: { id: string }) {
   )
 }
 
-/** Re-check the account and the page when a sign-in ends. */
-export function useRefreshWhenDone(id: string, running: boolean | undefined) {
+/** Reload every account's status, as two runtimes can share one sign-in, and
+ *  the page when a sign-in ends. */
+export function useRefreshWhenDone(running: boolean | undefined) {
   const client = useQueryClient()
   const was = useRef(running)
   useEffect(() => {
     if (was.current && !running) {
-      void client.invalidateQueries({ queryKey: keys.accountStatus(id) })
+      void client.invalidateQueries({ queryKey: keys.accountStatuses })
       void client.invalidateQueries({ queryKey: keys.info })
     }
     was.current = running
-  }, [running, id, client])
+  }, [running, client])
 }
 
 const STEPS = ['Runtime', 'Sign-in method', 'Sign in']
@@ -304,7 +305,7 @@ function SignInStep({
   const view = useQuery(loginQuery(account.id, account.login)).data
   const login = useLogin(account.id)
   const status = useQuery(accountStatusQuery(account.id, !view?.running))
-  useRefreshWhenDone(account.id, view?.running)
+  useRefreshWhenDone(view?.running)
   const restart = () =>
     login.mutate(
       { path: '' },
