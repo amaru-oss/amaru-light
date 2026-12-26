@@ -87,7 +87,7 @@ mod tests {
         }
     }
 
-    /// The name goes in the page's snippet of the daemon file, as the driver.
+    /// The name is the runtime's `driver` in an export and on the page.
     #[test]
     fn every_driver_is_listed_by_its_name_in_settings() {
         let all: Vec<DriverKind> =

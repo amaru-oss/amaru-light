@@ -79,11 +79,15 @@ Open the page: the setup checks the machine, stores the bot's GitHub token,
 installs and signs in an agent CLI, and adds the first project. Everything it
 sets can be changed later on the page, without a restart.
 
-To manage the installation as code instead, write a daemon file
-(`examples/daemon.yaml`, with `examples/project.yaml`) and start
-`amaru -c amaru.yaml serve`; what the file declares is read only on the
-page, and `kill -HUP` reads it again. `AMARU_CONFIG`, `AMARU_STATE_DIR` and
-`AMARU_LISTEN` set the file, the state directory and the address.
+To keep the settings as code or move them to another host, use
+`amaru config export > config.yaml` and `amaru config apply config.yaml`
+(`--dry-run` only lists the changes); `examples/daemon.yaml` and
+`examples/project.yaml` show every key. An export holds no secrets. A daemon
+file (`amaru -c amaru.yaml serve`, see `examples/amaru.yaml`) holds only what
+the daemon needs to start. One of an earlier version may still declare
+runtimes, projects and policy keys: they move into the database at the first
+start, and the next release refuses them. `AMARU_CONFIG`, `AMARU_STATE_DIR`
+and `AMARU_LISTEN` set the file, the state directory and the address.
 `AMARU_GITHUB_HOST` (or `github_host`) points the daemon at a GitHub
 Enterprise host instead of github.com.
 `amaru doctor` prints the same checks as the setup.
@@ -134,7 +138,7 @@ amaru-bot run my-bot             # prints the web address and its token
 amaru-bot status | list | logs my-bot | stop my-bot
 ```
 
-`amaru-bot new` writes a `Containerfile`, `amaru.yaml`, `project.yaml`,
+`amaru-bot new` writes a `Containerfile`, `amaru.yaml`, `amaru-config.yaml`, `project.yaml`,
 `agent-instructions.md` and a README for a `bare` project (no toolchain, the
 default), a `java` (Maven), a `rust` or a `go` one. The image builds on this
 version's release of the base image, or on `early-access` for a development
