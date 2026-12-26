@@ -161,6 +161,8 @@ fn reviewed_with_build_output(dir: &tempfile::TempDir) -> std::path::PathBuf {
         1,
     );
     std::fs::write(&project, text).unwrap();
+    let (ok, text) = amaru(dir.path(), &APPLY);
+    assert!(ok, "{text}");
     // As the daemon records it: under the state directory, which is absolute.
     let worktree = dir
         .path()
