@@ -461,3 +461,60 @@ async fn another_workflow_reviews_what_the_settings_select() {
     assert_eq!(posted.len(), 1);
     assert_eq!(posted[0].verdict, Verdict::RequestChanges);
 }
+
+/// A workflow that asks a person before it reviews, and ends when they decline.
+fn map_ask_first(fake: &Fake) {
+    let nodes = [
+        approval(),
+        step("review", "review", ""),
+        step("post", "post_review", ""),
+        end("done"),
+        end("declined"),
+    ];
+    let mut no = edge("approve", "declined");
+    no["on"] = json!("failed");
+    let edges = [
+        edge("approve", "review"),
+        no,
+        edge("review", "post"),
+        edge("post", "done"),
+    ];
+    map(fake, "ask-first", &nodes, &edges);
+}
+
+/// A workflow that asks a person first may end without a review, and GitHub
+/// keeps the request then. Neither it nor one made while the person decided
+/// asks again; one made after that does.
+#[tokio::test]
+async fn a_declined_review_stays_declined() {
+    let extra = ", requested_from: [amaru-bot]";
+    let (fake, scheduler) = reviewing_as_the_bot(extra).await;
+    map_ask_first(&fake);
+    push_labelled(&fake, 300, &["ask-first"]).await;
+    fake.ask_review(300, "amaru-bot");
+    // The times are to the second, and the ticket is claimed at once.
+    let at = |at: &str| {
+        let asked = (300, "amaru-bot".to_owned(), at.to_owned());
+        fake.forge.state().review_requests = vec![asked];
+    };
+    at("2026-01-01T00:00:00Z");
+    settle(&scheduler).await;
+    let first = latest(&fake);
+    assert_eq!(first.state, State::Blocked, "it asks a person first");
+    let claimed = fake.svc.store.last_event(first.id, "CLAIMED").unwrap();
+    let claimed = chrono::DateTime::parse_from_rfc3339(&claimed.unwrap().at).unwrap();
+    // The person takes until the next seconds, and the request comes meanwhile.
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    answer(&fake, &json!({ "approved": false })).await;
+    let meanwhile = (claimed + chrono::Duration::seconds(1)).to_rfc3339();
+    for asked in ["2026-01-01T00:00:00Z", &meanwhile] {
+        at(asked);
+        settle(&scheduler).await;
+        settle(&scheduler).await;
+        assert_eq!(latest(&fake).id, first.id, "asked at {asked}");
+        assert_eq!(latest(&fake).state, State::Done);
+    }
+    fake.ask_review(300, "amaru-bot");
+    settle(&scheduler).await;
+    assert_ne!(latest(&fake).id, first.id, "a new request asks again");
+}
