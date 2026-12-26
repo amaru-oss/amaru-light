@@ -2,7 +2,7 @@
 //! it keeps its files. Each driver's file holds its own [`Cli`], and the
 //! daemon asks [`DriverKind::cli`] instead of telling the drivers apart.
 
-use super::{Driver, bob, claude, codex, opencode};
+use super::{Driver, Refusal, bob, claude, codex, opencode};
 use crate::settings::DriverKind;
 
 /// The facts of one agent CLI. The argument lists are defaults, which the
@@ -38,6 +38,9 @@ pub struct Cli {
     pub reasoning_effort: bool,
     /// Whether the driver takes a runtime's `endpoint`.
     pub endpoint: bool,
+    /// Whether the driver can run a read-only turn, and what the CLI says when
+    /// it does not start one. `None`: it has no mode Amaru can rely on.
+    pub read_only: Option<&'static [Refusal]>,
     /// The environment switches that route this CLI to a cloud back end whose
     /// credentials its own status command cannot vouch for (so readiness must
     /// check them itself). Empty when the CLI has none. Not a `bool`, so adding
@@ -106,6 +109,8 @@ mod tests {
         };
         assert_eq!(with(|c| c.reasoning_effort), ["claude", "codex"]);
         assert_eq!(with(|c| c.endpoint), ["opencode"]);
+        let read_only = with(|c| c.read_only.is_some());
+        assert_eq!(read_only, ["claude", "codex", "opencode"]);
         assert_eq!(with(|c| !c.cloud.is_empty()), ["claude"]);
     }
 }

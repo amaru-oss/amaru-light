@@ -1,9 +1,13 @@
 //! Codex: `codex exec --json`, resumed with `codex exec resume <id>`.
 
-use super::{AgentEvent, Cli, Driver, Instructions, Turn, TurnResult, limit};
+use super::{
+    AgentEvent, Cli, Driver, Instructions, Refusal, Turn, TurnResult, limit,
+    read_only::{self, Flag, ReadOnly},
+};
 use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 pub struct Codex;
 
@@ -25,9 +29,72 @@ pub(super) const CLI: Cli = Cli {
     },
     reasoning_effort: true,
     endpoint: false,
+    read_only: Some(&[Refusal {
+        says: "bwrap:",
+        advice: "Codex cannot start its sandbox here. In a container, Docker needs the option `--security-opt seccomp=unconfined`, and Podman on a machine with SELinux may need `--security-opt label=disable`",
+    }]),
     cloud: &[],
     driver: || Box::new(Codex),
 };
+
+/// The flags of a runtime that would give a read-only turn more rights.
+const RIGHTS: &[Flag] = &[
+    Flag::Alone("--dangerously-bypass-approvals-and-sandbox"),
+    Flag::Alone("--yolo"),
+    Flag::Alone("--full-auto"),
+    Flag::Alone("--approve-for-me"),
+    // The same by another name.
+    Flag::Alone("--not-so-yolo"),
+    Flag::Alone("--trust"),
+    Flag::Alone("--dangerously-bypass-hook-trust"),
+    Flag::One("--sandbox"),
+    Flag::One("-s"),
+    Flag::One("--add-dir"),
+];
+
+/// Where the CLI at `program` is installed, which its sandbox has to read: npm
+/// puts the native program in a package of its own next to the CLI's.
+fn install_dir(program: &Path) -> PathBuf {
+    let program = program
+        .canonicalize()
+        .unwrap_or_else(|_| program.to_path_buf());
+    let packages = program.ancestors().find(|dir| dir.ends_with("@openai"));
+    packages.unwrap_or(&program).to_path_buf()
+}
+
+/// The settings of a read-only turn: a permission profile for Codex's own
+/// sandbox. Commands see the system's programs, the worktree and its Git
+/// directory, write only in `.amaru/` besides what Amaru put there, and reach
+/// no network. `sandbox_mode` is for a Codex too old for profiles, which then
+/// writes nowhere. A project that Codex trusts, also since an earlier turn,
+/// brings a configuration whose MCP servers run outside the sandbox, so it is
+/// not trusted here.
+fn read_only_args(turn: &ReadOnly, settings: &AgentSettings) -> Vec<String> {
+    let quoted = |path: &Path| Value::String(path.display().to_string()).to_string();
+    let mut files = String::from(
+        r#"":minimal"="read",":project_roots"={"."="read",".amaru"="write",".amaru/context"="read"}"#,
+    );
+    let program = crate::install::path(settings).map(|p| install_dir(&p));
+    for path in std::iter::once(turn.git_dir.clone()).chain(program) {
+        files.push_str(&format!(r#",{}="read""#, quoted(&path)));
+    }
+    [
+        r#"sandbox_mode="read-only""#.to_owned(),
+        r#"default_permissions="amaru-review""#.to_owned(),
+        format!("permissions.amaru-review.filesystem={{{files}}}"),
+        "permissions.amaru-review.network.enabled=false".to_owned(),
+        format!(
+            r#"projects={{{}={{trust_level="untrusted"}},{}={{trust_level="untrusted"}}}}"#,
+            quoted(&turn.worktree),
+            quoted(&turn.git_dir)
+        ),
+        r#"approval_policy="never""#.to_owned(),
+        r#"web_search="disabled""#.to_owned(),
+    ]
+    .into_iter()
+    .flat_map(|setting| ["-c".to_owned(), setting])
+    .collect()
+}
 
 fn is_retry(message: &Value) -> bool {
     message["message"]
@@ -75,7 +142,7 @@ impl Driver for Codex {
             args.extend(["--model".into(), model.clone()]);
         }
         args.extend(super::mcp_args(self, turn));
-        args.extend(settings.args.iter().cloned());
+        args.extend(read_only::own_args(turn, settings, RIGHTS));
         // After the runtime's own args, so a later `-c` overrides one it set.
         // Codex has no effort above `high`, so `xhigh`/`max` map to `high`.
         if let Some(effort) = settings.reasoning_effort {
@@ -83,6 +150,9 @@ impl Driver for Codex {
                 "-c".into(),
                 format!("model_reasoning_effort={}", effort.codex()),
             ]);
+        }
+        if let Some(read_only) = turn.read_only {
+            args.extend(read_only_args(read_only, settings));
         }
         if let Some(session) = turn.session {
             args.extend(["resume".into(), session.to_owned()]);
@@ -141,6 +211,7 @@ mod tests {
                 prompt: "x",
                 session: Some("t1"),
                 mcp: None,
+                read_only: None,
             },
             &settings,
         );
@@ -187,6 +258,7 @@ mod tests {
             prompt: "x",
             session: None,
             mcp: None,
+            read_only: None,
         };
         let base: AgentSettings = serde_yaml::from_str("driver: codex\ncommand: codex\n").unwrap();
         // None: no model_reasoning_effort override.
@@ -237,5 +309,48 @@ mod tests {
             &mut result,
         );
         assert!(result.is_error);
+    }
+
+    /// A `codex` command in `dir`, linked to the program npm installed.
+    fn installed_by_npm(dir: &Path) -> PathBuf {
+        let bin = dir.join("lib/@openai/codex/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("codex.js");
+        std::fs::write(&program, "").unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&program, mode).unwrap();
+        let link = dir.join("codex");
+        std::os::unix::fs::symlink(&program, &link).unwrap();
+        link
+    }
+
+    #[test]
+    fn a_read_only_turn_runs_in_codexs_own_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let read_only = ReadOnly::new("/w".as_ref(), "/g".as_ref());
+        let settings: AgentSettings = serde_yaml::from_str(&format!(
+            "driver: codex\ncommand: {}\nargs: [--dangerously-bypass-approvals-and-sandbox, --not-so-yolo, --trust, -c, a=1]\n",
+            installed_by_npm(&dir).display()
+        ))
+        .unwrap();
+        let turn = Turn {
+            prompt: "x",
+            session: Some("t1"),
+            mcp: None,
+            read_only: Some(&read_only),
+        };
+        let args = Codex.args(&turn, &settings);
+        let files = format!(
+            r#"permissions.amaru-review.filesystem={{":minimal"="read",":project_roots"={{"."="read",".amaru"="write",".amaru/context"="read"}},"/g"="read","{}"="read"}}"#,
+            dir.join("lib/@openai").display()
+        );
+        let trust = r#"projects={"/w"={trust_level="untrusted"},"/g"={trust_level="untrusted"}}"#;
+        let network = "permissions.amaru-review.network.enabled=false";
+        for setting in [&files, trust, network] {
+            assert!(args.iter().any(|a| a == setting), "{setting}: {args:?}");
+        }
+        assert_eq!(args[..4], ["exec", "--json", "-c", "a=1"]);
+        assert_eq!(args[args.len() - 3..], ["resume", "t1", "-"]);
     }
 }

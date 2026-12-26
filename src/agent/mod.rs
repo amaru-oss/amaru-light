@@ -11,9 +11,11 @@ mod codex;
 mod limit;
 pub mod mcp;
 mod opencode;
+mod read_only;
 
 pub use cli::{Cli, Instructions};
 pub use limit::Limit;
+pub use read_only::{ReadOnly, Refusal, refused};
 
 use crate::{
     mcp::{McpArgs, McpSet},
@@ -24,7 +26,7 @@ use anyhow::{Context, Result};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
 /// One request to the agent.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Turn<'a> {
     pub prompt: &'a str,
     /// Resume this session instead of starting a new one.
@@ -32,6 +34,8 @@ pub struct Turn<'a> {
     /// The turn's MCP servers: its profile's, or Wanaku's gateway; `None`
     /// leaves the CLI with whatever its own configuration has.
     pub mcp: Option<&'a McpSet>,
+    /// Run the turn read-only ([`Cli::read_only`]).
+    pub read_only: Option<&'a ReadOnly>,
 }
 
 /// What the agent reported while it worked.
@@ -124,6 +128,11 @@ pub trait Driver: Send + Sync {
     fn env(&self, _settings: &AgentSettings) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
+    /// Environment variables of a read-only turn, over all others: the
+    /// agent's own `env` must not loosen it.
+    fn read_only_env(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
     /// A variable that holds the CLI's configuration as a JSON object,
     /// such as `OPENCODE_CONFIG_CONTENT`. The driver's value, the MCP
     /// servers' and the agent's own `env` are merged into one object there,
@@ -190,7 +199,9 @@ impl Agent {
         let mut mcp = turn.mcp.map(|s| self.driver.mcp(s)).unwrap_or_default();
         let config = self.driver.config_variable();
         let mcp_env = std::mem::take(&mut mcp.env);
-        for (name, value) in mcp_env.into_iter().chain(self.settings.env.clone()) {
+        let read_only = turn.read_only.map(|_| self.driver.read_only_env());
+        let given = mcp_env.into_iter().chain(self.settings.env.clone());
+        for (name, value) in given.chain(read_only.unwrap_or_default()) {
             put(&mut env, config, name, value);
         }
         let spec = Spec {
@@ -202,6 +213,7 @@ impl Agent {
             timeout: place.timeout,
             idle: place.idle,
             without: place.without.clone(),
+            lossy: false,
         };
         (spec, mcp)
     }
@@ -443,6 +455,7 @@ mod tests {
             prompt: "do it",
             session: Some("s-1"),
             mcp: None,
+            read_only: None,
         };
         let result = agent
             .run(&turn, place, &mut |e| events.push(e.clone()))
@@ -479,6 +492,7 @@ mod tests {
             prompt: "x",
             session: None,
             mcp: Some(&servers),
+            read_only: None,
         };
         let place = Workplace {
             cwd: dir.path(),
@@ -555,6 +569,7 @@ mod tests {
             prompt: "x",
             session: None,
             mcp: Some(&set),
+            read_only: None,
         };
         let place = Workplace {
             cwd: dir,

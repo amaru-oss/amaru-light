@@ -1068,3 +1068,36 @@ async fn a_pull_request_to_read_configures_no_agent() {
     }
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn a_pull_request_cannot_hide_a_submodule_it_changes() {
+    let Fixture { dir, ws, target } = fixture().await;
+    let module = "[submodule \"lib\"]\\n\\tpath = lib\\n\\turl = x\\n\\tignore = all\\n";
+    let commit = "0123456789".repeat(4);
+    let long = format!("{}/check.txt", ["a-long-name"; 9].join("/"));
+    let change = format!(
+        "printf '{module}' > .gitmodules; mkdir -p lib \"$(dirname {long})\"; echo x > {long}
+         git update-index --add --cacheinfo 160000,{commit},lib"
+    );
+    let head = open_pull(dir.path(), &change).await;
+    ws.fetch_pull(&target, 7).await.unwrap();
+    let wt = read(&ws, &target, &head).await;
+    // For a reviewer that runs git itself.
+    assert!(!wt.join(".gitmodules").exists());
+    // The base can have the setting too.
+    std::fs::write(
+        wt.join(".gitmodules"),
+        module.replace("\\n", "\n").replace("\\t", "\t"),
+    )
+    .unwrap();
+    let range = "upstream/main...HEAD";
+    let plain = run(&wt, &["diff", range]).await;
+    assert!(!plain.contains(&commit), "git hides it: {plain}");
+    let (diff, _) = ws.diff_of(&wt, range, usize::MAX).await.unwrap();
+    assert!(
+        diff.contains(&format!("+Subproject commit {commit}")),
+        "{diff}"
+    );
+    let (_, stat) = ws.summary(&wt, "upstream/main").await.unwrap();
+    assert!(stat.contains("\n lib ") && stat.contains(&long), "{stat}");
+}

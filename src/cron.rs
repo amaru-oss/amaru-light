@@ -250,8 +250,8 @@ async fn exec_agent(
 ) -> Output {
     let turn = Turn {
         prompt,
-        session: None,
         mcp: mcp.as_ref(),
+        ..Turn::default()
     };
     let place = Workplace {
         cwd,

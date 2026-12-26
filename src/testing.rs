@@ -1422,7 +1422,7 @@ impl Fake {
     /// Commit `content` to `file` on top of `branch` on origin, as a push to a
     /// parent branch would, so a ticket stacked on it must rebase. Overwrites
     /// the file, so it conflicts with a dependent that changed the same file.
-    pub async fn push_commit(&self, branch: &str, file: &str, content: &str) {
+    pub async fn push_commit(&self, branch: &str, file: &str, content: impl AsRef<[u8]>) {
         let root = self.dir.path();
         let work = root.join("push-work");
         if !work.exists() {
@@ -1472,7 +1472,7 @@ impl Fake {
     /// Someone opens pull request `number`, or pushes to it when it is open:
     /// its head gets one more commit, that writes `content` to `file`. The new
     /// head commit.
-    pub async fn push_pull(&self, number: u64, file: &str, content: &str) -> String {
+    pub async fn push_pull(&self, number: u64, file: &str, content: impl AsRef<[u8]>) -> String {
         let branch = format!("theirs-{number}");
         let pull = format!("refs/pull/{number}/head");
         if self.forge.pull("", number).await.is_err() {
