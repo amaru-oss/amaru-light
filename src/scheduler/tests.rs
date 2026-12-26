@@ -1863,11 +1863,13 @@ async fn the_api_says_which_tickets_wait_for_a_slot() {
     let (fake, scheduler) = one_slot("", "").await;
     let hold = fake.dir.path().join("agent/hold");
     std::fs::write(&hold, "").unwrap();
-    // As after a restart: both were at work, and are dispatched together.
-    let working = claim_in(&fake, 1, State::Implementing).await.id;
-    let waiting = claim_in(&fake, 2, State::Preparing).await.id;
+    // As after a restart: both are dispatched together.
+    let working = claim_in(&fake, 1, State::Queued).await.id;
+    let waiting = claim_in(&fake, 2, State::Queued).await.id;
     scheduler.dispatch().unwrap();
-    eventually(|| scheduler.slots.waiting() == 1).await;
+    // The agent holds the slot from here on, until `hold` is gone.
+    eventually(|| fake.prompts().len() == 1).await;
+    assert_eq!(scheduler.slots.waiting(), 1);
     assert_eq!(
         waits_for_slot(&fake, working).await,
         serde_json::json!(null)
