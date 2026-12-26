@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Bot, Search, SearchX, X } from 'lucide-react'
-import { useState } from 'react'
 import { EmptyState, ErrorState } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -99,9 +98,14 @@ function ProfilesTable({ profiles }: { profiles: Profile[] }) {
 }
 
 /** Every profile of every role, to look one up by its key and to find those nothing uses. */
-export function ProfilesPage() {
+export function ProfilesPage({
+  query,
+  onQuery,
+}: {
+  query: string
+  onQuery: (query: string) => void
+}) {
   const profiles = useQuery(profilesQuery)
-  const [query, setQuery] = useState('')
   if (profiles.isPending) return <Skeleton className="h-48" />
   if (!profiles.data) {
     return <ErrorState error={profiles.error} retry={() => void profiles.refetch()} />
@@ -132,7 +136,7 @@ export function ProfilesPage() {
           value={query}
           placeholder="Search by name, key or role"
           aria-label="Search profiles by name, key or role"
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => onQuery(e.target.value)}
         />
       </div>
       {shown.length ? (
@@ -140,7 +144,7 @@ export function ProfilesPage() {
       ) : (
         <Card>
           <EmptyState icon={SearchX} title={`No profile matches “${query.trim()}”`}>
-            <Button variant="outline" onClick={() => setQuery('')}>
+            <Button variant="outline" onClick={() => onQuery('')}>
               <X />
               Clear search
             </Button>

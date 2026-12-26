@@ -132,9 +132,12 @@ pub(super) fn project_uses(
         out.push(format!("{repo} (agent in its settings)"));
     }
     let review = &project.review;
-    if review.self_review == SelfReview::OtherAgent && review.reviewer_agent.as_deref() == Some(key)
-    {
-        out.push(format!("{repo} (reviewer)"));
+    if review.reviewer_agent.as_deref() == Some(key) {
+        // Still named while another agent does not review.
+        out.push(match review.self_review {
+            SelfReview::OtherAgent => format!("{repo} (reviewer)"),
+            _ => format!("{repo} (reviewer in its settings)"),
+        });
     }
     if project.pr_review.agents.iter().any(|a| a == key) {
         out.push(format!("{repo} (reviews pull requests)"));
