@@ -1543,6 +1543,8 @@ fn by(user: &str, body: &str) -> Comment {
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn addresses_a_review_and_ignores_strangers() {
     let mut world = World::new(&DEFAULT).await;
+    // Requesting a review needs more than read access.
+    world.hub.grant("me/app", "bot").unwrap();
     let docs = json!({ "when": "address_review", "files": { "docs.txt": "docs\n" } });
     world.scenario(&json!({ "turns": [docs] }));
     let (number, ticket) = world.issue_to_pull_request().await;
@@ -1600,6 +1602,8 @@ async fn waits_in_its_session(world: &World, number: u64) {
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_usage_limit_in_a_review_waits_for_the_reset() {
     let mut world = World::new(&DEFAULT).await;
+    // Requesting a review needs more than read access.
+    world.hub.grant("me/app", "bot").unwrap();
     let limited = json!({ "when": "address_review", "limit": 12 });
     let docs = json!({ "when": "address_review", "files": { "docs.txt": "docs\n" } });
     world.scenario(&json!({ "turns": [limited, docs] }));
@@ -1819,6 +1823,65 @@ async fn wait_for_rerequest(world: &World, pr: u64, login: &str) {
             requested_reviewers(w, pr) == [login]
         })
         .await;
+}
+
+/// The warning about the account's rights in the last access check of the
+/// project, as its page shows it.
+async fn rights_warning(world: &World) -> Option<String> {
+    let (_, info) = api_json(world, "GET", "/api/info").await;
+    let checks = info["projects"][0]["access"]["checks"].as_array()?.clone();
+    let check = checks.iter().find(|c| c["id"] == "github:rights")?;
+    assert_eq!(check["status"], "warn", "{check}");
+    check["detail"].as_str().map(str::to_owned)
+}
+
+/// No label and no review request was sent, and no event on `ticket` says that
+/// one was skipped.
+async fn made_no_refused_call(world: &World, ticket: &Value) {
+    let refused = |r: &String| {
+        !r.starts_with("GET ") && (r.contains("/labels") || r.contains("/requested_reviewers"))
+    };
+    let requests = world.hub.requests();
+    assert!(!requests.iter().any(refused), "{requests:#?}");
+    let path = format!("/api/tickets/{}/events", ticket["id"]);
+    let events = api_json(world, "GET", &path).await.1.to_string();
+    assert!(events.contains("STATE"), "{events}");
+    assert!(!events.contains("_SKIPPED"), "{events}");
+}
+
+/// A bot that may only read the upstream works from its fork through a review
+/// round. It makes none of the calls that need more, says so once on the
+/// project, and makes them again once it is given the access.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_bot_that_may_only_read_skips_labels_and_review_requests() {
+    let mut world = World::new(&DEFAULT).await;
+    let answer = |summary| json!({ "when": "address_review", "summary": summary });
+    world.scenario(&json!({ "turns": [answer("First"), answer("Second")] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    review(&world, pr);
+    world.answered(pr).await;
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    made_no_refused_call(&world, &ticket).await;
+    let warning = rights_warning(&world).await.unwrap();
+    assert!(
+        warning.starts_with("bot has only read access to me/app"),
+        "{warning}"
+    );
+
+    world.hub.grant("me/app", "bot").unwrap();
+    let access = "/api/projects/me/app/access";
+    assert_eq!(api(&world, "POST", access, &json!({})).await, 200);
+    assert_eq!(rights_warning(&world).await, None);
+    let again = Comment {
+        state: Some("CHANGES_REQUESTED".to_owned()),
+        ..by("me", "And a test")
+    };
+    world.hub.add_review("me/app", pr, again).unwrap();
+    wait_for_rerequest(&world, pr, "me").await;
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    check_invariants(&world);
 }
 
 /// Both items got a reaction and a reply: the line comment in its thread,

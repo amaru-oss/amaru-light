@@ -417,17 +417,44 @@ pub struct Repository {
     pub url: String,
 }
 
+/// What the authenticated user may do with a repository it can see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rights {
+    /// The forge names none, as for a token that belongs to an app and not to
+    /// a user: only a call tells.
+    Unknown,
+    /// Read it, comment, react, and open a pull request from a fork.
+    Read,
+    /// Also label its issues and pull requests, and request reviews.
+    Triage,
+    /// Also push to it.
+    Write,
+}
+
+impl Rights {
+    /// Whether the account can push to the repository.
+    pub fn push(self) -> bool {
+        self == Self::Write
+    }
+
+    /// Whether the account is known not to be allowed to label items and to
+    /// request reviews.
+    pub fn below_triage(self) -> bool {
+        self == Self::Read
+    }
+}
+
 #[async_trait]
 pub trait Forge: Send + Sync {
     /// Whether the authenticated user can push to `repo`.
     async fn can_push(&self, repo: &str) -> Result<bool> {
-        Ok(self.repo_access(repo).await? == Some(true))
+        Ok(self.repo_access(repo).await?.is_some_and(Rights::push))
     }
     /// What the authenticated user may do with `repo`: `None` when it cannot
-    /// see it (it does not exist, or is private to it), else whether it can
-    /// push to it. The default sees every repository and pushes to all.
-    async fn repo_access(&self, _repo: &str) -> Result<Option<bool>> {
-        Ok(Some(true))
+    /// see it (it does not exist, or is private to it). The default sees
+    /// every repository and pushes to all.
+    async fn repo_access(&self, _repo: &str) -> Result<Option<Rights>> {
+        Ok(Some(Rights::Write))
     }
     /// Look a repository up; fails when the user cannot see it.
     async fn repository(&self, repo: &str) -> Result<Repository> {

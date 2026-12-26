@@ -580,6 +580,28 @@ async fn goes_on_when_the_rerequest_is_refused() {
     );
 }
 
+/// The kinds of the events that say a call was not made or failed.
+fn skips(fake: &Fake, id: i64) -> Vec<String> {
+    let events = fake.svc.store.events(id, 0).unwrap();
+    let kinds = events.into_iter().map(|e| e.kind);
+    kinds.filter(|k| k.ends_with("_SKIPPED")).collect()
+}
+
+#[tokio::test]
+async fn an_account_that_may_only_read_requests_no_review() {
+    let fake = Fake::new("").await;
+    fake.forge.state().pushable_repos = vec!["bot/app".into()];
+    // Would be recorded, were the call made.
+    fake.forge.state().request_review_error = Some("Not Found (HTTP 404)".into());
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.handled_feedback, ["line-7"]);
+    assert_eq!(skips(&fake, ticket.id), [""; 0]);
+}
+
 #[tokio::test]
 async fn never_rerequests_a_review_in_a_terminal_state() {
     // `answer_review` runs only on publish, so a ticket whose pull request
@@ -1191,6 +1213,67 @@ async fn works_without_permission_to_label_issues() {
     assert!(last.contains(&format!("amaru unblock {}", ticket.id)));
     let events = fake.svc.store.events(ticket.id, 0).unwrap();
     assert!(events.iter().any(|e| e.kind == "LABEL_SKIPPED"));
+}
+
+#[tokio::test]
+async fn an_account_that_may_only_read_labels_nothing() {
+    let fake = Fake::new("false").await;
+    fake.forge.state().pushable_repos = vec!["bot/app".into()];
+    // Would be recorded, were the call made.
+    fake.forge.state().denied.labels = true;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert!(ticket.labels.is_empty());
+    assert_eq!(skips(&fake, ticket.id), [""; 0]);
+    let forge = fake.forge.state();
+    let (_, last) = forge.comments.last().unwrap();
+    assert!(last.contains(&format!("amaru unblock {}", ticket.id)));
+    assert_eq!(forge.access_waits, 1, "learned once");
+}
+
+#[tokio::test]
+async fn an_account_with_triage_access_labels() {
+    let fake = Fake::new("false").await;
+    fake.forge.state().pushable_repos = vec!["bot/app".into()];
+    fake.forge.state().triage_repos = vec!["me/app".into()];
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let both = [super::WORKING_LABEL, super::BLOCKED_LABEL];
+    assert_eq!(ticket.labels, both);
+}
+
+/// When GitHub cannot say what the account may do, the call is made and its
+/// failure recorded, as is one on a repository it may label.
+#[tokio::test]
+async fn a_label_that_fails_for_another_reason_is_recorded() {
+    let fake = Fake::new("").await;
+    fake.forge.state().denied.labels = true;
+    let mut ticket = fake.claim(1).await;
+    fake.forge.state().can_push_error = Some("HTTP 502: bad gateway".into());
+    assert!(!super::try_label(&fake.svc, &mut ticket, "x").await);
+    assert_eq!(skips(&fake, ticket.id), ["LABEL_SKIPPED"]);
+    fake.forge.state().can_push_error = None;
+    assert!(!super::try_label(&fake.svc, &mut ticket, "x").await);
+    assert_eq!(skips(&fake, ticket.id).len(), 2);
+    // That failure may come from access taken away: it is learned again.
+    fake.forge.state().pushable_repos = vec!["bot/app".into()];
+    assert!(!super::try_label(&fake.svc, &mut ticket, "x").await);
+    assert_eq!(skips(&fake, ticket.id).len(), 2);
+}
+
+/// Issues of another repository are labelled there, and Jira's not at all:
+/// what the account may do on the project's own repository says nothing.
+#[tokio::test]
+async fn the_rights_that_count_are_those_on_the_labelled_repository() {
+    let fake = Fake::with_project("", "tickets_from: org/lib\n").await;
+    let ticket = fake.claim(1).await;
+    fake.forge.state().pushable_repos = vec!["org/lib".into()];
+    assert!(!fake.svc.cannot_label(&ticket).await);
+    assert!(fake.svc.below_triage("me/app").await);
+    let jira = "jira: {url: 'https://jira.example.org', project: APP}\n";
+    let fake = Fake::with_project("", jira).await;
+    let ticket = fake.claim(1).await;
+    fake.forge.state().pushable_repos = vec!["bot/app".into()];
+    assert!(!fake.svc.cannot_label(&ticket).await);
 }
 
 #[tokio::test]

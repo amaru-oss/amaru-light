@@ -29,7 +29,7 @@ export type StepId = (typeof STEPS)[number]['id']
 function stepOf(check: SetupCheck): StepId | null {
   if (check.id === 'github' || check.id === 'bot') return 'github'
   if (check.id === 'runtimes' || check.id.startsWith('runtime:')) return 'runtime'
-  if (check.id === 'projects' || check.id.startsWith('jira:')) return 'project'
+  if (check.id === 'projects' || /^(jira|access):/.test(check.id)) return 'project'
   if (check.id === 'guard') return 'policy'
   return null
 }

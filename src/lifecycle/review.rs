@@ -1160,9 +1160,10 @@ impl Job<'_> {
     /// Re-request a review from each person whose review feedback the agent
     /// addressed in this round, so the pull request comes back into their
     /// review queue. Best-effort, like `acknowledge` and `resolve_thread`: a
-    /// token that cannot request reviewers (no write or triage access, as on a
-    /// babysat fork) logs a line and records `REVIEW_REREQUEST_SKIPPED`, and
-    /// the ticket goes on. One call per round, only when there is a login.
+    /// refused or failed request logs a line and records
+    /// `REVIEW_REREQUEST_SKIPPED`, and the ticket goes on. Requesting needs
+    /// triage access: an account known to lack it makes no call, since the
+    /// project's access check says so, once (`access::check`). One call per round, only when there is a login.
     async fn rerequest(&self, pr: &PullRequest, round: &ReviewRound) {
         let bot = self.svc.settings.daemon.bot_login.as_deref();
         let logins = rerequest_logins(round, bot, &pr.author);
@@ -1170,6 +1171,9 @@ impl Job<'_> {
             return;
         }
         let repo = &self.ticket.repo;
+        if self.svc.below_triage(repo).await {
+            return;
+        }
         match self
             .svc
             .forge
@@ -1178,6 +1182,7 @@ impl Job<'_> {
         {
             Ok(()) => self.note_event("REVIEW_REREQUESTED", &json!({ "reviewers": logins })),
             Err(e) => {
+                self.svc.rights.doubt(repo);
                 let error = format!("{e:#}");
                 self.log(&format!("cannot re-request a review: {error}"));
                 self.note_event(

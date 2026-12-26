@@ -228,6 +228,8 @@ case "$*" in
   "api repos/org-bot/app") [ -f "$dir/created-org" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }; printf "$fork" org-bot/app ;;
   "api repos/bot/other") echo '{"full_name":"bot/other","fork":true,"parent":{"full_name":"else/app"}}' ;;
   "api repos/bot/plain") echo '{"full_name":"bot/plain","fork":false}' ;;
+  "api repos/org/readable") echo '{"full_name":"org/readable","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":true}}' ;;
+  "api repos/org/triaged") echo '{"full_name":"org/triaged","permissions":{"admin":false,"maintain":false,"push":false,"triage":true,"pull":true}}' ;;
   "api repos/org/writable") echo '{"full_name":"org/writable","permissions":{"push":true}}' ;;
   "api repos/bot/taken") echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
   "api repos/bot/down") echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
@@ -266,8 +268,18 @@ async fn tells_what_the_token_may_do_with_a_repository_and_who_it_is() {
     let dir = tempfile::tempdir().unwrap();
     let gh = forks(dir.path());
     assert_eq!(gh.repo_access("bot/taken").await.unwrap(), None);
-    assert_eq!(gh.repo_access("bot/plain").await.unwrap(), Some(false));
-    assert_eq!(gh.repo_access("org/writable").await.unwrap(), Some(true));
+    // No permissions listed: only a call tells.
+    let unknown = gh.repo_access("bot/plain").await.unwrap();
+    assert_eq!(unknown, Some(Rights::Unknown));
+    assert!(!Rights::Unknown.push() && !Rights::Unknown.below_triage());
+    let read = gh.repo_access("org/readable").await.unwrap();
+    assert_eq!(read, Some(Rights::Read));
+    let triage = gh.repo_access("org/triaged").await.unwrap();
+    assert_eq!(triage, Some(Rights::Triage));
+    assert_eq!(
+        gh.repo_access("org/writable").await.unwrap(),
+        Some(Rights::Write)
+    );
     assert!(gh.can_push("org/writable").await.unwrap());
     let error = gh.repo_access("bot/down").await.unwrap_err();
     assert!(format!("{error:#}").contains("HTTP 502"), "{error:#}");

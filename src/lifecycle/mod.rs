@@ -27,6 +27,7 @@ mod steps;
 mod turn;
 
 use crate::{
+    access::KnownRights,
     db::{AgentScope, Conflict, Note, Store, now},
     forge::{Forge, ForkError, Target, TicketSource},
     login::SignIns,
@@ -88,6 +89,8 @@ pub struct Services {
     pub classifier: Option<Arc<crate::guard::Loaded>>,
     /// Whether each agent is signed in, as the scheduler last checked.
     pub sign_ins: Arc<SignIns>,
+    /// What the account may do on each repository, as last learned.
+    pub rights: Arc<KnownRights>,
     /// Ticket ids whose error backoff should be cleared by the scheduler.
     pub retries: Arc<Mutex<HashSet<i64>>>,
     /// The tickets a usage limit stopped, by id.
@@ -1063,13 +1066,18 @@ fn block_comment(
 /// Take a label off the ticket's issue, after the ticket's new state is
 /// decided. A failure (a bot without triage rights, GitHub down) is logged:
 /// failing the job then would act on a ticket that has already moved on,
-/// and the label only tells people what Amaru is doing.
+/// and the label only tells people what Amaru is doing. Not tried when the
+/// account is known not to be allowed to label.
 pub async fn try_unlabel(svc: &Services, ticket: &Ticket, label: &str) {
+    if svc.cannot_label(ticket).await {
+        return;
+    }
     if let Err(e) = svc
         .items(ticket)
         .remove_label(&ticket.repo, ticket.number, label)
         .await
     {
+        svc.doubt_label_rights(ticket);
         crate::scheduler::log(&format!(
             "{}: cannot remove the {label} label: {e:#}",
             ticket.reference()
@@ -1080,10 +1088,14 @@ pub async fn try_unlabel(svc: &Services, ticket: &Ticket, label: &str) {
 /// Add a label to the ticket's issue and remember it; true when it is on the
 /// issue.
 ///
-/// Labelling needs write access to the repository, which a bot that
-/// contributes through a fork often lacks. Without it the ticket goes on and
-/// the failure is logged and recorded as an event.
+/// Labelling needs triage access to the repository, which a bot that
+/// contributes through a fork often lacks. Known to lack it, it makes no
+/// call: the project's access check says so, once (`access::check`). Any
+/// other failure is logged and recorded as an event, and the ticket goes on.
 pub async fn try_label(svc: &Services, ticket: &mut Ticket, label: &str) -> bool {
+    if svc.cannot_label(ticket).await {
+        return false;
+    }
     match svc
         .items(ticket)
         .add_label(&ticket.repo, ticket.number, label)
@@ -1096,20 +1108,23 @@ pub async fn try_label(svc: &Services, ticket: &mut Ticket, label: &str) -> bool
             true
         }
         Err(e) => {
-            let error = format!("{e:#}");
-            crate::scheduler::log(&format!(
-                "{}: cannot add the {label} label: {error}",
-                ticket.reference()
-            ));
-            let payload = json!({ "label": label, "error": error });
-            // Losing this event only loses the note; the ticket goes on.
-            crate::scheduler::log_err(
-                svc.store.event(ticket.id, "LABEL_SKIPPED", &payload),
-                &format!("{}: cannot record LABEL_SKIPPED", ticket.reference()),
-            );
+            svc.doubt_label_rights(ticket);
+            note_label_skipped(svc, ticket, label, &format!("{e:#}"));
             false
         }
     }
+}
+
+/// Log and record that `label` could not be added.
+fn note_label_skipped(svc: &Services, ticket: &Ticket, label: &str, error: &str) {
+    let item = ticket.reference();
+    crate::scheduler::log(&format!("{item}: cannot add the {label} label: {error}"));
+    let payload = json!({ "label": label, "error": error });
+    // Losing this event only loses the note; the ticket goes on.
+    crate::scheduler::log_err(
+        svc.store.event(ticket.id, "LABEL_SKIPPED", &payload),
+        &format!("{item}: cannot record LABEL_SKIPPED"),
+    );
 }
 
 /// Resume a blocked ticket where it stopped, with fresh fix budgets.

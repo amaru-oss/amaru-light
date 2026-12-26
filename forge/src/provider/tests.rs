@@ -16,6 +16,7 @@ fn a_projects_own_issues() {
     assert_eq!(own.kind(), Kind::GitHub);
     assert_eq!(own.issue(7), IssueRef::GitHub(7));
     assert_eq!(own.elsewhere(), None);
+    assert_eq!(own.labels_in("org/app"), Some("org/app"));
     assert_eq!(own.parse("APP-7"), None);
     assert!(own.reads_answers());
     assert_eq!(own.account(), None);
@@ -31,6 +32,7 @@ fn the_issues_of_another_repository() {
     };
     assert_eq!(external.issue(7), issue);
     assert_eq!(external.elsewhere(), Some("Org/Lib"));
+    assert_eq!(external.labels_in("org/app"), Some("Org/Lib"));
     assert_eq!(external.parse("Org/Lib#7"), None);
     assert!(external.reads_answers());
     assert_eq!(external.account(), None);
@@ -43,6 +45,7 @@ fn the_issues_of_a_jira_project() {
     assert_eq!(jira.kind(), Kind::Jira);
     assert_eq!(jira.issue(7), IssueRef::Jira("APP-7".into()));
     assert_eq!(jira.elsewhere(), Some("Jira"));
+    assert_eq!(jira.labels_in("org/app"), None);
     assert_eq!(jira.parse("app-7"), Some(7));
     assert_eq!(jira.parse("KAFKA-7"), None);
     let page = "https://jira.example.org/browse/APP-7";

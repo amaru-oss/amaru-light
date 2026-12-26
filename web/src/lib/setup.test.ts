@@ -39,6 +39,7 @@ describe('setup steps', () => {
     expect(stepDone('project', [check('git', 'ok')])).toBe(false)
     expect(stepFails('runtime', [check('runtime:claude', 'fail')])).toBe(true)
     expect(stepFails('github', [check('runtime:claude', 'fail')])).toBe(false)
+    expect(stepFails('project', [check('access:me/app', 'fail')])).toBe(true)
   })
 })
 

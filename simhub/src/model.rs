@@ -254,7 +254,7 @@ pub fn repo_json(state: &State, repo: &Repo, login: &str) -> Value {
         "owner": { "login": repo.owner() },
         "fork": repo.parent.is_some(),
         "default_branch": "main",
-        "permissions": { "pull": true, "push": repo.can_push(login), "admin": repo.owner().eq_ignore_ascii_case(login) },
+        "permissions": { "pull": true, "triage": repo.can_push(login), "push": repo.can_push(login), "admin": repo.owner().eq_ignore_ascii_case(login) },
     });
     if let Some(parent) = repo.parent.as_deref().and_then(|p| state.repo(p)) {
         let source = parent

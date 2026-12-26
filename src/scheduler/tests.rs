@@ -250,6 +250,137 @@ async fn a_blocked_ticket_without_its_label_waits_for_unblock() {
     assert_eq!(ticket.state, State::Checking);
 }
 
+/// The access of every project is checked at the start and not on every poll,
+/// and a blocked ticket gets its label once the account may give it.
+#[tokio::test]
+async fn learns_what_the_account_may_do_beside_the_polls() {
+    let fake = Fake::new("false").await;
+    fake.forge.state().pushable_repos = vec!["bot/app".into()];
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let report = || {
+        let svc = scheduler.svc();
+        scheduler.live.access(&svc, &svc.settings.projects[0])
+    };
+    let warned = |r: &crate::access::AccessReport| r.checks.iter().any(|c| c.id == "github:rights");
+    settle(&scheduler).await;
+    drop(scheduler.checking_access.lock().await);
+    let first = report().unwrap();
+    assert!(warned(&first), "{first:?}");
+    let asked = fake.forge.state().access_waits;
+    settle(&scheduler).await;
+    drop(scheduler.checking_access.lock().await);
+    assert_eq!(fake.forge.state().access_waits, asked);
+    assert!(fake.forge.state().labels.is_empty());
+    // The account got the access, and a person tests the connection.
+    fake.forge.state().pushable_repos.clear();
+    scheduler.live.forget_access("me/app");
+    scheduler.live.check_due_access().await;
+    assert!(!warned(&report().unwrap()));
+    settle(&scheduler).await;
+    let label = crate::lifecycle::BLOCKED_LABEL.to_owned();
+    assert_eq!(fake.forge.state().labels, [(1, label)]);
+}
+
+/// Access taken away after the last check shows on the next poll, once a call
+/// it allowed fails.
+#[tokio::test]
+async fn a_refused_call_has_the_access_checked_again() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    scheduler.live.check_due_access().await;
+    let asked = fake.forge.state().access_waits;
+    fake.forge.state().pushable_repos = vec!["bot/app".into()];
+    scheduler.live.check_due_access().await;
+    assert_eq!(fake.forge.state().access_waits, asked, "nothing is due");
+    fake.forge.state().denied.labels = true;
+    let mut ticket = fake.claim(1).await;
+    let svc = scheduler.svc();
+    assert!(!crate::lifecycle::try_label(&svc, &mut ticket, "x").await);
+    scheduler.live.check_due_access().await;
+    let report = scheduler.live.access(&svc, &svc.settings.projects[0]);
+    let checks = report.unwrap().checks;
+    assert!(checks.iter().any(|c| c.id == "github:rights"), "{checks:?}");
+    let asked = fake.forge.state().access_waits;
+    scheduler.live.check_due_access().await;
+    assert_eq!(fake.forge.state().access_waits, asked, "checked once");
+}
+
+/// So does a label that cannot be taken off.
+#[tokio::test]
+async fn a_label_that_stays_on_has_the_access_checked_again() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    scheduler.live.check_due_access().await;
+    let asked = fake.forge.state().access_waits;
+    fake.forge.state().remove_label_error = Some("HTTP 403".into());
+    let ticket = fake.claim(1).await;
+    crate::lifecycle::try_unlabel(&scheduler.svc(), &ticket, "x").await;
+    scheduler.live.check_due_access().await;
+    assert!(fake.forge.state().access_waits > asked);
+}
+
+/// Two projects, me/app and me/web, with their issues in org/lib.
+async fn sharing_issues() -> (Fake, Arc<Scheduler>) {
+    let fake = Fake::with_project("", "tickets_from: org/lib\n").await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    save_second(&scheduler, "a");
+    (fake, scheduler)
+}
+
+/// Save the second project, me/web, with the intake label `label`.
+fn save_second(scheduler: &Arc<Scheduler>, label: &str) {
+    let project = serde_json::json!({
+        "repo": "me/web", "tickets_from": "org/lib", "agent": "claude",
+        "intake": { "labels": [label] },
+    });
+    let project = serde_json::from_value(project).unwrap();
+    scheduler.svc().store.save_project(&project).unwrap();
+    scheduler.live.reload().unwrap();
+}
+
+/// The projects with a report, and whether it has the warning on rights.
+fn warned(scheduler: &Arc<Scheduler>) -> Vec<(String, bool)> {
+    let svc = scheduler.svc();
+    let report = |p| scheduler.live.access(&svc, p);
+    let warns = |r: crate::access::AccessReport| r.checks.iter().any(|c| c.id == "github:rights");
+    let projects = svc.settings.projects.iter();
+    projects
+        .filter_map(|p| Some((p.repo.clone(), warns(report(p)?))))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_refused_call_has_every_project_on_the_repository_checked_again() {
+    let (fake, scheduler) = sharing_issues().await;
+    scheduler.live.check_due_access().await;
+    let both = |warns| vec![("me/app".to_owned(), warns), ("me/web".to_owned(), warns)];
+    assert_eq!(warned(&scheduler), both(false));
+    fake.forge.state().pushable_repos = vec!["me/app".into(), "me/web".into()];
+    fake.forge.state().denied.labels = true;
+    let mut ticket = fake.claim(1).await;
+    assert!(!crate::lifecycle::try_label(&scheduler.svc(), &mut ticket, "x").await);
+    scheduler.live.check_due_access().await;
+    assert_eq!(warned(&scheduler), both(true));
+}
+
+/// Settings that change during a round count for the projects it has not
+/// checked yet, as does a new secret.
+#[tokio::test]
+async fn a_round_of_access_checks_follows_a_change() {
+    let (fake, scheduler) = sharing_issues().await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    fake.forge.state().access_gate = Some(Arc::clone(&gate));
+    let live = Arc::clone(&scheduler.live);
+    let round = tokio::spawn(async move { live.check_due_access().await });
+    eventually(|| fake.forge.state().access_waits == 1).await;
+    save_second(&scheduler, "b");
+    gate.add_permits(100);
+    round.await.unwrap();
+    let repos: Vec<_> = warned(&scheduler).into_iter().map(|(r, _)| r).collect();
+    assert_eq!(repos, ["me/app", "me/web"]);
+}
+
 /// The daemon stopped after it labelled the issue and before it saved that:
 /// taking the label off lets the ticket go on as ever.
 #[tokio::test]
