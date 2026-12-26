@@ -2583,28 +2583,40 @@ async fn resumes_the_session_of_a_turn_that_a_crash_cut_off() {
     check_invariants(&world);
 }
 
+/// A socket that is bound but does not listen: it refuses connections and keeps
+/// its port, so that no other scenario can take it. Port 0 picks a free one.
+fn hold(port: u16) -> tokio::net::TcpSocket {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(true).unwrap();
+    socket.bind(([127, 0, 0, 1], port).into()).unwrap();
+    socket
+}
+
 /// Passes connections on to simhub until `cut`, after which its port refuses
 /// them, as an unreachable GitHub does.
 struct Link {
     port: u16,
     hub: String,
+    /// Keeps the port while no connection gets through.
+    held: Option<tokio::net::TcpSocket>,
     open: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Link {
-    async fn new(hub: &Simhub) -> Self {
+    fn new(hub: &Simhub) -> Self {
+        let held = hold(0);
         let mut link = Self {
-            port: free_port(),
+            port: held.local_addr().unwrap().port(),
             hub: hub.proxy().trim_start_matches("http://").to_owned(),
+            held: Some(held),
             open: None,
         };
-        link.join().await;
+        link.join();
         link
     }
 
-    async fn join(&mut self) {
-        let address = ("127.0.0.1", self.port);
-        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+    fn join(&mut self) {
+        let listener = self.held.take().unwrap().listen(1024).unwrap();
         let hub = self.hub.clone();
         self.open = Some(tokio::spawn(async move {
             while let Ok((mut from, _)) = listener.accept().await {
@@ -2620,8 +2632,9 @@ impl Link {
     async fn cut(&mut self) {
         let open = self.open.take().unwrap();
         open.abort();
-        // Only once the task has ended is its port closed.
+        // Only once the task has ended is its port free to hold again.
         let _ = open.await;
+        self.held = Some(hold(self.port));
     }
 }
 
@@ -2633,7 +2646,7 @@ async fn goes_on_by_itself_after_a_network_outage() {
         ..DEFAULT
     };
     let mut world = World::new(&setup).await;
-    let mut link = Link::new(&world.hub).await;
+    let mut link = Link::new(&world.hub);
     let number = world
         .hub
         .open_issue("me/app", issue("Add a feature", &["amaru"]))
@@ -2650,7 +2663,7 @@ async fn goes_on_by_itself_after_a_network_outage() {
         })
         .await;
     assert!(world.hub.pulls("me/app").is_empty());
-    link.join().await;
+    link.join();
 
     // Nobody unblocks or retries it.
     let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
