@@ -1,19 +1,34 @@
 //! Whether the daemon can reach what one project needs: its GitHub
-//! repository, the repository it pushes to, the account `gh` acts as, and
-//! its Jira project.
+//! repository, the repository it pushes to, the account `gh` acts as and what
+//! that account may do, and its Jira project.
 //!
-//! The web page runs it after a project is saved and when a person clicks
-//! "Test connection", never per turn: it costs one to three `gh` calls (one
-//! more for a fork, one more when `bot_login` is set), plus one Jira call
-//! for a Jira project. It goes through the services' forge and trackers, so
+//! The scheduler runs it once a project has no report (the daemon started, or
+//! its settings changed) and again after some hours; the web page runs it
+//! after a project is saved and when a person clicks "Test connection". Never
+//! per turn: it costs one to four `gh` calls (the repository, the fork, the
+//! `tickets_from` repository, and who the account is), plus one Jira call for a
+//! Jira project. It goes through the services' forge and trackers, so
 //! it signs in exactly as the daemon does when it claims a ticket.
+
+mod rights;
+
+pub use rights::KnownRights;
+pub(crate) use rights::uses_any;
 
 use crate::{
     diagnostics::{Check, Status},
+    forge::{Forge, Rights},
     lifecycle::Services,
     settings::ProjectSettings,
 };
 use serde::Serialize;
+use std::time::{Duration, Instant};
+
+/// How long a report stands before the scheduler checks again.
+const RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
+/// The same for a report with a failed check, which may only be GitHub or
+/// Jira being down.
+const RECHECK_FAILED: Duration = Duration::from_secs(15 * 60);
 
 /// The last access check of a project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -71,6 +86,19 @@ struct Kept {
     seq: u64,
     of: String,
     report: Option<AccessReport>,
+    at: Instant,
+}
+
+impl Kept {
+    /// Whether its report is too old to stand at `now`.
+    fn stale(&self, now: Instant) -> bool {
+        let failed = self
+            .report
+            .as_ref()
+            .is_none_or(|r| !crate::diagnostics::ready(&r.checks));
+        let stands = if failed { RECHECK_FAILED } else { RECHECK };
+        now.saturating_duration_since(self.at) >= stands
+    }
 }
 
 impl Reports {
@@ -103,6 +131,7 @@ impl Reports {
             seq: started.seq,
             of: started.of,
             report: Some(report),
+            at: Instant::now(),
         };
         self.by_repo.insert(repo, kept);
         true
@@ -114,6 +143,14 @@ impl Reports {
         (kept.of == now).then(|| kept.report.clone()).flatten()
     }
 
+    /// Whether `repo`, whose settings are `now`, needs a check at `at`: it
+    /// has no report of them, or an old one.
+    pub fn due(&self, repo: &str, now: &str, at: Instant) -> bool {
+        self.by_repo
+            .get(&repo.to_lowercase())
+            .is_none_or(|kept| kept.of != now || kept.stale(at))
+    }
+
     /// Drop the report of `repo`, and the result of every check of it that
     /// is still running: its settings changed, or it was removed.
     pub fn forget(&mut self, repo: &str) {
@@ -122,6 +159,7 @@ impl Reports {
             seq: self.next,
             of: String::new(),
             report: None,
+            at: Instant::now(),
         };
         self.by_repo.insert(repo.to_lowercase(), kept);
     }
@@ -139,38 +177,100 @@ fn error_text(e: &anyhow::Error) -> String {
     format!("{e:#}")
 }
 
+/// What `forge` answered about the account's rights on a repository.
+type Access = anyhow::Result<Option<Rights>>;
+
 async fn github(svc: &Services, project: &ProjectSettings) -> Vec<Check> {
     let forge = svc.forge.as_ref();
-    let upstream = forge.repo_access(&project.repo).await;
-    let mut checks = vec![repo_check(&project.repo, &upstream)];
+    let bot = svc.settings.daemon.bot_login.as_deref();
+    let upstream = learn(svc, &project.repo).await;
+    let own = known(&upstream);
+    let mut checks = vec![repo_check("github:repo", &project.repo, &upstream)];
     let push = match (&project.fork, upstream) {
-        (None, Ok(Some(push))) => Some(push_check(&project.repo, Ok(Some(push)), false)),
+        (None, Ok(Some(rights))) => Some(push_check(&project.repo, Ok(Some(rights)), false)),
         (None, _) => None,
         (Some(fork), _) => Some(push_check(fork, forge.repo_access(fork).await, true)),
     };
     checks.extend(push);
-    if let Some(bot) = svc.settings.daemon.bot_login.as_deref() {
-        checks.push(bot_check(bot, forge.login().await));
+    let mut account = bot.map(str::to_owned);
+    if let Some(bot) = bot {
+        let login = forge.login().await;
+        // The rights are those of the account `gh` acts as.
+        if let Ok(login) = &login {
+            account = Some(login.clone());
+        }
+        checks.push(bot_check(bot, login));
     }
+    let mut issues = None;
+    if let Some(repo) = rights::issues_elsewhere(project) {
+        let access = learn(svc, &repo).await;
+        issues = known(&access);
+        checks.push(repo_check("github:issues", &repo, &access));
+    }
+    checks.extend(rights::warning(forge, project, account, own, issues).await);
     checks
 }
 
-/// Whether `gh` can read the project's repository.
-fn repo_check(repo: &str, access: &anyhow::Result<Option<bool>>) -> Check {
-    let label = "GitHub repository";
+/// Look up what the account may do on `repo`, and keep it for the calls that
+/// need more than read access.
+async fn learn(svc: &Services, repo: &str) -> Access {
+    let access = svc.forge.repo_access(repo).await;
+    if let Ok(Some(rights)) = access {
+        svc.rights.learn(repo, rights);
+    }
+    access
+}
+
+/// The rights in an answer; `None` when it gives none.
+fn known(access: &Access) -> Option<Rights> {
+    access.as_ref().ok().copied().flatten()
+}
+
+/// The warning about what the account may not do on `project`'s repositories,
+/// or why that cannot be told: what `amaru doctor` says of a project. It names
+/// `account`, or the one `forge` acts as.
+pub async fn rights_of(
+    forge: &dyn Forge,
+    project: &ProjectSettings,
+    account: Option<String>,
+) -> Vec<Check> {
+    let mut answers = vec![(project.repo.clone(), forge.repo_access(&project.repo).await)];
+    if let Some(repo) = rights::issues_elsewhere(project) {
+        let access = forge.repo_access(&repo).await;
+        answers.push((repo, access));
+    }
+    let upstream = answers.first().and_then(|(_, a)| known(a));
+    let issues = answers.get(1).and_then(|(_, a)| known(a));
+    let mut checks: Vec<Check> = answers
+        .iter()
+        .map(|(repo, access)| repo_check("github:repo", repo, access))
+        .filter(|check| check.status != Status::Ok)
+        .collect();
+    checks.extend(rights::warning(forge, project, account, upstream, issues).await);
+    checks
+}
+
+/// Whether `gh` can read `repo`: the project's own (`github:repo`), or the one
+/// its issues are in (`github:issues`).
+fn repo_check(id: &str, repo: &str, access: &Access) -> Check {
+    let label = if id == "github:issues" {
+        "Issue repository"
+    } else {
+        "GitHub repository"
+    };
     match access {
-        Ok(Some(_)) => Check::new("github:repo", label, Status::Ok, repo),
+        Ok(Some(_)) => Check::new(id, label, Status::Ok, repo),
         Ok(None) => {
             let detail = format!("{repo} not found, or the GitHub token cannot see it");
-            Check::new("github:repo", label, Status::Fail, &detail)
+            Check::new(id, label, Status::Fail, &detail)
         }
-        Err(e) => Check::new("github:repo", label, Status::Fail, &error_text(e)),
+        Err(e) => Check::new(id, label, Status::Fail, &error_text(e)),
     }
 }
 
 /// Whether the bot can push to `to`: the fork, or the repository itself.
-fn push_check(to: &str, access: anyhow::Result<Option<bool>>, fork: bool) -> Check {
-    let (status, detail) = match access {
+fn push_check(to: &str, access: Access, fork: bool) -> Check {
+    let (status, detail) = match access.map(|found| found.map(Rights::push)) {
         Ok(Some(true)) => (Status::Ok, format!("can push to {to}")),
         Ok(Some(false)) if fork => (Status::Fail, format!("cannot push to the fork {to}")),
         Ok(Some(false)) => (
@@ -318,6 +418,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_access_gives_one_warning_until_more_is_granted() {
+        let fake = Fake::new("").await;
+        fake.forge.state().pushable_repos = vec!["bot/app".into()];
+        fake.forge.state().login = Some("bot".into());
+        let forked = "repo: org/app\nfork: bot/app\nagent: claude\n";
+        let report = check(&fake.svc, &project(forked)).await;
+        assert_eq!(status(&report, "github:push"), Some(Status::Ok));
+        assert_eq!(status(&report, "github:rights"), Some(Status::Warn));
+        let text = detail(&report, "github:rights");
+        assert!(
+            text.starts_with(
+                "bot has only read access to org/app, so Amaru adds no labels and does not ask"
+            ),
+            "{text}"
+        );
+        // `amaru doctor` says the same.
+        let forge = fake.svc.forge.as_ref();
+        let doctor = rights_of(forge, &project(forked), None).await;
+        assert_eq!(doctor.len(), 1);
+        assert_eq!(doctor[0].detail, text);
+        // Triage access is enough.
+        fake.forge.state().triage_repos = vec!["org/app".into()];
+        let report = check(&fake.svc, &project(forked)).await;
+        assert_eq!(status(&report, "github:rights"), None);
+        assert!(!fake.svc.below_triage("Org/App").await, "learned again");
+    }
+
+    /// It names only what the project's settings have Amaru do.
+    #[tokio::test]
+    async fn the_warning_names_only_what_the_project_uses() {
+        let fake = Fake::new("").await;
+        fake.forge.state().pushable_repos = vec!["bot/app".into()];
+        let forked = "repo: org/app\nfork: bot/app\nagent: claude\n";
+        let quiet = format!("{forked}review: {{rerequest: false}}\n");
+        let report = check(&fake.svc, &project(&quiet)).await;
+        assert!(detail(&report, "github:rights").contains("adds no labels there"));
+        // Jira's issues are not on GitHub: only review requests are missing.
+        let jira = JIRA.replace("agent:", "fork: bot/app\nagent:");
+        let report = check(&fake.svc, &project(&jira)).await;
+        let only = "Amaru does not ask reviewers to look again there: grant it triage access";
+        assert!(detail(&report, "github:rights").ends_with(only));
+        let report = check(
+            &fake.svc,
+            &project(&format!("{jira}review: {{respond: false}}\n")),
+        )
+        .await;
+        assert_eq!(status(&report, "github:rights"), None);
+        // The labels it names are the ones it uses.
+        for label in [
+            crate::lifecycle::WORKING_LABEL,
+            crate::lifecycle::BLOCKED_LABEL,
+        ] {
+            let report = check(&fake.svc, &project(forked)).await;
+            assert!(detail(&report, "github:rights").contains(label));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_repository_of_the_issues_is_checked_too() {
+        let fake = Fake::new("").await;
+        fake.forge.state().pushable_repos = vec!["org/app".into()];
+        let from = project("repo: org/app\nagent: claude\ntickets_from: org/lib\n");
+        let report = check(&fake.svc, &from).await;
+        assert_eq!(status(&report, "github:issues"), Some(Status::Ok));
+        let text = detail(&report, "github:rights");
+        assert!(text.contains("read access to org/lib, so Amaru adds no labels there"));
+        fake.forge.state().unreadable_repos = vec!["org/lib".into()];
+        let report = check(&fake.svc, &from).await;
+        assert_eq!(status(&report, "github:issues"), Some(Status::Fail));
+        assert_eq!(status(&report, "github:rights"), None);
+        let doctor = rights_of(fake.svc.forge.as_ref(), &from, None).await;
+        assert_eq!(doctor.len(), 1);
+        assert!(doctor[0].detail.starts_with("org/lib not found"));
+    }
+
+    #[tokio::test]
     async fn a_bot_login_mismatch_warns() {
         let fake = Fake::new("").await;
         let mut svc = Services::clone(&fake.svc);
@@ -329,6 +505,12 @@ mod tests {
         let report = check(&svc, &plain).await;
         assert_eq!(status(&report, "github:bot"), Some(Status::Warn));
         assert!(detail(&report, "github:bot").contains("gh acts as someone"));
+        // The account is asked once, also when a warning names it.
+        let asked = fake.forge.state().login_calls;
+        fake.forge.state().pushable_repos = vec!["bot/app".into()];
+        let report = check(&svc, &plain).await;
+        assert!(detail(&report, "github:rights").starts_with("someone has only read"));
+        assert_eq!(fake.forge.state().login_calls, asked + 1);
         fake.forge.state().login = Some("Amaru-Bot".into());
         let report = check(&svc, &plain).await;
         assert_eq!(status(&report, "github:bot"), Some(Status::Ok));
@@ -375,6 +557,28 @@ mod tests {
             checked_at: at.into(),
             checks: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_check_is_due_without_a_report_and_sooner_after_a_failure() {
+        let mut reports = Reports::default();
+        let start = Instant::now();
+        assert!(reports.due("org/app", "v1", start));
+        let first = reports.start("v1".into());
+        assert!(reports.finish("org/App", first, Some("v1"), report("ok")));
+        let after = Instant::now();
+        assert!(!reports.due("org/app", "v1", after));
+        assert!(reports.due("org/app", "v2", after), "other settings");
+        assert!(!reports.due("org/app", "v1", start + RECHECK_FAILED));
+        assert!(reports.due("org/app", "v1", after + RECHECK));
+        let mut failed = report("failed");
+        failed.checks = vec![Check::new("github:repo", "x", Status::Fail, "HTTP 502")];
+        let second = reports.start("v1".into());
+        assert!(reports.finish("org/app", second, Some("v1"), failed));
+        assert!(!reports.due("org/app", "v1", start));
+        assert!(reports.due("org/app", "v1", Instant::now() + RECHECK_FAILED));
+        reports.forget("org/app");
+        assert!(reports.due("org/app", "v1", start));
     }
 
     #[test]

@@ -67,6 +67,8 @@ pub struct Scheduler {
     retry_pauses: Vec<Duration>,
     intake: Intake,
     wake_ids: Mutex<Vec<i64>>,
+    /// Held while the projects' access is checked, one round at a time.
+    checking_access: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for Scheduler {
@@ -110,6 +112,7 @@ impl Scheduler {
             retry_pauses: RETRY_PAUSES.to_vec(),
             intake,
             wake_ids: Mutex::default(),
+            checking_access: Arc::default(),
         }
     }
 
@@ -209,6 +212,7 @@ impl Scheduler {
     pub async fn tick(self: &Arc<Self>) -> Result<()> {
         self.resize();
         self.stop_cancelled();
+        self.check_access();
         let result = self.poll().await;
         // Even when GitHub cannot be reached, the disk is freed.
         if let Err(e) = self.sweep().await {
@@ -223,6 +227,19 @@ impl Scheduler {
             log(&format!("integration branch cleanup failed: {e:#}"));
         }
         result
+    }
+
+    /// Check, beside the poll, the access of each project whose last check is
+    /// missing or old: with GitHub or Jira down it takes a while.
+    fn check_access(&self) {
+        let Ok(turn) = Arc::clone(&self.checking_access).try_lock_owned() else {
+            return;
+        };
+        let live = Arc::clone(&self.live);
+        tokio::spawn(async move {
+            live.check_due_access().await;
+            drop(turn);
+        });
     }
 
     async fn poll(self: &Arc<Self>) -> Result<()> {

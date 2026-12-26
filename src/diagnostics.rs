@@ -4,7 +4,7 @@
 //! `amaru doctor` prints these checks; the web page's setup shows them.
 
 use crate::{
-    forge::{Clients, TicketSource, Trackers, github::GitHub},
+    forge::{Clients, Forge as _, TicketSource, Trackers, github::GitHub},
     login, process,
     settings::Settings,
 };
@@ -29,7 +29,7 @@ pub enum Status {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Check {
     /// `git`, `github`, `bot`, `runtime:<name>`, `runtimes`, `projects`,
-    /// `reviewers`, `jira:<key>`, `guard` or `settings`.
+    /// `reviewers`, `jira:<key>`, `access:<repo>`, `guard` or `settings`.
     pub id: String,
     pub label: String,
     pub status: Status,
@@ -76,10 +76,15 @@ fn outcome(id: &str, label: &str, result: Result<String, String>) -> Check {
 /// Every check, in the order a person sets things up.
 pub async fn run(settings: &Settings) -> Vec<Check> {
     let mut checks = vec![outcome("git", "Git", probe("git", &["--version"]).await)];
-    checks.extend(github(settings).await);
+    let github = github(settings).await;
+    let signed_in = ready(&github);
+    checks.extend(github);
     checks.extend(runtimes(settings).await);
     checks.push(projects(settings));
     checks.extend(reviewers(settings));
+    if signed_in {
+        checks.extend(access(settings).await);
+    }
     checks.extend(trackers(settings).await);
     checks.push(guard(settings).await);
     for problem in &settings.sources.problems {
@@ -169,6 +174,25 @@ fn reviewers(settings: &Settings) -> Option<Check> {
     Some(Check::new("reviewers", "Reviewers", Status::Warn, &detail))
 }
 
+/// What the account may not do on the projects' repositories. A project with
+/// nothing missing adds no check.
+async fn access(settings: &Settings) -> Vec<Check> {
+    let github = GitHub::new(settings.daemon.gh.clone());
+    // Asked once for all the projects; a warning is worth showing without it.
+    let account = github.login().await.ok();
+    let account = account.or_else(|| settings.daemon.bot_login.clone());
+    let mut checks = Vec::new();
+    for project in &settings.projects {
+        for check in crate::access::rights_of(&github, project, account.clone()).await {
+            checks.push(Check {
+                id: format!("access:{}", project.repo),
+                ..check
+            });
+        }
+    }
+    checks
+}
+
 /// Reach every server, apart from GitHub, that the projects' trackers sign
 /// in to.
 async fn trackers(settings: &Settings) -> Vec<Check> {
@@ -226,6 +250,39 @@ mod tests {
         assert_eq!(status("projects"), Some(Status::Fail));
         assert_eq!(status("guard"), Some(Status::Off));
         assert!(!ready(&checks));
+    }
+
+    /// One warning for a project on a repository the account may only read, and
+    /// none for the others.
+    #[tokio::test]
+    async fn warns_about_missing_rights_on_a_project() {
+        let home = tempfile::tempdir().unwrap();
+        let gh = home.path().join("gh");
+        let script = r#"#!/bin/sh
+case "$*" in
+  *repos/me/read*) echo '{"permissions":{"push":false,"triage":false,"pull":true}}' ;;
+  *repos/me/write*) echo '{"permissions":{"push":true,"triage":true,"pull":true}}' ;;
+  *) echo '{"login":"bot"}' ;;
+esac
+"#;
+        std::fs::write(&gh, script).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&gh, mode).unwrap();
+        let mut settings = Settings::empty(home.path());
+        settings.daemon.gh = gh.display().to_string();
+        settings.projects = ["me/read", "me/write"]
+            .iter()
+            .map(|repo| serde_yaml::from_str(&format!("repo: {repo}\nagent: a\n")).unwrap())
+            .collect();
+        let checks = access(&settings).await;
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert_eq!(checks[0].id, "access:me/read");
+        assert_eq!(checks[0].status, Status::Warn);
+        assert!(
+            checks[0]
+                .detail
+                .starts_with("bot has only read access to me/read")
+        );
     }
 
     #[test]

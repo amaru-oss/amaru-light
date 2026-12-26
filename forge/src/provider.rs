@@ -54,6 +54,12 @@ pub trait IssueProvider: Send + Sync + fmt::Debug {
         None
     }
 
+    /// The GitHub repository whose issues Amaru labels for the project `repo`;
+    /// `None` for a tracker without labels.
+    fn labels_in<'a>(&'a self, repo: &'a str) -> Option<&'a str> {
+        Some(repo)
+    }
+
     /// The number of the issue `text` names in the tracker's own way, such
     /// as a Jira key. `owner/name#42` and GitHub URLs are not: they name a
     /// repository, which tells the project.
@@ -126,6 +132,10 @@ impl IssueProvider for ExternalIssues<'_> {
         Some(self.from)
     }
 
+    fn labels_in<'a>(&'a self, _repo: &'a str) -> Option<&'a str> {
+        Some(self.from)
+    }
+
     fn reads_answers(&self) -> bool {
         true
     }
@@ -155,6 +165,10 @@ impl IssueProvider for JiraIssues<'_> {
 
     fn elsewhere(&self) -> Option<&str> {
         Some("Jira")
+    }
+
+    fn labels_in<'a>(&'a self, _repo: &'a str) -> Option<&'a str> {
+        None
     }
 
     fn parse(&self, text: &str) -> Option<u64> {

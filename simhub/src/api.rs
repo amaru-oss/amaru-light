@@ -415,19 +415,19 @@ fn requested_reviewers(hub: &Hub, repo: &str, number: u64) -> Answer {
     })
 }
 
-/// Re-request a review from each login in `reviewers[]`. Like GitHub, refuse
-/// with 422 when one of them is the pull request's author, and otherwise add
-/// them without duplicating one already requested.
+/// Re-request a review from each login in `reviewers[]`. Like GitHub, answer 404
+/// to an account without triage access, refuse with 422 when one of them is the
+/// pull request's author, and otherwise add them without duplicating one already
+/// requested.
 fn request_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
-    let reviewers: Vec<String> = req.body["reviewers"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
+    let given = req.body["reviewers"].as_array().into_iter().flatten();
+    let reviewers: Vec<String> = given
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
     let mut state = hub.lock();
+    if !may_triage(&state, req, repo) {
+        return not_found();
+    }
     let Some(item) = state.repo_mut(repo).and_then(|r| r.item_mut(number)) else {
         return not_found();
     };

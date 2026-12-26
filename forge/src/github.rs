@@ -2,8 +2,8 @@
 
 use super::{
     Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, NewReview,
-    NotAnIssue, Pull, PullRequest, Reaction, RefKind, Repository, ResolvedRef, Selector, Submitted,
-    Target, TicketSource, Verdict, body_closes, body_dependencies, pr_addresses,
+    NotAnIssue, Pull, PullRequest, Reaction, RefKind, Repository, ResolvedRef, Rights, Selector,
+    Submitted, Target, TicketSource, Verdict, body_closes, body_dependencies, pr_addresses,
 };
 use crate::IssueRef;
 use amaru_support::lock;
@@ -345,6 +345,16 @@ fn permission(permissions: &Value) -> Option<&'static str> {
     .iter()
     .find(|(key, _)| permissions[key] == true)
     .map(|(_, name)| *name)
+}
+
+/// What the account may do, from the permissions GitHub lists for it.
+fn rights(permissions: &Value) -> Rights {
+    match permission(permissions) {
+        None => Rights::Unknown,
+        Some("READ") => Rights::Read,
+        Some("TRIAGE") => Rights::Triage,
+        Some(_) => Rights::Write,
+    }
 }
 
 /// Accept `repo` as the fork `fork` only when GitHub says it is a fork of
@@ -711,11 +721,9 @@ impl Forge for GitHub {
     // `can_push` keeps the trait's default, through `repo_access`: a
     // repository the token cannot see (a private fork) is one it cannot
     // push to.
-    async fn repo_access(&self, repo: &str) -> Result<Option<bool>> {
-        Ok(self
-            .raw_repository(repo)
-            .await?
-            .map(|v| v["permissions"]["push"].as_bool().unwrap_or(false)))
+    async fn repo_access(&self, repo: &str) -> Result<Option<Rights>> {
+        let found = self.raw_repository(repo).await?;
+        Ok(found.map(|v| rights(&v["permissions"])))
     }
 
     async fn repository(&self, repo: &str) -> Result<Repository> {

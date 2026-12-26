@@ -168,6 +168,31 @@ impl Live {
         crate::scheduler::lock(&self.access).get(&project.repo, &now)
     }
 
+    /// Check the access of every project that has no report of its settings as
+    /// they are now, or an old one, or where a call the account may make failed.
+    pub async fn check_due_access(&self) {
+        let svc = self.current();
+        let doubted = svc.rights.take_doubted();
+        for project in &svc.settings.projects {
+            // Taken again for each project: a check made with older services,
+            // and so an older secret, must not start after a change.
+            let svc = self.current();
+            let Some(project) = svc.settings.project(&project.repo) else {
+                continue;
+            };
+            let of = crate::access::fingerprint(&svc, project);
+            let now = std::time::Instant::now();
+            if !crate::access::uses_any(project, &doubted)
+                && !crate::scheduler::lock(&self.access).due(&project.repo, &of, now)
+            {
+                continue;
+            }
+            let started = self.start_access(&svc, project);
+            let report = crate::access::check(&svc, project).await;
+            self.finish_access(&project.repo, started, report);
+        }
+    }
+
     /// Drop the access report of `repo`, saved or removed just now.
     pub fn forget_access(&self, repo: &str) {
         crate::scheduler::lock(&self.access).forget(repo);
@@ -175,6 +200,7 @@ impl Live {
 
     /// Drop every access report: a secret changed.
     pub fn forget_all_access(&self) {
+        self.current().rights.clear();
         crate::scheduler::lock(&self.access).forget_all();
     }
 

@@ -60,6 +60,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
         settings: Arc::new(file.clone()),
         classifier: None,
         sign_ins: Arc::default(),
+        rights: Arc::default(),
         retries: Arc::default(),
         limit_stops: Arc::default(),
         wake: Arc::default(),
@@ -67,8 +68,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
         slots: Arc::default(),
     };
     let live = Live::with_sources(svc, file, make_source);
-    let svc = live.reload()?;
-    skip_first_setup(&svc)?;
+    skip_first_setup(live.reload()?.as_ref())?;
     Ok(live)
 }
 

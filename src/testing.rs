@@ -5,7 +5,7 @@ use crate::{
     db::Store,
     forge::{
         Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, NewReview, NotAnIssue,
-        Pull, PullRequest, Reaction, RefKind, Refused, Repository, ResolvedRef, Selector,
+        Pull, PullRequest, Reaction, RefKind, Refused, Repository, ResolvedRef, Rights, Selector,
         Submitted, Target, TicketSource, Verdict, body_closes, pr_addresses,
     },
     lifecycle::Services,
@@ -321,6 +321,8 @@ pub struct ForgeState {
     /// Repos the bot can push to. When empty, `can_push` uses the trait
     /// default (true for all).
     pub pushable_repos: Vec<String>,
+    /// Repos, besides those it can push to, the bot has triage access to.
+    pub triage_repos: Vec<String>,
     /// The error `can_push` fails with, as when GitHub cannot be reached.
     pub can_push_error: Option<String>,
     /// Repos the bot cannot see, as GitHub answers 404: `repo_access` gives
@@ -692,7 +694,7 @@ fn refuse_bad_fork(target: &Target, fork_unusable: bool) -> Result<()> {
 
 #[async_trait]
 impl Forge for FakeForge {
-    async fn repo_access(&self, repo: &str) -> Result<Option<bool>> {
+    async fn repo_access(&self, repo: &str) -> Result<Option<Rights>> {
         let gate = {
             let mut state = self.state();
             state.access_waits += 1;
@@ -710,12 +712,18 @@ impl Forge for FakeForge {
             return Ok(None);
         }
         Ok(Some(
-            state.pushable_repos.is_empty() || has(&state.pushable_repos),
+            if state.pushable_repos.is_empty() || has(&state.pushable_repos) {
+                Rights::Write
+            } else if has(&state.triage_repos) {
+                Rights::Triage
+            } else {
+                Rights::Read
+            },
         ))
     }
     async fn repository(&self, repo: &str) -> Result<Repository> {
         let access = self.repo_access(repo).await?;
-        let push = access.ok_or_else(not_found)?;
+        let push = access.ok_or_else(not_found)?.push();
         Ok(Repository {
             name: repo.into(),
             default_branch: Some("main".into()),
@@ -1104,6 +1112,13 @@ fn write_settings(root: &Path, check: &str, extra: &str, guard: &str) -> PathBuf
     root.join("daemon.yaml")
 }
 
+/// Write the scripted guard command to `path`.
+fn write_guard(path: &Path) {
+    std::fs::write(path, GUARD).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(path, mode).unwrap();
+}
+
 impl Fake {
     pub async fn new(check: &str) -> Self {
         Self::with_project(check, "").await
@@ -1170,10 +1185,7 @@ impl Fake {
     async fn build(check: &str, extra: &str, guard: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         upstream(dir.path()).await;
-        let path = dir.path().join("guard");
-        std::fs::write(&path, GUARD).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&path, mode).unwrap();
+        write_guard(&dir.path().join("guard"));
         let guard = guard.replace("{root}", &dir.path().display().to_string());
         let settings = Settings::load(&write_settings(dir.path(), check, extra, &guard)).unwrap();
         let forge = Arc::new(FakeForge::default());
@@ -1189,6 +1201,7 @@ impl Fake {
             prompts: Prompts::default(),
             classifier: None,
             sign_ins: Arc::default(),
+            rights: Arc::default(),
             retries: Arc::default(),
             limit_stops: Arc::default(),
             wake: Arc::default(),
