@@ -92,6 +92,14 @@ const SCREENS: Screen[] = [
       await page.getByRole('button', { name: 'Fill in the form' }).click()
     },
   },
+  {
+    name: 'ticket-description',
+    path: '/',
+    setup: async (page) => {
+      await page.getByText('Add a dark mode toggle').first().hover()
+      await page.getByText('Acceptance criteria').waitFor()
+    },
+  },
   { name: 'run', path: '/#/tickets/1/runs/7' },
   { name: 'run-step', path: '/#/tickets/1/runs/7?node=plan' },
   {

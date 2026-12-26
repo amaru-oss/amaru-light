@@ -311,7 +311,29 @@ function ticket(
 
 const tickets: Ticket[] = [
   ticket(1, 'IMPLEMENTING', 'Add a dark mode toggle to the settings page', 2, {
-    body: 'The settings page should let people choose light, dark or the system theme.',
+    body: [
+      'The settings page should let people choose **light**, **dark** or the system theme.',
+      '',
+      '![The settings page today](https://images.example.com/settings.png)',
+      '',
+      '### Acceptance criteria',
+      '',
+      '- [ ] The choice is kept in `localStorage`.',
+      '- [ ] The page does not flash the other theme while it loads.',
+      '- [ ] The system theme is followed when it changes.',
+      '',
+      '### Notes',
+      '',
+      'The colors are design tokens already, so a `data-theme` attribute on the root is enough:',
+      '',
+      '```css',
+      ':root[data-theme="dark"] {',
+      '  --color-background: var(--slate-950);',
+      '}',
+      '```',
+      '',
+      'See the design in https://github.com/acme/widgets/issues/88.',
+    ].join('\n'),
     // Stacked on two dependencies, through its integration branch.
     base: 'amaru/101-base',
     stacked_on: [104, 105],

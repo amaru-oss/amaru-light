@@ -1,5 +1,4 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
 import { Clock, FolderOpen, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Callout, EmptyState, ErrorState, errorText, PageHeader } from '@/components/app/page'
@@ -28,6 +27,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { toast } from '@/components/ui/toast'
+import { TicketLink } from '@/features/tickets/ticket-link'
 import { infoQuery, keys, useClean, worktreesQuery } from '@/lib/api/queries'
 import { pageCount } from '@/lib/pagination'
 import { spanLabel } from '@/lib/settings'
@@ -189,13 +189,12 @@ function WorktreeTable({ worktrees, sizes }: { worktrees: Worktree[]; sizes: Siz
                 <TableCell className="max-w-0 md:w-1/3">
                   <div className="flex min-w-0 flex-col gap-0.5">
                     {w.ticket ? (
-                      <Link
-                        to="/tickets/$id"
-                        params={{ id: w.ticket }}
+                      <TicketLink
+                        id={w.ticket}
                         className="truncate font-mono text-control text-primary hover:underline"
                       >
                         {w.reference}
-                      </Link>
+                      </TicketLink>
                     ) : (
                       <span className="text-control">No ticket</span>
                     )}
