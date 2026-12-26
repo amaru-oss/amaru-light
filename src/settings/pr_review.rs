@@ -46,7 +46,8 @@ const MAX_FOOTER: usize = 500;
 
 impl ReviewFooters {
     /// The footer of a review with this verdict on a pull request that `author`
-    /// opened; `None` when the project has none for it.
+    /// opened; `None` when the project has none for it, or when it names the
+    /// author of a pull request whose account is gone.
     pub fn text(&self, verdict: Verdict, author: &str) -> Option<String> {
         let text = match verdict {
             Verdict::Approve => &self.approve,
@@ -54,7 +55,8 @@ impl ReviewFooters {
             Verdict::Comment => &self.comment,
         };
         let text = text.trim();
-        (!text.is_empty()).then(|| text.replace(AUTHOR, author))
+        let nobody = author.is_empty() && text.contains(AUTHOR);
+        (!text.is_empty() && !nobody).then(|| text.replace(AUTHOR, author))
     }
 
     fn validate(&self) -> Result<()> {
@@ -210,6 +212,8 @@ mod tests {
         );
         assert_eq!(text(Verdict::RequestChanges), None, "not set");
         assert_eq!(text(Verdict::Comment), None, "blank");
+        let gone = settings.footers.text(Verdict::Approve, "");
+        assert_eq!(gone, None, "a deleted account has no name");
     }
 
     #[test]

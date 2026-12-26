@@ -46,6 +46,8 @@ pr_review:
   verdict: false           # true: may approve or request changes instead of only commenting
   # What the review ends with, under a line, by the verdict it goes out with.
   # {{author}} is who opened the pull request. Empty, as by default: nothing.
+  # approve and request_changes need `verdict: true`; without it every review
+  # goes out as a comment.
   footers:
     approve: "I have approved this PR @{{author}}. It's your turn now."
     request_changes: "I have requested changes on this PR @{{author}}. It's your turn now."

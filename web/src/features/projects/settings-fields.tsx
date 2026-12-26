@@ -939,13 +939,8 @@ export function PrReviewFields({
         disabled={disabled}
         onChange={(verdict) => set({ verdict })}
       />
-      {reviewFooters.map(({ key, label }) => (
-        <Field
-          key={key}
-          id={`settings-pr-footer-${key}`}
-          label={label}
-          hint="The last line of the review. {{author}} is who opened the pull request. Empty: none."
-        >
+      {reviewFooters.map(({ key, label, hint }) => (
+        <Field key={key} id={`settings-pr-footer-${key}`} label={label} hint={hint}>
           <Input
             id={`settings-pr-footer-${key}`}
             value={r.footers[key]}
