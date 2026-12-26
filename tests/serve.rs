@@ -841,7 +841,7 @@ async fn keeps_a_merged_branch_until_its_stacked_ticket_retargets() {
     let (first, parent) = world.issue_to_pull_request().await;
     let parent_branch = parent["branch"].as_str().unwrap().to_owned();
     let stacked = Item {
-        body: format!("Depends on #{first}"),
+        body: format!("**Depends on:** https://github.localhost/me/app/issues/{first}"),
         ..issue("Add more", &["amaru"])
     };
     let second = world.hub.open_issue("me/app", stacked).unwrap();

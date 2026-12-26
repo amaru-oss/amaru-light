@@ -446,7 +446,7 @@ impl FakeForge {
         state.pr_states[index].ending = Ending::Merged;
         state.pr_states[index].merged_head = head;
         drop(state);
-        for number in body_closes(&pr.body) {
+        for number in body_closes(&pr.body, "me/app", "https://github.com") {
             self.update_issue(number, |i| i.open = false);
         }
     }

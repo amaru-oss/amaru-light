@@ -592,7 +592,7 @@ impl GitHub {
             .filter(|i| i["state"] == "open")
             .filter_map(|i| i["number"].as_u64())
             .collect();
-        for number in body_dependencies(&issue.body) {
+        for number in body_dependencies(&issue.body, repo, &self.web) {
             if !open.contains(&number) && self.raw_issue(repo, number).await?["state"] == "open" {
                 open.push(number);
             }
@@ -663,7 +663,7 @@ impl TicketSource for GitHub {
         let raw = self.raw_issue(repo, number).await?;
         let is_pr = raw.get("pull_request").is_some();
         let closes = if is_pr {
-            body_closes(&text(&raw["body"]))
+            body_closes(&text(&raw["body"]), repo, &self.web)
         } else {
             Vec::new()
         };
