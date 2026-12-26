@@ -1,4 +1,4 @@
-//! Runtimes under `/api/runtimes`: the agent CLIs of the daemon file, how
+//! Runtimes under `/api/runtimes`: the agent CLIs, how
 //! each is installed, its version, and installing, updating and
 //! uninstalling it. Signing in is the accounts' concern.
 
@@ -8,7 +8,7 @@ use super::{
     config,
 };
 use crate::{
-    install,
+    configure, install,
     login::LoginView,
     settings::{AgentSettings, DriverKind},
 };
@@ -30,6 +30,7 @@ pub(super) fn routes() -> Router<Web> {
                 .put(config::update_runtime)
                 .delete(config::delete_runtime),
         )
+        .route("/api/runtimes/{name}/rename", post(config::rename_runtime))
         .route(
             "/api/runtimes/{name}/install",
             get(install_progress).post(start_install),
@@ -57,15 +58,12 @@ async fn runtimes(State(web): State<Web>) -> Json<Value> {
     for (name, probe) in unconfigured(&web) {
         let mut view = describe(&web, name, &probe).await;
         view["package"] = json!(probe.package());
-        view["snippet"] = json!(format!(
-            "agents:\n  {name}:\n    driver: {name}\n    command: {name}\n"
-        ));
         available.push(view);
     }
     Json(json!({ "configured": configured, "available": available }))
 }
 
-/// The known CLIs the daemon file does not define: no runtime uses their
+/// The known CLIs without a runtime: no runtime uses their
 /// driver and none has their name. They can still be installed, updated
 /// and uninstalled from the page.
 fn unconfigured(web: &Web) -> Vec<(&'static str, AgentSettings)> {
@@ -79,8 +77,8 @@ fn unconfigured(web: &Web) -> Vec<(&'static str, AgentSettings)> {
         .collect()
 }
 
-/// The CLI `name` stands for: a runtime of the daemon file, or a known CLI
-/// it does not define yet, which can only be installed or uninstalled.
+/// The CLI `name` stands for: a runtime, or a known CLI
+/// without one, which can only be installed or uninstalled.
 fn cli<'a>(web: &'a Web, name: &str) -> Result<Cow<'a, AgentSettings>, ApiError> {
     if let Ok(a) = settings(web, name) {
         return Ok(Cow::Borrowed(a));
@@ -116,7 +114,6 @@ async fn describe(web: &Web, name: &str, a: &AgentSettings) -> Value {
         "diagnosis": diagnosis,
         "install_notice": a.driver.cli().notice,
         "used_by": users(web, name),
-        "source": source(web, name),
         "config": {
             "args": a.args,
             "env_names": a.env.keys().collect::<Vec<_>>(),
@@ -125,19 +122,6 @@ async fn describe(web: &Web, name: &str, a: &AgentSettings) -> Value {
             "endpoint": a.endpoint,
         },
     })
-}
-
-/// Who owns a runtime: `file` (the daemon file), `web` (set on this page),
-/// or `none` for a known CLI no runtime defines yet.
-fn source(web: &Web, name: &str) -> &'static str {
-    let settings = &web.svc.settings;
-    if settings.sources.runtimes.contains(name) {
-        "file"
-    } else if settings.daemon.agents.contains_key(name) {
-        "web"
-    } else {
-        "none"
-    }
 }
 
 /// The projects whose default agent runs on `name`, and the profiles that do.
@@ -166,26 +150,6 @@ fn users(web: &Web, name: &str) -> Value {
     json!({ "projects": projects, "profiles": profiles })
 }
 
-/// Unfinished tickets whose agent runs on `name`.
-fn busy_tickets(web: &Web, name: &str) -> anyhow::Result<Vec<i64>> {
-    let svc = &web.svc;
-    let mut busy = Vec::new();
-    for t in svc.store.unfinished()? {
-        let Some(p) = svc.settings.project(&t.repo) else {
-            continue;
-        };
-        let agent = svc.ticket_agent(p, &t)?;
-        // An agent that no longer resolves runs on no runtime.
-        if svc
-            .resolve_pinned(&agent, t.session_pin.as_deref())
-            .is_ok_and(|r| r.runtime == name)
-        {
-            busy.push(t.id);
-        }
-    }
-    Ok(busy)
-}
-
 async fn install_progress(State(web): State<Web>, Path(name): Path<String>) -> ApiResult<Value> {
     let a = cli(&web, &name)?;
     let view = web
@@ -201,8 +165,9 @@ fn with_diagnosis(a: &AgentSettings, view: &LoginView) -> Value {
 
 async fn start_install(State(web): State<Web>, Path(name): Path<String>) -> ApiResult<Value> {
     let a = cli(&web, &name)?;
-    let view = install::start(&web.installs, &web.svc.settings.base_dir, &name, &a)
-        .map_err(|e| start_failed(&a, &e))?;
+    let instructions = web.svc.store.instructions(&a)?;
+    let view =
+        install::start(&web.installs, instructions, &name, &a).map_err(|e| start_failed(&a, &e))?;
     Ok(Json(with_diagnosis(&a, &view)))
 }
 
@@ -220,9 +185,9 @@ fn start_failed(a: &AgentSettings, error: &anyhow::Error) -> ApiError {
 
 async fn start_uninstall(State(web): State<Web>, Path(name): Path<String>) -> ApiResult<Value> {
     let a = cli(&web, &name)?;
-    let busy = busy_tickets(&web, &name)?;
+    let busy = configure::tickets_on(&web.svc, &name)?;
     if !busy.is_empty() {
-        let ids: Vec<String> = busy.iter().map(|id| format!("#{id}")).collect();
+        let ids: Vec<String> = busy.iter().map(|t| format!("#{}", t.id)).collect();
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             format!(

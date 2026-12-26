@@ -163,6 +163,10 @@ pub fn render(new: &NewBot) -> Result<Vec<(&'static str, String)>> {
             "amaru.yaml",
             fill(include_str!("../templates/common/amaru.yaml")),
         ),
+        (
+            "amaru-config.yaml",
+            fill(include_str!("../templates/common/amaru-config.yaml")),
+        ),
         ("project.yaml", fill(&project)),
         (
             "agent-instructions.md",

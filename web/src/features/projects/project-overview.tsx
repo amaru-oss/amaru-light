@@ -41,12 +41,13 @@ function AgentsInUse({ byAgent }: { byAgent: Record<string, number> | undefined 
       <ul className="flex flex-col divide-y divide-border">
         {agentsInUse(p, byAgent ?? {}).map((a) => {
           const ready = info.agents[a.name]
-          const config = info.daemon.agents[a.name]
+          const option = info.agent_options.find((o) => o.key === a.name)
+          const config = info.daemon.agents[option?.runtime ?? a.name]
           return (
             <li key={a.name} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-3">
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <span className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-control">{a.name}</span>
+                  <span className="text-control">{option?.label ?? a.name}</span>
                   {config ? <Badge tone="muted">{config.driver}</Badge> : null}
                   {ready ? (
                     <Badge tone={ready.ready ? 'success' : 'warning'} title={ready.detail}>
@@ -79,16 +80,16 @@ function AtAGlance() {
   return (
     <Section icon={ListChecks} title="At a glance">
       <dl className="flex flex-col divide-y divide-border">
-        <Setting name="Tickets from" yaml={s.jira ? 'jira' : 'tickets_from'}>
+        <Setting name="Tickets from">
           {s.jira ? `Jira ${s.jira.project}` : <Mono value={s.tickets_from ?? p.repo} />}
         </Setting>
-        <Setting name="Pull requests to" yaml="base_branch">
+        <Setting name="Pull requests to">
           <Mono value={`${p.fork ?? p.repo} → ${s.base_branch}`} />
         </Setting>
-        <Setting name="Picks up labels" yaml="intake.labels">
+        <Setting name="Picks up labels">
           <Tags values={s.intake.labels} />
         </Setting>
-        <Setting name="Checks" yaml="checks">
+        <Setting name="Checks">
           {s.checks.length ? <Tags values={s.checks.map((c) => c.name)} /> : 'None'}
         </Setting>
       </dl>

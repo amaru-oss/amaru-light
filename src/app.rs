@@ -37,11 +37,18 @@ pub fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// Read the daemon file, when there is one, and build live services that
-/// also take the settings stored from the web page.
+/// Read the daemon file, when there is one, open the database it names, and
+/// move what the file still declares into it.
+fn open(config: Option<&Path>) -> Result<(Settings, Store)> {
+    let mut file = Settings::bootstrap(config, &default_home(), &env)?;
+    let store = Store::open(&file.state_dir().join("amaru.db"))?;
+    crate::configure::adopt(&store, &mut file)?;
+    Ok((file, store))
+}
+
+/// Build live services with the settings kept in the database.
 pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
-    let file = Settings::bootstrap(config, &default_home(), &env)?;
-    let state = file.state_dir();
+    let (file, store) = open(config)?;
     let web = file.daemon.github_url();
     let github = github(&file, &web);
     let clients = Clients {
@@ -50,8 +57,8 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
     };
     let make_source: MakeSource = Box::new(move |settings| Arc::new(trackers(settings, &clients)));
     let svc = Services {
-        store: Arc::new(Store::open(&state.join("amaru.db"))?),
-        workspace: Workspace::new(&state).with_url_base(&format!("{web}/")),
+        store: Arc::new(store),
+        workspace: Workspace::new(&file.state_dir()).with_url_base(&format!("{web}/")),
         prompts: Prompts::new(Some(file.base_dir.join("prompts")).filter(|d| d.is_dir())),
         source: make_source(&file),
         pulls: Arc::clone(&github) as Arc<dyn TicketSource>,
@@ -166,6 +173,7 @@ pub fn parse_issue(text: &str, web: &str) -> Option<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::configure::Document;
 
     const GH: &str = "https://github.com";
 
@@ -218,19 +226,40 @@ mod tests {
         );
     }
 
+    /// The examples must apply on an empty database, on their own.
     #[test]
     fn builds_services_from_the_examples() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/daemon.yaml");
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
         let dir = tempfile::tempdir().unwrap();
-        let copy = dir.path().join("daemon.yaml");
-        std::fs::copy(&path, &copy).unwrap();
-        std::fs::copy(
-            path.with_file_name("project.yaml"),
-            dir.path().join("project.yaml"),
-        )
-        .unwrap();
+        let copy = dir.path().join("amaru.yaml");
+        std::fs::copy(examples.join("amaru.yaml"), &copy).unwrap();
+        let documents = ["daemon.yaml", "project.yaml"]
+            .map(|file| Document::read(&examples.join(file)).unwrap());
+        crate::configure::apply(&services(&copy).unwrap(), &documents, false).unwrap();
         let svc = services(&copy).unwrap();
-        assert_eq!(svc.settings.projects.len(), 1);
+        assert_eq!(svc.settings.projects[0].checks[0].run, "make check");
+        assert_eq!(svc.settings.daemon.max_parallel, 2);
+        assert!(svc.settings.sources.problems.is_empty());
         assert!(dir.path().join("data/amaru.db").exists());
+    }
+
+    #[test]
+    fn the_coding_bots_own_settings_apply() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("coding-bot");
+        assert!(
+            Settings::load(&folder.join("amaru.yaml"))
+                .unwrap()
+                .declared
+                .is_empty()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = dir.path().join("amaru.yaml");
+        std::fs::write(&daemon, "state_dir: data\n").unwrap();
+        let documents = ["amaru-config.yaml", "project.yaml"]
+            .map(|file| Document::read(&folder.join(file)).unwrap());
+        crate::configure::apply(&services(&daemon).unwrap(), &documents, false).unwrap();
+        let settings = services(&daemon).unwrap().settings.clone();
+        assert_eq!(settings.projects[0].agent, "profile:codex");
+        assert_eq!(settings.daemon.bot_login.as_deref(), Some("orp-bot"));
     }
 }

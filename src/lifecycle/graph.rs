@@ -34,7 +34,7 @@ pub use older::give_runs;
 pub use publish::{Taken, take_stopped};
 #[cfg(test)]
 pub use shown::disagreement;
-pub use shown::{go_on, next_agents};
+pub use shown::{go_on, next_agents, workflow_agents};
 
 /// What running a step came to.
 enum Exec {

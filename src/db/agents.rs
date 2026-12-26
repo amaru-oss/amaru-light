@@ -1,16 +1,21 @@
 //! Roles, resources, profiles and accounts: see `crate::agents`.
 
-use super::{Store, now};
+use super::{AgentScope, Store, now};
 use crate::{
     agents::{
-        Account, AccountSpec, BUILT_IN_ROLES, InUse, Profile, ProfileResource, ProfileSpec,
-        Resource, ResourceKind, ResourceSpec, ResourceVersion, Role, RoleSpec, SignInMethod,
-        profile_key, slug,
+        Account, AccountSpec, AgentKey, BUILT_IN_ROLES, DEFAULT_ACCOUNT_PREFIX, InUse, Profile,
+        ProfileResource, ProfileSpec, Resource, ResourceKind, ResourceSpec, ResourceVersion, Role,
+        RoleSpec, SignInMethod, profile_key, slug,
     },
     settings::{DriverKind, ReasoningEffort},
 };
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+
+/// The built-in roles of the profiles made for a project that names a runtime:
+/// who does its work, and who reviews it.
+pub(super) const ENGINEER: &str = "senior-software-engineer";
+pub(super) const REVIEWER: &str = "code-reviewer";
 
 /// The tables whose ids `unique_id` may pick from.
 #[derive(Clone, Copy)]
@@ -95,27 +100,95 @@ pub(super) fn found(changed: usize, what: &str, id: &str) -> Result<()> {
     Ok(())
 }
 
-impl Store {
-    /// Add the roles a new database starts with. A built-in role cannot be
-    /// deleted, so one that is there is left as the operator edited it.
-    pub(super) fn seed_roles(&self) -> Result<()> {
-        self.with(|c| {
-            for (name, description) in BUILT_IN_ROLES {
-                let spec = RoleSpec {
-                    name: name.to_owned(),
-                    description: description.to_owned(),
-                    ..RoleSpec::default()
-                };
-                let at = now();
-                c.execute(
-                    "INSERT OR IGNORE INTO roles (id, name, builtin, data, created_at, updated_at)
-                     VALUES (?1, ?2, 1, ?3, ?4, ?4)",
-                    params![slug(name), name, json(&spec)?, at],
-                )?;
-            }
-            Ok(())
-        })
+/// Add the roles a new database starts with. A built-in role cannot be
+/// deleted, so one that is there is left as the operator edited it.
+pub(super) fn add_built_in_roles(c: &Connection) -> Result<()> {
+    for (name, description) in BUILT_IN_ROLES {
+        let spec = RoleSpec {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            ..RoleSpec::default()
+        };
+        let at = now();
+        c.execute(
+            "INSERT OR IGNORE INTO roles (id, name, builtin, data, created_at, updated_at)
+             VALUES (?1, ?2, 1, ?3, ?4, ?4)",
+            params![slug(name), name, json(&spec)?, at],
+        )?;
     }
+    Ok(())
+}
+
+impl Store {
+    pub(super) fn seed_roles(&self) -> Result<()> {
+        self.with(add_built_in_roles)
+    }
+}
+
+/// The name of the profile made for `runtime` in `role`.
+pub(super) fn plain_name(runtime: &str, role: &str) -> String {
+    if role == REVIEWER {
+        format!("{runtime} reviewer")
+    } else {
+        runtime.to_owned()
+    }
+}
+
+/// The key of a profile that only puts `role` on `runtime`: no model, account
+/// or resources of its own.
+pub(super) fn plain_profile(c: &Connection, runtime: &str, role: &str) -> Result<Option<String>> {
+    let id: Option<String> = c
+        .query_row(
+            "SELECT p.id FROM profiles p JOIN runtimes r ON r.id = p.runtime_id
+             WHERE r.name = ?1 AND p.role_id = ?2 AND p.model IS NULL
+             AND p.account_id IS NULL AND p.reasoning_effort IS NULL
+             AND NOT EXISTS (SELECT 1 FROM profile_resources WHERE profile_id = p.id)
+             AND NOT EXISTS (SELECT 1 FROM profile_mcp_servers WHERE profile_id = p.id)
+             ORDER BY p.created_at, p.id LIMIT 1",
+            [runtime, role],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(id.map(|id| profile_key(&id)))
+}
+
+/// Make the profile [`plain_profile`] looks for, and return its key.
+pub(super) fn make_plain_profile(c: &Connection, runtime: &str, role: &str) -> Result<String> {
+    let spec = ProfileSpec {
+        name: plain_name(runtime, role),
+        role: role.to_owned(),
+        runtime: runtime.to_owned(),
+        ..ProfileSpec::default()
+    }
+    .clean()?;
+    let id = unique_id(c, Table::Profiles, &slug(&spec.name))?;
+    insert_profile(c, &id, &spec)?;
+    Ok(profile_key(&id))
+}
+
+/// The id of the runtime `name`.
+fn runtime_id(c: &Connection, name: &str) -> Result<i64> {
+    let id = "SELECT id FROM runtimes WHERE name = ?1 AND defined";
+    let id = c.query_row(id, [name], |r| r.get(0)).optional()?;
+    id.with_context(|| format!("no runtime '{name}'"))
+}
+
+fn insert_profile(c: &Connection, id: &str, spec: &ProfileSpec) -> Result<()> {
+    c.execute(
+        "INSERT INTO profiles (id, name, role_id, runtime_id, model, account_id, reasoning_effort, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        params![
+            id,
+            spec.name,
+            spec.role,
+            runtime_id(c, &spec.runtime)?,
+            spec.model,
+            spec.account,
+            spec.reasoning_effort.map(ReasoningEffort::as_str),
+            now()
+        ],
+    )?;
+    save_profile_links(c, id, spec)
 }
 
 // Roles.
@@ -327,19 +400,28 @@ impl Store {
     }
 
     pub fn create_resource(&self, spec: &ResourceSpec) -> Result<Resource> {
-        let kind = spec.kind.context("the resource needs a kind")?;
         let id = self.write(|tx| {
             let id = unique_id(tx, Table::Resources, &slug(&spec.name))?;
-            let at = now();
-            tx.execute(
-                "INSERT INTO resources (id, kind, name, description, version, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
-                params![id, kind.as_str(), spec.name, spec.description, at],
-            )?;
-            add_version(tx, &id, 1, spec)?;
+            self.create_resource_as(&id, spec)?;
             Ok(id)
         })?;
         self.resource(&id)?.context("the resource was not saved")
+    }
+
+    /// Create the resource `id`, as another daemon named it.
+    pub fn create_resource_as(&self, id: &str, spec: &ResourceSpec) -> Result<()> {
+        if !crate::agents::is_slug(id) {
+            bail!("invalid resource id {id:?}");
+        }
+        let kind = spec.kind.context("the resource needs a kind")?;
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO resources (id, kind, name, description, version, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
+                params![id, kind.as_str(), spec.name, spec.description, now()],
+            )?;
+            add_version(tx, id, 1, spec)
+        })
     }
 
     /// Save a resource's name and description, and a new version when its
@@ -387,7 +469,7 @@ impl Store {
         })
     }
 
-    /// The roles and profiles that use a resource, by name.
+    /// The roles, profiles and runtimes that use a resource, by name.
     pub fn resource_users(&self, id: &str) -> Result<Vec<String>> {
         self.with(|c| {
             let mut users = names(
@@ -400,6 +482,11 @@ impl Store {
                 c,
                 "SELECT DISTINCT 'profile ' || p.name FROM profile_resources x
                  JOIN profiles p ON p.id = x.profile_id WHERE x.resource_id = ?1 ORDER BY p.name",
+                id,
+            )?);
+            users.extend(names(
+                c,
+                "SELECT 'runtime ' || name FROM runtimes WHERE instructions = ?1 ORDER BY name",
                 id,
             )?);
             Ok(users)
@@ -444,8 +531,9 @@ impl Store {
         self.with(|c| {
             let row = c
                 .query_row(
-                    "SELECT id, name, role_id, runtime, model, account_id, created_at, updated_at, reasoning_effort
-                     FROM profiles WHERE id = ?1",
+                    "SELECT p.id, p.name, p.role_id, r.name, p.model, p.account_id, p.created_at,
+                     p.updated_at, p.reasoning_effort
+                     FROM profiles p JOIN runtimes r ON r.id = p.runtime_id WHERE p.id = ?1",
                     [id],
                     profile_row,
                 )
@@ -462,37 +550,30 @@ impl Store {
     pub fn create_profile(&self, spec: &ProfileSpec) -> Result<Profile> {
         let id = self.write(|tx| {
             let id = unique_id(tx, Table::Profiles, &slug(&spec.name))?;
-            let at = now();
-            tx.execute(
-                "INSERT INTO profiles (id, name, role_id, runtime, model, account_id, reasoning_effort, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-                params![
-                    id,
-                    spec.name,
-                    spec.role,
-                    spec.runtime,
-                    spec.model,
-                    spec.account,
-                    spec.reasoning_effort.map(ReasoningEffort::as_str),
-                    at
-                ],
-            )?;
-            save_profile_links(tx, &id, spec)?;
+            insert_profile(tx, &id, spec)?;
             Ok(id)
         })?;
         self.profile(&id)?.context("the profile was not saved")
     }
 
+    /// Create the profile `id`, as another daemon named it.
+    pub fn create_profile_as(&self, id: &str, spec: &ProfileSpec) -> Result<()> {
+        if !crate::agents::is_slug(id) {
+            bail!("invalid profile id {id:?}");
+        }
+        self.write(|tx| insert_profile(tx, id, spec))
+    }
+
     pub fn update_profile(&self, id: &str, spec: &ProfileSpec) -> Result<Profile> {
         self.write(|tx| {
             let changed = tx.execute(
-                "UPDATE profiles SET name = ?2, role_id = ?3, runtime = ?4, model = ?5,
+                "UPDATE profiles SET name = ?2, role_id = ?3, runtime_id = ?4, model = ?5,
                  account_id = ?6, reasoning_effort = ?7, updated_at = ?8 WHERE id = ?1",
                 params![
                     id,
                     spec.name,
                     spec.role,
-                    spec.runtime,
+                    runtime_id(tx, &spec.runtime)?,
                     spec.model,
                     spec.account,
                     spec.reasoning_effort.map(ReasoningEffort::as_str),
@@ -506,9 +587,15 @@ impl Store {
         self.profile(id)?.context("the profile was not saved")
     }
 
-    /// Delete a profile; the caller checks that no project or ticket uses it.
+    /// Delete a profile no project has as its agent or its reviewer; the
+    /// caller checks that no ticket uses it.
     pub fn delete_profile(&self, id: &str) -> Result<()> {
-        self.with(|c| {
+        self.write(|c| {
+            let users = "SELECT repo FROM projects WHERE agent = ?1 OR reviewer = ?1 ORDER BY repo";
+            let users = names(c, users, id)?;
+            if !users.is_empty() {
+                bail!(InUse(format!("in use by {}", users.join(", "))));
+            }
             c.execute("DELETE FROM profile_resources WHERE profile_id = ?1", [id])?;
             c.execute(
                 "DELETE FROM profile_mcp_servers WHERE profile_id = ?1",
@@ -518,18 +605,68 @@ impl Store {
             found(changed, "profile", id)
         })
     }
+}
 
-    /// The scopes, `project:<repo>` or `ticket:<id>`, that chose `agent`.
-    pub fn agent_choosers(&self, agent: &str) -> Result<Vec<String>> {
-        self.with(|c| {
-            names(
-                c,
-                "SELECT scope FROM agent_choices WHERE agent = ?1 ORDER BY scope",
-                agent,
-            )
+// Agent choices.
+impl Store {
+    /// The agent the operator chose for a ticket or a project, kept apart
+    /// from the ticket row for the same reason as guidance.
+    pub fn chosen_agent(&self, scope: &AgentScope) -> Result<Option<String>> {
+        let find = |on: &str, value: &dyn rusqlite::ToSql| {
+            self.with(|c| {
+                let sql = format!(
+                    "SELECT COALESCE(r.name, 'profile:' || c.profile_id) FROM agent_choices c
+                     LEFT JOIN runtimes r ON r.id = c.runtime_id WHERE {on}"
+                );
+                Ok(c.query_row(&sql, [value], |r| r.get(0)).optional()?)
+            })
+        };
+        match scope {
+            AgentScope::Ticket(id) => find("c.ticket_id = ?1", id),
+            AgentScope::Project(repo) => find(
+                "c.project_id = (SELECT id FROM projects WHERE repo = ?1)",
+                repo,
+            ),
+        }
+    }
+
+    /// Choose the agent for a ticket or a project; `None` forgets the choice.
+    pub fn choose_agent(&self, scope: &AgentScope, agent: Option<&str>) -> Result<()> {
+        self.write(|c| {
+            let (ticket, project) = match scope {
+                AgentScope::Ticket(id) => (Some(*id), None),
+                AgentScope::Project(repo) => (None, Some(project_id(c, repo)?)),
+            };
+            c.execute(
+                "DELETE FROM agent_choices WHERE ticket_id = ?1 OR project_id = ?2",
+                params![ticket, project],
+            )?;
+            let Some(agent) = agent else { return Ok(()) };
+            let (runtime, profile) = match AgentKey::parse(agent) {
+                AgentKey::Runtime(name) => (Some(runtime_id(c, name)?), None),
+                AgentKey::Profile(id) => (None, Some(id)),
+            };
+            c.execute(
+                "INSERT INTO agent_choices (ticket_id, project_id, runtime_id, profile_id, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![ticket, project, runtime, profile, now()],
+            )?;
+            Ok(())
         })
     }
 }
+
+/// The id of the project `repo`, also of one that is gone but that an account
+/// is limited to.
+fn project_id(c: &Connection, repo: &str) -> Result<i64> {
+    let id = "SELECT id FROM projects WHERE repo = ?1";
+    let id = c.query_row(id, [repo], |r| r.get(0)).optional()?;
+    id.with_context(|| format!("{repo} is not a project"))
+}
+
+/// The column of `account_projects` that holds an account, and the account as
+/// the rest names it: a stored account's id, or `default:<runtime>`.
+const ACCOUNT: &str = "COALESCE(a.account_id, 'default:' || r.name)";
 
 /// A profile's row, without its links.
 fn profile_row(r: &Row<'_>) -> rusqlite::Result<Profile> {
@@ -646,7 +783,11 @@ impl Store {
         self.with(|c| {
             names(
                 c,
-                "SELECT repo FROM account_projects WHERE account = ?1 ORDER BY repo",
+                &format!(
+                    "SELECT p.repo FROM account_projects a JOIN projects p ON p.id = a.project_id
+                     LEFT JOIN runtimes r ON r.id = a.runtime_id
+                     WHERE {ACCOUNT} = ?1 ORDER BY p.repo"
+                ),
                 id,
             )
         })
@@ -655,11 +796,19 @@ impl Store {
     /// Limit account `id` to `repos`; none lets it run on any project.
     pub fn set_account_projects(&self, id: &str, repos: &[String]) -> Result<()> {
         self.write(|tx| {
-            tx.execute("DELETE FROM account_projects WHERE account = ?1", [id])?;
+            let (account, runtime) = match id.strip_prefix(DEFAULT_ACCOUNT_PREFIX) {
+                Some(name) => (None, Some(runtime_id(tx, name)?)),
+                None => (Some(id), None),
+            };
+            tx.execute(
+                "DELETE FROM account_projects WHERE account_id = ?1 OR runtime_id = ?2",
+                params![account, runtime],
+            )?;
             for repo in repos {
                 tx.execute(
-                    "INSERT OR IGNORE INTO account_projects (account, repo) VALUES (?1, ?2)",
-                    params![id, repo],
+                    "INSERT OR IGNORE INTO account_projects (account_id, runtime_id, project_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![account, runtime, project_id(tx, repo)?],
                 )?;
             }
             Ok(())
@@ -677,7 +826,6 @@ impl Store {
                 )));
             }
             let changed = c.execute("DELETE FROM accounts WHERE id = ?1", [id])?;
-            c.execute("DELETE FROM account_projects WHERE account = ?1", [id])?;
             found(changed, "account", id)
         })
     }

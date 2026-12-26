@@ -153,7 +153,7 @@ impl Services {
     }
 
     /// The agent new tickets of `project` get: the one chosen on the web
-    /// page or the command line, else the one in the project file.
+    /// page or the command line, else the project's own.
     pub fn default_agent(&self, project: &ProjectSettings) -> Result<String> {
         let chosen = self
             .store
@@ -204,6 +204,18 @@ impl Services {
             return self.run_reviewers(project, ticket);
         }
         Ok(with_reviewer(project, self.ticket_agent(project, ticket)?))
+    }
+
+    /// Every agent a job of `ticket` may run: those it needs, the project's
+    /// fallback and pull request reviewers, and those of its workflow.
+    pub fn job_agents(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<Vec<String>> {
+        let mut names = with_pr_reviewers(project, self.ticket_agents(project, ticket)?);
+        names.push(project.agent.clone());
+        names.extend(project.effort_agents().into_iter().map(str::to_owned));
+        names.extend(graph::workflow_agents(self, project, ticket)?);
+        names.sort();
+        names.dedup();
+        Ok(names)
     }
 
     /// Who reviews in the workflow run of `ticket`: the agents its review steps
@@ -267,8 +279,8 @@ impl Services {
         self.reviewers(project, &ticket)
     }
 
-    /// `name` when the daemon file still defines it, or the profile still
-    /// exists: a choice stored before it was removed is ignored.
+    /// `name` when that runtime or profile is there: a session may name one
+    /// that was removed since.
     fn defined(&self, name: Option<String>) -> Result<Option<String>> {
         Ok(match name {
             Some(n) if self.knows_agent(&n)? => Some(n),

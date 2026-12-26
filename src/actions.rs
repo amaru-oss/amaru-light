@@ -949,8 +949,7 @@ pub(crate) fn save_published(
     })
 }
 
-/// `name` when the daemon file defines a runtime by that name, or it names
-/// an agent profile whose runtime it defines.
+/// `name` when it is a runtime's, or names an agent profile.
 fn known_agent<'a>(svc: &Services, name: &'a str) -> Result<&'a str> {
     let name = name.trim();
     if svc.knows_agent(name)? {
@@ -964,7 +963,7 @@ fn known_agent<'a>(svc: &Services, name: &'a str) -> Result<&'a str> {
         .map(String::as_str)
         .collect();
     bail!(
-        "no agent {name}: the daemon file defines {}, and agent profiles are named profile:<id>",
+        "no agent {name}: the runtimes are {}, and agent profiles are named profile:<id>",
         known.join(", ")
     )
 }
@@ -998,7 +997,7 @@ pub fn choose_agent(svc: &Services, id: i64, agent: &str, by: &str) -> Result<Ti
 }
 
 /// Choose the agent that new tickets of a project get; `None` goes back to
-/// the one in the project file. Tickets that started keep their agent.
+/// the project's own. Tickets that started keep their agent.
 pub fn choose_default_agent(svc: &Services, repo: &str, agent: Option<&str>) -> Result<String> {
     let agent = agent.map(|a| known_agent(svc, a)).transpose()?;
     let project = svc
@@ -1155,7 +1154,10 @@ mod tests {
         let project = fake.svc.settings.project("me/app").unwrap();
         assert_eq!(fake.svc.ticket_agent(project, &ticket).unwrap(), "other");
         let unpinned = fake.claim(8).await;
-        assert_eq!(fake.svc.ticket_agent(project, &unpinned).unwrap(), "claude");
+        assert_eq!(
+            fake.svc.ticket_agent(project, &unpinned).unwrap(),
+            project.agent
+        );
     }
 
     #[tokio::test]

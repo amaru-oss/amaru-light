@@ -155,6 +155,32 @@ pub fn next_agents(
     Ok(vec![svc.phase_agent(project, ticket, Phase::Implement)?])
 }
 
+/// The agents the ticket's workflow names, and those at work on its steps: its
+/// run's, or without one those of the workflow it is going to get.
+pub fn workflow_agents(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &Ticket,
+) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    let graph = match svc.store.active_run(ticket.id)? {
+        Some(run) => {
+            let run = Active::read(svc, &run)?;
+            let working = run.steps.into_iter();
+            let working = working.filter(|s| s.status == StepStatus::Running);
+            names.extend(working.filter_map(|s| s.agent));
+            Some(run.graph)
+        }
+        None => svc
+            .store
+            .workflow_for(project, &ticket.labels, ticket.goal())?
+            .map(|(_, graph)| graph),
+    };
+    let nodes = graph.iter().flat_map(|g| &g.nodes);
+    names.extend(nodes.filter_map(|n| n.kind.named_agent().map(str::to_owned)));
+    Ok(names)
+}
+
 /// The first step of the workflow that a new ticket is going to get, when the
 /// project assigns it one.
 fn first_node(svc: &Services, project: &ProjectSettings, ticket: &Ticket) -> Result<Option<Node>> {

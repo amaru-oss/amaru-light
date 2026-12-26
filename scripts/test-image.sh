@@ -36,10 +36,11 @@ done
 # token every poll fails, which the daemon must survive.
 "$RUNTIME" run -d --name "$name" --entrypoint /bin/sh "$image" -c '
     sed -e "s|^state_dir: .*|state_dir: /data|" -e "s|^  listen: 127.0.0.1:|  listen: 0.0.0.0:|" \
-        /app/examples/daemon.yaml > /config/amaru.yaml
+        /app/examples/amaru.yaml > /config/amaru.yaml
     # The guard downloads its model at the first start; the smoke test
     # checks the daemon without it.
-    echo "guard: {enabled: false}" >> /config/amaru.yaml
+    sed -e "s|^  guard_enabled: .*|  guard_enabled: false|" \
+        /app/examples/daemon.yaml > /config/amaru-config.yaml
     cp /app/examples/project.yaml /config/project.yaml
     exec /app/entrypoint --config /config/amaru.yaml serve' >/dev/null
 

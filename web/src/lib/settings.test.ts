@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { commandLine, reactionLabel, spanLabel } from './settings'
-import { canSkipChecks, roundsText, selfReviewLabel } from './tickets'
+import { commandLine, importedText, spanLabel } from './settings'
+import { canSkipChecks, roundsText } from './tickets'
 
 describe('settings values', () => {
   it('words durations as the files write them', () => {
@@ -10,9 +10,13 @@ describe('settings values', () => {
     expect(spanLabel('forever')).toBe('forever')
   })
 
-  it('names reactions and self-review modes', () => {
-    expect(reactionLabel('eyes')).toBe('👀 eyes')
-    expect(selfReviewLabel('other_agent')).toBe('another agent')
+  it('counts what a daemon file still declares', () => {
+    expect(importedText(3, '/etc/amaru/amaru.yaml')).toBe(
+      '3 entities were imported from amaru.yaml. Remove them from the file.',
+    )
+    expect(importedText(1, null)).toBe(
+      '1 entity was imported from the daemon file. Remove it from the file.',
+    )
   })
 
   it('quotes command arguments only when needed', () => {

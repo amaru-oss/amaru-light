@@ -50,12 +50,7 @@ fn checked(web: &Web, spec: ProfileSpec) -> Result<ProfileSpec, ApiError> {
         .daemon
         .agents
         .get(&spec.runtime)
-        .ok_or_else(|| {
-            invalid(format!(
-                "the daemon file defines no runtime {:?}",
-                spec.runtime
-            ))
-        })?;
+        .ok_or_else(|| invalid(format!("no runtime {:?}", spec.runtime)))?;
     if let Some(id) = &spec.account {
         check_account(web, id, runtime.driver, &spec.runtime)?;
     }
