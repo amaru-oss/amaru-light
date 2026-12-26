@@ -18,7 +18,7 @@ import { Callout, EmptyState, ErrorState, PageHeader } from '@/components/app/pa
 import { StateBadge } from '@/components/app/state-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { relative, stamp } from '@/lib/format'
-import { stateLabel } from '@/lib/tickets'
+import { isHeld, slotText, stateLabel } from '@/lib/tickets'
 import { TicketRunCard } from '@/features/workflows/ticket-run-card'
 import { FeedbackPanel } from './feedback-panel'
 import { GuideForm } from './guide-form'
@@ -91,7 +91,10 @@ export function TicketPage({ id }: { id: number }) {
         description={
           <span className="flex flex-wrap items-center gap-2">
             <code className="font-mono text-code text-foreground">{t.reference}</code>
-            <StateBadge state={t.state} />
+            <StateBadge state={t.state} waits={isHeld(t)} />
+            {t.waits_for_slot ? (
+              <span className="text-label">{slotText(t.waits_for_slot)}</span>
+            ) : null}
             {t.goal === 'implement' ? null : <span className="text-label">{t.goal} only</span>}
             <span className="text-label" title={stamp(t.updated_at)}>
               updated {relative(t.updated_at)}
@@ -149,7 +152,7 @@ export function TicketPage({ id }: { id: number }) {
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="flex min-w-0 flex-col gap-6">
-          <TicketRunCard ticket={t.id} />
+          <TicketRunCard ticket={t.id} waits={isHeld(t)} />
           <PendingPanel id={t.id} />
           <FeedbackPanel ticket={t} />
           <Timeline id={t.id} />

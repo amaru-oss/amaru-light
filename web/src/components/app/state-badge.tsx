@@ -1,4 +1,12 @@
-import { CircleCheck, CircleSlash, Eye, Hand, LoaderCircle, type LucideIcon } from 'lucide-react'
+import {
+  CircleCheck,
+  CircleSlash,
+  Eye,
+  Hand,
+  Hourglass,
+  LoaderCircle,
+  type LucideIcon,
+} from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { Badge } from '@/components/ui/badge'
 import { infoQuery } from '@/lib/api/queries'
@@ -18,21 +26,34 @@ export const GROUP_STYLE: Record<
   cancelled: { tone: 'muted', icon: CircleSlash, name: 'Cancelled' },
 }
 
-export function StateBadge({ state, className }: { state: TicketState; className?: string }) {
+/** A ticket's state. `waits`: its next step has to wait (`isHeld`), so the
+ *  badge does not look busy. */
+export function StateBadge({
+  state,
+  waits = false,
+  className,
+}: {
+  state: TicketState
+  waits?: boolean
+  className?: string
+}) {
   const { data: info } = useQuery({ ...infoQuery, refetchInterval: false })
   const group = groupOf(state, info?.states)
-  const { tone, icon: Icon } = GROUP_STYLE[group]
+  const { tone, icon: Icon } = waits
+    ? { tone: 'muted' as const, icon: Hourglass }
+    : GROUP_STYLE[group]
   return (
     <Badge tone={tone} className={className}>
       <Icon
         aria-hidden="true"
         className={
-          group === 'active' && state !== 'QUEUED' && state !== 'WAITING'
+          group === 'active' && !waits && state !== 'QUEUED' && state !== 'WAITING'
             ? 'animate-spin [animation-duration:2.4s]'
             : undefined
         }
       />
       {stateLabel(state)}
+      {waits ? <span className="sr-only">, waiting</span> : null}
     </Badge>
   )
 }

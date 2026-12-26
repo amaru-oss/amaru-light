@@ -2,6 +2,7 @@
 // anything it does not allow (src/actions.rs), these only hide what it would.
 
 import type {
+  SlotPlace,
   Project,
   ProjectSettings,
   SelfReview,
@@ -58,6 +59,17 @@ export function limitText(
   return l.resets_at
     ? `${l.name} hit its usage limit; work resumes at ${at}`
     : `${l.name} hit its usage limit and did not say until when; work is tried again at ${at}`
+}
+
+/** What a ticket that waits for a worker slot says next to its state. */
+export function slotText({ position, waiting }: SlotPlace): string {
+  return `Waiting for a slot (${position} of ${waiting})`
+}
+
+/** Whether the ticket's next step waits for a worker slot or for usage: its
+ *  state is what it does next, not what it does now. */
+export function isHeld(t: Pick<Ticket, 'waits_for_slot' | 'waits_for_limit'>): boolean {
+  return t.waits_for_slot !== null || t.waits_for_limit !== null
 }
 
 export function isOpen(t: Pick<Ticket, 'state'>): boolean {

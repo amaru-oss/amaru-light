@@ -103,7 +103,7 @@ impl Scheduler {
         let id = ticket.id;
         let worker = seat.worker;
         let slot = match seat.take {
-            Some(take) => self.take_slot(&ticket, take).await,
+            Some(take) => self.take_slot(&ticket, take, cancel.clone()).await,
             None => None,
         };
         let yielded = Arc::new(AtomicBool::new(false));
@@ -114,6 +114,7 @@ impl Scheduler {
         match self.svc().store.get(id) {
             Ok(Some(current))
                 if current.state.needs_slot()
+                    && slot.is_some() == worker
                     && self.uses_worker(&current) == worker
                     && !self.waits_for_limit(&current) =>
             {
@@ -189,9 +190,14 @@ impl Scheduler {
     }
 
     /// Wait for the worker slot asked for in `dispatch`, and tell the
-    /// ticket's page why it waits. None only if the queue lets go of the
-    /// job without a slot, which it does not do.
-    async fn take_slot(&self, ticket: &Ticket, take: Take) -> Option<SlotGuard> {
+    /// ticket's page why it waits. None when the ticket is cancelled while it
+    /// waits: it leaves the queue.
+    async fn take_slot(
+        &self,
+        ticket: &Ticket,
+        take: Take,
+        mut stop: watch::Receiver<bool>,
+    ) -> Option<SlotGuard> {
         let pending = match take {
             Take::Now(slot) => return Some(slot),
             Take::Wait(pending) => pending,
@@ -200,7 +206,23 @@ impl Scheduler {
         if let Some(waiting) = pending.waiting().await {
             self.note_wait(ticket, &waiting);
         }
-        pending.granted().await
+        let granted = pending.granted();
+        tokio::pin!(granted);
+        tokio::select! {
+            slot = &mut granted => return slot,
+            _ = stop.wait_for(|s| *s) => {}
+        }
+        // New guidance stops a job too: the ticket then keeps its place.
+        match self.svc().store.get(ticket.id) {
+            Ok(Some(t)) if !t.state.needs_slot() => None,
+            Ok(None) => None,
+            Ok(Some(_)) => granted.await,
+            // It is read again once it has the slot.
+            Err(e) => {
+                log(&format!("{}: {e:#}", ticket.reference()));
+                granted.await
+            }
+        }
     }
 
     /// Log that the ticket waits for a slot, and record it on its page with

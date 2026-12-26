@@ -9,6 +9,7 @@
 
 use super::lock;
 use crate::ticket::State;
+use serde::Serialize;
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -40,9 +41,10 @@ pub(super) const fn step_rank(state: State) -> u32 {
     }
 }
 
-/// The worker slots: who holds them, and who waits for one.
+/// The worker slots: who holds them, and who waits for one. The services
+/// carry them, so the web page shows who waits.
 #[derive(Debug)]
-pub(super) struct Slots {
+pub(crate) struct Slots {
     inner: Mutex<Inner>,
     /// Told when a batch closes, for jobs that wait to know where they
     /// stand.
@@ -93,6 +95,15 @@ pub(super) struct Waiting {
     /// The job's place in the queue, from 1.
     pub position: usize,
     /// How many jobs wait, this one included.
+    pub waiting: usize,
+}
+
+/// A ticket's place in the queue for a slot, as the web page shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct Place {
+    /// From 1: the one that gets the next free slot.
+    pub position: usize,
+    /// How many tickets wait, this one included.
     pub waiting: usize,
 }
 
@@ -264,6 +275,13 @@ impl Inner {
     }
 }
 
+/// No slot at all, until the scheduler sets how many there are.
+impl Default for Slots {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
 impl Slots {
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -282,7 +300,7 @@ impl Slots {
 
     /// Ask for a slot for ticket `id`, dispatched in `state`, at `rank`
     /// (see [`step_rank`]).
-    pub fn acquire(self: &Arc<Self>, id: i64, state: State, rank: u32) -> Take {
+    pub(super) fn acquire(self: &Arc<Self>, id: i64, state: State, rank: u32) -> Take {
         let mut inner = lock(&self.inner);
         inner.seq += 1;
         let seq = inner.seq;
@@ -307,7 +325,7 @@ impl Slots {
 
     /// Open a batch: the requests made until it closes are served by rank,
     /// even those that find a free slot.
-    pub fn batch(self: &Arc<Self>) -> Batch {
+    pub(super) fn batch(self: &Arc<Self>) -> Batch {
         lock(&self.inner).batches += 1;
         Batch {
             slots: Arc::clone(self),
@@ -321,6 +339,22 @@ impl Slots {
     /// the slot from each ticket right before its checks.
     pub fn outranked(&self, rank: u32) -> bool {
         lock(&self.inner).waiting.iter().any(|w| w.rank > rank)
+    }
+
+    /// Where ticket `id` stands in the queue; `None` when it does not wait, or
+    /// gets a free slot as soon as the open batch closes.
+    pub fn place(&self, id: i64) -> Option<Place> {
+        let inner = lock(&self.inner);
+        let seq = inner.waiting.iter().find(|w| w.id == id)?.seq;
+        let Waiting {
+            position, waiting, ..
+        } = inner.standing(seq)?;
+        let free = inner.capacity.saturating_sub(inner.holders.len());
+        let position = position.checked_sub(free).filter(|p| *p > 0)?;
+        Some(Place {
+            position,
+            waiting: waiting - free,
+        })
     }
 
     /// Follow a changed `max_parallel`. Holders above a smaller capacity
@@ -409,6 +443,36 @@ mod tests {
         }
         assert_eq!(slots.granted(), [99, 3, 1, 2]);
         assert_eq!(slots.free(), 1);
+    }
+
+    #[tokio::test]
+    async fn tells_the_place_of_each_waiting_ticket() {
+        let slots = Arc::new(Slots::new(1));
+        let held = now(&slots, 99);
+        let _queued = wait(&slots, 1, State::Queued, 1);
+        let _publishing = wait(&slots, 2, State::Publishing, 8);
+        let place = |position, waiting| Some(Place { position, waiting });
+        assert_eq!(slots.place(2), place(1, 2));
+        assert_eq!(slots.place(1), place(2, 2));
+        assert_eq!(slots.place(99), None, "it has a slot");
+        drop(held);
+        assert_eq!(slots.place(2), None);
+        assert_eq!(slots.place(1), place(1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_ticket_that_gets_a_free_slot_after_the_batch_does_not_wait() {
+        let slots = Arc::new(Slots::new(1));
+        let batch = slots.batch();
+        let _queued = wait(&slots, 1, State::Queued, 1);
+        let _publishing = wait(&slots, 2, State::Publishing, 8);
+        let next = Some(Place {
+            position: 1,
+            waiting: 1,
+        });
+        assert_eq!((slots.place(2), slots.place(1)), (None, next));
+        drop(batch);
+        assert_eq!((slots.place(2), slots.place(1)), (None, next));
     }
 
     #[tokio::test]

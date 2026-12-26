@@ -1694,6 +1694,64 @@ async fn a_freed_slot_goes_to_the_ticket_nearest_done() {
     assert_eq!(order[..4], [holder, publishing, implementing, queued]);
 }
 
+/// What the API says of ticket `id`, on its own and in the list.
+async fn waits_for_slot(fake: &Fake, id: i64) -> serde_json::Value {
+    use tower::ServiceExt as _;
+    let app = crate::web::router(Arc::clone(&fake.svc), None);
+    let get = async |path: String| -> serde_json::Value {
+        let request = axum::http::Request::get(path)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let answer = app.clone().oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX);
+        serde_json::from_slice(&body.await.unwrap()).unwrap()
+    };
+    let one = get(format!("/api/tickets/{id}")).await["waits_for_slot"].clone();
+    for path in ["/api/tickets", "/api/tickets?page=1"] {
+        let all = get(path.into()).await;
+        let list = all.as_array().or_else(|| all["tickets"].as_array());
+        let listed = list.unwrap().iter().find(|t| t["id"] == id).unwrap();
+        assert_eq!(listed["waits_for_slot"], one, "{path}");
+    }
+    one
+}
+
+/// Only the ticket that has the slot looks busy: the others say where they
+/// stand in the queue, also after a restart, and until they get the slot.
+#[tokio::test]
+async fn the_api_says_which_tickets_wait_for_a_slot() {
+    let (fake, scheduler) = one_slot("", "").await;
+    let hold = fake.dir.path().join("agent/hold");
+    std::fs::write(&hold, "").unwrap();
+    // As after a restart: both were at work, and are dispatched together.
+    let working = claim_in(&fake, 1, State::Implementing).await.id;
+    let waiting = claim_in(&fake, 2, State::Preparing).await.id;
+    scheduler.dispatch().unwrap();
+    eventually(|| scheduler.slots.waiting() == 1).await;
+    assert_eq!(
+        waits_for_slot(&fake, working).await,
+        serde_json::json!(null)
+    );
+    let first = serde_json::json!({ "position": 1, "waiting": 1 });
+    assert_eq!(waits_for_slot(&fake, waiting).await, first);
+    // A person cancels the one ahead: it does not count in the queue any more.
+    let ahead = queue(&fake, &scheduler, 3, State::Publishing).await;
+    let second = serde_json::json!({ "position": 2, "waiting": 2 });
+    assert_eq!(waits_for_slot(&fake, waiting).await, second);
+    crate::actions::cancel(&fake.svc, ahead).await.unwrap();
+    assert_eq!(waits_for_slot(&fake, ahead).await, serde_json::json!(null));
+    scheduler.queue_wake(ahead);
+    scheduler.maintain_woken().await;
+    eventually(|| scheduler.slots.waiting() == 1).await;
+    assert_eq!(waits_for_slot(&fake, waiting).await, first);
+    std::fs::remove_file(&hold).unwrap();
+    granted(&scheduler, 2).await;
+    assert_eq!(
+        waits_for_slot(&fake, waiting).await,
+        serde_json::json!(null)
+    );
+}
+
 #[tokio::test]
 async fn a_stack_parent_gets_the_slot_before_older_work() {
     let (fake, scheduler) = one_slot("", "").await;

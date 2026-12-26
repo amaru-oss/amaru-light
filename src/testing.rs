@@ -1172,11 +1172,10 @@ impl Fake {
         upstream(dir.path()).await;
         let path = dir.path().join("guard");
         std::fs::write(&path, GUARD).unwrap();
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&path, mode).unwrap();
         let guard = guard.replace("{root}", &dir.path().display().to_string());
-        let config = write_settings(dir.path(), check, extra, &guard);
-        let settings = Settings::load(&config).unwrap();
+        let settings = Settings::load(&write_settings(dir.path(), check, extra, &guard)).unwrap();
         let forge = Arc::new(FakeForge::default());
         forge.state().remotes = Some(dir.path().join("remotes"));
         let url_base = format!("file://{}/remotes/", dir.path().display());
@@ -1194,6 +1193,7 @@ impl Fake {
             limit_stops: Arc::default(),
             wake: Arc::default(),
             wake_ids: Arc::default(),
+            slots: Arc::default(),
         });
         Self { dir, forge, svc }
     }

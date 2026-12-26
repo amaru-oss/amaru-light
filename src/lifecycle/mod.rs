@@ -32,6 +32,7 @@ use crate::{
     login::SignIns,
     process::Cancel,
     prompts::Prompts,
+    scheduler::Slots,
     settings::{ProjectSettings, SelfReview, Settings},
     ticket::{Goal, State, Ticket},
     workflow::{model::SystemAction, records::Intervention},
@@ -95,6 +96,8 @@ pub struct Services {
     pub wake: Arc<Notify>,
     /// Ticket ids that need `maintain()` now, pushed by actions.
     pub wake_ids: Arc<Mutex<Vec<i64>>>,
+    /// The worker slots the scheduler hands out, and who waits for one.
+    pub(crate) slots: Arc<Slots>,
 }
 
 impl fmt::Debug for Services {
