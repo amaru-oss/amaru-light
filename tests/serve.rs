@@ -408,6 +408,90 @@ async fn takes_a_labelled_issue_to_a_merged_pull_request() {
     check_invariants(&world);
 }
 
+/// Wait until the notifications are these, by kind and whether each still
+/// waits, oldest first, and return them. No page is connected.
+async fn notified(world: &World, expected: &[(&str, bool)]) -> Vec<Value> {
+    let mut found = Vec::new();
+    for _ in 0..60 {
+        let (status, page) = api_json(world, "GET", "/api/notifications").await;
+        assert_eq!(status, 200, "{page}");
+        found = page["notifications"].as_array().unwrap().clone();
+        found.reverse();
+        let told = found.iter().map(|n| {
+            let kind = n["kind"].as_str().unwrap();
+            (kind, n["resolved_at"].is_null())
+        });
+        if told.eq(expected.iter().copied()) {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("never: {expected:?}: {found:#?}\n{}", world.log());
+}
+
+/// A person learns that the ticket waits for them and that it is done, and
+/// nothing of the agent's work between.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn notifies_a_person_from_claim_to_merge() {
+    let mut world = World::new(&DEFAULT).await;
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let waiting = notified(&world, &[("review", true)]).await;
+    assert_eq!(waiting[0]["ticket_id"], ticket["id"]);
+    let title = format!("me/app#{number} waits for a review");
+    assert_eq!(waiting[0]["title"], title);
+    stays_read_after_a_restart(&mut world, &waiting[0]).await;
+
+    // A review round ends the wait; the pushed answer starts another.
+    let pr = ticket["pr_number"].as_u64().unwrap();
+    review(&world, pr);
+    world.answered(pr).await;
+    notified(&world, &[("review", false), ("review", true)]).await;
+
+    failing_cron_job(&world).await;
+    let review_and_cron = [("review", false), ("review", true), ("cron_failed", true)];
+    notified(&world, &review_and_cron).await;
+
+    world.hub.merge("me/app", pr).await.unwrap();
+    world.wait_for(number, "DONE").await;
+    let expected = [
+        ("review", false),
+        ("review", false),
+        ("cron_failed", true),
+        ("finished", true),
+    ];
+    let all = notified(&world, &expected).await;
+    // All but the last, which the person did not see yet.
+    let seen = json!({ "up_to": all[2]["id"] });
+    let (status, left) = call(&world, "POST", "/api/notifications/read", &seen).await;
+    assert_eq!((status, left), (200, json!({ "unread": 1 })));
+    check_invariants(&world);
+}
+
+/// Read the alert `waiting`: that does not resolve it, and a restart adds and
+/// loses nothing.
+async fn stays_read_after_a_restart(world: &mut World, waiting: &Value) {
+    assert_eq!(waiting["severity"], "action_required");
+    let path = format!("/api/notifications/{}/read", waiting["id"]);
+    assert_eq!(api_json(world, "POST", &path).await.0, 200);
+    world.kill().await;
+    world.start();
+    let (_, page) = api_json(world, "GET", "/api/notifications").await;
+    assert_eq!(page["unread"], 0);
+    let after = notified(world, &[("review", true)]).await;
+    assert_eq!(after[0]["id"], waiting["id"]);
+}
+
+/// Run a cron job that fails, once.
+async fn failing_cron_job(world: &World) {
+    let job = json!({"name": "sweep", "schedule": "0 0 1 1 *", "type": "shell",
+                     "config": {"command": "exit 3"}});
+    let (status, job) = call(world, "POST", "/api/cron", &job).await;
+    assert_eq!(status, 201, "{job}");
+    let run = format!("/api/cron/{}/run", job["id"]);
+    assert_eq!(api_json(world, "POST", &run).await.0, 200);
+}
+
 /// The page's `GET /api/live`, written to a file as it comes.
 struct Live {
     curl: Child,
@@ -699,6 +783,9 @@ async fn implements_an_issue_of_another_repository() {
     assert!(!world.hub.item("me/issues", number).unwrap().open);
     let one = world.hub.item("me/app", 1).unwrap();
     assert!(one.open && one.comments.is_empty(), "{one:#?}");
+    let told = notified(&world, &[("review", false), ("finished", true)]).await;
+    let title = format!("me/issues#{number} is done");
+    assert_eq!(told[1]["title"], title);
     check_invariants(&world);
 }
 
