@@ -4,6 +4,7 @@ import {
   CircleSlash,
   CircleX,
   Hand,
+  Hourglass,
   LoaderCircle,
   type LucideIcon,
 } from 'lucide-react'
@@ -34,12 +35,13 @@ const spin = 'animate-spin [animation-duration:2.4s]'
 
 /** `waits`: the run's ticket waits for its turn, so the run does not look busy. */
 export function RunStatusBadge({ status, waits = false }: { status: RunStatus; waits?: boolean }) {
-  const Icon = RUN_ICON[status]
+  const held = waits && status === 'running'
+  const Icon = held ? Hourglass : RUN_ICON[status]
   return (
-    <Badge tone={RUN_TONE[status]}>
-      <Icon aria-hidden="true" className={status === 'running' && !waits ? spin : undefined} />
+    <Badge tone={held ? 'muted' : RUN_TONE[status]}>
+      <Icon aria-hidden="true" className={status === 'running' && !held ? spin : undefined} />
       {RUN_LABEL[status]}
-      {waits ? <span className="sr-only">, waiting</span> : null}
+      {held ? <span className="sr-only">, waiting</span> : null}
     </Badge>
   )
 }
