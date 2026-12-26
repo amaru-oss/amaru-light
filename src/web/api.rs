@@ -197,8 +197,12 @@ fn answer_on_page(svc: &Services, t: &crate::ticket::Ticket) -> bool {
 }
 
 /// The usage limit the ticket waits for. Only shown: a store error is logged,
-/// and the page shows the ticket without it.
+/// and the page shows the ticket without it. A ticket that has a slot is at
+/// work: its turn may go on although another one hit the limit.
 fn waits_for_limit(svc: &Services, t: &crate::ticket::Ticket) -> Option<UsageLimit> {
+    if svc.slots.holds(t.id) {
+        return None;
+    }
     let project = svc.settings.project(&t.repo)?;
     svc.waits_for_limit(project, t).unwrap_or_else(|e| {
         crate::scheduler::log(&format!(

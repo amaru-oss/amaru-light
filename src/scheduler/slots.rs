@@ -357,6 +357,11 @@ impl Slots {
         })
     }
 
+    /// Whether ticket `id` has a slot, and so is at work.
+    pub fn holds(&self, id: i64) -> bool {
+        lock(&self.inner).holders.values().any(|(h, _)| *h == id)
+    }
+
     /// Follow a changed `max_parallel`. Holders above a smaller capacity
     /// keep their slot until they free it.
     pub fn resize(&self, capacity: usize) {
@@ -455,6 +460,7 @@ mod tests {
         assert_eq!(slots.place(2), place(1, 2));
         assert_eq!(slots.place(1), place(2, 2));
         assert_eq!(slots.place(99), None, "it has a slot");
+        assert!(slots.holds(99) && !slots.holds(1));
         drop(held);
         assert_eq!(slots.place(2), None);
         assert_eq!(slots.place(1), place(1, 1));

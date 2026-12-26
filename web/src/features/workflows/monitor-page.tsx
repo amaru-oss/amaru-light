@@ -15,6 +15,7 @@ import { ApiError } from '@/lib/api/client'
 import { runQuery, useCancelRun } from '@/lib/api/workflow-queries'
 import type { Intervention, RunDetail, StepRun } from '@/lib/api/workflow-types'
 import { elapsed, hm, plainTitle, relative, stamp } from '@/lib/format'
+import { slotText } from '@/lib/tickets'
 import { isActiveRun, latestSteps, toFlow } from '@/lib/workflows'
 import { RunStatusBadge, StepStatusBadge } from './run-status'
 import { StepDrawer, type StepTab } from './step-drawer'
@@ -48,7 +49,7 @@ function StatusStrip({
   const first = open[0]
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-2.5">
-      <RunStatusBadge status={run.status} />
+      <RunStatusBadge status={run.status} waits={run.waits_for_slot !== null} />
       <span className="min-w-0 flex-1 text-body-sm">
         {first ? (
           <>
@@ -59,7 +60,7 @@ function StatusStrip({
             · since {hm(first.created_at)}
           </>
         ) : going.length ? (
-          `Now: ${going.map((s) => name(s.node)).join(', ')} · ${done} of ${graph.nodes.length} steps done`
+          `${run.waits_for_slot ? `${slotText(run.waits_for_slot)}, at` : 'Now:'} ${going.map((s) => name(s.node)).join(', ')} · ${done} of ${graph.nodes.length} steps done`
         ) : (
           `${done} of ${graph.nodes.length} steps done`
         )}

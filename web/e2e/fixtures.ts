@@ -616,6 +616,7 @@ const run: Run = {
   finished_at: null,
   current: 'approve',
   waiting: true,
+  waits_for_slot: null,
 }
 
 const step = (id: number, node: string, status: 'done' | 'waiting', minutesAgo: number) => ({
@@ -1138,6 +1139,7 @@ const finishedRun: Run = {
   finished_at: at(60 * 24),
   current: 'publish',
   waiting: false,
+  waits_for_slot: null,
 }
 
 const cronJobs: CronJob[] = [

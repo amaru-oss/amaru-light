@@ -39,6 +39,7 @@ export function RunStatusBadge({ status, waits = false }: { status: RunStatus; w
     <Badge tone={RUN_TONE[status]}>
       <Icon aria-hidden="true" className={status === 'running' && !waits ? spin : undefined} />
       {RUN_LABEL[status]}
+      {waits ? <span className="sr-only">, waiting</span> : null}
     </Badge>
   )
 }

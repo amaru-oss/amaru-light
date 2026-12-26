@@ -158,8 +158,28 @@ impl Scheduler {
         }
     }
 
+    /// Stop the jobs whose tickets a person cancelled, on the page or with
+    /// `amaru cancel`: `poll` updates unfinished tickets only.
+    fn stop_cancelled(&self) {
+        let ids: Vec<i64> = lock(&self.running).keys().copied().collect();
+        for id in ids {
+            match self.svc().store.get(id) {
+                Ok(Some(t)) if t.state == crate::ticket::State::Cancelled => {
+                    if let Some(slot) = lock(&self.running).get(&id) {
+                        // The job may have finished meanwhile: nothing to stop.
+                        let _ = slot.stop.send(true);
+                    }
+                }
+                Ok(_) => {}
+                // The next poll reads it again.
+                Err(e) => log(&format!("ticket {id}: cannot read it: {e:#}")),
+            }
+        }
+    }
+
     /// Process tickets that asked for immediate maintenance.
     async fn maintain_woken(self: &Arc<Self>) {
+        self.stop_cancelled();
         let mut ids = std::mem::take(&mut *lock(&self.wake_ids));
         ids.append(&mut lock(&self.svc().wake_ids));
         for id in ids {
@@ -188,6 +208,7 @@ impl Scheduler {
     /// the integration branches ended tickets could not delete.
     pub async fn tick(self: &Arc<Self>) -> Result<()> {
         self.resize();
+        self.stop_cancelled();
         let result = self.poll().await;
         // Even when GitHub cannot be reached, the disk is freed.
         if let Err(e) = self.sweep().await {

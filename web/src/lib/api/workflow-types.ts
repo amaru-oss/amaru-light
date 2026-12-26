@@ -1,6 +1,6 @@
 // The workflow API's shapes, as `src/workflow/` serializes them.
 
-import type { TicketEvent } from './types'
+import type { SlotPlace, TicketEvent } from './types'
 
 export type NodeKind = 'agent' | 'human' | 'system' | 'condition' | 'fork' | 'join' | 'terminal'
 export type EdgeOn = 'completed' | 'failed' | 'blocked' | 'needs_input' | 'handover'
@@ -204,6 +204,8 @@ export interface Run {
   current: string | null
   /** Whether a request of the run waits for a person. */
   waiting: boolean
+  /** Its ticket's place in the queue for a worker slot, while the run goes on. */
+  waits_for_slot: SlotPlace | null
 }
 
 export interface RunList {
