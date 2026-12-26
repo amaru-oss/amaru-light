@@ -1047,18 +1047,12 @@ fn submitted(raw: &Value) -> Submitted {
     }
 }
 
-/// The GitHub code search that finds candidate pull requests for an issue: by
-/// its number for a GitHub or `tickets_from` issue, by its key (in the title or
-/// the body) for a Jira issue. [`pr_addresses`] then matches each candidate
+/// The GitHub search that finds candidate pull requests for an issue, by what
+/// its tracker says they mention. [`pr_addresses`] then matches each candidate
 /// precisely.
 fn search_query(repo: &str, issue: &IssueRef) -> String {
-    match issue {
-        IssueRef::GitHub(n) => format!("repo:{repo} type:pr is:open {n} in:body"),
-        IssueRef::External { number, .. } => {
-            format!("repo:{repo} type:pr is:open {number} in:body")
-        }
-        IssueRef::Jira(key) => format!("repo:{repo} type:pr is:open {key} in:title,body"),
-    }
+    let terms = issue.link().search_terms();
+    format!("repo:{repo} type:pr is:open {terms}")
 }
 
 impl GitHub {

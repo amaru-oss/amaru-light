@@ -198,5 +198,8 @@ impl IssueProvider for JiraIssues<'_> {
     }
 }
 
+mod links;
+pub(crate) use links::PullRequestText;
+
 #[cfg(test)]
 mod tests;

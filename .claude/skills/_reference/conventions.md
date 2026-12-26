@@ -47,14 +47,16 @@ and CI commands are in [validation.md](validation.md); the layout is in
 - `Subject` (`src/ticket.rs`) and `IssueRef` (`forge/src/issue.rs`) say how
   one ticket's item is named, linked and closed. They work from the ticket's
   stored `kind`, so they stay right when its project moves to another
-  tracker.
+  tracker. How a pull request names the issue, and what to search for to
+  find it, is an `IssueLink` per tracker (`forge/src/provider/links.rs`).
 - The rest of the daemon asks these, and never which tracker it is.
   `src/settings.rs` chooses the provider and validates the settings; the
   settings API shows them.
 - To add a tracker: its settings (next to its client, as `JiraSettings` in
   `forge/src/jira/settings.rs`) and an arm in `ProjectSettings::provider`, an
   `IssueProvider` and a `TicketSource` in `forge/src/`, then a `Kind` and
-  an `IssueRef` variant with every match arm the compiler asks for. If its
+  an `IssueRef` variant with every match arm the compiler asks for, among
+  them its `IssueLink`. If its
   answers can be read, implement `TicketSource::comments_since`, so that a
   reviewer's comment resumes a blocked ticket, and make `reads_answers` say
   the same: it decides whether the bot invites an answer on the issue. Give
