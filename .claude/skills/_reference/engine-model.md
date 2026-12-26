@@ -111,7 +111,7 @@ installed agent is told: treat it as a public contract.
 
 ## Agents, roles and profiles
 
-An agent key is a runtime name from the daemon file (`claude`, `codex`, ...)
+An agent key is a runtime name (`claude`, `codex`, ...)
 or `profile:<id>` (`src/agents.rs`, `AgentKey`). A profile binds a role, a
 runtime, a model, an account and resources. A turn under a profile gets the
 role text and active instructions/playbooks in its prompt, and skills and

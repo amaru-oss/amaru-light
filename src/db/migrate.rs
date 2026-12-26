@@ -118,7 +118,7 @@ ALTER TABLE events ADD COLUMN step_id INTEGER;
 
 /// Settings changed on the web page: runtimes, projects, daemon-wide values
 /// (the policy and the setup state) and secrets. What the daemon file
-/// declares is never stored here.
+/// declared was not stored here until migration 16 (`references`).
 const CONFIGURATION: &str = "
 CREATE TABLE runtimes (
     name TEXT PRIMARY KEY,

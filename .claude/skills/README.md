@@ -37,7 +37,7 @@ These are skills for agents that *develop* Amaru Light. They are not the
 | [analyze-requirement](analyze-requirement/SKILL.md) | Before planning any non-trivial issue; asked to scope or analyze | — |
 | [implement-api](implement-api/SKILL.md) | A new or changed `/api/...` endpoint and its TS client | create-database-change |
 | [create-database-change](create-database-change/SKILL.md) | Stored data changes shape: tables, columns, stored JSON | — |
-| [add-setting](add-setting/SKILL.md) | Behaviour must become configurable in the daemon or project file | document-feature |
+| [add-setting](add-setting/SKILL.md) | Behaviour must become configurable | document-feature |
 | [implement-feature-tests](implement-feature-tests/SKILL.md) | Choosing and writing tests for a change | — |
 
 ### Workflow and orchestration

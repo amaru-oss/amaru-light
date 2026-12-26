@@ -1,6 +1,6 @@
 ---
 name: add-setting
-description: Add or change a typed setting in Amaru Light's daemon file or project file (src/settings.rs — DaemonSettings, ProjectSettings, AgentSettings, IntakeSettings, CheckSettings, ReviewSettings, WorkspaceSettings, GuardSettings, WebSettings, JiraSettings) with serde defaults, deny_unknown_fields, validation, the example YAML files the tests load, and where the web Settings page shows it. Use when behaviour needs to become configurable. Not for data edited from the web page and stored in the database (use create-database-change).
+description: Add or change a typed setting in Amaru Light, for how the daemon starts, a runtime, a project or the policy (src/settings.rs — DaemonSettings, ProjectSettings, AgentSettings, IntakeSettings, CheckSettings, ReviewSettings, WorkspaceSettings, GuardSettings, WebSettings, JiraSettings) with serde defaults, deny_unknown_fields, validation, the example YAML files the tests load, and where the web Settings page shows it. Use when behaviour needs to become configurable. Not for data edited from the web page and stored in the database (use create-database-change).
 ---
 
 # Add a setting
@@ -15,15 +15,21 @@ have a safe default, and be documented by example.
 
 - `src/settings.rs`: the settings structs, `Span` for durations,
   validation (`validate_repos` and the checks near `Settings`), loading,
-  and its tests (which read `examples/daemon.yaml` and
-  `examples/project.yaml`).
+  and its tests. `src/app.rs` tests apply `examples/daemon.yaml` and
+  `examples/project.yaml`.
+- Where a value lives: the daemon file holds only what is needed before the
+  database opens. Runtimes, projects and the policy are stored
+  (`src/db/config.rs`): each field of a runtime or a project is a column, so a
+  new one needs a migration (create-database-change). See
+  `amaru-docs/08 Engineering/amaru-light/configuration-architecture.md`.
 - Where settings are shown: `web/src/features/settings/` and
   `features/projects/project-settings-tab.tsx`, types in
   `web/src/lib/api/types.ts`, logic in `web/src/lib/settings.ts`.
 
 ## Procedure
 
-1. **Decide the scope**: daemon-wide (`DaemonSettings` and its sections),
+1. **Decide the scope**: how the daemon starts (`DaemonSettings`),
+   daemon-wide behaviour (`Policy` in `src/settings/stored.rs`),
    per project (`ProjectSettings`), or per runtime (`AgentSettings`).
    Prefer the narrowest.
 2. **Add the field** with a doc comment, `#[serde(default)]` or a
@@ -35,10 +41,11 @@ have a safe default, and be documented by example.
 4. **Use it** where the behaviour lives; pass the value down rather than
    reading settings deep inside unrelated code. What a tracker setting
    means goes in its issue provider (`forge/src/provider.rs`).
-5. **Examples** — add the key, commented, to `examples/daemon.yaml` or
-   `examples/project.yaml`, with its default.
-6. **Web** — if the Settings page or project tab lists that section, add
-   it to the TS type and the view.
+5. **Examples** — add the key, commented, to `examples/amaru.yaml`,
+   `examples/daemon.yaml` (runtimes, policy) or `examples/project.yaml`, with
+   its default.
+6. **Web** — every project and policy key can be edited on the page: add it
+   to the TS type, the form and `web/src/lib/project-settings.ts`.
 7. **Docs** — `amaru-docs/08 Engineering/amaru-light/architecture.md` or `amaru-docs/08 Engineering/amaru-light/development.md` when it
    changes how the daemon behaves; note for the website's reference page.
 

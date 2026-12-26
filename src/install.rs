@@ -226,7 +226,7 @@ pub fn diagnose_start(agent: &AgentSettings, error: &anyhow::Error) -> Diagnosis
         kind: "npm_missing",
         summary: format!("{program} could not run: {error:#}."),
         hint: format!(
-            "Install {program} (Node.js) for the daemon's user, or set the runtime's install command in the daemon file."
+            "Install {program} (Node.js) for the daemon's user, or set the runtime's install command with `amaru config apply`."
         ),
     }
 }
