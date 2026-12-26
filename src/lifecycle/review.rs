@@ -268,6 +268,7 @@ fn conflict(ticket: &Ticket, project_base: &str, pr: &PullRequest) -> Option<Fee
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
+        ci_run: None,
     })
 }
 
@@ -613,7 +614,8 @@ fn republish_stacked(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     super::go_on(svc, ticket, state, |_| Ok(()))
 }
 
-/// Start a review round when new, actionable feedback is waiting; block the
+/// Start a review round when new, actionable feedback is waiting, except for
+/// failed CI jobs that get a second try first (`rerun`); block the
 /// ticket when the same feedback is still open and the last round made no
 /// headway; otherwise leave it awaiting review.
 async fn handle_feedback(
@@ -633,6 +635,9 @@ async fn handle_feedback(
         return Ok(ticket);
     }
     if has_new_feedback(&ticket, &feedback) {
+        if Box::pin(super::rerun::awaited(svc, &ticket, &pr.head_sha, &feedback)).await? {
+            return Ok(ticket);
+        }
         acknowledge(svc, project, &mut ticket, &feedback).await;
         ticket.addressing_feedback = feedback.iter().map(|f| f.id.clone()).collect();
         start_addressing(svc, &mut ticket)?;
@@ -1255,6 +1260,7 @@ mod tests {
             thread_root: None,
             thread_resolved: false,
             on_pr: None,
+            ci_run: None,
         }
     }
 

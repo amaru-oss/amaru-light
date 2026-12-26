@@ -1,0 +1,202 @@
+use super::*;
+use crate::{
+    lifecycle::{poll_review, tests::drive},
+    testing::Fake,
+    ticket::State,
+};
+
+const RUN: u64 = 42;
+
+fn failed(id: &str, run: Option<u64>) -> Feedback {
+    Feedback {
+        id: id.into(),
+        kind: FeedbackKind::FailedCheck,
+        author: "ci".into(),
+        author_is_bot: false,
+        body: "Check 'ci' failed".into(),
+        path: None,
+        line: None,
+        node_id: None,
+        thread_node_id: None,
+        thread_root: None,
+        thread_resolved: false,
+        on_pr: None,
+        ci_run: run,
+    }
+}
+
+/// CI ends attempt `attempt` of `run` with the failed check `id`.
+fn fails(fake: &Fake, id: &str, run: u64, attempt: u64) {
+    let ended = CiRun {
+        status: CiStatus::Completed,
+        attempt,
+    };
+    fake.forge.state().ci_runs.insert(run, ended);
+    fake.forge.add_feedback(failed(id, Some(run)));
+}
+
+async fn in_review() -> (Fake, Ticket) {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    (fake, ticket)
+}
+
+fn events(fake: &Fake, ticket: &Ticket, kind: &str) -> usize {
+    let found = fake.svc.store.events_of_kind(ticket.id, kind);
+    found.unwrap().len()
+}
+
+#[tokio::test]
+async fn a_job_that_passes_the_second_time_costs_no_turn() {
+    let (fake, ticket) = in_review().await;
+    let turns = fake.prompts().len();
+    fails(&fake, "check-1", RUN, 1);
+    // The second poll finds the run going, and nothing failed.
+    for _ in 0..2 {
+        let ticket = poll_review(&fake.svc, ticket.clone()).await.unwrap();
+        assert_eq!(ticket.state, State::AwaitingReview);
+        assert_eq!(ticket.review_rounds, 0);
+    }
+    assert_eq!(fake.forge.state().reruns, [RUN]);
+    assert_eq!(events(&fake, &ticket, "CI_RERUN"), 1);
+    assert_eq!(fake.prompts().len(), turns);
+}
+
+#[tokio::test]
+async fn a_job_that_fails_twice_starts_one_round() {
+    let (fake, ticket) = in_review().await;
+    fails(&fake, "check-1", RUN, 1);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    fails(&fake, "check-2", RUN, 2);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.review_rounds, 1);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview, "handled");
+    assert_eq!(fake.forge.state().reruns, [RUN]);
+}
+
+/// One job failed while the others still run: GitHub takes no re-run yet.
+#[tokio::test]
+async fn waits_for_the_run_to_end_before_it_starts_the_jobs_again() {
+    let (fake, ticket) = in_review().await;
+    fails(&fake, "check-1", RUN, 1);
+    let running = CiRun {
+        status: CiStatus::Running,
+        attempt: 1,
+    };
+    fake.forge.state().ci_runs.insert(RUN, running);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(fake.forge.state().reruns.is_empty());
+
+    let ended = CiRun {
+        status: CiStatus::Completed,
+        attempt: 1,
+    };
+    fake.forge.state().ci_runs.insert(RUN, ended);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(fake.forge.state().reruns, [RUN]);
+}
+
+#[tokio::test]
+async fn a_review_that_comes_with_the_failure_is_not_delayed() {
+    let (fake, ticket) = in_review().await;
+    fails(&fake, "check-1", RUN, 1);
+    fake.forge.add_feedback(Feedback {
+        kind: FeedbackKind::Review,
+        author: "me".into(),
+        ..failed("review-7", None)
+    });
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert!(fake.forge.state().reruns.is_empty());
+}
+
+#[tokio::test]
+async fn a_check_of_another_app_goes_to_the_agent_at_once() {
+    let (fake, ticket) = in_review().await;
+    fails(&fake, "check-1", RUN, 1);
+    fake.forge.add_feedback(failed("check-2", None));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert!(fake.forge.state().reruns.is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_rerun_goes_to_the_agent_and_is_told_once() {
+    let (fake, ticket) = in_review().await;
+    let refusal = "Resource not accessible by personal access token (HTTP 403)";
+    fake.forge.state().rerun_error = Some(refusal.into());
+    fails(&fake, "check-1", RUN, 1);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    let ticket = drive(&fake, ticket).await;
+    fake.forge.state().feedback.clear();
+    fails(&fake, "check-2", RUN + 1, 1);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert_eq!(events(&fake, &ticket, "CI_RERUN_SKIPPED"), 1);
+}
+
+/// GitHub may list the old failure for a while after it took the re-run.
+#[tokio::test]
+async fn waits_while_github_still_shows_the_first_attempt() {
+    let (fake, ticket) = in_review().await;
+    fails(&fake, "check-1", RUN, 1);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    fails(&fake, "check-1", RUN, 1);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(fake.forge.state().reruns, [RUN]);
+}
+
+#[tokio::test]
+async fn a_rate_limit_is_not_a_refusal() {
+    let (fake, ticket) = in_review().await;
+    fake.forge.state().rerun_error = Some("API rate limit exceeded (HTTP 403)".into());
+    fails(&fake, "check-1", RUN, 1);
+    assert!(poll_review(&fake.svc, ticket.clone()).await.is_err());
+    assert_eq!(events(&fake, &ticket, "CI_RERUN_SKIPPED"), 0);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview, "it waits for the run");
+}
+
+#[tokio::test]
+async fn an_account_that_may_not_write_asks_for_no_rerun() {
+    let (fake, ticket) = in_review().await;
+    fake.svc.rights.clear();
+    {
+        let mut state = fake.forge.state();
+        state.pushable_repos = vec!["bot/app".into()];
+        state.triage_repos = vec!["me/app".into()];
+    }
+    fails(&fake, "check-1", RUN, 1);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert!(fake.forge.state().reruns.is_empty());
+    assert_eq!(events(&fake, &ticket, "CI_RERUN_SKIPPED"), 1);
+}
+
+#[test]
+fn each_run_gets_one_second_try() {
+    let now = Utc::now();
+    let run = |status, attempt| CiRun { status, attempt };
+    let just_now = Some(now - Duration::seconds(30));
+    let long_ago = Some(now - Duration::minutes(11));
+    let ended = CiStatus::Completed;
+    assert_eq!(next(run(ended, 1), None, now), Next::Rerun);
+    // GitHub does not show the second attempt yet, or never will.
+    assert_eq!(next(run(ended, 1), just_now, now), Next::Wait);
+    assert_eq!(next(run(ended, 1), long_ago, now), Next::Fix);
+    assert_eq!(next(run(ended, 2), just_now, now), Next::Fix);
+    // A person ran it again before the daemon looked.
+    assert_eq!(next(run(ended, 2), None, now), Next::Fix);
+    assert_eq!(next(run(CiStatus::Running, 1), None, now), Next::Wait);
+    assert_eq!(next(run(CiStatus::Running, 2), long_ago, now), Next::Wait);
+    // It waits for a person's approval, maybe for days.
+    assert_eq!(next(run(CiStatus::Held, 1), None, now), Next::Fix);
+}

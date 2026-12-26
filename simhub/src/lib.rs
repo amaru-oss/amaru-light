@@ -25,7 +25,7 @@ mod model;
 mod wanaku;
 
 pub use jira::JiraIssue;
-pub use model::{CheckRun, Comment, Fault, Item, Pr};
+pub use model::{ActionsRun, CheckRun, Comment, Fault, Item, Pr};
 
 use anyhow::{Context, Result, bail};
 use model::{Repo, State};
@@ -343,8 +343,43 @@ impl Simhub {
             name: name.to_owned(),
             conclusion: conclusion.to_owned(),
             summary: format!("{name} {conclusion}"),
+            run: None,
         });
         Ok(())
+    }
+
+    /// Complete a GitHub Actions run on commit `sha` of `repo` with one job,
+    /// `name`: a new run, or the next attempt of `run`. Gives back its id.
+    pub fn finish_run(
+        &self,
+        repo: &str,
+        sha: &str,
+        run: Option<u64>,
+        (name, conclusion): (&str, &str),
+    ) -> Result<u64> {
+        let mut state = self.hub.lock();
+        let (id, check) = (run.unwrap_or_else(|| state.next_id()), state.next_id());
+        let r = state.repo_mut(repo).context("no such repository")?;
+        let known = r.runs.entry(id).or_insert_with(|| ActionsRun {
+            sha: sha.to_owned(),
+            completed: false,
+            attempt: 1,
+        });
+        known.completed = true;
+        r.checks.entry(sha.to_owned()).or_default().push(CheckRun {
+            id: check,
+            name: name.to_owned(),
+            conclusion: conclusion.to_owned(),
+            summary: format!("{name} {conclusion}"),
+            run: Some(id),
+        });
+        Ok(id)
+    }
+
+    /// Which attempt a GitHub Actions run is at.
+    pub fn run_attempt(&self, repo: &str, run: u64) -> Option<u64> {
+        let state = self.hub.lock();
+        Some(state.repo(repo)?.runs.get(&run)?.attempt)
     }
 
     /// Make requests fail as `fault` says.

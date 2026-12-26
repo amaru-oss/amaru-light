@@ -11,7 +11,7 @@ use crate::{
 };
 use std::path::Path;
 
-async fn drive(fake: &Fake, ticket: Ticket) -> Ticket {
+pub(super) async fn drive(fake: &Fake, ticket: Ticket) -> Ticket {
     Box::pin(fake.drive(ticket)).await
 }
 
@@ -1189,6 +1189,7 @@ fn feedback(id: &str, author: &str) -> Feedback {
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
+        ci_run: None,
     }
 }
 
@@ -1855,6 +1856,7 @@ fn rebase_review() -> Feedback {
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
+        ci_run: None,
     }
 }
 

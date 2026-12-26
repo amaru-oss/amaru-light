@@ -2262,6 +2262,45 @@ async fn fixes_a_failing_check_after_a_warm_cache() {
     check_invariants(&world);
 }
 
+/// Wait until the daemon started the failed jobs of `run` again.
+async fn started_again(world: &World, run: u64) {
+    let second = |w: &World| w.hub.run_attempt("me/app", run) == Some(2);
+    world.until("the failed jobs run again", second).await;
+}
+
+/// Failed GitHub Actions jobs run once more before the agent gets a turn: a
+/// run that passes then costs nothing, one that fails again starts one round.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn runs_failed_ci_jobs_again_before_the_agent_looks_at_them() {
+    let mut world = World::new(&DEFAULT).await;
+    world.hub.grant("me/app", "bot").unwrap();
+    let fix = json!({ "when": "address_review", "files": { "more.txt": "more\n" } });
+    world.scenario(&json!({ "turns": [fix] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let fork = world.hub.repo_path("bot/app");
+    let sha = git(&fork, &["rev-parse", ticket["branch"].as_str().unwrap()]).await;
+    let ends = |run, job| world.hub.finish_run("me/app", &sha, run, job).unwrap();
+
+    let download = ends(None, ("download", "failure"));
+    started_again(&world, download).await;
+    ends(Some(download), ("download", "success"));
+    let test = ends(None, ("test", "failure"));
+    started_again(&world, test).await;
+    assert_eq!(rounds(&world), 0, "no turn for a job that runs again");
+
+    ends(Some(test), ("test", "failure"));
+    world.answered(pr).await;
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(rounds(&world), 1, "one round for the job that failed twice");
+    let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
+    assert!(prompt.contains("test failure"), "{prompt}");
+    let attempts = [download, test].map(|run| world.hub.run_attempt("me/app", run));
+    assert_eq!(attempts, [Some(2), Some(2)], "each once");
+    check_invariants(&world);
+}
+
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn picks_up_where_it_stopped_after_a_crash_during_checks() {

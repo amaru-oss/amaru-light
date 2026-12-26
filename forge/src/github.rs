@@ -1,9 +1,10 @@
 //! GitHub through its API, as the bot. [`GitHubApi`] carries the calls.
 
 use super::{
-    Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest, NewReview,
-    NotAnIssue, Pull, PullRequest, Reaction, RefKind, Repository, ResolvedRef, Rights, Selector,
-    Submitted, Target, TicketSource, Verdict, body_closes, body_dependencies, pr_addresses,
+    CiRun, CiStatus, Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest,
+    NewReview, NotAnIssue, Pull, PullRequest, Reaction, RefKind, Repository, ResolvedRef, Rights,
+    Selector, Submitted, Target, TicketSource, Verdict, body_closes, body_dependencies,
+    pr_addresses,
 };
 use crate::IssueRef;
 use amaru_support::lock;
@@ -240,6 +241,7 @@ fn feedback(id: String, kind: FeedbackKind, raw: &Value) -> Feedback {
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
+        ci_run: None,
     }
 }
 
@@ -260,6 +262,7 @@ fn line_feedback(thread_id: Option<&str>, resolved: bool, c: &Value) -> Feedback
         thread_root: None,
         thread_resolved: resolved,
         on_pr: None,
+        ci_run: None,
     }
 }
 
@@ -814,6 +817,25 @@ impl Forge for GitHub {
         Ok(found)
     }
 
+    async fn ci_run(&self, repo: &str, run: u64) -> Result<CiRun> {
+        let path = format!("repos/{repo}/actions/runs/{run}");
+        let raw = self.get(Request::get(path)).await?;
+        Ok(CiRun {
+            status: match raw["status"].as_str() {
+                Some("completed") => CiStatus::Completed,
+                Some("queued" | "in_progress" | "pending" | "requested") => CiStatus::Running,
+                _ => CiStatus::Held,
+            },
+            attempt: raw["run_attempt"].as_u64().unwrap_or(1),
+        })
+    }
+
+    async fn rerun_failed_jobs(&self, repo: &str, run: u64) -> Result<()> {
+        let path = format!("repos/{repo}/actions/runs/{run}/rerun-failed-jobs");
+        self.send(Request::post(path)).await?;
+        Ok(())
+    }
+
     async fn reply(&self, repo: &str, pr: u64, to: &Feedback, body: &str) -> Result<()> {
         let path = match (to.kind, to.id.strip_prefix("line-")) {
             (FeedbackKind::LineComment, Some(own)) => {
@@ -1142,9 +1164,24 @@ impl GitHub {
         Ok(runs
             .iter()
             .filter(|r| matches!(r["conclusion"].as_str(), Some("failure" | "timed_out")))
-            .map(|r| check_feedback(sha, r))
+            .map(|r| Feedback {
+                ci_run: actions_run(&self.web, repo, &text(&r["details_url"])),
+                ..check_feedback(sha, r)
+            })
             .collect())
     }
+}
+
+/// The GitHub Actions run of `repo` behind a check, from the address of its
+/// job: `<web>/<repo>/actions/runs/<id>/job/<id>`. Another app's check links
+/// elsewhere.
+fn actions_run(web: &str, repo: &str, details_url: &str) -> Option<u64> {
+    let runs = format!("{web}/{repo}/actions/runs/");
+    let start = details_url.get(..runs.len())?;
+    if !start.eq_ignore_ascii_case(&runs) {
+        return None;
+    }
+    details_url[runs.len()..].split('/').next()?.parse().ok()
 }
 
 /// A failing check run as feedback for the agent to act on.
@@ -1167,6 +1204,7 @@ fn check_feedback(sha: &str, r: &Value) -> Feedback {
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
+        ci_run: None,
     }
 }
 

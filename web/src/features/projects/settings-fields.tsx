@@ -749,7 +749,7 @@ export function ReviewFields({
             <SwitchRow
               id="settings-fix-ci"
               label="Fix failing CI"
-              hint="Treat failing check runs on the pull request as review feedback."
+              hint="Treat failing check runs on the pull request as review feedback. Failed GitHub Actions jobs are re-run once first, if the account can write to the repository."
               checked={r.fix_ci}
               disabled={disabled}
               onChange={(fix_ci) => set({ fix_ci })}

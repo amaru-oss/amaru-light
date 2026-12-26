@@ -66,20 +66,38 @@ impl Services {
     /// and to request reviews there. When that cannot be learned the answer is
     /// no: the call itself is then made, and its failure recorded.
     pub(crate) async fn below_triage(&self, repo: &str) -> bool {
+        self.known_rights(repo)
+            .await
+            .is_some_and(Rights::below_triage)
+    }
+
+    /// Whether the account is known not to be allowed to write to `repo`,
+    /// which running its CI again needs. No when that cannot be learned, as
+    /// for [`Self::below_triage`].
+    pub(crate) async fn below_write(&self, repo: &str) -> bool {
+        self.known_rights(repo)
+            .await
+            .is_some_and(Rights::below_write)
+    }
+
+    /// The rights on `repo`, asked once and then remembered. `None` when they
+    /// cannot be learned.
+    async fn known_rights(&self, repo: &str) -> Option<Rights> {
         if let Some(rights) = self.rights.get(repo) {
-            return rights.below_triage();
+            return Some(rights);
         }
         match self.forge.repo_access(repo).await {
-            Ok(Some(rights)) => {
-                self.rights.learn(repo, rights);
-                rights.below_triage()
+            Ok(rights) => {
+                if let Some(rights) = rights {
+                    self.rights.learn(repo, rights);
+                }
+                rights
             }
-            Ok(None) => false,
             Err(e) => {
                 log(&format!(
                     "{repo}: cannot read what the account may do: {e:#}"
                 ));
-                false
+                None
             }
         }
     }

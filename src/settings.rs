@@ -803,7 +803,9 @@ pub struct ReviewSettings {
     pub reviewers: Vec<String>,
     #[serde(default = "default_review_rounds")]
     pub max_rounds: u32,
-    /// Treat failing check runs on the pull request as review feedback.
+    /// Treat failing check runs on the pull request as review feedback. The
+    /// failed jobs of a GitHub Actions run get a second try first, when the
+    /// account may write to the repository.
     #[serde(default = "yes")]
     pub fix_ci: bool,
     /// Offer again a line comment the agent left unanswered, until it is

@@ -31,7 +31,7 @@ review:
   respond: true            # act on reviews received on the pull request
   reviewers: [my-user]     # only these logins' feedback reaches the agent
   max_rounds: 5
-  fix_ci: true
+  fix_ci: true             # act on failed CI, after one re-run of failed GitHub Actions jobs if the account may write
   resolve_threads: false   # offer again the line comments the agent left unanswered, until their threads are resolved
   reaction: thumbs_up      # emoji on each comment picked up; off for none
   rerequest: true          # re-request a review from people whose feedback was addressed

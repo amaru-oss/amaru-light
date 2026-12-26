@@ -1130,6 +1130,7 @@ fn feedback(id: &str) -> crate::forge::Feedback {
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
+        ci_run: None,
     }
 }
 

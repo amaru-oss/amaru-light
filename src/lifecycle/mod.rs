@@ -15,6 +15,7 @@ mod plan;
 mod pr_base;
 mod pr_review;
 mod profile;
+mod rerun;
 mod resolve;
 mod review;
 mod risk;
