@@ -694,45 +694,154 @@ pub struct NewPullRequest {
     pub body: String,
 }
 
-/// Find "Depends on #12" or "Blocked by #12" in an issue body.
-pub fn body_dependencies(body: &str) -> Vec<u64> {
+/// The issues and pull requests an issue's body says it depends on: "Depends
+/// on" or "Blocked by" (also bold, and with a colon), then one reference or
+/// more, as in `**Depends on:** #12, #13 and #14`, or a bulleted list of them. A
+/// reference is `#12`, `owner/name#12`, a URL on `web`, or a Markdown link to
+/// one. Only those to `repo`, the body's own repository, count.
+pub fn body_dependencies(body: &str, repo: &str, web: &str) -> Vec<u64> {
     let lower = body.to_lowercase();
+    let own = References::new(repo, web, &["issues", "pull"]);
     let mut found = Vec::new();
-    for marker in ["depends on #", "blocked by #"] {
-        for (at, _) in lower.match_indices(marker) {
-            let digits: String = lower[at + marker.len()..]
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect();
-            if let Ok(n) = digits.parse()
-                && !found.contains(&n)
-            {
-                found.push(n);
-            }
-        }
-    }
-    found
-}
-
-/// Find issue numbers closed by a PR body (`Fixes #12`, `Closes #7`, etc.).
-/// Shares the keyword list and word-boundary rule with [`pr_addresses`], so the
-/// two agree on what a closing keyword is (`hot-fix #5` is not one).
-pub fn body_closes(body: &str) -> Vec<u64> {
-    let lower = body.to_lowercase();
-    let mut found = Vec::new();
-    for keyword in CLOSING_KEYWORDS {
-        for after in spans_after(&lower, keyword) {
-            if let Some(rest) = after.strip_prefix('#') {
-                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-                if let Ok(n) = digits.parse()
-                    && !found.contains(&n)
-                {
+    for marker in ["depends on", "blocked by"] {
+        for after in spans_after(&lower, marker) {
+            for n in own.list(after) {
+                if !found.contains(&n) {
                     found.push(n);
                 }
             }
         }
     }
     found
+}
+
+/// Find issue numbers closed by a PR body: a closing keyword, also with a colon,
+/// then `#12`, `owner/name#12` or the URL of an issue. As on GitHub, a keyword is
+/// for one issue, and the URL of a pull request closes nothing.
+/// Shares the keyword list and word-boundary rule with [`pr_addresses`], so the
+/// two agree on what a closing keyword is (`hot-fix #5` is not one).
+pub fn body_closes(body: &str, repo: &str, web: &str) -> Vec<u64> {
+    let lower = body.to_lowercase();
+    let own = References::new(repo, web, &["issues"]);
+    let mut found = Vec::new();
+    for after in after_closing_keywords(&lower) {
+        if let Some((n, _)) = own.first(past_colon(after))
+            && !found.contains(&n)
+        {
+            found.push(n);
+        }
+    }
+    found
+}
+
+/// How a lowercase text may refer to a number of one repository.
+struct References {
+    /// What comes before the number, such as `#`.
+    before: Vec<String>,
+}
+
+impl References {
+    /// `paths` are the parts of a URL that count: `issues`, `pull`.
+    fn new(repo: &str, web: &str, paths: &[&str]) -> Self {
+        let (repo, web) = (repo.to_lowercase(), web.to_lowercase());
+        let mut before = vec!["#".to_owned(), format!("{repo}#")];
+        before.extend(paths.iter().map(|path| format!("{web}/{repo}/{path}/")));
+        Self { before }
+    }
+
+    /// The number `text` starts with a reference to, and the text after it.
+    fn first<'a>(&self, text: &'a str) -> Option<(u64, &'a str)> {
+        let rest = self.before.iter().find_map(|b| text.strip_prefix(b))?;
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let (number, rest) = rest.split_at(end);
+        // The rest of a URL, such as `/files` or `#issuecomment-9`.
+        let tail = if rest.starts_with(['/', '#', '?']) {
+            rest.find(|c: char| c.is_whitespace() || ",)>*".contains(c))
+                .unwrap_or(rest.len())
+        } else {
+            0
+        };
+        Some((number.parse().ok()?, &rest[tail..]))
+    }
+
+    /// The first item of a list: a reference, or a Markdown link, which counts by
+    /// its address and not by its text (`[#5](…)` may be another repository's).
+    fn item<'a>(&self, text: &'a str) -> Option<(u64, &'a str)> {
+        let text = text.trim_start_matches(['*', '_', '<']);
+        let Some(link) = text.strip_prefix('[') else {
+            let (n, rest) = self.first(text)?;
+            return Some((n, rest.strip_prefix('>').unwrap_or(rest)));
+        };
+        let (address, rest) = link.split_once("](")?.1.split_once(')')?;
+        Some((self.first(address)?.0, rest))
+    }
+
+    /// The numbers after a marker: on its line, or in the bullets below it.
+    fn list(&self, text: &str) -> Vec<u64> {
+        let text = match bullet(text) {
+            Some(_) => text,
+            None => text.trim_start_matches(['*', '_', ':']).trim_start(),
+        };
+        if bullet(text).is_none() {
+            return self.line(text);
+        }
+        text.lines()
+            .map_while(bullet)
+            .flat_map(|line| self.line(line))
+            .collect()
+    }
+
+    /// The numbers of the references `text` starts with, on one line. One that
+    /// starts a new sentence part, as in "#1, #2 builds on this", is not in it.
+    fn line(&self, text: &str) -> Vec<u64> {
+        let line = text.lines().next().unwrap_or_default();
+        let mut found = Vec::new();
+        let mut next = Some(line);
+        while let Some((n, after)) = next.and_then(|text| self.item(text)) {
+            let after = after.trim_start_matches([' ', '*', '_']);
+            next = next_in_list(after);
+            let ends = after.is_empty() || after.starts_with(['.', ';', ',', '(', ')']);
+            if !found.is_empty() && !ends && next.is_none() {
+                break;
+            }
+            found.push(n);
+        }
+        found
+    }
+}
+
+/// The text of a bulleted line, without a task's checkbox.
+fn bullet(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let text = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|mark| line.strip_prefix(mark))?;
+    let task = text
+        .strip_prefix("[ ] ")
+        .or_else(|| text.strip_prefix("[x] "));
+    Some(task.unwrap_or(text).trim_start())
+}
+
+/// The text after the `,`, `and` or `&` that goes on with a list, if it does.
+/// `text` starts after a reference, which a note in parentheses may follow.
+fn next_in_list(text: &str) -> Option<&str> {
+    let text = match text.strip_prefix('(').and_then(|t| t.split_once(')')) {
+        Some((_, rest)) => rest.trim_start(),
+        None => text,
+    };
+    let after_comma = text.strip_prefix(',').map(str::trim_start);
+    let rest = after_comma.unwrap_or(text);
+    rest.strip_prefix("and ")
+        .or_else(|| rest.strip_prefix("& "))
+        .map(str::trim_start)
+        .or(after_comma)
+}
+
+/// `Closes: #12` closes as `Closes #12` does.
+fn past_colon(after: &str) -> &str {
+    after.strip_prefix(':').map_or(after, str::trim_start)
 }
 
 /// Closing keywords a pull request body uses to link an issue, lowercase.
@@ -802,7 +911,7 @@ fn closes_github(body: &str, repo: &str, n: u64, web: &str) -> bool {
     let refs = [repo_ref.as_str(), url.as_str(), hash_n.as_str()];
     after_closing_keywords(body)
         .iter()
-        .any(|after| refs.iter().any(|r| ends_number(after, r)))
+        .any(|after| refs.iter().any(|r| ends_number(past_colon(after), r)))
 }
 
 /// A `tickets_from` issue or pull request of the source repository `from`: a
@@ -977,22 +1086,108 @@ mod tests {
     #[test]
     fn finds_dependencies_in_the_body() {
         let body = "Depends on #12.\nAlso blocked by #7 and depends on #12";
-        assert_eq!(body_dependencies(body), [12, 7]);
-        assert!(body_dependencies("see #3").is_empty());
+        assert_eq!(dependencies(body), [12, 7]);
+        assert!(dependencies("see #3").is_empty());
+    }
+
+    const WEB: &str = "https://github.com";
+
+    fn dependencies(body: &str) -> Vec<u64> {
+        body_dependencies(body, "Me/App", WEB)
+    }
+
+    #[test]
+    fn finds_dependencies_written_as_urls() {
+        let on = |reference: &str| dependencies(&format!("Blocked by {reference}."));
+        assert_eq!(on("https://github.com/me/app/issues/134"), [134]);
+        assert_eq!(on("https://github.com/Me/App/pull/42"), [42]);
+        assert_eq!(on("https://github.com/me/app/pull/42/files"), [42]);
+        assert_eq!(
+            on("<https://github.com/me/app/issues/5#issuecomment-9>"),
+            [5]
+        );
+        assert_eq!(on("me/app#8"), [8]);
+        for other in [
+            "https://github.com/me/other/issues/134",
+            "https://github.example.com/me/app/issues/134",
+            "https://github.com/me/app/issues/new",
+            "me/other#8",
+            "you/me/app#8",
+        ] {
+            assert!(on(other).is_empty(), "{other}");
+        }
+    }
+
+    #[test]
+    fn finds_every_dependency_of_a_list() {
+        assert_eq!(
+            dependencies("**Depends on:** #12, #13 and #14."),
+            [12, 13, 14]
+        );
+        assert_eq!(dependencies("**Depends on**: #12, and #13"), [12, 13]);
+        assert_eq!(dependencies("Depends on: me/app#1 & #2 (see #3)"), [1, 2]);
+        let links = "Depends on [#1](https://github.com/me/app/issues/1), \
+                     [the parser](https://github.com/me/app/pull/2)";
+        assert_eq!(dependencies(links), [1, 2]);
+        let other = "Depends on [#5](https://github.com/other/lib/issues/5)";
+        assert!(dependencies(other).is_empty());
+        let urls = "Depends on https://github.com/me/app/pull/1/files, #2";
+        assert_eq!(dependencies(urls), [1, 2]);
+        assert_eq!(dependencies("Depends on #12 (parser) and #13"), [12, 13]);
+        assert_eq!(dependencies("Depends on #1, #2 builds on this"), [1]);
+        assert_eq!(dependencies("Depends on #1 and #2 will follow"), [1]);
+        assert_eq!(dependencies("Depends on #1 before the release"), [1]);
+        assert_eq!(dependencies("Depends on #1. #2 is unrelated"), [1]);
+        assert_eq!(dependencies("Depends on #1 and closes #2"), [1]);
+        assert_eq!(dependencies("Depends on #1,"), [1]);
+        assert!(dependencies("**Depends on:** M4-02.").is_empty());
+    }
+
+    #[test]
+    fn finds_dependencies_below_their_heading() {
+        assert_eq!(dependencies("**Depends on:**\n#12"), [12]);
+        let bullets = "## Depends on\n\n- #12\n- [ ] #13 the parser\n- [x] #14\n\n- #15";
+        assert_eq!(dependencies(bullets), [12, 13, 14]);
+        assert_eq!(dependencies("Blocked by:\r\n- #12\r\n- #13\r\n"), [12, 13]);
+        assert_eq!(dependencies("**Depends on:**\n\n* #12\n* #13"), [12, 13]);
+        assert_eq!(dependencies("### Depends on\n* #12\n* #13"), [12, 13]);
+        // Text that is not a list of references is left alone.
+        assert_eq!(dependencies("Depends on:\n- #1\nSee also:\n- #2"), [1]);
+    }
+
+    #[test]
+    fn finds_dependencies_on_another_github() {
+        let ghes = "https://github.example.com";
+        let body = "Depends on https://github.example.com/me/app/issues/3";
+        assert_eq!(body_dependencies(body, "me/app", ghes), [3]);
+        assert!(dependencies(body).is_empty());
+    }
+
+    fn closes(body: &str) -> Vec<u64> {
+        body_closes(body, "me/app", WEB)
     }
 
     #[test]
     fn finds_closed_issues_in_the_body() {
-        assert_eq!(body_closes("Fixes #12 and closes #7"), [12, 7]);
-        assert_eq!(body_closes("Resolves #5"), [5]);
-        assert_eq!(body_closes("fix #3"), [3]);
-        assert!(body_closes("see #3").is_empty());
-        assert!(body_closes("depends on #3").is_empty());
+        assert_eq!(closes("Fixes #12 and closes #7"), [12, 7]);
+        assert_eq!(closes("Resolves #5"), [5]);
+        assert_eq!(closes("fix #3"), [3]);
+        assert!(closes("see #3").is_empty());
+        assert!(closes("depends on #3").is_empty());
         assert!(
-            body_closes("prefix #3").is_empty(),
+            closes("prefix #3").is_empty(),
             "must not match inside words"
         );
-        assert!(body_closes("hotfix #3").is_empty());
+        assert!(closes("hotfix #3").is_empty());
+        assert_eq!(
+            closes("Closes: https://github.com/me/app/issues/134"),
+            [134]
+        );
+        assert_eq!(closes("Fixes me/app#4, #5"), [4], "one issue a keyword");
+        assert!(closes("Closes https://github.com/me/app/pull/42").is_empty());
+        assert!(closes("Closes me/other#4").is_empty());
+        let colon = "Closes: #5";
+        assert!(pr_addresses("", colon, "me/app", &IssueRef::GitHub(5), WEB));
     }
 
     /// Records the repository of every call.
