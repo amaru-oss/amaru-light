@@ -542,6 +542,7 @@ fn gated_pr(updated_at: &str, head_sha: &str) -> PullRequest {
         head_sha: head_sha.into(),
         updated_at: updated_at.into(),
         review_comments: 0,
+        requested_reviewers: Vec::new(),
         head_ref: String::new(),
         head_repo: String::new(),
         base_ref: String::new(),
@@ -577,6 +578,7 @@ async fn review_threads_are_reused_until_the_pull_request_changes() {
     // head: GitHub does not always move updated_at for a line-comment reply.
     let more = PullRequest {
         review_comments: 1,
+        requested_reviewers: Vec::new(),
         ..gated_pr("u2", "def")
     };
     gh.feedback("org/app", &more).await.unwrap();
@@ -1115,4 +1117,28 @@ async fn reads_a_ci_run_and_starts_its_failed_jobs_again() {
         last,
         "api -X POST repos/me/app/actions/runs/1/rerun-failed-jobs"
     );
+}
+
+/// A fake `gh` with a pull request whose review was requested several times.
+const REVIEW_REQUESTS: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/calls.log"
+case "$*" in
+  *issues/30/events*) printf 'HTTP/2.0 200 OK\r\nETag: "e"\r\n\r\n%s\n' '[
+    {"event":"review_requested","created_at":"2026-01-01T00:00:00Z","requested_reviewer":{"login":"bot"}},
+    {"event":"review_requested","created_at":"2026-01-02T00:00:00Z","requested_reviewer":{"login":"Bot"}},
+    {"event":"review_request_removed","created_at":"2026-01-03T00:00:00Z","requested_reviewer":{"login":"bot"}},
+    {"event":"review_requested","created_at":"2026-01-04T00:00:00Z","requested_reviewer":{"login":"else"}},
+    {"event":"review_requested","created_at":"2026-01-05T00:00:00Z","requested_team":{"slug":"bot"}}]' ;;
+  *) printf 'HTTP/2.0 200 OK\r\n\r\n[]\n' ;;
+esac
+"#;
+
+#[tokio::test]
+async fn tells_when_a_review_was_last_requested() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted(dir.path(), REVIEW_REQUESTS);
+    let at = gh.review_requested_at("org/app", 30, "bot").await.unwrap();
+    assert_eq!(at.as_deref(), Some("2026-01-02T00:00:00Z"));
+    let nobody = gh.review_requested_at("org/app", 31, "bot").await.unwrap();
+    assert_eq!(nobody, None);
 }

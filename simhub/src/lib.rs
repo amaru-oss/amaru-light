@@ -326,9 +326,7 @@ impl Simhub {
         let item = state.repo_mut(repo).and_then(|r| r.item_mut(number));
         let item = item.context("no such pull request")?;
         let pr = item.pr.as_mut().context("not a pull request")?;
-        if !pr.requested_reviewers.iter().any(|l| l == login) {
-            pr.requested_reviewers.push(login.to_owned());
-        }
+        pr.request_review(login);
         item.touch();
         Ok(())
     }

@@ -204,7 +204,14 @@ fn to_pr(raw: &Value) -> Result<PullRequest> {
         base_ref: text(&raw["base"]["ref"]),
         maintainer_can_modify: raw["maintainer_can_modify"] == true,
         mergeable: raw["mergeable"].as_bool(),
+        requested_reviewers: requested_reviewers(raw),
     })
+}
+
+/// The people asked for a review of the pull request `raw`, without the teams.
+fn requested_reviewers(raw: &Value) -> Vec<String> {
+    let asked = items(&raw["requested_reviewers"]).iter();
+    asked.map(|r| text(&r["login"])).collect()
 }
 
 fn to_pull(raw: &Value) -> Result<Pull> {
@@ -224,10 +231,7 @@ fn to_pull(raw: &Value) -> Result<Pull> {
         base_ref: text(&raw["base"]["ref"]),
         head_sha: text(&raw["head"]["sha"]),
         created_at: text(&raw["created_at"]),
-        requested_reviewers: items(&raw["requested_reviewers"])
-            .iter()
-            .map(|r| text(&r["login"]))
-            .collect(),
+        requested_reviewers: requested_reviewers(raw),
     })
 }
 
@@ -988,6 +992,21 @@ impl Forge for GitHub {
     async fn submitted_reviews(&self, repo: &str, pr: u64) -> Result<Vec<Submitted>> {
         let reviews = self.review_list(repo, pr).await?;
         Ok(reviews.iter().map(submitted).collect())
+    }
+
+    async fn review_requested_at(
+        &self,
+        repo: &str,
+        pr: u64,
+        login: &str,
+    ) -> Result<Option<String>> {
+        let request = Request::get(format!("repos/{repo}/issues/{pr}/events"));
+        let events = self.every(request, |page| page).await?;
+        let mut asked = events.iter().rev().filter(|e| {
+            let who = text(&e["requested_reviewer"]["login"]);
+            e["event"] == "review_requested" && who.eq_ignore_ascii_case(login)
+        });
+        Ok(asked.next().map(|e| text(&e["created_at"])))
     }
 }
 

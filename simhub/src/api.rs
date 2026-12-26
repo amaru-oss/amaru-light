@@ -360,6 +360,9 @@ fn issues(hub: &Hub, req: &Req, repo: &str, rest: &[&str], number: Option<u64>) 
             (StatusCode::OK, model::issue_json(r, i))
         }),
         ([_, "dependencies", "blocked_by"], Some(_)) if get => (StatusCode::OK, json!([])),
+        ([_, "events"], Some(n)) if get => {
+            with_item(hub, repo, n, |_, i| (StatusCode::OK, model::events_json(i)))
+        }
         ([_, "comments"], Some(n)) if get => list_comments(hub, req, repo, n),
         ([_, "comments"], Some(n)) if post => add_comment(hub, req, repo, n),
         ([_, "labels"], Some(n)) if get => with_item(hub, repo, n, |r, i| {
@@ -442,13 +445,7 @@ fn request_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
         return invalid("Review cannot be requested from pull request author.");
     }
     for login in reviewers {
-        if !pr
-            .requested_reviewers
-            .iter()
-            .any(|l| l.eq_ignore_ascii_case(&login))
-        {
-            pr.requested_reviewers.push(login);
-        }
+        pr.request_review(&login);
     }
     let value = pull_sync(&state, repo, number);
     (StatusCode::CREATED, value)

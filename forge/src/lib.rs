@@ -111,6 +111,9 @@ pub struct PullRequest {
     /// while the forge has not worked it out yet.
     #[serde(default)]
     pub mergeable: Option<bool>,
+    /// As in [`Pull::requested_reviewers`].
+    #[serde(default)]
+    pub requested_reviewers: Vec<String>,
 }
 
 /// A pull request as the intake of reviews and a reviewer read it: what
@@ -605,6 +608,16 @@ pub trait Forge: Send + Sync {
     /// Every review on a pull request, oldest first.
     async fn submitted_reviews(&self, repo: &str, pr: u64) -> Result<Vec<Submitted>> {
         anyhow::bail!("this forge cannot list the reviews of {repo}#{pr}")
+    }
+    /// When someone last asked `login` to review a pull request, as an RFC
+    /// 3339 time. `None` when nobody did.
+    async fn review_requested_at(
+        &self,
+        repo: &str,
+        pr: u64,
+        _login: &str,
+    ) -> Result<Option<String>> {
+        anyhow::bail!("this forge cannot list the review requests of {repo}#{pr}")
     }
 }
 

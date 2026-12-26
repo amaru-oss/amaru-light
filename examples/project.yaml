@@ -43,7 +43,7 @@ pr_review:
   labels: [needs-review]   # only with one of these labels; empty: every one opened from now on, by anyone
   requested_from: []       # only while a review is requested from one of these logins, e.g. [my-user]; with labels too, both are needed
   agents: []               # who reviews, e.g. [profile:architecture, profile:documentation]; empty: the project's review agent
-  max_rounds: 1            # a number or unlimited: each push after a review starts the next round
+  max_rounds: 1            # a number or unlimited: each push after a review starts the next round; asking the bot to review again always does
   verdict: false           # true: may approve or request changes instead of only commenting
   # What the review ends with, under a line, by the verdict it goes out with.
   # {{author}} is who opened the pull request. Empty, as by default: nothing.

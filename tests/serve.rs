@@ -4819,6 +4819,40 @@ async fn reviews_a_pull_request_only_when_asked_to() {
     check_invariants(&world);
 }
 
+/// The bot rejected a labelled pull request in its last round. The label stays
+/// and a push starts nothing, but asking the bot to review again does.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_rejected_pull_request_is_reviewed_again_when_asked_to() {
+    let setup = Setup {
+        project: "pr_review: {enabled: true, labels: [needs-review], verdict: true}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    world.scenario(&json!({ "turns": [
+        reviewer("request_changes", "feature.txt:1 is wrong."),
+        reviewer("approve", "Fixed."),
+    ] }));
+    let pr = me_opens_a_pull_request(&world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    world.start();
+    world.wait_for(pr, "DONE").await;
+    let files = [("feature.txt", "right\n")];
+    let push = world.hub.push("me/app", UPSTREAM_BRANCH, &files);
+    push.await.unwrap();
+    wait_for_two_polls(&world).await;
+    assert_eq!(reviews_by_the_bot(&world, pr).len(), 1, "no round is left");
+    world.hub.request_review("me/app", pr, "bot").unwrap();
+    let twice = |w: &World| reviews_by_the_bot(w, pr).len() == 2;
+    world.until("a second review", twice).await;
+    wait_for_two_polls(&world).await;
+    let states = reviews_by_the_bot(&world, pr);
+    let states: Vec<_> = states.iter().map(|r| r.state.as_deref()).collect();
+    assert_eq!(states, [Some("CHANGES_REQUESTED"), Some("APPROVED")]);
+    only_reviewed(&world, pr);
+    check_invariants(&world);
+}
+
 fn system_step(id: &str, action: &str, agent: &str) -> Value {
     json!({"id": id, "name": id, "kind": "system", "action": action, "agent": agent})
 }

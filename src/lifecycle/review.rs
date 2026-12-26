@@ -472,7 +472,8 @@ fn has_new_feedback(ticket: &Ticket, feedback: &[Feedback]) -> bool {
 }
 
 /// Check a ticket waiting for review: merged, closed, or new feedback. One that
-/// reviews the pull request waits for new commits instead.
+/// reviews the pull request waits for new commits, or for a person to ask for
+/// another review, instead.
 pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     let project = svc
         .settings
@@ -486,7 +487,9 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     } else if !pr.open {
         cancel_closed(svc, &mut ticket).await?;
     } else if ticket.goal() == Goal::Review {
-        if super::pr_review::wants_another_round(svc, &ticket, &pr.head_sha)? {
+        if super::pr_review::wants_another_round(svc, &ticket, &pr.head_sha)?
+            || super::asked_again(svc, &ticket, &pr.requested_reviewers).await?
+        {
             start_addressing(svc, &mut ticket)?;
         }
     } else if Box::pin(base_changed(svc, project, &mut ticket, &pr)).await
