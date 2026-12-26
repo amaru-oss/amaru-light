@@ -5,6 +5,7 @@ import {
   cleanList,
   firstAllowed,
   goneRepos,
+  limitedTo,
   diagnosisTitle,
   emptyRole,
   extraResources,
@@ -20,6 +21,7 @@ import {
   searchUnlinked,
   optionLabel,
   optionSummary,
+  reviewerOptions,
   roleResourceOn,
   roleSpec,
   setRoleResource,
@@ -190,6 +192,37 @@ describe('accountRefusal', () => {
     expect(accountRefusal(['ACME/Web'], project)).toBeNull()
     expect(accountRefusal(['acme/web'], { ...project, ownAccountsOnly: true })).toBeNull()
     expect(accountRefusal(['acme/x'], project)).toBe('Only acme/x · not allowed on this project')
+  })
+})
+
+describe('reviewerOptions', () => {
+  const option = (key: string, kind: AgentOption['kind'], projects: string[]): AgentOption => ({
+    key,
+    label: key,
+    kind,
+    account_id: `account-${key}`,
+    projects,
+  })
+  const scope = { repo: 'acme/web' }
+  const open = option('profile:a', 'profile', [])
+  const elsewhere = option('profile:b', 'profile', ['acme/x'])
+  const runtime = option('claude', 'runtime', [])
+
+  it('offers only the profiles whose account may run on the project', () => {
+    expect(reviewerOptions([open, elsewhere, runtime], scope)).toEqual([open])
+    const own = { ...scope, ownAccountsOnly: true }
+    expect(reviewerOptions([open, elsewhere, runtime], own)).toEqual([])
+  })
+
+  it('offers the runtimes while there is no such profile', () => {
+    expect(reviewerOptions([elsewhere, runtime], scope)).toEqual([runtime])
+  })
+
+  it('takes accounts about to be assigned into account', () => {
+    const options = limitedTo([open, elsewhere], ['account-profile:b'], 'acme/web')
+    expect(options[1]?.projects).toEqual(['acme/x', 'acme/web'])
+    const own = { ...scope, ownAccountsOnly: true }
+    expect(reviewerOptions(options, own).map((o) => o.key)).toEqual(['profile:b'])
   })
 })
 

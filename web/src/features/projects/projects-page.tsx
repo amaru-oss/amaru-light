@@ -53,7 +53,7 @@ export function ProjectsPage({
         <ErrorState error={info.error} retry={() => void info.refetch()} />
       ) : !all.length ? (
         <EmptyState icon={FolderGit2} title="No projects are set up">
-          Add one here, or declare it in the daemon file.
+          Add one here, or with <code className="text-code">amaru config apply</code>.
         </EmptyState>
       ) : (
         <div className="flex flex-col gap-4">

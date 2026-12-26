@@ -13,7 +13,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { toast } from '@/components/ui/toast'
 import { setToken, token } from '@/lib/api/client'
 import { useTheme } from '@/lib/theme'
-import { PolicyCard, SecretsCard, SourcesCard } from './config-cards'
+import { ImportedBanner, PolicyCard, SecretsCard, SourcesCard } from './config-cards'
 import { DaemonSettingsCard } from './daemon-settings'
 
 function Row({ name, children }: { name: string; children: ReactNode }) {
@@ -174,6 +174,7 @@ export function SettingsPage() {
         title="Settings"
         description="How this page looks and reaches the daemon, and the daemon's own settings."
       />
+      <ImportedBanner />
       <div className="grid items-start gap-4 xl:grid-cols-2">
         <div className="flex flex-col gap-4">
           <Appearance />

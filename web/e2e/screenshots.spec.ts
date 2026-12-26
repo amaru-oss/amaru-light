@@ -32,7 +32,15 @@ const SCREENS: Screen[] = [
     path: '/#/projects/acme/widgets/settings',
     setup: leaveUnsavedSettings,
   },
-  { name: 'project-settings-file', path: '/#/projects/acme/gadgets/settings' },
+  // Its plan goes by the effort, and it takes its tickets from Jira.
+  {
+    name: 'project-settings-effort',
+    path: '/#/projects/acme/gadgets/settings',
+    setup: (page) =>
+      page
+        .getByRole('switch', { name: 'Raise the effort when a ticket struggles' })
+        .scrollIntoViewIfNeeded(),
+  },
   // Its Jira refuses the token: the Connection card says why.
   { name: 'project-access-failed', path: '/#/projects/acme/gadgets' },
   {
@@ -45,6 +53,8 @@ const SCREENS: Screen[] = [
   { name: 'costs', path: '/#/costs' },
   { name: 'costs-project', path: '/#/costs?project=acme/widgets' },
   { name: 'disk', path: '/#/disk' },
+  // The daemon file still declares what the database holds.
+  { name: 'settings', path: '/#/settings' },
   { name: 'cron', path: '/#/cron' },
   { name: 'cron-job', path: '/#/cron/1' },
   {
@@ -68,6 +78,11 @@ const SCREENS: Screen[] = [
     setup: (page) => page.getByRole('button', { name: 'Add runtime' }).first().click(),
   },
   { name: 'runtimes', path: '/#/agents/runtimes' },
+  {
+    name: 'runtime-rename',
+    path: '/#/agents/runtimes',
+    setup: (page) => page.getByRole('button', { name: 'Rename' }).first().click(),
+  },
   { name: 'roles', path: '/#/agents' },
   // Opened on its last tab: the tab list shows it in view, and that more
   // tabs are hidden at its start on narrow screens.

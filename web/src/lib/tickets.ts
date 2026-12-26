@@ -3,10 +3,9 @@
 
 import type {
   ErrorRest,
-  SlotPlace,
   Project,
   ProjectSettings,
-  SelfReview,
+  SlotPlace,
   StateInfo,
   Ticket,
   TicketState,
@@ -213,16 +212,12 @@ export function guideDelivery(t: Pick<Ticket, 'state' | 'answer_on_page' | 'data
 }
 
 /** `SameAgent` from the daemon reads as "same agent". */
-export function selfReviewLabel(value: SelfReview): string {
-  return { off: 'off', same_agent: 'same agent', other_agent: 'another agent' }[value]
-}
-
 /** `2 of 3`, or the count alone when the limit is unknown. */
 export function roundsText(done: number, max: number | undefined): string {
   return max === undefined ? String(done) : `${done} of ${max}`
 }
 
-/** The project file of a ticket, when the daemon still lists it. */
+/** The project settings of a ticket, when the daemon still lists it. */
 export function projectOf(
   projects: readonly Project[] | undefined,
   repo: string,

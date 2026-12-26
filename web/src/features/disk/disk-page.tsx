@@ -257,8 +257,8 @@ function Retention() {
         })}
       </ul>
       <p className="mt-1 text-label text-muted-foreground">
-        Set by <code className="font-mono">workspace.keep_blocked</code> in each project file; then
-        the daemon deletes them, as Delete does now.
+        Set under Workspace in each project&apos;s settings; then the daemon deletes them, as Delete
+        does now.
       </p>
     </Callout>
   )

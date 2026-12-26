@@ -201,8 +201,8 @@ export interface RuntimeOption {
   installed: boolean
   version: string | null
   package: string | null
-  /** `none`: no runtime uses it yet. */
-  source: 'file' | 'web' | 'none'
+  /** False: a known CLI no runtime uses yet. */
+  configured: boolean
   args: string[]
 }
 
@@ -217,7 +217,7 @@ export function runtimeOptions(runtimes: Runtimes): RuntimeOption[] {
     installed: r.installed,
     version: r.version,
     package: null,
-    source: r.source === 'file' ? ('file' as const) : ('web' as const),
+    configured: true,
     args: r.config.args,
   }))
   const available = runtimes.available
@@ -229,7 +229,7 @@ export function runtimeOptions(runtimes: Runtimes): RuntimeOption[] {
       installed: r.installed,
       version: r.version,
       package: r.package,
-      source: 'none' as const,
+      configured: false,
       args: UNATTENDED[r.driver],
     }))
     .toSorted((a, b) => order.indexOf(a.driver) - order.indexOf(b.driver))
@@ -238,8 +238,7 @@ export function runtimeOptions(runtimes: Runtimes): RuntimeOption[] {
 
 /** The option chosen until the person picks one: a runtime, else an installed CLI. */
 export function defaultOption(options: readonly RuntimeOption[]): string | null {
-  const pick =
-    options.find((o) => o.source !== 'none') ?? options.find((o) => o.installed) ?? options[0]
+  const pick = options.find((o) => o.configured) ?? options.find((o) => o.installed) ?? options[0]
   return pick?.name ?? null
 }
 
@@ -247,7 +246,7 @@ export function defaultOption(options: readonly RuntimeOption[]): string | null 
 export function optionDetail(o: RuntimeOption, signedIn: boolean | null): string {
   const state = !o.installed
     ? 'Not installed'
-    : `${o.version ?? 'installed'}${o.source === 'none' ? ' · not a runtime yet' : signedIn ? ' · signed in' : signedIn === false ? ' · not signed in' : ''}`
+    : `${o.version ?? 'installed'}${!o.configured ? ' · not a runtime yet' : signedIn ? ' · signed in' : signedIn === false ? ' · not signed in' : ''}`
   return o.package ? `${state} · ${o.package}` : state
 }
 

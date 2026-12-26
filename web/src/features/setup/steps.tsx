@@ -15,9 +15,8 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Field } from '@/features/agents/field'
-import { FileBadge } from '@/features/settings/config-cards'
+import { GuardInputs } from './guard-inputs'
 import {
   checksQuery,
   policyQuery,
@@ -150,13 +149,6 @@ export function CheckStep({ nav }: { nav: Nav }) {
   )
 }
 
-/** The policy with `changes`, leaving out what the daemon file owns. */
-export function policyOf(view: PolicyView, changes: Policy): Policy {
-  const next: Policy = { ...view.stored, ...changes }
-  for (const key of view.file_keys) delete next[key as keyof Policy]
-  return next
-}
-
 /** The account gh acts as, from the checks, and whether it matches the bot login. */
 function Account({ check, loading }: { check: SetupCheck | undefined; loading: boolean }) {
   const ok = check?.status === 'ok'
@@ -197,14 +189,13 @@ export function GithubStep({ nav }: { nav: Nav }) {
   const [busy, setBusy] = useState(false)
   const inEnv = secrets?.suggested.find((s) => s.name === 'GH_TOKEN')?.in_env ?? false
   const stored = secrets?.secrets.some((s) => s.name === 'GH_TOKEN') ?? false
-  const botOwned = view?.file_keys.includes('bot_login') ?? false
   const botValue = bot ?? view?.stored.bot_login ?? ''
   const save = async () => {
     setBusy(true)
     try {
       if (token.trim()) await setSecret.mutateAsync({ name: 'GH_TOKEN', value: token })
-      if (view && bot !== null && !botOwned) {
-        const policy = policyOf(view, { bot_login: bot.trim() })
+      if (view && bot !== null) {
+        const policy: Policy = { ...view.stored, bot_login: bot.trim() }
         if (!bot.trim()) delete policy.bot_login
         await savePolicy.mutateAsync(policy)
       }
@@ -253,19 +244,10 @@ export function GithubStep({ nav }: { nav: Nav }) {
           checks.data?.checks.find((c) => c.id === 'github')
         }
       />
-      <Field
-        id="setup-bot"
-        label={
-          <span className="flex items-center gap-2">
-            Bot login {botOwned ? <FileBadge /> : null}
-          </span>
-        }
-        hint="Review comments by this account are ignored."
-      >
+      <Field id="setup-bot" label="Bot login" hint="Review comments by this account are ignored.">
         <Input
           id="setup-bot"
-          value={botOwned ? (view?.effective.bot_login ?? '') : botValue}
-          disabled={botOwned}
+          value={botValue}
           placeholder="amaru-bot"
           onChange={(e) => setBot(e.target.value)}
         />
@@ -289,12 +271,7 @@ export function ProjectStep({ nav }: { nav: Nav }) {
       <>
         <ul className="flex flex-col">
           {info.projects.map((p) => (
-            <CheckRow
-              key={p.repo}
-              label={p.repo}
-              detail={`${p.base_branch} · ${p.source === 'file' ? 'daemon file' : 'web page'}`}
-              status="ok"
-            />
+            <CheckRow key={p.repo} label={p.repo} detail={p.base_branch} status="ok" />
           ))}
         </ul>
         <Footer nav={nav} />
@@ -355,36 +332,26 @@ function policyForm(view: PolicyView): PolicyForm {
   }
 }
 
-/** A field label with the daemon-file badge when the file owns the key. */
-function Owned({ owned, children }: { owned: boolean; children: ReactNode }) {
-  return (
-    <span className="flex items-center gap-2">
-      {children}
-      {owned ? <FileBadge /> : null}
-    </span>
-  )
-}
-
 export function PolicyStep({ nav }: { nav: Nav }) {
   const view = useQuery(policyQuery).data
   const save = useSavePolicy()
   const [form, setForm] = useState<PolicyForm | null>(null)
   if (!view) return <Skeleton className="h-48" />
   const value = form ?? policyForm(view)
-  const owned = (key: string) => view.file_keys.includes(key)
   const set = (next: Partial<PolicyForm>) => setForm({ ...value, ...next })
   const submit = () =>
-    save.mutate(policyOf(view, value), {
-      onSuccess: () => nav.next(),
-      onError: (e) => toast.error('Could not save the policy', errorText(e)),
-    })
+    save.mutate(
+      { ...view.stored, ...value },
+      {
+        onSuccess: () => nav.next(),
+        onError: (e) => toast.error('Could not save the policy', errorText(e)),
+      },
+    )
   return (
     <>
       <div className="flex items-center gap-3 border-b border-border pb-3">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <Owned owned={owned('guard_enabled')}>
-            <span className="text-body-sm font-medium">Prompt guard</span>
-          </Owned>
+          <span className="text-body-sm font-medium">Prompt guard</span>
           <span className="text-label font-normal text-muted-foreground">
             Screen issue and review text for prompt injection before an agent reads it.
           </span>
@@ -392,39 +359,22 @@ export function PolicyStep({ nav }: { nav: Nav }) {
         <Switch
           aria-label="Prompt guard"
           checked={value.guard_enabled}
-          disabled={owned('guard_enabled')}
           onCheckedChange={(on) => set({ guard_enabled: on })}
         />
       </div>
       <div className="flex flex-col gap-4 sm:flex-row">
-        <Field id="policy-inputs" label={<Owned owned={owned('guard_inputs')}>Screen</Owned>}>
-          <ToggleGroup
+        <Field id="policy-inputs" label="Screen">
+          <GuardInputs
             id="policy-inputs"
-            type="multiple"
-            aria-label="Screen"
-            className="justify-start"
             value={value.guard_inputs}
-            disabled={owned('guard_inputs') || !value.guard_enabled}
-            onValueChange={(inputs) => set({ guard_inputs: inputs })}
-          >
-            <ToggleGroupItem variant="outline" value="issue">
-              Issues
-            </ToggleGroupItem>
-            <ToggleGroupItem variant="outline" value="review">
-              Reviews
-            </ToggleGroupItem>
-            <ToggleGroupItem variant="outline" value="checks">
-              Check output
-            </ToggleGroupItem>
-          </ToggleGroup>
+            disabled={!value.guard_enabled}
+            onChange={(guard_inputs) => set({ guard_inputs })}
+          />
         </Field>
-        <Field
-          id="policy-onerror"
-          label={<Owned owned={owned('guard_on_error')}>When the guard fails</Owned>}
-        >
+        <Field id="policy-onerror" label="When the guard fails">
           <Select
             value={value.guard_on_error}
-            disabled={owned('guard_on_error') || !value.guard_enabled}
+            disabled={!value.guard_enabled}
             onValueChange={(v) => set({ guard_on_error: v as PolicyForm['guard_on_error'] })}
           >
             <SelectTrigger id="policy-onerror" aria-label="When the guard fails">
@@ -438,14 +388,9 @@ export function PolicyStep({ nav }: { nav: Nav }) {
         </Field>
       </div>
       <div className="flex flex-col gap-4 sm:flex-row">
-        <Field
-          id="policy-parallel"
-          label={<Owned owned={owned('max_parallel')}>Tickets at once</Owned>}
-          hint="1 to 4."
-        >
+        <Field id="policy-parallel" label="Tickets at once" hint="1 to 4.">
           <Select
             value={String(value.max_parallel)}
-            disabled={owned('max_parallel')}
             onValueChange={(v) => set({ max_parallel: Number(v) })}
           >
             <SelectTrigger id="policy-parallel" aria-label="Tickets at once">
@@ -459,15 +404,10 @@ export function PolicyStep({ nav }: { nav: Nav }) {
             </SelectContent>
           </Select>
         </Field>
-        <Field
-          id="policy-poll"
-          label={<Owned owned={owned('poll_interval')}>Look for issues every</Owned>}
-          hint="At least 10s."
-        >
+        <Field id="policy-poll" label="Look for issues every" hint="At least 10s.">
           <Input
             id="policy-poll"
             value={value.poll_interval}
-            disabled={owned('poll_interval')}
             onChange={(e) => set({ poll_interval: e.target.value })}
           />
         </Field>

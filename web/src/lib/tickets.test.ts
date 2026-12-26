@@ -13,7 +13,6 @@ import {
   countsToGroups,
   groupOf,
   groupStates,
-  selfReviewLabel,
   slotText,
   stateLabel,
   ticketParams,
@@ -239,9 +238,8 @@ group('ticket pages', () => {
 })
 
 group('labels', () => {
-  it('reads states and settings as words', () => {
+  it('reads states as words', () => {
     expect(stateLabel('SELF_REVIEW')).toBe('self review')
-    expect(selfReviewLabel('same_agent')).toBe('same agent')
   })
 })
 

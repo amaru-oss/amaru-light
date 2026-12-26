@@ -13,6 +13,7 @@ import type { Runtime } from '@/lib/api/types'
 import { diagnosisTitle } from '@/lib/agents'
 import { RuntimeArgs } from './runtime-args'
 import { RuntimeEndpoint } from './runtime-endpoint'
+import { RuntimeInstructions } from './runtime-instructions'
 import { Session } from './session'
 
 function StatusBadge({ runtime, running }: { runtime: Runtime; running: boolean }) {
@@ -63,7 +64,7 @@ export function useRefreshWhenDone(running: boolean | undefined) {
 
 /**
  * One runtime: install state, version, path, who uses it, and why an install failed.
- * `children` replaces the "used by" line, for a CLI the daemon file does not define.
+ * `children` replaces the "used by" line, for a CLI that is not a runtime yet.
  */
 export function RuntimeCard({ runtime: r, children }: { runtime: Runtime; children?: ReactNode }) {
   const initial = r.install ? { view: r.install, diagnosis: r.diagnosis } : null
@@ -153,6 +154,7 @@ export function RuntimeCard({ runtime: r, children }: { runtime: Runtime; childr
         </div>
       </div>
       {children ? null : <RuntimeArgs runtime={r} />}
+      {children ? null : <RuntimeInstructions runtime={r} />}
       {children ? null : <RuntimeEndpoint runtime={r} />}
       {!r.installed && r.install_notice ? (
         <p className="text-label font-normal text-muted-foreground">

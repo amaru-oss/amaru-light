@@ -1,7 +1,6 @@
-import { Check, LoaderCircle, Lock, Trash2 } from 'lucide-react'
+import { Check, LoaderCircle, Trash2 } from 'lucide-react'
 import { useId, useState } from 'react'
 import { errorText } from '@/components/app/page'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -99,32 +98,12 @@ export function EndpointFields({
   )
 }
 
-/**
- * An OpenCode runtime's endpoint on its card: editable for a runtime set
- * on the web page, shown for one the daemon file defines.
- */
+/** An OpenCode runtime's endpoint on its card. */
 export function RuntimeEndpoint({ runtime: r }: { runtime: Runtime }) {
   const save = useSaveRuntime(r.name)
   const stored = r.config.endpoint ?? null
   const [draft, setDraft] = useState<EndpointForm | null>(null)
   if (r.driver !== 'opencode') return null
-  if (r.source !== 'web') {
-    if (!stored) return null
-    return (
-      <div className="flex flex-wrap items-center gap-2 text-label font-normal text-muted-foreground">
-        <span>Endpoint</span>
-        <code className="text-code text-foreground">{stored.url}</code>
-        <span>
-          {stored.models.map((m) => `${stored.provider ?? DEFAULT_PROVIDER}/${m}`).join(', ')}
-          {stored.key_env ? ` · key in ${stored.key_env}` : ''}
-        </span>
-        <Badge tone="muted" title="Defined in the daemon file; change it there.">
-          <Lock aria-hidden="true" />
-          daemon file
-        </Badge>
-      </div>
-    )
-  }
   const form = draft ?? endpointForm(stored)
   const { endpoint, error } = endpointOf(form)
   const changed =
