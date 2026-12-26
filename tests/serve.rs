@@ -4863,6 +4863,7 @@ async fn a_reviewer_comments_on_the_lines_it_means() {
     world.start();
     world.wait_for(pr, "AWAITING_REVIEW").await;
     let comment = comment_on_a_line(&world, pr);
+    let reviewed = comment.commit.clone().unwrap();
     let answer = Comment {
         user: "me".into(),
         body: "It is now".into(),
@@ -4875,6 +4876,8 @@ async fn a_reviewer_comments_on_the_lines_it_means() {
     push.await.unwrap();
     world.wait_for(pr, "DONE").await;
     let read = std::fs::read_to_string(read).unwrap();
+    let place = format!("on `feature.txt:1` of commit `{}`", &reviewed[..7]);
+    assert!(read.contains(&place), "{read}");
     assert!(read.contains("is not a word"), "{read}");
     assert!(read.contains("It is now"), "{read}");
     assert_eq!(reviews_by_the_bot(&world, pr).len(), 2);

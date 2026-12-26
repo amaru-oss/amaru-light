@@ -173,6 +173,7 @@ fn line_comment(id: &str) -> Feedback {
         line: None,
         node_id: Some("PRRC_3".into()),
         thread_node_id: None,
+        outdated: None,
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
@@ -1218,4 +1219,20 @@ async fn submits_the_comments_of_a_review_with_it() {
               "start_side": "RIGHT", "body": text },
         ] })
     );
+}
+
+#[test]
+fn an_outdated_comment_says_where_it_was() {
+    let mut raw = json!({ "path": "a.rs", "line": null, "originalLine": 9,
+        "originalStartLine": 7, "originalCommit": { "oid": "abcdef1234" } });
+    let place = |raw: &Value| line_feedback(None, false, raw).place().unwrap();
+    assert_eq!(
+        place(&raw),
+        "`a.rs:7-9` of commit `abcdef1`, which changed since"
+    );
+    raw["line"] = 12.into();
+    assert_eq!(place(&raw), "`a.rs:12`");
+    raw["line"] = Value::Null;
+    raw["originalLine"] = Value::Null;
+    assert_eq!(place(&raw), "`a.rs`");
 }

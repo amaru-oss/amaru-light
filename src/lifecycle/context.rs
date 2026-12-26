@@ -376,11 +376,7 @@ pub fn write_pr_reviews(dir: &Path, feedback: &[Feedback]) -> Result<()> {
     }
     let mut content = String::from("# Pull request reviews and comments\n\n");
     for f in reviews {
-        let place = match (&f.path, f.line) {
-            (Some(path), Some(line)) => format!(" on `{path}:{line}`"),
-            (Some(path), None) => format!(" on `{path}`"),
-            _ => String::new(),
-        };
+        let place = f.place().map_or_else(String::new, |p| format!(" on {p}"));
         content.push_str(&format!(
             "## {:?} by {}{}\n\n{}\n\n",
             f.kind,

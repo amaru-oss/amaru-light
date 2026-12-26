@@ -56,13 +56,14 @@ fn new_lines(hunk: &str) -> Option<RangeInclusive<u64>> {
 
 /// The arguments of `git` for a diff as GitHub draws it, whatever the operator's
 /// Git settings say.
-const DIFF: [&str; 11] = [
+const DIFF: [&str; 12] = [
     "-c",
     "core.quotePath=off",
     "diff",
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
+    "--diff-algorithm=default",
     "--find-renames",
     "--unified=3",
     "--inter-hunk-context=0",

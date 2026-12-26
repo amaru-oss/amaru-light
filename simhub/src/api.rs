@@ -1279,7 +1279,10 @@ fn thread_comment_json(c: &Comment) -> Value {
         "id": format!("PRRC_{}", c.id),
         "body": c.body,
         "path": c.path,
-        "line": c.line,
+        "line": c.line.filter(|_| !c.outdated),
+        "originalLine": c.line,
+        "originalStartLine": Value::Null,
+        "originalCommit": { "oid": c.commit },
         "state": c.state.as_deref().unwrap_or("SUBMITTED"),
         "author": { "__typename": typename, "login": login },
     })
