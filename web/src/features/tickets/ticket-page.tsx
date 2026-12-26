@@ -18,7 +18,7 @@ import { Callout, EmptyState, ErrorState, PageHeader } from '@/components/app/pa
 import { StateBadge } from '@/components/app/state-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { relative, stamp } from '@/lib/format'
-import { awaitedMode, isHeld, slotText, stateLabel } from '@/lib/tickets'
+import { awaitedMode, isHeld, restText, slotText, stateLabel } from '@/lib/tickets'
 import { TicketRunCard } from '@/features/workflows/ticket-run-card'
 import { AdoptPanel } from './adopt-panel'
 import { FeedbackPanel } from './feedback-panel'
@@ -134,6 +134,17 @@ export function TicketPage({ id }: { id: number }) {
       ) : null}
       {awaited === null ? null : <AdoptPanel key={awaited} ticket={t} number={awaited} />}
       {t.waits_for_limit ? <UsageLimits limits={[t.waits_for_limit]} /> : null}
+      {t.waits_after_error ? (
+        <Callout tone="warning" icon={Hourglass} title={restText(t.waits_after_error)}>
+          <p>
+            Retry, guidance for the agent, or something new from a reviewer starts it now. The last
+            error:
+          </p>
+          <pre className="mt-1 max-h-72 overflow-auto font-mono text-label whitespace-pre-wrap">
+            {t.waits_after_error.error}
+          </pre>
+        </Callout>
+      ) : null}
       {t.state === 'WAITING' && t.reason ? (
         <Callout tone="info" icon={Hourglass} title="Waiting: the daemon goes on by itself">
           <div className="mt-1 max-h-72 overflow-auto">

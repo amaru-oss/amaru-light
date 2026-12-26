@@ -5,9 +5,9 @@ use crate::{
     db::CommentCursor,
     forge::IssueComment,
     lifecycle::{
-        BLOCKED_LABEL, ReviewEnd, drop_integration, drop_unused_integration, end_review, finish,
-        go_on, label_blocked, poll_review, resume_run, stack_conflict_holds, try_label, unblock,
-        waiting_for, waits_on_page,
+        BLOCKED_LABEL, ReviewEnd, Services, drop_integration, drop_unused_integration, end_review,
+        finish, go_on, label_blocked, poll_review, resume_run, stack_conflict_holds, try_label,
+        unblock, waiting_for, waits_on_page,
     },
     settings::Retention,
     ticket::{State, Ticket},
@@ -58,7 +58,7 @@ impl Scheduler {
                 Box::pin(poll_review(&self.svc(), ticket.clone())).await?;
                 Ok(())
             }
-            _ => Ok(()),
+            _ => Box::pin(self.hear(ticket)).await,
         }
     }
 
@@ -84,7 +84,7 @@ impl Scheduler {
                 Box::pin(poll_review(&self.svc(), ticket)).await?;
                 Ok(())
             }
-            _ => Ok(()),
+            _ => Box::pin(self.hear(&ticket)).await,
         }
     }
 
@@ -200,17 +200,8 @@ impl Scheduler {
             .project(&ticket.repo)
             .context("unknown project")?;
         let reviewers = &project.review.reviewers;
-        if reviewers.is_empty() {
-            return Ok(false);
-        }
         let cursor = svc.store.comment_cursor(ticket.id, blocked_at)?;
-        let since = cursor.as_ref().map_or(blocked_at, |c| c.at.as_str());
-        let bot = svc.settings.daemon.bot_login.as_deref();
-        let comments = svc
-            .items(ticket)
-            .comments_since(&ticket.repo, ticket.number, since)
-            .await?;
-        let replies = answers(comments, reviewers, bot, blocked_at, cursor.as_ref())?;
+        let replies = replies(&svc, ticket, reviewers, blocked_at, cursor.as_ref()).await?;
         let Some((by, text)) = guidance_of(&replies) else {
             return Ok(false);
         };
@@ -380,9 +371,30 @@ impl Scheduler {
     }
 }
 
+/// What `reviewers` said on the ticket's item after `start`, or after the
+/// `cursor` once some of it was taken (see `answers`).
+pub(super) async fn replies(
+    svc: &Services,
+    ticket: &Ticket,
+    reviewers: &[String],
+    start: &str,
+    cursor: Option<&CommentCursor>,
+) -> Result<Vec<IssueComment>> {
+    if reviewers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let since = cursor.map_or(start, |c| c.at.as_str());
+    let comments = svc
+        .items(ticket)
+        .comments_since(&ticket.repo, ticket.number, since)
+        .await?;
+    let bot = svc.settings.daemon.bot_login.as_deref();
+    answers(comments, reviewers, bot, start, cursor)
+}
+
 /// Who gave the guidance the replies make, and its text: the replies one
 /// after the other, cut to the size guidance may have.
-fn guidance_of(replies: &[IssueComment]) -> Option<(String, String)> {
+pub(super) fn guidance_of(replies: &[IssueComment]) -> Option<(String, String)> {
     let first = replies.first()?;
     let by = format!("{} on the issue", first.author);
     let text: Vec<&str> = replies.iter().map(|c| c.body.trim()).collect();
@@ -426,7 +438,10 @@ fn answers(
 
 /// The cursor after taking `replies`: their newest time, with the ids of
 /// the replies made at that time, and those already taken at that time.
-fn advance(cursor: Option<CommentCursor>, replies: &[IssueComment]) -> Result<CommentCursor> {
+pub(super) fn advance(
+    cursor: Option<CommentCursor>,
+    replies: &[IssueComment],
+) -> Result<CommentCursor> {
     let times = replies
         .iter()
         .map(|c| Ok((c.created_at.parse::<DateTime<Utc>>()?, c)))

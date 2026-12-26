@@ -43,8 +43,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
     let file = Settings::bootstrap(config, &default_home(), &env)?;
     let state = file.state_dir();
     let web = file.daemon.github_url();
-    crate::process::share_github_host(&file.daemon.github_host);
-    let github = Arc::new(GitHub::new(file.daemon.gh.clone()).with_web(web.clone()));
+    let github = github(&file, &web);
     let clients = Clients {
         github: Arc::clone(&github),
         http: Arc::new(Curl),
@@ -62,6 +61,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
         sign_ins: Arc::default(),
         rights: Arc::default(),
         retries: Arc::default(),
+        errors: Arc::default(),
         limit_stops: Arc::default(),
         wake: Arc::default(),
         wake_ids: Arc::default(),
@@ -70,6 +70,12 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
     let live = Live::with_sources(svc, file, make_source);
     skip_first_setup(live.reload()?.as_ref())?;
     Ok(live)
+}
+
+/// GitHub as the daemon file names it, with its pages at `web`.
+fn github(file: &Settings, web: &str) -> Arc<GitHub> {
+    crate::process::share_github_host(&file.daemon.github_host);
+    Arc::new(GitHub::new(file.daemon.gh.clone()).with_web(web.to_owned()))
 }
 
 /// A daemon that already has projects needs no first setup.

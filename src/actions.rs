@@ -776,6 +776,20 @@ pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Tick
     Ok(ticket)
 }
 
+/// Keep directions for a ticket that has work to do, for its next agent turn.
+/// False, with nothing kept, when it has none any more: unlike [`guide`], this
+/// never brings back a ticket that a person cancelled meanwhile.
+pub(crate) fn guide_at_work(svc: &Services, id: i64, text: &str, by: &str) -> Result<bool> {
+    svc.store.together(|| {
+        let ticket = svc.store.get(id)?.context("no such ticket")?;
+        if !ticket.state.needs_slot() {
+            return Ok(false);
+        }
+        record_guidance(svc, id, text, by)?;
+        Ok(true)
+    })
+}
+
 /// Check and keep the guidance, with what it does to the ticket: one in a
 /// terminal state is reopened, and a blocked one goes on. The ticket, and
 /// whether it was blocked and goes on. For [`crate::db::Store::together`].
@@ -1018,6 +1032,8 @@ pub async fn retry(svc: &Services, id: i64) -> Result<Ticket> {
             svc.store.save_with(&mut ticket, Some(&note), |t| {
                 refuse_reviewed_and_worked_on(svc, t)
             })?;
+            // It may have been cancelled while it rested after an error.
+            crate::scheduler::lock(&svc.retries).insert(id);
             svc.wake.notify_one();
             Ok(ticket)
         }

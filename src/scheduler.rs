@@ -7,7 +7,7 @@ use anyhow::Result;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::sync::watch;
 
@@ -20,13 +20,6 @@ const RETRY_PAUSES: [Duration; 4] = [
     Duration::from_secs(15 * 60),
     Duration::from_secs(60 * 60),
 ];
-
-/// The errors in a row of one ticket, and when it may run again.
-#[derive(Clone, Copy, Debug, Default)]
-struct Errors {
-    count: u32,
-    retry_at: Option<Instant>,
-}
 
 /// Where new work comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +55,7 @@ pub struct Scheduler {
     /// step (see [`slots`]).
     slots: Arc<slots::Slots>,
     running: Arc<Mutex<HashMap<i64, RunSlot>>>,
+    /// `Services::errors`.
     errors: Arc<Mutex<HashMap<i64, Errors>>>,
     /// The pauses between retries; tests shorten them.
     retry_pauses: Vec<Duration>,
@@ -104,11 +98,12 @@ impl Scheduler {
         let svc = live.current();
         let slots = Arc::clone(&svc.slots);
         slots.resize(svc.settings.daemon.max_parallel);
+        let errors = Arc::clone(&svc.errors);
         Self {
             live,
             slots,
             running: Arc::default(),
-            errors: Arc::default(),
+            errors,
             retry_pauses: RETRY_PAUSES.to_vec(),
             intake,
             wake_ids: Mutex::default(),
@@ -318,11 +313,13 @@ impl Scheduler {
 mod intake;
 mod limits;
 mod maintain;
+mod rest;
 mod reviews;
 mod run;
 mod sign_in;
 mod slots;
 
+pub use rest::{Errors, Resting};
 pub(crate) use slots::{Place, Slots};
 
 #[cfg(test)]

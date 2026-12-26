@@ -14,6 +14,10 @@ it('reads state changes', () => {
   expect(v.text).toBe('queued → preparing')
 })
 
+it('says what ended the rest after an error', () => {
+  expect(describe(event('REST_ENDED', { by: 'review' })).text).toBe('New review: trying again now')
+})
+
 it('shows tool name and folds input', () => {
   const v = describe(event('AGENT_TOOL', { tool: 'Bash', input: 'cargo test\n--workspace' }))
   expect(v).toMatchObject({ tone: 'tool', text: 'Bash', fold: true, code: true })
