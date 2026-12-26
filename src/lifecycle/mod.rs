@@ -8,6 +8,7 @@ mod graph;
 mod guide;
 mod history;
 mod mcp;
+mod notice;
 mod opinion;
 mod plan;
 mod pr_base;
@@ -18,6 +19,7 @@ mod review;
 mod risk;
 mod scope;
 mod screen;
+mod secrets;
 mod settle;
 mod stack;
 mod steps;
@@ -1002,7 +1004,12 @@ async fn comment_blocked(
     // `labels` holds the labels Amaru put on the issue itself.
     let labelled = ticket.labels.iter().any(|l| l == BLOCKED_LABEL);
     let reason = ticket.reason.as_deref().unwrap_or_default();
-    let body = block_comment(project, ticket, reason, labelled, answer);
+    let mut body = block_comment(project, ticket, reason, labelled, answer);
+    if ticket.goal() == Goal::Review && svc.secret_in(&body)?.is_some() {
+        let reason =
+            "The reason holds a secret of this installation, so it is on Amaru's web page only.";
+        body = block_comment(project, ticket, reason, labelled, answer);
+    }
     svc.items(ticket)
         .comment(&ticket.repo, ticket.number, body.trim_end())
         .await

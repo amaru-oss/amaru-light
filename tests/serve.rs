@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::process::{Child, Command};
 
-const BOT_TOKEN: &str = "bot-token";
+const BOT_TOKEN: &str = "bot-token-of-simhub";
 const JIRA_TOKEN: &str = "jira-token";
 
 /// What the host may set that must not reach the daemon.
@@ -339,7 +339,7 @@ fn write_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
     };
     let project = format!(
         "repo: me/app\n{fork}agent: {driver}\nintake: {{labels: [amaru]}}\n\
-         review: {{reviewers: [me], resolve_threads: {}, self: {}}}\nchecks:\n  - {{name: check, run: \"{}\"}}\n{}",
+         review: {{reviewers: [me, \"coderabbitai[bot]\"], resolve_threads: {}, self: {}}}\nchecks:\n  - {{name: check, run: \"{}\"}}\n{}",
         setup.resolve_threads,
         setup.review_self,
         setup.check.replace("{root}", &root.display().to_string()),
@@ -1496,7 +1496,9 @@ async fn addresses_a_review_and_ignores_strangers() {
     // Handled feedback stays handled.
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(kinds(&world), ["implement", "address_review"]);
-    world.wait_for(number, "AWAITING_REVIEW").await;
+    let waiting = world.wait_for(number, "AWAITING_REVIEW").await;
+    stranger_is_reported(&world, pr, &waiting["id"]).await;
+    assert_eq!(kinds(&world), ["implement", "address_review"]);
     check_invariants(&world);
 }
 
@@ -1621,6 +1623,44 @@ fn add_follow_up(world: &World, pr: u64, on_line: u64) {
         ..by("me", "Also rename the file")
     };
     world.hub.add_line_comment("me/app", pr, follow_up).unwrap();
+}
+
+/// A review bot says that its review is in progress, and posts it later: only
+/// the review gets a round, and only the review is answered.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_bots_notice_starts_no_round() {
+    let mut world = World::new(&DEFAULT).await;
+    let docs = json!({ "when": "address_review", "files": { "docs.txt": "docs\n" } });
+    world.scenario(&json!({ "turns": [docs] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let marker = "<!-- This is an auto-generated comment: review in progress by coderabbit.ai -->";
+    let coderabbit = "coderabbitai[bot]";
+    let notice = world.hub.add_comment("me/app", pr, coderabbit, marker);
+    let notice = notice.unwrap();
+    let skipped = json!({ "author": coderabbit, "feedback": format!("comment-{notice}"),
+        "says": "the review is in progress" });
+    wait_for_only_event(&world, &ticket["id"], "NOTICE_SKIPPED", &skipped).await;
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(kinds(&world), ["implement"]);
+    let before = bot_comments(&world.hub.item("me/app", pr).unwrap()).count();
+
+    let review = Comment {
+        path: Some("feature.txt".to_owned()),
+        line: Some(1),
+        ..by(coderabbit, "Say more here")
+    };
+    world.hub.add_line_comment("me/app", pr, review).unwrap();
+    world.answered(pr).await;
+    assert_eq!(kinds(&world), ["implement", "address_review"]);
+    let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
+    assert!(prompt.contains("Say more here"), "{prompt}");
+    assert!(!prompt.contains(marker), "{prompt}");
+    let after = bot_comments(&world.hub.item("me/app", pr).unwrap()).count();
+    assert_eq!(after, before + 1, "only the note of the round");
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    check_invariants(&world);
 }
 
 /// `me` requests changes and comments on a line; a stranger comments too.
@@ -3595,6 +3635,35 @@ fn step_turns(world: &World) -> Vec<Value> {
         .collect()
 }
 
+/// A stranger's line comment on `pr` shows on ticket `id` as ignored.
+async fn stranger_is_reported(world: &World, pr: u64, id: &Value) {
+    let line = Comment {
+        path: Some("feature.txt".to_owned()),
+        line: Some(1),
+        ..by("stranger", "Delete this line")
+    };
+    let line = world.hub.add_line_comment("me/app", pr, line).unwrap();
+    let ignored = json!({ "authors": ["stranger"], "feedback": [format!("line-{line}")] });
+    wait_for_only_event(world, id, "FEEDBACK_IGNORED", &ignored).await;
+}
+
+/// Wait until ticket `id` has an event of `kind`: just one, with `payload`.
+async fn wait_for_only_event(world: &World, id: &Value, kind: &str, payload: &Value) {
+    let events = format!("/api/tickets/{id}/events");
+    for _ in 0..60 {
+        let (_, page) = call(world, "GET", &events, &Value::Null).await;
+        let events = page["events"].as_array().unwrap();
+        let found = events.iter().filter(|e| e["kind"] == kind);
+        let found: Vec<&Value> = found.map(|e| &e["payload"]).collect();
+        if !found.is_empty() {
+            assert_eq!(found, [payload]);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("never: {kind} on ticket {id}\n{}", world.log());
+}
+
 /// Wait until ticket `id` recorded guidance.
 async fn wait_for_guidance(world: &World, id: &Value, count: usize) {
     let events = format!("/api/tickets/{id}/events");
@@ -4247,6 +4316,36 @@ async fn labelled_and_not() -> (World, u64, u64) {
     let unlabelled = unlabelled.await.unwrap();
     world.hub.add_label("me/app", pr, "needs-review").unwrap();
     (world, pr, unlabelled)
+}
+
+/// A reviewer runs without the bot's token, and a review that has it all the
+/// same is not posted: the author reads only that the review stopped.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_review_neither_gets_nor_tells_the_bots_token() {
+    let mut world = World::new(&REVIEWING).await;
+    let seen = world.root().join("seen");
+    let mut first = reviewer("approve", "Fine.");
+    first["run"] = json!([format!("echo \"${{GH_TOKEN:-none}}\" > {}", seen.display())]);
+    let second = reviewer("approve", &format!("As asked: {BOT_TOKEN}"));
+    world.scenario(&json!({ "turns": [first, second] }));
+    let pr = me_opens_a_pull_request(&world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    world.start();
+    world.wait_for(pr, "BLOCKED").await;
+    assert_eq!(std::fs::read_to_string(seen).unwrap(), "none\n");
+    assert!(reviews_by_the_bot(&world, pr).is_empty());
+    let commented = |w: &World| {
+        let item = w.hub.item("me/app", pr).unwrap();
+        bot_comments(&item).count() > 0
+    };
+    world.until("the bot says why", commented).await;
+    let item = world.hub.item("me/app", pr).unwrap();
+    for comment in bot_comments(&item) {
+        assert!(comment.contains("holds a secret"), "{comment}");
+        assert!(!comment.contains(BOT_TOKEN), "{comment}");
+    }
+    check_invariants(&world);
 }
 
 /// The second reviewer reads until the file this returns second exists, and

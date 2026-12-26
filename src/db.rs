@@ -1305,6 +1305,16 @@ impl Store {
         Ok(parse_events(rows)?.pop())
     }
 
+    /// Every event of `kind` of a ticket, oldest first.
+    pub fn events_of_kind(&self, ticket: i64, kind: &str) -> Result<Vec<Event>> {
+        let rows = self.event_rows(
+            "SELECT id, at, kind, payload, run_id, step_id FROM events
+             WHERE ticket_id = ?1 AND kind = ?2 ORDER BY id",
+            params![ticket, kind],
+        )?;
+        parse_events(rows)
+    }
+
     /// The last `limit` events of a ticket before `before` (or from the end),
     /// oldest first. Returns the events and whether more exist.
     pub fn events_before(

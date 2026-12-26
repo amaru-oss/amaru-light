@@ -32,6 +32,8 @@ use round::{Ready, Round, Visit, Written};
 
 /// A reviewer finished: the payload is [`Written`].
 const WRITTEN: &str = "REVIEW_WRITTEN";
+/// What a reviewer wrote holds a secret: the payload names it.
+const HELD_BACK: &str = "REVIEW_HELD_BACK";
 /// Someone gave directions: the payload has them. They are for every reviewer
 /// of the step and of those after it, so what the step wrote before does not
 /// count.
@@ -305,6 +307,15 @@ impl Job<'_> {
         remove(&self.worktree()?.join(REVIEW_FILE))?;
         let review = self.review_turn(agent, prompt).await?;
         let summary = review.report.summary.trim().to_owned();
+        if let Some(secret) = self.svc.secret_in(&format!("{summary}\n{}", review.text))? {
+            self.event(HELD_BACK, &json!({ "name": name, "secret": secret }))?;
+            self.log(&format!("{name}'s review holds the value of {secret}"));
+            // The author of the pull request reads this too: it does not say
+            // which secret the agent could reach.
+            return Err(blocked(format!(
+                "{name}'s review holds a secret, so it was not posted; the ticket's events on Amaru's page name the secret, which has to be replaced"
+            )));
+        }
         if review.report.outcome != StepOutcome::Completed {
             return Err(blocked(format!("{name} could not review: {summary}")));
         }

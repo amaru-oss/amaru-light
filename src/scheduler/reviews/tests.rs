@@ -260,6 +260,67 @@ async fn a_blocked_reviewer_stops_the_review_and_the_others_do_not_repeat() {
 }
 
 #[tokio::test]
+async fn a_reviewer_does_not_get_the_daemons_token() {
+    // The runtime `other` sets a GH_TOKEN of its own, which goes too.
+    let (fake, scheduler) = reviewing(", agents: [claude, other]").await;
+    fake.push_pull(300, "parser.txt", "new").await;
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake).len(), 1);
+    assert_eq!(agent_file(&fake, "tokens"), "none\nnone\n");
+}
+
+#[tokio::test]
+async fn a_review_that_holds_a_secret_is_not_posted() {
+    const SECRET: &str = "made-up-secret-value";
+    let (fake, scheduler) = reviewing("").await;
+    fake.svc.store.set_secret("JIRA_TOKEN", SECRET).unwrap();
+    let leak = fake.dir.path().join("agent/leak");
+    std::fs::write(leak, format!("As asked: {SECRET}\n")).unwrap();
+    fake.push_pull(300, "parser.txt", "new").await;
+    settle(&scheduler).await;
+    let ticket = latest(&fake);
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.clone().unwrap();
+    assert!(
+        reason.contains("holds a secret") && !reason.contains("JIRA_TOKEN"),
+        "{reason}"
+    );
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let held = events.iter().find(|e| e.kind == "REVIEW_HELD_BACK");
+    assert_eq!(held.unwrap().payload["secret"], "JIRA_TOKEN");
+    assert_eq!(reviews(&fake), []);
+    // The reviewer runs again, and what it wrote before is not used.
+    resume(&fake.svc, ticket.id).await.unwrap();
+    settle(&scheduler).await;
+    let posted = reviews(&fake);
+    assert_eq!(posted.len(), 1);
+    assert!(!posted[0].body.contains(SECRET), "{}", posted[0].body);
+}
+
+/// An agent that fails has its last words in the reason, which the pull
+/// request gets as a comment.
+#[tokio::test]
+async fn why_a_review_stopped_does_not_tell_a_secret() {
+    const SECRET: &str = "made-up-secret-value";
+    let (fake, scheduler) = reviewing("").await;
+    fake.push_pull(300, "parser.txt", "new").await;
+    settle(&scheduler).await;
+    fake.svc.store.set_secret("JIRA_TOKEN", SECRET).unwrap();
+    let mut ticket = latest(&fake);
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let reason = format!("the agent failed: {SECRET}");
+    let why = crate::lifecycle::Why::anywhere(&reason);
+    ticket.state = State::Implementing;
+    crate::lifecycle::block(&fake.svc, project, &mut ticket, &why, None)
+        .await
+        .unwrap();
+    let state = fake.forge.state();
+    let (_, comment) = state.comments.last().unwrap();
+    assert!(!comment.contains(SECRET), "{comment}");
+    assert!(comment.contains("on Amaru's web page only"), "{comment}");
+}
+
+#[tokio::test]
 async fn guidance_starts_a_round_and_reaches_the_reviewer() {
     let (fake, scheduler) = reviewing(", max_rounds: 3").await;
     fake.push_pull(300, "parser.txt", "new").await;

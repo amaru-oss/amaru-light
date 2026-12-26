@@ -212,7 +212,7 @@ fn resolve_agent(svc: &Services, repo: &str) -> Result<CronAgent, Output> {
     let agent = Agent::new(resolved.settings.clone());
     // The servers a ticket's turn would get.
     let choice = svc
-        .mcp_choice(&resolved, &agent, repo)
+        .mcp_choice(&resolved, &agent, repo, &[])
         .map_err(|e| fail(format!("{e:#}")))?;
     let launches = choice.map(|c| {
         for (server, why) in &c.left_out {
@@ -237,6 +237,7 @@ async fn exec_agent(job: &CronJob, (agent, mcp): CronAgent, prompt: &str, cwd: &
         timeout: job_timeout(job),
         idle: None,
         cancel: None,
+        without: Vec::new(),
     };
     let mut text = String::new();
     let result = agent

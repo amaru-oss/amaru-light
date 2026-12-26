@@ -32,6 +32,8 @@ use axum::{
 use std::{net::SocketAddr, sync::Arc};
 use tokio::sync::watch;
 
+pub use token::TOKEN_FILE;
+
 /// The environment variable that holds the API token, if any.
 pub const TOKEN_ENV: &str = "AMARU_WEB_TOKEN";
 

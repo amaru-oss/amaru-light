@@ -232,6 +232,34 @@ it('explains a skipped re-request with its error', () => {
   expect(v.detail).toBe('Resource not accessible')
 })
 
+it('says what a skipped notice is', () => {
+  const v = describe(
+    event('NOTICE_SKIPPED', {
+      author: 'coderabbitai[bot]',
+      feedback: 'comment-8',
+      says: 'the review is in progress',
+    }),
+  )
+  expect(v).toMatchObject({
+    tone: 'quiet',
+    kind: 'notice skipped',
+    text: 'Skipped a notice of @coderabbitai[bot]: the review is in progress',
+    detail: 'comment-8',
+  })
+})
+
+it('names whose feedback is ignored', () => {
+  const v = describe(
+    event('FEEDBACK_IGNORED', { authors: ['coderabbitai[bot]', 'you'], feedback: ['line-8'] }),
+  )
+  expect(v).toMatchObject({
+    tone: 'quiet',
+    kind: 'feedback ignored',
+    text: 'Ignored feedback from @coderabbitai[bot], @you: not in review.reviewers',
+    detail: 'line-8',
+  })
+})
+
 it('names the feedback left open', () => {
   const v = describe(event('FEEDBACK_LEFT_OPEN', { feedback: ['line-8'] }))
   expect(v).toMatchObject({
@@ -315,4 +343,7 @@ it('tells what each reviewer said and what was posted', () => {
   expect(describe(event('REVIEW_POSTING', { marker: 'x' })).hidden).toBe(true)
   const posted = describe(event('REVIEW_POSTED', { round: 2, verdict: 'approve' }))
   expect(posted.text).toBe('Posted the review of round 2: approved')
+  const held = describe(event('REVIEW_HELD_BACK', { name: 'Architect', secret: 'GH_TOKEN' }))
+  expect(held).toMatchObject({ tone: 'bad' })
+  expect(held.text).toContain('holds the value of GH_TOKEN')
 })

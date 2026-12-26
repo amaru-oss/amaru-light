@@ -160,6 +160,16 @@ export function describe(e: TicketEvent): EventView {
         detail: ids.join(', '),
       })
     }
+    case 'NOTICE_SKIPPED':
+      return v('quiet', `Skipped a notice of ${logins([p.author])}: ${str(p.says)}`, {
+        detail: str(p.feedback),
+      })
+    case 'FEEDBACK_IGNORED': {
+      const ids = Array.isArray(p.feedback) ? p.feedback.map(str) : []
+      return v('quiet', `Ignored feedback from ${logins(p.authors)}: not in review.reviewers`, {
+        detail: ids.join(', '),
+      })
+    }
     case 'WAITING':
       return v('state', str(p.reason), { markdown: true })
     case 'AGENT_TEXT':
@@ -305,6 +315,11 @@ export function describe(e: TicketEvent): EventView {
       return v(
         'state',
         `Posted the review of round ${str(p.round)}: ${VERDICT[str(p.verdict)] ?? 'reviewed'}`,
+      )
+    case 'REVIEW_HELD_BACK':
+      return v(
+        'bad',
+        `${str(p.name)}'s review holds the value of ${str(p.secret)}, so it was not posted: replace that secret`,
       )
     case 'REVIEW_VERDICT_REFUSED':
       return v('quiet', 'GitHub did not take the verdict; posted the review as a comment', {

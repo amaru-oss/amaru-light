@@ -135,7 +135,7 @@ fn stdio_spec(filled: &Filled, cwd: &Path) -> Spec {
         cwd: cwd.to_path_buf(),
         stdin: Some(input),
         timeout: TIMEOUT,
-        idle: None,
+        ..Spec::default()
     }
 }
 
