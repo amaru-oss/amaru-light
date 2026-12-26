@@ -69,5 +69,5 @@ placeholder or new prompt affects overrides.
 
 ## References
 
-- `docs/development.md` "Prompts", `docs/architecture.md` "Principles"
+- `amaru-docs/08 Engineering/amaru-light/development.md` "Prompts", `amaru-docs/08 Engineering/amaru-light/architecture.md` "Principles"
 - Skills: implement-execution-contract, debug-agent-execution

@@ -12,7 +12,7 @@ a wrong boundary before it is code.
 
 ## Context and prerequisites
 
-- `docs/architecture.md`: goals and non-goals, principles, components,
+- `amaru-docs/08 Engineering/amaru-light/architecture.md`: goals and non-goals, principles, components,
   modules, lifecycle, project workflows, runtime and safety.
 - [engine-model.md](../_reference/engine-model.md),
   [conventions.md](../_reference/conventions.md).

@@ -76,5 +76,5 @@ Tests mapped to the acceptance criteria, any helper added to
 
 ## References
 
-- `docs/development.md` "Tests"
+- `amaru-docs/08 Engineering/amaru-light/development.md` "Tests"
 - Skills: debug-issue, create-feature

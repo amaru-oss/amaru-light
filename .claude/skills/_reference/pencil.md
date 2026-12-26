@@ -2,7 +2,7 @@
 
 The visual source of truth is `design/amaru-light.pen`, edited with
 pen.dev. Its text companion is
-[docs/design-system/](../../../docs/design-system/README.md). When the two
+[design-system](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/design-system/README.md). When the two
 disagree, fix both.
 
 ## Access
@@ -59,7 +59,7 @@ disagree, fix both.
 4. Save, and review the frames with the user when the change is new UI.
 5. Implement in `web/` against the frames.
 6. Compare the running page with the frames; fix whichever is wrong.
-7. Update `docs/design-system/` when a token, component or rule changed.
+7. Update `amaru-docs/08 Engineering/amaru-light/design-system/` when a token, component or rule changed.
 
 Project decisions already taken: workflow node and edge properties open in
 a drawer (Sheet) over a full-width canvas, not in a fixed side panel.

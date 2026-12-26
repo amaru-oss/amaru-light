@@ -80,6 +80,7 @@ These are skills for agents that *develop* Amaru Light. They are not the
 | [review-architecture](review-architecture/SKILL.md) | Before building anything listed in `AGENTS.md`, "Before you build", or a new boundary | — |
 | [review-code](review-code/SKILL.md) | Reviewing a diff or pull request | — |
 | [improve-observability](improve-observability/SKILL.md) | Hard-to-explain stops, waits or decisions; events for a new feature | — |
+| [amaru-kb](amaru-kb/SKILL.md) | Before a design or behaviour change, when an ADR is named, or when a change makes a document wrong | — |
 | [document-feature](document-feature/SKILL.md) | Docs, examples or skills no longer match the code | — |
 | [prepare-release](prepare-release/SKILL.md) | Cutting a release or early-access build, release notes | — |
 

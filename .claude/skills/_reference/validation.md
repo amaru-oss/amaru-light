@@ -1,7 +1,7 @@
 # Validation
 
 The gates a change must pass, and how to report them. Full detail is in
-[docs/development.md](../../../docs/development.md).
+[development](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/development.md).
 
 ## Gates
 

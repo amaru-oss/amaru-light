@@ -16,7 +16,7 @@ page that reuses the design system.
 - [pencil.md](../_reference/pencil.md) — mandatory; stop if the Pencil MCP
   tools are unavailable.
 - [conventions.md](../_reference/conventions.md) "Web page".
-- `docs/design-system/`: `navigation.md` (routes and navigation),
+- `amaru-docs/08 Engineering/amaru-light/design-system/`: `navigation.md` (routes and navigation),
   `information-architecture.md`, `guidelines.md` (which component when,
   forms, tables, dialogs, states), `components.md`, `tokens.md`.
 - Code: `web/src/routes/` (file routes, `projects_.$owner.$name.*` for
@@ -56,7 +56,7 @@ page that reuses the design system.
    agree.
 10. **Test** — implement-ui-interactions for every control; keyboard and
     focus; light/dark; narrow width.
-11. **Docs** — `docs/design-system/navigation.md` and
+11. **Docs** — `amaru-docs/08 Engineering/amaru-light/design-system/navigation.md` and
     `information-architecture.md` when routes or areas changed.
 
 ## Architectural constraints

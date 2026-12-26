@@ -20,7 +20,7 @@
 #   podman exec -it amaru-light-amaru-light codex login --device-auth
 #
 # `make image-check` and `make image` cannot run in this image: it has no
-# container runtime. See docs/coding-bot.md.
+# container runtime. See amaru-docs/08 Engineering/amaru-light/coding-bot.md.
 
 ARG BASE_IMAGE=ghcr.io/amaru-oss/amaru-light:nightly
 
@@ -33,9 +33,10 @@ ARG RUST_TOOLCHAIN=1.98.1
 
 USER root
 # gcc builds the bundled SQLite (rusqlite) and links the Rust binaries;
-# bubblewrap is Codex's sandbox, which it wants installed even when bypassed.
+# bubblewrap is Codex's sandbox, which it wants installed even when bypassed;
+# python3 runs the scripts of the knowledge base (the amaru-kb skill).
 RUN microdnf install -y --setopt=install_weak_deps=0 \
-        curl make gcc findutils tar gzip xz procps-ng bubblewrap \
+        curl make gcc findutils tar gzip xz procps-ng bubblewrap python3 \
     && microdnf clean all
 
 # Node.js 22 from the official image, then the agent CLIs.

@@ -49,7 +49,7 @@ any step → BLOCKED (with the reason on the issue) → resumes when unblocked
 ```
 
 This is a summary; every state is in
-[the architecture](docs/architecture.md#ticket-lifecycle).
+[the architecture](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/architecture.md#ticket-lifecycle).
 
 > [!NOTE]
 > Amaru Light is in alpha: settings can still change between versions.
@@ -93,7 +93,7 @@ or later, for the web page.
 
 Container images are published to `ghcr.io/amaru-oss/amaru-light`:
 `latest` for the newest release, `nightly` for `main` and `early-access`
-for the rolling early-access build. See [releasing](docs/releasing.md).
+for the rolling early-access build. See [releasing](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/releasing.md).
 
 The image runs Wanaku 0.3.1, the MCP gateway, next to the daemon. Its Admin
 UI and management API listen on port 8080 with no authentication: publish
@@ -162,12 +162,12 @@ make image-check    # build the base image and smoke-test it (podman or docker)
 | Document | For |
 | --- | --- |
 | [Contributing](CONTRIBUTING.md) | How to propose a change, commits and pull requests. |
-| [Development](docs/development.md) | Building, testing, linting and CI. |
-| [Architecture](docs/architecture.md) | Principles, components, modules and the ticket lifecycle in the code. |
-| [Releasing](docs/releasing.md) | Nightly builds, versions and making a release. |
+| [Development](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/development.md) | Building, testing, linting and CI. |
+| [Architecture](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/architecture.md) | Principles, components, modules and the ticket lifecycle in the code. |
+| [Releasing](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/releasing.md) | Nightly builds, versions and making a release. |
 | [Engineering skills](.claude/skills/README.md) | Procedures for coding agents that work on this repository. |
-| [The coding bot](docs/coding-bot.md) | Amaru Light's own bot, built from `coding-bot/`. |
-| [A prompt to set up a coding bot](docs/coding-bot-prompt.md) | A prompt that has a coding agent make a project's bot image and settings. |
+| [The coding bot](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/coding-bot.md) | Amaru Light's own bot, built from `coding-bot/`. |
+| [A prompt to set up a coding bot](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/coding-bot-prompt.md) | A prompt that has a coding agent make a project's bot image and settings. |
 
 ## Contributors
 

@@ -15,10 +15,10 @@ the next skill, can act on it without re-reading the issue thread.
 
 - The source: `gh issue view <n> --comments`, linked pull requests and
   issues (`depends on #N`, `blocked by #N`), discussions, Pencil frames.
-- The code map: `docs/architecture.md` (components, modules, lifecycle,
+- The code map: `amaru-docs/08 Engineering/amaru-light/architecture.md` (components, modules, lifecycle,
   project workflows), [engine-model.md](../_reference/engine-model.md),
-  `docs/design-system/information-architecture.md` for UI areas.
-- Product limits from `docs/architecture.md` "Goals and non-goals": one
+  `amaru-docs/08 Engineering/amaru-light/design-system/information-architecture.md` for UI areas.
+- Product limits from `amaru-docs/08 Engineering/amaru-light/architecture.md` "Goals and non-goals": one
   person, no team features, no auto-merge, no agent SDKs.
 
 ## Procedure

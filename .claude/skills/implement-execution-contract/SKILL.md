@@ -79,7 +79,7 @@ engine can check. Nothing is read from prose.
 ## Deliverables
 
 Model, prompt, result and judging changes with tests; the result file
-description in `docs/architecture.md` and the step drawer updated when they
+description in `amaru-docs/08 Engineering/amaru-light/architecture.md` and the step drawer updated when they
 show the field.
 
 ## References

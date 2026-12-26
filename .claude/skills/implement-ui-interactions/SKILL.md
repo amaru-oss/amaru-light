@@ -14,7 +14,7 @@ disabled (with a reason) when it cannot act.
 ## Context and prerequisites
 
 - The screen's Pencil frame and DocNote ([pencil.md](../_reference/pencil.md)).
-- `docs/design-system/guidelines.md`: which button variant, forms,
+- `amaru-docs/08 Engineering/amaru-light/design-system/guidelines.md`: which button variant, forms,
   dialogs, tables, states, destructive flows.
 - Code: `web/src/components/ui/` (`dialog`, `alert-dialog`, `sheet`,
   `dropdown-menu`, `toast`), `components/app/confirm-button.tsx`,

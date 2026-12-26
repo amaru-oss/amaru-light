@@ -2,7 +2,7 @@
 
 How code is written in this repository, from the code itself. Build, test
 and CI commands are in [validation.md](validation.md); the layout is in
-[docs/architecture.md](../../../docs/architecture.md#modules).
+[architecture](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/architecture.md#modules).
 
 ## Rust
 
@@ -104,7 +104,7 @@ and CI commands are in [validation.md](validation.md); the layout is in
   (`wfKeys`).
 - Tokens only: colours, spacing and radii come from
   `web/src/styles/foundations.css` and `index.css`, never literal values.
-  The rules are in [docs/design-system/](../../../docs/design-system/README.md).
+  The rules are in [design-system](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/design-system/README.md).
 - The daemon sends a strict content security policy: no inline scripts or
   styles; React Flow's stylesheet is imported from the bundle.
 - Unit tests are Vitest files next to pure logic (`web/src/lib/*.test.ts`).

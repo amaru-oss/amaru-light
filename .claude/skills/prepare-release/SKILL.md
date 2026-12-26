@@ -1,6 +1,6 @@
 ---
 name: prepare-release
-description: Prepare an Amaru Light release or early-access build — check what changed since the last tag, flag migrations, settings, result-contract, prompt and API changes that affect existing installations, bump the version in every crate and Cargo.lock, run the gates and package/image checks, and draft release notes — following docs/releasing.md (X.Y.x branches, bare X.Y.Z tags, JReleaser). Use when asked to cut a release, prepare release notes, or check a branch is releasable. Never pushes tags or runs release workflows without explicit approval.
+description: Prepare an Amaru Light release or early-access build — check what changed since the last tag, flag migrations, settings, result-contract, prompt and API changes that affect existing installations, bump the version in every crate and Cargo.lock, run the gates and package/image checks, and draft release notes — following the releasing note in the knowledge base (X.Y.x branches, bare X.Y.Z tags, JReleaser). Use when asked to cut a release, prepare release notes, or check a branch is releasable. Never pushes tags or runs release workflows without explicit approval.
 ---
 
 # Prepare a release
@@ -12,7 +12,7 @@ file without surprises, and says what changed for the operator.
 
 ## Context and prerequisites
 
-- `docs/releasing.md` — channels (nightly, early access, release), the
+- `amaru-docs/08 Engineering/amaru-light/releasing.md` — channels (nightly, early access, release), the
   version convention (`X.Y.Z-dev` on branches, `X.Y.Z` releases), release
   branches `X.Y.x`, bare tags, `cargo set-version --workspace`.
 - `scripts/check-version.sh`, `scripts/package.sh`,
@@ -41,7 +41,7 @@ file without surprises, and says what changed for the operator.
    ([validation.md](../_reference/validation.md)).
 5. **Notes** — a draft: highlights, upgrade notes from step 2 (what an
    operator must do), fixes, known limitations. Keep commit-generated
-   changelog intact; add upgrade notes where `docs/releasing.md` says
+   changelog intact; add upgrade notes where `amaru-docs/08 Engineering/amaru-light/releasing.md` says
    they go, or in the GitHub release body.
 6. **Dry run** — offer the workflow's `dryRun` input before the real run.
 7. **Stop for approval** before pushing the version commit, the tag, or
@@ -66,5 +66,5 @@ release notes draft, gate results.
 
 ## References
 
-- `docs/releasing.md`, `docs/development.md` "Continuous integration"
+- `amaru-docs/08 Engineering/amaru-light/releasing.md`, `amaru-docs/08 Engineering/amaru-light/development.md` "Continuous integration"
 - Skills: document-feature, create-database-change, add-setting

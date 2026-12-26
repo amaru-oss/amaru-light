@@ -88,11 +88,11 @@ run in another project, artifact transfer between worktrees. Read
 
 ## Deliverables
 
-A written decision (in the pull request and `docs/architecture.md`), then
+A written decision (in the pull request and `amaru-docs/08 Engineering/amaru-light/architecture.md`), then
 the implementation in slices, each with tests and docs.
 
 ## References
 
-- `docs/architecture.md` "Goals and non-goals", "Runtime and safety"
+- `amaru-docs/08 Engineering/amaru-light/architecture.md` "Goals and non-goals", "Runtime and safety"
 - Skills: analyze-requirement, review-architecture, implement-handover,
   create-database-change

@@ -16,7 +16,7 @@ without a test, is not done.
   the daemon's stderr log, the SQLite database (read-only inspection),
   the worktree and branch, `amaru doctor`, the browser console and network
   panel for the page.
-- Code map: `docs/architecture.md`; [conventions.md](../_reference/conventions.md).
+- Code map: `amaru-docs/08 Engineering/amaru-light/architecture.md`; [conventions.md](../_reference/conventions.md).
 - Test doubles: `src/testing.rs`.
 
 ## Procedure

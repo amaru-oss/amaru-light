@@ -2,8 +2,8 @@
 
 Thanks for helping. This page says how to propose a change and what a pull
 request needs before it is merged. How to build, test and run the code is in
-[docs/development.md](docs/development.md); how the code is laid out is in
-[docs/architecture.md](docs/architecture.md).
+[development](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/development.md); how the code is laid out is in
+[architecture](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/architecture.md).
 
 By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).
 Report security problems privately, as [SECURITY.md](SECURITY.md) says, never
@@ -18,7 +18,9 @@ in a public issue.
   straight to a pull request.
 - **User documentation** lives on the
   [Amaru website](https://amaru-oss.github.io/docs/amaru-light), in another
-  repository. This repository holds the developer documentation in `docs/`.
+  repository.
+- **Decisions and developer documentation** live in the
+  [Amaru knowledge base](https://github.com/amaru-oss/amaru-docs), not here.
 
 ## Set up
 
@@ -43,13 +45,15 @@ are what CI runs. Run `make image-check` too when you change the
    `fix/57-stuck-review`.
 2. Keep the change focused on one thing. Unrelated refactors go in their own
    pull request.
-3. Follow the rules in [docs/development.md](docs/development.md): no
+3. Follow the rules in [development](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/development.md): no
    `unwrap`, `expect`, `panic` or `unsafe` outside tests, short functions,
    and no blocking threads in the daemon.
 4. Add or change tests with the code, including an end-to-end scenario for
    a change to what the bot does: see [Testing a change](#testing-a-change).
-5. Update the docs the change makes stale: `docs/`, `examples/*.yaml`,
-   `README.md` and code comments. A new setting needs an entry in the example
+5. Update what the change makes stale: `examples/*.yaml`, `README.md` and
+   code comments here, and the notes in the
+   [knowledge base](https://github.com/amaru-oss/amaru-docs) in a pull request
+   there, which you link. A new setting needs an entry in the example
    files, which the tests load.
 
 ### Testing a change
@@ -96,7 +100,7 @@ network.
 
 Screens are designed in `design/amaru-light.pen` (open it with the Pencil
 app) and built in `web/`. Follow the design system
-in [docs/design-system/](docs/design-system/README.md): use its tokens and
+in [design-system](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/design-system/README.md): use its tokens and
 components rather than new colours or one-off styles. Check the page in
 light and dark themes and at a narrow width.
 
@@ -137,7 +141,7 @@ full stop, and say what changes for the user rather than which file changed.
 - CI must pass.
 - For a change to the web page, do not take or attach screenshots: a
   reviewer does that after reviewing the pull request
-  ([docs/development.md](docs/development.md#screenshots)). Do not commit
+  ([development](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/development.md#screenshots)). Do not commit
   screenshots to the repository.
 - A maintainer reviews every pull request. Expect questions; reply in the
   thread and push fixes as new commits. A maintainer merges it once

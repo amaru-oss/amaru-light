@@ -13,7 +13,7 @@ same way. Check first that it does not already exist.
 ## Context and prerequisites
 
 - [pencil.md](../_reference/pencil.md), [conventions.md](../_reference/conventions.md).
-- `docs/design-system/components.md` (every primitive and composite),
+- `amaru-docs/08 Engineering/amaru-light/design-system/components.md` (every primitive and composite),
   `guidelines.md`, `tokens.md`, `principles.md`, `audit.md` (known
   inconsistencies to avoid repeating).
 - Code layers: `web/src/components/ui/` (shadcn `new-york` primitives on
@@ -44,7 +44,7 @@ same way. Check first that it does not already exist.
 6. **Responsive** — define how it behaves in narrow layouts (wraps,
    truncates with a title, collapses).
 7. **Use it** in the screen that needed it, replacing ad-hoc markup.
-8. **Document** — add it to `docs/design-system/components.md`.
+8. **Document** — add it to `amaru-docs/08 Engineering/amaru-light/design-system/components.md`.
 
 ## Architectural constraints
 

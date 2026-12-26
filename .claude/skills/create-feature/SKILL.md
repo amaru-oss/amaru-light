@@ -28,7 +28,7 @@ details.
    scope, acceptance criteria and affected files are written down.
 2. **Architecture impact** — if the change adds anything listed in
    `AGENTS.md`, "Before you build", or crosses a boundary in
-   `docs/architecture.md`, run review-architecture on the plan and put its
+   `amaru-docs/08 Engineering/amaru-light/architecture.md`, run review-architecture on the plan and put its
    decision in the pull request. Agree it with the user when there is one
    to ask.
 3. **Plan** — an ordered list of slices, each one compiling and tested on
@@ -47,8 +47,8 @@ details.
 7. **Tests** — implement-feature-tests: one test per acceptance criterion
    at the lowest layer that can show it, plus an end-to-end path through
    the lifecycle when the feature changes how tickets move.
-8. **Docs** — document-feature: `docs/architecture.md`,
-   `docs/development.md`, `docs/design-system/`, examples.
+8. **Docs** — document-feature: `amaru-docs/08 Engineering/amaru-light/architecture.md`,
+   `amaru-docs/08 Engineering/amaru-light/development.md`, `amaru-docs/08 Engineering/amaru-light/design-system/`, examples.
 9. **Validate** — the gates in [validation.md](../_reference/validation.md),
    the running page against Pencil, then review-code on the full diff.
 10. **Commit** in slices with Conventional Commit subjects; open the pull
