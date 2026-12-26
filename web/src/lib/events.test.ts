@@ -284,6 +284,14 @@ it('names whose feedback is ignored', () => {
   })
 })
 
+it('tells that a turn goes on after a restart', () => {
+  const v = describe(event('TURN_RESUMED_AFTER_RESTART', { session: 's-1' }))
+  expect(v).toMatchObject({
+    tone: 'quiet',
+    text: 'A restart cut the last agent turn off; resuming its session',
+  })
+})
+
 it('names the feedback left open', () => {
   const v = describe(event('FEEDBACK_LEFT_OPEN', { feedback: ['line-8'] }))
   expect(v).toMatchObject({

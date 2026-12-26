@@ -10,7 +10,8 @@
 //! Scenario: `{"turns": [{"when": "implement", "files": {"a.txt": "x\n"},
 //! "run": ["sh command"], "result": {...}, "stall": 40, "fail": "message",
 //! "exit": 2, "limit": 12, "cost": 0.25, "api_ms": 1500}]}`. The n-th turn of a kind takes the n-th scenario turn with
-//! that `when`. A turn with `limit` is refused (Claude Code only): the account is out of
+//! that `when`. A turn with `stall` hangs for that many seconds first; with
+//! `tool` too (Claude Code only), it runs a tool before that. A turn with `limit` is refused (Claude Code only): the account is out of
 //! usage for that many seconds. Every turn is logged to `turns.jsonl` in the same folder
 //! (kind, driver, start in Unix seconds, arguments, the MCP servers it was given, the prompt). A prompt of no
 //! known kind is logged as `unknown` and fails the turn, so that a test sees
@@ -167,6 +168,13 @@ async fn stop_early(out: &Out<'_>, kind: &str, turn: &Value) -> Result<Option<i3
     }
     if let Some(secs) = turn["stall"].as_u64() {
         emit_start(out.driver, out.session);
+        if let Some(tool) = turn["tool"].as_str() {
+            let call = json!({ "type": "tool_use", "id": "tool-1", "name": tool, "input": {} });
+            println!(
+                "{}",
+                json!({ "type": "assistant", "message": { "content": [call] } })
+            );
+        }
         tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
     }
     if let Some(secs) = turn["limit"].as_i64() {
