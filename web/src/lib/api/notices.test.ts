@@ -124,6 +124,13 @@ it('follows the lists, the open step, the jobs and the commands', async () => {
   expect(await after({ kind: 'config', what: 'workflows' })).toEqual(['workflow'])
 })
 
+it('asks who is signed in again when an account changed, and only then', async () => {
+  show('status', keys.accountStatus('work'))
+  expect(await after({ kind: 'config', what: 'accounts' })).toEqual(['status'])
+  expect(await after({ kind: 'config', what: 'secrets' })).toEqual([])
+  expect(await after({ kind: 'sign_in', account: 'work' })).toEqual([])
+})
+
 it('does not ask for events the page has', async () => {
   ticketPage()
   expect(await after({ kind: 'events', ticket: 4, last: 10 })).toEqual([])
@@ -232,6 +239,7 @@ it('a resync loads all that is shown once, but not what runs tools', async () =>
   const all = ['costs', 'counts', 'events', 'info', 'pending', 'run', 'runs', 'ticket']
   expect(await after({ kind: 'resync' }, { kind: 'ticket', id: 4 })).toEqual(all)
   show('runtimes', keys.runtimes)
+  show('status', keys.accountStatus('work'))
   await vi.advanceTimersByTimeAsync(0)
   fetched = []
   pollAll(client)

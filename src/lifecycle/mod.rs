@@ -61,7 +61,7 @@ pub use graph::{
 pub use limit::{LimitStop, UsageLimited};
 pub use mcp::McpChoice;
 pub use pr_review::asked_again;
-pub use resolve::Resolved;
+pub use resolve::{Resolved, default_account, login_of};
 use review::release;
 pub use review::{finish, new_reviews, poll_review};
 pub use stack::{

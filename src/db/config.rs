@@ -29,7 +29,8 @@ const USAGE_LIMIT: &str = "usage_limit:";
 pub struct UsageLimit {
     /// The login (`Resolved::login`): several runtimes can share one.
     pub account: String,
-    /// What the page calls the account whose turn hit the limit.
+    /// What the page calls the account whose turn hit the limit. For
+    /// anything else, use [`logged_name`](Self::logged_name).
     pub name: String,
     /// What the CLI said.
     pub message: String,
@@ -43,6 +44,11 @@ pub struct UsageLimit {
 impl UsageLimit {
     pub fn holds(&self) -> bool {
         Utc::now() < self.until
+    }
+
+    /// The account's name for the log and events, where no email belongs.
+    pub fn logged_name(&self) -> String {
+        crate::login::without_emails(&self.name)
     }
 }
 

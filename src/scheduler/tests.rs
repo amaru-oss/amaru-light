@@ -522,11 +522,22 @@ pub(super) fn kinds(fake: &Fake, id: i64) -> Vec<String> {
     events.into_iter().map(|e| e.kind).collect()
 }
 
+/// The page was told that the default account is signed in.
+fn keep_signed_in(fake: &Fake) {
+    let kept = &fake.svc.sign_ins;
+    let mut status = crate::login::LoginStatus::unknown("Logged in".to_owned());
+    status.signed_in = Some(true);
+    let login = fake.svc.resolve("claude").unwrap().login();
+    kept.keep_account(&login, kept.start_check(), status);
+    assert!(kept.account(&login).is_some());
+}
+
 #[tokio::test]
 async fn claims_nothing_while_the_agent_is_signed_out() {
     let fake = Fake::new("").await;
     fake.forge.update_issue(1, |_| {});
     sign_out(&fake, true);
+    keep_signed_in(&fake);
     let scheduler = scheduler(&fake, Intake::Autonomous);
     settle(&scheduler).await;
     assert_eq!(states(&fake), []);
@@ -534,6 +545,9 @@ async fn claims_nothing_while_the_agent_is_signed_out() {
     assert!(!fake.svc.sign_ins.ready("claude"));
     let found = &fake.svc.sign_ins.all()["claude"];
     assert!(found.detail.contains("Not logged in"), "{}", found.detail);
+    // The CLI is asked again instead of showing it as signed in.
+    let login = fake.svc.resolve("claude").unwrap().login();
+    assert_eq!(fake.svc.sign_ins.account(&login), None);
     sign_out(&fake, false);
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);

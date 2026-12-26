@@ -1206,6 +1206,19 @@ fn write_settings(root: &Path, check: &str, extra: &str, guard: &str) -> PathBuf
     root.join("daemon.yaml")
 }
 
+/// Write the executable `script` to `path` from a process of its own. Written
+/// here, a process that another test starts meanwhile could hold it open for
+/// writing, and running it would fail with "Text file busy".
+pub fn write_script(path: &Path, script: &str) {
+    let written = std::process::Command::new("sh")
+        .args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(written.success(), "cannot write {}", path.display());
+}
+
 /// Write the scripted guard command to `path`.
 fn write_guard(path: &Path) {
     std::fs::write(path, GUARD).unwrap();

@@ -42,6 +42,7 @@ import {
   profilesQuery,
   resourcesQuery,
   roleQuery,
+  useAccountStatuses,
   useDeleteProfile,
   useDeleteRole,
   useSaveRole,
@@ -56,7 +57,14 @@ import type {
   Role,
   RoleSpec,
 } from '@/lib/api/types'
-import { TAB_KIND, cleanList, optionSummary, roleSpec, type RoleTab } from '@/lib/agents'
+import {
+  TAB_KIND,
+  cleanList,
+  optionSummary,
+  roleSpec,
+  signedInAs,
+  type RoleTab,
+} from '@/lib/agents'
 import { Field } from './field'
 import { ListEditor } from './list-editor'
 import { RoleResources } from './role-resources'
@@ -96,6 +104,7 @@ function Panel({
 
 function ProfileCard({ profile, role }: { profile: Profile; role: Role }) {
   const remove = useDeleteProfile(profile.id)
+  const statuses = useAccountStatuses()
   const [editing, setEditing] = useState(false)
   return (
     <Card className="flex flex-col gap-2 p-4">
@@ -130,14 +139,17 @@ function ProfileCard({ profile, role }: { profile: Profile; role: Role }) {
         </div>
       </div>
       <p className="text-body-sm text-muted-foreground">
-        {optionSummary({
-          key: profile.key,
-          label: profile.name,
-          kind: 'profile',
-          runtime: profile.runtime,
-          model: profile.model,
-          account: profile.account_name,
-        })}
+        {optionSummary(
+          {
+            key: profile.key,
+            label: profile.name,
+            kind: 'profile',
+            runtime: profile.runtime,
+            model: profile.model,
+            account: profile.account_name,
+          },
+          signedInAs(statuses[profile.account ?? `default:${profile.runtime}`]),
+        )}
       </p>
       <p className="text-label font-normal text-muted-foreground">
         {profile.used_by.length ? `Used by ${profile.used_by.join(', ')}` : 'Not used yet'} ·{' '}

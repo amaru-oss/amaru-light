@@ -4,9 +4,14 @@ import { ChevronRight, FolderGit2, Hand } from 'lucide-react'
 import { errorText } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
 import { toast } from '@/components/ui/toast'
-import { infoQuery, ticketCountsQuery, useDefaultAgent } from '@/lib/api/queries'
+import {
+  infoQuery,
+  ticketCountsQuery,
+  useAccountStatuses,
+  useDefaultAgent,
+} from '@/lib/api/queries'
 import type { AgentOption, CheckSettings, Project } from '@/lib/api/types'
-import { optionLabel, optionSummary } from '@/lib/agents'
+import { optionLabel, optionSummary, signedInAs } from '@/lib/agents'
 import { noPrReview, reviewFooters } from '@/lib/project-settings'
 import { reactionLabel, spanLabel } from '@/lib/settings'
 import { countsToGroups, selfReviewLabel } from '@/lib/tickets'
@@ -89,6 +94,7 @@ function SignInWarning({ project: p }: { project: Project }) {
 /** The agent new tickets of a project get; tickets that started keep theirs. */
 function DefaultAgent({ project: p, options }: { project: Project; options: AgentOption[] }) {
   const configured = p.configured_agent || p.agent
+  const who = signedInAs(useAccountStatuses()[p.agent_detail.account_id ?? ''])
   const note =
     p.agent === configured
       ? 'From the project file. New tickets get it; each ticket can switch on its page.'
@@ -101,7 +107,9 @@ function DefaultAgent({ project: p, options }: { project: Project; options: Agen
         </div>
         <SignInWarning project={p} />
       </div>
-      <p className="text-body-sm text-muted-foreground">{optionSummary(p.agent_detail)}</p>
+      <p className="text-body-sm break-words text-muted-foreground">
+        {optionSummary(p.agent_detail, who)}
+      </p>
       <p className="text-label font-normal text-muted-foreground">{note}</p>
     </div>
   )

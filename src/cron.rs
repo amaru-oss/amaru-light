@@ -197,7 +197,7 @@ fn within_limit(svc: &Services, resolved: &Resolved) -> Result<(), Output> {
         Ok(None) => Ok(()),
         Ok(Some(limit)) => Err(fail(format!(
             "{} hit its usage limit, which holds until {}: {}",
-            limit.name,
+            limit.logged_name(),
             limit.until.format("%Y-%m-%d %H:%M UTC"),
             limit.message
         ))),

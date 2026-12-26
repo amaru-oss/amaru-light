@@ -28,6 +28,7 @@ import {
   mcpServersQuery,
   resourcesQuery,
   runtimesQuery,
+  useAccountStatuses,
   useSaveProfile,
 } from '@/lib/api/queries'
 import type {
@@ -39,7 +40,13 @@ import type {
   Resource,
   Role,
 } from '@/lib/api/types'
-import { extraResources, kindLabel, roleResourceOn, setRoleResource } from '@/lib/agents'
+import {
+  extraResources,
+  kindLabel,
+  nameWithIdentity,
+  roleResourceOn,
+  setRoleResource,
+} from '@/lib/agents'
 import { roleServerOn, setRoleServer } from '@/lib/mcp'
 import { Field } from './field'
 
@@ -278,6 +285,7 @@ export function ProfileDialog({
 }) {
   const runtimes = useQuery(runtimesQuery).data?.configured ?? []
   const accounts = useQuery(accountsQuery).data ?? []
+  const statuses = useAccountStatuses()
   const resources = useQuery(resourcesQuery()).data ?? []
   const projects = useQuery(infoQuery).data?.projects.map((p) => p.repo) ?? []
   const save = useSaveProfile(profile?.id)
@@ -367,10 +375,12 @@ export function ProfileDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={DEFAULT}>Default sign-in</SelectItem>
+                  <SelectItem value={DEFAULT}>
+                    {nameWithIdentity('Default sign-in', statuses[`default:${spec.runtime}`])}
+                  </SelectItem>
                   {fitting.map((a) => (
                     <SelectItem key={a.id} value={a.id}>
-                      {a.name}
+                      {nameWithIdentity(a.name, statuses[a.id])}
                     </SelectItem>
                   ))}
                 </SelectContent>

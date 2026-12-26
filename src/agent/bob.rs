@@ -31,6 +31,8 @@ pub(super) const CLI: Cli = Cli {
     // failure surfaces on the first turn.
     status: &[],
     signed_out: None,
+    // Bob does not say who signed in.
+    identity: None,
     // Signing out needs an interactive choice.
     logout: &[],
     // Bob keeps everything under its home directory.

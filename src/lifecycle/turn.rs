@@ -399,8 +399,10 @@ impl Job<'_> {
         if result.succeeded() || result.exit == Some(Exit::Cancelled) {
             return Ok(());
         }
-        let session = self.ticket.session_id.as_deref();
-        let settings = self.resolved(agent, session)?.settings;
+        let (settings, login) = {
+            let resolved = self.resolved(agent, self.ticket.session_id.as_deref())?;
+            (resolved.settings.clone(), resolved.login())
+        };
         let found = login::readiness(&settings).await;
         let detail = if found.ready {
             // The status command can still report a cloud runtime as configured
@@ -420,9 +422,7 @@ impl Job<'_> {
                 .reject(agent, detail.clone(), found.cloud_fingerprint);
             detail
         } else {
-            let detail = found.detail.clone();
-            self.svc.sign_ins.record(agent, found);
-            detail
+            self.found_signed_out(agent, &login, found)
         };
         self.svc.tell_sign_ins();
         let detail = detail.lines().next().unwrap_or_default().to_owned();
@@ -431,6 +431,15 @@ impl Job<'_> {
             &json!({ "agent": agent, "detail": detail }),
         )?;
         anyhow::bail!("agent {agent} is not signed in: {detail}")
+    }
+
+    /// Keep that `agent` is signed out, and say why. The kept answer about its
+    /// `login` is about the sign-in as it was.
+    fn found_signed_out(&self, agent: &str, login: &str, found: login::Readiness) -> String {
+        let detail = found.detail.clone();
+        self.svc.sign_ins.record(agent, found);
+        self.svc.sign_ins.forget_account(login);
+        detail
     }
 
     /// What `agent` runs with. The ticket's own session keeps the runtime,
