@@ -44,6 +44,7 @@ pub(super) const CLI: Cli = Cli {
     },
     reasoning_effort: false,
     endpoint: false,
+    read_only: None,
     cloud: &[],
     driver: || Box::<Bob>::default(),
 };
@@ -221,6 +222,7 @@ mod tests {
             prompt: "x",
             session: None,
             mcp: None,
+            read_only: None,
         };
         assert_eq!(
             Bob::default().args(&new, &settings(None)),
@@ -236,6 +238,7 @@ mod tests {
             prompt: "x",
             session: Some("task-1"),
             mcp: None,
+            read_only: None,
         };
         let args = Bob::default().args(&resumed, &settings(None));
         assert!(args.windows(2).any(|w| w == ["--resume", "task-1"]));
@@ -249,6 +252,7 @@ mod tests {
             prompt: "x",
             session: None,
             mcp: None,
+            read_only: None,
         };
         let plain = Bob::default().args(&turn, &settings(None));
         let mut s = settings(None);
@@ -266,6 +270,7 @@ mod tests {
                 prompt: "x",
                 session: None,
                 mcp: None,
+                read_only: None,
             },
             &settings(Some("ultra")),
         );

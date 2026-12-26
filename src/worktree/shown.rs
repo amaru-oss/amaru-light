@@ -80,6 +80,9 @@ pub(super) async fn shown(worktree: &Path, base: &str, head: &str) -> Result<Sho
         args: args.map(str::to_owned).collect(),
         cwd: worktree.to_path_buf(),
         timeout: GIT_TIMEOUT,
+        // Only line numbers and paths are read; a path with a replaced byte
+        // matches no comment.
+        lossy: true,
         ..process::Spec::default()
     };
     let mut shown = Shown::default();

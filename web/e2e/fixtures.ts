@@ -131,6 +131,7 @@ const project: Project = {
       agents: ['profile:software-architect', 'claude'],
       max_rounds: 2,
       verdict: true,
+      access: 'read_only',
       footers: {
         approve: "I have approved this PR @{{author}}. It's your turn now.",
         request_changes: "I have requested changes on this PR @{{author}}. It's your turn now.",

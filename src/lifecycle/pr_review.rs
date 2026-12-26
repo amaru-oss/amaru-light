@@ -9,7 +9,7 @@
 
 use super::{
     Job, Services, blocked,
-    context::ensure_dir,
+    context::{SINCE_FILE, ensure_dir},
     guide::{BETWEEN, directed, directions},
     turn::as_refs,
 };
@@ -482,7 +482,7 @@ impl Job<'_> {
     }
 
     /// How people know a reviewer: its profile's name, else its runtime's.
-    fn reviewer_name(&self, agent: &str) -> Result<String> {
+    pub(super) fn reviewer_name(&self, agent: &str) -> Result<String> {
         let resolved = self.svc.resolve(agent)?;
         Ok(resolved.profile.map_or(resolved.runtime, |p| p.name))
     }
@@ -543,8 +543,12 @@ impl Job<'_> {
             return Ok(String::new());
         };
         let before = &last.head;
+        let file = match self.context_files.iter().any(|f| f == SINCE_FILE) {
+            true => format!(", which is also in `.amaru/context/{SINCE_FILE}`,"),
+            false => String::new(),
+        };
         Ok(format!(
-            "\nThis is round {}. The review of round {}, about commit `{before}`, is in `.amaru/context/pr-reviews.md` with what its author answered. Check first whether its findings were fixed (`git diff {before} {head}` shows what changed since, unless the branch was rebased), and say which are still open. Then review what is new. Do not repeat a finding that was fixed, or that its author gave a good reason to leave.\n",
+            "\nThis is round {}. The review of round {}, about commit `{before}`, is in `.amaru/context/pr-reviews.md` with what its author answered. Check first whether its findings were fixed (`git diff {before} {head}`{file} shows what changed since, unless the branch was rebased), and say which are still open. Then review what is new. Do not repeat a finding that was fixed, or that its author gave a good reason to leave.\n",
             last.round + 1,
             last.round,
         ))
@@ -570,7 +574,9 @@ impl Job<'_> {
             Kind::GitHub => super::context::find_references(&pull.body, &[], pull.number),
             _ => Vec::new(),
         };
-        Box::pin(self.write_pull_files(&pr, &feedback, &refs)).await
+        Box::pin(self.write_pull_files(&pr, &feedback, &refs)).await?;
+        let before = self.last_posted()?.map(|(last, _)| last.head);
+        Box::pin(self.write_change(before.as_deref())).await
     }
 
     /// What this round did so far, from the events of the run.

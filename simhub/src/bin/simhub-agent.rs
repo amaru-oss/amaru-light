@@ -12,7 +12,7 @@
 //! "exit": 2, "limit": 12, "cost": 0.25, "api_ms": 1500}]}`. The n-th turn of a kind takes the n-th scenario turn with
 //! that `when`. A turn with `stall` hangs for that many seconds first; with
 //! `tool` too (Claude Code only), it runs a tool before that. A turn with `limit` is refused (Claude Code only): the account is out of
-//! usage for that many seconds. Every turn is logged to `turns.jsonl` in the same folder
+//! usage for that many seconds. One with `stderr` prints that there and ends before it starts a session. Every turn is logged to `turns.jsonl` in the same folder
 //! (kind, driver, start in Unix seconds, arguments, the MCP servers it was given, the prompt). A prompt of no
 //! known kind is logged as `unknown` and fails the turn, so that a test sees
 //! it instead of a silent default.
@@ -177,8 +177,7 @@ async fn stop_early(out: &Out<'_>, kind: &str, turn: &Value) -> Result<Option<i3
         }
         tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
     }
-    if let Some(secs) = turn["limit"].as_i64() {
-        refuse(secs)?;
+    if refused(turn)? {
         return Ok(Some(1));
     }
     let Some(message) = turn["fail"].as_str() else {
@@ -187,6 +186,19 @@ async fn stop_early(out: &Out<'_>, kind: &str, turn: &Value) -> Result<Option<i3
     emit(out, Some(message));
     let code = turn["exit"].as_i64().and_then(|c| i32::try_from(c).ok());
     Ok(Some(code.unwrap_or(1)))
+}
+
+/// Whether the CLI does not run this turn, after it says why.
+fn refused(turn: &Value) -> Result<bool> {
+    if let Some(secs) = turn["limit"].as_i64() {
+        refuse(secs)?;
+        return Ok(true);
+    }
+    let message = turn["stderr"].as_str();
+    if let Some(message) = message {
+        eprintln!("{message}");
+    }
+    Ok(message.is_some())
 }
 
 /// What Claude Code prints when the account has no usage left for `secs`

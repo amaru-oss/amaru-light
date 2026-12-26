@@ -284,6 +284,9 @@ function PrReview({ project: p, options }: { project: Project; options: AgentOpt
       <Setting name="Approves or requests changes" yaml="pr_review.verdict">
         <YesNo value={r.verdict} yes="Yes" no="No, it only comments" />
       </Setting>
+      <Setting name="Read-only reviewers" yaml="pr_review.access">
+        <YesNo value={r.access === 'read_only'} yes="Yes" no="No, all their runtime allows" />
+      </Setting>
       {reviewFooters.map(({ key, label }) => (
         <Setting key={key} name={label} yaml={`pr_review.footers.${key}`}>
           {r.footers[key] || 'None'}

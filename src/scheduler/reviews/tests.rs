@@ -413,6 +413,91 @@ async fn a_reviewer_does_not_get_the_daemons_token() {
 }
 
 #[tokio::test]
+async fn a_reviewer_reads_the_change_from_files_and_has_only_read_rights() {
+    let (fake, scheduler) = reviewing(", max_rounds: 2").await;
+    fake.push_pull(300, "parser.txt", "one").await;
+    settle(&scheduler).await;
+    let prompt = fake.prompts().pop().unwrap();
+    assert!(prompt.contains("- pr-commits.md"), "{prompt}");
+    assert!(
+        !prompt.contains("- pr-diff-since-last-review.md"),
+        "{prompt}"
+    );
+    let files = latest(&fake).worktree.unwrap().join(".amaru/context");
+    let diff = std::fs::read_to_string(files.join("pr-diff.md")).unwrap();
+    assert!(diff.contains("+one"), "{diff}");
+    fake.push_pull(300, "parser.txt", "two").await;
+    settle(&scheduler).await;
+    let prompt = fake.prompts().pop().unwrap();
+    assert!(
+        prompt.contains("- pr-diff-since-last-review.md"),
+        "{prompt}"
+    );
+    assert!(agent_file(&fake, "args-1").contains("--restricted"));
+}
+
+#[tokio::test]
+async fn a_line_that_is_not_utf8_does_not_hide_the_change() {
+    let (fake, scheduler) = reviewing(", max_rounds: 2").await;
+    fake.push_pull(300, "latin.txt", b"caf\xe9\n").await;
+    fake.push_pull(300, "parser.txt", "one").await;
+    settle(&scheduler).await;
+    let files = latest(&fake).worktree.unwrap().join(".amaru/context");
+    let diff = std::fs::read_to_string(files.join("pr-diff.md")).unwrap();
+    assert!(diff.contains("+caf\u{fffd}"), "{diff}");
+    assert!(diff.contains("+one"), "{diff}");
+    assert_eq!(reviews(&fake).len(), 1);
+}
+
+#[tokio::test]
+async fn a_pull_request_cannot_hide_its_change_with_git_attributes() {
+    let (fake, scheduler) = reviewing(", max_rounds: 2").await;
+    fake.push_pull(300, ".gitattributes", "* -diff\n").await;
+    fake.push_pull(300, "parser.txt", "one").await;
+    settle(&scheduler).await;
+    let files = latest(&fake).worktree.unwrap().join(".amaru/context");
+    let diff = std::fs::read_to_string(files.join("pr-diff.md")).unwrap();
+    assert!(diff.contains("+one"), "{diff}");
+    // The file itself is part of the change, and shows in it.
+    assert!(diff.contains("+* -diff"), "{diff}");
+}
+
+#[tokio::test]
+async fn a_later_round_does_without_the_diff_of_a_commit_that_is_gone() {
+    const FILE: &str = "pr-diff-since-last-review.md";
+    let (fake, scheduler) = reviewing(", max_rounds: 2").await;
+    fake.push_pull(300, "parser.txt", "one").await;
+    settle(&scheduler).await;
+    forget_commit(&fake);
+    fake.push_pull(300, "parser.txt", "two").await;
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake).len(), 2);
+    let prompt = fake.prompts().pop().unwrap();
+    assert!(prompt.contains("This is round 2"), "{prompt}");
+    assert!(!prompt.contains(FILE), "{prompt}");
+}
+
+/// Record the last review as one of a commit that the author's rebase removed.
+fn forget_commit(fake: &Fake) {
+    let (store, ticket) = (&fake.svc.store, latest(fake).id);
+    let mut last = store.last_event(ticket, "REVIEW_POSTED").unwrap().unwrap();
+    last.payload["head"] = "0123456789".repeat(4).into();
+    let step = (last.run_id.unwrap(), last.step_id);
+    store
+        .run_event(ticket, step, &last.kind, &last.payload)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_project_can_give_its_reviewers_full_rights() {
+    let (fake, scheduler) = reviewing(", access: full").await;
+    fake.push_pull(300, "parser.txt", "new").await;
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake).len(), 1);
+    assert!(!agent_file(&fake, "args-0").contains("--restricted"));
+}
+
+#[tokio::test]
 async fn a_review_that_holds_a_secret_is_not_posted() {
     const SECRET: &str = "made-up-secret-value";
     let (fake, scheduler) = reviewing("").await;
