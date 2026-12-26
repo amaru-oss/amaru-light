@@ -208,19 +208,28 @@ impl Scheduler {
         }
         let granted = pending.granted();
         tokio::pin!(granted);
-        tokio::select! {
-            slot = &mut granted => return slot,
-            _ = stop.wait_for(|s| *s) => {}
+        loop {
+            tokio::select! {
+                slot = &mut granted => return slot,
+                stopped = stop.changed() => if stopped.is_err() {
+                    return granted.await;
+                },
+            }
+            // New guidance stops a job too: the ticket then keeps its place.
+            if self.needs_no_slot(ticket) {
+                return None;
+            }
         }
-        // New guidance stops a job too: the ticket then keeps its place.
+    }
+
+    /// Whether the ticket, as it is stored now, works no more. On a failed read
+    /// it does: it is read again once it has its slot.
+    fn needs_no_slot(&self, ticket: &Ticket) -> bool {
         match self.svc().store.get(ticket.id) {
-            Ok(Some(t)) if !t.state.needs_slot() => None,
-            Ok(None) => None,
-            Ok(Some(_)) => granted.await,
-            // It is read again once it has the slot.
+            Ok(stored) => stored.is_none_or(|t| !t.state.needs_slot()),
             Err(e) => {
                 log(&format!("{}: {e:#}", ticket.reference()));
-                granted.await
+                false
             }
         }
     }

@@ -11,6 +11,7 @@ use crate::{
     actions::{self, Claimed},
     db::RunQuery,
     lifecycle::{self, Services},
+    scheduler::Place,
     settings::ProjectSettings,
     workflow::{
         builtin::default_graph,
@@ -27,7 +28,7 @@ use axum::{
     http::StatusCode,
     routing::{get, post, put},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// Runs returned at most by one list request.
@@ -335,6 +336,28 @@ struct RunsQuery {
     offset: Option<i64>,
 }
 
+/// A run as the page shows it.
+#[derive(Debug, Serialize)]
+struct RunView {
+    #[serde(flatten)]
+    run: Run,
+    /// The place of its ticket in the queue for a worker slot, while the run
+    /// goes on.
+    waits_for_slot: Option<Place>,
+}
+
+fn view(svc: &Services, run: Run) -> RunView {
+    let going = run.status == crate::workflow::plan::RunStatus::Running;
+    RunView {
+        waits_for_slot: going.then(|| svc.slots.place(run.ticket_id)).flatten(),
+        run,
+    }
+}
+
+fn views(svc: &Services, runs: Vec<Run>) -> Vec<RunView> {
+    runs.into_iter().map(|run| view(svc, run)).collect()
+}
+
 async fn runs(State(web): State<Web>, Query(q): Query<RunsQuery>) -> ApiResult<Value> {
     let query = RunQuery {
         repo: q.repo.filter(|r| !r.is_empty()),
@@ -346,17 +369,19 @@ async fn runs(State(web): State<Web>, Query(q): Query<RunsQuery>) -> ApiResult<V
         offset: q.offset.unwrap_or(0).max(0),
     };
     let (list, total) = web.svc.store.runs(&query)?;
-    Ok(Json(json!({ "runs": list, "total": total })))
+    Ok(Json(
+        json!({ "runs": views(&web.svc, list), "total": total }),
+    ))
 }
 
-async fn ticket_runs(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<Vec<Run>> {
+async fn ticket_runs(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<Vec<RunView>> {
     found_ticket(&web, id)?;
     let query = RunQuery {
         ticket: Some(id),
         limit: MAX_RUNS,
         ..RunQuery::default()
     };
-    Ok(Json(web.svc.store.runs(&query)?.0))
+    Ok(Json(views(&web.svc, web.svc.store.runs(&query)?.0)))
 }
 
 fn found_ticket(web: &Web, id: i64) -> Result<crate::ticket::Ticket, ApiError> {
@@ -458,7 +483,7 @@ async fn run(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<Value> {
     let steps = web.svc.store.steps(id)?;
     let requests = web.svc.store.interventions(None, Some(id), false)?;
     Ok(Json(json!({
-        "run": run, "graph": graph, "steps": steps, "interventions": requests,
+        "run": view(&web.svc, run), "graph": graph, "steps": steps, "interventions": requests,
     })))
 }
 

@@ -90,7 +90,7 @@ function RunRow({ run }: { run: Run }) {
           v{run.version}
         </span>
         <span className="w-36 shrink-0">
-          <RunStatusBadge status={run.status} />
+          <RunStatusBadge status={run.status} waits={run.waits_for_slot !== null} />
         </span>
         <span className="hidden w-48 shrink-0 truncate font-mono text-caption text-muted-foreground md:block">
           {now}

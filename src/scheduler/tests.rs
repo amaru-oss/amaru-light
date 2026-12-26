@@ -1694,24 +1694,34 @@ async fn a_freed_slot_goes_to_the_ticket_nearest_done() {
     assert_eq!(order[..4], [holder, publishing, implementing, queued]);
 }
 
-/// What the API says of ticket `id`, on its own and in the list.
-async fn waits_for_slot(fake: &Fake, id: i64) -> serde_json::Value {
+/// What the page gets from `path`.
+async fn api(fake: &Fake, path: &str) -> serde_json::Value {
     use tower::ServiceExt as _;
+    let request = axum::http::Request::get(path)
+        .body(axum::body::Body::empty())
+        .unwrap();
     let app = crate::web::router(Arc::clone(&fake.svc), None);
-    let get = async |path: String| -> serde_json::Value {
-        let request = axum::http::Request::get(path)
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let answer = app.clone().oneshot(request).await.unwrap();
-        let body = axum::body::to_bytes(answer.into_body(), usize::MAX);
-        serde_json::from_slice(&body.await.unwrap()).unwrap()
-    };
-    let one = get(format!("/api/tickets/{id}")).await["waits_for_slot"].clone();
+    let answer = app.oneshot(request).await.unwrap();
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX);
+    serde_json::from_slice(&body.await.unwrap()).unwrap()
+}
+
+/// What the API says of ticket `id`, on its own, in the list and on its runs.
+async fn waits_for_slot(fake: &Fake, id: i64) -> serde_json::Value {
+    let one = api(fake, &format!("/api/tickets/{id}")).await["waits_for_slot"].clone();
     for path in ["/api/tickets", "/api/tickets?page=1"] {
-        let all = get(path.into()).await;
+        let all = api(fake, path).await;
         let list = all.as_array().or_else(|| all["tickets"].as_array());
         let listed = list.unwrap().iter().find(|t| t["id"] == id).unwrap();
         assert_eq!(listed["waits_for_slot"], one, "{path}");
+    }
+    let runs = api(fake, &format!("/api/tickets/{id}/runs")).await;
+    // A finished run waits for nothing.
+    let going = |r: &&serde_json::Value| r["status"] == "running";
+    for run in runs.as_array().unwrap().iter().filter(going) {
+        assert_eq!(run["waits_for_slot"], one, "{run}");
+        let alone = api(fake, &format!("/api/runs/{}", run["id"])).await;
+        assert_eq!(alone["run"]["waits_for_slot"], one);
     }
     one
 }
@@ -1740,7 +1750,6 @@ async fn the_api_says_which_tickets_wait_for_a_slot() {
     assert_eq!(waits_for_slot(&fake, waiting).await, second);
     crate::actions::cancel(&fake.svc, ahead).await.unwrap();
     assert_eq!(waits_for_slot(&fake, ahead).await, serde_json::json!(null));
-    scheduler.queue_wake(ahead);
     scheduler.maintain_woken().await;
     eventually(|| scheduler.slots.waiting() == 1).await;
     assert_eq!(waits_for_slot(&fake, waiting).await, first);
@@ -1750,6 +1759,47 @@ async fn the_api_says_which_tickets_wait_for_a_slot() {
         waits_for_slot(&fake, waiting).await,
         serde_json::json!(null)
     );
+}
+
+/// A turn may go on after another one hit the limit: its ticket is at work.
+#[tokio::test]
+async fn a_ticket_with_a_slot_does_not_wait_for_a_usage_limit() {
+    let (fake, scheduler) = one_slot("", "").await;
+    let limited = claim_in(&fake, 1, State::Queued).await;
+    let working = claim_in(&fake, 2, State::Queued).await;
+    fake.limit(3_600, "");
+    let mut job = crate::lifecycle::Job::new(&fake.svc, limited, None).unwrap();
+    job.drive().await.unwrap_err();
+    let waits = async || {
+        let path = format!("/api/tickets/{}", working.id);
+        !api(&fake, &path).await["waits_for_limit"].is_null()
+    };
+    let slot = scheduler.slots.acquire(working.id, State::Implementing, 4);
+    assert!(!waits().await);
+    drop(slot);
+    assert!(waits().await);
+}
+
+/// Guidance stops a waiting job too, and the ticket keeps its place. A cancel
+/// after it still takes the ticket out of the queue.
+#[tokio::test]
+async fn a_ticket_guided_and_then_cancelled_leaves_the_queue() {
+    let (fake, scheduler) = one_slot("", "").await;
+    let (_, _slot) = hold_slot(&fake, &scheduler, 9).await;
+    let id = queue(&fake, &scheduler, 1, State::Implementing).await;
+    crate::actions::guide(&fake.svc, id, "Use tabs", "operator")
+        .await
+        .unwrap();
+    let ticket = fake.svc.store.get(id).unwrap().unwrap();
+    Box::pin(scheduler.maintain(ticket)).await.unwrap();
+    // Let the job hear of the guidance.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(scheduler.slots.waiting(), 1);
+    crate::actions::cancel(&fake.svc, id).await.unwrap();
+    // As `amaru cancel`, which cannot wake the daemon: the poll finds it.
+    scheduler.tick().await.unwrap();
+    eventually(|| scheduler.slots.waiting() == 0).await;
+    assert_eq!(scheduler.slots.waiting(), 0);
 }
 
 #[tokio::test]
