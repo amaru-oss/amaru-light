@@ -9,6 +9,7 @@ use crate::{
 };
 use std::sync::Arc;
 
+mod lines;
 mod workflows;
 
 const CHANGES: &str = r#"{"contract":2,"outcome":"completed","summary":"It breaks","outputs":{"verdict":"request_changes"}}"#;

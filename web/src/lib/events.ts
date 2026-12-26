@@ -42,6 +42,15 @@ function by(p: Record<string, unknown>): string {
   return p.by ? ` (from the ${str(p.by)})` : ''
 }
 
+/** What a reviewer wrote, with its comments on lines after the text. */
+function review(p: Record<string, unknown>): string {
+  const comments = Array.isArray(p.comments) ? (p.comments as Record<string, unknown>[]) : []
+  const lines = (c: Record<string, unknown>) =>
+    c.start_line ? `${str(c.start_line)}-${str(c.line)}` : str(c.line)
+  const listed = comments.map((c) => `### \`${str(c.path)}:${lines(c)}\`\n\n${str(c.body)}`)
+  return [str(p.text), ...listed].join('\n\n')
+}
+
 /** "@me, @you" from a list of reviewer logins. */
 function logins(value: unknown): string {
   return Array.isArray(value) ? value.map((l) => `@${str(l)}`).join(', ') : ''
@@ -332,7 +341,7 @@ export function describe(e: TicketEvent): EventView {
       return v(
         'agent',
         `${str(p.name)} ${VERDICT[str(p.verdict)] ?? 'reviewed'}: ${str(p.summary)}`,
-        { detail: str(p.text) || undefined, markdownDetail: true, fold: true },
+        { detail: review(p) || undefined, markdownDetail: true, fold: true },
       )
     case 'REVIEW_DIRECTED':
       return v('quiet', 'The directions are for every reviewer', { hidden: true })

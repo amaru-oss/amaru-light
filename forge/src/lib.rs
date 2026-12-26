@@ -158,6 +158,21 @@ pub struct NewReview {
     pub verdict: Verdict,
     /// The commit it is about, which need not be the newest one.
     pub commit: String,
+    /// What it says about lines of the diff, next to them.
+    pub comments: Vec<LineNote>,
+}
+
+/// What a review says about lines of a changed file, as they are after the
+/// change.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LineNote {
+    pub path: String,
+    /// The line it is about, or the last one of several.
+    pub line: u64,
+    /// The first line, when it is about several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u64>,
+    pub body: String,
 }
 
 /// A review on a pull request, as it was submitted.
@@ -603,6 +618,8 @@ pub trait Forge: Send + Sync {
     }
     /// Submit a review on a pull request. A forge refuses a verdict other than
     /// a comment from the account that opened it.
+    /// It also refuses the whole review when one of its comments is on a line
+    /// that the diff does not show.
     async fn submit_review(&self, repo: &str, pr: u64, _review: &NewReview) -> Result<()> {
         anyhow::bail!("this forge cannot review {repo}#{pr}")
     }

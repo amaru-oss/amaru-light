@@ -420,7 +420,8 @@ async fn commit(kind: &str) -> Result<()> {
 fn reviewed(turn: &Value, summary: Option<&str>) -> Value {
     json!({ "contract": 2, "outcome": "completed",
             "summary": summary.unwrap_or("Reviewed the pull request"),
-            "outputs": { "verdict": turn["verdict"].as_str().unwrap_or("comment") } })
+            "outputs": { "verdict": turn["verdict"].as_str().unwrap_or("comment"),
+                         "comments": turn["comments"] } })
 }
 
 fn default_result(kind: &str, turn: &Value, prompt: &str) -> Value {

@@ -3,7 +3,10 @@
 //! The daemon never parses the agent's prose. Each step ends with the agent
 //! writing `.amaru/result.json` in the worktree, which is validated here.
 
-use crate::{forge::Verdict, settings::Level};
+use crate::{
+    forge::{LineNote, Verdict},
+    settings::Level,
+};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -325,11 +328,27 @@ pub struct Reviewed {
     pub verdict: Verdict,
     /// The review it wrote, in Markdown; empty when it did not finish one.
     pub text: String,
+    /// Its `comments` output: what it says about single lines.
+    pub comments: Vec<LineNote>,
+}
+
+/// The `comments` output of a reviewer, which may leave it out.
+fn read_comments(output: Option<&serde_json::Value>) -> Result<Vec<LineNote>> {
+    let shape = "each of the \"comments\" in \"outputs\" must have a \"path\", a \"line\" and a \"body\" that is not empty";
+    let Some(output) = output.filter(|o| !o.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let comments: Vec<LineNote> = serde_json::from_value(output.clone())
+        .map_err(|e| anyhow::anyhow!("{RESULT_FILE}: {shape}: {e}"))?;
+    if comments.iter().any(|c| c.body.trim().is_empty()) {
+        anyhow::bail!("{RESULT_FILE}: {shape}");
+    }
+    Ok(comments)
 }
 
 /// Read and validate a reviewer's result: a contract-2 report that, when it
 /// completes, must come with a `verdict` output and a review in
-/// [`REVIEW_FILE`].
+/// [`REVIEW_FILE`], and may come with `comments` on single lines.
 pub fn read_review(worktree: &Path) -> Result<Reviewed> {
     let report = read_step(worktree)?;
     if report.outcome != StepOutcome::Completed {
@@ -337,6 +356,7 @@ pub fn read_review(worktree: &Path) -> Result<Reviewed> {
             report,
             verdict: Verdict::Comment,
             text: String::new(),
+            comments: Vec::new(),
         });
     }
     let verdict = report.outputs.get("verdict").cloned().unwrap_or_default();
@@ -345,6 +365,7 @@ pub fn read_review(worktree: &Path) -> Result<Reviewed> {
             "{RESULT_FILE} must report \"outputs\": {{\"verdict\": ...}}, one of \"approve\", \"request_changes\" and \"comment\""
         )
     })?;
+    let comments = read_comments(report.outputs.get("comments"))?;
     let text = match std::fs::read_to_string(worktree.join(REVIEW_FILE)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         read => read.with_context(|| format!("cannot read {REVIEW_FILE}"))?,
@@ -356,6 +377,7 @@ pub fn read_review(worktree: &Path) -> Result<Reviewed> {
         report,
         verdict,
         text,
+        comments,
     })
 }
 
@@ -445,6 +467,31 @@ mod tests {
             r#"{"status":"done","summary":"legacy still reads"}"#,
         );
         assert!(read(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn a_reviewer_may_comment_on_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let review = |comments: &str| {
+            let outputs = format!(r#"{{"verdict":"comment"{comments}}}"#);
+            let result = r#"{"contract":2,"outcome":"completed","summary":"x","outputs":"#;
+            write(dir.path(), &format!("{result}{outputs}}}"));
+            std::fs::write(dir.path().join(REVIEW_FILE), "Fine").unwrap();
+            read_review(dir.path())
+        };
+        for none in ["", r#","comments":null"#, r#","comments":[]"#] {
+            assert_eq!(review(none).unwrap().comments, []);
+        }
+        let one = r#","comments":[{"path":"a.rs","line":3,"start_line":null,"body":"No"}]"#;
+        assert_eq!(review(one).unwrap().comments[0].line, 3);
+        for wrong in [
+            r#","comments":"none""#,
+            r#","comments":[{"path":"a.rs","body":"No"}]"#,
+            r#","comments":[{"path":"a.rs","line":3,"body":" "}]"#,
+        ] {
+            let error = format!("{:#}", review(wrong).unwrap_err());
+            assert!(error.contains("\"comments\""), "{error}");
+        }
     }
 
     #[test]

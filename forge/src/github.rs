@@ -1,16 +1,16 @@
 //! GitHub through its API, as the bot. [`GitHubApi`] carries the calls.
 
 use super::{
-    CiRun, CiStatus, Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, NewPullRequest,
-    NewReview, NotAnIssue, Pull, PullRequest, Reaction, RefKind, Repository, ResolvedRef, Rights,
-    Selector, Submitted, Target, TicketSource, Verdict, body_closes, body_dependencies,
-    pr_addresses,
+    CiRun, CiStatus, Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, LineNote,
+    NewPullRequest, NewReview, NotAnIssue, Pull, PullRequest, Reaction, RefKind, Repository,
+    ResolvedRef, Rights, Selector, Submitted, Target, TicketSource, Verdict, body_closes,
+    body_dependencies, pr_addresses,
 };
 use crate::IssueRef;
 use amaru_support::lock;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1005,10 +1005,14 @@ impl Forge for GitHub {
             Verdict::Approve => "APPROVE",
             Verdict::RequestChanges => "REQUEST_CHANGES",
         };
-        let request = Request::post(format!("repos/{repo}/pulls/{pr}/reviews"))
+        let mut request = Request::post(format!("repos/{repo}/pulls/{pr}/reviews"))
             .field("event", event)
             .field("body", review.body.as_str())
             .field("commit_id", review.commit.as_str());
+        if !review.comments.is_empty() {
+            let comments: Vec<Value> = review.comments.iter().map(line_comment).collect();
+            request = request.field("comments", comments);
+        }
         self.send(request).await?;
         Ok(())
     }
@@ -1032,6 +1036,21 @@ impl Forge for GitHub {
         });
         Ok(asked.next().map(|e| text(&e["created_at"])))
     }
+}
+
+/// A comment of a review to submit, on the changed side of the diff.
+fn line_comment(note: &LineNote) -> Value {
+    let mut comment = json!({
+        "path": note.path,
+        "line": note.line,
+        "side": "RIGHT",
+        "body": note.body,
+    });
+    if let Some(start) = note.start_line {
+        comment["start_line"] = start.into();
+        comment["start_side"] = "RIGHT".into();
+    }
+    comment
 }
 
 fn submitted(raw: &Value) -> Submitted {

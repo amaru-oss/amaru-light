@@ -395,7 +395,7 @@ async fn pulls(
             None => not_found(),
         },
         ([_, "reviews"], Some(n)) if get => reviews(hub, req, repo, n, |p| (&p.reviews, "PRR")),
-        ([_, "reviews"], Some(n)) if post => submit_review(hub, req, repo, n),
+        ([_, "reviews"], Some(n)) if post => submit_review(hub, req, repo, n).await?,
         ([_, "comments"], Some(n)) if get => {
             reviews(hub, req, repo, n, |p| (&p.line_comments, "PRRC"))
         }
@@ -451,14 +451,58 @@ fn request_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
     (StatusCode::CREATED, value)
 }
 
-/// Submit a review. Like GitHub, refuse an approval or a request for changes by
-/// the author of the pull request.
-fn submit_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
+/// Submit a review. Like GitHub, refuse a review with a comment on a line that
+/// the diff does not show.
+async fn submit_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Result<Answer> {
+    let commit = req.field("commit_id");
+    let given = req.body["comments"].as_array().into_iter().flatten();
+    let notes: Vec<Comment> = given.map(|c| said_about(req, c, &commit)).collect();
+    let base = {
+        let state = hub.lock();
+        let item = state.repo(repo).and_then(|r| r.item(number));
+        item.and_then(|i| Some(i.pr.as_ref()?.base.clone()))
+    };
+    let Some(base) = base else {
+        return Ok(not_found());
+    };
+    let range = format!("{base}...{commit}");
+    for note in &notes {
+        let path = note.path.as_deref().unwrap_or_default();
+        let line = note.line.unwrap_or_default();
+        if !git::shows(&hub.path(repo), &range, (path, line)).await? {
+            return Ok(invalid("Unprocessable Entity: Line could not be resolved"));
+        }
+    }
+    Ok(add_review(hub, req, (repo, number), notes))
+}
+
+/// What `given` says about `commit`: a review, or its comment on a line.
+fn said_about(req: &Req, given: &Value, commit: &str) -> Comment {
+    Comment {
+        user: req.login.clone(),
+        body: given["body"].as_str().unwrap_or_default().into(),
+        path: given["path"].as_str().map(str::to_owned),
+        line: given["line"].as_u64(),
+        commit: Some(commit.to_owned()).filter(|c| !c.is_empty()),
+        created_at: model::now(),
+        ..Comment::default()
+    }
+}
+
+/// Keep a review and its comments on lines. Like GitHub, refuse an approval or a
+/// request for changes by the author of the pull request.
+fn add_review(
+    hub: &Hub,
+    req: &Req,
+    (repo, number): (&str, u64),
+    mut notes: Vec<Comment>,
+) -> Answer {
     let Some(state_of) = review_state(&req.field("event")) else {
         return invalid("Event is invalid");
     };
     let mut state = hub.lock();
     let id = state.next_id();
+    notes.iter_mut().for_each(|n| n.id = state.next_id());
     let Some(item) = state.repo_mut(repo).and_then(|r| r.item_mut(number)) else {
         return not_found();
     };
@@ -471,15 +515,12 @@ fn submit_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
     }
     let review = Comment {
         id,
-        user: req.login.clone(),
-        body: req.field("body"),
         state: Some(state_of.into()),
-        commit: Some(req.field("commit_id")).filter(|c| !c.is_empty()),
-        created_at: model::now(),
-        ..Comment::default()
+        ..said_about(req, &req.body, &req.field("commit_id"))
     };
     let answer = model::comment_json(&review, "PRR");
     pr.reviews.push(review);
+    pr.line_comments.extend(notes);
     // GitHub takes a review as the answer to the request for it.
     pr.requested_reviewers
         .retain(|l| !l.eq_ignore_ascii_case(&req.login));

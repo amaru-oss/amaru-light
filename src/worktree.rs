@@ -13,6 +13,9 @@ use std::{
     time::Duration,
 };
 
+mod shown;
+pub use shown::Shown;
+
 const GIT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The remote branches are pushed to: the bot's fork, or the repository
@@ -735,6 +738,12 @@ impl Workspace {
             );
         }
         Ok((text, total))
+    }
+
+    /// The lines that the diff of the commit `head` since it forked from
+    /// `base_ref` shows.
+    pub async fn shown(&self, worktree: &Path, base_ref: &str, head: &str) -> Result<Shown> {
+        shown::shown(worktree, base_ref, head).await
     }
 
     /// Added and deleted line counts per changed file against `base_ref`, from

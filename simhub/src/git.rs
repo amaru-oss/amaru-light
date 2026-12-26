@@ -180,3 +180,17 @@ async fn commit_and_push(
     std::fs::remove_dir_all(work)?;
     Ok(sha)
 }
+
+/// Whether the diff of `range` shows `line` of `path`, numbered as after the
+/// change.
+pub async fn shows(repo: &Path, range: &str, (path, line): (&str, u64)) -> Result<bool> {
+    let diff = git(repo, &["diff", "--no-color", range, "--", path]).await?;
+    let hunks = diff.lines().filter_map(|l| {
+        let new = l.strip_prefix("@@ ")?.split(' ').nth(1)?;
+        let (start, count) = new.split_once(',').unwrap_or((new, "1"));
+        Some((start.parse::<u64>().ok()?, count.parse::<u64>().ok()?))
+    });
+    Ok(hunks
+        .into_iter()
+        .any(|(start, count)| (start..start + count).contains(&line)))
+}
