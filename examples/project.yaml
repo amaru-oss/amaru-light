@@ -44,6 +44,12 @@ pr_review:
   agents: []               # who reviews, e.g. [profile:architecture, profile:documentation]; empty: the project's review agent
   max_rounds: 1            # a number or unlimited: each push after a review starts the next round
   verdict: false           # true: may approve or request changes instead of only commenting
+  # What the review ends with, under a line, by the verdict it goes out with.
+  # {{author}} is who opened the pull request. Empty, as by default: nothing.
+  footers:
+    approve: "I have approved this PR @{{author}}. It's your turn now."
+    request_changes: "I have requested changes on this PR @{{author}}. It's your turn now."
+    comment: ""
 
 workspace:
   keep_blocked: 7d         # e.g. 0, 7d or forever

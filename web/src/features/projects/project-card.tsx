@@ -7,7 +7,7 @@ import { toast } from '@/components/ui/toast'
 import { infoQuery, ticketCountsQuery, useDefaultAgent } from '@/lib/api/queries'
 import type { AgentOption, CheckSettings, Project } from '@/lib/api/types'
 import { optionLabel, optionSummary } from '@/lib/agents'
-import { noPrReview } from '@/lib/project-settings'
+import { noPrReview, reviewFooters } from '@/lib/project-settings'
 import { reactionLabel, spanLabel } from '@/lib/settings'
 import { countsToGroups, selfReviewLabel } from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
@@ -281,6 +281,11 @@ function PrReview({ project: p, options }: { project: Project; options: AgentOpt
       <Setting name="Approves or requests changes" yaml="pr_review.verdict">
         <YesNo value={r.verdict} yes="Yes" no="No, it only comments" />
       </Setting>
+      {reviewFooters.map(({ key, label }) => (
+        <Setting key={key} name={label} yaml={`pr_review.footers.${key}`}>
+          {r.footers[key] || 'None'}
+        </Setting>
+      ))}
     </Section>
   )
 }

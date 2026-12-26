@@ -129,7 +129,12 @@ const project: Project = {
       labels: ['needs-review'],
       agents: ['profile:software-architect', 'claude'],
       max_rounds: 2,
-      verdict: false,
+      verdict: true,
+      footers: {
+        approve: "I have approved this PR @{{author}}. It's your turn now.",
+        request_changes: "I have requested changes on this PR @{{author}}. It's your turn now.",
+        comment: '',
+      },
     },
   },
   source: 'web',

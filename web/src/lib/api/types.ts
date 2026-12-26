@@ -261,6 +261,14 @@ export interface PrReviewSettings {
   agents: string[]
   max_rounds: number | 'unlimited'
   verdict: boolean
+  footers: ReviewFooters
+}
+
+/** What a review ends with, by its verdict; empty adds nothing. */
+export interface ReviewFooters {
+  approve: string
+  request_changes: string
+  comment: string
 }
 
 /** A project file, with every default filled in (`ProjectSettings`). */
