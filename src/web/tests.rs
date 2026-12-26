@@ -618,6 +618,19 @@ async fn a_profile_used_as_an_independent_reviewer_cannot_be_deleted() {
 }
 
 #[tokio::test]
+async fn a_reviewer_stays_in_use_while_the_project_does_not_review() {
+    let project = "review:\n  self: off\n  reviewer_agent: profile:eng\n";
+    let fake = Fake::with_project("", project).await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let profile = r#"{"name":"Eng","role":"code-reviewer","runtime":"claude"}"#;
+    send(&app, "/api/profiles", profile).await;
+    let (status, body) = call(&app, delete("/api/profiles/eng")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let used = "me/app (reviewer in its settings)";
+    assert!(body.to_string().contains(used), "{body}");
+}
+
+#[tokio::test]
 async fn refuses_to_claim_with_an_agent_the_project_refuses() {
     let fake = Fake::with_project("", "own_accounts_only: true\n").await;
     let app = router(Arc::clone(&fake.svc), None);
