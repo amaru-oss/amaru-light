@@ -1,5 +1,5 @@
 import { Link, Outlet, useLocation } from '@tanstack/react-router'
-import { KeyRound, Library, Plug, Terminal, Users } from 'lucide-react'
+import { Bot, KeyRound, Library, Plug, Terminal, Users } from 'lucide-react'
 import { PageHeader } from '@/components/app/page'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
@@ -11,6 +11,14 @@ const TABS = [
     to: '/agents',
     description:
       'Roles say what an agent is responsible for. A profile runs a role on a runtime, with a model and an account; projects and tickets choose a profile or a runtime.',
+  },
+  {
+    value: 'profiles',
+    label: 'Profiles',
+    icon: Bot,
+    to: '/agents/profiles',
+    description:
+      'Every profile of every role, by the key that projects and tickets name it with, and what uses it. A profile is created and edited on its role’s page.',
   },
   {
     value: 'runtimes',
@@ -60,7 +68,7 @@ function isDetail(pathname: string): boolean {
   return parts.length >= 3 && ['roles', 'resources', 'mcp'].includes(parts[1] ?? '')
 }
 
-/** The Agents area: roles, runtimes, accounts, resources and MCP servers, one tab each. */
+/** The Agents area: roles, profiles, runtimes, accounts, resources and MCP servers, one tab each. */
 export function AgentsLayout() {
   const pathname = useLocation({ select: (l) => l.pathname })
   if (isDetail(pathname)) return <Outlet />

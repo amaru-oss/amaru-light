@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentOption, ProfileResource, Resource } from './api/types'
+import type { AgentOption, Profile, ProfileResource, Resource } from './api/types'
 import {
   accountRefusal,
   cleanList,
@@ -17,6 +17,7 @@ import {
   ROLE_TABS,
   TAB_KIND,
   filterLinked,
+  findProfiles,
   searchUnlinked,
   optionLabel,
   optionSummary,
@@ -174,6 +175,46 @@ describe('filterLinked', () => {
     expect(filterLinked(pool, linked, { name: '', kind: 'knowledge' }).map((r) => r.id)).toEqual([
       'adr',
     ])
+  })
+})
+
+describe('findProfiles', () => {
+  const profileOf = (
+    id: string,
+    name: string,
+    role: string,
+    role_name: string | null,
+  ): Profile => ({
+    id,
+    key: `profile:${id}`,
+    name,
+    role,
+    role_name,
+    runtime: 'claude',
+    model: null,
+    reasoning_effort: null,
+    account: null,
+    account_name: null,
+    resources: [],
+    mcp_servers: [],
+    used_by: [],
+    created_at: '',
+    updated_at: '',
+  })
+  const planner = profileOf('p-1', 'Planner', 'software-architect', 'Software Architect')
+  const coder = profileOf('coder', 'Fast hands', 'engineer', null)
+  const found = (query: string) => findProfiles([planner, coder], query).map((p) => p.id)
+
+  it('finds a profile by its name, its key or its role', () => {
+    expect(found(' planner ')).toEqual(['p-1'])
+    expect(found('profile:coder')).toEqual(['coder'])
+    expect(found('architect')).toEqual(['p-1'])
+    expect(found('Engineer')).toEqual(['coder'])
+    expect(found('reviewer')).toEqual([])
+  })
+
+  it('finds every profile without a query', () => {
+    expect(found('  ')).toEqual(['p-1', 'coder'])
   })
 })
 

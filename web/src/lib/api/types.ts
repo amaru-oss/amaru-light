@@ -716,7 +716,7 @@ export interface Profile extends ProfileSpec {
   key: string
   role_name: string | null
   account_name: string | null
-  /** Projects whose default it is, and unfinished tickets on it. */
+  /** The projects and workflows that name it, and the unfinished tickets on it. */
   used_by: string[]
   created_at: string
   updated_at: string

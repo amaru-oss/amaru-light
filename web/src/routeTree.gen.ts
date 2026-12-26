@@ -19,6 +19,7 @@ import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as AgentsIndexRouteImport } from './routes/agents.index'
 import { Route as AgentsAccountsRouteImport } from './routes/agents.accounts'
+import { Route as AgentsProfilesRouteImport } from './routes/agents.profiles'
 import { Route as AgentsRuntimesRouteImport } from './routes/agents.runtimes'
 import { Route as CronIdRouteImport } from './routes/cron_.$id'
 import { Route as TicketsIdRouteImport } from './routes/tickets/$id'
@@ -85,6 +86,11 @@ const AgentsIndexRoute = AgentsIndexRouteImport.update({
 const AgentsAccountsRoute = AgentsAccountsRouteImport.update({
   id: '/accounts',
   path: '/accounts',
+  getParentRoute: () => AgentsRoute,
+} as any)
+const AgentsProfilesRoute = AgentsProfilesRouteImport.update({
+  id: '/profiles',
+  path: '/profiles',
   getParentRoute: () => AgentsRoute,
 } as any)
 const AgentsRuntimesRoute = AgentsRuntimesRouteImport.update({
@@ -188,6 +194,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/agents/accounts': typeof AgentsAccountsRoute
+  '/agents/profiles': typeof AgentsProfilesRoute
   '/agents/runtimes': typeof AgentsRuntimesRoute
   '/cron/$id': typeof CronIdRoute
   '/tickets/$id': typeof TicketsIdRoute
@@ -216,6 +223,7 @@ export interface FileRoutesByTo {
   '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/agents/accounts': typeof AgentsAccountsRoute
+  '/agents/profiles': typeof AgentsProfilesRoute
   '/agents/runtimes': typeof AgentsRuntimesRoute
   '/cron/$id': typeof CronIdRoute
   '/tickets/$id': typeof TicketsIdRoute
@@ -245,6 +253,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/agents/accounts': typeof AgentsAccountsRoute
+  '/agents/profiles': typeof AgentsProfilesRoute
   '/agents/runtimes': typeof AgentsRuntimesRoute
   '/cron_/$id': typeof CronIdRoute
   '/tickets/$id': typeof TicketsIdRoute
@@ -276,6 +285,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/setup'
     | '/agents/accounts'
+    | '/agents/profiles'
     | '/agents/runtimes'
     | '/cron/$id'
     | '/tickets/$id'
@@ -304,6 +314,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/setup'
     | '/agents/accounts'
+    | '/agents/profiles'
     | '/agents/runtimes'
     | '/cron/$id'
     | '/tickets/$id'
@@ -332,6 +343,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/setup'
     | '/agents/accounts'
+    | '/agents/profiles'
     | '/agents/runtimes'
     | '/cron_/$id'
     | '/tickets/$id'
@@ -439,6 +451,13 @@ declare module '@tanstack/react-router' {
       path: '/accounts'
       fullPath: '/agents/accounts'
       preLoaderRoute: typeof AgentsAccountsRouteImport
+      parentRoute: typeof AgentsRoute
+    }
+    '/agents/profiles': {
+      id: '/agents/profiles'
+      path: '/profiles'
+      fullPath: '/agents/profiles'
+      preLoaderRoute: typeof AgentsProfilesRouteImport
       parentRoute: typeof AgentsRoute
     }
     '/agents/runtimes': {
@@ -565,6 +584,7 @@ declare module '@tanstack/react-router' {
 
 interface AgentsRouteChildren {
   AgentsAccountsRoute: typeof AgentsAccountsRoute
+  AgentsProfilesRoute: typeof AgentsProfilesRoute
   AgentsRuntimesRoute: typeof AgentsRuntimesRoute
   AgentsIndexRoute: typeof AgentsIndexRoute
   AgentsMcpIdRoute: typeof AgentsMcpIdRoute
@@ -576,6 +596,7 @@ interface AgentsRouteChildren {
 
 const AgentsRouteChildren: AgentsRouteChildren = {
   AgentsAccountsRoute: AgentsAccountsRoute,
+  AgentsProfilesRoute: AgentsProfilesRoute,
   AgentsRuntimesRoute: AgentsRuntimesRoute,
   AgentsIndexRoute: AgentsIndexRoute,
   AgentsMcpIdRoute: AgentsMcpIdRoute,

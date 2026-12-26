@@ -10,7 +10,7 @@ use super::{
 use crate::{
     agents::{Profile, ProfileSpec},
     lifecycle::Services,
-    settings::{DriverKind, SelfReview},
+    settings::{DriverKind, ProjectSettings, SelfReview},
 };
 use axum::{
     Json, Router,
@@ -98,23 +98,12 @@ fn view(web: &Web, p: &Profile) -> Result<Value, ApiError> {
     Ok(v)
 }
 
-/// The projects whose default agent is `key`, the projects that review with
-/// it, their own work or pull requests, and the unfinished tickets that run on
-/// it.
+/// The projects that name `key` (see [`project_uses`]), the unfinished tickets
+/// that run on it, and the workflows with a step that names it.
 pub(super) fn users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
     for p in &svc.settings.projects {
-        if svc.default_agent(p)? == key {
-            out.push(p.repo.clone());
-        }
-        if p.review.self_review == SelfReview::OtherAgent
-            && p.review.reviewer_agent.as_deref() == Some(key)
-        {
-            out.push(format!("{} (reviewer)", p.repo));
-        }
-        if p.pr_review.agents.iter().any(|a| a == key) {
-            out.push(format!("{} (reviews pull requests)", p.repo));
-        }
+        out.extend(project_uses(svc, p, key)?);
     }
     for t in svc.store.unfinished()? {
         if let Some(p) = svc.settings.project(&t.repo)
@@ -124,6 +113,35 @@ pub(super) fn users(svc: &Services, key: &str) -> anyhow::Result<Vec<String>> {
         }
     }
     out.extend(workflow_users(svc, key)?);
+    Ok(out)
+}
+
+/// What `project` uses `key` for: by default, in its settings when another
+/// default was chosen on the page, to review its own work or pull requests,
+/// and for a phase or the triage of its `effort`.
+pub(super) fn project_uses(
+    svc: &Services,
+    project: &ProjectSettings,
+    key: &str,
+) -> anyhow::Result<Vec<String>> {
+    let repo = &project.repo;
+    let mut out = Vec::new();
+    if svc.default_agent(project)? == key {
+        out.push(repo.clone());
+    } else if project.agent == key {
+        out.push(format!("{repo} (agent in its settings)"));
+    }
+    let review = &project.review;
+    if review.self_review == SelfReview::OtherAgent && review.reviewer_agent.as_deref() == Some(key)
+    {
+        out.push(format!("{repo} (reviewer)"));
+    }
+    if project.pr_review.agents.iter().any(|a| a == key) {
+        out.push(format!("{repo} (reviews pull requests)"));
+    }
+    if project.effort_agents().contains(&key) {
+        out.push(format!("{repo} (effort)"));
+    }
     Ok(out)
 }
 
@@ -188,7 +206,7 @@ async fn update(
     Ok(Json(view(&web, &p)?))
 }
 
-/// Delete a profile no project or unfinished ticket uses.
+/// Delete a profile no project, workflow or unfinished ticket uses.
 async fn remove(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Value> {
     let p = found(&web, &id)?;
     let used = users(&web.svc, &p.key)?;
@@ -196,7 +214,7 @@ async fn remove(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Val
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             format!(
-                "{} is in use by {}; choose another agent there first",
+                "{} is in use by {}; give each of them another agent first",
                 p.name,
                 used.join(", ")
             ),

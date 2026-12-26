@@ -4,6 +4,7 @@
 import type {
   AgentOption,
   Diagnosis,
+  Profile,
   ProfileResource,
   Resource,
   ResourceKind,
@@ -120,6 +121,14 @@ export function optionSummary(o: AgentOption): string {
 /** The label of an agent key, from the options; the key itself when unknown. */
 export function optionLabel(options: AgentOption[], key: string): string {
   return options.find((o) => o.key === key)?.label ?? key
+}
+
+/** The profiles whose name, key or role holds what a person typed. */
+export function findProfiles(profiles: Profile[], query: string): Profile[] {
+  const needle = query.trim().toLowerCase()
+  return profiles.filter((p) =>
+    [p.name, p.key, p.role_name ?? p.role].some((text) => text.toLowerCase().includes(needle)),
+  )
 }
 
 /** Whether the profile uses a role resource in every project. */

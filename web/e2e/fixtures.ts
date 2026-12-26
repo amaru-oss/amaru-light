@@ -890,7 +890,12 @@ const profile = (id: string, name: string, model: string): Profile => ({
 })
 
 const profiles: Profile[] = [
-  profile('planner', 'Planner', 'claude-opus-5-5'),
+  {
+    ...profile('planner', 'Planner', 'claude-opus-5-5'),
+    account: 'work',
+    account_name: 'Work',
+    used_by: [REPO, `${REPO} (effort)`, 'ticket #1', 'ticket #4', 'workflow Security review'],
+  },
   profile('planner-lite', 'Planner Lite', 'claude-sonnet-5-5'),
 ]
 
