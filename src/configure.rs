@@ -197,14 +197,36 @@ pub fn tickets_on(svc: &Services, runtime: &str) -> Result<Vec<Ticket>> {
     Ok(found)
 }
 
+/// The tickets being worked on whose job may still start a turn on `runtime`:
+/// as the agent of the ticket or of a step at work, or of a later step or
+/// review.
+fn jobs_on(svc: &Services, runtime: &str) -> Result<Vec<Ticket>> {
+    let mut found = tickets_on(svc, runtime)?;
+    found.retain(|t| t.state.needs_slot());
+    for t in svc.store.unfinished()? {
+        if !t.state.needs_slot() || found.iter().any(|f| f.id == t.id) {
+            continue;
+        }
+        let Some(p) = svc.settings.project(&t.repo) else {
+            continue;
+        };
+        for agent in svc.job_agents(p, &t)? {
+            if svc.store.runtime_of(&agent)?.as_deref() == Some(runtime) {
+                found.push(t);
+                break;
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Rename a runtime, and whatever names it. Refused while a ticket is being
-/// worked on with it: its job goes by the old name until it ends.
+/// worked on that may use it: its job goes by the old name until it ends.
 pub fn rename_runtime(svc: &Services, from: &str, to: &str) -> Result<()> {
     valid_runtime_name(to)?;
     svc.store.together(|| {
-        let busy: Vec<String> = tickets_on(svc, from)?
+        let busy: Vec<String> = jobs_on(svc, from)?
             .iter()
-            .filter(|t| t.state.needs_slot())
             .map(|t| format!("#{}", t.id))
             .collect();
         if !busy.is_empty() {
@@ -273,16 +295,32 @@ pub fn save_project(
     Ok(saved)
 }
 
-/// Refuse a project whose agents may not run on it with their accounts: those
-/// its tickets get, and `project.agent`, which older sessions use.
+/// Refuse a project whose agents may not run on it with their accounts.
 fn check_project_accounts(svc: &Services, project: &ProjectSettings) -> Result<()> {
+    match refused_accounts(svc, project)?.first() {
+        Some(why) => bail!("{why}"),
+        None => Ok(()),
+    }
+}
+
+/// Why agents of `project` may not run on it with their accounts, each reason
+/// once: the agents its tickets get, and `project.agent`, which older sessions
+/// use.
+fn refused_accounts(svc: &Services, project: &ProjectSettings) -> Result<Vec<String>> {
+    let mut refused = Vec::new();
     for key in svc.account_agents(project)? {
         // An agent that is not known is the settings check's to refuse.
-        if svc.knows_agent(&key)? {
-            svc.check_agent_account(project, &key)?;
+        if !svc.knows_agent(&key)? {
+            continue;
+        }
+        if let Some(why) = svc.account_refusal(project, &svc.resolve(&key)?.account)? {
+            let why = format!("agent {key} cannot run on {}: {why}", project.repo);
+            if !refused.contains(&why) {
+                refused.push(why);
+            }
         }
     }
-    Ok(())
+    Ok(refused)
 }
 
 /// Limit an account, a runtime's default sign-in included, to projects; none

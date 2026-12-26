@@ -281,3 +281,50 @@ async fn a_rename_follows_the_tickets_and_waits_for_running_ones() {
     assert_eq!(svc.ticket_agent(project, &ticket).unwrap(), "main");
     assert_eq!(svc.resolve(&project.agent).unwrap().runtime, "main");
 }
+
+/// The job of a self-review keeps the settings it started with, in which only
+/// the old name of its reviewer's runtime is known.
+#[tokio::test]
+async fn a_rename_waits_for_a_ticket_whose_reviewer_runs_on_the_runtime() {
+    let extra = "review: {self: other_agent, reviewer_agent: other}\n";
+    let fake = Fake::with_project("", extra).await;
+    let svc = &fake.svc;
+    let mut ticket = fake.claim(1).await;
+    ticket.state = crate::ticket::State::SelfReview;
+    svc.store.save(&mut ticket).unwrap();
+    let error = rename_runtime(svc, "other", "second").unwrap_err();
+    assert!(error.is::<InUse>(), "{error:#}");
+    ticket.state = crate::ticket::State::AwaitingReview;
+    svc.store.save(&mut ticket).unwrap();
+    rename_runtime(svc, "other", "second").unwrap();
+}
+
+/// So does a step at work whose agent the project no longer names.
+#[tokio::test]
+async fn a_rename_waits_for_the_agent_of_a_step_at_work() {
+    let fake = Fake::new("").await;
+    let svc = &fake.svc;
+    let store = &svc.store;
+    let mut ticket = fake.claim(1).await;
+    ticket.state = crate::ticket::State::Implementing;
+    store.save(&mut ticket).unwrap();
+    let graph = serde_json::json!({
+        "start": "a",
+        "nodes": [{"id": "a", "name": "a", "kind": "agent",
+                   "contract": {"objective": "Look around"}},
+                  {"id": "done", "name": "done", "kind": "terminal", "result": "success"}],
+        "edges": [{"id": "e1", "from": "a", "to": "done"}]
+    });
+    let spec = crate::workflow::records::WorkflowSpec {
+        name: "Look".into(),
+        description: String::new(),
+    };
+    let graph = serde_json::from_value(graph).unwrap();
+    let flow = store.create_workflow("me/app", &spec, &graph).unwrap();
+    store.publish(&flow.id, 1).unwrap();
+    let run = crate::lifecycle::start_run(svc, ticket.id, &flow.id, 1).unwrap();
+    let step = store.steps(run.id).unwrap().remove(0).id;
+    assert!(store.begin_step(step, Some("other")).unwrap());
+    let error = rename_runtime(svc, "other", "second").unwrap_err();
+    assert!(error.is::<InUse>(), "{error:#}");
+}

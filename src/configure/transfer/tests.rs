@@ -75,6 +75,56 @@ async fn an_export_applied_elsewhere_exports_the_same() {
     assert_eq!(again, Applied::default());
 }
 
+/// And with a project that takes only accounts limited to it, and has one.
+async fn furnished_with_own_accounts() -> Fake {
+    let fake = furnished().await;
+    let store = &fake.svc.store;
+    let own = "repo: me/own\nagent: claude\nown_accounts_only: true\nintake: {labels: [a]}\n";
+    store
+        .save_project(&serde_yaml::from_str(own).unwrap())
+        .unwrap();
+    store
+        .set_account_projects("default:claude", &["me/own".to_owned()])
+        .unwrap();
+    fake
+}
+
+/// A document holds no accounts, so a project that takes only its own applies
+/// with a warning. Its tickets block until its account is limited to it.
+#[tokio::test]
+async fn a_project_with_its_own_accounts_moves_with_a_warning() {
+    let fake = furnished_with_own_accounts().await;
+    let store = &fake.svc.store;
+    let text = export(store).unwrap();
+    let (dir, other) = empty(&fake).await;
+    let documents = [document(dir.path(), &text).unwrap()];
+    let applied = apply(&other, &documents, false).unwrap();
+    let warned = |a: &Applied| {
+        let said = |w: &&String| w.starts_with("project me/own: ") && w.contains("open to any");
+        a.warnings.iter().filter(said).count()
+    };
+    assert_eq!(warned(&applied), 1, "{:?}", applied.warnings);
+    let there = other.store.project("me/own").unwrap().unwrap();
+    assert!(there.own_accounts_only);
+    let json = |s: &Store| serde_json::to_value(s.projects().unwrap()).unwrap();
+    assert_eq!(json(&other.store), json(store));
+    // The project is there now, so its account can be limited.
+    let stored = other.settings.compose(&other.store.stored().unwrap());
+    let next = Services {
+        settings: Arc::new(stored),
+        ..other
+    };
+    let project = next.settings.project("me/own").unwrap();
+    assert!(next.check_agent_account(project, &project.agent).is_err());
+    let limit = ["me/own".to_owned()];
+    next.store
+        .set_account_projects("default:claude", &limit)
+        .unwrap();
+    assert!(next.check_agent_account(project, &project.agent).is_ok());
+    let again = apply(&next, &documents, false).unwrap();
+    assert_eq!(warned(&again), 0, "{:?}", again.warnings);
+}
+
 #[tokio::test]
 async fn a_dry_run_lists_the_changes_and_keeps_none() {
     let fake = furnished().await;
@@ -100,7 +150,7 @@ async fn a_dry_run_lists_the_changes_and_keeps_none() {
 }
 
 /// Documents that do not apply, and what the error names.
-const REFUSED: [(&str, &str); 7] = [
+const REFUSED: [(&str, &str); 6] = [
     (
         "policy: {max_parallel: 1}\nprojects: [{repo: me/x, agent: ghost, intake: {labels: [a]}}]\n",
         "ghost",
@@ -121,10 +171,6 @@ const REFUSED: [(&str, &str); 7] = [
     (
         "profiles: {x: {name: X, role: code-reviewer, runtime: claude, account: work}}\n",
         "account work",
-    ),
-    (
-        "projects: [{repo: me/x, agent: claude, own_accounts_only: true, intake: {labels: [a]}}]\n",
-        "takes only accounts",
     ),
 ];
 

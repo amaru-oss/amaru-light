@@ -6,7 +6,7 @@
 //! and changes what the document names, in one transaction, and deletes
 //! nothing.
 
-use super::{check_project_accounts, valid_runtime_name, validate_project_agents};
+use super::{refused_accounts, valid_runtime_name, validate_project_agents};
 use crate::{
     agents::{AgentKey, Profile, ProfileSpec, ResourceKind, ResourceSpec},
     db::Store,
@@ -384,7 +384,8 @@ pub fn export(store: &Store) -> Result<String> {
     }
     Ok(format!(
         "# From `amaru config export`; `amaru config apply` takes it.\n\
-         # Secrets, accounts and the values of `env` are not in it.\n{}",
+         # Secrets, accounts, the projects they are limited to and the values of `env`\n\
+         # are not in it.\n{}",
         serde_yaml::to_string(&raw)?
     ))
 }
@@ -461,7 +462,7 @@ pub fn apply(svc: &Services, documents: &[Document], dry_run: bool) -> Result<Ap
         for document in documents {
             apply_one(svc, document, &mut out)?;
         }
-        check(svc, documents, &before)?;
+        check(svc, documents, &before, &mut out)?;
         if dry_run {
             bail!(DryRun);
         }
@@ -554,8 +555,16 @@ fn apply_profile(store: &Store, id: &str, entry: &ProfileEntry, out: &mut Applie
     out.note(&format!("profile {id}"), before.as_ref(), Some(entry))
 }
 
-/// Refuse the change when the settings it leads to do not hold.
-fn check(svc: &Services, documents: &[Document], before: &[String]) -> Result<()> {
+/// Refuse the change when the settings it leads to do not hold. An account that
+/// may not run on a project is only a warning: a document holds no accounts, and
+/// limiting one needs the project to be there. No turn runs until then, as
+/// every one checks its account.
+fn check(
+    svc: &Services,
+    documents: &[Document],
+    before: &[String],
+    out: &mut Applied,
+) -> Result<()> {
     let settings = svc.settings.compose(&svc.store.stored()?);
     let new: Vec<&str> = settings
         .sources
@@ -574,7 +583,12 @@ fn check(svc: &Services, documents: &[Document], before: &[String]) -> Result<()
     for project in documents.iter().flat_map(|d| &d.projects) {
         if let Some(project) = next.settings.project(&project.repo) {
             validate_project_agents(&next, project)?;
-            check_project_accounts(&next, project)?;
+            for why in refused_accounts(&next, project)? {
+                let what = &project.repo;
+                out.warnings.push(format!(
+                    "project {what}: its tickets block until its accounts are set on the web page: {why}"
+                ));
+            }
         }
     }
     Ok(())

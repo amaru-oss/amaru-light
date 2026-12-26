@@ -1661,11 +1661,9 @@ async fn a_profile_reasoning_effort_reaches_the_agent() {
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_refused_account_blocks_the_ticket_before_any_turn() {
     // The project takes only accounts limited to it: the runtime's default
-    // sign-in is open to any project. Only an older daemon file can say so:
-    // `config apply` and the page refuse such a project.
+    // sign-in is open to any project. `config apply` warns, and the daemon starts.
     let setup = Setup {
         project: "own_accounts_only: true\n",
-        declared: true,
         ..DEFAULT
     };
     let mut world = World::new(&setup).await;
