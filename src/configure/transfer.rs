@@ -8,7 +8,7 @@
 
 use super::{check_project_accounts, valid_runtime_name, validate_project_agents};
 use crate::{
-    agents::{AgentKey, ProfileSpec, ResourceKind, ResourceSpec},
+    agents::{AgentKey, Profile, ProfileSpec, ResourceKind, ResourceSpec},
     db::Store,
     lifecycle::Services,
     settings::{AgentSettings, Policy, ProjectSettings, ReasoningEffort, Settings, is_daemon_file},
@@ -222,6 +222,57 @@ struct ProfileEntry {
     account: Option<String>,
 }
 
+impl ProfileEntry {
+    fn of(p: &Profile) -> Self {
+        Self {
+            name: p.name.clone(),
+            role: p.role.clone(),
+            runtime: p.runtime.clone(),
+            model: p.model.clone(),
+            reasoning_effort: p.reasoning_effort,
+            account: p.account.clone(),
+        }
+    }
+
+    /// The profile to save over `stored`, which keeps what a document does not
+    /// hold: its resources and MCP servers.
+    fn spec(&self, stored: Option<&Profile>) -> Result<ProfileSpec> {
+        ProfileSpec {
+            name: self.name.clone(),
+            role: self.role.clone(),
+            runtime: self.runtime.clone(),
+            model: self.model.clone(),
+            reasoning_effort: self.reasoning_effort,
+            account: self.account.clone(),
+            resources: stored.map(|p| p.resources.clone()).unwrap_or_default(),
+            mcp_servers: stored.map(|p| p.mcp_servers.clone()).unwrap_or_default(),
+        }
+        .clean()
+    }
+
+    /// Refuse a role, a runtime or an account that is not there.
+    fn check(&self, store: &Store) -> Result<()> {
+        if store.role(&self.role)?.is_none() {
+            bail!("there is no role {}: create it first", self.role);
+        }
+        let runtime = store.runtimes()?.remove(&self.runtime);
+        let runtime = runtime.with_context(|| format!("no runtime '{}'", self.runtime))?;
+        let Some(account) = &self.account else {
+            return Ok(());
+        };
+        let known = store.account(account)?.with_context(|| {
+            format!(
+                "there is no account {account}: create it first (its id comes from its name), \
+                 or remove `account` to use the runtime's own sign-in"
+            )
+        })?;
+        if known.driver != runtime.driver {
+            bail!("account {account} does not sign in to {}", self.runtime);
+        }
+        Ok(())
+    }
+}
+
 /// What an export holds, and an apply takes.
 #[derive(Clone, Debug, Default)]
 pub struct Document {
@@ -244,6 +295,22 @@ struct Raw {
     projects: Vec<ProjectSettings>,
     #[serde(skip_serializing_if = "Policy::is_empty")]
     policy: Policy,
+}
+
+impl Raw {
+    /// Add a project, and the profiles it names.
+    fn add(&mut self, store: &Store, project: ProjectSettings) -> Result<()> {
+        let reviewer = project.review.reviewer_agent.as_deref();
+        for key in project.agents().into_iter().chain(reviewer) {
+            if let AgentKey::Profile(id) = AgentKey::parse(key)
+                && let Some(p) = store.profile(id)?
+            {
+                self.profiles.insert(p.id.clone(), ProfileEntry::of(&p));
+            }
+        }
+        self.projects.push(project);
+        Ok(())
+    }
 }
 
 impl Document {
@@ -313,26 +380,7 @@ pub fn export(store: &Store) -> Result<String> {
         ..Raw::default()
     };
     for project in stored.projects {
-        for key in project
-            .agents()
-            .into_iter()
-            .chain(project.review.reviewer_agent.as_deref())
-        {
-            if let AgentKey::Profile(id) = AgentKey::parse(key)
-                && let Some(p) = store.profile(id)?
-            {
-                let entry = ProfileEntry {
-                    name: p.name,
-                    role: p.role,
-                    runtime: p.runtime,
-                    model: p.model,
-                    reasoning_effort: p.reasoning_effort,
-                    account: p.account,
-                };
-                raw.profiles.insert(p.id, entry);
-            }
-        }
-        raw.projects.push(project);
+        raw.add(store, project)?;
     }
     Ok(format!(
         "# From `amaru config export`; `amaru config apply` takes it.\n\
@@ -427,48 +475,61 @@ pub fn apply(svc: &Services, documents: &[Document], dry_run: bool) -> Result<Ap
 
 fn apply_one(svc: &Services, document: &Document, out: &mut Applied) -> Result<()> {
     let store = &svc.store;
-    let runtimes = store.runtimes()?;
     for (name, entry) in &document.runtimes {
-        let stored = runtimes.get(name);
-        if let Some(stored) = stored
-            && entry.is(store, stored)?
-        {
-            continue;
-        }
-        valid_runtime_name(name)?;
-        let missing = entry
-            .save(store, name, stored)
-            .with_context(|| format!("runtime {name}"))?;
-        let after = store.runtimes()?.remove(name);
-        // Several documents may leave out the same value.
-        out.note(&format!("runtime {name}"), stored, after.as_ref())?;
-        if !missing.is_empty() {
-            out.warnings.push(format!(
-                "runtime {name}: set the value of {} on the web page",
-                missing.join(", ")
-            ));
-        }
+        apply_runtime(store, name, entry, out)?;
     }
     for (id, entry) in &document.profiles {
         apply_profile(store, id, entry, out).with_context(|| format!("profile {id}"))?;
     }
     for project in &document.projects {
-        let stored = store.project(&project.repo)?;
-        if let Some(stored) = &stored
-            && same_project(store, project, stored)?
-        {
-            continue;
-        }
-        let project = super::adopt::without_unused_reviewer(store, project)?;
-        let project = over_stored(store, &project, stored.as_ref())?;
-        let what = format!("project {}", project.repo);
-        let after = store.save_project(&project).with_context(|| what.clone())?;
-        out.note(&what, stored.as_ref(), Some(&after))?;
+        apply_project(store, project, out)?;
     }
+    apply_policy(store, &document.policy, out)
+}
+
+fn apply_runtime(store: &Store, name: &str, entry: &RuntimeEntry, out: &mut Applied) -> Result<()> {
+    let stored = store.runtimes()?.remove(name);
+    if let Some(stored) = &stored
+        && entry.is(store, stored)?
+    {
+        return Ok(());
+    }
+    valid_runtime_name(name)?;
+    let what = format!("runtime {name}");
+    let missing = entry
+        .save(store, name, stored.as_ref())
+        .with_context(|| what.clone())?;
+    let after = store.runtimes()?.remove(name);
+    out.note(&what, stored.as_ref(), after.as_ref())?;
+    if !missing.is_empty() {
+        out.warnings.push(format!(
+            "{what}: set the value of {} on the web page",
+            missing.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn apply_project(store: &Store, project: &ProjectSettings, out: &mut Applied) -> Result<()> {
+    let stored = store.project(&project.repo)?;
+    if let Some(stored) = &stored
+        && same_project(store, project, stored)?
+    {
+        return Ok(());
+    }
+    let project = super::adopt::without_unused_reviewer(store, project)?;
+    let project = over_stored(store, &project, stored.as_ref())?;
+    let what = format!("project {}", project.repo);
+    let after = store.save_project(&project).with_context(|| what.clone())?;
+    out.note(&what, stored.as_ref(), Some(&after))
+}
+
+/// Set the keys `wanted` has; the others stay.
+fn apply_policy(store: &Store, wanted: &Policy, out: &mut Applied) -> Result<()> {
     let mut policy = store.policy()?;
     let before = policy.clone();
     for (key, _) in Policy::KEYS {
-        if let Some(value) = document.policy.get(key)? {
+        if let Some(value) = wanted.get(key)? {
             policy.set(key, value)?;
         }
     }
@@ -481,55 +542,15 @@ fn apply_one(svc: &Services, document: &Document, out: &mut Applied) -> Result<(
 }
 
 fn apply_profile(store: &Store, id: &str, entry: &ProfileEntry, out: &mut Applied) -> Result<()> {
-    if store.role(&entry.role)?.is_none() {
-        bail!("there is no role {}: create it first", entry.role);
-    }
-    let runtime = store.runtimes()?.remove(&entry.runtime);
-    let runtime = runtime.with_context(|| format!("no runtime '{}'", entry.runtime))?;
-    if let Some(account) = &entry.account {
-        let known = store.account(account)?.with_context(|| {
-            format!(
-                "there is no account {account}: create it first (its id comes from its name), \
-                 or remove `account` to use the runtime's own sign-in"
-            )
-        })?;
-        if known.driver != runtime.driver {
-            bail!("account {account} does not sign in to {}", entry.runtime);
-        }
-    }
+    entry.check(store)?;
     let stored = store.profile(id)?;
-    let spec = ProfileSpec {
-        name: entry.name.clone(),
-        role: entry.role.clone(),
-        runtime: entry.runtime.clone(),
-        model: entry.model.clone(),
-        reasoning_effort: entry.reasoning_effort,
-        account: entry.account.clone(),
-        // The document does not hold these: they stay.
-        resources: stored
-            .as_ref()
-            .map(|p| p.resources.clone())
-            .unwrap_or_default(),
-        mcp_servers: stored
-            .as_ref()
-            .map(|p| p.mcp_servers.clone())
-            .unwrap_or_default(),
-    }
-    .clean()?;
-    let as_entry = |p: &crate::agents::Profile| ProfileEntry {
-        name: p.name.clone(),
-        role: p.role.clone(),
-        runtime: p.runtime.clone(),
-        model: p.model.clone(),
-        reasoning_effort: p.reasoning_effort,
-        account: p.account.clone(),
-    };
-    match &stored {
-        Some(p) if as_entry(p) == *entry => return Ok(()),
+    let spec = entry.spec(stored.as_ref())?;
+    let before = stored.as_ref().map(ProfileEntry::of);
+    match &before {
+        Some(same) if same == entry => return Ok(()),
         Some(_) => drop(store.update_profile(id, &spec)?),
         None => store.create_profile_as(id, &spec)?,
     }
-    let before = stored.as_ref().map(as_entry);
     out.note(&format!("profile {id}"), before.as_ref(), Some(entry))
 }
 

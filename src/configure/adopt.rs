@@ -13,6 +13,7 @@ use crate::{
     settings::{Declared, Policy, ProjectSettings, SelfReview, Settings},
 };
 use anyhow::Result;
+use std::path::Path;
 
 /// What became of one declared entry.
 enum Outcome {
@@ -22,43 +23,16 @@ enum Outcome {
     Differs,
 }
 
+/// What became of each declared entry, as a person finds it in the file.
+type Said = Vec<(String, Result<Outcome>)>;
+
 /// Store what `file` declares and the database lacks. What the database has
 /// differently, or cannot take, is added to the problems the page shows.
 pub fn adopt(store: &Store, file: &mut Settings) -> Result<()> {
     if file.declared.is_empty() {
         return Ok(());
     }
-    let declared = file.declared.clone();
-    let mut said = Vec::new();
-    store.together(|| {
-        let before = store.adopted()?;
-        let mut seen = before.clone();
-        for (name, runtime) in &declared.runtimes {
-            let known = before.runtimes.contains(name);
-            let outcome = store.together(|| {
-                let entry = RuntimeEntry::from_file(runtime, &file.base_dir)?;
-                adopt_runtime(store, name, &entry, known)
-            });
-            if outcome.is_ok() {
-                seen.runtimes.insert(name.clone());
-            }
-            said.push((format!("runtime {name}"), outcome));
-        }
-        for project in &declared.projects {
-            let repo = project.repo.to_lowercase();
-            let known = before.projects.contains(&repo);
-            let outcome = store.together(|| adopt_project(store, project, known));
-            if outcome.is_ok() {
-                seen.projects.insert(repo);
-            }
-            said.push((format!("project {}", project.repo), outcome));
-        }
-        adopt_policy(store, &declared, &mut seen, &mut said)?;
-        if seen != before {
-            store.save_adopted(&seen)?;
-        }
-        Ok(())
-    })?;
+    let said = store.together(|| adopt_all(store, &file.declared, &file.base_dir))?;
     for (what, outcome) in said {
         match outcome {
             Ok(Outcome::Stored) => log(&format!("settings: {what} moved into the database")),
@@ -73,6 +47,39 @@ pub fn adopt(store: &Store, file: &mut Settings) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Take each entry on its own: one that cannot be taken leaves the others.
+/// `dir` is the daemon file's.
+fn adopt_all(store: &Store, declared: &Declared, dir: &Path) -> Result<Said> {
+    let before = store.adopted()?;
+    let mut seen = before.clone();
+    let mut said = Said::new();
+    for (name, runtime) in &declared.runtimes {
+        let known = before.runtimes.contains(name);
+        let outcome = store.together(|| {
+            let entry = RuntimeEntry::from_file(runtime, dir)?;
+            adopt_runtime(store, name, &entry, known)
+        });
+        if outcome.is_ok() {
+            seen.runtimes.insert(name.clone());
+        }
+        said.push((format!("runtime {name}"), outcome));
+    }
+    for project in &declared.projects {
+        let repo = project.repo.to_lowercase();
+        let known = before.projects.contains(&repo);
+        let outcome = store.together(|| adopt_project(store, project, known));
+        if outcome.is_ok() {
+            seen.projects.insert(repo);
+        }
+        said.push((format!("project {}", project.repo), outcome));
+    }
+    adopt_policy(store, declared, &mut seen, &mut said)?;
+    if seen != before {
+        store.save_adopted(&seen)?;
+    }
+    Ok(said)
 }
 
 /// What to say of a file that still declares entries, for one release.
@@ -133,7 +140,7 @@ fn adopt_policy(
     store: &Store,
     declared: &Declared,
     seen: &mut Adopted,
-    said: &mut Vec<(String, Result<Outcome>)>,
+    said: &mut Said,
 ) -> Result<()> {
     let before = store.policy()?;
     let mut stored = before.clone();

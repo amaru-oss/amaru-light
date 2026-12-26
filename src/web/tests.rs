@@ -150,7 +150,7 @@ async fn chooses_agents_for_tickets_and_projects() {
     assert_eq!(body["project"]["agent"], "other");
     assert_eq!(body["project"]["configured_agent"], "profile:claude");
     let (_, body) = call(&app, post("/api/projects/agent", r#"{"repo":"me/app"}"#)).await;
-    assert_eq!(body["agent"], "claude");
+    assert_eq!(body["agent"], "profile:claude");
 }
 
 /// The payload of the most recent EFFORT_ASSESSED event for a ticket.

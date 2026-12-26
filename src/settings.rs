@@ -1473,8 +1473,8 @@ impl Settings {
         self.daemon.wanaku.validate()
     }
 
-    /// Check a runtime as these settings would run it.
-    pub fn validate_agent(&self, name: &str, agent: &AgentSettings) -> Result<()> {
+    /// Check a runtime.
+    pub fn validate_agent(name: &str, agent: &AgentSettings) -> Result<()> {
         if let Some(field) = profile_only_setting(agent) {
             bail!(
                 "agent '{name}': {field} is not a runtime setting; set it on an agent profile (a role's Profiles tab)"

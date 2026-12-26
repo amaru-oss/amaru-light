@@ -2,14 +2,9 @@ use crate::db::{AgentScope, SCHEMA, Store, migrate::migrate_to};
 use rusqlite::Connection;
 use std::path::Path;
 
-/// A store of version 15, before runtimes and projects had ids. The daemon
-/// file defines `filed`, which only references name here, and `me/filed`.
-fn at_15(path: &Path) {
-    let conn = Connection::open(path).unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
-    migrate_to(&conn, 15).unwrap();
-    conn.execute_batch(
-        r#"
+/// Rows of version 15. The daemon file defines `filed`, which only references
+/// name here, and `me/filed`.
+const ROWS: &str = r#"
         INSERT INTO roles (id, name, builtin, data, created_at, updated_at)
             VALUES ('qa', 'QA', 0, '{"name":"QA"}', '', '');
         INSERT INTO accounts (id, name, driver, method, created_at)
@@ -38,9 +33,14 @@ fn at_15(path: &Path) {
             ('ticket:7', 'profile:eng', ''), ('project:me/app', 'filed', ''),
             ('project:me/lost', 'profile:eng', ''), ('ticket:99', 'claude', ''),
             ('project:me/prof', 'profile:gone', '');
-        "#,
-    )
-    .unwrap();
+        "#;
+
+/// A store of version 15, before runtimes and projects had ids.
+fn at_15(path: &Path) {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    migrate_to(&conn, 15).unwrap();
+    conn.execute_batch(ROWS).unwrap();
 }
 
 fn migrated() -> (tempfile::TempDir, Store) {

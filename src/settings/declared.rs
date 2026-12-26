@@ -70,6 +70,26 @@ struct GuardKeys {
     timeout: Option<Span>,
 }
 
+impl Keys {
+    /// What the keys declare, with the project files read from `dir`.
+    fn declared(self, dir: &Path) -> Result<Declared> {
+        let projects = self.projects.iter().map(|p| read_yaml(&dir.join(p)));
+        Ok(Declared {
+            projects: projects.collect::<Result<_>>()?,
+            runtimes: self.agents,
+            policy: Policy {
+                poll_interval: self.poll_interval,
+                max_parallel: self.max_parallel,
+                bot_login: self.bot_login,
+                guard_enabled: self.guard.enabled,
+                guard_inputs: self.guard.inputs,
+                guard_on_error: self.guard.on_error,
+                guard_timeout: self.guard.timeout,
+            },
+        })
+    }
+}
+
 const KEYS: [&str; 5] = [
     "agents",
     "projects",
@@ -95,7 +115,7 @@ pub fn is_daemon_file(value: &Value) -> bool {
         .and_then(Value::as_sequence)
         .is_some_and(|list| list.iter().any(Value::is_string));
     let own = |k: &&str| *k != "projects" && value.get(*k).is_some();
-    paths || KEYS.iter().chain(&bootstrap).any(|k| own(k))
+    paths || KEYS.iter().chain(&bootstrap).any(own)
 }
 
 /// The bootstrap settings of a daemon file, and the rest it declares.
@@ -132,24 +152,7 @@ pub(super) fn read(path: &Path) -> Result<Settings> {
         .parent()
         .unwrap_or(Path::new("/"))
         .to_path_buf();
-    let projects = keys
-        .projects
-        .iter()
-        .map(|p| read_yaml(&base_dir.join(p)))
-        .collect::<Result<_>>()?;
-    let declared = Declared {
-        runtimes: keys.agents,
-        projects,
-        policy: Policy {
-            poll_interval: keys.poll_interval,
-            max_parallel: keys.max_parallel,
-            bot_login: keys.bot_login,
-            guard_enabled: keys.guard.enabled,
-            guard_inputs: keys.guard.inputs,
-            guard_on_error: keys.guard.on_error,
-            guard_timeout: keys.guard.timeout,
-        },
-    };
+    let declared = keys.declared(&base_dir)?;
     let settings = Settings {
         daemon,
         projects: Vec::new(),
@@ -192,7 +195,7 @@ impl Settings {
         let mut own = self.clone();
         own.daemon.agents.clone_from(&self.declared.runtimes);
         for (name, runtime) in &self.declared.runtimes {
-            own.validate_agent(name, runtime)?;
+            Self::validate_agent(name, runtime)?;
             if let Some(file) = &runtime.instructions {
                 let path = self.base_dir.join(file);
                 if !path.is_file() {
