@@ -2,6 +2,7 @@
 //! forge, a scripted agent CLI and local git remotes.
 
 use crate::{
+    changes::{Notice, Reader},
     db::Store,
     forge::{
         CiRun, CiStatus, Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest,
@@ -1025,6 +1026,15 @@ impl Forge for FakeForge {
             .map(|(_, l)| l.clone())
             .collect())
     }
+}
+
+/// The notices waiting for `reader` now.
+pub(crate) async fn told(reader: &mut Reader) -> Vec<Notice> {
+    let mut all = Vec::new();
+    while let Ok(Some(n)) = tokio::time::timeout(Duration::from_millis(20), reader.next()).await {
+        all.push(n);
+    }
+    all
 }
 
 pub struct Fake {

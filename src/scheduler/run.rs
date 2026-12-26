@@ -5,6 +5,7 @@ use super::{
     slots::{SlotGuard, Take, Waiting, step_rank},
 };
 use crate::{
+    changes::Notice,
     lifecycle::{Job, Outranked, Services, UsageLimited},
     ticket::Ticket,
 };
@@ -60,11 +61,20 @@ impl Scheduler {
         }
         // Closing the batch hands out the free slots by rank.
         drop(batch);
-        for (ticket, cancel, seat) in start {
+        self.start(start);
+        Ok(())
+    }
+
+    /// Start the jobs of a batch, and tell the open web pages which of their
+    /// tickets wait.
+    fn start(self: &Arc<Self>, jobs: Vec<(Ticket, watch::Receiver<bool>, Seat)>) {
+        if !jobs.is_empty() {
+            self.tell_queue();
+        }
+        for (ticket, cancel, seat) in jobs {
             let me = Arc::clone(self);
             tokio::spawn(async move { Box::pin(me.work(ticket, cancel, seat)).await });
         }
-        Ok(())
     }
 
     /// Whether the ticket takes a slot, and its request for one (inside
@@ -103,7 +113,7 @@ impl Scheduler {
         let id = ticket.id;
         let worker = seat.worker;
         let slot = match seat.take {
-            Some(take) => self.take_slot(&ticket, take, cancel.clone()).await,
+            Some(take) => self.leave_queue(&ticket, take, cancel.clone()).await,
             None => None,
         };
         let yielded = Arc::new(AtomicBool::new(false));
@@ -126,6 +136,9 @@ impl Scheduler {
         // The slot goes to the next waiting job before this ticket asks for
         // one again.
         drop(slot);
+        // A rest after an error is not in the ticket's row, and neither is that
+        // a limit stopped it, which shows once the ticket has no slot.
+        self.svc().tell_ticket(id);
         self.done_with(id);
         self.hand_over(&ticket, worker, yielded.load(Ordering::SeqCst));
     }
@@ -189,6 +202,20 @@ impl Scheduler {
         u32::from(parent)
     }
 
+    /// `take_slot`, and tell the open web pages that the ticket left the queue
+    /// and those behind it moved up.
+    async fn leave_queue(
+        &self,
+        ticket: &Ticket,
+        take: Take,
+        stop: watch::Receiver<bool>,
+    ) -> Option<SlotGuard> {
+        let slot = self.take_slot(ticket, take, stop).await;
+        self.tell_place(ticket.id);
+        self.tell_queue();
+        slot
+    }
+
     /// Wait for the worker slot asked for in `dispatch`, and tell the
     /// ticket's page why it waits. None when the ticket is cancelled while it
     /// waits: it leaves the queue.
@@ -219,6 +246,32 @@ impl Scheduler {
             if self.needs_no_slot(ticket) {
                 return None;
             }
+        }
+    }
+
+    /// Tell the open web pages where each waiting ticket stands now.
+    fn tell_queue(&self) {
+        for id in self.slots.queue() {
+            self.tell_place(id);
+        }
+    }
+
+    /// Tell the open web pages that the place of ticket `id` in the queue for a
+    /// slot changed. Its run shows it too.
+    fn tell_place(&self, id: i64) {
+        let svc = self.svc();
+        svc.tell_ticket(id);
+        match svc.store.active_run(id) {
+            Ok(Some(run)) => {
+                let notice = Notice::Run {
+                    id: run.id,
+                    ticket: id,
+                };
+                svc.store.changes().publish(notice);
+            }
+            Ok(None) => {}
+            // Only the run's page misses it.
+            Err(e) => log(&format!("ticket {id}: cannot read its run: {e:#}")),
         }
     }
 

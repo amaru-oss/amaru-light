@@ -29,7 +29,8 @@ const RECENT: Duration = Duration::from_secs(15);
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Notice {
-    /// A ticket's row, or what waits for its agent.
+    /// A ticket's row, what waits for its agent, or why it does not run now: a
+    /// rest after an error, a usage limit or its place in the queue for a slot.
     Ticket {
         id: i64,
     },

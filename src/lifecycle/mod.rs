@@ -138,6 +138,13 @@ impl Services {
         self.store.changes().publish(notice);
     }
 
+    /// Tell the open web pages of a change of ticket `id` that its row does not
+    /// hold, once it can be read.
+    pub(crate) fn tell_ticket(&self, id: i64) {
+        let notice = crate::changes::Notice::Ticket { id };
+        self.store.changes().publish(notice);
+    }
+
     /// Push a ticket id for immediate `maintain()` and wake the scheduler.
     pub fn queue_wake(&self, id: i64) {
         crate::scheduler::lock(&self.wake_ids).push(id);

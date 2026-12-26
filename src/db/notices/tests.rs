@@ -1,25 +1,15 @@
 //! What each write of the store tells the pages.
 
 use super::*;
-use crate::{changes::Reader, db::UsageLimit, ticket::Origin};
+use crate::{changes::Reader, db::UsageLimit, testing::told, ticket::Origin};
 use chrono::Utc;
 use futures_util::FutureExt;
 use serde_json::json;
-use std::time::Duration;
 
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("amaru.db")).unwrap();
     (dir, store)
-}
-
-/// The notices waiting for `reader` now.
-async fn told(reader: &mut Reader) -> Vec<Notice> {
-    let mut all = Vec::new();
-    while let Ok(Some(n)) = tokio::time::timeout(Duration::from_millis(20), reader.next()).await {
-        all.push(n);
-    }
-    all
 }
 
 #[tokio::test]

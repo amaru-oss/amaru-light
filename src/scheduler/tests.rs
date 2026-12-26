@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
+    changes::Notice,
     forge::{Feedback, FeedbackKind},
     lifecycle::BLOCKED_LABEL,
-    testing::Fake,
+    testing::{Fake, told},
     ticket::{Kind, State},
 };
 use std::time::Duration;
@@ -1827,7 +1828,7 @@ async fn a_freed_slot_goes_to_the_ticket_nearest_done() {
 }
 
 /// What the page gets from `path`.
-async fn api(fake: &Fake, path: &str) -> serde_json::Value {
+pub(super) async fn api(fake: &Fake, path: &str) -> serde_json::Value {
     use tower::ServiceExt as _;
     let request = axum::http::Request::get(path)
         .body(axum::body::Body::empty())
@@ -1893,6 +1894,66 @@ async fn the_api_says_which_tickets_wait_for_a_slot() {
         waits_for_slot(&fake, waiting).await,
         serde_json::json!(null)
     );
+}
+
+/// Wait up to ten seconds until `reader` was told all of `wanted`.
+async fn hears(reader: &mut crate::changes::Reader, wanted: &[Notice]) -> bool {
+    let mut all = Vec::new();
+    for _ in 0..500 {
+        all.extend(told(reader).await);
+        if wanted.iter().all(|n| all.contains(n)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The notices of ticket `id` and of its run.
+fn ticket_and_run(fake: &Fake, id: i64) -> [Notice; 2] {
+    let run = fake.svc.store.active_run(id).unwrap().unwrap().id;
+    [
+        Notice::Ticket { id },
+        Notice::Run {
+            id: run,
+            ticket: id,
+        },
+    ]
+}
+
+/// The page does not poll: it asks again only for what it is told of, and the
+/// queue is not in the tickets' rows.
+#[tokio::test]
+async fn tells_the_page_of_each_move_in_the_queue_for_a_slot() {
+    let (fake, scheduler) = one_slot("", "").await;
+    let (_, slot) = hold_slot(&fake, &scheduler, 9).await;
+    let waiting = claim_in(&fake, 1, State::Implementing).await.id;
+    crate::lifecycle::give_runs(&fake.svc).unwrap();
+    let mut reader = fake.svc.store.changes().read(None);
+    let both = ticket_and_run(&fake, waiting);
+    let place = |n: usize| serde_json::json!({ "position": n, "waiting": n });
+    told(&mut reader).await;
+    scheduler.dispatch().unwrap();
+    assert!(hears(&mut reader, &both).await, "it waits");
+    assert_eq!(waits_for_slot(&fake, waiting).await, place(1));
+
+    let ahead = queue(&fake, &scheduler, 2, State::Publishing).await;
+    assert!(hears(&mut reader, &both).await, "another one goes first");
+    assert_eq!(waits_for_slot(&fake, waiting).await, place(2));
+
+    crate::actions::cancel(&fake.svc, ahead).await.unwrap();
+    assert!(
+        !told(&mut reader).await.contains(&both[0]),
+        "the one ahead still has its place"
+    );
+    scheduler.stop_cancelled();
+    eventually(|| scheduler.slots.waiting() == 1).await;
+    assert!(hears(&mut reader, &both).await, "the one ahead left");
+    assert_eq!(waits_for_slot(&fake, waiting).await, place(1));
+
+    drop(slot);
+    eventually(|| scheduler.slots.waiting() == 0).await;
+    assert!(hears(&mut reader, &both).await, "it has the slot");
+    assert!(waits_for_slot(&fake, waiting).await.is_null());
 }
 
 /// A turn may go on after another one hit the limit: its ticket is at work.
