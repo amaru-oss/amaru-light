@@ -66,11 +66,15 @@ export const noPrReview: PrReviewSettings = {
   footers: { approve: '', request_changes: '', comment: '' },
 }
 
+const footerHint =
+  'The last line of the review. {{author}} is who opened the pull request. Empty: none.'
+const needsVerdict = `${footerHint} Used only with "Approve or request changes" on.`
+
 /** The footers of a review, and how the page names each. */
-export const reviewFooters: { key: keyof ReviewFooters; label: string }[] = [
-  { key: 'approve', label: 'Footer when it approves' },
-  { key: 'request_changes', label: 'Footer when it requests changes' },
-  { key: 'comment', label: 'Footer when it only comments' },
+export const reviewFooters: { key: keyof ReviewFooters; label: string; hint: string }[] = [
+  { key: 'approve', label: 'Footer when it approves', hint: needsVerdict },
+  { key: 'request_changes', label: 'Footer when it requests changes', hint: needsVerdict },
+  { key: 'comment', label: 'Footer when it only comments', hint: footerHint },
 ]
 
 export function sourceOf(p: ProjectSettings): Source {

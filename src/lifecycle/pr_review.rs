@@ -102,13 +102,47 @@ fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-/// The start of `text`, at most `limit` characters of it.
+/// What closes the code block that `text` ends in; empty when it ends in none.
+fn closing_fence(text: &str) -> String {
+    // The indent and the marks of the open block.
+    let mut open: Option<(usize, &str)> = None;
+    for line in text.lines() {
+        // A block can start right after the marker of a list item.
+        let code = line.trim_start_matches(|c| " \t-+*.)0123456789".contains(c));
+        let Some(mark) = code.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+            continue;
+        };
+        let info = code.trim_start_matches(mark);
+        let marks = code.strip_suffix(info).unwrap_or(code);
+        match open {
+            Some((_, by)) => {
+                let closes = marks.starts_with(by) && info.trim().is_empty();
+                if closes && line.trim_start() == code {
+                    open = None;
+                }
+            }
+            None if marks.len() >= 3 && !(mark == '`' && info.contains(mark)) => {
+                open = Some((line.len() - code.len(), marks));
+            }
+            None => {}
+        }
+    }
+    open.map_or_else(String::new, |(indent, marks)| {
+        format!("\n{}{marks}", " ".repeat(indent))
+    })
+}
+
+/// The start of `text`, at most `limit` characters of it. What follows it does
+/// not become part of a code block that the cut leaves open.
 fn cut(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
-        Some((end, _)) => format!(
-            "{}\n\n_The review is longer than a comment can be; the rest is on Amaru's page._",
-            text.get(..end).unwrap_or(text)
-        ),
+        Some((end, _)) => {
+            let text = text.get(..end).unwrap_or(text);
+            format!(
+                "{text}{}\n\n_The review is longer than a comment can be; the rest is on Amaru's page._",
+                closing_fence(text)
+            )
+        }
         None => text.to_owned(),
     }
 }
@@ -653,6 +687,50 @@ impl Job<'_> {
                 Ok(as_comment.verdict)
             }
             sent => sent.map(|()| review.verdict),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_review_is_cut_before_its_footer() {
+        let start = "Wrong:\n\n```rust\n";
+        let written = Written {
+            agent: "claude".into(),
+            name: "claude".into(),
+            head: "abcdef123".into(),
+            verdict: Verdict::Approve,
+            summary: String::new(),
+            text: format!("{start}{}\n```\n", "let x = 1;\n".repeat(MAX_REVIEW / 10)),
+        };
+        let body = body(&[written], 2, true, Some("Your turn, @ann"), "<!-- m -->");
+        assert!(body.chars().count() < 65_536, "GitHub takes it");
+        let (review, end) = body.split_once("\n```\n\n_The review is longer").unwrap();
+        assert!(review.contains(start));
+        assert!(
+            end.ends_with("page._\n\n---\n\nYour turn, @ann\n\n<!-- m -->"),
+            "{end}"
+        );
+    }
+
+    #[test]
+    fn closes_only_a_code_block_that_is_open() {
+        for (text, close) in [
+            ("plain `code", ""),
+            ("```rust\nx\n```\nafter", ""),
+            ("```rust\nx", "\n```"),
+            ("```rust\nx\n``", "\n```"),
+            ("```inline``` text", ""),
+            ("~~~\n```\nx", "\n~~~"),
+            ("````md\n```\nx\n```\n", "\n````"),
+            ("```\n- ```\nx", "\n```"),
+            ("1. ```sh\n   x", "\n   ```"),
+            ("- ```sh\n  x\n  ```\nafter", ""),
+        ] {
+            assert_eq!(closing_fence(text), close, "{text:?}");
         }
     }
 }
