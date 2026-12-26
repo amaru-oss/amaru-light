@@ -952,6 +952,14 @@ export function PrReviewFields({
         disabled={disabled}
         onChange={(verdict) => set({ verdict })}
       />
+      <SwitchRow
+        id="settings-pr-read-only"
+        label="Read-only reviewers"
+        hint="They read the pull request, write only their review, and reach no network but the model's. Claude Code, Codex and OpenCode can; IBM Bob cannot. Off, they have all the rights of their runtime on code nobody has checked yet."
+        checked={r.access === 'read_only'}
+        disabled={disabled}
+        onChange={(on) => set({ access: on ? 'read_only' : 'full' })}
+      />
       {reviewFooters.map(({ key, label, hint }) => (
         <Field key={key} id={`settings-pr-footer-${key}`} label={label} hint={hint}>
           <Input
