@@ -1,8 +1,32 @@
-# The smallest daemon file: where the state lives and where the web page
-# listens. Runtimes, projects, the daemon-wide policy and secrets are set up
-# on the web page (http://127.0.0.1:8765), which stores them in the
-# database. Anything set in this file is owned by the file: the page shows
-# it and cannot change it. See daemon.yaml and project.yaml for every key.
+# The daemon file: how the daemon starts, and nothing else. Runtimes, projects,
+# the daemon-wide policy and secrets are set up on the web page
+# (http://127.0.0.1:8765), which stores them in the database.
+# `amaru config export` prints the runtimes, projects and policy, and
+# `amaru config apply` stores them from a file: see daemon.yaml and
+# project.yaml.
 state_dir: data          # relative to this file
 web:
   listen: 127.0.0.1:8765 # 0.0.0.0:8765 in a container
+# gh: gh                   # the GitHub CLI; it reads the bot's token from GH_TOKEN
+# github_host: github.com  # or a GitHub Enterprise host, such as github.example.com
+
+# The prompt guard's command and its own settings. Whether it is on is part of
+# the policy.
+# guard:
+#   command: amaru-guard
+#   config: guard.yaml       # relative to this file
+
+# Wanaku (https://github.com/wanaku-ai/wanaku), the MCP gateway: while it is
+# on, every enabled HTTP MCP server is a Wanaku forward, and every agent
+# reaches them through one entry, <mcp_url>/<namespace>/mcp, with each call
+# in Wanaku's audit log. Stdio servers then reach no agent. It is off by
+# default; the container runs Wanaku and turns it on with AMARU_WANAKU=1,
+# and AMARU_WANAKU=0 turns it off. AMARU_WANAKU_UI_PORT overrides ui_port and
+# AMARU_WANAKU_UI_URL overrides ui_url.
+# wanaku:
+#   enabled: false
+#   api_url: http://127.0.0.1:8080   # the management API (no authentication)
+#   mcp_url: http://127.0.0.1:8081   # the MCP endpoint, as the agents reach it
+#   ui_port: 8080                    # the Admin UI's host port; the link uses the page's host
+#   ui_url: https://wanaku.example.test/admin/   # or the Admin UI's whole address
+#   namespace: amaru

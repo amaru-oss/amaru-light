@@ -6,7 +6,8 @@ it changes, builds and checks the code with `make check`, pushes to its fork
 `orp-bot/amaru-light` and opens pull requests here. It never merges.
 
 - `Containerfile`: the project image, built on the Amaru Light base image.
-- `amaru.yaml`: the daemon settings (state directory, web port 8767, Codex).
+- `amaru.yaml`: how the daemon starts (state directory, web port 8767).
+- `amaru-config.yaml`: the policy, the bot account and Codex.
 - `project.yaml`: this repository's settings (fork, intake label, checks,
   review).
 
