@@ -521,12 +521,10 @@ async fn readiness_hides_email_addresses() {
 
 /// A Claude Code whose `auth status --json` is `json`.
 fn claude(dir: &std::path::Path, json: &str) -> AgentSettings {
-    use std::os::unix::fs::PermissionsExt;
     let command = dir.join("claude");
     let script =
         format!("#!/bin/sh\nif [ \"$3\" = --json ]; then {json}; else echo 'Logged in'; fi\n");
-    std::fs::write(&command, script).unwrap();
-    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testing::write_script(&command, &script);
     let mut agent = shell("", "");
     agent.driver = DriverKind::Claude;
     agent.command = command.display().to_string();

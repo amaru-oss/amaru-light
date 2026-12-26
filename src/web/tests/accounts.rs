@@ -1,5 +1,5 @@
 use super::*;
-use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+use std::path::PathBuf;
 
 /// Signs in like Codex: `auth.json` in `CODEX_HOME` holds the tokens, and the
 /// status names nobody. Whoever `who` holds signs in; `asked` counts the
@@ -22,8 +22,7 @@ async fn with_codex() -> (Fake, PathBuf) {
     let dir = fake.dir.path().join("codex");
     std::fs::create_dir(&dir).unwrap();
     let command = dir.join("codex");
-    std::fs::write(&command, CODEX).unwrap();
-    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testing::write_script(&command, CODEX);
     let home = dir.join("home");
     std::fs::create_dir(&home).unwrap();
     let agent = format!(
