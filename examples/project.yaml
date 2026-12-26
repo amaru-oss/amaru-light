@@ -45,7 +45,7 @@ pr_review:
   # Name the account the bot runs as: its review answers the request, so requesting it again asks for another.
   requested_from: []       # e.g. [amaru-bot]
   agents: []               # who reviews, e.g. [profile:architecture, profile:documentation]; empty: the project's review agent
-  max_rounds: 1            # a number or unlimited: each push after a review starts the next round
+  max_rounds: 1            # a number or unlimited: each push after a review starts the next round; asking the bot to review again always does
   verdict: false           # true: may approve or request changes instead of only commenting
   # What the review ends with, under a line, by the verdict it goes out with.
   # {{author}} is who opened the pull request. Empty, as by default: nothing.

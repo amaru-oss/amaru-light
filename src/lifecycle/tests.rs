@@ -262,6 +262,7 @@ pub(super) fn jira_pr(number: u64, head_repo: &str) -> crate::forge::PullRequest
         mergeable: None,
         updated_at: String::new(),
         review_comments: 0,
+        requested_reviewers: Vec::new(),
     }
 }
 
@@ -778,6 +779,7 @@ async fn a_dependency_with_an_external_pr_does_not_block() {
         mergeable: None,
         updated_at: String::new(),
         review_comments: 0,
+        requested_reviewers: Vec::new(),
     };
     fake.forge.add_external_pr(1, ext);
     let ticket = drive(&fake, fake.claim(2).await).await;
@@ -804,6 +806,7 @@ async fn a_fork_project_sees_an_external_pr_on_its_dependency() {
         mergeable: None,
         updated_at: String::new(),
         review_comments: 0,
+        requested_reviewers: Vec::new(),
     };
     fake.forge.add_external_pr(1, ext);
     let ticket = drive(&fake, fake.claim(2).await).await;
@@ -827,6 +830,7 @@ fn pr_50_for_issue_1(fake: &Fake) {
         mergeable: None,
         updated_at: String::new(),
         review_comments: 0,
+        requested_reviewers: Vec::new(),
     };
     fake.forge.add_external_pr(1, ext);
 }
@@ -943,6 +947,7 @@ async fn existing_pr_from_fork_also_blocks_for_mode_choice() {
         mergeable: None,
         updated_at: String::new(),
         review_comments: 0,
+        requested_reviewers: Vec::new(),
     };
     fake.forge.add_external_pr(1, ext);
     let ticket = drive(&fake, fake.claim(1).await).await;
@@ -1031,6 +1036,7 @@ async fn existing_pr_with_failing_push_check_still_blocks_for_mode() {
         mergeable: None,
         updated_at: String::new(),
         review_comments: 0,
+        requested_reviewers: Vec::new(),
     };
     fake.forge.add_external_pr(1, ext);
     let ticket = drive(&fake, fake.claim(1).await).await;

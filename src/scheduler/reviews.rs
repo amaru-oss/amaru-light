@@ -5,7 +5,7 @@ use super::{Intake, Scheduler, log};
 use crate::{
     db::NewReviewTicket,
     forge::Pull,
-    lifecycle::Services,
+    lifecycle::{Services, asked_again},
     settings::ProjectSettings,
     ticket::{Kind, Origin},
 };
@@ -80,7 +80,7 @@ impl Scheduler {
                 continue;
             }
             match svc.forge.open_pulls(&project.repo).await {
-                Ok(pulls) => claim_pulls(&svc, project, pulls, since.as_deref())?,
+                Ok(pulls) => claim_pulls(&svc, project, pulls, since.as_deref()).await?,
                 Err(e) => log(&format!(
                     "{}: cannot list pull requests: {e:#}",
                     project.repo
@@ -91,10 +91,34 @@ impl Scheduler {
     }
 }
 
+/// Let go of the reviewed pull requests that may be reviewed anew. `pulls` are
+/// those that ask for a review now.
+async fn release_reviewed(svc: &Services, repo: &str, pulls: &[Pull]) -> Result<()> {
+    for ticket in svc.store.held(repo, &Kind::PullRequest)? {
+        let free = match pulls.iter().find(|p| p.number == ticket.number) {
+            None => true,
+            Some(pull) => match asked_again(svc, &ticket, &pull.requested_reviewers).await {
+                Ok(asked) => asked,
+                Err(e) => {
+                    // The request stays, so the next poll looks again.
+                    let what = "cannot tell whether another review was requested";
+                    log(&format!("{}: {what}: {e:#}", ticket.reference()));
+                    false
+                }
+            },
+        };
+        if free {
+            svc.store.release_held(ticket.id)?;
+        }
+    }
+    Ok(())
+}
+
 /// Claim what of `pulls`, all the open ones, asks for a review, oldest first.
 /// One that was reviewed is held until it stops asking (its label or the review
-/// request goes, it is a draft again, or it closes): asking anew then reviews it anew.
-fn claim_pulls(
+/// request goes, it is a draft again, or it closes) or until someone asks the
+/// bot's account for another review: asking anew then reviews it anew.
+async fn claim_pulls(
     svc: &Services,
     project: &ProjectSettings,
     mut pulls: Vec<Pull>,
@@ -103,11 +127,7 @@ fn claim_pulls(
     let repo = &project.repo;
     pulls.retain(|p| asks_for_review(svc, project, p, since));
     pulls.sort_by_key(|p| p.number);
-    for ticket in svc.store.held(repo, &Kind::PullRequest)? {
-        if !pulls.iter().any(|p| p.number == ticket.number) {
-            svc.store.release_held(ticket.id)?;
-        }
-    }
+    release_reviewed(svc, repo, &pulls).await?;
     for pull in &pulls {
         if svc.store.is_held(repo, &Kind::PullRequest, pull.number)? {
             continue;

@@ -918,7 +918,7 @@ export function PrReviewFields({
       <Field
         id="settings-pr-rounds"
         label="Rounds"
-        hint="Each push after a review starts the next one."
+        hint="Each push after a review starts the next one. Asking the bot for a review again always does."
       >
         <Select
           value={rounds}

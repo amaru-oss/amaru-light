@@ -35,7 +35,20 @@ pub struct Pr {
     pub line_comments: Vec<Comment>,
     /// Logins currently requested to review, as GitHub's `requested_reviewers`.
     pub requested_reviewers: Vec<String>,
+    /// Every request for a review: who was asked, and when.
+    pub review_requests: Vec<(String, String)>,
     pub draft: bool,
+}
+
+impl Pr {
+    /// Ask `login` for a review, unless the pull request waits for it already.
+    pub fn request_review(&mut self, login: &str) {
+        let asked = &mut self.requested_reviewers;
+        if !asked.iter().any(|l| l.eq_ignore_ascii_case(login)) {
+            asked.push(login.to_owned());
+            self.review_requests.push((login.to_owned(), now()));
+        }
+    }
 }
 
 /// An issue or a pull request: they share one number sequence, as on GitHub.
@@ -306,6 +319,20 @@ fn written(comment: &Comment) -> &str {
     } else {
         &comment.created_at
     }
+}
+
+/// The events of an issue or pull request that Amaru reads: the requests for a
+/// review.
+pub fn events_json(item: &Item) -> Value {
+    let requests = item.pr.iter().flat_map(|pr| &pr.review_requests);
+    let event = |(login, at): &(String, String)| {
+        json!({
+            "event": "review_requested",
+            "created_at": at,
+            "requested_reviewer": { "login": login },
+        })
+    };
+    requests.map(event).collect()
 }
 
 /// The time now, as GitHub writes it: RFC 3339 in UTC, to the second.

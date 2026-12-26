@@ -198,6 +198,95 @@ async fn each_push_gets_a_round_until_none_is_left() {
     assert_eq!(reviews(&fake).len(), 2, "both rounds are used");
 }
 
+/// A project whose bot is `amaru-bot`, which also submits the reviews, so that
+/// each one answers the request for it.
+async fn reviewing_as_the_bot(extra: &str) -> (Fake, Arc<Scheduler>) {
+    let project = format!("pr_review: {{enabled: true, verdict: true{extra}}}\n");
+    let fake = Fake::with_daemon("", &project, "bot_login: amaru-bot\n").await;
+    fake.forge.state().login = Some("amaru-bot".into());
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    (fake, scheduler)
+}
+
+/// The bot rejected the pull request and has no round left: a push alone does
+/// not bring it back, a person who asks for its review does.
+#[tokio::test]
+async fn a_requested_review_comes_after_the_last_round_too() {
+    let (fake, scheduler) = reviewing_as_the_bot("").await;
+    fake.verdicts(&[CHANGES, APPROVE]);
+    fake.push_pull(300, "parser.txt", "one").await;
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake)[0].verdict, Verdict::RequestChanges);
+    assert_eq!(latest(&fake).state, State::Done);
+    let fixed = fake.push_pull(300, "parser.txt", "two").await;
+    fake.ask_review(300, "someone-else");
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake).len(), 1, "nobody asked the bot");
+    fake.ask_review(300, "Amaru-Bot");
+    // As GitHub gives it: a review takes the login off whatever its case.
+    fake.update_pull(300, |p| p.requested_reviewers = vec!["amaru-bot".into()]);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let posted = reviews(&fake);
+    assert_eq!(posted.len(), 2, "one review for one request");
+    assert_eq!(posted[1].verdict, Verdict::Approve);
+    assert_eq!(posted[1].commit, fixed);
+}
+
+/// With rounds left the ticket waits for a push: a request does not have to.
+#[tokio::test]
+async fn a_requested_review_starts_a_round_without_a_push() {
+    let (fake, scheduler) = reviewing_as_the_bot(", max_rounds: 3").await;
+    fake.push_pull(300, "parser.txt", "one").await;
+    settle(&scheduler).await;
+    assert_eq!(latest(&fake).state, State::AwaitingReview);
+    fake.ask_review(300, "amaru-bot");
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let posted = reviews(&fake);
+    assert_eq!(posted.len(), 2);
+    assert!(posted[1].body.contains("round 2"), "{}", posted[1].body);
+}
+
+/// The same when only a request brings a pull request in, on a commit that was
+/// reviewed already.
+#[tokio::test]
+async fn a_second_request_on_the_same_commit_is_reviewed() {
+    let extra = ", max_rounds: 2, requested_from: [amaru-bot]";
+    let (fake, scheduler) = reviewing_as_the_bot(extra).await;
+    let head = fake.push_pull(300, "parser.txt", "one").await;
+    for done in 1..=3 {
+        fake.ask_review(300, "amaru-bot");
+        settle(&scheduler).await;
+        settle(&scheduler).await;
+        let posted = reviews(&fake);
+        assert_eq!(posted.len(), done);
+        assert_eq!(posted[done - 1].commit, head);
+    }
+}
+
+/// A request that no review took off, because the operator cancelled it, does
+/// not start it again.
+#[tokio::test]
+async fn an_old_request_does_not_bring_a_cancelled_review_back() {
+    let (fake, scheduler) = reviewing_as_the_bot("").await;
+    fake.push_pull(300, "parser.txt", "one").await;
+    fake.update_pull(300, |p| p.requested_reviewers = vec!["amaru-bot".into()]);
+    let before = "2026-01-01T00:00:00Z".to_owned();
+    let asked = (300, "amaru-bot".to_owned(), before);
+    fake.forge.state().review_requests.push(asked);
+    scheduler.claim_reviews().await.unwrap();
+    let ticket = latest(&fake);
+    crate::actions::cancel(&fake.svc, ticket.id).await.unwrap();
+    settle(&scheduler).await;
+    assert_eq!(latest(&fake).id, ticket.id);
+    assert_eq!(reviews(&fake), []);
+    fake.ask_review(300, "amaru-bot");
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake).len(), 1, "a new request does");
+}
+
 #[tokio::test]
 async fn unlimited_rounds_end_with_the_pull_request() {
     let (fake, scheduler) = reviewing(", max_rounds: unlimited").await;

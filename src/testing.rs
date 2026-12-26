@@ -333,6 +333,8 @@ pub struct ForgeState {
     pub commit_error: Option<String>,
     /// What `submitted_reviews` gives besides `reviews`.
     pub submitted: Vec<Submitted>,
+    /// Reviews people asked for: the pull request, the login and when.
+    pub review_requests: Vec<(u64, String, String)>,
     /// Repos the bot can push to. When empty, `can_push` uses the trait
     /// default (true for all).
     pub pushable_repos: Vec<String>,
@@ -541,6 +543,7 @@ impl FakeForge {
             mergeable: now.mergeable,
             updated_at: String::new(),
             review_comments: 0,
+            requested_reviewers: Vec::new(),
         }
     }
     /// One of `ForgeState::pulls`, as a pull request to follow.
@@ -561,6 +564,7 @@ impl FakeForge {
             mergeable: Some(true),
             updated_at: String::new(),
             review_comments: 0,
+            requested_reviewers: pull.requested_reviewers,
         })
     }
     fn resolve_ref(&self, number: u64) -> ResolvedRef {
@@ -832,10 +836,21 @@ impl Forge for FakeForge {
             .into());
         }
         state.reviews.push((pr, review.clone()));
+        // As on GitHub, a review answers the request for it.
+        let me = state.login.clone();
+        for pull in state.pulls.iter_mut().filter(|p| p.number == pr) {
+            pull.requested_reviewers.retain(|r| Some(r) != me.as_ref());
+        }
         Ok(())
     }
     async fn submitted_reviews(&self, _: &str, _: u64) -> Result<Vec<Submitted>> {
         Ok(self.state().submitted.clone())
+    }
+    async fn review_requested_at(&self, _: &str, pr: u64, login: &str) -> Result<Option<String>> {
+        let state = self.state();
+        let mut asked = state.review_requests.iter().rev();
+        let last = asked.find(|(n, who, _)| *n == pr && who.eq_ignore_ascii_case(login));
+        Ok(last.map(|(_, _, at)| at.clone()))
     }
     async fn pr(&self, _: &str, number: u64) -> Result<PullRequest> {
         if let Some(pr) = self.their_pr(number) {
@@ -1475,6 +1490,14 @@ impl Fake {
     pub fn update_pull(&self, number: u64, change: impl FnOnce(&mut Pull)) {
         let mut state = self.forge.state();
         change(state.pulls.iter_mut().find(|p| p.number == number).unwrap());
+    }
+
+    /// Someone asks `login` to review the pull request.
+    pub fn ask_review(&self, number: u64, login: &str) {
+        let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        self.update_pull(number, |p| p.requested_reviewers = vec![login.to_owned()]);
+        let asked = (number, login.to_owned(), at);
+        self.forge.state().review_requests.push(asked);
     }
 
     /// Whether the bare repository `owner/name` has `branch`.

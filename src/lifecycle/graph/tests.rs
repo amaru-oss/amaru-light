@@ -1346,6 +1346,7 @@ fn adoptable(fake: &Fake) {
         mergeable: None,
         updated_at: String::new(),
         review_comments: 0,
+        requested_reviewers: Vec::new(),
     };
     fake.forge.add_external_pr(1, ext);
 }

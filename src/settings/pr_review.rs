@@ -27,7 +27,8 @@ pub struct PrReviewSettings {
     /// Empty is the project's review agent.
     pub agents: Vec<String>,
     /// How many times one pull request is reviewed: each new push after a
-    /// review starts the next round.
+    /// review starts the next round. A review requested from the bot's account
+    /// starts one too, also when none is left.
     pub max_rounds: Rounds,
     /// Let the review approve the pull request or request changes. Off, it
     /// only comments.
