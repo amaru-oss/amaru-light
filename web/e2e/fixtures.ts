@@ -438,6 +438,7 @@ const tickets: Ticket[] = [
     waits_after_error: {
       errors: 3,
       error: 'the agent claude failed: API Error: 529 Overloaded. Try again in a moment.',
+      offline: false,
       until: at(-7),
       hears_reviewers: true,
     },

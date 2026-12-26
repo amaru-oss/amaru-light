@@ -48,7 +48,39 @@ pub struct Workspace {
 }
 
 async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
-    process::capture("git", args, cwd, GIT_TIMEOUT).await
+    process::capture("git", args, cwd, GIT_TIMEOUT)
+        .await
+        .map_err(tell_unreachable)
+}
+
+/// How git and ssh start the line that says why a remote did not answer.
+/// Other lines may be a hook's or the server's (`remote: ...`). Not `error: RPC
+/// failed`: it says that a transfer was cut off, which may happen to one large
+/// push every time.
+const REMOTE_FAILED: [&str; 3] = [
+    "fatal: unable to access",
+    "fatal: unable to connect",
+    "ssh: ",
+];
+
+/// Mark git's failure as [`process::Unreachable`] when it got no connection to
+/// the remote. A git that ran out of `GIT_TIMEOUT` is not marked: a clone too
+/// large for it would otherwise be tried forever.
+fn tell_unreachable(error: anyhow::Error) -> anyhow::Error {
+    let text = format!("{error:#}");
+    let unreachable = text.lines().any(|line| {
+        REMOTE_FAILED
+            .iter()
+            .filter_map(|start| line.split_once(start))
+            // The first line of git's output follows what `capture` says.
+            .any(|(before, _)| before.is_empty() || before.ends_with("): "))
+            && process::says_no_connection(line)
+    });
+    if unreachable {
+        process::Unreachable(text).into()
+    } else {
+        error
+    }
 }
 
 /// Git options that run no hook: a repository can keep its hooks in a tracked
