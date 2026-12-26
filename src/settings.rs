@@ -1496,78 +1496,83 @@ impl Settings {
         Ok(())
     }
 
-    /// Check a project against these settings' runtimes. A profile is left
-    /// for the store to check, as `effort_agents` are (see
-    /// `validate_effort`): these settings cannot read it.
+    /// Check a project: itself, and that the runtimes it names are there.
     pub fn validate_project(&self, project: &ProjectSettings) -> Result<()> {
-        let repo = &project.repo;
-        validate_repos(project)?;
-        self.validate_pr_review(project)?;
-        if project.agent.is_empty() {
-            bail!("{repo}: choose the project's agent");
-        }
-        if !project.agent.starts_with(crate::agents::PROFILE_PREFIX) {
-            self.agent(&project.agent)?;
-        }
-        if project.review.self_review == SelfReview::OtherAgent {
-            let reviewer = project
-                .review
-                .reviewer_agent
-                .as_deref()
-                .context("review.reviewer_agent is required for other_agent")?;
-            if !reviewer.starts_with(crate::agents::PROFILE_PREFIX) {
-                self.agent(reviewer)?;
+        validate_project_itself(project)?;
+        project.check_runtimes(&self.daemon.agents)
+    }
+}
+
+/// Check a project without what it refers to.
+fn validate_project_itself(project: &ProjectSettings) -> Result<()> {
+    let repo = &project.repo;
+    validate_repos(project)?;
+    project.pr_review.validate().with_context(|| repo.clone())?;
+    if project.agent.is_empty() {
+        bail!("{repo}: choose the project's agent");
+    }
+    if project.review.self_review == SelfReview::OtherAgent
+        && project.review.reviewer_agent.is_none()
+    {
+        bail!("review.reviewer_agent is required for other_agent");
+    }
+    validate_effort(project)?;
+    if let Some(jira) = &project.jira {
+        validate_jira(repo, jira)?;
+        // A Jira project may be claimed by hand only.
+        return Ok(());
+    }
+    if project.intake.labels.is_empty() && project.intake.assignee.is_none() {
+        bail!("{repo}: intake needs labels, an assignee, or both");
+    }
+    Ok(())
+}
+
+/// Check a project's effort settings: the ceiling must not sit below the
+/// default, and the modes that have no behaviour yet are refused so nobody
+/// configures a no-op.
+fn validate_effort(project: &ProjectSettings) -> Result<()> {
+    let repo = &project.repo;
+    if project.effort.max < project.effort.default {
+        bail!(
+            "{repo}: effort.max ({}) must not be below effort.default ({})",
+            project.effort.max,
+            project.effort.default
+        );
+    }
+    if (project.plan == Adaptive::Adaptive || project.review.self_review == SelfReview::Adaptive)
+        && project.effort.triage.is_none()
+    {
+        bail!("{repo}: effort.triage is required when plan or review.self is adaptive");
+    }
+    Ok(())
+}
+
+impl ProjectSettings {
+    /// Refuse a runtime the project names that is not in `runtimes`. Profiles
+    /// live in the database, which the settings cannot read: `configure`
+    /// checks those.
+    pub fn check_runtimes(&self, runtimes: &BTreeMap<String, AgentSettings>) -> Result<()> {
+        let repo = &self.repo;
+        let missing = |name: &str| {
+            !name.starts_with(crate::agents::PROFILE_PREFIX) && !runtimes.contains_key(name)
+        };
+        let reviewer = self.review.reviewer_agent.as_deref();
+        let reviewer = reviewer.filter(|_| self.review.self_review == SelfReview::OtherAgent);
+        for name in std::iter::once(self.agent.as_str()).chain(reviewer) {
+            if missing(name) {
+                bail!("no runtime '{name}'");
             }
         }
-        self.validate_effort(project)?;
-        if let Some(jira) = &project.jira {
-            validate_jira(repo, jira)?;
-            // A Jira project may be claimed by hand only.
-            return Ok(());
-        }
-        if project.intake.labels.is_empty() && project.intake.assignee.is_none() {
-            bail!("{repo}: intake needs labels, an assignee, or both");
-        }
-        Ok(())
-    }
-
-    /// Check who reviews the pull requests. Profiles live in the database:
-    /// `configure` checks those.
-    fn validate_pr_review(&self, project: &ProjectSettings) -> Result<()> {
-        let repo = &project.repo;
-        project.pr_review.validate().with_context(|| repo.clone())?;
-        for name in &project.pr_review.agents {
-            if !name.starts_with(crate::agents::PROFILE_PREFIX) && self.agent(name).is_err() {
+        for name in &self.pr_review.agents {
+            if missing(name) {
                 bail!("{repo}: pr_review names agent '{name}', which is no runtime");
             }
         }
-        Ok(())
-    }
-
-    /// Check a project's effort settings: the levels it names must exist, the
-    /// ceiling must not sit below the default, and the modes that have no
-    /// behaviour yet are refused so nobody configures a no-op.
-    fn validate_effort(&self, project: &ProjectSettings) -> Result<()> {
-        let repo = &project.repo;
-        if project.effort.max < project.effort.default {
-            bail!(
-                "{repo}: effort.max ({}) must not be below effort.default ({})",
-                project.effort.max,
-                project.effort.default
-            );
-        }
-        // Profiles live in the database, which the settings cannot read; the
-        // sign-in and account checks cover them through `effort_agents`.
-        for name in project.effort_agents() {
-            if !name.starts_with(crate::agents::PROFILE_PREFIX) && self.agent(name).is_err() {
+        for name in self.effort_agents() {
+            if missing(name) {
                 bail!("{repo}: effort names agent '{name}', which is no runtime");
             }
-        }
-        if (project.plan == Adaptive::Adaptive
-            || project.review.self_review == SelfReview::Adaptive)
-            && project.effort.triage.is_none()
-        {
-            bail!("{repo}: effort.triage is required when plan or review.self is adaptive");
         }
         Ok(())
     }

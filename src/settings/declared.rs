@@ -8,7 +8,7 @@
 
 use super::{
     AgentSettings, DaemonSettings, GuardInput, GuardOnError, Policy, ProjectSettings, Settings,
-    Sources, Span, read_yaml,
+    Sources, Span, read_yaml, validate_project_itself,
 };
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -188,12 +188,11 @@ impl Settings {
 }
 
 impl Settings {
-    /// Check what the file declares, as when the daemon ran from it: a
-    /// project may name only what the same file defines.
+    /// Check what the file declares by itself. Whether the runtimes a project
+    /// names are there is for the adoption to say: the database may hold them,
+    /// once a person removed them from the file.
     fn validate_declared(&self) -> Result<()> {
         self.declared.policy.validate()?;
-        let mut own = self.clone();
-        own.daemon.agents.clone_from(&self.declared.runtimes);
         for (name, runtime) in &self.declared.runtimes {
             Self::validate_agent(name, runtime)?;
             if let Some(file) = &runtime.instructions {
@@ -207,7 +206,7 @@ impl Settings {
             }
         }
         for project in &self.declared.projects {
-            own.validate_project(project)?;
+            validate_project_itself(project)?;
         }
         Ok(())
     }
