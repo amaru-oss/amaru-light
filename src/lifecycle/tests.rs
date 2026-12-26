@@ -1847,6 +1847,34 @@ async fn answers_a_review_on_the_pull_request_whatever_the_tracker() {
     }
 }
 
+/// The project moved to another tracker while a ticket for a pull request was
+/// open. What Amaru says about the pull request goes there, and not to the issue
+/// that has its number in the tracker.
+#[tokio::test]
+async fn a_pull_request_ticket_never_writes_to_the_tracker() {
+    let fake = Fake::new("").await;
+    let ticket = adopt_pr_on(&fake).await;
+    assert!(ticket.number_is_pr());
+    let tracker = Arc::new(crate::testing::FakeForge::default());
+    let mut svc = Services::clone(&fake.svc);
+    svc.source = tracker.clone();
+    let mut job = Job::new(&svc, ticket, None).unwrap();
+    Box::pin(job.drive()).await.unwrap();
+    job.comment_analysis("It is fine").await.unwrap();
+    let ticket = job.into_ticket();
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+
+    let there = tracker.state();
+    assert!(there.comments.is_empty(), "{:#?}", there.comments);
+    assert!(there.labels.is_empty(), "{:?}", there.labels);
+    let forge = fake.forge.state();
+    for start in ["Amaru opened ", "Amaru's analysis "] {
+        let said = |(n, body): &&(u64, String)| *n == 100 && body.starts_with(start);
+        let found = forge.comments.iter().filter(said).count();
+        assert_eq!(found, 1, "{start}: {:#?}", forge.comments);
+    }
+}
+
 /// A review that asks for a rebase, as a maintainer writes it.
 fn rebase_review() -> Feedback {
     Feedback {

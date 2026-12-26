@@ -349,8 +349,7 @@ impl Job<'_> {
             "Amaru's agent went on with its own assumptions, and left these questions for later:\n\n{}",
             open.join("\n")
         );
-        let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
-        self.svc.source.comment(&repo, number, &body).await
+        self.svc.comment(&self.ticket, &body).await
     }
 
     fn step_prompt(&self, t: &Task<'_>, spec: &AgentStep) -> Result<String> {
