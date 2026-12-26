@@ -15,6 +15,7 @@ pub mod provider;
 
 pub use github::{Refused, is_not_found};
 pub use issue::{IssueRef, Kind};
+use provider::PullRequestText;
 pub use provider::{Clients, IssueProvider};
 
 use anyhow::Result;
@@ -967,59 +968,11 @@ fn word_at_start(text: &str, token: &str) -> bool {
 /// trusted: they are not put in a prompt. `web` is the GitHub instance's
 /// address, such as `https://github.com`, which issue URLs start with.
 pub fn pr_addresses(title: &str, body: &str, repo: &str, issue: &IssueRef, web: &str) -> bool {
-    let body = body.to_lowercase();
-    let web = web.to_lowercase();
-    match issue {
-        IssueRef::GitHub(n) => closes_github(&body, &repo.to_lowercase(), *n, &web),
-        IssueRef::External { repo: from, number } => {
-            tests_external(&body, &from.to_lowercase(), *number, &web)
-        }
-        IssueRef::Jira(key) => mentions_jira(&title.to_lowercase(), &body, &key.to_lowercase()),
-    }
-}
-
-/// A GitHub issue of the pull request's own repository: a closing keyword
-/// followed by `#N`, `{repo}#N`, or the issue's URL. The same repository only,
-/// so `other/repo#N` (another repository's issue) is not accepted.
-fn closes_github(body: &str, repo: &str, n: u64, web: &str) -> bool {
-    let hash_n = format!("#{n}");
-    let repo_ref = format!("{repo}#{n}");
-    let url = format!("{web}/{repo}/issues/{n}");
-    let refs = [repo_ref.as_str(), url.as_str(), hash_n.as_str()];
-    after_closing_keywords(body)
-        .iter()
-        .any(|after| refs.iter().any(|r| ends_number(after, r)))
-}
-
-/// A `tickets_from` issue or pull request of the source repository `from`: a
-/// closing keyword or `Tests for`, followed by `{from}#N` or its URL.
-fn tests_external(body: &str, from: &str, n: u64, web: &str) -> bool {
-    let repo_ref = format!("{from}#{n}");
-    let issue_url = format!("{web}/{from}/issues/{n}");
-    let pull_url = format!("{web}/{from}/pull/{n}");
-    let refs = [repo_ref.as_str(), issue_url.as_str(), pull_url.as_str()];
-    let matches = |after: &str| refs.iter().any(|r| ends_number(after, r));
-    after_closing_keywords(body).iter().any(|a| matches(a))
-        || spans_after(body, "tests for").any(matches)
-}
-
-/// A Jira issue: the title starts with the key (`APP-1:`, `APP-1 `, `[APP-1]`),
-/// or a closing keyword is followed by the key, its Markdown link `[KEY](`, or a
-/// browse URL ending in `/browse/KEY`.
-fn mentions_jira(title: &str, body: &str, key: &str) -> bool {
-    let bare = title.trim_start();
-    let bare = bare.strip_prefix('[').unwrap_or(bare);
-    if word_at_start(bare, key) {
-        return true;
-    }
-    let md = format!("[{key}](");
-    let browse = format!("/browse/{key}");
-    after_closing_keywords(body).iter().any(|after| {
-        word_at_start(after, key)
-            || after.starts_with(&md)
-            || after.split_once(&browse).is_some_and(|(_, rest)| {
-                !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-')
-            })
+    issue.link().named_in(&PullRequestText {
+        title: &title.to_lowercase(),
+        body: &body.to_lowercase(),
+        repo: &repo.to_lowercase(),
+        web: &web.to_lowercase(),
     })
 }
 
@@ -1111,6 +1064,14 @@ mod tests {
             "org/lib-tests",
             &issue
         ));
+    }
+
+    #[test]
+    fn external_prs_match_whatever_the_case_of_the_source_repository() {
+        let repo = "Org/Lib".into();
+        let issue = IssueRef::External { repo, number: 5 };
+        let body = "Tests for org/lib#5";
+        assert!(on_dotcom("", body, "org/lib-tests", &issue));
     }
 
     #[test]

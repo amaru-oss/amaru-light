@@ -1164,3 +1164,17 @@ async fn tells_when_a_review_was_last_requested() {
     let nobody = gh.review_requested_at("org/app", 31, "bot").await.unwrap();
     assert_eq!(nobody, None);
 }
+
+#[test]
+fn searches_for_an_issues_pull_requests_the_way_its_tracker_names_it() {
+    let query = |issue| search_query("me/app", &issue);
+    let own = query(IssueRef::GitHub(5));
+    assert_eq!(own, "repo:me/app type:pr is:open 5 in:body");
+    let external = query(IssueRef::External {
+        repo: "org/lib".into(),
+        number: 7,
+    });
+    assert_eq!(external, "repo:me/app type:pr is:open 7 in:body");
+    let jira = query(IssueRef::Jira("APP-1".into()));
+    assert_eq!(jira, "repo:me/app type:pr is:open APP-1 in:title,body");
+}
