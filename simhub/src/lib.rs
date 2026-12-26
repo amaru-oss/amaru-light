@@ -320,6 +320,19 @@ impl Simhub {
         Ok(())
     }
 
+    /// Ask `login` to review pull request `number`, as a person does.
+    pub fn request_review(&self, repo: &str, number: u64, login: &str) -> Result<()> {
+        let mut state = self.hub.lock();
+        let item = state.repo_mut(repo).and_then(|r| r.item_mut(number));
+        let item = item.context("no such pull request")?;
+        let pr = item.pr.as_mut().context("not a pull request")?;
+        if !pr.requested_reviewers.iter().any(|l| l == login) {
+            pr.requested_reviewers.push(login.to_owned());
+        }
+        item.touch();
+        Ok(())
+    }
+
     /// Remove `label` from issue or pull request `number`, as a person does.
     pub fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
         let mut state = self.hub.lock();

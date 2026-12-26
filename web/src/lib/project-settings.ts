@@ -60,6 +60,7 @@ export const emptyJira = (): JiraSettings => ({
 export const noPrReview: PrReviewSettings = {
   enabled: false,
   labels: [],
+  requested_from: [],
   agents: [],
   max_rounds: 1,
   verdict: false,

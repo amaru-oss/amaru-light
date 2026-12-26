@@ -131,6 +131,9 @@ pub struct Pull {
     pub head_sha: String,
     /// When it was opened, as an RFC 3339 time.
     pub created_at: String,
+    /// The logins asked for a review that they did not give yet. Teams are
+    /// left out.
+    pub requested_reviewers: Vec<String>,
 }
 
 /// What a review says of the pull request as a whole.

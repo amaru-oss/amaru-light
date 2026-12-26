@@ -4684,6 +4684,54 @@ async fn reviews_a_labelled_pull_request_in_two_rounds() {
     check_invariants(&world);
 }
 
+/// Wait until the daemon listed the open pull requests twice more: what the
+/// first list asked for is claimed by then.
+async fn wait_for_two_polls(world: &World) {
+    let lists = |w: &World| {
+        let requests = w.hub.requests();
+        let list =
+            |r: &&String| r.starts_with("GET /repos/me/app/pulls?") && r.contains("state=open");
+        requests.iter().filter(list).count()
+    };
+    let before = lists(world);
+    let what = "two more lists of the pull requests";
+    world.until(what, |w| lists(w) >= before + 2).await;
+}
+
+/// Only a review request to the bot's account starts a review, and the review
+/// answers it: a push starts none, asking again does.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn reviews_a_pull_request_only_when_asked_to() {
+    let setup = Setup {
+        project: "pr_review: {enabled: true, requested_from: [bot]}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let pr = me_opens_a_pull_request(&world).await;
+    let ask = |world: &World, login: &str| world.hub.request_review("me/app", pr, login).unwrap();
+    ask(&world, "alice");
+    world.start();
+    wait_for_two_polls(&world).await;
+    assert!(world.tickets().await.is_empty(), "only alice was asked");
+    ask(&world, "bot");
+    world.wait_for(pr, "DONE").await;
+    assert_eq!(requested_reviewers(&world, pr), ["alice"]);
+    let files = [("feature.txt", "right\n")];
+    let push = world.hub.push("me/app", UPSTREAM_BRANCH, &files);
+    push.await.unwrap();
+    wait_for_two_polls(&world).await;
+    assert_eq!(
+        reviews_by_the_bot(&world, pr).len(),
+        1,
+        "a push asks for nothing"
+    );
+    ask(&world, "bot");
+    let twice = |w: &World| reviews_by_the_bot(w, pr).len() == 2;
+    world.until("a second review", twice).await;
+    check_invariants(&world);
+}
+
 fn system_step(id: &str, action: &str, agent: &str) -> Value {
     json!({"id": id, "name": id, "kind": "system", "action": action, "agent": agent})
 }

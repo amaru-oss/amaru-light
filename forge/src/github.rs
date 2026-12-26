@@ -223,6 +223,10 @@ fn to_pull(raw: &Value) -> Result<Pull> {
         base_ref: text(&raw["base"]["ref"]),
         head_sha: text(&raw["head"]["sha"]),
         created_at: text(&raw["created_at"]),
+        requested_reviewers: items(&raw["requested_reviewers"])
+            .iter()
+            .map(|r| text(&r["login"]))
+            .collect(),
     })
 }
 

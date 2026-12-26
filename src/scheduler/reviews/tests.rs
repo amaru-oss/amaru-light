@@ -124,6 +124,35 @@ async fn a_label_asks_for_a_review_and_again_when_it_comes_back() {
 }
 
 #[tokio::test]
+async fn a_review_request_asks_for_a_review_and_a_new_one_asks_again() {
+    let project = "pr_review: {enabled: true, requested_from: [ann]}\n";
+    let fake = Fake::with_project("", project).await;
+    fake.push_pull(300, "old.txt", "old").await;
+    fake.update_pull(300, |p| p.created_at = "2026-01-01T00:00:00Z".into());
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let request = |logins: &[&str]| {
+        let logins = logins.iter().map(|l| (*l).to_owned()).collect();
+        fake.update_pull(300, |p| p.requested_reviewers = logins);
+    };
+    request(&["bob"]);
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake), [], "someone else was asked");
+    request(&["bob", "Ann"]);
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake).len(), 1, "however old the pull request is");
+    // GitHub drops the request once the review is there.
+    request(&["bob"]);
+    settle(&scheduler).await;
+    fake.push_pull(300, "old.txt", "a push asks for nothing")
+        .await;
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake).len(), 1);
+    request(&["bob", "Ann"]);
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake).len(), 2);
+}
+
+#[tokio::test]
 async fn leaves_its_own_pull_requests_alone() {
     let project = "pr_review: {enabled: true, labels: [needs-review]}\n";
     let fake = Fake::with_daemon("", project, "bot_login: amaru-bot\n").await;

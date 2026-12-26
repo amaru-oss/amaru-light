@@ -12,11 +12,11 @@ use crate::{
 use anyhow::Result;
 
 /// Since when `project` takes every pull request people open, starting now
-/// when it did not. `None` when labels choose them: whoever sets one asks for
-/// the review of that pull request, however old it is.
+/// when it did not. `None` when labels or review requests choose them: whoever
+/// sets one asks for the review of that pull request, however old it is.
 fn since(svc: &Services, project: &ProjectSettings) -> Result<Option<String>> {
     let kept = svc.store.reviews_since(&project.repo)?;
-    let wanted = project.pr_review.enabled && project.pr_review.labels.is_empty();
+    let wanted = project.pr_review.enabled && !project.pr_review.chosen();
     let since = match (wanted, &kept) {
         (true, Some(_)) => return Ok(kept),
         (true, None) => Some(now()),
@@ -59,7 +59,9 @@ fn asks_for_review(
         && !pull.draft
         && !bot.is_some_and(|b| pull.author.eq_ignore_ascii_case(b))
         && !pull.labels.iter().any(skipped)
-        && project.pr_review.wants(&pull.labels)
+        && project
+            .pr_review
+            .wants(&pull.labels, &pull.requested_reviewers)
         && !since.is_some_and(|since| before(&pull.created_at, since))
 }
 
@@ -90,8 +92,8 @@ impl Scheduler {
 }
 
 /// Claim what of `pulls`, all the open ones, asks for a review, oldest first.
-/// One that was reviewed is held until it stops asking (its label goes, it is
-/// a draft again, or it closes): asking anew then reviews it anew.
+/// One that was reviewed is held until it stops asking (its label or the review
+/// request goes, it is a draft again, or it closes): asking anew then reviews it anew.
 fn claim_pulls(
     svc: &Services,
     project: &ProjectSettings,

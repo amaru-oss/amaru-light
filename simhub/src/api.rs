@@ -480,6 +480,9 @@ fn submit_review(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
     };
     let answer = model::comment_json(&review, "PRR");
     pr.reviews.push(review);
+    // GitHub takes a review as the answer to the request for it.
+    pr.requested_reviewers
+        .retain(|l| !l.eq_ignore_ascii_case(&req.login));
     item.touch();
     (StatusCode::OK, answer)
 }

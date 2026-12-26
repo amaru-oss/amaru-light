@@ -272,6 +272,9 @@ function PrReview({ project: p, options }: { project: Project; options: AgentOpt
       <Setting name="Only with labels" yaml="pr_review.labels">
         <Tags values={r.labels} />
       </Setting>
+      <Setting name="Only when asked to review" yaml="pr_review.requested_from">
+        <Tags values={r.requested_from} />
+      </Setting>
       <Setting name="Reviewers" yaml="pr_review.agents">
         <Tags values={r.agents.map((key) => optionLabel(options, key))} />
       </Setting>
