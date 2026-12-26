@@ -40,8 +40,10 @@ review:
 # The project's Workflows page says which workflow does it, also one of your own.
 pr_review:
   enabled: false           # on: take them automatically; off: only when claimed with --review
-  labels: [needs-review]   # only with one of these labels; empty: every one opened from now on, by anyone
-  requested_from: []       # only while a review is requested from one of these logins, e.g. [my-user]; with labels too, both are needed
+  labels: [needs-review]   # only with one of these labels; empty, with requested_from empty too: every one opened from now on, by anyone
+  # Only while a review is requested from one of these logins; with labels too, both are needed.
+  # Name the account the bot runs as: its review answers the request, so requesting it again asks for another.
+  requested_from: []       # e.g. [amaru-bot]
   agents: []               # who reviews, e.g. [profile:architecture, profile:documentation]; empty: the project's review agent
   max_rounds: 1            # a number or unlimited: each push after a review starts the next round
   verdict: false           # true: may approve or request changes instead of only commenting
