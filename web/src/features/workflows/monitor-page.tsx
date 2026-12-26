@@ -59,8 +59,10 @@ function StatusStrip({
             </button>{' '}
             · since {hm(first.created_at)}
           </>
+        ) : run.waits_for_slot ? (
+          `${slotText(run.waits_for_slot)} · ${done} of ${graph.nodes.length} steps done`
         ) : going.length ? (
-          `${run.waits_for_slot ? `${slotText(run.waits_for_slot)}, at` : 'Now:'} ${going.map((s) => name(s.node)).join(', ')} · ${done} of ${graph.nodes.length} steps done`
+          `Now: ${going.map((s) => name(s.node)).join(', ')} · ${done} of ${graph.nodes.length} steps done`
         ) : (
           `${done} of ${graph.nodes.length} steps done`
         )}

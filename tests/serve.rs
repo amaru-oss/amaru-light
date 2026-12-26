@@ -634,6 +634,37 @@ async fn a_review_round_gets_the_slot_before_a_new_ticket() {
     check_invariants(&world);
 }
 
+/// Cancelling a ticket stops its agent in the middle of a turn: the one worker
+/// slot goes to the next ticket, although the agent would never have ended.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_cancelled_ticket_stops_its_agent_and_frees_the_slot() {
+    let setup = Setup {
+        daemon: "max_parallel: 1\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    // Nobody opens the gate: only a stop ends the second turn.
+    let _gate = hold_second_implement_turn(&world);
+    world.issue_to_pull_request().await;
+    let b = world.hub.open_issue("me/app", issue("Add B", &["amaru"]));
+    let b = b.unwrap();
+    world
+        .until("B holds the slot", |w| w.turns().len() == 2)
+        .await;
+    let c = world.hub.open_issue("me/app", issue("Add C", &["amaru"]));
+    let c = c.unwrap();
+    waits_for_slot(&world, c, 0).await;
+
+    let ticket = world.wait_for(b, "IMPLEMENTING").await;
+    let path = format!("/api/tickets/{}/cancel", ticket["id"]);
+    let (status, cancelled) = call(&world, "POST", &path, &json!({})).await;
+    assert_eq!(status, 200, "{cancelled}");
+    world.wait_for(c, "AWAITING_REVIEW").await;
+    assert_eq!(world.hub.pulls("me/app").len(), 2, "none for B");
+    check_invariants(&world);
+}
+
 /// With one worker slot taken, a blocked ticket whose label a person removes
 /// waits for the slot, and nothing asks that person again meanwhile.
 #[tokio::test]

@@ -1267,8 +1267,7 @@ async fn cancelling_a_running_ticket_stops_its_job_cancelled() {
             tokio::task::yield_now().await;
         }
         crate::actions::cancel(&fake.svc, id).await.unwrap();
-        let stored = fake.svc.store.get(id).unwrap().unwrap();
-        Box::pin(scheduler.maintain(stored)).await.unwrap();
+        Box::pin(scheduler.maintain_woken()).await;
     };
     let (driven, ()) = tokio::join!(Box::pin(job.drive()), operator);
     driven.unwrap();
