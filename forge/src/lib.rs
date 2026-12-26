@@ -215,6 +215,10 @@ pub struct Feedback {
     pub body: String,
     pub path: Option<String>,
     pub line: Option<u64>,
+    /// Where a `LineComment` was written, once later commits changed the code it
+    /// is about: it has no `line` then. `None` for every other one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outdated: Option<OldLines>,
     /// GitHub's global id of the review or comment, used to react to it.
     #[serde(default)]
     pub node_id: Option<String>,
@@ -242,6 +246,37 @@ pub struct Feedback {
     /// repository. `None` for a check of another app and every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci_run: Option<u64>,
+}
+
+/// Lines of a file as they were at a commit.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct OldLines {
+    /// The line, or the last one of several.
+    pub line: u64,
+    /// The first line, when there are several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u64>,
+    pub commit: String,
+}
+
+impl Feedback {
+    /// The file and line it is on, in Markdown; `None` when it is not about a
+    /// file.
+    pub fn place(&self) -> Option<String> {
+        let path = self.path.as_deref()?;
+        Some(match (self.line, &self.outdated) {
+            (Some(line), _) => format!("`{path}:{line}`"),
+            (None, Some(old)) => {
+                let first = old.start_line.map_or_else(String::new, |n| format!("{n}-"));
+                let commit = old.commit.get(..7).unwrap_or(&old.commit);
+                format!(
+                    "`{path}:{first}{}` of commit `{commit}`, which changed since",
+                    old.line
+                )
+            }
+            (None, None) => format!("`{path}`"),
+        })
+    }
 }
 
 /// Where a CI run stands.

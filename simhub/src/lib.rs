@@ -220,14 +220,17 @@ impl Simhub {
     }
 
     /// Commit `files` on `branch` of `repo` as a person would, with a clone
-    /// and a push. Gives back the new commit.
+    /// and a push. A comment on a line of one of the files that names its commit is
+    /// outdated then. Gives back the new commit.
     pub async fn push(&self, repo: &str, branch: &str, files: &[(&str, &str)]) -> Result<String> {
         let work = self
             .hub
             .remotes
             .join(format!(".push-{}", repo.replace('/', "-")));
         let bare = self.hub.path(repo);
-        git::push_files(&work, &bare, branch, files, "A change by someone").await
+        let pushed = git::push_files(&work, &bare, branch, files, "A change by someone").await?;
+        self.hub.lock().outdate(repo, branch, files);
+        Ok(pushed)
     }
 
     /// Fork `upstream` for `owner`, as the fork button does. Gives back the

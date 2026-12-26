@@ -17,6 +17,9 @@ pub struct Comment {
     /// For a line comment: the file and line.
     pub path: Option<String>,
     pub line: Option<u64>,
+    /// For a line comment: a later push changed its file. GitHub then says only
+    /// where it was.
+    pub outdated: bool,
     /// For a reply to a line comment: the comment it answers.
     pub in_reply_to: Option<u64>,
     /// When it was written, RFC 3339; simhub sets it when it is added.
@@ -188,6 +191,18 @@ pub struct State {
 }
 
 impl State {
+    /// A push to `branch` of `repo` changed `files`.
+    pub fn outdate(&mut self, repo: &str, branch: &str, files: &[(&str, &str)]) {
+        let changed = |c: &Comment| files.iter().any(|(f, _)| c.path.as_deref() == Some(*f));
+        let items = self.repos.values_mut().flat_map(|r| &mut r.items);
+        let pulls = items.filter_map(|i| i.pr.as_mut());
+        for pr in pulls.filter(|p| p.head_repo == repo && p.head_ref == branch) {
+            for c in &mut pr.line_comments {
+                c.outdated |= c.commit.is_some() && changed(c);
+            }
+        }
+    }
+
     pub fn repo(&self, name: &str) -> Option<&Repo> {
         self.repos.get(&name.to_lowercase())
     }
@@ -306,7 +321,8 @@ pub fn comment_json(comment: &Comment, prefix: &str) -> Value {
         "state": comment.state,
         "commit_id": comment.commit,
         "path": comment.path,
-        "line": comment.line,
+        "line": comment.line.filter(|_| !comment.outdated),
+        "original_line": comment.line,
         "in_reply_to_id": comment.in_reply_to,
         "created_at": written(comment),
         "updated_at": written(comment),

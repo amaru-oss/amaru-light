@@ -2,9 +2,9 @@
 
 use super::{
     CiRun, CiStatus, Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, LineNote,
-    NewPullRequest, NewReview, NotAnIssue, Pull, PullRequest, Reaction, RefKind, Repository,
-    ResolvedRef, Rights, Selector, Submitted, Target, TicketSource, Verdict, body_closes,
-    body_dependencies, pr_addresses,
+    NewPullRequest, NewReview, NotAnIssue, OldLines, Pull, PullRequest, Reaction, RefKind,
+    Repository, ResolvedRef, Rights, Selector, Submitted, Target, TicketSource, Verdict,
+    body_closes, body_dependencies, pr_addresses,
 };
 use crate::IssueRef;
 use amaru_support::lock;
@@ -251,6 +251,7 @@ fn feedback(id: String, kind: FeedbackKind, raw: &Value) -> Feedback {
         line: raw["line"].as_u64(),
         node_id: raw["node_id"].as_str().map(str::to_owned),
         thread_node_id: None,
+        outdated: None,
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
@@ -272,11 +273,25 @@ fn line_feedback(thread_id: Option<&str>, resolved: bool, c: &Value) -> Feedback
         line: c["line"].as_u64(),
         node_id: c["id"].as_str().map(str::to_owned),
         thread_node_id: thread_id.map(str::to_owned),
+        outdated: old_lines(c),
         thread_root: None,
         thread_resolved: resolved,
         on_pr: None,
         ci_run: None,
     }
+}
+
+/// Where the line comment `c` was written, when GitHub says that its lines
+/// changed since: it gives no `line` then.
+fn old_lines(c: &Value) -> Option<OldLines> {
+    if !c["line"].is_null() {
+        return None;
+    }
+    Some(OldLines {
+        line: c["originalLine"].as_u64()?,
+        start_line: c["originalStartLine"].as_u64(),
+        commit: text(&c["originalCommit"]["oid"]),
+    })
 }
 
 /// An author login as the REST API spells it. GraphQL names a bot `name`
@@ -311,7 +326,8 @@ const THREAD_COMMENTS_QUERY: &str = "query($thread: ID!, $after: String) \
 /// `[bot]` suffix.
 const COMMENTS_PAGE: &str = " fragment page on PullRequestReviewCommentConnection \
     { pageInfo { hasNextPage endCursor } \
-    nodes { databaseId id body path line state author { __typename login } } }";
+    nodes { databaseId id body path line originalLine originalStartLine originalCommit { oid } \
+    state author { __typename login } } }";
 
 /// Where the page after `connection`, a page of a GraphQL list, starts, or
 /// `None` when it is the last one.
@@ -1261,6 +1277,7 @@ fn check_feedback(sha: &str, r: &Value) -> Feedback {
         line: None,
         node_id: None,
         thread_node_id: None,
+        outdated: None,
         thread_root: None,
         thread_resolved: false,
         on_pr: None,

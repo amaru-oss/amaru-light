@@ -1127,6 +1127,7 @@ fn feedback(id: &str) -> crate::forge::Feedback {
         line: Some(1),
         node_id: Some(format!("node-{id}")),
         thread_node_id: Some(format!("PRRT-{id}")),
+        outdated: None,
         thread_root: None,
         thread_resolved: false,
         on_pr: None,

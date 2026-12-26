@@ -141,11 +141,7 @@ fn describe(feedback: &[Feedback], unanswered: &[String]) -> String {
     feedback
         .iter()
         .map(|f| {
-            let place = match (&f.path, f.line) {
-                (Some(path), Some(line)) => format!(" on {path}:{line}"),
-                (Some(path), None) => format!(" on {path}"),
-                _ => String::new(),
-            };
+            let place = f.place().map_or_else(String::new, |p| format!(" on {p}"));
             let again = if unanswered.contains(&f.id) {
                 // "an earlier round", not "the last round": when a person
                 // resolves a skipped comment's thread and later reopens it, the
@@ -265,6 +261,7 @@ fn conflict(ticket: &Ticket, project_base: &str, pr: &PullRequest) -> Option<Fee
         line: None,
         node_id: None,
         thread_node_id: None,
+        outdated: None,
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
@@ -1286,6 +1283,7 @@ mod tests {
             line: None,
             node_id: None,
             thread_node_id: None,
+            outdated: None,
             thread_root: None,
             thread_resolved: false,
             on_pr: None,

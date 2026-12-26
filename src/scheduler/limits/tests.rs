@@ -26,6 +26,7 @@ fn feedback() -> Feedback {
         line: Some(1),
         node_id: Some("node-line-7".into()),
         thread_node_id: Some("PRRT-line-7".into()),
+        outdated: None,
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
