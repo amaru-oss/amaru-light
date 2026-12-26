@@ -33,6 +33,7 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(TICKET_DATA),
     Step::OpenItemIndex,
     Step::Sql(ASSIGNMENT),
+    Step::Sql(NOTIFICATIONS),
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -345,6 +346,34 @@ SELECT repo, CASE WHEN reviews THEN 'pull_request' ELSE 'issue' END, label,
        ROW_NUMBER() OVER (ORDER BY analyzes DESC, label), workflow_id, 1
 FROM kinds ORDER BY analyzes DESC, label;
 DROP TABLE label_mappings;
+";
+
+/// What a person needs to know (`src/notify.rs`): at most one unresolved row for
+/// each subject. No foreign keys: a notification outlives a deleted cron job.
+const NOTIFICATIONS: &str = "
+CREATE TABLE notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject TEXT NOT NULL,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    ticket_id INTEGER,
+    run_id INTEGER,
+    step_id INTEGER,
+    cron_job_id INTEGER,
+    repo TEXT,
+    count INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    read_at TEXT,
+    resolved_at TEXT
+);
+CREATE UNIQUE INDEX notifications_unresolved ON notifications (subject)
+    WHERE resolved_at IS NULL;
+CREATE INDEX notifications_subject ON notifications (subject, id);
+CREATE INDEX notifications_unread ON notifications (id) WHERE read_at IS NULL;
 ";
 
 /// Bring the schema up to date.

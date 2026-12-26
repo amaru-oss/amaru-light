@@ -23,7 +23,7 @@ fn latest_run(svc: &Services, ticket: i64) -> Result<Option<Run>> {
 fn stopped_for_request(svc: &Services, ticket: &Ticket, run: &Run) -> Result<bool> {
     let requests = svc.store.interventions(None, Some(run.id), false)?;
     let reason = ticket.reason.as_deref();
-    Ok(requests.iter().any(|i| reason == Some(&human::reason(i))))
+    Ok(requests.iter().any(|i| reason == Some(&i.reason())))
 }
 
 /// The state the ticket's latest run says the ticket is in; none when it says

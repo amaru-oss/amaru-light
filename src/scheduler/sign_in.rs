@@ -6,13 +6,28 @@
 //! issue is claimed for the projects whose default it is, and no ticket that
 //! uses it is started.
 
-use super::{Scheduler, log};
+use super::{Scheduler, log, log_err};
 use crate::{settings::ProjectSettings, ticket::Ticket};
 use std::collections::BTreeSet;
 
 impl Scheduler {
     /// Check the sign-in of every agent a project or an unfinished ticket uses.
     pub(super) async fn check_agents(&self) {
+        let (names, all) = self.used_agents();
+        for name in &names {
+            self.check_agent(name).await;
+        }
+        if all {
+            log_err(
+                self.resolve_sign_ins(&names),
+                "cannot resolve the sign-in alerts",
+            );
+        }
+    }
+
+    /// The agents a project or an unfinished ticket uses, and whether these are
+    /// all of them: the tickets could be read.
+    fn used_agents(&self) -> (BTreeSet<String>, bool) {
         let settings = &self.svc().settings;
         let reviewers = settings
             .projects
@@ -25,6 +40,7 @@ impl Scheduler {
             .flat_map(|p| self.agents_of(p, None))
             .chain(reviewers)
             .collect();
+        let mut all = true;
         // Without the tickets, the projects' agents are still checked; the
         // poll that follows reads the tickets again and reports the error.
         match self.svc().store.unfinished() {
@@ -35,11 +51,12 @@ impl Scheduler {
                     }
                 }
             }
-            Err(e) => log(&format!("cannot read the unfinished tickets: {e:#}")),
+            Err(e) => {
+                all = false;
+                log(&format!("cannot read the unfinished tickets: {e:#}"));
+            }
         }
-        for name in names {
-            self.check_agent(&name).await;
-        }
+        (names, all)
     }
 
     /// Check one agent again; true when it can take work.
@@ -118,16 +135,31 @@ impl Scheduler {
             .all(|name| self.svc().sign_ins.ready(name))
     }
 
-    /// Check the agents of a ticket again, after a failed run.
-    pub(super) async fn still_signed_in(&self, ticket: &Ticket) -> bool {
+    /// Check the agents of a ticket again, after a failed run: the first that
+    /// cannot take work.
+    pub(super) async fn signed_out(&self, ticket: &Ticket) -> Option<String> {
         let svc = self.svc();
-        let Some(project) = svc.settings.project(&ticket.repo) else {
-            return true;
-        };
-        let mut ready = true;
+        let project = svc.settings.project(&ticket.repo)?;
+        let mut out = None;
         for name in self.agents_of(project, Some(ticket)) {
-            ready &= self.check_agent(&name).await;
+            if !self.check_agent(&name).await {
+                out.get_or_insert(name);
+            }
         }
-        ready
+        out
+    }
+
+    /// Resolve the alerts of agents that are signed in, or that nothing uses any
+    /// more: `used` are the ones just checked. A turn records its agent as signed
+    /// out before it alerts, so the readiness read here is never older than the
+    /// alert.
+    fn resolve_sign_ins(&self, used: &BTreeSet<String>) -> anyhow::Result<()> {
+        let svc = self.svc();
+        for agent in svc.store.sign_in_alerts()? {
+            if !used.contains(&agent) || svc.sign_ins.ready(&agent) {
+                svc.store.resolve_sign_in(&agent)?;
+            }
+        }
+        Ok(())
     }
 }

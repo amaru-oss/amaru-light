@@ -79,6 +79,8 @@ pub enum Notice {
     Install {
         runtime: String,
     },
+    /// The notifications, or which of them were read.
+    Notifications,
     /// Worktrees were deleted.
     Worktrees,
     /// Anything may have changed: read everything again.

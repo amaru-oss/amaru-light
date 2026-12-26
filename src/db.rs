@@ -18,6 +18,7 @@ mod cron;
 mod mcp;
 mod migrate;
 mod notices;
+mod notifications;
 mod page;
 mod workflows;
 
@@ -26,6 +27,7 @@ pub use costs::{
     CostBreakdown, CostSummary, ProfileBreakdown, RecordCost, SessionCost, SessionTotals,
 };
 pub use cron::{CronJob, CronJobSpec, CronLog, CronLogSummary};
+pub use notifications::{Notification, NotificationFilter};
 pub use page::{ProjectEvent, SortBy, TicketQuery};
 pub use workflows::{Finish, RunQuery};
 
@@ -383,13 +385,15 @@ fn cancel_unsettled_duplicates(c: &Connection, repo: &str, kind: &str) -> Result
     migrate::cancel_shadowed(c, &find, params![repo, kind])
 }
 
+/// Add an event only, for the migrations: they run before the tables of later
+/// ones exist. Everything else uses [`record_event`].
 fn insert_event(
     c: &Connection,
     ticket: i64,
     run: Option<(i64, Option<i64>)>,
     kind: &str,
     payload: &Value,
-) -> Result<()> {
+) -> Result<i64> {
     let payload = serde_json::to_string(payload)?;
     let (run, step) = run.unzip();
     c.execute(
@@ -397,7 +401,13 @@ fn insert_event(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![ticket, now(), kind, payload, run, step.flatten()],
     )?;
-    Ok(())
+    Ok(c.last_insert_rowid())
+}
+
+/// Add an event and the notification it makes, if any. For a transaction.
+fn record_event(c: &Connection, ticket: i64, note: &Note<'_>) -> Result<()> {
+    let id = insert_event(c, ticket, note.run, note.kind, note.payload)?;
+    notifications::event_recorded(c, id, ticket, note)
 }
 
 fn find_tool_event(
@@ -447,6 +457,7 @@ impl Store {
         };
         store.seed_roles()?;
         store.seed_workflows()?;
+        store.seed_notifications()?;
         store.teller = notices::Teller::new(store.conn.get_mut())?;
         Ok(store)
     }
@@ -460,7 +471,8 @@ impl Store {
 
     /// Run `f` in one transaction: all it writes is kept, or none when it
     /// fails. Inside [`Store::together`], or another write, it joins that one,
-    /// and only what `f` itself wrote is undone when it fails.
+    /// and only what `f` itself wrote is undone when it fails. Before the
+    /// transaction ends, the alerts of the tickets it wrote are brought in step.
     fn write<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.with(|c| {
             if !c.is_autocommit() {
@@ -470,6 +482,7 @@ impl Store {
             // the CLI writes from a process of its own.
             let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
             let out = f(&tx)?;
+            notifications::settle_written(&tx, &self.teller)?;
             tx.commit()?;
             Ok(out)
         })
@@ -541,7 +554,7 @@ impl Store {
             }
             ticket.id = tx.last_insert_rowid();
             write_ticket(tx, ticket)?;
-            insert_event(tx, ticket.id, None, "CLAIMED", claimed)?;
+            record_event(tx, ticket.id, &Note::of("CLAIMED", claimed))?;
             ticket.version += 1;
             Ok(true)
         })
@@ -712,7 +725,7 @@ impl Store {
         let out = self.write(|c| {
             write_ticket(c, ticket)?;
             if let Some(n) = note {
-                insert_event(c, ticket.id, n.run, n.kind, n.payload)?;
+                record_event(c, ticket.id, n)?;
             }
             also(ticket)
         })?;
@@ -1048,7 +1061,7 @@ impl Store {
     }
 
     pub fn event(&self, ticket: i64, kind: &str, payload: &Value) -> Result<()> {
-        self.with(|c| insert_event(c, ticket, None, kind, payload))
+        self.write(|c| record_event(c, ticket, &Note::of(kind, payload)))
     }
 
     /// Merge `extra` into the `AGENT_TOOL` event that matches `tool_use_id`,

@@ -379,11 +379,11 @@ impl Scheduler {
         }
         // An agent signed out mid-run is not the ticket's fault: do not count
         // the error, and start the ticket again once the agent is signed in.
-        if !Box::pin(self.still_signed_in(job.ticket())).await {
+        if let Some(agent) = Box::pin(self.signed_out(job.ticket())).await {
             self.svc().store.event(
                 id,
                 "WAITING_FOR_SIGN_IN",
-                &json!({ "error": format!("{error:#}") }),
+                &json!({ "agent": agent, "error": format!("{error:#}") }),
             )?;
             return Err(error.context("the agent is not signed in; the ticket waits for it"));
         }

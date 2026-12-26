@@ -3,6 +3,7 @@ use crate::{
     changes::Notice,
     forge::{Feedback, FeedbackKind},
     lifecycle::BLOCKED_LABEL,
+    notify::Kind as Told,
     testing::{Fake, told},
     ticket::{Kind, State},
 };
@@ -46,6 +47,14 @@ pub(super) fn states(fake: &Fake) -> Vec<(u64, State)> {
         .collect();
     all.sort_unstable_by_key(|(n, _)| *n);
     all
+}
+
+/// Every notification's kind and whether it is open, oldest first.
+fn notified(fake: &Fake) -> Vec<(Told, bool)> {
+    let filter = crate::db::NotificationFilter::All;
+    let all = fake.svc.store.notifications(filter, None, 100).unwrap();
+    let rows = all.iter().rev();
+    rows.map(|n| (n.kind, n.resolved_at.is_none())).collect()
 }
 
 #[tokio::test]
@@ -569,9 +578,13 @@ async fn signing_out_during_a_turn_does_not_count_as_an_error() {
         "{kinds:?}"
     );
     assert!(!kinds.contains(&"ERROR".to_owned()), "{kinds:?}");
+    // One alert for the agent, until it is signed in.
+    assert_eq!(notified(&fake), [(Told::SignIn, true)]);
     sign_out(&fake, false);
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let expected = [(Told::SignIn, false), (Told::Review, true)];
+    assert_eq!(notified(&fake), expected);
 }
 
 #[tokio::test]
@@ -734,11 +747,13 @@ async fn retries_a_failing_agent_before_blocking() {
     for _ in 0..4 {
         settle(&scheduler).await;
         assert_eq!(states(&fake), [(1, State::Implementing)]);
+        assert_eq!(notified(&fake), [], "it is tried again");
     }
     settle(&scheduler).await;
     assert_eq!(states(&fake), [(1, State::Blocked)]);
     let ticket = open(&fake, 1).unwrap();
     assert!(ticket.reason.unwrap().contains("API overloaded"));
+    assert_eq!(notified(&fake), [(Told::Blocked, true)]);
 }
 
 #[tokio::test]

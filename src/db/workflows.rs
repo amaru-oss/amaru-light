@@ -30,14 +30,14 @@ fn parse<T: DeserializeOwned>(text: &str, what: &str) -> Result<T> {
     serde_json::from_str(text).with_context(|| format!("corrupt {what}"))
 }
 
-fn name<T: Serialize>(value: T) -> Result<String> {
+pub(super) fn name<T: Serialize>(value: T) -> Result<String> {
     match serde_json::to_value(value)? {
         Value::String(s) => Ok(s),
         other => Err(anyhow!("not a name: {other}")),
     }
 }
 
-fn from_name<T: DeserializeOwned>(text: &str) -> Result<T> {
+pub(super) fn from_name<T: DeserializeOwned>(text: &str) -> Result<T> {
     serde_json::from_value(Value::String(text.to_owned()))
         .with_context(|| format!("corrupt value {text}"))
 }
@@ -1020,7 +1020,8 @@ impl Store {
         kind: &str,
         payload: &Value,
     ) -> Result<()> {
-        self.with(|c| super::insert_event(c, ticket, Some((run, step)), kind, payload))
+        let run = Some((run, step));
+        self.write(|c| super::record_event(c, ticket, &super::Note { run, kind, payload }))
     }
 }
 
@@ -1070,6 +1071,15 @@ fn intervention_of(
     Ok(i)
 }
 
+/// The open requests of a ticket, newest first.
+pub(super) fn open_requests(c: &Connection, ticket: i64) -> Result<Vec<Intervention>> {
+    let sql =
+        format!("{INTERVENTION} WHERE r.ticket_id = ?1 AND i.status = 'open' ORDER BY i.id DESC");
+    let mut stmt = c.prepare(&sql)?;
+    let rows = stmt.query_map([ticket], intervention_row)?;
+    rows.map(|row| intervention_of(row?)).collect()
+}
+
 // Interventions.
 impl Store {
     /// Ask a person; the step waits for them.
@@ -1080,7 +1090,7 @@ impl Store {
         kind: InterventionKind,
         request: &Value,
     ) -> Result<i64> {
-        self.with(|c| {
+        self.write(|c| {
             c.execute(
                 "INSERT INTO interventions (run_id, step_id, kind, request, status, created_at)
                  VALUES (?1, ?2, ?3, ?4, 'open', ?5)",
@@ -1120,7 +1130,7 @@ impl Store {
 
     /// Record an answer; false when the intervention is not open anymore.
     pub fn answer_intervention(&self, id: i64, response: &Value, by: &str) -> Result<bool> {
-        self.with(|c| {
+        self.write(|c| {
             let changed = c.execute(
                 "UPDATE interventions SET status = 'answered', response = ?2, responded_by = ?3,
                  responded_at = ?4 WHERE id = ?1 AND status = 'open'",
