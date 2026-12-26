@@ -96,7 +96,8 @@ pub enum Config {
     Mcp,
     Workflows,
     Secrets,
-    /// The policy, the setup, or the settings as a whole after a reload.
+    /// The policy, the setup, a usage limit, or the settings as a whole after a
+    /// reload.
     Settings,
 }
 

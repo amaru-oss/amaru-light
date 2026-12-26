@@ -1,7 +1,8 @@
 //! What each write of the store tells the pages.
 
 use super::*;
-use crate::{changes::Reader, ticket::Origin};
+use crate::{changes::Reader, db::UsageLimit, ticket::Origin};
+use chrono::Utc;
 use futures_util::FutureExt;
 use serde_json::json;
 use std::time::Duration;
@@ -122,6 +123,29 @@ async fn tells_of_costs_cron_jobs_and_settings_by_kind() {
     store.complete_setup("skipped").unwrap();
     let what = Config::Settings;
     assert_eq!(told(&mut reader).await, [Notice::Config { what }]);
+}
+
+/// Clearing a limit deletes its row, so there is no key left to read.
+#[tokio::test]
+async fn tells_of_a_usage_limit_when_it_is_hit_and_when_it_is_cleared() {
+    let (_dir, store) = store();
+    let mut reader = store.changes().read(None);
+    let limit = UsageLimit {
+        account: "claude".into(),
+        name: "Claude".into(),
+        message: "You've hit your limit".into(),
+        hit_at: Utc::now(),
+        resets_at: None,
+        until: Utc::now(),
+    };
+    let what = Config::Settings;
+    store.save_usage_limit(&limit).unwrap();
+    assert_eq!(told(&mut reader).await, [Notice::Config { what }], "hit");
+    assert!(store.clear_usage_limit("claude").unwrap());
+    let cleared = told(&mut reader).await;
+    assert_eq!(cleared, [Notice::Config { what }], "cleared");
+    assert!(!store.clear_usage_limit("claude").unwrap());
+    assert_eq!(told(&mut reader).await, [], "there was none to clear");
 }
 
 /// The command line opens the same database from another process.

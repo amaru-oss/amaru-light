@@ -161,11 +161,12 @@ fn run(c: &Connection, table: &str, row: i64) -> Result<Vec<Notice>> {
     Ok(run.into_iter().chain(step).collect())
 }
 
-/// The policy and the setup; the scheduler keeps notes of its own there too.
+/// The policy, the setup and the usage limits; the scheduler keeps notes of its
+/// own there too. A row that is gone was a usage limit: nothing else is deleted.
 fn setting(c: &Connection, row: i64) -> Result<Option<Notice>> {
     let sql = "SELECT key FROM settings WHERE rowid = ?1";
     let key: Option<String> = c.query_row(sql, [row], |r| r.get(0)).optional()?;
-    let shown = key.is_some_and(|k| super::config::on_page(&k));
+    let shown = key.is_none_or(|k| super::config::on_page(&k));
     Ok(shown.then_some(Notice::Config {
         what: Config::Settings,
     }))
