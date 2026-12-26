@@ -121,6 +121,13 @@ impl Services {
         }
     }
 
+    /// Comment on what `ticket` works on.
+    pub(crate) async fn comment(&self, ticket: &Ticket, body: &str) -> Result<()> {
+        self.items(ticket)
+            .comment(&ticket.repo, ticket.number, body)
+            .await
+    }
+
     /// Push a ticket id for immediate `maintain()` and wake the scheduler.
     pub fn queue_wake(&self, id: i64) {
         crate::scheduler::lock(&self.wake_ids).push(id);
@@ -1025,9 +1032,7 @@ async fn comment_blocked(
             "The reason holds a secret of this installation, so it is on Amaru's web page only.";
         body = block_comment(project, ticket, reason, labelled, answer);
     }
-    svc.items(ticket)
-        .comment(&ticket.repo, ticket.number, body.trim_end())
-        .await
+    svc.comment(ticket, body.trim_end()).await
 }
 
 /// The comment a blocked ticket posts: the reason, how to let it continue, and

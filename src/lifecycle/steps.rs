@@ -59,7 +59,7 @@ impl Job<'_> {
         }
         self.start_mapped(&issue.labels)?;
         try_label(self.svc, &mut self.ticket, WORKING_LABEL).await;
-        self.announce_issue(&repo, number).await?;
+        self.announce_issue().await?;
         Ok(State::Preparing)
     }
 
@@ -71,14 +71,14 @@ impl Job<'_> {
         Some(State::Waiting)
     }
 
-    async fn announce_issue(&self, repo: &str, number: u64) -> Result<()> {
+    async fn announce_issue(&self) -> Result<()> {
         let branch = self.ticket.branch.clone().unwrap_or_default();
         let note = if self.ticket.goal() == Goal::Analyze {
             format!("{}.", notice::ANALYZING)
         } else {
             format!("{} on branch `{branch}`.", notice::WORKING)
         };
-        self.svc.source.comment(repo, number, &note).await
+        self.svc.comment(&self.ticket, &note).await
     }
 
     /// An open pull request for the issue, found the way its kind is
@@ -1104,8 +1104,7 @@ impl Job<'_> {
         self.ticket.flaky_checks.clear();
         if !known {
             let note = format!("Amaru opened {} for this issue.", pr.url);
-            let (repo, number) = (&self.ticket.repo, self.ticket.number);
-            self.svc.source.comment(repo, number, &note).await?;
+            self.svc.comment(&self.ticket, &note).await?;
         }
         self.wake_dependents();
         Ok(StepEnd::Published(pr.number))

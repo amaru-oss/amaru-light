@@ -192,8 +192,7 @@ impl Job<'_> {
              default effort ({level}), which is safe: the work still runs through the project's \
              checks and review."
         );
-        let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
-        self.svc.source.comment(&repo, number, &body).await
+        self.svc.comment(&self.ticket, &body).await
     }
 
     /// Run the planner turn, save its plan and surface its essential
