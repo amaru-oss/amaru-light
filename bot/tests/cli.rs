@@ -543,7 +543,16 @@ fn check_new_bot(fake: &Fake, kind: &str) {
         let text = std::fs::read_to_string(folder.join(file)).unwrap();
         assert!(!text.contains("{{"), "{file}: {text}");
     }
-    // As the image's entrypoint stores them, with the state in the test's folder.
+    check_settings(fake, &name, kind == "bare");
+    let containerfile = std::fs::read_to_string(folder.join("Containerfile")).unwrap();
+    assert!(containerfile.contains("ARG BASE_IMAGE=ghcr.io/amaru-oss/amaru-light:"));
+    assert!(!containerfile.contains(":nightly") && containerfile.contains("\nEXPOSE 8765\n"));
+}
+
+/// Stores the settings of the new bot `name` as the image's entrypoint does,
+/// with the state in the test's folder.
+fn check_settings(fake: &Fake, name: &str, bare: bool) {
+    let folder = fake.path(name);
     let daemon = fake.path(&format!("{name}-daemon.yaml"));
     std::fs::write(&daemon, format!("state_dir: {name}-state\n")).unwrap();
     let documents = ["amaru-config.yaml", "project.yaml"]
@@ -562,10 +571,7 @@ fn check_new_bot(fake: &Fake, kind: &str) {
     assert_eq!(project.repo, "acme/widget");
     assert_eq!(project.fork.as_deref(), Some("acme-bot/widget"));
     assert_eq!(project.review.reviewers, ["acme"]);
-    assert_eq!(project.checks.is_empty(), kind == "bare");
-    let containerfile = std::fs::read_to_string(folder.join("Containerfile")).unwrap();
-    assert!(containerfile.contains("ARG BASE_IMAGE=ghcr.io/amaru-oss/amaru-light:"));
-    assert!(!containerfile.contains(":nightly") && containerfile.contains("\nEXPOSE 8765\n"));
+    assert_eq!(project.checks.is_empty(), bare);
 }
 
 #[test]

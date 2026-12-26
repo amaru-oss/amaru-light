@@ -99,39 +99,42 @@ async fn a_dry_run_lists_the_changes_and_keeps_none() {
     assert_eq!(store.policy().unwrap().max_parallel, Some(4));
 }
 
+/// Documents that do not apply, and what the error names.
+const REFUSED: [(&str, &str); 7] = [
+    (
+        "policy: {max_parallel: 1}\nprojects: [{repo: me/x, agent: ghost, intake: {labels: [a]}}]\n",
+        "ghost",
+    ),
+    ("policy: {max_parallel: 9}\n", "max_parallel"),
+    (
+        "policy: {max_parallel: 1}\nprojects: [{repo: me/x, agent: claude}]\n",
+        "intake",
+    ),
+    (
+        "runtimes: {Bad Name: {driver: claude, command: c}}\n",
+        "runtime name",
+    ),
+    (
+        "profiles: {x: {name: X, role: nobody, runtime: claude}}\n",
+        "role nobody",
+    ),
+    (
+        "profiles: {x: {name: X, role: code-reviewer, runtime: claude, account: work}}\n",
+        "account work",
+    ),
+    (
+        "projects: [{repo: me/x, agent: claude, own_accounts_only: true, intake: {labels: [a]}}]\n",
+        "takes only accounts",
+    ),
+];
+
 #[tokio::test]
 async fn an_apply_keeps_all_or_nothing_and_deletes_nothing() {
     let fake = furnished().await;
     let store = &fake.svc.store;
     let before = export(store).unwrap();
     let dir = fake.dir.path();
-    for (text, why) in [
-        (
-            "policy: {max_parallel: 1}\nprojects: [{repo: me/x, agent: ghost, intake: {labels: [a]}}]\n",
-            "ghost",
-        ),
-        ("policy: {max_parallel: 9}\n", "max_parallel"),
-        (
-            "policy: {max_parallel: 1}\nprojects: [{repo: me/x, agent: claude}]\n",
-            "intake",
-        ),
-        (
-            "runtimes: {Bad Name: {driver: claude, command: c}}\n",
-            "runtime name",
-        ),
-        (
-            "profiles: {x: {name: X, role: nobody, runtime: claude}}\n",
-            "role nobody",
-        ),
-        (
-            "profiles: {x: {name: X, role: code-reviewer, runtime: claude, account: work}}\n",
-            "account work",
-        ),
-        (
-            "projects: [{repo: me/x, agent: claude, own_accounts_only: true, intake: {labels: [a]}}]\n",
-            "takes only accounts",
-        ),
-    ] {
+    for (text, why) in REFUSED {
         let error = apply(&fake.svc, &[document(dir, text).unwrap()], false).unwrap_err();
         assert!(format!("{error:#}").contains(why), "{why}: {error:#}");
         assert_eq!(export(store).unwrap(), before, "{why}");

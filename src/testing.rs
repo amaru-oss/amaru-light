@@ -1131,6 +1131,17 @@ async fn seed(root: &Path) -> PathBuf {
     seed
 }
 
+/// A new database that took what the daemon file `config` declares, and the
+/// settings in effect.
+fn adopted(config: &Path) -> (Store, Settings) {
+    let mut file = Settings::load(config).unwrap();
+    let store = Store::open(&file.state_dir().join("amaru.db")).unwrap();
+    crate::configure::adopt(&store, &mut file).unwrap();
+    assert_eq!(file.sources.problems, Vec::<String>::new());
+    let settings = file.compose(&store.stored().unwrap());
+    (store, settings)
+}
+
 fn write_settings(root: &Path, check: &str, extra: &str, guard: &str) -> PathBuf {
     let agent = root.join("agent/claude");
     std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
@@ -1241,11 +1252,7 @@ impl Fake {
         write_guard(&dir.path().join("guard"));
         let guard = guard.replace("{root}", &dir.path().display().to_string());
         let config = write_settings(dir.path(), check, extra, &guard);
-        let mut file = Settings::load(&config).unwrap();
-        let store = Store::open(&file.state_dir().join("amaru.db")).unwrap();
-        crate::configure::adopt(&store, &mut file).unwrap();
-        assert_eq!(file.sources.problems, Vec::<String>::new());
-        let settings = file.compose(&store.stored().unwrap());
+        let (store, settings) = adopted(&config);
         let forge = Arc::new(FakeForge::default());
         forge.state().remotes = Some(dir.path().join("remotes"));
         let url_base = format!("file://{}/remotes/", dir.path().display());

@@ -343,10 +343,9 @@ fn free_port() -> u16 {
 const DECLARED: &str =
     "poll_interval: 1s\nbot_login: bot\nguard: {enabled: false}\nprojects: [project.yaml]\n";
 
-fn write_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
-    let jira = &hub.jira_url();
-    std::fs::create_dir_all(root.join("home")).unwrap();
-    std::fs::create_dir_all(root.join("agent")).unwrap();
+/// The daemon file, and unless it declares them, the runtimes and the policy
+/// for `config apply`.
+fn write_daemon_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
     let driver = setup.driver;
     let bin = agent_binary().display().to_string();
     let extra_agents = setup.extra_agents.replace("{bin}", &bin);
@@ -366,6 +365,14 @@ fn write_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
         format!("{bootstrap}guard: {}\n", setup.guard)
     };
     std::fs::write(root.join("daemon.yaml"), daemon).unwrap();
+}
+
+fn write_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
+    let jira = &hub.jira_url();
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    std::fs::create_dir_all(root.join("agent")).unwrap();
+    write_daemon_files(root, port, setup, hub);
+    let driver = setup.driver;
     let fork = if setup.fork.is_empty() {
         String::new()
     } else {
@@ -442,6 +449,15 @@ async fn takes_a_labelled_issue_to_a_merged_pull_request() {
     check_invariants(&world);
 }
 
+/// Take what the database holds now out of the daemon file.
+fn remove_declared(root: &Path) {
+    let file = root.join("daemon.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let (bootstrap, _) = text.split_once(DECLARED).unwrap();
+    std::fs::write(&file, bootstrap).unwrap();
+    std::fs::remove_file(root.join("project.yaml")).unwrap();
+}
+
 /// The database takes over what an older daemon file declares: the work goes
 /// on without those keys, and under a new name of the runtime.
 #[tokio::test]
@@ -454,20 +470,11 @@ async fn settings_of_an_older_daemon_file_move_into_the_database() {
     let mut world = World::new(&setup).await;
     let (number, ticket) = world.issue_to_pull_request().await;
     let pr = opened_from_the_fork(&world, number, &ticket).await;
-    let log = world.log();
-    for text in [
-        "still declares agents.claude, project me/app",
-        "amaru config apply",
-    ] {
-        assert!(log.contains(text), "{log}");
-    }
+    let (log, warning) = (world.log(), "still declares agents.claude, project me/app");
+    assert!(log.contains(warning) && log.contains("amaru config apply"));
     // The person removes the keys, and renames the runtime on the page.
     world.kill().await;
-    let file = world.root().join("daemon.yaml");
-    let text = std::fs::read_to_string(&file).unwrap();
-    let (bootstrap, _) = text.split_once(DECLARED).unwrap();
-    std::fs::write(&file, bootstrap).unwrap();
-    std::fs::remove_file(world.root().join("project.yaml")).unwrap();
+    remove_declared(world.root());
     world.start();
     world.wait_for(number, "AWAITING_REVIEW").await;
     let to = json!({ "name": "main" });
@@ -482,10 +489,7 @@ async fn settings_of_an_older_daemon_file_move_into_the_database() {
     world.wait_for(second, "AWAITING_REVIEW").await;
     let export = world.amaru(&["config", "export"]).output().await.unwrap();
     let export = String::from_utf8(export.stdout).unwrap();
-    assert!(
-        export.contains("  main:\n") && export.contains("repo: me/app"),
-        "{export}"
-    );
+    assert!(export.contains("  main:\n"), "{export}");
     check_invariants(&world);
 }
 

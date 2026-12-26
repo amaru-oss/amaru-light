@@ -16,7 +16,9 @@ use crate::{
     db::AgentScope,
     lifecycle::Services,
     scheduler::log,
-    settings::{AgentSettings, DriverKind, EndpointSettings, Policy, ProjectSettings, SelfReview},
+    settings::{
+        AgentSettings, DriverKind, EndpointSettings, Policy, ProjectSettings, SelfReview, Settings,
+    },
     ticket::Ticket,
 };
 use anyhow::{Result, bail};
@@ -89,18 +91,7 @@ impl RuntimeSpec {
             "" => self.driver.cli().name.to_owned(),
             given => given.to_owned(),
         };
-        let bare = AgentSettings::bare(self.driver, &command);
-        let mut runtime = match stored {
-            Some(s) if s.driver == self.driver => s.clone(),
-            Some(s) => AgentSettings {
-                env: s.env.clone(),
-                setup: s.setup.clone(),
-                endpoint: s.endpoint.clone(),
-                instructions: s.instructions.clone(),
-                ..bare
-            },
-            None => bare,
-        };
+        let mut runtime = kept(self.driver, stored);
         runtime.command = command;
         runtime.args = non_blank(self.args);
         if let Some(env) = self.env {
@@ -124,6 +115,23 @@ impl RuntimeSpec {
             runtime.instructions = instructions.filter(|id| !id.trim().is_empty());
         }
         runtime
+    }
+}
+
+/// What a runtime of `driver` keeps of `stored`, the runtime it was. The
+/// caller sets the command.
+fn kept(driver: DriverKind, stored: Option<&AgentSettings>) -> AgentSettings {
+    let bare = AgentSettings::bare(driver, driver.cli().name);
+    match stored {
+        Some(s) if s.driver == driver => s.clone(),
+        Some(s) => AgentSettings {
+            env: s.env.clone(),
+            setup: s.setup.clone(),
+            endpoint: s.endpoint.clone(),
+            instructions: s.instructions.clone(),
+            ..bare
+        },
+        None => bare,
     }
 }
 
@@ -164,7 +172,7 @@ pub fn save_runtime(
     if !create && !exists {
         bail!("no runtime {name}");
     }
-    svc.settings.validate_agent(name, runtime)?;
+    Settings::validate_agent(name, runtime)?;
     svc.store.save_runtime(name, runtime)?;
     log(&format!("settings: runtime {name} saved"));
     Ok(())

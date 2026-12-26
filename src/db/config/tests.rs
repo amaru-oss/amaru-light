@@ -40,19 +40,12 @@ fn keeps_runtimes_and_projects() {
     assert!(!store.stored().unwrap().runtimes.contains_key("codex"));
 }
 
-/// Every setting has its column: none is lost or changed on the way.
-#[test]
-fn a_project_and_a_runtime_come_back_as_saved() {
-    let (_dir, store) = store();
-    let runtime: AgentSettings = serde_yaml::from_str(
-        "{driver: opencode, command: oc, args: [-v], env: {A: b}, login: [in], \
-         login_with_key: [key], login_status: [st], logout: [], setup: [[a, b]], \
-         install: [i], uninstall: [u], endpoint: {url: 'http://llm/v1', models: [m]}}",
-    )
-    .unwrap();
-    store.save_runtime("claude", &runtime).unwrap();
-    assert_eq!(store.runtimes().unwrap()["claude"], runtime);
-    let full = "repo: me/app
+/// A runtime with every setting but `instructions`, which needs a resource.
+const FULL_RUNTIME: &str = "{driver: opencode, command: oc, args: [-v], env: {A: b}, login: [in], \
+    login_with_key: [key], login_status: [st], logout: [], setup: [[a, b]], \
+    install: [i], uninstall: [u], endpoint: {url: 'http://llm/v1', models: [m]}}";
+
+const FULL_PROJECT: &str = "repo: me/app
 agent: claude
 base_branch: dev
 fork: bot/app
@@ -71,7 +64,15 @@ plan: 'on'
 effort: {default: max, agents: {plan: {max: claude}}}
 pr_review: {agents: [claude]}
 ";
-    let project: ProjectSettings = serde_yaml::from_str(full).unwrap();
+
+/// Every setting has its column: none is lost or changed on the way.
+#[test]
+fn a_project_and_a_runtime_come_back_as_saved() {
+    let (_dir, store) = store();
+    let runtime: AgentSettings = serde_yaml::from_str(FULL_RUNTIME).unwrap();
+    store.save_runtime("claude", &runtime).unwrap();
+    assert_eq!(store.runtimes().unwrap()["claude"], runtime);
+    let project: ProjectSettings = serde_yaml::from_str(FULL_PROJECT).unwrap();
     let saved = store.save_project(&project).unwrap();
     assert_eq!(saved.agent, "profile:claude");
     let reviewer = saved.review.reviewer_agent.as_deref();

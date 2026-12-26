@@ -2209,9 +2209,8 @@ mod tests {
         assert!(store.pending_guidance(99).unwrap().is_empty());
     }
 
-    #[test]
-    fn keeps_agent_choices_per_ticket_and_project() {
-        let (_dir, store) = store();
+    /// The project `me/demo`, and three runtimes to choose from.
+    fn add_demo(store: &Store) {
         use crate::settings::{AgentSettings, DriverKind};
         for (name, driver) in [
             ("claude", DriverKind::Claude),
@@ -2224,6 +2223,12 @@ mod tests {
         let demo = "repo: me/demo\nagent: claude\n";
         let demo = store.save_project(&serde_yaml::from_str(demo).unwrap());
         demo.unwrap();
+    }
+
+    #[test]
+    fn keeps_agent_choices_per_ticket_and_project() {
+        let (_dir, store) = store();
+        add_demo(&store);
         let claimed = store.claim("me/demo", 4, "Work", Origin::Manual);
         let ticket = AgentScope::Ticket(claimed.unwrap().unwrap().id);
         let project = AgentScope::Project("Me/Demo".into());

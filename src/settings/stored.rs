@@ -160,7 +160,7 @@ impl Settings {
             }
         }
         for (name, runtime) in &stored.runtimes {
-            match all.validate_agent(name, runtime) {
+            match Self::validate_agent(name, runtime) {
                 Ok(()) => {
                     all.daemon.agents.insert(name.clone(), runtime.clone());
                 }

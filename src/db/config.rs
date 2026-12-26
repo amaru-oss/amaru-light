@@ -107,13 +107,11 @@ fn from_row(row: &Row<'_>, columns: &Columns) -> Result<Map<String, Value>> {
     Ok(out)
 }
 
+/// The settings of each row, by the row's key.
+type Rows = Vec<(String, Map<String, Value>)>;
+
 /// Every defined row of `table`, by its `key` column.
-fn select(
-    c: &Connection,
-    table: &str,
-    key: &str,
-    columns: &Columns,
-) -> Result<Vec<(String, Map<String, Value>)>> {
+fn select(c: &Connection, table: &str, key: &str, columns: &Columns) -> Result<Rows> {
     let list: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
     let mut stmt = c.prepare(&format!(
         "SELECT {key}, {} FROM {table} WHERE defined ORDER BY {key}",
@@ -257,6 +255,25 @@ fn decode<T: DeserializeOwned>(what: &str, text: &str) -> Result<T> {
     serde_json::from_str(text).with_context(|| format!("corrupt {what} row"))
 }
 
+/// Say what uses a runtime: how many of each, and which. `None` for nothing.
+fn used_by(projects: &[String], profiles: &[String]) -> Option<String> {
+    let count = |n: usize, what: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {what}")),
+        n => Some(format!("{n} {what}s")),
+    };
+    let counts: Vec<String> = [
+        count(projects.len(), "project"),
+        count(profiles.len(), "profile"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let profiles = profiles.iter().map(|id| profile_key(id));
+    let users: Vec<String> = projects.iter().cloned().chain(profiles).collect();
+    (!counts.is_empty()).then(|| format!("used by {}: {}", counts.join(" and "), users.join(", ")))
+}
+
 /// Name the runtime `to` in every agent of `project` that names `from`.
 fn rename_agents(project: &mut ProjectSettings, from: &str, to: &str) {
     let effort = &mut project.effort;
@@ -358,30 +375,7 @@ impl Store {
             .filter(|p| p.agents().into_iter().any(runs_here))
             .map(|p| p.repo)
             .collect();
-        let count = |n: usize, what: &str| match n {
-            0 => None,
-            1 => Some(format!("1 {what}")),
-            n => Some(format!("{n} {what}s")),
-        };
-        let counts: Vec<String> = [
-            count(projects.len(), "project"),
-            count(profiles.len(), "profile"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if counts.is_empty() {
-            return Ok(None);
-        }
-        let list = projects
-            .into_iter()
-            .chain(profiles.iter().map(|id| profile_key(id)));
-        let list: Vec<String> = list.collect();
-        Ok(Some(format!(
-            "used by {}: {}",
-            counts.join(" and "),
-            list.join(", ")
-        )))
+        Ok(used_by(&projects, &profiles))
     }
 
     /// Delete a runtime that nothing uses; false when there was none.
