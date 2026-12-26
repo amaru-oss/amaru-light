@@ -709,6 +709,9 @@ async fn a_dependency_that_does_not_exist_blocks_nothing() {
     let gh = scripted(dir.path(), BLOCKED_BY);
     let issue = gh.issue("me/app", 3).await.unwrap();
     assert_eq!(issue.blocked_by, [1], "without #999");
+    assert!(!gh.is_open("me/app", 999, 3).await.unwrap());
+    let dead = [("me/app".to_owned(), 3, 999)];
+    assert_eq!(*lock(&gh.dead), dead.into(), "logged once");
     // One that cannot be read now fails, instead of reading as unblocked.
     let error = gh.issue("me/app", 4).await.unwrap_err();
     assert!(format!("{error:#}").contains("HTTP 502"), "{error:#}");
