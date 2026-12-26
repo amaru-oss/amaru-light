@@ -704,7 +704,7 @@ pub fn body_dependencies(body: &str, repo: &str, web: &str) -> Vec<u64> {
     let own = References::new(repo, web, &["issues", "pull"]);
     let mut found = Vec::new();
     for marker in ["depends on", "blocked by"] {
-        for after in spans_after(&lower, marker) {
+        for after in rests_after(&lower, marker) {
             for n in own.list(after) {
                 if !found.contains(&n) {
                     found.push(n);
@@ -725,7 +725,7 @@ pub fn body_closes(body: &str, repo: &str, web: &str) -> Vec<u64> {
     let own = References::new(repo, web, &["issues"]);
     let mut found = Vec::new();
     for after in after_closing_keywords(&lower) {
-        if let Some((n, _)) = own.first(past_colon(after))
+        if let Some((n, _)) = own.first(after)
             && !found.contains(&n)
         {
             found.push(n);
@@ -778,17 +778,25 @@ impl References {
         Some((self.first(address)?.0, rest))
     }
 
-    /// The numbers after a marker: on its line, or in the bullets below it.
+    /// The numbers after a marker: on its line or, when that says nothing more,
+    /// below it. A bulleted list goes on over blank lines and over the
+    /// indented lines of a longer item.
     fn list(&self, text: &str) -> Vec<u64> {
-        let text = match bullet(text) {
-            Some(_) => text,
-            None => text.trim_start_matches(['*', '_', ':']).trim_start(),
-        };
-        if bullet(text).is_none() {
-            return self.line(text);
+        let (line, below) = text.split_once('\n').unwrap_or((text, ""));
+        let line = line.trim_start_matches(['*', '_', ':', ' ', '\t']);
+        if !line.trim().is_empty() {
+            return self.line(line);
         }
-        text.lines()
-            .map_while(bullet)
+        let below = below.trim_start();
+        if bullet(below).is_none() {
+            return self.line(below);
+        }
+        below
+            .lines()
+            .take_while(|l| {
+                bullet(l).is_some() || l.trim().is_empty() || l.starts_with([' ', '\t'])
+            })
+            .filter_map(bullet)
             .flat_map(|line| self.line(line))
             .collect()
     }
@@ -856,17 +864,23 @@ const fn is_word_byte(b: u8) -> bool {
 }
 
 /// For each standalone occurrence of `keyword` in `body` (already lowercase),
-/// the text right after it, trimmed of leading whitespace. The keyword must
-/// start on a word boundary, so it is not matched inside `hotfix` or `hot-fix`.
-fn spans_after<'a>(body: &'a str, keyword: &str) -> impl Iterator<Item = &'a str> {
+/// the text right after it. The keyword must start on a word boundary, so it is
+/// not matched inside `hotfix` or `hot-fix`.
+fn rests_after<'a>(body: &'a str, keyword: &str) -> impl Iterator<Item = &'a str> {
     let len = keyword.len();
     body.match_indices(keyword)
         .filter(move |(at, _)| *at == 0 || !is_word_byte(body.as_bytes()[at - 1]))
-        .map(move |(at, _)| body[at + len..].trim_start())
+        .map(move |(at, _)| &body[at + len..])
+}
+
+/// As [`rests_after`], past the whitespace and the colon that may follow the
+/// keyword.
+fn spans_after<'a>(body: &'a str, keyword: &str) -> impl Iterator<Item = &'a str> {
+    rests_after(body, keyword).map(|after| past_colon(after.trim_start()))
 }
 
 /// For each closing keyword standing on its own in `body` (already lowercase),
-/// the text right after it, trimmed.
+/// the text right after it, trimmed and past a colon.
 fn after_closing_keywords(body: &str) -> Vec<&str> {
     CLOSING_KEYWORDS
         .iter()
@@ -911,7 +925,7 @@ fn closes_github(body: &str, repo: &str, n: u64, web: &str) -> bool {
     let refs = [repo_ref.as_str(), url.as_str(), hash_n.as_str()];
     after_closing_keywords(body)
         .iter()
-        .any(|after| refs.iter().any(|r| ends_number(past_colon(after), r)))
+        .any(|after| refs.iter().any(|r| ends_number(after, r)))
 }
 
 /// A `tickets_from` issue or pull request of the source repository `from`: a
@@ -1146,11 +1160,17 @@ mod tests {
     #[test]
     fn finds_dependencies_below_their_heading() {
         assert_eq!(dependencies("**Depends on:**\n#12"), [12]);
-        let bullets = "## Depends on\n\n- #12\n- [ ] #13 the parser\n- [x] #14\n\n- #15";
-        assert_eq!(dependencies(bullets), [12, 13, 14]);
+        let bullets =
+            "## Depends on\n\n- #12\n- [ ] #13 the parser\n- [x] #14\n\n- #15\n\nThen #16";
+        assert_eq!(dependencies(bullets), [12, 13, 14, 15]);
+        let wrapped = "Depends on:\n- #12\n  needs the parser, unlike #7\n- #13";
+        assert_eq!(dependencies(wrapped), [12, 13]);
         assert_eq!(dependencies("Blocked by:\r\n- #12\r\n- #13\r\n"), [12, 13]);
         assert_eq!(dependencies("**Depends on:**\n\n* #12\n* #13"), [12, 13]);
         assert_eq!(dependencies("### Depends on\n* #12\n* #13"), [12, 13]);
+        // Only a marker with nothing after it starts a list.
+        let italic = "*Depends on* #12\n- #13 is a follow-up";
+        assert_eq!(dependencies(italic), [12]);
         // Text that is not a list of references is left alone.
         assert_eq!(dependencies("Depends on:\n- #1\nSee also:\n- #2"), [1]);
     }
@@ -1186,8 +1206,16 @@ mod tests {
         assert_eq!(closes("Fixes me/app#4, #5"), [4], "one issue a keyword");
         assert!(closes("Closes https://github.com/me/app/pull/42").is_empty());
         assert!(closes("Closes me/other#4").is_empty());
-        let colon = "Closes: #5";
-        assert!(pr_addresses("", colon, "me/app", &IssueRef::GitHub(5), WEB));
+        let addresses = |body: &str, issue| pr_addresses("", body, "me/app", &issue, WEB);
+        assert!(addresses("Closes: #5", IssueRef::GitHub(5)));
+        assert!(addresses("Closes: APP-1", IssueRef::Jira("APP-1".into())));
+        for body in ["Closes: org/lib#5", "Tests for: org/lib#5"] {
+            let issue = IssueRef::External {
+                repo: "org/lib".into(),
+                number: 5,
+            };
+            assert!(addresses(body, issue), "{body}");
+        }
     }
 
     /// Records the repository of every call.
