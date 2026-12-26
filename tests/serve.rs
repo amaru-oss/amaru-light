@@ -2288,6 +2288,18 @@ async fn picks_up_where_it_stopped_after_a_crash_during_checks() {
     check_invariants(&world);
 }
 
+/// Wait until the first ticket has an agent session.
+async fn has_session(world: &World) {
+    for _ in 0..60 {
+        let tickets = world.tickets().await;
+        if tickets.first().is_some_and(|t| t["session_id"].is_string()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("no session is kept\n{}", world.log());
+}
+
 /// The daemon dies in the middle of a turn: the next one resumes the session
 /// the agent was in, and says why.
 #[tokio::test]
@@ -2301,9 +2313,7 @@ async fn resumes_the_session_of_a_turn_that_a_crash_cut_off() {
         .open_issue("me/app", issue("Add a feature", &["amaru"]))
         .unwrap();
     world.start();
-    world
-        .until("the agent runs a tool", |w| w.log().contains("runs Bash"))
-        .await;
+    has_session(&world).await;
     world.kill().await;
 
     world.start();

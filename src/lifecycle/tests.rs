@@ -2347,6 +2347,58 @@ async fn a_resumed_turn_cut_off_by_a_restart_is_told_after_another_agents_turn()
     assert!(told(&prompts[before + 1]), "{}", prompts[before + 1]);
 }
 
+/// How often the ticket was said to go on after a restart.
+fn resumed_after_restart(fake: &Fake, id: i64) -> usize {
+    let store = &fake.svc.store;
+    let events = store.events_of_kind(id, "TURN_RESUMED_AFTER_RESTART");
+    events.unwrap().len()
+}
+
+/// A CLI that cannot be started is not a restart.
+#[tokio::test]
+async fn a_turn_that_never_started_is_not_taken_for_one_cut_off() {
+    let fake = Fake::new("").await;
+    let mut ticket = drive(&fake, fake.claim(1).await).await;
+    ticket.state = State::Implementing;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let (cli, away) = (
+        fake.dir.path().join("agent/claude"),
+        fake.dir.path().join("away"),
+    );
+    std::fs::rename(&cli, &away).unwrap();
+    for _ in 0..2 {
+        let mut job = Job::new(&fake.svc, ticket.clone(), None).unwrap();
+        assert!(
+            job.turn("claude", "Go on", turn::Session::Ticket)
+                .await
+                .is_err()
+        );
+        ticket = job.into_ticket();
+    }
+    assert_eq!(resumed_after_restart(&fake, ticket.id), 0);
+}
+
+/// The first turn after the restart is refused for the usage limit: the agent
+/// never saw the note, and gets it with the next one.
+#[tokio::test]
+async fn the_note_of_a_restart_outlasts_a_usage_limit() {
+    let fake = Fake::new("").await;
+    let mut ticket = cut_off(&fake, "").await;
+    let agent = fake.dir.path().join("agent");
+    std::fs::write(agent.join("limit-on"), "").unwrap();
+    std::fs::write(agent.join("limit-for"), "2").unwrap();
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    assert!(
+        job.turn("claude", "Go on", turn::Session::Ticket)
+            .await
+            .is_err()
+    );
+    ticket = job.into_ticket();
+    assert_eq!(ticket.session_id.as_deref(), Some("sess-hung"));
+    let store = &fake.svc.store;
+    assert!(store.turn_cut_off(ticket.id, "sess-hung").unwrap());
+}
+
 /// Until the agent runs a tool there is nothing worth resuming, and the turn
 /// may yet be refused for its usage limit.
 #[tokio::test]
