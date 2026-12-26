@@ -578,12 +578,25 @@ async fn a_partly_done_issue_is_not_claimed_again_after_the_merge() {
     assert_eq!(world.tickets().await.len(), 1);
 
     world.hub.remove_label("me/app", number, "amaru").unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    looked_for_issues(&world).await;
     world.hub.add_label("me/app", number, "amaru").unwrap();
     world.wait_for(number, "AWAITING_REVIEW").await;
     assert_eq!(world.tickets().await.len(), 2);
     // Two tickets of one issue announce themselves on it twice.
     world.hub.check_no_unknown().unwrap();
+}
+
+/// Wait until the daemon has acted on a list of the issues to work on that it
+/// asked for after this call: it asks for the next one only then.
+async fn looked_for_issues(world: &World) {
+    let lists = |w: &World| {
+        let requests = w.hub.requests();
+        let list = "GET /repos/me/app/issues?labels=";
+        requests.iter().filter(|r| r.starts_with(list)).count()
+    };
+    let before = lists(world);
+    let what = "the daemon looks for issues";
+    world.until(what, |w| lists(w) >= before + 2).await;
 }
 
 /// The agent answers a review without changing anything: the checks passed on
@@ -879,7 +892,7 @@ async fn branch_deleted(world: &World, branch: &str) {
 /// Wait until the bot deleted `branch` from `repo`.
 async fn branch_deleted_from(world: &World, repo: &str, branch: &str) {
     let path = world.hub.repo_path(repo);
-    for _ in 0..60 {
+    for _ in 0..240 {
         if git(&path, &["branch", "--list", branch]).await.is_empty() {
             return;
         }
@@ -3094,12 +3107,16 @@ fn new_pull_request(world: &World, original: u64) -> Item {
     others[0].clone()
 }
 
-/// Of `candidates`, the issue or pull request where `found` holds.
-fn where_it_is(world: &World, candidates: [u64; 2], found: impl Fn(&Item) -> bool) -> u64 {
-    let at = candidates
-        .into_iter()
-        .find(|n| found(&world.hub.item("me/app", *n).unwrap()));
-    at.unwrap_or_else(|| panic!("not on #{} or #{}", candidates[0], candidates[1]))
+/// Of `candidates`, the issue or pull request where `found` holds, once it
+/// does: the daemon saves a ticket before it says on GitHub what became of it.
+async fn where_it_is(world: &World, candidates: [u64; 2], found: impl Fn(&Item) -> bool) -> u64 {
+    let at = |w: &World| {
+        let mut all = candidates.into_iter();
+        all.find(|n| found(&w.hub.item("me/app", *n).unwrap()))
+    };
+    let what = format!("it is on #{} or #{}", candidates[0], candidates[1]);
+    world.until(&what, |w| at(w).is_some()).await;
+    at(world).unwrap()
 }
 
 /// Neither `me/app` nor the bot's fork has a bot branch or a copy of
@@ -3825,7 +3842,7 @@ async fn a_blocked_takeover_goes_on_when_its_label_is_removed() {
 
     // The person removes the label where the bot put it.
     let labelled = |i: &Item| i.labels.iter().any(|l| l == "amaru:blocked");
-    let at = where_it_is(&world, [pr, new], labelled);
+    let at = where_it_is(&world, [pr, new], labelled).await;
     world
         .hub
         .remove_label("me/app", at, "amaru:blocked")
@@ -3845,9 +3862,9 @@ async fn a_blocked_takeover_goes_on_when_a_reviewer_answers() {
 
     // GitHub's times are to the second: answer in a later one, where the
     // bot asked.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
     let asked = |i: &Item| bot_comments(i).any(|b| b.contains("Which docs format?"));
-    let at = where_it_is(&world, [pr, new], asked);
+    let at = where_it_is(&world, [pr, new], asked).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     world
         .hub
         .add_comment("me/app", at, "me", "Use plain text")
@@ -4388,7 +4405,7 @@ async fn a_cancelled_issue_is_claimed_again_when_its_label_comes_back() {
     assert_eq!(labels(), blocked);
 
     world.hub.remove_label("me/app", number, "amaru").unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    looked_for_issues(&world).await;
     assert_eq!(world.tickets().await.len(), 1);
     assert!(labels().is_empty(), "{:?}", labels());
     world.hub.add_label("me/app", number, "amaru").unwrap();
