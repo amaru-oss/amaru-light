@@ -54,6 +54,26 @@ async fn tells_of_a_ticket_and_its_events_once_they_are_saved() {
     assert_eq!(told(&mut reader).await, [events(3), row]);
 }
 
+/// Told once the event is saved, with no text.
+#[tokio::test]
+async fn tells_of_a_notification_and_of_reading_it() {
+    let (_dir, store) = store();
+    let claimed = store.claim("me/app", 4, "Title", Origin::Manual);
+    let id = claimed.unwrap().unwrap().id;
+    let mut reader = store.changes().read(None);
+    told(&mut reader).await;
+    store.event(id, "STATE", &json!({"to": "DONE"})).unwrap();
+    let all = told(&mut reader).await;
+    assert!(all.contains(&Notice::Notifications), "{all:?}");
+    store.read_notifications(1).unwrap();
+    let read = told(&mut reader).await;
+    assert_eq!(read, [Notice::Notifications]);
+    let text = serde_json::to_string(&read).unwrap();
+    assert_eq!(text, r#"[{"kind":"notifications"}]"#);
+    store.read_notifications(1).unwrap();
+    assert_eq!(told(&mut reader).await, [], "nothing changed");
+}
+
 /// The `last` and `changed` of the notices of events.
 async fn told_events(reader: &mut Reader) -> Vec<(i64, bool)> {
     let told = told(reader).await.into_iter();

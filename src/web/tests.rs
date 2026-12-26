@@ -1845,6 +1845,7 @@ async fn resolves_a_tickets_from_source_reference() {
 }
 
 mod mcp;
+mod notifications;
 
 #[tokio::test]
 async fn shows_a_usage_limit_and_what_waits_for_it_until_it_is_cleared() {

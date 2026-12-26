@@ -42,16 +42,27 @@ pub(super) fn suspend(
             json!({ "summary": outcome.summary, "reason": why }),
         )
     };
-    let id = svc
-        .store
-        .open_intervention(run.id, step.id, kind, &request)?;
-    let payload = json!({ "id": id, "kind": kind, "node": step.node });
-    svc.store.run_event(
-        run.ticket_id,
-        (run.id, Some(step.id)),
-        "INTERVENTION_OPENED",
-        &payload,
-    )
+    ask(svc, run, step.id, kind, &request)
+}
+
+/// Open a request for a person and record it, with its reason.
+fn ask(
+    svc: &Services,
+    run: &Run,
+    step: i64,
+    kind: InterventionKind,
+    request: &Value,
+) -> Result<()> {
+    svc.store.together(|| {
+        let id = svc.store.open_intervention(run.id, step, kind, request)?;
+        let opened = svc.store.intervention(id)?.context("the request is gone")?;
+        let payload = json!({
+            "id": id, "kind": kind, "node": opened.node, "reason": opened.reason(),
+        });
+        let at = (run.id, Some(step));
+        svc.store
+            .run_event(run.ticket_id, at, "INTERVENTION_OPENED", &payload)
+    })
 }
 
 /// Ask a person for every human step that waits without a request.
@@ -74,59 +85,9 @@ pub(super) fn open_for_new_steps(svc: &Services, run: &Run, graph: &Graph) -> Re
             HumanKind::Input => InterventionKind::Input,
         };
         let request = json!({ "prompt": h.prompt, "fields": h.fields });
-        let id = svc
-            .store
-            .open_intervention(run.id, step.id, kind, &request)?;
-        let payload = json!({ "id": id, "kind": kind, "node": step.node });
-        svc.store.run_event(
-            run.ticket_id,
-            (run.id, Some(step.id)),
-            "INTERVENTION_OPENED",
-            &payload,
-        )?;
+        ask(svc, run, step.id, kind, &request)?;
     }
     Ok(())
-}
-
-/// What the issue comment says when the run waits for a person.
-pub(super) fn reason(i: &Intervention) -> String {
-    let text = |key: &str| {
-        i.request[key]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    };
-    match i.kind {
-        InterventionKind::Approval => format!(
-            "the workflow waits for an approval: {} Approve or reject it on the web page: \
-             guidance, comments and unblocking do not answer it.",
-            sentence(&text("prompt"))
-        ),
-        InterventionKind::Input if has_required(&i.request) => format!(
-            "the workflow waits for input: {} Fill in the form on the web page: guidance, \
-             comments and unblocking do not answer it.",
-            sentence(&text("prompt"))
-        ),
-        InterventionKind::Input => format!("the workflow waits for input: {}", text("prompt")),
-        InterventionKind::Question => {
-            let questions: Vec<&str> = i.request["questions"]
-                .as_array()
-                .map(|q| q.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            format!("waiting for an answer: {}", questions.join(" "))
-        }
-        InterventionKind::Unblock => text("reason"),
-    }
-}
-
-/// `text` ending as a sentence does, for another one to follow.
-fn sentence(text: &str) -> String {
-    if text.ends_with(['.', '?', '!']) {
-        text.to_owned()
-    } else {
-        format!("{text}.")
-    }
 }
 
 /// A person let the blocked ticket go on: its run goes on at once, as far as
@@ -178,7 +139,7 @@ fn let_run(svc: &Services, run: &Run) -> Result<()> {
 fn needs_page(i: &Intervention) -> bool {
     match i.kind {
         InterventionKind::Approval => true,
-        InterventionKind::Input => has_required(&i.request),
+        InterventionKind::Input => i.has_required(),
         InterventionKind::Question | InterventionKind::Unblock => false,
     }
 }
@@ -227,12 +188,6 @@ pub fn suspend_for(svc: &Services, request: &Intervention) -> Result<()> {
     }
     let status = RunStatus::Suspended;
     svc.store.set_run_status(request.run_id, status, None)
-}
-
-fn has_required(request: &Value) -> bool {
-    request["fields"]
-        .as_array()
-        .is_some_and(|f| f.iter().any(|f| f["required"].as_bool() == Some(true)))
 }
 
 /// Answer an intervention from the web page, then let the ticket go on. The
