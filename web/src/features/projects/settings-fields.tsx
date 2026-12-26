@@ -891,7 +891,7 @@ export function PrReviewFields({
         <Field
           id="settings-pr-labels"
           label="Only with a label"
-          hint="Any of these. Empty here and on the right: every pull request opened from now on, by anyone."
+          hint="Any of these. Empty, with no review request set either: every pull request opened from now on, by anyone."
         >
           <ListInput
             id="settings-pr-labels"
@@ -904,7 +904,7 @@ export function PrReviewFields({
         <Field
           id="settings-pr-requested"
           label="Only when a review is requested from"
-          hint="GitHub logins; any of these. With a label too, both are needed. Empty: whoever was asked."
+          hint="GitHub logins; any of these. Use the account the bot runs as, since only its own review answers the request. With a label too, both are needed. Empty: whoever was asked."
         >
           <ListInput
             id="settings-pr-requested"

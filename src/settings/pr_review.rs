@@ -11,12 +11,16 @@ pub struct PrReviewSettings {
     /// Take the pull requests people open. Off, a review starts only when
     /// someone asks for one.
     pub enabled: bool,
-    /// Take only the pull requests with one of these labels. Empty takes
-    /// every pull request opened since the review was turned on.
+    /// Take only the pull requests with one of these labels. Empty, with
+    /// `requested_from` empty too, takes every pull request opened since the
+    /// review was turned on.
     pub labels: Vec<String>,
     /// Take only the pull requests that wait for a review from one of these
     /// logins. Empty does not look at who was asked. With `labels` too, a pull
     /// request needs both.
+    /// Meant for the account the bot runs as: its review answers the request.
+    /// The request to someone else stays, and holds back a new review until it
+    /// is removed and made again.
     pub requested_from: Vec<String>,
     /// Who reviews, one after the other: runtimes of the daemon file or
     /// profiles (`profile:<id>`), whose roles say what each one looks at.
