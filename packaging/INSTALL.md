@@ -47,8 +47,13 @@ accounts.
 
 `config/amaru.yaml` of an earlier version may still declare runtimes,
 projects and policy keys. They are stored in the database at the first start,
-the daemon names them in a warning, and the next release refuses them: remove
+in place of a copy set on the web page, which the earlier version ignored. The
+daemon names them in a warning, and the next release refuses them: remove
 them from the file.
+
+An earlier version does not start on a database that this one has opened. To
+have a way back, stop the daemon and copy `amaru.db`, with `amaru.db-wal` if
+it is there, before the first start of this version.
 
 `./amaru doctor` checks Git, `gh auth status`, each agent CLI, the projects
 and the prompt guard, as the setup does.

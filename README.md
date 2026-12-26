@@ -86,7 +86,9 @@ To keep the settings as code or move them to another host, use
 file (`amaru -c amaru.yaml serve`, see `examples/amaru.yaml`) holds only what
 the daemon needs to start. One of an earlier version may still declare
 runtimes, projects and policy keys: they move into the database at the first
-start, and the next release refuses them. `AMARU_CONFIG`, `AMARU_STATE_DIR`
+start, and the next release refuses them. An earlier version does not start on
+a database that this one has opened: copy `amaru.db` before you upgrade.
+`AMARU_CONFIG`, `AMARU_STATE_DIR`
 and `AMARU_LISTEN` set the file, the state directory and the address.
 `AMARU_GITHUB_HOST` (or `github_host`) points the daemon at a GitHub
 Enterprise host instead of github.com.
