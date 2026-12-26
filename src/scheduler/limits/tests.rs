@@ -220,6 +220,7 @@ async fn an_email_as_the_accounts_name_stays_on_the_page() {
 #[tokio::test]
 async fn an_email_as_the_accounts_name_is_not_in_a_refusal() {
     let fake = Fake::new("").await;
+    fake.store_project("me/other");
     work_profile(&fake);
     let store = &fake.svc.store;
     store.rename_account("work", "person@example.com").unwrap();
