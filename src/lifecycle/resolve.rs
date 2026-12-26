@@ -1,6 +1,6 @@
 //! From an agent key to the CLI settings a turn runs with.
 //!
-//! A runtime's name gives the daemon file's settings as they are. A profile
+//! A runtime's name gives its settings as they are. A profile
 //! gives its runtime's settings with the profile's model, and with the
 //! account's directory in the variable the CLI reads its credentials from.
 
@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail};
 #[derive(Clone, Debug)]
 pub struct Resolved {
     pub settings: AgentSettings,
-    /// The daemon file's name of the runtime.
+    /// The runtime's name.
     pub runtime: String,
     pub profile: Option<Profile>,
     pub role: Option<Role>,
@@ -206,8 +206,8 @@ impl Services {
             .map_or_else(|| id.to_owned(), |a| a.name))
     }
 
-    /// Whether `key` names a runtime of the daemon file, or a profile whose
-    /// runtime the daemon file still defines.
+    /// Whether `key` names a runtime, or a profile whose runtime the settings
+    /// check did not leave out.
     pub fn knows_agent(&self, key: &str) -> Result<bool> {
         let runtimes = &self.settings.daemon.agents;
         Ok(match AgentKey::parse(key) {

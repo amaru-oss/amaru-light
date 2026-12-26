@@ -293,7 +293,6 @@ pub(super) fn project(web: &Web, p: &ProjectSettings) -> Value {
         "waiting_for_sign_in": waiting,
         "usage_limits": or_none(svc.project_limits(p)),
         "jira_token_set": p.jira.as_ref().is_some_and(|j| j.token().is_some()),
-        "source": if svc.settings.sources.file_project(&p.repo) { "file" } else { "web" },
         "access": web.live.access(svc, p),
         "settings": p,
     })
@@ -313,7 +312,7 @@ fn agent_settings(a: &AgentSettings) -> Value {
     })
 }
 
-/// The daemon file, as far as the page shows it.
+/// The daemon's settings, as far as the page shows them.
 fn daemon(d: &DaemonSettings) -> Value {
     let agents: serde_json::Map<String, Value> = d
         .agents

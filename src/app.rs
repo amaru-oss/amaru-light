@@ -37,11 +37,13 @@ pub fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// Read the daemon file, when there is one, and build live services that
-/// also take the settings stored from the web page.
+/// Read the daemon file, when there is one, move what it still declares into
+/// the database, and build live services with the settings kept there.
 pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
-    let file = Settings::bootstrap(config, &default_home(), &env)?;
+    let mut file = Settings::bootstrap(config, &default_home(), &env)?;
     let state = file.state_dir();
+    let store = Store::open(&state.join("amaru.db"))?;
+    crate::configure::adopt(&store, &mut file)?;
     let web = file.daemon.github_url();
     let github = github(&file, &web);
     let clients = Clients {
@@ -50,7 +52,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
     };
     let make_source: MakeSource = Box::new(move |settings| Arc::new(trackers(settings, &clients)));
     let svc = Services {
-        store: Arc::new(Store::open(&state.join("amaru.db"))?),
+        store: Arc::new(store),
         workspace: Workspace::new(&state).with_url_base(&format!("{web}/")),
         prompts: Prompts::new(Some(file.base_dir.join("prompts")).filter(|d| d.is_dir())),
         source: make_source(&file),

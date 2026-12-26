@@ -30,7 +30,7 @@ pub const PREFIX: &str = ".local";
 /// where the daemon file is.
 pub fn start(
     installs: &Logins,
-    base_dir: &Path,
+    instructions: Option<String>,
     name: &str,
     agent: &AgentSettings,
 ) -> Result<LoginView> {
@@ -43,19 +43,19 @@ pub fn start(
     if let Some(prefix) = npm_prefix(agent) {
         cmd.env("NPM_CONFIG_PREFIX", prefix);
     }
-    let then = set_up_after(base_dir, name, agent);
+    let then = set_up_after(instructions, name, agent);
     Ok(installs.run_then(name, &mut cmd, Some(then))?.view())
 }
 
-fn set_up_after(base_dir: &Path, name: &str, agent: &AgentSettings) -> Then {
-    let (base_dir, name, agent) = (base_dir.to_owned(), name.to_owned(), agent.clone());
+fn set_up_after(instructions: Option<String>, name: &str, agent: &AgentSettings) -> Then {
+    let (name, agent) = (name.to_owned(), agent.clone());
     Box::new(move |login: Arc<Login>| {
         Box::pin(async move {
-            if agent.instructions.is_none() && agent.setup.is_empty() {
+            if instructions.is_none() && agent.setup.is_empty() {
                 return String::new();
             }
             login.append(b"\nSetting the agent up\n");
-            let failed = setup::prepare_agent(&base_dir, &name, &agent, &mut |line| {
+            let failed = setup::prepare_agent(&name, &agent, Ok(instructions), &mut |line| {
                 login.append(format!("{line}\n").as_bytes());
             })
             .await;
@@ -313,7 +313,7 @@ mod tests {
         a.setup = vec![vec![]];
         assert!(!installed(&a));
         let installs = Logins::default();
-        start(&installs, dir.path(), "bob", &a).unwrap();
+        start(&installs, None, "bob", &a).unwrap();
         let mut view = installs.get("bob").unwrap();
         for _ in 0..100 {
             if !view.running {
@@ -332,7 +332,7 @@ mod tests {
     fn an_empty_install_turns_the_button_off_and_a_set_prefix_wins() {
         let dir = tempfile::tempdir().unwrap();
         let off = agent(dir.path(), Some(vec![]));
-        assert!(start(&Logins::default(), dir.path(), "bob", &off).is_err());
+        assert!(start(&Logins::default(), None, "bob", &off).is_err());
         let mut a = agent(dir.path(), None);
         assert_eq!(npm_prefix(&a), Some(dir.path().join(".local")));
         a.env.insert("NPM_CONFIG_PREFIX".into(), "/opt/npm".into());

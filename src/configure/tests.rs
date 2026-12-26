@@ -22,6 +22,7 @@ fn spec(driver: DriverKind) -> RuntimeSpec {
         env: None,
         setup: Some(vec![vec![" ".into()]]),
         endpoint: None,
+        instructions: None,
     }
 }
 
@@ -34,7 +35,7 @@ fn project(repo: &str, agent: &str) -> ProjectSettings {
 
 #[test]
 fn a_runtime_spec_keeps_the_driver_defaults() {
-    let runtime = spec(DriverKind::Codex).clean();
+    let runtime = spec(DriverKind::Codex).over(None);
     assert_eq!(runtime.command, "codex");
     assert_eq!(runtime.args, ["--full-auto"]);
     assert!(runtime.setup.is_empty() && runtime.install.is_none());
@@ -50,13 +51,13 @@ fn a_change_without_env_or_setup_keeps_the_stored_ones() {
     let mut change = spec(DriverKind::Claude);
     change.setup = None;
     change.args = vec!["--verbose".into()];
-    let runtime = change.over(&stored).clean();
+    let runtime = change.over(Some(&stored));
     assert_eq!(runtime.args, ["--verbose"]);
     assert_eq!(runtime.env, stored.env);
     assert_eq!(runtime.setup, stored.setup);
     let mut cleared = spec(DriverKind::Claude);
     cleared.env = Some(BTreeMap::new());
-    assert!(cleared.over(&stored).clean().env.is_empty());
+    assert!(cleared.over(Some(&stored)).env.is_empty());
 }
 
 #[test]
@@ -66,15 +67,15 @@ fn an_endpoint_is_kept_when_left_out_and_removed_by_null() {
         serde_json::from_str(r#"{"url":"http://llm:8000/v1","models":["m"]}"#).unwrap();
     stored.endpoint = Some(endpoint.clone());
     let left_out: RuntimeSpec = serde_json::from_str(r#"{"driver":"opencode"}"#).unwrap();
-    assert_eq!(left_out.over(&stored).clean().endpoint, Some(endpoint));
+    assert_eq!(left_out.over(Some(&stored)).endpoint, Some(endpoint));
     let cleared: RuntimeSpec =
         serde_json::from_str(r#"{"driver":"opencode","endpoint":null}"#).unwrap();
-    assert_eq!(cleared.over(&stored).clean().endpoint, None);
+    assert_eq!(cleared.over(Some(&stored)).endpoint, None);
     let changed: RuntimeSpec = serde_json::from_str(
         r#"{"driver":"opencode","endpoint":{"url":"https://llm/v1","key_env":"K","models":["n"]}}"#,
     )
     .unwrap();
-    let runtime = changed.over(&stored).clean();
+    let runtime = changed.over(Some(&stored));
     let endpoint = runtime.endpoint.unwrap();
     assert_eq!(
         (endpoint.url.as_str(), endpoint.models),
@@ -86,46 +87,69 @@ fn an_endpoint_is_kept_when_left_out_and_removed_by_null() {
 #[tokio::test]
 async fn a_bad_endpoint_set_on_the_page_is_refused() {
     let fake = Fake::new("").await;
-    let mut claude = spec(DriverKind::Claude).clean();
+    let mut claude = spec(DriverKind::Claude).over(None);
     claude.endpoint = serde_json::from_str(r#"{"url":"http://llm/v1","models":["m"]}"#).unwrap();
     let error = save_runtime(&fake.svc, "proxy", &claude, true).unwrap_err();
     assert!(
         format!("{error:#}").contains("opencode driver"),
         "{error:#}"
     );
-    let mut opencode = spec(DriverKind::OpenCode).clean();
+    let mut opencode = spec(DriverKind::OpenCode).over(None);
     opencode.endpoint = serde_json::from_str(r#"{"url":"llm/v1","models":["m"]}"#).unwrap();
     let error = save_runtime(&fake.svc, "local", &opencode, true).unwrap_err();
     assert!(format!("{error:#}").contains("endpoint.url"), "{error:#}");
 }
+
+#[test]
+fn a_change_keeps_what_the_page_does_not_show() {
+    let mut stored = AgentSettings::bare(DriverKind::Claude, "claude");
+    stored.login = Some(vec!["in".into()]);
+    stored.instructions = Some("house-rules".into());
+    let kept = spec(DriverKind::Claude).over(Some(&stored));
+    assert_eq!(kept.login, stored.login);
+    assert_eq!(kept.instructions, stored.instructions);
+    // Another CLI signs in otherwise.
+    let other = spec(DriverKind::Codex).over(Some(&stored));
+    assert_eq!(
+        (other.login, other.instructions),
+        (None, stored.instructions.clone())
+    );
+    let mut cleared = spec(DriverKind::Claude);
+    cleared.instructions = Some(None);
+    assert_eq!(cleared.over(Some(&stored)).instructions, None);
+}
+
 #[tokio::test]
 async fn runtimes_and_projects_set_on_the_page_apply_after_a_reload() {
     let fake = Fake::new("").await;
     let live = Live::new(Services::clone(&fake.svc));
     let svc = live.current();
-    let codex = spec(DriverKind::Codex).clean();
+    let codex = spec(DriverKind::Codex).over(None);
     save_runtime(&svc, "codex", &codex, true).unwrap();
     // A project may only name a runtime the settings have.
-    assert!(save_project(&svc, &project("me/web", "codex"), true).is_err());
+    assert!(save_project(&svc, &project("me/web", "codex"), &[], true).is_err());
     let svc = live.reload().unwrap();
-    save_project(&svc, &project("me/web", "codex"), true).unwrap();
+    save_project(&svc, &project("me/web", "codex"), &[], true).unwrap();
     let svc = live.reload().unwrap();
     assert!(svc.settings.project("ME/WEB").is_some());
-    assert!(!svc.settings.sources.file_project("me/web"));
-    // Taken names, and what the file owns, are refused.
+    // Taken and bad names are refused.
     assert!(save_runtime(&svc, "codex", &codex, true).is_err());
-    assert!(save_runtime(&svc, "claude", &codex, false).is_err());
+    assert!(save_runtime(&svc, "nobody", &codex, false).is_err());
     assert!(save_runtime(&svc, "Bad Name", &codex, true).is_err());
-    assert!(save_project(&svc, &project("me/app", "codex"), false).is_err());
+    assert!(save_project(&svc, &project("me/web", "codex"), &[], true).is_err());
+    assert!(save_project(&svc, &project("me/none", "codex"), &[], false).is_err());
     // A used runtime stays; an unused one goes.
     let error = delete_runtime(&svc, "codex").unwrap_err();
     assert!(error.is::<InUse>(), "{error:#}");
     delete_project(&svc, "me/web").unwrap();
-    let svc = live.reload().unwrap();
+    assert!(
+        delete_runtime(&svc, "codex").is_err(),
+        "a profile runs on it"
+    );
+    svc.store.delete_profile("codex").unwrap();
     delete_runtime(&svc, "codex").unwrap();
     let svc = live.reload().unwrap();
     assert!(svc.settings.agent("codex").is_err());
-    assert!(delete_project(&svc, "me/app").unwrap_err().is::<InUse>());
 }
 
 #[tokio::test]
@@ -135,9 +159,9 @@ async fn a_fallback_or_reviewer_agent_may_be_a_profile_the_store_knows() {
     svc.store.create_profile(&profile_spec("Eng")).unwrap();
     // A profile is accepted as the fallback agent, like tickets and
     // /api/projects/agent already accept it.
-    save_project(&svc, &project("me/web", "profile:eng"), true).unwrap();
+    save_project(&svc, &project("me/web", "profile:eng"), &[], true).unwrap();
     // A profile that does not exist is refused, as `choose_agent` refuses it.
-    let error = save_project(&svc, &project("me/other", "profile:nope"), true).unwrap_err();
+    let error = save_project(&svc, &project("me/other", "profile:nope"), &[], true).unwrap_err();
     assert!(
         format!("{error:#}").contains("no agent profile 'nope'"),
         "{error:#}"
@@ -149,10 +173,10 @@ async fn a_fallback_or_reviewer_agent_may_be_a_profile_the_store_knows() {
         "intake": { "labels": ["amaru"] }
     }))
     .unwrap();
-    save_project(&svc, &reviewed, true).unwrap();
+    save_project(&svc, &reviewed, &[], true).unwrap();
     reviewed.review.reviewer_agent = Some("profile:nope".into());
     reviewed.repo = "me/reviewed2".into();
-    let error = save_project(&svc, &reviewed, true).unwrap_err();
+    let error = save_project(&svc, &reviewed, &[], true).unwrap_err();
     assert!(
         format!("{error:#}").contains("no agent profile 'nope'"),
         "{error:#}"
@@ -163,15 +187,16 @@ async fn a_fallback_or_reviewer_agent_may_be_a_profile_the_store_knows() {
 async fn a_profile_whose_runtime_is_gone_is_refused_with_its_own_reason() {
     let fake = Fake::new("").await;
     let svc = fake.svc;
-    // Created directly in the store, bypassing the page's own check that the
-    // runtime exists: as if the daemon file dropped it after the profile
-    // was made.
+    // In the store, but not in the settings: as one the settings check left
+    // out.
+    let runtime = spec(DriverKind::Claude).over(None);
+    svc.store.save_runtime("gone", &runtime).unwrap();
     let mut spec = profile_spec("Eng");
     spec.runtime = "gone".into();
     svc.store.create_profile(&spec).unwrap();
-    let error = save_project(&svc, &project("me/other", "profile:eng"), true).unwrap_err();
+    let error = save_project(&svc, &project("me/other", "profile:eng"), &[], true).unwrap_err();
     assert!(
-        format!("{error:#}").contains("runs on 'gone', which the daemon file no longer defines"),
+        format!("{error:#}").contains("runs on 'gone', which is no usable runtime"),
         "{error:#}"
     );
 }
@@ -180,7 +205,7 @@ async fn a_profile_whose_runtime_is_gone_is_refused_with_its_own_reason() {
 async fn a_project_with_unfinished_tickets_stays() {
     let fake = Fake::new("").await;
     let live = Live::new(Services::clone(&fake.svc));
-    save_project(&live.current(), &project("me/web", "claude"), true).unwrap();
+    save_project(&live.current(), &project("me/web", "claude"), &[], true).unwrap();
     let svc = live.reload().unwrap();
     svc.store
         .claim("me/web", 3, "Work", Origin::Manual)
@@ -190,13 +215,12 @@ async fn a_project_with_unfinished_tickets_stays() {
 }
 
 #[tokio::test]
-async fn the_policy_leaves_the_file_keys_alone() {
+async fn the_policy_applies_after_a_reload_and_does_not_poll_too_often() {
     let fake = Fake::new("").await;
     let live = Live::new(Services::clone(&fake.svc));
     let svc = live.current();
-    // The test daemon file sets poll_interval.
     let poll = Policy {
-        poll_interval: Some(Span::secs(600)),
+        poll_interval: Some(Span::secs(5)),
         ..Policy::default()
     };
     assert!(save_policy(&svc, &poll).is_err());
@@ -232,4 +256,28 @@ fn a_secret_cannot_set_a_directory_a_driver_uses() {
             assert_eq!(free, None, "of {}", cli.name);
         }
     }
+}
+
+/// Renaming keeps an unfinished ticket's session, and waits for a ticket that
+/// is being worked on.
+#[tokio::test]
+async fn a_rename_follows_the_tickets_and_waits_for_running_ones() {
+    let fake = Fake::new("").await;
+    let live = Live::new(Services::clone(&fake.svc));
+    let svc = live.current();
+    let mut ticket = fake.claim(1).await;
+    ticket.session_id = Some("s1".into());
+    ticket.session_agent = Some("claude".into());
+    ticket.state = crate::ticket::State::Implementing;
+    svc.store.save(&mut ticket).unwrap();
+    let error = rename_runtime(&svc, "claude", "main").unwrap_err();
+    assert!(error.is::<InUse>(), "{error:#}");
+    ticket.state = crate::ticket::State::Blocked;
+    svc.store.save(&mut ticket).unwrap();
+    rename_runtime(&svc, "claude", "main").unwrap();
+    let svc = live.reload().unwrap();
+    let ticket = svc.store.get(ticket.id).unwrap().unwrap();
+    let project = svc.settings.project("me/app").unwrap();
+    assert_eq!(svc.ticket_agent(project, &ticket).unwrap(), "main");
+    assert_eq!(svc.resolve(&project.agent).unwrap().runtime, "main");
 }

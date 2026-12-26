@@ -5,6 +5,7 @@ use amaru_light::{
     actions::{self, Claimed},
     app::{default_home, env, live},
     cleanup,
+    configure::{self, Document},
     diagnostics::{self, Status},
     guard::{Guard, Loaded},
     lifecycle::Services,
@@ -60,8 +61,8 @@ enum Command {
         /// Review a pull request and post the review on it.
         #[arg(long, conflicts_with_all = ["analyze", "babysit", "takeover", "effort", "plan", "no_plan"])]
         review: bool,
-        /// The agent to work on it, by its name in the daemon file, instead
-        /// of the project's default.
+        /// The agent to work on it, a runtime's name or `profile:<id>`,
+        /// instead of the project's default.
         #[arg(long)]
         agent: Option<String>,
         /// Adopt a PR by pushing to its head branch (babysit mode).
@@ -113,12 +114,12 @@ enum Command {
     /// (unless skipped), then push the branch and open or update the pull
     /// request, without another agent turn.
     Publish { ticket: i64 },
-    /// Switch a ticket to another agent, by its name in the daemon file. It
-    /// takes over at the next agent turn, in a new session that starts from
-    /// the commits made so far.
+    /// Switch a ticket to another agent, a runtime's name or `profile:<id>`.
+    /// It takes over at the next agent turn, in a new session that starts
+    /// from the commits made so far.
     Agent { ticket: i64, agent: String },
-    /// Choose the agent new tickets of a project get, instead of the one in
-    /// the project file; without an agent, go back to that one.
+    /// Choose the agent new tickets of a project get, instead of the
+    /// project's own; without an agent, go back to that one.
     DefaultAgent { repo: String, agent: Option<String> },
     /// Stop working on a ticket. Its issue is not claimed again by itself:
     /// retry or guide the ticket, claim the issue, or take its label off and,
@@ -138,6 +139,28 @@ enum Command {
     },
     /// Check the tools and credentials the daemon needs.
     Doctor,
+    /// Write the runtimes, projects and policy to a file, or take them from
+    /// one.
+    #[command(subcommand)]
+    Config(ConfigCommand),
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Print the runtimes, the projects, the profiles they name and the
+    /// policy as YAML. Secrets, accounts and the values of environment
+    /// variables are left out.
+    Export,
+    /// Create and change what the files name, all or nothing: an export, a
+    /// project file, or a daemon file of an earlier release. Nothing is
+    /// deleted.
+    Apply {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Check the files and list the changes, and keep none.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 /// Whether this process was started as `amaru-guard`. The container image
@@ -186,6 +209,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
     let live = live(config)?;
     let svc = live.current();
     match cli.command {
+        Command::Config(command) => transfer(&svc, command),
         Command::Serve => run(live, Intake::Autonomous, true).await,
         cmd @ Command::Claim { .. } => Box::pin(run_claim(live, cmd)).await,
         Command::Drain { repo, milestone } => {
@@ -216,6 +240,35 @@ async fn operate(svc: &Services, command: Command) -> Result<()> {
     }
 }
 
+fn transfer(svc: &Services, command: ConfigCommand) -> Result<()> {
+    let (files, dry_run) = match command {
+        ConfigCommand::Export => {
+            print!("{}", configure::export(&svc.store)?);
+            return Ok(());
+        }
+        ConfigCommand::Apply { files, dry_run } => (files, dry_run),
+    };
+    let documents: Vec<Document> = files
+        .iter()
+        .map(|f| Document::read(f))
+        .collect::<Result<_>>()?;
+    let applied = configure::apply(svc, &documents, dry_run)?;
+    for change in &applied.changes {
+        println!("{change}");
+    }
+    for warning in &applied.warnings {
+        eprintln!("warning: {warning}");
+    }
+    match (applied.changes.is_empty(), dry_run) {
+        (true, _) => println!("nothing to change"),
+        (false, true) => println!("dry run: nothing was changed"),
+        (false, false) => {
+            println!("applied; a running daemon takes it on SIGHUP or at its next start");
+        }
+    }
+    Ok(())
+}
+
 /// Get the guard's model before any work starts. A guard that is not ready
 /// does not stop the daemon: each check it cannot make fails, and with
 /// `on_error: block` (the default) no unchecked text reaches an agent.
@@ -237,7 +290,7 @@ async fn prepare_guard(live: &Live) {
             },
             Ok(Err(e)) => eprintln!(
                 "warning: the prompt guard is not ready ({e:#}); the daemon falls back to \
-                 spawning amaru-guard, or turn the guard off on the web page or in the daemon file"
+                 spawning amaru-guard, or turn the guard off on the web page"
             ),
             Err(e) => eprintln!("warning: loading the prompt guard failed: {e}"),
         }
@@ -248,8 +301,15 @@ async fn prepare_guard(live: &Live) {
     if let Err(e) = guard.download().await {
         eprintln!(
             "warning: the prompt guard is not ready ({e:#}); install amaru-guard, \
-             or turn the guard off on the web page or in the daemon file"
+             or turn the guard off on the web page"
         );
+    }
+}
+
+/// Say which keys to remove from the daemon file, while it may have them.
+fn warn_deprecated(svc: &Services) {
+    if let Some(text) = configure::deprecation(&svc.settings) {
+        eprintln!("warning: {text}");
     }
 }
 
@@ -260,7 +320,10 @@ fn reload_on_hangup(live: Arc<Live>, config: Option<PathBuf>) -> Result<()> {
         while hangups.recv().await.is_some() {
             let file = Settings::bootstrap(config.as_deref(), &default_home(), &env);
             match file.and_then(|f| live.reload_file(f)) {
-                Ok(_) => eprintln!("settings read again"),
+                Ok(svc) => {
+                    warn_deprecated(&svc);
+                    eprintln!("settings read again");
+                }
                 Err(e) => eprintln!("settings not read again: {e:#}"),
             }
         }
@@ -271,6 +334,7 @@ fn reload_on_hangup(live: Arc<Live>, config: Option<PathBuf>) -> Result<()> {
 /// Run the scheduler, and with `web` the web page, until the scheduler is
 /// done, or Ctrl-C is pressed or SIGTERM comes.
 async fn run(live: Arc<Live>, intake: Intake, web: bool) -> Result<()> {
+    warn_deprecated(&live.current());
     prepare_guard(&live).await;
     let svc = live.current();
     let file = svc.settings.sources.file.clone();
@@ -283,7 +347,7 @@ async fn run(live: Arc<Live>, intake: Intake, web: bool) -> Result<()> {
     };
     // The web page is already up, so the agents can be signed in while the
     // setup steps run; a failed step is reported and work starts anyway.
-    let failed = setup::prepare(&svc.settings).await;
+    let failed = setup::prepare(&svc).await;
     if failed > 0 {
         eprintln!("agent setup: {failed} step(s) failed; they run again at the next start");
     }

@@ -157,7 +157,7 @@ async fn resources(State(web): State<Web>, Query(q): Query<KindQuery>) -> ApiRes
     Ok(Json(out))
 }
 
-/// A resource, with the roles and profiles that use it.
+/// A resource, with the roles, profiles and runtimes that use it.
 fn with_users(web: &Web, r: Resource) -> Result<Value, ApiError> {
     let used_by = web.svc.store.resource_users(&r.id)?;
     let mut v = serde_json::to_value(r).map_err(anyhow::Error::from)?;
@@ -210,7 +210,21 @@ async fn update_resource(
         .store
         .update_resource(&id, &spec)
         .map_err(|e| ApiError::rejected(&e))?;
+    install_instructions(&web, &r);
     Ok(Json(with_users(&web, r)?))
+}
+
+/// Give the CLIs whose instructions `r` is its new text. A failure is logged:
+/// the resource is saved, and the next start writes it again.
+fn install_instructions(web: &Web, r: &Resource) {
+    for (name, runtime) in &web.svc.settings.daemon.agents {
+        if runtime.instructions.as_ref() != Some(&r.id) {
+            continue;
+        }
+        if let Err(e) = crate::setup::install_instructions(runtime, &r.content) {
+            crate::scheduler::log(&format!("setup {name}: instructions failed: {e:#}"));
+        }
+    }
 }
 
 async fn delete_resource(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Value> {

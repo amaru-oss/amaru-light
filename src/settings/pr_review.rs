@@ -22,7 +22,7 @@ pub struct PrReviewSettings {
     /// The request to someone else stays, and holds back a new review until it
     /// is removed and made again.
     pub requested_from: Vec<String>,
-    /// Who reviews, one after the other: runtimes of the daemon file or
+    /// Who reviews, one after the other: runtimes or
     /// profiles (`profile:<id>`), whose roles say what each one looks at.
     /// Empty is the project's review agent.
     pub agents: Vec<String>,
