@@ -1,5 +1,42 @@
 import { describe as group, expect, it } from 'vitest'
-import { adoptChoice, canAnalyze, canReview, claimChoice, claimModes } from './claim'
+import {
+  adoptChoice,
+  babysitText,
+  canAnalyze,
+  canReview,
+  claimChoice,
+  claimModes,
+  nothingToChoose,
+} from './claim'
+
+group('babysitText', () => {
+  const pr = {
+    number: 50,
+    url: '',
+    author: 'sam',
+    head_repo: 'sam/app',
+    babysit: 'no_edits',
+  } as const
+  it('says why only takeover is possible', () => {
+    expect(babysitText(pr)).toContain('sam opened it from sam/app')
+    expect(babysitText(pr)).toContain('does not allow edits by maintainers')
+    const editable = babysitText({ ...pr, babysit: 'no_access' })
+    expect(editable).toContain('only takeover')
+    expect(editable).not.toContain('edits by maintainers')
+  })
+  it('knows when a closed one leaves nothing to choose', () => {
+    const closed = { ...pr, babysit: 'closed' } as const
+    expect(babysitText(closed)).toContain('closed')
+    expect(nothingToChoose({ data: { goal: 'implement' } }, closed)).toBe(true)
+    // It took the closed one over before the modes existed: takeover settles it.
+    expect(nothingToChoose({ data: { goal: 'implement', supersedes: 50 } }, closed)).toBe(false)
+    expect(nothingToChoose({ data: { goal: 'implement' } }, pr)).toBe(false)
+    expect(nothingToChoose({ data: { goal: 'implement' } }, undefined)).toBe(false)
+  })
+  it('says when babysit is possible too', () => {
+    expect(babysitText({ ...pr, babysit: 'possible' })).not.toContain('only takeover')
+  })
+})
 
 group('adoptChoice', () => {
   it('shows the selector for an external PR', () => {

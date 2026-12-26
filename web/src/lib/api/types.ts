@@ -62,8 +62,23 @@ export interface ResolvedRef {
     state: string
     /** The PR the ticket waits for a person to choose babysit or takeover for. */
     awaiting_mode?: number
+    /** What decides that choice; missing when GitHub could not tell. */
+    awaited_pr?: AwaitedPr
   }
 }
+
+/** The pull request a ticket asks babysit or takeover for (forge/src/lib.rs). */
+export interface AwaitedPr {
+  number: number
+  url: string
+  author: string
+  /** Where its branch is. */
+  head_repo: string
+  /** Whether the daemon can push to its branch: `no_edits` when it has no access
+   *  and the author allows no maintainer edits. */
+  babysit: 'possible' | 'no_edits' | 'no_access' | 'closed'
+}
+
 export type FeedbackKind = 'review' | 'line_comment' | 'comment' | 'failed_check' | 'conflict'
 
 export interface Feedback {

@@ -276,7 +276,7 @@ impl Job<'_> {
         let reference = self.ticket.reference();
         Err(blocked(format!(
             "{reference} was adopted before Amaru asked how to adopt a pull request, so it has \
-             no mode. Claim it again to choose one: in the web Claim dialog, or with \
+             no mode. Claim it again to choose one: on the ticket's web page, or with \
              `amaru claim {reference} --babysit` or `amaru claim {reference} --takeover`."
         )))
     }

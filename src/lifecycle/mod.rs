@@ -1124,6 +1124,11 @@ pub fn unblock(ticket: &mut Ticket) {
     // instead of hitting the same spent budget and blocking at once.
     ticket.rebase_turns = 0;
     ticket.second_opinion = None;
+    // It asks again if there is still something to choose. A block for another
+    // reason must not look as if a choice of mode settled it.
+    if let Some(d) = ticket.impl_data_mut() {
+        d.awaiting_mode = None;
+    }
     // Checks run afresh: the person may have fixed what made them fail.
     ticket.checks = None;
     // A human looked at the ticket: the text the guard stopped may pass.

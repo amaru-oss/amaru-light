@@ -62,6 +62,7 @@ export const keys = {
   ticketCounts: (repo: string | undefined) => ['tickets', 'counts', repo ?? ''] as const,
   projectEvents: (repo: string) => ['projects', repo, 'events'] as const,
   ticket: (id: number) => ['tickets', id] as const,
+  awaited: (id: number, since: string | null) => ['awaited', id, since] as const,
   events: (id: number) => ['tickets', id, 'events'] as const,
   pending: (id: number) => ['tickets', id, 'pending'] as const,
   runtimes: ['runtimes'] as const,
@@ -322,6 +323,16 @@ export const worktreeSizeQuery = (path: string) =>
 export function resolveRef(reference: string) {
   return api.get<ResolvedRef>(`/api/resolve?ref=${encodeURIComponent(reference)}`)
 }
+
+/** What a ticket that waits for babysit or takeover asks about. It costs GitHub
+ *  calls, so it is asked once a minute at most, and again when the ticket blocks
+ *  anew. */
+export const awaitedQuery = (t: Pick<Ticket, 'id' | 'reference' | 'blocked_at'>) =>
+  queryOptions({
+    queryKey: keys.awaited(t.id, t.blocked_at),
+    queryFn: () => resolveRef(t.reference),
+    staleTime: 60_000,
+  })
 
 // ---------- mutations ----------
 

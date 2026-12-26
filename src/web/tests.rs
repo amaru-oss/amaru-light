@@ -1585,6 +1585,8 @@ async fn resolves_the_ticket_already_on_a_reference() {
     let (_, body) = resolve(&app, "me/app#1").await;
     assert!(body.get("existing_ticket").is_none(), "{body}");
 
+    fake.forge
+        .add_external_pr(1, closing_pr(50, "me/app", false));
     let mut ticket = fake.claim(1).await;
     ticket.state = crate::ticket::State::Blocked;
     ticket.impl_data_mut().unwrap().awaiting_mode = Some(50);
@@ -1594,6 +1596,61 @@ async fn resolves_the_ticket_already_on_a_reference() {
     assert_eq!(existing["id"], ticket.id);
     assert_eq!(existing["state"], "BLOCKED");
     assert_eq!(existing["awaiting_mode"], 50);
+}
+
+/// A ticket that waits for a choice of mode, with the pull request it is about.
+async fn awaited_pr(pr: crate::forge::PullRequest, pushable: &str) -> Value {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    fake.forge.state().pushable_repos = vec![pushable.into()];
+    awaited_pr_of(&fake, &app, pr).await
+}
+
+async fn awaited_pr_of(fake: &Fake, app: &Router, pr: crate::forge::PullRequest) -> Value {
+    let number = pr.number;
+    // Another one Amaru could push to does not count.
+    fake.forge
+        .add_external_pr(1, closing_pr(49, "me/app", false));
+    fake.forge.add_external_pr(1, pr);
+    let mut ticket = fake.claim(1).await;
+    ticket.state = crate::ticket::State::Blocked;
+    ticket.impl_data_mut().unwrap().awaiting_mode = Some(number);
+    fake.svc.store.save(&mut ticket).unwrap();
+    let (_, body) = resolve(app, "me/app#1").await;
+    body["existing_ticket"]["awaited_pr"].clone()
+}
+
+/// The page offers babysit only where the daemon can push to the branch of the
+/// pull request the ticket asks about.
+#[tokio::test]
+async fn resolves_whether_the_awaited_pull_request_can_be_babysat() {
+    let mut theirs = closing_pr(50, "stranger/app", false);
+    theirs.author = "stranger".into();
+    let pr = awaited_pr(theirs, "me/app").await;
+    assert_eq!(pr["number"], 50);
+    assert_eq!(pr["author"], "stranger");
+    assert_eq!(pr["head_repo"], "stranger/app");
+    assert_eq!(pr["babysit"], "no_edits", "{pr}");
+
+    let editable = awaited_pr(closing_pr(50, "stranger/app", true), "me/app").await;
+    assert_eq!(editable["babysit"], "possible", "{editable}");
+    let read_only = awaited_pr(closing_pr(50, "stranger/app", true), "bot/app").await;
+    assert_eq!(read_only["babysit"], "no_access", "{read_only}");
+
+    let mut closed = closing_pr(50, "stranger/app", true);
+    closed.open = false;
+    assert_eq!(awaited_pr(closed, "me/app").await["babysit"], "closed");
+}
+
+/// With a fork, a branch on the upstream needs write access there, whatever
+/// the pull request says of maintainer edits.
+#[tokio::test]
+async fn a_branch_on_the_upstream_lacks_access_not_maintainer_edits() {
+    let fake = Fake::with_project("", "fork: bot/app\n").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    fake.forge.state().pushable_repos = vec!["bot/app".into()];
+    let pr = awaited_pr_of(&fake, &app, closing_pr(50, "me/app", false)).await;
+    assert_eq!(pr["babysit"], "no_access", "{pr}");
 }
 
 #[tokio::test]

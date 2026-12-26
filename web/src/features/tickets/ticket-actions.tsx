@@ -9,7 +9,15 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { infoQuery, useChooseAgent, useTicketAction, type TicketAction } from '@/lib/api/queries'
 import type { Ticket } from '@/lib/api/types'
 import { optionLabel } from '@/lib/agents'
-import { canPublish, canRetry, canSkipChecks, canUnblock, isOpen, projectOf } from '@/lib/tickets'
+import {
+  awaitedMode,
+  canPublish,
+  canRetry,
+  canSkipChecks,
+  canUnblock,
+  isOpen,
+  projectOf,
+} from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
 
 const DONE: Record<TicketAction, string> = {
@@ -46,7 +54,9 @@ function AgentSwitch({ ticket }: { ticket: Ticket }) {
                     ? ''
                     : ticket.answer_on_page
                       ? ' The ticket still waits for an answer to its workflow request.'
-                      : ' The ticket still waits for Unblock or guidance.'
+                      : awaitedMode(ticket) !== null
+                        ? ' The ticket still waits for babysit or takeover.'
+                        : ' The ticket still waits for Unblock or guidance.'
                 toast.success(
                   `${optionLabel(options, agent)} works on this ticket`,
                   ticket.session_id
