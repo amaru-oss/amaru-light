@@ -1240,12 +1240,17 @@ impl Fake {
         upstream(dir.path()).await;
         write_guard(&dir.path().join("guard"));
         let guard = guard.replace("{root}", &dir.path().display().to_string());
-        let settings = Settings::load(&write_settings(dir.path(), check, extra, &guard)).unwrap();
+        let config = write_settings(dir.path(), check, extra, &guard);
+        let mut file = Settings::load(&config).unwrap();
+        let store = Store::open(&file.state_dir().join("amaru.db")).unwrap();
+        crate::configure::adopt(&store, &mut file).unwrap();
+        assert_eq!(file.sources.problems, Vec::<String>::new());
+        let settings = file.compose(&store.stored().unwrap());
         let forge = Arc::new(FakeForge::default());
         forge.state().remotes = Some(dir.path().join("remotes"));
         let url_base = format!("file://{}/remotes/", dir.path().display());
         let svc = Arc::new(Services {
-            store: Arc::new(Store::open(&settings.state_dir().join("amaru.db")).unwrap()),
+            store: Arc::new(store),
             workspace: Workspace::new(&settings.state_dir()).with_url_base(&url_base),
             settings: Arc::new(settings),
             source: forge.clone(),
@@ -1263,6 +1268,20 @@ impl Fake {
             slots: Arc::default(),
         });
         Self { dir, forge, svc }
+    }
+
+    /// New tickets of `me/app` run on the bare `claude` runtime, without the
+    /// project's profile.
+    pub fn choose_runtime(&self) {
+        crate::actions::choose_default_agent(&self.svc, "me/app", Some("claude")).unwrap();
+    }
+
+    /// Another project of the daemon, for accounts limited to it. The services
+    /// do not know it: only the store does.
+    pub fn store_project(&self, repo: &str) {
+        let project = format!("repo: {repo}\nagent: claude\nintake: {{labels: [amaru]}}\n");
+        let project = serde_yaml::from_str(&project).unwrap();
+        self.svc.store.save_project(&project).unwrap();
     }
 
     /// Claim an issue of `me/app`, of the kind the project's issues are.

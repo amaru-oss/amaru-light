@@ -4,15 +4,19 @@
 //! existing table. Each later change is a migration, applied once in order;
 //! `PRAGMA user_version` counts the ones a database already has.
 
+mod references;
+
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
 /// One schema change: either a batch of SQL, or a step that needs Rust (the
 /// open-item index first cancels the duplicates it would refuse, with an
-/// event for each, which plain SQL cannot).
+/// event for each, and the references of projects need profiles made for them,
+/// which plain SQL cannot).
 enum Step {
     Sql(&'static str),
     OpenItemIndex,
+    References,
 }
 
 /// Migration `n` (from 1) is `MIGRATIONS[n - 1]`. Never edit a migration
@@ -33,6 +37,7 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(TICKET_DATA),
     Step::OpenItemIndex,
     Step::Sql(ASSIGNMENT),
+    Step::References,
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -361,6 +366,7 @@ pub(super) fn migrate_to(conn: &Connection, last: usize) -> Result<()> {
         let result = match step {
             Step::Sql(sql) => tx.execute_batch(sql).map_err(anyhow::Error::from),
             Step::OpenItemIndex => create_open_item_index(&tx),
+            Step::References => references::apply(&tx),
         };
         result.with_context(|| format!("database migration {version}"))?;
         tx.execute_batch(&format!("PRAGMA user_version = {version};"))?;

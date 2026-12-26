@@ -1,7 +1,7 @@
 //! Provider accounts under `/api/accounts`: signing a runtime in, once per
 //! account, each in its own directory.
 //!
-//! Every runtime of the daemon file also has its default account,
+//! Every runtime also has its default account,
 //! `default:<runtime>`: the CLI's own sign-in, as before accounts existed.
 
 use super::{
@@ -58,7 +58,7 @@ fn resolve(web: &Web, id: &str) -> Result<(String, AgentSettings, Option<Account
             ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!(
-                    "the daemon file defines no {:?} runtime to sign {} in with",
+                    "there is no {:?} runtime to sign {} in with",
                     account.driver, account.name
                 ),
             )
@@ -204,54 +204,9 @@ async fn set_projects(
     resolve(&web, &id)?;
     let stored = web.svc.store.account_projects(&id)?;
     let projects = known_projects(&web, &body.projects, &stored)?;
-    let lost: Vec<String> = needed_by(&web, &id)?
-        .into_iter()
-        .filter(|(p, _)| {
-            if projects.is_empty() {
-                p.own_accounts_only
-            } else {
-                !projects.iter().any(|r| r.eq_ignore_ascii_case(&p.repo))
-            }
-        })
-        .map(|(p, why)| format!("{} ({why})", p.repo))
-        .collect();
-    if !lost.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            format!(
-                "these projects sign in with this account: {}; change their agent first",
-                lost.join(", ")
-            ),
-        ));
-    }
-    web.svc.store.set_account_projects(&id, &projects)?;
+    crate::configure::limit_account(&web.svc, &id, &projects)
+        .map_err(|e| ApiError::rejected(&e))?;
     Ok(Json(view(&web, &id)?))
-}
-
-/// The projects whose fallback or reviewer agent signs in with account `id`:
-/// the agents `check_accounts` checks on a save, so that limiting an account
-/// never leaves a project that cannot be saved. An agent the daemon no
-/// longer knows needs no account.
-fn needed_by<'a>(
-    web: &'a Web,
-    id: &str,
-) -> Result<Vec<(&'a crate::settings::ProjectSettings, &'static str)>, ApiError> {
-    let svc = &web.svc;
-    let mut found = Vec::new();
-    for p in &svc.settings.projects {
-        for (i, key) in svc.account_agents(p)?.iter().enumerate() {
-            if svc.knows_agent(key)? && svc.resolve(key)?.account == id {
-                let role = if i == 0 || *key == p.agent {
-                    "fallback agent"
-                } else {
-                    "reviewer"
-                };
-                found.push((p, role));
-                break;
-            }
-        }
-    }
-    Ok(found)
 }
 
 fn clean_name(name: &str) -> Result<String, ApiError> {

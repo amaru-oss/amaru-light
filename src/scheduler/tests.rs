@@ -526,8 +526,8 @@ async fn claims_nothing_while_the_agent_is_signed_out() {
     settle(&scheduler).await;
     assert_eq!(states(&fake), []);
     assert!(fake.prompts().is_empty());
-    assert!(!fake.svc.sign_ins.ready("claude"));
-    let found = &fake.svc.sign_ins.all()["claude"];
+    assert!(!fake.svc.sign_ins.ready("profile:claude"));
+    let found = &fake.svc.sign_ins.all()["profile:claude"];
     assert!(found.detail.contains("Not logged in"), "{}", found.detail);
     sign_out(&fake, false);
     settle(&scheduler).await;

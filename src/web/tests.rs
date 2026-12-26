@@ -128,7 +128,7 @@ async fn chooses_agents_for_tickets_and_projects() {
     let app = router(Arc::clone(&fake.svc), None);
     let (_, info) = call(&app, get("/api/info")).await;
     assert_eq!(info["agent_names"], json!(["claude", "other"]));
-    assert_eq!(info["projects"][0]["agent"], "claude");
+    assert_eq!(info["projects"][0]["agent"], "profile:claude");
     let claim = r#"{"issue":"me/app#4","agent":"other"}"#;
     let (status, body) = call(&app, post("/api/tickets", claim)).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -148,7 +148,7 @@ async fn chooses_agents_for_tickets_and_projects() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["agent"], "other");
     assert_eq!(body["project"]["agent"], "other");
-    assert_eq!(body["project"]["configured_agent"], "claude");
+    assert_eq!(body["project"]["configured_agent"], "profile:claude");
     let (_, body) = call(&app, post("/api/projects/agent", r#"{"repo":"me/app"}"#)).await;
     assert_eq!(body["agent"], "claude");
 }
@@ -247,7 +247,7 @@ async fn reports_settings_and_serves_the_page() {
     assert_eq!(info["projects"][0]["analyze_label"], json!(null));
     assert_eq!(info["projects"][0]["tickets_from"], json!(null));
     fake.svc.sign_ins.record(
-        "claude",
+        "profile:claude",
         crate::login::Readiness {
             ready: false,
             detail: "Not logged in".into(),
@@ -258,9 +258,9 @@ async fn reports_settings_and_serves_the_page() {
     let (_, info) = call(&app, get("/api/info")).await;
     assert_eq!(
         info["projects"][0]["waiting_for_sign_in"],
-        json!(["claude"])
+        json!(["profile:claude"])
     );
-    assert_eq!(info["agents"]["claude"]["ready"], false);
+    assert_eq!(info["agents"]["profile:claude"]["ready"], false);
     let response = app.clone().oneshot(get("/")).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let policy = response.headers().get(header::CONTENT_SECURITY_POLICY);
@@ -338,21 +338,10 @@ async fn discovers_known_runtimes_and_reports_missing_ones() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);
     let (_, list) = call(&app, get("/api/runtimes")).await;
-    // Codex, Bob and OpenCode are known but not in the daemon file.
+    // Codex, Bob and OpenCode are known but have no runtime.
     let available = list["available"].as_array().unwrap();
-    assert_eq!(available.len(), 3);
-    assert!(
-        available[2]["snippet"]
-            .as_str()
-            .unwrap()
-            .contains("driver: opencode")
-    );
-    assert!(
-        available[0]["snippet"]
-            .as_str()
-            .unwrap()
-            .contains("driver: codex")
-    );
+    let names: Vec<_> = available.iter().map(|a| &a["name"]).collect();
+    assert_eq!(names, ["codex", "bob", "opencode"]);
     let (status, _) = call(&app, get("/api/runtimes/nope")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = call(&app, get("/api/runtimes/claude/install")).await;
@@ -537,8 +526,10 @@ async fn keeps_a_removed_project_in_an_accounts_list_until_taken_out() {
     )
     .await;
     // gone/app was a project once: its place in the list stays.
+    fake.store_project("gone/app");
     let gone = vec!["gone/app".to_owned(), "me/app".to_owned()];
     fake.svc.store.set_account_projects("work", &gone).unwrap();
+    assert!(fake.svc.store.delete_project("gone/app").unwrap());
     let both = r#"{"projects":["gone/app","me/app"]}"#;
     let (status, body) = call(&app, put("/api/accounts/work/projects", both)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -607,11 +598,14 @@ async fn a_reviewer_that_never_reviews_does_not_need_its_account() {
 
 #[tokio::test]
 async fn a_profile_used_as_an_independent_reviewer_cannot_be_deleted() {
-    let project = "review:\n  self: other_agent\n  reviewer_agent: profile:eng\n";
-    let fake = Fake::with_project("", project).await;
+    let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);
     let profile = r#"{"name":"Eng","role":"code-reviewer","runtime":"claude"}"#;
     send(&app, "/api/profiles", profile).await;
+    let project = json!({"repo": "me/app", "agent": "claude", "intake": {"labels": ["amaru"]},
+        "review": {"self": "other_agent", "reviewer_agent": "profile:eng"}});
+    let (status, body) = call(&app, put("/api/projects/me/app", &project.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = call(&app, delete("/api/profiles/eng")).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body.to_string().contains("me/app (reviewer)"), "{body}");
@@ -1001,13 +995,17 @@ async fn counts_tickets_and_pages_by_agent() {
     assert_eq!(counts["total"], 6);
     assert_eq!(counts["by_state"]["DONE"], 2);
     assert_eq!(counts["by_state"]["QUEUED"], 4);
-    assert_eq!(counts["by_agent"], json!({ "claude": 3, "other": 1 }));
+    assert_eq!(
+        counts["by_agent"],
+        json!({ "profile:claude": 3, "other": 1 })
+    );
     let (_, counts) = call(&app, get("/api/tickets/counts?repo=someone/else")).await;
     assert_eq!(counts["total"], 0);
     let (_, page) = call(&app, get("/api/tickets?page=1&agent=other")).await;
     assert_eq!(page["total"], 1);
     assert_eq!(page["tickets"][0]["agent"], "other");
-    let (_, page) = call(&app, get("/api/tickets?page=2&per_page=2&agent=claude")).await;
+    let mine = "/api/tickets?page=2&per_page=2&agent=profile:claude";
+    let (_, page) = call(&app, get(mine)).await;
     assert_eq!(page["total"], 5);
     assert_eq!(page["tickets"].as_array().unwrap().len(), 2);
 }

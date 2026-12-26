@@ -1,9 +1,10 @@
 use super::*;
-use std::path::Path;
+use crate::{app, settings::Settings};
+use std::{path::Path, sync::Arc};
 
-/// A daemon file whose agents are `sh`, with HOME and the config
-/// directories inside `dir`.
-fn settings(dir: &Path, agents: &str) -> Settings {
+/// The services of a daemon file whose agents are `sh`, with HOME and the
+/// config directories inside `dir`.
+fn services(dir: &Path, agents: &str) -> Arc<Services> {
     std::fs::write(
         dir.join("project.yaml"),
         "repo: me/demo\nagent: one\nintake:\n  labels: [amaru]\n",
@@ -11,7 +12,7 @@ fn settings(dir: &Path, agents: &str) -> Settings {
     .unwrap();
     let daemon = format!("agents:\n{agents}projects: [project.yaml]\n");
     std::fs::write(dir.join("amaru.yaml"), daemon).unwrap();
-    Settings::load(&dir.join("amaru.yaml")).unwrap()
+    app::services(&dir.join("amaru.yaml")).unwrap()
 }
 
 fn agent(name: &str, driver: &str, home: &Path, extra: &str) -> String {
@@ -27,7 +28,7 @@ async fn runs_the_steps_in_order_with_the_agent_env() {
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
     let steps = "    setup:\n      - [-c, 'echo first >> \"$HOME/log\"']\n      - [-c, 'echo \"$PWD\" >> \"$HOME/log\"']\n";
-    let s = settings(dir.path(), &agent("one", "codex", &home, steps));
+    let s = services(dir.path(), &agent("one", "codex", &home, steps));
     assert_eq!(prepare(&s).await, 0);
     let log = std::fs::read_to_string(home.join("log")).unwrap();
     assert_eq!(
@@ -42,7 +43,7 @@ async fn a_failed_step_is_counted_and_the_rest_still_run() {
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
     let steps = "    setup:\n      - [-c, 'exit 3']\n      - [-c, 'touch \"$HOME/after\"']\n";
-    let s = settings(dir.path(), &agent("one", "claude", &home, steps));
+    let s = services(dir.path(), &agent("one", "claude", &home, steps));
     assert_eq!(prepare(&s).await, 1);
     assert!(home.join("after").exists());
 }
@@ -60,14 +61,22 @@ async fn installs_the_instructions_where_each_cli_reads_them() {
         agent("two", "codex", &home, ""),
         codex_home.display()
     );
-    let s = settings(dir.path(), &format!("{claude}{codex}"));
+    let s = services(dir.path(), &format!("{claude}{codex}"));
     assert_eq!(prepare(&s).await, 0);
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
     assert_eq!(read(home.join(".claude/CLAUDE.md")), "Be brief.\n");
     assert_eq!(read(codex_home.join("AGENTS.md")), "Run the checks.\n");
 
-    // A changed file replaces the old copy at the next start.
-    std::fs::write(dir.path().join("claude.md"), "Be thorough.\n").unwrap();
+    // A changed resource replaces the old copy at the next start; the file it
+    // came from is no longer read.
+    std::fs::write(dir.path().join("claude.md"), "Be brisk.\n").unwrap();
+    let id = s.settings.agent("one").unwrap().instructions.clone();
+    let spec = crate::agents::ResourceSpec {
+        name: "claude".into(),
+        content: "Be thorough.\n".into(),
+        ..Default::default()
+    };
+    s.store.update_resource(&id.unwrap(), &spec).unwrap();
     assert_eq!(prepare(&s).await, 0);
     assert_eq!(read(home.join(".claude/CLAUDE.md")), "Be thorough.\n");
 }
@@ -78,7 +87,7 @@ async fn installs_bob_instructions_as_a_user_wide_rule() {
     let home = dir.path().join("home");
     std::fs::write(dir.path().join("bob.md"), "Write the result file.\n").unwrap();
     let bob = agent("one", "bob", &home, "    instructions: bob.md\n");
-    let s = settings(dir.path(), &bob);
+    let s = services(dir.path(), &bob);
     assert_eq!(prepare(&s).await, 0);
     let rule = std::fs::read_to_string(home.join(".bob/rules/amaru.md")).unwrap();
     assert_eq!(rule, "Write the result file.\n");
@@ -96,7 +105,7 @@ async fn installs_opencode_instructions_in_its_config_dir() {
         agent("two", "opencode", &home, ""),
         config.display()
     );
-    let s = settings(dir.path(), &format!("{default}{moved}"));
+    let s = services(dir.path(), &format!("{default}{moved}"));
     assert_eq!(prepare(&s).await, 0);
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
     assert_eq!(

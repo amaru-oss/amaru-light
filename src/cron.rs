@@ -436,6 +436,7 @@ mod tests {
         // A profile resolves as much as a runtime does.
         assert!(resolve_agent(svc, "me/app").is_ok());
         // Its account, limited to another project, does not run here.
+        fake.store_project("me/other");
         svc.store
             .set_account_projects("work", &["me/other".into()])
             .unwrap();
@@ -474,6 +475,7 @@ mod tests {
             .create_mcp_server(&fetch, None, std::slice::from_ref(&role))
             .unwrap();
         // A runtime keeps the CLI's own servers.
+        fake.choose_runtime();
         let (_, mcp, _) = resolve_agent(svc, "me/app").unwrap();
         assert!(mcp.is_none());
         let profile = svc

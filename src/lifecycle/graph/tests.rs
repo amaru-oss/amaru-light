@@ -1664,8 +1664,9 @@ async fn a_workflow_step_records_its_own_profile_with_its_cost() {
         mcp_servers: vec![],
     };
     let reviewer = fake.svc.store.create_profile(&spec).unwrap();
-    // The project's default agent is the bare `claude` runtime; step `b`
-    // runs as the profile.
+    // The project's agent is the bare `claude` runtime; step `b` runs as the
+    // profile.
+    fake.choose_runtime();
     let flow = json!({
         "start": "a",
         "nodes": [agent("a", &json!({})), agent("b", &json!({"agent": reviewer.key})),
@@ -2806,8 +2807,8 @@ async fn an_issue_mapped_to_the_analysis_workflow_is_analyzed() {
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
     let prompts = fake.prompts();
     assert_eq!(prompts.len(), 1);
-    // Without the role of the engineer who implements the issue.
-    assert!(prompts[0].starts_with("You are analyzing issue"));
+    assert!(prompts[0].contains("You are analyzing issue"));
+    assert!(!prompts[0].contains("You are the engineer who owns the work"));
     assert_eq!(ticket.goal(), Goal::Analyze);
     assert_eq!(ticket.summary.as_deref(), Some("Analyzed"));
     let comments = fake.forge.state().comments.clone();
@@ -2919,7 +2920,7 @@ async fn analyzes_after_the_change(answers: bool) {
 fn assert_guided(fake: &Fake, answers: bool) {
     let prompts = fake.prompts();
     let last = prompts.last().unwrap();
-    assert!(last.starts_with("You are analyzing issue"));
+    assert!(last.contains("You are analyzing issue"));
     assert_eq!(last.contains("Rename it"), answers, "{last}");
     assert_eq!(prompts.len(), if answers { 3 } else { 4 }, "{prompts:#?}");
     assert_eq!(prompts[2].contains("stepped in on your work"), !answers);
@@ -2953,7 +2954,7 @@ async fn an_analyze_step_passes_its_report_on() {
     assert_eq!(ticket.state, State::Done, "{:?}", ticket.reason);
     let prompts = fake.prompts();
     assert_eq!(prompts.len(), 3);
-    assert!(prompts[1].starts_with("You are analyzing issue"));
+    assert!(prompts[1].contains("You are analyzing issue"));
     assert!(prompts[1].contains("Check the parser"), "{}", prompts[1]);
     assert!(prompts[2].contains("You are working on issue"));
     assert!(

@@ -1,7 +1,8 @@
 //! Settings changed on the web page: runtimes, projects, the daemon-wide
 //! policy and secrets. Each change is checked and stored by
 //! `crate::configure`, then the services are rebuilt so it applies at once.
-//! What the daemon file declares answers 409: it is changed in the file.
+//! `/api/config` is all of it but the secrets, as `amaru config export` gives
+//! it.
 //! The runtime routes are registered with the others in `runtimes.rs`.
 
 use super::{
@@ -16,7 +17,8 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::StatusCode,
+    http::{StatusCode, header},
+    response::IntoResponse,
     routing::{get, post, put},
 };
 use serde::Deserialize;
@@ -24,6 +26,7 @@ use serde_json::{Value, json};
 
 pub(super) fn routes() -> Router<Web> {
     Router::new()
+        .route("/api/config", get(export))
         .route("/api/projects", post(create_project))
         .route(
             "/api/projects/{owner}/{name}",
@@ -33,6 +36,12 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/settings/policy", get(policy).put(save_policy))
         .route("/api/secrets", get(secrets))
         .route("/api/secrets/{name}", put(set_secret).delete(delete_secret))
+}
+
+/// The settings as `amaru config export` prints them.
+async fn export(State(web): State<Web>) -> Result<impl IntoResponse, ApiError> {
+    let text = configure::export(&web.svc.store)?;
+    Ok(([(header::CONTENT_TYPE, "application/yaml")], text))
 }
 
 /// Rebuild the services after a stored change.
@@ -57,6 +66,8 @@ pub(super) struct NewRuntime {
     setup: Vec<Vec<String>>,
     #[serde(default)]
     endpoint: Option<Box<crate::settings::EndpointSettings>>,
+    #[serde(default)]
+    instructions: Option<String>,
 }
 
 pub(super) async fn create_runtime(
@@ -71,8 +82,9 @@ pub(super) async fn create_runtime(
         env: Some(body.env),
         setup: Some(body.setup),
         endpoint: Some(body.endpoint),
+        instructions: Some(body.instructions),
     }
-    .clean();
+    .over(None);
     configure::save_runtime(&web.svc, &name, &runtime, true).map_err(|e| ApiError::rejected(&e))?;
     let web = applied(web)?;
     prepare(&web, &name);
@@ -85,10 +97,7 @@ pub(super) async fn update_runtime(
     Json(spec): Json<RuntimeSpec>,
 ) -> ApiResult<Value> {
     let stored = web.svc.store.runtimes()?.remove(&name);
-    let runtime = match stored {
-        Some(stored) => spec.over(&stored).clean(),
-        None => spec.clean(),
-    };
+    let runtime = spec.over(stored.as_ref());
     configure::save_runtime(&web.svc, &name, &runtime, false)
         .map_err(|e| ApiError::rejected(&e))?;
     let web = applied(web)?;
@@ -96,14 +105,33 @@ pub(super) async fn update_runtime(
     Ok(Json(json!({ "name": name, "runtime": runtime })))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Rename {
+    name: String,
+}
+
+/// Rename a runtime: what refers to it follows.
+pub(super) async fn rename_runtime(
+    State(web): State<Web>,
+    Path(name): Path<String>,
+    Json(body): Json<Rename>,
+) -> ApiResult<Value> {
+    let to = body.name.trim();
+    configure::rename_runtime(&web.svc, &name, to).map_err(|e| ApiError::rejected(&e))?;
+    applied(web)?;
+    Ok(Json(json!({ "name": to })))
+}
+
 /// Run a runtime's setup steps in the background, as at a start.
 fn prepare(web: &Web, name: &str) {
-    let settings = std::sync::Arc::clone(&web.svc.settings);
+    let svc = std::sync::Arc::clone(&web.svc);
     let name = name.to_owned();
     tokio::spawn(async move {
-        if let Ok(agent) = settings.agent(&name) {
+        if let Ok(agent) = svc.settings.agent(&name) {
             let report = &mut |line: String| crate::scheduler::log(&line);
-            crate::setup::prepare_agent(&settings.base_dir, &name, agent, report).await;
+            let text = svc.store.instructions(agent);
+            crate::setup::prepare_agent(&name, agent, text, report).await;
         }
     });
 }
@@ -117,22 +145,44 @@ pub(super) async fn delete_runtime(
     Ok(Json(json!({ "deleted": name })))
 }
 
+/// A project's settings and, next to them, `accounts`: the ids of accounts to
+/// limit to it in the same transaction.
+fn project_body(mut body: Value) -> Result<(ProjectSettings, Vec<String>), ApiError> {
+    let refused = |e: serde_json::Error| ApiError::rejected(&e.into());
+    let accounts = match body.as_object_mut().and_then(|b| b.remove("accounts")) {
+        Some(list) => serde_json::from_value(list).map_err(refused)?,
+        None => Vec::new(),
+    };
+    Ok((serde_json::from_value(body).map_err(refused)?, accounts))
+}
+
 async fn create_project(
     State(web): State<Web>,
-    Json(project): Json<ProjectSettings>,
+    Json(body): Json<Value>,
 ) -> ApiResult<ProjectSettings> {
-    check_accounts(&web, &project)?;
-    configure::save_project(&web.svc, &project, true).map_err(|e| ApiError::rejected(&e))?;
+    let (project, accounts) = project_body(body)?;
+    save_project(web, &project, &accounts, true)
+}
+
+fn save_project(
+    web: Web,
+    project: &ProjectSettings,
+    accounts: &[String],
+    create: bool,
+) -> ApiResult<ProjectSettings> {
+    let saved = configure::save_project(&web.svc, project, accounts, create)
+        .map_err(|e| ApiError::rejected(&e))?;
     let web = applied(web)?;
-    web.live.forget_access(&project.repo);
-    Ok(Json(project))
+    web.live.forget_access(&saved.repo);
+    Ok(Json(saved))
 }
 
 async fn update_project(
     State(web): State<Web>,
     Path((owner, name)): Path<(String, String)>,
-    Json(project): Json<ProjectSettings>,
+    Json(body): Json<Value>,
 ) -> ApiResult<ProjectSettings> {
+    let (project, accounts) = project_body(body)?;
     let repo = format!("{owner}/{name}");
     if !project.repo.eq_ignore_ascii_case(&repo) {
         return Err(ApiError::new(
@@ -140,11 +190,7 @@ async fn update_project(
             format!("the settings are for {}, not {repo}", project.repo),
         ));
     }
-    check_accounts(&web, &project)?;
-    configure::save_project(&web.svc, &project, false).map_err(|e| ApiError::rejected(&e))?;
-    let web = applied(web)?;
-    web.live.forget_access(&project.repo);
-    Ok(Json(project))
+    save_project(web, &project, &accounts, false)
 }
 
 /// Check a project's access to GitHub and Jira now, and keep the report for
@@ -170,29 +216,6 @@ async fn check_access(
     Ok(Json(report))
 }
 
-/// Refuse a fallback or reviewer agent whose account may not run on the
-/// project once it is saved: the agents its tickets get (the one chosen for
-/// the project wins over `project.agent`), and `project.agent` too, which
-/// older sessions use. A save that changes `project.agent` drops the chosen
-/// agent (`configure::save_project`), so that one is not checked then.
-fn check_accounts(web: &Web, project: &ProjectSettings) -> Result<(), ApiError> {
-    let keys = if configure::replaces_chosen_agent(&web.svc, project)? {
-        let work = crate::lifecycle::with_reviewer(project, project.agent.clone());
-        crate::lifecycle::with_pr_reviewers(project, work)
-    } else {
-        web.svc.account_agents(project)?
-    };
-    for key in &keys {
-        // An agent that is not known is the settings check's to refuse.
-        if web.svc.knows_agent(key)? {
-            web.svc
-                .check_agent_account(project, key)
-                .map_err(|e| ApiError::rejected(&e))?;
-        }
-    }
-    Ok(())
-}
-
 async fn delete_project(
     State(web): State<Web>,
     Path((owner, name)): Path<(String, String)>,
@@ -204,7 +227,7 @@ async fn delete_project(
     Ok(Json(json!({ "deleted": repo })))
 }
 
-/// The policy in effect, what is stored, and the keys the file owns.
+/// The policy in effect, and what is stored of it.
 fn policy_view(web: &Web) -> Result<Value, ApiError> {
     let settings = &web.svc.settings;
     let d = &settings.daemon;
@@ -219,7 +242,6 @@ fn policy_view(web: &Web) -> Result<Value, ApiError> {
             "guard_timeout": span_text(d.guard.timeout.0),
         },
         "stored": web.svc.store.policy()?,
-        "file_keys": settings.sources.policy,
     }))
 }
 

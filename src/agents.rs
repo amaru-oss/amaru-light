@@ -49,7 +49,7 @@ impl std::error::Error for InUse {}
 /// What a project or a ticket names as its agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentKey<'a> {
-    /// A runtime of the daemon file, signed in with its own default account.
+    /// A runtime, signed in with its own default account.
     Runtime(&'a str),
     /// A profile, by id.
     Profile(&'a str),
@@ -327,7 +327,7 @@ const fn yes() -> bool {
 pub struct ProfileSpec {
     pub name: String,
     pub role: String,
-    /// A runtime of the daemon file.
+    /// A runtime, by name.
     pub runtime: String,
     /// Passed to the CLI as its model; `None` uses the CLI's default.
     pub model: Option<String>,

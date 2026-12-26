@@ -336,6 +336,7 @@ mod tests {
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("state/amaru.db")).unwrap();
+        store.add_claude();
         (dir, store)
     }
 

@@ -63,7 +63,8 @@ async fn gives_the_agent_its_role_and_shows_its_decisions() {
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.assumptions, ["Kept the old name"]);
     let prompts = fake.prompts();
-    assert!(prompts[0].starts_with("You are the engineer who owns the work for #1"));
+    // After the role of the project's profile.
+    assert!(prompts[0].contains("You are the engineer who owns the work for #1"));
     assert!(prompts[0].contains("take precedence over your user-wide instructions"));
     let forge = fake.forge.state();
     assert!(forge.prs[0].body.contains("## Decisions to review"));
@@ -145,7 +146,7 @@ async fn analyzes_a_labelled_issue_and_comments() {
     assert_eq!(ticket.pr_number, None);
     let prompts = fake.prompts();
     assert_eq!(prompts.len(), 1);
-    assert!(prompts[0].starts_with("You are analyzing issue"));
+    assert!(prompts[0].contains("You are analyzing issue"));
     assert!(prompts[0].contains("Do not implement it."));
     assert!(!prompts[0].contains("What came before"));
     assert!(!fake.upstream_has("amaru/1-add-a-feature").await);
@@ -1711,7 +1712,7 @@ async fn a_switched_ticket_starts_a_new_session_with_the_work_so_far() {
     let fake = Fake::new("test -f guided.txt").await;
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::Blocked);
-    assert_eq!(ticket.session_agent.as_deref(), Some("claude"));
+    assert_eq!(ticket.session_agent.as_deref(), Some("profile:claude"));
     let first = fake.turns().len();
     crate::actions::choose_agent(&fake.svc, ticket.id, "other", "web").unwrap();
     let guided = crate::actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web")
@@ -1744,16 +1745,17 @@ async fn new_tickets_get_the_default_and_started_ones_keep_their_agent() {
     let project = fake.svc.settings.project("me/app").unwrap();
     let now = crate::actions::choose_default_agent(&fake.svc, "me/app", Some("other")).unwrap();
     assert_eq!(now, "other");
-    assert_eq!(fake.svc.ticket_agent(project, &started).unwrap(), "claude");
+    let own = "profile:claude";
+    assert_eq!(fake.svc.ticket_agent(project, &started).unwrap(), own);
     let queued = fake.claim(2).await;
     assert_eq!(fake.svc.ticket_agent(project, &queued).unwrap(), "other");
     let done = drive(&fake, queued).await;
     assert_eq!(done.session_agent.as_deref(), Some("other"));
     assert!(fake.turns().last().unwrap().starts_with("other "));
-    // Back to the project file's agent; a choice for one ticket still wins.
+    // Back to the project's own agent; a choice for one ticket still wins.
     crate::actions::choose_default_agent(&fake.svc, "me/app", None).unwrap();
     let third = fake.claim(3).await;
-    assert_eq!(fake.svc.ticket_agent(project, &third).unwrap(), "claude");
+    assert_eq!(fake.svc.ticket_agent(project, &third).unwrap(), own);
     crate::actions::choose_agent(&fake.svc, third.id, "other", "web").unwrap();
     assert_eq!(fake.svc.ticket_agent(project, &third).unwrap(), "other");
 }
@@ -2463,6 +2465,7 @@ async fn asks_another_agent_before_giving_up_on_a_check() {
 async fn a_second_opinion_skips_an_agent_the_project_refuses() {
     let fake = Fake::new("test -f second.txt").await;
     // The other runtime's sign-in belongs to another project.
+    fake.store_project("me/elsewhere");
     fake.svc
         .store
         .set_account_projects("default:other", &["me/elsewhere".into()])
@@ -2849,6 +2852,7 @@ fn assert_mcp_events(events: &[crate::db::Event]) {
 #[tokio::test]
 async fn a_runtime_without_a_profile_keeps_its_own_mcp_servers() {
     let fake = Fake::new("").await;
+    fake.choose_runtime();
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::AwaitingReview);
     assert!(!fake.turns()[0].contains("--mcp-config"));
@@ -2913,6 +2917,7 @@ fn assert_gateway_events(events: &[crate::db::Event]) {
 #[tokio::test]
 async fn with_wanaku_a_runtime_without_a_profile_gets_the_gateway_and_keeps_its_own() {
     let fake = Fake::with_wanaku().await;
+    fake.choose_runtime();
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::AwaitingReview);
     let args = &fake.turns()[0];
@@ -2929,6 +2934,7 @@ async fn with_wanaku_a_runtime_without_a_profile_gets_the_gateway_and_keeps_its_
 async fn an_account_for_another_project_never_runs_a_turn() {
     let fake = Fake::new("").await;
     let (_, profile) = work_profile(&fake);
+    fake.store_project("me/other");
     let store = &fake.svc.store;
     store
         .set_account_projects("work", &["me/other".into()])
@@ -2976,6 +2982,7 @@ async fn a_project_of_its_own_accounts_refuses_open_ones() {
 #[tokio::test]
 async fn runtime_names_still_work_without_profiles() {
     let fake = Fake::new("").await;
+    fake.choose_runtime();
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.session_agent.as_deref(), Some("claude"));
     assert_eq!(fake.config_dirs()[0], "");
@@ -3116,6 +3123,7 @@ async fn a_new_ticket_gets_the_edited_role_and_resource_versions() {
 #[tokio::test]
 async fn a_runtime_agent_gets_no_profile_block() {
     let fake = Fake::new("").await;
+    fake.choose_runtime();
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert!(!fake.prompts()[0].contains("## Your role:"));
     let events = fake.svc.store.events(ticket.id, 0).unwrap();
@@ -4912,7 +4920,7 @@ async fn phase_agent_follows_precedence() {
         fake.svc
             .phase_agent(project, &ticket, Phase::Review)
             .unwrap(),
-        "claude"
+        "profile:claude"
     );
     // A person's choice for the ticket wins for implement.
     crate::actions::choose_agent(&fake.svc, ticket.id, "claude", "test").unwrap();

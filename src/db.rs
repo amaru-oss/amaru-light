@@ -20,7 +20,7 @@ mod migrate;
 mod page;
 mod workflows;
 
-pub use config::{SecretInfo, SetupState, UsageLimit};
+pub use config::{Adopted, SecretInfo, SetupState, UsageLimit};
 pub use costs::{
     CostBreakdown, CostSummary, ProfileBreakdown, RecordCost, SessionCost, SessionTotals,
 };
@@ -167,15 +167,6 @@ pub enum AgentScope {
     Ticket(i64),
     /// New tickets of a project, by repository.
     Project(String),
-}
-
-impl AgentScope {
-    fn key(&self) -> String {
-        match self {
-            Self::Ticket(id) => format!("ticket:{id}"),
-            Self::Project(repo) => format!("project:{}", repo.to_lowercase()),
-        }
-    }
 }
 
 /// One entry of a ticket's event log.
@@ -1255,34 +1246,6 @@ impl Store {
         })
     }
 
-    /// The agent the operator chose for a ticket or a project, kept apart
-    /// from the ticket row for the same reason as guidance.
-    pub fn chosen_agent(&self, scope: &AgentScope) -> Result<Option<String>> {
-        self.with(|c| {
-            Ok(c.query_row(
-                "SELECT agent FROM agent_choices WHERE scope = ?1",
-                [scope.key()],
-                |r| r.get(0),
-            )
-            .optional()?)
-        })
-    }
-
-    /// Choose the agent for a ticket or a project; `None` forgets the choice.
-    pub fn choose_agent(&self, scope: &AgentScope, agent: Option<&str>) -> Result<()> {
-        self.with(|c| {
-            match agent {
-                Some(agent) => c.execute(
-                    "INSERT INTO agent_choices (scope, agent, at) VALUES (?1, ?2, ?3)
-                     ON CONFLICT (scope) DO UPDATE SET agent = ?2, at = ?3",
-                    params![scope.key(), agent, now()],
-                )?,
-                None => c.execute("DELETE FROM agent_choices WHERE scope = ?1", [scope.key()])?,
-            };
-            Ok(())
-        })
-    }
-
     /// Events of a ticket with an id greater than `after`, oldest first.
     pub fn events(&self, ticket: i64, after: i64) -> Result<Vec<Event>> {
         self.events_where(ticket, after, None)
@@ -2249,7 +2212,20 @@ mod tests {
     #[test]
     fn keeps_agent_choices_per_ticket_and_project() {
         let (_dir, store) = store();
-        let ticket = AgentScope::Ticket(4);
+        use crate::settings::{AgentSettings, DriverKind};
+        for (name, driver) in [
+            ("claude", DriverKind::Claude),
+            ("codex", DriverKind::Codex),
+            ("bob", DriverKind::Bob),
+        ] {
+            let runtime = AgentSettings::bare(driver, name);
+            store.save_runtime(name, &runtime).unwrap();
+        }
+        let demo = "repo: me/demo\nagent: claude\n";
+        let demo = store.save_project(&serde_yaml::from_str(demo).unwrap());
+        demo.unwrap();
+        let claimed = store.claim("me/demo", 4, "Work", Origin::Manual);
+        let ticket = AgentScope::Ticket(claimed.unwrap().unwrap().id);
         let project = AgentScope::Project("Me/Demo".into());
         assert_eq!(store.chosen_agent(&ticket).unwrap(), None);
         store.choose_agent(&ticket, Some("claude")).unwrap();
@@ -2264,6 +2240,10 @@ mod tests {
         store.choose_agent(&same, None).unwrap();
         assert_eq!(store.chosen_agent(&project).unwrap(), None);
         assert_eq!(store.chosen_agent(&AgentScope::Ticket(5)).unwrap(), None);
+        // A choice goes with the runtime it names.
+        assert!(store.delete_runtime("codex").unwrap());
+        assert_eq!(store.chosen_agent(&ticket).unwrap(), None);
+        assert!(store.choose_agent(&ticket, Some("codex")).is_err());
     }
 
     #[test]

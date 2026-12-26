@@ -4,6 +4,7 @@ use crate::agents::{InUse, ResourceKind};
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+    store.add_claude();
     (dir, store)
 }
 
