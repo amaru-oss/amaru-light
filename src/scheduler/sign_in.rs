@@ -11,23 +11,28 @@ use crate::{settings::ProjectSettings, ticket::Ticket};
 use std::collections::BTreeSet;
 
 impl Scheduler {
-    /// Check the sign-in of every agent a project or an unfinished ticket uses.
+    /// Check the sign-in of every agent a project or an unfinished ticket uses,
+    /// and of those with an alert: only a workflow step may name such an agent.
     pub(super) async fn check_agents(&self) {
-        let (names, all) = self.used_agents();
+        let alerted = self.svc().store.sign_in_alerts().unwrap_or_else(|e| {
+            // They stay open until a poll can read them.
+            log(&format!("cannot read the sign-in alerts: {e:#}"));
+            Vec::new()
+        });
+        let mut names = self.used_agents();
+        names.extend(alerted.iter().cloned());
         for name in &names {
             self.check_agent(name).await;
         }
-        if all {
-            log_err(
-                self.resolve_sign_ins(&names),
-                "cannot resolve the sign-in alerts",
-            );
-        }
+        log_err(
+            self.resolve_sign_ins(&alerted),
+            "cannot resolve the sign-in alerts",
+        );
     }
 
-    /// The agents a project or an unfinished ticket uses, and whether these are
-    /// all of them: the tickets could be read.
-    fn used_agents(&self) -> (BTreeSet<String>, bool) {
+    /// The agents a project or an unfinished ticket uses, without those that
+    /// only a step of its workflow names.
+    fn used_agents(&self) -> BTreeSet<String> {
         let settings = &self.svc().settings;
         let reviewers = settings
             .projects
@@ -40,7 +45,6 @@ impl Scheduler {
             .flat_map(|p| self.agents_of(p, None))
             .chain(reviewers)
             .collect();
-        let mut all = true;
         // Without the tickets, the projects' agents are still checked; the
         // poll that follows reads the tickets again and reports the error.
         match self.svc().store.unfinished() {
@@ -51,12 +55,9 @@ impl Scheduler {
                     }
                 }
             }
-            Err(e) => {
-                all = false;
-                log(&format!("cannot read the unfinished tickets: {e:#}"));
-            }
+            Err(e) => log(&format!("cannot read the unfinished tickets: {e:#}")),
         }
-        (names, all)
+        names
     }
 
     /// Check one agent again; true when it can take work.
@@ -154,15 +155,15 @@ impl Scheduler {
         out
     }
 
-    /// Resolve the alerts of agents that are signed in, or that nothing uses any
-    /// more: `used` are the ones just checked. A turn records its agent as signed
-    /// out before it alerts, so the readiness read here is never older than the
-    /// alert.
-    fn resolve_sign_ins(&self, used: &BTreeSet<String>) -> anyhow::Result<()> {
+    /// Resolve the alerts of the agents in `alerted`, all just checked, that are
+    /// signed in or no longer defined. That no project or ticket is known to use
+    /// an agent proves nothing. A turn records its agent as signed out before it
+    /// alerts, so the readiness read here is never older than the alert.
+    fn resolve_sign_ins(&self, alerted: &[String]) -> anyhow::Result<()> {
         let svc = self.svc();
-        for agent in svc.store.sign_in_alerts()? {
-            if !used.contains(&agent) || svc.sign_ins.ready(&agent) {
-                svc.store.resolve_sign_in(&agent)?;
+        for agent in alerted {
+            if svc.sign_ins.ready(agent) || !svc.knows_agent(agent)? {
+                svc.store.resolve_sign_in(agent)?;
             }
         }
         Ok(())

@@ -6,7 +6,7 @@
 
 use crate::{
     db::Note,
-    ticket::{State, Ticket},
+    ticket::{Goal, State, Ticket},
     workflow::{
         plan::RunStatus,
         records::{Intervention, InterventionKind},
@@ -36,7 +36,7 @@ pub enum Severity {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-    /// The ticket's pull request waits for its review.
+    /// The ticket's pull request waits for a person's review.
     Review,
     /// A workflow step waits for an approval.
     Approval,
@@ -131,8 +131,22 @@ pub fn cron_failed(job: i64) -> String {
     format!("cron:{job}:failed")
 }
 
-/// The notification an event of `ticket` makes. A kind that is not listed
+/// Whether an event of this kind can make a notification: most are the agent's
+/// output, for which the ticket need not be read. A kind that is not listed
 /// makes none: a new one is silent until someone decides otherwise.
+pub fn may_tell(kind: &str) -> bool {
+    matches!(
+        kind,
+        "STATE"
+            | "INTERVENTION_OPENED"
+            | "RUN_FINISHED"
+            | "ERROR"
+            | "AGENT_SIGNED_OUT"
+            | "WAITING_FOR_SIGN_IN"
+    )
+}
+
+/// The notification an event of `ticket` makes, of a kind that [`may_tell`].
 pub fn classify(event: &Note<'_>, ticket: &Ticket) -> Option<Draft> {
     let payload = event.payload;
     let text = |key: &str| payload[key].as_str();
@@ -157,9 +171,15 @@ pub fn classify(event: &Note<'_>, ticket: &Ticket) -> Option<Draft> {
     }
 }
 
+/// Whether `ticket` waits for a person in `AWAITING_REVIEW`. One that reviews a
+/// pull request has posted its review, and waits for the author to push.
+fn asks_for_review(ticket: &Ticket) -> bool {
+    ticket.goal() != Goal::Review
+}
+
 fn reached(ticket: &Ticket, state: State, run: Option<(i64, Option<i64>)>) -> Option<Draft> {
     match state {
-        State::AwaitingReview => Some(review(ticket, run)),
+        State::AwaitingReview if asks_for_review(ticket) => Some(review(ticket, run)),
         State::Blocked => Some(blocked(ticket, run)),
         State::Done => Some(done(ticket, run)),
         _ => None,
@@ -216,9 +236,9 @@ pub fn waiting(ticket: &Ticket, open: &[Intervention]) -> Option<Draft> {
             let asked = open.find(|i| ticket.reason.as_deref() == Some(&i.reason()));
             Some(asked.map_or_else(|| blocked(ticket, None), request))
         }
-        State::AwaitingReview => Some(review(ticket, None)),
+        State::AwaitingReview if asks_for_review(ticket) => Some(review(ticket, None)),
         State::Done | State::Cancelled => None,
-        // Another branch of the workflow still works.
+        // Another branch of the workflow still works, or waits for a push.
         _ => open.first().map(request),
     }
 }

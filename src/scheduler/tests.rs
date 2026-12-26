@@ -51,7 +51,7 @@ pub(super) fn states(fake: &Fake) -> Vec<(u64, State)> {
 }
 
 /// Every notification's kind and whether it is open, oldest first.
-fn notified(fake: &Fake) -> Vec<(Told, bool)> {
+pub(super) fn notified(fake: &Fake) -> Vec<(Told, bool)> {
     let filter = crate::db::NotificationFilter::All;
     let all = fake.svc.store.notifications(filter, None, 100).unwrap();
     let rows = all.iter().rev();
@@ -605,6 +605,48 @@ async fn signing_out_during_a_turn_does_not_count_as_an_error() {
     assert_eq!(notified(&fake), expected);
 }
 
+/// Only a step of the workflow names the agent, so no project or ticket is known
+/// to use it: its alert stays, one for every try, until it is signed in.
+#[tokio::test]
+async fn an_agent_named_by_a_step_keeps_its_alert_until_it_signs_in() {
+    let fake = Fake::new("").await;
+    let step = serde_json::json!({"id": "a", "name": "a", "kind": "agent", "agent": "other",
+                                  "contract": {"objective": "Do a"}});
+    let edges = serde_json::json!([{"id": "e1", "from": "a", "to": "done"}]);
+    issue_workflow(&fake, &[step], &edges);
+    fake.forge.update_issue(1, |_| {});
+    let flag = fake.dir.path().join("agent/signed-out-other");
+    std::fs::write(&flag, "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/fail"), "").unwrap();
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    scheduler.check_agents().await;
+    assert_eq!(notified(&fake), [(Told::SignIn, true)]);
+    for _ in 0..6 {
+        settle(&scheduler).await;
+    }
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
+    let both = [(Told::SignIn, true), (Told::Blocked, true)];
+    assert_eq!(notified(&fake), both);
+    std::fs::remove_file(flag).unwrap();
+    settle(&scheduler).await;
+    let both = [(Told::SignIn, false), (Told::Blocked, true)];
+    assert_eq!(notified(&fake), both);
+}
+
+/// Nobody can sign in to an agent that the settings no longer define.
+#[tokio::test]
+async fn the_alert_of_a_removed_agent_is_resolved() {
+    let fake = Fake::new("").await;
+    let ticket = fake.claim(1).await;
+    let out = serde_json::json!({"agent": "gone", "detail": "Not logged in"});
+    let store = &fake.svc.store;
+    store.event(ticket.id, "AGENT_SIGNED_OUT", &out).unwrap();
+    assert_eq!(notified(&fake), [(Told::SignIn, true)]);
+    scheduler(&fake, Intake::Manual).check_agents().await;
+    assert_eq!(notified(&fake), [(Told::SignIn, false)]);
+}
+
 #[tokio::test]
 async fn a_ticket_waits_only_for_its_own_agent() {
     let fake = Fake::new("").await;
@@ -1155,17 +1197,21 @@ fn approval_workflow(fake: &Fake) -> String {
         serde_json::json!({"id": id, "name": id, "kind": "agent",
                            "contract": {"objective": format!("Do {id}")}})
     };
-    let graph = serde_json::json!({
-        "start": "a",
-        "nodes": [step("a"),
-                  {"id": "approve", "name": "approve", "kind": "human",
-                   "request": "approval", "prompt": "Ship it?"},
-                  step("b"),
-                  {"id": "done", "name": "done", "kind": "terminal", "result": "success"}],
-        "edges": [{"id": "e1", "from": "a", "to": "approve"},
-                  {"id": "e2", "from": "approve", "to": "b"},
-                  {"id": "e3", "from": "b", "to": "done"}]
-    });
+    let approve = serde_json::json!({"id": "approve", "name": "approve", "kind": "human",
+                                     "request": "approval", "prompt": "Ship it?"});
+    let edges = serde_json::json!([{"id": "e1", "from": "a", "to": "approve"},
+                                   {"id": "e2", "from": "approve", "to": "b"},
+                                   {"id": "e3", "from": "b", "to": "done"}]);
+    issue_workflow(fake, &[step("a"), approve, step("b")], &edges)
+}
+
+/// Make a workflow of these steps and the end `done` the default of `me/app`;
+/// its id.
+fn issue_workflow(fake: &Fake, steps: &[serde_json::Value], edges: &serde_json::Value) -> String {
+    let done = serde_json::json!({"id": "done", "name": "done", "kind": "terminal",
+                                  "result": "success"});
+    let nodes = [steps, &[done]].concat();
+    let graph = serde_json::json!({"start": "a", "nodes": nodes, "edges": edges});
     let graph = serde_json::from_value(graph).unwrap();
     let spec = crate::workflow::records::WorkflowSpec {
         name: "Gate".into(),

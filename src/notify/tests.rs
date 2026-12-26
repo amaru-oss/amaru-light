@@ -1,5 +1,5 @@
 use super::*;
-use crate::ticket::{Kind as Item, Origin};
+use crate::ticket::{Kind as Item, Origin, TicketData};
 use serde_json::json;
 
 fn ticket() -> Ticket {
@@ -19,6 +19,7 @@ fn check(rows: &[(&str, Value, Made)]) {
             .map(|d| (d.kind, d.kind.severity(), d.description.as_deref()));
         assert_eq!(made, *expected, "{kind} {payload}");
         if let Some(d) = draft {
+            assert!(may_tell(kind), "{kind}");
             assert_eq!((d.ticket, d.repo.as_deref()), (Some(12), Some("me/app")));
         }
     }
@@ -52,6 +53,26 @@ fn tells_what_waits_for_a_person() {
             Some((Kind::SignIn, Act, None)),
         ),
     ]);
+}
+
+/// A ticket that reviews a pull request waits for its author to push, not for a
+/// person's review; what else it waits for is told.
+#[test]
+fn a_ticket_that_reviews_asks_for_no_review() {
+    let mut reviewer = ticket();
+    reviewer.data = TicketData::Review;
+    let told = |to: &str| {
+        let made = classify(&Note::of("STATE", &json!({ "to": to })), &reviewer);
+        made.map(|d| d.kind)
+    };
+    assert_eq!(told("AWAITING_REVIEW"), None);
+    assert_eq!(told("BLOCKED"), Some(Kind::Blocked));
+    assert_eq!(told("DONE"), Some(Kind::Finished));
+    reviewer.state = State::AwaitingReview;
+    assert_eq!(waiting(&reviewer, &[]), None);
+    reviewer.state = State::Blocked;
+    let kind = waiting(&reviewer, &[]).map(|d| d.kind);
+    assert_eq!(kind, Some(Kind::Blocked));
 }
 
 #[test]

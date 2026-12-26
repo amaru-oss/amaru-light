@@ -1833,6 +1833,38 @@ async fn a_rejected_cloud_credential_waits_for_a_sign_in() {
     check_invariants(&world);
 }
 
+/// An agent that only a workflow step names is signed out: its alert waits until
+/// it is signed in again, though no project or ticket has it as its agent.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_signed_out_agent_of_a_workflow_step_keeps_its_alert() {
+    let setup = Setup {
+        project: "pr_review: {enabled: true, labels: [needs-review]}\n",
+        extra_agents: "  second: {driver: codex, command: \"{bin}\"}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let out = world.root().join("agent/signed-out-codex");
+    std::fs::write(&out, "").unwrap();
+    let refused = json!({ "when": "step", "fail": "exit 1" });
+    world.scenario(&json!({ "turns": [refused] }));
+    world.start();
+    let mut step = agent_step("build");
+    step["agent"] = json!("second");
+    let id = publish_steps(&world, vec![step]).await;
+    map_workflow(&world, &id).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    world.hub.open_issue("me/app", labelled).unwrap();
+    let alert = notified(&world, &[("sign_in", true)]).await.remove(0);
+    assert_eq!(alert["title"], "Agent second is not signed in");
+    wait_for_two_polls(&world).await;
+    let after = notified(&world, &[("sign_in", true)]).await.remove(0);
+    assert_eq!(after["id"], alert["id"]);
+    std::fs::remove_file(out).unwrap();
+    notified(&world, &[("sign_in", false)]).await;
+    check_invariants(&world);
+}
+
 /// What must hold after any scenario: simhub knew every call, no head has
 /// two open pull requests, and the bot never posted the same comment twice
 /// on one issue or pull request.
@@ -5287,6 +5319,8 @@ async fn reviews_a_labelled_pull_request_in_two_rounds() {
     assert!(first.body.contains("The design holds."));
     assert!(first.body.contains("feature.txt:1 is wrong."));
     assert!(first.body.contains("\n\n---\n\nYour turn, @me\n"));
+    // It waits for the author's push, which asks nothing of the operator.
+    notified(&world, &[]).await;
 
     world.kill().await;
     let (branch, files) = (UPSTREAM_BRANCH, [("feature.txt", "right\n")]);
@@ -5300,6 +5334,7 @@ async fn reviews_a_labelled_pull_request_in_two_rounds() {
     assert_eq!(reviews[1].state.as_deref(), Some("APPROVED"));
     assert!(reviews[1].body.contains("\n\n---\n\nApproved, @me\n"));
     assert_eq!(kinds(&world), ["review_pr"; 4]);
+    notified(&world, &[("finished", true)]).await;
     assert_eq!(head(&world, "me/app", branch).await, pushed);
     only_reviewed(&world, pr);
     assert!(reviews_by_the_bot(&world, unlabelled).is_empty());

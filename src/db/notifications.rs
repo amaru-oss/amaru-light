@@ -212,6 +212,9 @@ fn apply(c: &Connection, d: &Draft, source: Source) -> Result<()> {
 
 /// Write the notification that a ticket's new event `id` makes, if any.
 pub(super) fn event_recorded(c: &Connection, id: i64, ticket: i64, note: &Note<'_>) -> Result<()> {
+    if !notify::may_tell(note.kind) {
+        return Ok(());
+    }
     let Some(ticket) = stored(c, ticket)? else {
         return Ok(());
     };

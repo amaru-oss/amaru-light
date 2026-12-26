@@ -256,6 +256,19 @@ fn an_agent_has_one_sign_in_alert() {
     assert!(store.sign_in_alerts().unwrap().is_empty());
 }
 
+/// Most events are the agent's output: they do not need the ticket, and are kept
+/// even when it cannot be read.
+#[test]
+fn a_silent_event_does_not_read_its_ticket() {
+    let (_dir, store) = store();
+    let id = claim(&store, 1).id;
+    let broken = "UPDATE tickets SET data = '{}' WHERE id = ?1";
+    store.with(|c| Ok(c.execute(broken, [id])?)).unwrap();
+    let text = json!({"text": "Reading the code"});
+    store.event(id, "AGENT_TEXT", &text).unwrap();
+    assert!(store.last_event(id, "AGENT_TEXT").unwrap().is_some());
+}
+
 #[test]
 fn marks_all_as_read_up_to_the_last_one_seen() {
     let (dir, store) = store();

@@ -189,6 +189,7 @@ async fn nothing_is_posted_until_a_person_approves() {
     settle(&scheduler).await;
     assert_eq!(latest(&fake).state, State::Blocked);
     assert_eq!(reviews(&fake), []);
+    assert_eq!(notified(&fake), [(Told::Approval, true)]);
     // Nor does its author read that one waits, or was rejected.
     assert!(fake.forge.state().comments.is_empty());
     answer(&fake, &json!({ "approved": false })).await;
@@ -196,6 +197,8 @@ async fn nothing_is_posted_until_a_person_approves() {
         settle(&scheduler).await;
     }
     assert_eq!(latest(&fake).state, State::AwaitingReview);
+    // The author has to push: nothing waits for the person any more.
+    assert_eq!(notified(&fake), [(Told::Approval, false)]);
     assert_eq!(fake.turns().len(), 1, "no new commit, no new review");
     fake.push_pull(300, "parser.txt", "newer").await;
     fake.update_pull(300, |p| p.labels = vec!["gated".into()]);
