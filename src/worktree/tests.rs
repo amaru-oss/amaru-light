@@ -1090,11 +1090,12 @@ fn only_gits_own_words_tell_that_a_remote_is_unreachable() {
     for stderr in [
         "fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com",
         "ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.",
-        "warning: x\nerror: RPC failed; curl 56 Recv failure: Connection reset by peer",
     ] {
         assert!(unreachable(stderr), "{stderr}");
     }
     for stderr in [
+        // A transfer that was cut off after it had started.
+        "warning: x\nerror: RPC failed; curl 56 Recv failure: Connection reset by peer",
         // A pre-push hook that needs a database.
         "psql: error: connection refused\nerror: failed to push some refs",
         "remote: fatal: unable to access the store: connection refused",

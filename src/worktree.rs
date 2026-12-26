@@ -54,11 +54,12 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// How git and ssh start the line that says why a remote did not answer.
-/// Other lines may be a hook's or the server's (`remote: ...`).
-const REMOTE_FAILED: [&str; 4] = [
+/// Other lines may be a hook's or the server's (`remote: ...`). Not `error: RPC
+/// failed`: it says that a transfer was cut off, which may happen to one large
+/// push every time.
+const REMOTE_FAILED: [&str; 3] = [
     "fatal: unable to access",
     "fatal: unable to connect",
-    "error: RPC failed",
     "ssh: ",
 ];
 
