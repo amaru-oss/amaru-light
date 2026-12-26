@@ -14,6 +14,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+mod notified;
 mod together;
 
 fn agent(id: &str, extra: &Value) -> Value {

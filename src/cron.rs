@@ -53,6 +53,8 @@ async fn tick(svc: &Services) -> Result<()> {
     if pruned > 0 {
         log(&format!("cron: pruned {pruned} old log entries"));
     }
+    let cutoff = now - chrono::Duration::days(crate::notify::RETENTION_DAYS);
+    svc.store.prune_notifications(&cutoff.to_rfc3339())?;
     Ok(())
 }
 

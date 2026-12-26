@@ -523,7 +523,7 @@ impl Job<'_> {
         let Some((first, answer)) = human::blocking(&open) else {
             anyhow::bail!("run {} has nothing to run and nothing to wait for", run.id);
         };
-        let reason = human::reason(first);
+        let reason = first.reason();
         // Where unblocking resumes, and what the actions on a blocked ticket
         // go by: the state of the step that waits, not of the last one to
         // run, which may be on another branch.

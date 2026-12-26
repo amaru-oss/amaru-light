@@ -9,7 +9,7 @@ use super::{Result, Store};
 use crate::changes::{Changes, Config, Notice};
 use rusqlite::{Connection, OptionalExtension, hooks::Action};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -39,6 +39,26 @@ impl Teller {
                 .or_insert(action != Action::SQLITE_INSERT);
         }))?;
         Ok(teller)
+    }
+
+    /// The tickets whose row or requests were written since the last notices.
+    pub(super) fn tickets(&self, c: &Connection) -> Result<BTreeSet<i64>> {
+        let rows: Vec<(String, i64)> = crate::scheduler::lock(&self.written)
+            .keys()
+            .filter(|(table, _)| table == "tickets" || table == "interventions")
+            .cloned()
+            .collect();
+        let sql = "SELECT r.ticket_id FROM interventions i JOIN workflow_runs r ON r.id = i.run_id
+                   WHERE i.id = ?1";
+        let mut tickets = BTreeSet::new();
+        for (table, row) in rows {
+            if table == "tickets" {
+                tickets.insert(row);
+            } else {
+                tickets.extend(c.query_row(sql, [row], |r| r.get::<_, i64>(0)).optional()?);
+            }
+        }
+        Ok(tickets)
     }
 
     /// Tell what was written, unless a transaction is still open.
@@ -97,6 +117,7 @@ fn notices(c: &Connection, table: &str, row: i64, changed: bool) -> Result<Vec<N
             let id = c.query_row(sql, [row], |r| r.get(0)).optional()?;
             vec![Notice::Cron { id }]
         }
+        "notifications" => vec![Notice::Notifications],
         "settings" => setting(c, row)?.into_iter().collect(),
         _ => Vec::new(),
     })
