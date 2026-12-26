@@ -7,7 +7,6 @@ import {
   useTable,
   type SortingState,
 } from '@tanstack/react-table'
-import { Link } from '@tanstack/react-router'
 import { ArrowDown, ArrowUp, ArrowUpDown, GitPullRequest } from 'lucide-react'
 import { IssueTitle } from '@/components/app/issue-title'
 import { StateBadge } from '@/components/app/state-badge'
@@ -24,6 +23,7 @@ import type { Ticket } from '@/lib/api/types'
 import { firstLine, relative, stamp } from '@/lib/format'
 import { isHeld, limitText, restText, slotText, type SortKey } from '@/lib/tickets'
 import { cn } from '@/lib/utils'
+import { TicketLink } from './ticket-link'
 
 // The daemon sorts and pages the tickets; the table only shows the order.
 const features = tableFeatures({ rowSortingFeature })
@@ -48,13 +48,13 @@ const columns = column.columns([
     header: 'Issue',
     cell: ({ row: { original: t } }) => (
       <div className="flex min-w-0 flex-col gap-0.5">
-        <Link
-          to="/tickets/$id"
-          params={{ id: t.id }}
+        <TicketLink
+          id={t.id}
+          body={t.body}
           className="truncate text-control text-foreground after:absolute after:inset-0 hover:text-primary focus-visible:outline-none"
         >
           <IssueTitle title={t.title || '(untitled)'} />
-        </Link>
+        </TicketLink>
         <span className="truncate font-mono text-caption text-muted-foreground">
           {t.reference}
           {t.agent ? ` · ${t.agent}` : ''}

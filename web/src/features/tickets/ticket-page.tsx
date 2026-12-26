@@ -21,6 +21,7 @@ import { relative, stamp } from '@/lib/format'
 import { awaitedMode, isHeld, restText, slotText, stateLabel } from '@/lib/tickets'
 import { TicketRunCard } from '@/features/workflows/ticket-run-card'
 import { AdoptPanel } from './adopt-panel'
+import { DescriptionPanel } from './description'
 import { FeedbackPanel } from './feedback-panel'
 import { GuideForm } from './guide-form'
 import { PendingPanel } from './pending-panel'
@@ -168,6 +169,7 @@ export function TicketPage({ id }: { id: number }) {
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="flex min-w-0 flex-col gap-6">
+          <DescriptionPanel body={t.body} />
           <TicketRunCard ticket={t.id} waits={isHeld(t)} />
           <PendingPanel id={t.id} />
           <FeedbackPanel ticket={t} />

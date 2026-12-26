@@ -1,10 +1,10 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
 import { LoaderCircle } from 'lucide-react'
 import { Markdown } from '@/components/app/markdown'
 import { ErrorState } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { TicketLink } from '@/features/tickets/ticket-link'
 import { Detail, DOT, TEXT } from '@/features/tickets/timeline'
 import { projectEventsQuery } from '@/lib/api/queries'
 import type { ProjectEvent } from '@/lib/api/types'
@@ -24,15 +24,15 @@ function ActivityRow({ event }: { event: ProjectEvent }) {
         <time dateTime={event.at} title={stamp(event.at)}>
           {relative(event.at)}
         </time>
-        <Link
-          to="/tickets/$id"
-          params={{ id: event.ticket_id }}
+        <TicketLink
+          id={event.ticket_id}
           className="truncate font-mono text-primary hover:underline"
-          title={event.title}
         >
           {event.reference}
-        </Link>
-        <span className="min-w-0 truncate">{event.title}</span>
+        </TicketLink>
+        <span className="min-w-0 truncate" title={event.title}>
+          {event.title}
+        </span>
       </div>
       <div className="min-w-0">
         {v.tone === 'quiet' || v.tone === 'tool' ? (

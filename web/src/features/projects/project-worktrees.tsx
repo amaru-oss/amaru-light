@@ -7,6 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { USAGE } from '@/features/disk/disk-page'
 import { SizeValue } from '@/features/disk/size-value'
 import { bySize, measuring, progress, total, useWorktreeSizes } from '@/features/disk/sizes'
+import { TicketLink } from '@/features/tickets/ticket-link'
 import { worktreesQuery } from '@/lib/api/queries'
 import type { Worktree } from '@/lib/api/types'
 import { size } from '@/lib/format'
@@ -64,13 +65,12 @@ export function ProjectWorktrees() {
               <li key={w.path} className="flex items-center gap-3 py-2">
                 <div className="flex min-w-0 flex-1 flex-col">
                   {w.ticket ? (
-                    <Link
-                      to="/tickets/$id"
-                      params={{ id: w.ticket }}
+                    <TicketLink
+                      id={w.ticket}
                       className="truncate font-mono text-control text-primary hover:underline"
                     >
                       {w.reference}
-                    </Link>
+                    </TicketLink>
                   ) : (
                     <span className="text-control">No ticket</span>
                   )}
