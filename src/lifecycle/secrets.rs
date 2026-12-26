@@ -13,7 +13,7 @@ use crate::{
 use anyhow::{Context, Result};
 
 /// The variables with the tokens of the daemon's own account on GitHub.
-const GITHUB_TOKENS: [&str; 4] = [
+pub(crate) const GITHUB_TOKENS: [&str; 4] = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",

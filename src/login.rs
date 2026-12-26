@@ -5,7 +5,10 @@
 //! on another device) and passes a line of input back when the CLI asks
 //! for one. The CLI stores its credentials where it always does.
 
-use crate::settings::{AgentSettings, DriverKind};
+use crate::{
+    lifecycle::secrets::GITHUB_TOKENS,
+    settings::{AgentSettings, DriverKind},
+};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::{
@@ -580,11 +583,15 @@ fn env_value(agent: &AgentSettings, name: &str) -> Option<String> {
 
 /// Where a runtime without a stored account keeps its sign-in, the same for
 /// every runtime that shares it. `None` for one that brings credentials of
-/// its own, in its `env` or for its endpoint.
+/// its own, in its `env` or for its endpoint: a GitHub token there says nothing
+/// about the agent's account.
 pub fn shared_login(agent: &AgentSettings) -> Option<String> {
     let cli = agent.driver.cli();
+    let github = |name: &String| GITHUB_TOKENS.contains(&name.as_str());
     let credential = |name: &String| {
-        name.ends_with("_KEY") || name.ends_with("_TOKEN") || cli.cloud.contains(&name.as_str())
+        name.ends_with("_KEY")
+            || (name.ends_with("_TOKEN") && !github(name))
+            || cli.cloud.contains(&name.as_str())
     };
     if agent.endpoint.is_some() || agent.env.keys().any(credential) {
         return None;
