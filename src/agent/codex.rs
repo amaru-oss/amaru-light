@@ -1,8 +1,12 @@
 //! Codex: `codex exec --json`, resumed with `codex exec resume <id>`.
 
-use super::{AgentEvent, Cli, Driver, Instructions, Turn, TurnResult, limit};
+use super::cli::text;
+use super::{
+    AgentEvent, Cli, Driver, Identity, IdentitySource, Instructions, Turn, TurnResult, limit,
+};
 use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
 
 pub struct Codex;
@@ -16,6 +20,12 @@ pub(super) const CLI: Cli = Cli {
     key_login: &["login", "--with-api-key"],
     status: &["login", "status"],
     signed_out: None,
+    // `codex login status` names nobody. With the credentials in the
+    // system's keyring there is no such file, and nobody is shown.
+    identity: Some(IdentitySource::File {
+        name: "auth.json",
+        read: identity,
+    }),
     logout: &["logout"],
     account_variable: "CODEX_HOME",
     instructions: Instructions {
@@ -28,6 +38,28 @@ pub(super) const CLI: Cli = Cli {
     cloud: &[],
     driver: || Box::new(Codex),
 };
+
+/// Who is signed in, from `auth.json`: the claims of its identity token, or
+/// the API key. The token does not name the workspace, so there is no
+/// organization.
+fn identity(auth: &Value) -> Identity {
+    if let Some(key) = text(auth, "/OPENAI_API_KEY").filter(|_| auth["auth_mode"] != "chatgpt") {
+        return Identity::key(Some(&key));
+    }
+    let claims = text(auth, "/tokens/id_token").and_then(|token| claims(&token));
+    claims.map_or_else(Identity::default, |claims| Identity {
+        email: text(&claims, "/email"),
+        plan: text(&claims, "/https:~1~1api.openai.com~1auth/chatgpt_plan_type"),
+        ..Identity::default()
+    })
+}
+
+/// The claims of a JSON Web Token. The signature is not checked, as they are
+/// only shown.
+fn claims(token: &str) -> Option<Value> {
+    let bytes = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
 
 fn is_retry(message: &Value) -> bool {
     message["message"]
@@ -131,6 +163,37 @@ impl Driver for Codex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_who_is_signed_in() {
+        let payload = r#"{"email":"person@example.com","https://api.openai.com/auth":{"chatgpt_plan_type":"plus"}}"#;
+        let token = format!("head.{}.signature", URL_SAFE_NO_PAD.encode(payload));
+        let auth = serde_json::json!({
+            "auth_mode": "chatgpt",
+            "tokens": { "id_token": token, "access_token": "secret" },
+        });
+        let person = Identity {
+            email: Some("person@example.com".into()),
+            plan: Some("plus".into()),
+            ..Identity::default()
+        };
+        assert_eq!(identity(&auth), person);
+        let key = serde_json::json!({
+            "auth_mode": "apikey", "OPENAI_API_KEY": "sk-made-up-key-abcd",
+        });
+        let found = identity(&key);
+        assert_eq!(
+            (found.api_key, found.key_end.as_deref()),
+            (true, Some("abcd"))
+        );
+        // Four characters of a short key would tell too much of it.
+        let short = identity(&serde_json::json!({"OPENAI_API_KEY": "short-key"}));
+        assert_eq!((short.api_key, short.key_end), (true, None));
+        for unreadable in ["", "x", "a.%%.c", "a.bm90IGpzb24.c"] {
+            let auth = serde_json::json!({"tokens": {"id_token": unreadable}});
+            assert_eq!(identity(&auth), Identity::default(), "{unreadable}");
+        }
+    }
 
     #[test]
     fn resumes_and_parses() {

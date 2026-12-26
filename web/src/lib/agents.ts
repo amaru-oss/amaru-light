@@ -2,8 +2,10 @@
 // and accounts.
 
 import type {
+  Account,
   AgentOption,
   Diagnosis,
+  LoginStatus,
   ProfileResource,
   Resource,
   ResourceKind,
@@ -107,19 +109,61 @@ export function groupOptions(options: AgentOption[]): {
   }
 }
 
-/** Role · runtime · model · account, as far as the option has them. */
-export function optionSummary(o: AgentOption): string {
+/** Role · runtime · model · account, as far as the option has them, and
+ *  `who` its account is signed in as. */
+export function optionSummary(o: AgentOption, who?: string | null): string {
+  const account = `${o.account ?? 'default sign-in'}${who && who !== o.account ? ` (${who})` : ''}`
   if (o.kind === 'runtime') {
-    return [o.runtime, o.model, 'default sign-in'].filter(Boolean).join(' · ')
+    return [o.runtime, o.model, account].filter(Boolean).join(' · ')
   }
-  return [o.role, o.runtime, o.model ?? 'CLI default model', o.account ?? 'default sign-in']
-    .filter(Boolean)
-    .join(' · ')
+  return [o.role, o.runtime, o.model ?? 'CLI default model', account].filter(Boolean).join(' · ')
 }
 
 /** The label of an agent key, from the options; the key itself when unknown. */
 export function optionLabel(options: AgentOption[], key: string): string {
   return options.find((o) => o.key === key)?.label ?? key
+}
+
+/** Who an account is signed in as, in short: the email, or the API key's end. */
+export function signedInAs(s: LoginStatus | undefined): string | null {
+  if (s?.email) return s.email
+  if (!s?.api_key) return null
+  return s.key_end ? `API key …${s.key_end}` : 'API key'
+}
+
+/** An account's name, and who it is signed in as unless the name says it. */
+export function nameWithIdentity(name: string, s: LoginStatus | undefined): string {
+  const who = signedInAs(s)
+  return who && who !== name ? `${name} · ${who}` : name
+}
+
+const planLabel = (plan: string) => plan.charAt(0).toUpperCase() + plan.slice(1)
+
+/** Email · organization · plan, as far as the CLI tells; null when it does not. */
+export function identityLine(s: LoginStatus | undefined): string | null {
+  // A personal organization is named after the email: say it once.
+  const organization = s?.email && s.organization?.includes(s.email) ? null : s?.organization
+  const parts = [s && signedInAs(s), organization, s?.plan && planLabel(s.plan)]
+  return parts.filter(Boolean).join(' · ') || null
+}
+
+/**
+ * The accounts signed in as the same person in the same organization, which
+ * share one usage limit. The default sign-ins alone do not count: two runtimes
+ * of one CLI share theirs on purpose.
+ */
+export function sharedSignIns(
+  accounts: Account[],
+  statuses: Record<string, LoginStatus>,
+): Account[][] {
+  const groups = new Map<string, Account[]>()
+  for (const a of accounts) {
+    const s = statuses[a.id]
+    if (!s?.email) continue
+    const key = JSON.stringify([a.driver, s.email.toLowerCase(), s.organization, s.plan])
+    groups.set(key, [...(groups.get(key) ?? []), a])
+  }
+  return [...groups.values()].filter((g) => g.length > 1 && g.some((a) => !a.builtin))
 }
 
 /** Whether the profile uses a role resource in every project. */

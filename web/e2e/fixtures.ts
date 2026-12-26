@@ -13,6 +13,7 @@ import type {
   Runtime,
   Runtimes,
   Info,
+  LoginStatus,
   McpCatalogEntry,
   McpServer,
   Profile,
@@ -53,6 +54,7 @@ const agent: AgentOption = {
   label: 'claude',
   kind: 'runtime',
   runtime: 'claude',
+  account_id: 'default:claude',
 }
 
 const architect: AgentOption = {
@@ -61,6 +63,7 @@ const architect: AgentOption = {
   kind: 'profile',
   runtime: 'claude',
   role: 'Software architect',
+  account_id: 'default:claude',
 }
 
 // The project's reviewer is out of usage; ticket 4 waits for it.
@@ -1343,6 +1346,14 @@ const signingIn = {
   started_at: NOW.toISOString(),
 }
 
+const person: LoginStatus = {
+  signed_in: true,
+  detail: 'signed in',
+  email: 'person@example.com',
+  organization: 'Example Org',
+  plan: 'team',
+}
+
 const accounts: Account[] = [
   {
     id: 'claude-work',
@@ -1453,8 +1464,9 @@ export const ANSWERS: Record<string, Answer> = {
   '/api/resources': [],
   '/api/accounts/claude-work/login': signingIn,
   '/api/accounts/claude-work/status': { signed_in: false, detail: 'not signed in' },
-  '/api/accounts/default%3Aclaude/status': { signed_in: true, detail: 'signed in' },
-  '/api/accounts/claude-x/status': { signed_in: true, detail: 'signed in' },
+  // Two sign-ins of one made-up person: the accounts page warns about them.
+  '/api/accounts/default%3Aclaude/status': person,
+  '/api/accounts/claude-x/status': person,
   ...Object.fromEntries(cronJobs.map((j) => [`/api/cron/${j.id}`, j])),
   '/api/cron/1/logs': cronLogs,
   '/api/projects/workflows': mappings,

@@ -47,6 +47,7 @@ const SCREENS: Screen[] = [
   { name: 'disk', path: '/#/disk' },
   { name: 'cron', path: '/#/cron' },
   { name: 'cron-job', path: '/#/cron/1' },
+  { name: 'accounts', path: '/#/agents/accounts' },
   {
     name: 'account-wizard',
     path: '/#/agents/accounts',
@@ -72,6 +73,11 @@ const SCREENS: Screen[] = [
   // Opened on its last tab: the tab list shows it in view, and that more
   // tabs are hidden at its start on narrow screens.
   { name: 'role-profiles', path: '/#/agents/roles/software-architect?tab=profiles' },
+  {
+    name: 'profile-account',
+    path: '/#/agents/roles/software-architect?tab=profiles',
+    setup: chooseAccount,
+  },
   { name: 'mcp-servers', path: '/#/agents/mcp' },
   { name: 'mcp-server', path: '/#/agents/mcp/context7' },
   { name: 'mcp-server-missing-secret', path: '/#/agents/mcp/widgets-search' },
@@ -215,6 +221,13 @@ async function openImplementStep(page: Page) {
 async function openReviewStep(page: Page) {
   await page.locator('.react-flow__node[data-id="security"]').click()
   await page.getByRole('combobox', { name: 'Reviewer of the step' }).waitFor()
+}
+
+/** Edit a profile, whose accounts each say who they are signed in as. */
+async function chooseAccount(page: Page) {
+  await page.getByRole('button', { name: 'Edit' }).first().click()
+  await page.getByRole('combobox', { name: 'Account' }).click()
+  await page.getByRole('option', { name: 'person@example.com' }).first().waitFor()
 }
 
 /** Only the comments that do not fit offer to show the rest, code included. */

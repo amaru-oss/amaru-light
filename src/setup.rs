@@ -113,18 +113,17 @@ fn install_instructions(agent: &AgentSettings, source: &Path) -> Result<PathBuf>
 /// The CLI's user-wide instructions file. The agent's `env` wins over the
 /// daemon's environment, as it does for the CLI itself.
 pub fn instructions_path(agent: &AgentSettings) -> Result<PathBuf> {
-    let Instructions {
-        variable,
-        dir,
-        file,
-    } = agent.driver.cli().instructions;
-    let dir = match variable.and_then(|v| variable_of(agent, v)) {
-        Some(dir) => dir,
-        None => home(agent)
-            .context("HOME is not set, so the instructions have nowhere to go")?
-            .join(dir),
-    };
-    Ok(dir.join(file))
+    let dir =
+        config_dir(agent).context("HOME is not set, so the instructions have nowhere to go")?;
+    Ok(dir.join(agent.driver.cli().instructions.file))
+}
+
+/// The directory of the CLI's user-wide instructions; none without a home.
+pub(crate) fn config_dir(agent: &AgentSettings) -> Option<PathBuf> {
+    let Instructions { variable, dir, .. } = agent.driver.cli().instructions;
+    variable
+        .and_then(|v| variable_of(agent, v))
+        .or_else(|| Some(home(agent)?.join(dir)))
 }
 
 /// The home directory the CLI sees.

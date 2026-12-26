@@ -8,15 +8,22 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import type { AgentOption } from '@/lib/api/types'
-import { accountRefusal, groupOptions, optionSummary, type ProjectScope } from '@/lib/agents'
+import { useAccountStatuses } from '@/lib/api/queries'
+import {
+  accountRefusal,
+  groupOptions,
+  optionSummary,
+  signedInAs,
+  type ProjectScope,
+} from '@/lib/agents'
 
 /** Radix Select needs a non-empty value; this one stands for "none chosen". */
 export const DEFAULT_AGENT = '__default'
 
 /**
  * A select of the agents a project or ticket can choose: profiles (role ·
- * runtime · model · account), then runtimes with their default sign-in. The
- * value is the agent key, a runtime name or `profile:<id>`.
+ * runtime · model · account and who it is signed in as), then runtimes with
+ * their default sign-in. The value is the agent key, a runtime name or `profile:<id>`.
  */
 export function AgentSelect({
   options,
@@ -41,6 +48,8 @@ export function AgentSelect({
   project?: ProjectScope
 }) {
   const refusal = (o: AgentOption) => (project ? accountRefusal(o.projects, project) : null)
+  const statuses = useAccountStatuses()
+  const who = (o: AgentOption) => signedInAs(statuses[o.account_id ?? ''])
   const { profiles, runtimes } = groupOptions(options)
   const known = options.some((o) => o.key === value)
   return (
@@ -65,7 +74,7 @@ export function AgentSelect({
                   key={o.key}
                   value={o.key}
                   disabled={Boolean(why) && o.key !== value}
-                  description={why ?? optionSummary(o)}
+                  description={why ?? optionSummary(o, who(o))}
                 >
                   {o.label}
                 </SelectItem>
@@ -82,7 +91,9 @@ export function AgentSelect({
                 key={o.key}
                 value={o.key}
                 disabled={Boolean(why) && o.key !== value}
-                description={why ?? (profiles.length ? optionSummary(o) : undefined)}
+                description={
+                  why ?? (profiles.length || who(o) ? optionSummary(o, who(o)) : undefined)
+                }
               >
                 {o.label}
               </SelectItem>

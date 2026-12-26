@@ -6,6 +6,7 @@
 //! for one. The CLI stores its credentials where it always does.
 
 use crate::{
+    agent::Identity,
     lifecycle::secrets::GITHUB_TOKENS,
     settings::{AgentSettings, DriverKind},
 };
@@ -23,6 +24,9 @@ use tokio::{
     process::{Child, ChildStdin, Command},
     sync::Notify,
 };
+
+mod identity;
+pub use identity::account_status;
 
 /// Output kept for each sign-in, from the end.
 const MAX_OUTPUT: usize = 32 * 1024;
@@ -47,6 +51,20 @@ pub struct LoginStatus {
     /// `None` when the status command could not run.
     pub signed_in: Option<bool>,
     pub detail: String,
+    /// As whom, when the CLI tells; only [`account_status`] asks.
+    #[serde(flatten)]
+    pub identity: Identity,
+}
+
+impl LoginStatus {
+    /// No answer from the status command, and why.
+    pub fn unknown(detail: String) -> Self {
+        Self {
+            signed_in: None,
+            detail,
+            identity: Identity::default(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -202,10 +220,7 @@ async fn send_key(login: &Login, key: &str) -> Result<()> {
 pub async fn status(agent: &AgentSettings) -> LoginStatus {
     let args = agent.status_args();
     if args.is_empty() {
-        return LoginStatus {
-            signed_in: None,
-            detail: "no status command is set".to_owned(),
-        };
+        return LoginStatus::unknown("no status command is set".to_owned());
     }
     let run = command(agent, &args).stdin(Stdio::null()).output();
     let (signed_in, detail) = match tokio::time::timeout(STATUS_TIMEOUT, run).await {
@@ -223,6 +238,7 @@ pub async fn status(agent: &AgentSettings) -> LoginStatus {
     LoginStatus {
         signed_in,
         detail: tail(detail.trim(), 2_000),
+        identity: Identity::default(),
     }
 }
 
@@ -290,9 +306,29 @@ async fn installed_readiness(agent: &AgentSettings) -> (bool, String) {
             _ => "not signed in".to_owned(),
         }
     } else {
-        found.detail
+        without_emails(&found.detail)
     };
     (found.signed_in == Some(true), detail)
+}
+
+/// `detail` with the email addresses taken out: readiness goes to the log, to
+/// events and to the reason of a stopped ticket.
+fn without_emails(detail: &str) -> String {
+    let is_email = |word: &str| {
+        let parts = word.split_once('@');
+        parts.is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))
+    };
+    detail
+        .split_inclusive(char::is_whitespace)
+        .map(|part| {
+            let word = part.trim_end();
+            if is_email(word) {
+                format!("[email hidden]{}", &part[word.len()..])
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect()
 }
 
 /// Whether a runtime pointed at a cloud back end (Vertex AI or Bedrock) has
@@ -628,6 +664,18 @@ struct SignInState {
     /// checks until the credential material changes, so a cheap presence check
     /// cannot flip them back to ready before the operator has signed in again.
     rejected: BTreeMap<String, Rejection>,
+    /// The last answer of each account, by id, with the number of its check;
+    /// no answer once something made it stale.
+    accounts: BTreeMap<String, (u64, Option<LoginStatus>)>,
+    /// How many account checks were started or made stale.
+    checks: u64,
+}
+
+impl SignInState {
+    const fn next_check(&mut self) -> u64 {
+        self.checks += 1;
+        self.checks
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -691,6 +739,32 @@ impl SignIns {
     /// Whether `name` can take work. An agent not checked yet can.
     pub fn ready(&self, name: &str) -> bool {
         self.state().by_agent.get(name).is_none_or(|r| r.ready)
+    }
+
+    /// The answer kept for account `id`.
+    pub fn account(&self, id: &str) -> Option<LoginStatus> {
+        self.state().accounts.get(id)?.1.clone()
+    }
+
+    /// Number a check of an account, before it asks the CLI.
+    pub fn start_check(&self) -> u64 {
+        self.state().next_check()
+    }
+
+    /// Keep the answer of `check`, unless a later one is known or a sign-in
+    /// or sign-out has happened since it started.
+    pub fn keep_account(&self, id: &str, check: u64, status: LoginStatus) {
+        let mut state = self.state();
+        if state.accounts.get(id).is_none_or(|(n, _)| *n < check) {
+            state.accounts.insert(id.to_owned(), (check, Some(status)));
+        }
+    }
+
+    /// Ask the CLI again the next time account `id` is shown.
+    pub fn forget_account(&self, id: &str) {
+        let mut state = self.state();
+        let now = state.next_check();
+        state.accounts.insert(id.to_owned(), (now, None));
     }
 
     /// Every agent checked so far.

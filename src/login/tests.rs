@@ -480,3 +480,65 @@ async fn a_failing_status_clears_a_rejection() {
     ));
     assert!(sign_ins.ready("claude"));
 }
+
+#[tokio::test]
+async fn readiness_hides_email_addresses() {
+    let found = readiness(&shell(
+        "true",
+        "echo 'Email: person@example.com'; echo 'cannot find @openai/codex'; exit 1",
+    ))
+    .await;
+    assert_eq!(
+        found.detail,
+        "Email: [email hidden]\ncannot find @openai/codex"
+    );
+}
+
+/// A Claude Code whose `auth status --json` is `json`.
+fn claude(dir: &std::path::Path, json: &str) -> AgentSettings {
+    use std::os::unix::fs::PermissionsExt;
+    let command = dir.join("claude");
+    let script =
+        format!("#!/bin/sh\nif [ \"$3\" = --json ]; then {json}; else echo 'Logged in'; fi\n");
+    std::fs::write(&command, script).unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut agent = shell("", "");
+    agent.driver = DriverKind::Claude;
+    agent.command = command.display().to_string();
+    agent.login_status = None;
+    agent
+}
+
+#[tokio::test]
+async fn tells_as_whom_an_account_is_signed_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let json = r#"echo '{"authMethod":"claude.ai","email":"person@example.com","orgName":"Example Org","subscriptionType":"team"}'"#;
+    let found = account_status(&claude(dir.path(), json)).await;
+    assert_eq!(found.identity.email.as_deref(), Some("person@example.com"));
+    assert_eq!(found.identity.organization.as_deref(), Some("Example Org"));
+    assert_eq!(found.identity.plan.as_deref(), Some("team"));
+    // One that cannot say, such as an old version, is only signed in.
+    for unreadable in ["echo 'unknown option'; exit 1", "echo Logged in"] {
+        let found = account_status(&claude(dir.path(), unreadable)).await;
+        assert_eq!(found.signed_in, Some(true));
+        assert_eq!(found.identity, Identity::default());
+    }
+}
+
+#[test]
+fn a_late_answer_does_not_replace_a_newer_one() {
+    let kept = SignIns::default();
+    let answer = |detail: &str| LoginStatus::unknown(detail.to_owned());
+    let (slow, fast) = (kept.start_check(), kept.start_check());
+    kept.keep_account("work", fast, answer("new"));
+    kept.keep_account("work", slow, answer("old"));
+    assert_eq!(kept.account("work"), Some(answer("new")));
+    // Someone signs out while the CLI is still asked.
+    let before = kept.start_check();
+    kept.forget_account("work");
+    kept.keep_account("work", before, answer("stale"));
+    assert_eq!(kept.account("work"), None);
+    let after = kept.start_check();
+    kept.keep_account("work", after, answer("signed out"));
+    assert_eq!(kept.account("work"), Some(answer("signed out")));
+}
