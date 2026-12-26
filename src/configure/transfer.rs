@@ -9,7 +9,7 @@
 use super::{refused_accounts, valid_runtime_name, validate_project_agents};
 use crate::{
     agents::{AgentKey, Profile, ProfileSpec, ResourceKind, ResourceSpec},
-    db::Store,
+    db::{AgentScope, Store},
     lifecycle::Services,
     settings::{AgentSettings, Policy, ProjectSettings, ReasoningEffort, Settings, is_daemon_file},
 };
@@ -516,13 +516,35 @@ fn apply_project(store: &Store, project: &ProjectSettings, out: &mut Applied) ->
     if let Some(stored) = &stored
         && same_project(store, project, stored)?
     {
-        return Ok(());
+        return warn_of_choice(store, stored, out);
     }
     let project = super::adopt::without_unused_reviewer(store, project)?;
     let project = over_stored(store, &project, stored.as_ref())?;
     let what = format!("project {}", project.repo);
     let after = store.save_project(&project).with_context(|| what.clone())?;
-    out.note(&what, stored.as_ref(), Some(&after))
+    // As on the page: the agent chosen for the project wins over `agent`, so
+    // keeping it would make the change do nothing.
+    if stored.as_ref().is_some_and(|s| s.agent != after.agent) {
+        store.choose_agent(&AgentScope::Project(after.repo.clone()), None)?;
+    }
+    out.note(&what, stored.as_ref(), Some(&after))?;
+    warn_of_choice(store, &after, out)
+}
+
+/// Say so when new tickets of `project` get another agent than the document
+/// names, because one was chosen for the project.
+fn warn_of_choice(store: &Store, project: &ProjectSettings, out: &mut Applied) -> Result<()> {
+    let repo = &project.repo;
+    if let Some(chosen) = store.chosen_agent(&AgentScope::Project(repo.clone()))?
+        && chosen != project.agent
+    {
+        out.warnings.push(format!(
+            "project {repo}: new tickets get {chosen}, which was chosen for the project, \
+             not {}; `amaru default-agent` changes that",
+            project.agent
+        ));
+    }
+    Ok(())
 }
 
 /// Set the keys `wanted` has; the others stay.

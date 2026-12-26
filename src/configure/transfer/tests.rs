@@ -208,3 +208,37 @@ async fn takes_a_daemon_file_of_an_earlier_release() {
     assert_eq!(there.projects.len(), 1);
     assert_eq!(there.policy, here.policy);
 }
+
+/// The agent chosen for a project wins over the one in its settings, so an
+/// apply that changes the latter drops the choice, and one that does not says
+/// who works instead.
+#[tokio::test]
+async fn an_applied_agent_is_the_one_new_tickets_get() {
+    let fake = furnished().await;
+    let store = &fake.svc.store;
+    let scope = AgentScope::Project("me/web".into());
+    store.choose_agent(&scope, Some("other")).unwrap();
+    let text = export(store).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    let same = [document(dir.path(), &text).unwrap()];
+    let applied = apply(&fake.svc, &same, false).unwrap();
+    assert!(applied.changes.is_empty(), "{applied:?}");
+    let [warning] = applied.warnings.as_slice() else {
+        panic!("{applied:?}");
+    };
+    assert!(
+        warning.starts_with("project me/web: new tickets get other"),
+        "{warning}"
+    );
+    assert_eq!(store.chosen_agent(&scope).unwrap().unwrap(), "other");
+
+    let project = "repo: me/web\nagent: other\nintake: {labels: [a]}\n";
+    let changed = [document(dir.path(), project).unwrap()];
+    let applied = apply(&fake.svc, &changed, false).unwrap();
+    assert!(applied.warnings.is_empty(), "{applied:?}");
+    assert_eq!(store.chosen_agent(&scope).unwrap(), None);
+    let project = store.project("me/web").unwrap().unwrap();
+    assert_eq!(fake.svc.default_agent(&project).unwrap(), project.agent);
+    assert!(project.agent.starts_with("profile:"), "{}", project.agent);
+}
