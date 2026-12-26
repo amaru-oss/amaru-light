@@ -44,10 +44,11 @@ impl Job<'_> {
         Box::pin(self.refresh_integration()).await?;
         let base = self.freshen_base().await?;
         let fork = self.fork_point_for(&worktree, &base).await?;
-        // A fork point still in force means the base does not contain it: the
-        // parent's commits reached the base under other ids (a squash or
-        // rebase merge), and the `--onto` must run to leave them out even when
-        // the base is already an ancestor, so skip the "nothing to do" shortcut.
+        // A fork point still in force means the base lacks it: the base does
+        // not have the commits below it (a parent that has not merged, an old
+        // integration commit), or has them under other ids (a squash or rebase
+        // merge). The `--onto` must run to leave them out even when the base
+        // is already an ancestor, so skip the "nothing to do" shortcut.
         if fork.is_none() && self.svc.workspace.contains(&worktree, &base).await? {
             self.clear_given_up()?;
             return Ok(false);

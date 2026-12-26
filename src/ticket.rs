@@ -529,8 +529,11 @@ pub struct Ticket {
     /// For a stacked ticket whose last parent merged: the fork point its own
     /// work sits on, so `freshen` rebases `--onto` the base from there and does
     /// not replay the parents' commits (squash and rebase merges give them new
-    /// ids). Also set when the integration branch is rebuilt, to its old tip.
-    /// Cleared once the branch is rebased onto the base.
+    /// ids). Also set when the integration branch is rebuilt, to its old tip,
+    /// and when the base of an adopted pull request changes, to where the
+    /// branch left the old one. Cleared once the branch is rebased onto the
+    /// base, or no longer contains it, and before any rebase once the base
+    /// contains it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_point: Option<String>,
     /// For a stacked ticket: the base commit a rebase was last given up on,
