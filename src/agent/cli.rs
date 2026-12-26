@@ -4,6 +4,8 @@
 
 use super::{Driver, bob, claude, codex, opencode};
 use crate::settings::DriverKind;
+use serde::Serialize;
+use serde_json::Value;
 
 /// The facts of one agent CLI. The argument lists are defaults, which the
 /// runtime's settings can replace; an empty one means that the daemon has no
@@ -28,6 +30,8 @@ pub struct Cli {
     /// What the status output holds, in lower case, when nobody is signed in
     /// although the command ends well. None when its exit code tells.
     pub signed_out: Option<&'static str>,
+    /// Tells who is signed in. None when the CLI does not say.
+    pub identity: Option<IdentitySource>,
     /// Signs out.
     pub logout: &'static [&'static str],
     /// The variable that points it at an account's directory.
@@ -45,6 +49,65 @@ pub struct Cli {
     pub cloud: &'static [&'static str],
     /// A driver for one turn at a time.
     pub driver: fn() -> Box<dyn Driver>,
+}
+
+/// Whose sign-in a CLI has, for display only: nothing may decide on access by
+/// it. These are the only facts of a sign-in that leave the daemon, and the
+/// email is personal data: it stays out of the log, events and prompts.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct Identity {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+    /// The subscription, as the provider names it: `team`, `plus`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// Signed in with an API key, which has no person behind it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub api_key: bool,
+    /// The last four characters of that key, when it can be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_end: Option<String>,
+}
+
+impl Identity {
+    /// Signed in with `key`. Nothing is shown of a short key, of which four
+    /// characters would tell too much.
+    pub fn key(key: Option<&str>) -> Self {
+        let chars: Vec<char> = key.unwrap_or_default().trim().chars().collect();
+        let end = chars.len().checked_sub(4).filter(|_| chars.len() >= 16);
+        Self {
+            api_key: true,
+            key_end: end.map(|at| chars.iter().skip(at).collect()),
+            ..Self::default()
+        }
+    }
+}
+
+/// Looks an environment variable up as the CLI sees it.
+pub(super) type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// Where a CLI says who is signed in, and how to read it.
+#[derive(Debug)]
+pub enum IdentitySource {
+    /// The JSON that a command prints. The lookup is for an API key that comes
+    /// from the environment.
+    Command {
+        args: &'static [&'static str],
+        read: fn(&Value, Lookup<'_>) -> Identity,
+    },
+    /// A JSON file in the directory of the CLI's [`Instructions`].
+    File {
+        name: &'static str,
+        read: fn(&Value) -> Identity,
+    },
+}
+
+/// The text at the JSON pointer `path`, unless it is missing or blank.
+pub(super) fn text(value: &Value, path: &str) -> Option<String> {
+    let text = value.pointer(path)?.as_str()?.trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// Where a CLI reads its user-wide instructions.

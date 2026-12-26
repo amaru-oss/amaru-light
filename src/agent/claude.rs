@@ -1,6 +1,9 @@
 //! Claude Code: `claude -p --output-format stream-json`.
 
-use super::{AgentEvent, Cli, Driver, Instructions, Limit, Turn, TurnResult, limit};
+use super::cli::{Lookup, text};
+use super::{
+    AgentEvent, Cli, Driver, Identity, IdentitySource, Instructions, Limit, Turn, TurnResult, limit,
+};
 use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
@@ -20,6 +23,10 @@ pub(super) const CLI: Cli = Cli {
     key_login: &[],
     status: &["auth", "status", "--text"],
     signed_out: None,
+    identity: Some(IdentitySource::Command {
+        args: &["auth", "status", "--json"],
+        read: identity,
+    }),
     logout: &["auth", "logout"],
     account_variable: "CLAUDE_CONFIG_DIR",
     instructions: Instructions {
@@ -32,6 +39,22 @@ pub(super) const CLI: Cli = Cli {
     cloud: &["CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_BEDROCK"],
     driver: || Box::new(Claude),
 };
+
+/// Who is signed in, from `claude auth status --json`.
+fn identity(status: &Value, env: Lookup<'_>) -> Identity {
+    const KEY: &str = "ANTHROPIC_API_KEY";
+    // The key is used instead of a stored sign-in, so an email is not its own.
+    if text(status, "/apiKeySource").as_deref() == Some(KEY) {
+        return Identity::key(env(KEY).as_deref());
+    }
+    Identity {
+        email: text(status, "/email"),
+        organization: text(status, "/orgName"),
+        plan: text(status, "/subscriptionType"),
+        api_key: status["authMethod"] == "api_key",
+        key_end: None,
+    }
+}
 
 fn tool_input_summary(name: &str, input: &Value) -> String {
     match name {
@@ -218,6 +241,36 @@ impl Driver for Claude {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_who_is_signed_in() {
+        let env =
+            |name: &str| (name == "ANTHROPIC_API_KEY").then(|| "sk-ant-made-up-key-wxyz".into());
+        let team = serde_json::json!({
+            "loggedIn": true, "authMethod": "claude.ai", "email": "person@example.com",
+            "orgId": "org-1", "orgName": "Example Org", "subscriptionType": "team",
+        });
+        let person = Identity {
+            email: Some("person@example.com".into()),
+            organization: Some("Example Org".into()),
+            plan: Some("team".into()),
+            ..Identity::default()
+        };
+        assert_eq!(identity(&team, &env), person);
+        // A key in the environment is used instead of the stored sign-in.
+        let mut key = team;
+        key["authMethod"] = "api_key".into();
+        key["apiKeySource"] = "ANTHROPIC_API_KEY".into();
+        let found = identity(&key, &env);
+        assert_eq!(found.key_end.as_deref(), Some("wxyz"));
+        assert_eq!((found.api_key, found.email), (true, None));
+        // A key kept elsewhere is only named.
+        key["apiKeySource"] = "apiKeyHelper".into();
+        assert!(identity(&key, &env).api_key);
+        assert_eq!(identity(&key, &env).key_end, None);
+        let vertex = serde_json::json!({"loggedIn": true, "authMethod": "third_party"});
+        assert_eq!(identity(&vertex, &env), Identity::default());
+    }
     use crate::settings::{DriverKind, ReasoningEffort};
 
     fn settings() -> AgentSettings {

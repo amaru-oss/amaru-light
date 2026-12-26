@@ -53,6 +53,8 @@ pub(super) const CLI: Cli = Cli {
     // Exits 0 even with no credentials: only its output tells.
     status: &["auth", "list", "--standalone"],
     signed_out: Some("no authenticated integrations"),
+    // It lists the integrations, not whose they are.
+    identity: None,
     // Signing out needs an interactive choice of credential.
     logout: &[],
     // Its credentials and config sit under ~/.local and ~/.config.
