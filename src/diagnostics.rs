@@ -29,7 +29,7 @@ pub enum Status {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Check {
     /// `git`, `github`, `bot`, `runtime:<name>`, `runtimes`, `projects`,
-    /// `jira:<key>`, `guard` or `settings`.
+    /// `reviewers`, `jira:<key>`, `guard` or `settings`.
     pub id: String,
     pub label: String,
     pub status: Status,
@@ -79,6 +79,7 @@ pub async fn run(settings: &Settings) -> Vec<Check> {
     checks.extend(github(settings).await);
     checks.extend(runtimes(settings).await);
     checks.push(projects(settings));
+    checks.extend(reviewers(settings));
     checks.extend(trackers(settings).await);
     checks.push(guard(settings).await);
     for problem in &settings.sources.problems {
@@ -149,6 +150,25 @@ fn projects(settings: &Settings) -> Check {
     }
 }
 
+/// A warning when projects respond to reviews but name no reviewer: every
+/// review and comment is ignored there.
+fn reviewers(settings: &Settings) -> Option<Check> {
+    let unheard: Vec<&str> = settings
+        .projects
+        .iter()
+        .filter(|p| p.review.respond && p.review.reviewers.is_empty())
+        .map(|p| p.repo.as_str())
+        .collect();
+    if unheard.is_empty() {
+        return None;
+    }
+    let detail = format!(
+        "review.reviewers is empty, so no review or comment reaches the agent: {}",
+        unheard.join(", ")
+    );
+    Some(Check::new("reviewers", "Reviewers", Status::Warn, &detail))
+}
+
 /// Reach every server, apart from GitHub, that the projects' trackers sign
 /// in to.
 async fn trackers(settings: &Settings) -> Vec<Check> {
@@ -206,6 +226,27 @@ mod tests {
         assert_eq!(status("projects"), Some(Status::Fail));
         assert_eq!(status("guard"), Some(Status::Off));
         assert!(!ready(&checks));
+    }
+
+    #[test]
+    fn warns_about_projects_that_respond_to_nobody() {
+        let home = tempfile::tempdir().unwrap();
+        let mut settings = Settings::empty(home.path());
+        assert_eq!(reviewers(&settings), None);
+        let project = |repo: &str, review: &str| {
+            let yaml = format!("repo: {repo}\nagent: a\nreview: {{{review}}}\n");
+            serde_yaml::from_str(&yaml).unwrap()
+        };
+        settings.projects = vec![
+            project("me/heard", "reviewers: [me]"),
+            project("me/off", "respond: false"),
+        ];
+        assert_eq!(reviewers(&settings), None);
+        settings.projects.push(project("me/app", ""));
+        settings.projects.push(project("me/lib", ""));
+        let check = reviewers(&settings).unwrap();
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.detail.ends_with(": me/app, me/lib"), "{check:?}");
     }
 
     /// Each project's own server is reached, also when two projects share a

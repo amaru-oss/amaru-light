@@ -9,22 +9,40 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use serde_json::json;
+use std::collections::BTreeSet;
 
-/// Feedback the agent should act on: from an allowed reviewer or a failing
-/// check, and not handled before. With `review.resolve_threads` on, a line
-/// comment the agent skipped is offered again (it is in `unanswered_feedback`,
-/// not `handled_feedback`) only while its thread is open; once a person
-/// resolves the thread it is dropped. A comment skipped in a thread that was
-/// already resolved is not kept in `unanswered_feedback` at all: `answer_round`
+/// What a pull request's open feedback asks of the daemon.
+#[derive(Default)]
+struct Pending {
+    /// What the agent should act on.
+    actionable: Vec<Feedback>,
+    /// Reviews and line comments left out only because their author is not
+    /// in `review.reviewers`. PR comments are not in it: on a public
+    /// repository, passers-by would flood the ticket's events.
+    ignored: Vec<Feedback>,
+    /// Notices of review bots, with what each says: there is nothing in them
+    /// to act on.
+    notices: Vec<(Feedback, &'static str)>,
+}
+
+/// Sort the feedback into what the agent should act on, from an allowed
+/// reviewer or a failing check, what is ignored for its author, and the
+/// notices of review bots. What was handled before, and what `bot` wrote, is
+/// in neither. With `review.resolve_threads` on, a line comment the agent
+/// skipped is offered again (it is in `unanswered_feedback`, not
+/// `handled_feedback`) only while its thread is open; once a person resolves
+/// the thread it is dropped. A comment skipped in a thread that was already
+/// resolved is not kept in `unanswered_feedback` at all: `answer_round`
 /// records and handles it at once, so it never reaches this filter.
-fn actionable(
+fn sort(
     project: &ProjectSettings,
     bot: Option<&str>,
     ticket: &Ticket,
     all: Vec<Feedback>,
-) -> Vec<Feedback> {
+) -> Pending {
     let review = &project.review;
-    all.into_iter()
+    let (listed, others): (Vec<_>, Vec<_>) = all
+        .into_iter()
         .filter(|f| !ticket.handled_feedback.contains(&f.id))
         // A comment the agent skipped is offered again only while its thread is
         // open: a person resolving it means it needs nothing more.
@@ -32,16 +50,91 @@ fn actionable(
         .filter(|f| bot.is_none_or(|b| !f.author.eq_ignore_ascii_case(b)))
         .filter(|f| match f.kind {
             FeedbackKind::FailedCheck => review.fix_ci,
-            FeedbackKind::Conflict => review.respond,
-            _ => {
-                review.respond
-                    && review
-                        .reviewers
-                        .iter()
-                        .any(|r| r.eq_ignore_ascii_case(&f.author))
-            }
+            _ => review.respond,
         })
-        .collect()
+        .partition(|f| match f.kind {
+            FeedbackKind::FailedCheck | FeedbackKind::Conflict => true,
+            _ => review
+                .reviewers
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(&f.author)),
+        });
+    let ignored = others
+        .into_iter()
+        .filter(|f| matches!(f.kind, FeedbackKind::Review | FeedbackKind::LineComment))
+        // A deleted account has no login to name, or to add to the reviewers.
+        .filter(|f| !f.thread_resolved && !f.author.is_empty());
+    let mut pending = Pending {
+        ignored: ignored.collect(),
+        ..Pending::default()
+    };
+    pending.take(listed);
+    pending
+}
+
+impl Pending {
+    /// Add the feedback of reviewers and checks, the notices apart.
+    fn take(&mut self, listed: Vec<Feedback>) {
+        for item in listed {
+            match super::notice::of(&item) {
+                Some(says) => self.notices.push((item, says)),
+                None => self.actionable.push(item),
+            }
+        }
+    }
+}
+
+/// Mark the notices of review bots as handled, each with a `NOTICE_SKIPPED`
+/// event that says what it is, instead of giving the agent a turn on them.
+fn skip_notices(
+    svc: &Services,
+    ticket: &mut Ticket,
+    notices: Vec<(Feedback, &'static str)>,
+) -> Result<()> {
+    for (item, says) in notices {
+        crate::scheduler::log(&format!(
+            "{}: skipped {} of {}: {says}",
+            ticket.reference(),
+            item.id,
+            item.author
+        ));
+        let payload = json!({ "author": item.author, "feedback": item.id, "says": says });
+        ticket.handled_feedback.push(item.id);
+        svc.store
+            .save_with_event(ticket, None, "NOTICE_SKIPPED", &payload)?;
+    }
+    Ok(())
+}
+
+/// Say once, on the ticket and in the daemon's log, that a review or a line
+/// comment is ignored because its author is not in `review.reviewers`: the
+/// ticket would otherwise wait for review with nothing to explain why. The
+/// events tell what was said before.
+fn report_ignored(svc: &Services, ticket: &Ticket, ignored: &[Feedback]) -> Result<()> {
+    if ignored.is_empty() {
+        return Ok(());
+    }
+    let events = svc.store.events_of_kind(ticket.id, "FEEDBACK_IGNORED")?;
+    let said = |id: &str| {
+        let mut ids = events
+            .iter()
+            .filter_map(|e| e.payload["feedback"].as_array());
+        ids.any(|ids| ids.iter().any(|i| i == id))
+    };
+    let new: Vec<&Feedback> = ignored.iter().filter(|f| !said(&f.id)).collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = new.iter().map(|f| f.id.as_str()).collect();
+    let authors: BTreeSet<&str> = new.iter().map(|f| f.author.as_str()).collect();
+    let payload = json!({ "authors": authors, "feedback": ids });
+    svc.store.event(ticket.id, "FEEDBACK_IGNORED", &payload)?;
+    crate::scheduler::log(&format!(
+        "{}: ignored feedback from {}: not in review.reviewers",
+        ticket.reference(),
+        authors.into_iter().collect::<Vec<_>>().join(", ")
+    ));
+    Ok(())
 }
 
 fn describe(feedback: &[Feedback], unanswered: &[String]) -> String {
@@ -183,12 +276,19 @@ async fn pending(
     project: &ProjectSettings,
     ticket: &Ticket,
     pr: &PullRequest,
-) -> Result<Vec<Feedback>> {
+) -> Result<Pending> {
     let mut all = svc.forge.feedback(&ticket.repo, pr).await?;
     all.extend(conflict(ticket, &project.base_branch, pr));
     all.extend(carried_over(svc, ticket, pr).await?);
     let bot = svc.settings.daemon.bot_login.as_deref();
-    Ok(actionable(project, bot, ticket, all))
+    let mut pending = sort(project, bot, ticket, all);
+    if bot.is_none() {
+        // Without `bot_login`, the daemon's own replies are only known by the
+        // account that opened the pull request.
+        let own = |f: &Feedback| f.author.eq_ignore_ascii_case(&pr.author);
+        pending.ignored.retain(|f| !own(f));
+    }
+    Ok(pending)
 }
 
 /// The review a takeover's original pull request still waits on: what
@@ -522,7 +622,13 @@ async fn handle_feedback(
     mut ticket: Ticket,
     pr: &PullRequest,
 ) -> Result<Ticket> {
-    let feedback = pending(svc, project, &ticket, pr).await?;
+    let Pending {
+        actionable: feedback,
+        ignored,
+        notices,
+    } = pending(svc, project, &ticket, pr).await?;
+    skip_notices(svc, &mut ticket, notices)?;
+    report_ignored(svc, &ticket, &ignored)?;
     if feedback.is_empty() {
         return Ok(ticket);
     }
@@ -796,7 +902,9 @@ impl Job<'_> {
 
     /// The new feedback that the guard lets through.
     async fn screened_feedback(&mut self, pr: &PullRequest) -> Result<Vec<Feedback>> {
-        let feedback = pending(self.svc, self.project, &self.ticket, pr).await?;
+        let feedback = pending(self.svc, self.project, &self.ticket, pr)
+            .await?
+            .actionable;
         self.screen_feedback(pr.number, feedback).await
     }
 
@@ -936,7 +1044,7 @@ impl Job<'_> {
     /// thread to resolve — is handled at once.
     ///
     /// A line comment skipped in a thread that is resolved is handled and
-    /// recorded at once, not offered again: `actionable` drops a comment whose
+    /// recorded at once, not offered again: `sort` drops a comment whose
     /// thread is resolved, so offering it once more would only make it vanish on
     /// the next poll with nothing to tell the operator. "Resolved" covers a
     /// thread that was already resolved when the item was offered (a reviewer's
@@ -997,7 +1105,7 @@ impl Job<'_> {
         } else {
             // The setting is off: handle every item, and drop any ids left in
             // `unanswered_feedback` from when it was on, so the thread filter in
-            // `actionable` and the `max_rounds` exemption do not act on stale
+            // `sort` and the `max_rounds` exemption do not act on stale
             // ids (keeping `next_review_round`'s invariant true).
             self.ticket.unanswered_feedback.clear();
             self.ticket

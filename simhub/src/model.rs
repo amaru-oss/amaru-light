@@ -268,10 +268,12 @@ pub fn repo_json(state: &State, repo: &Repo, login: &str) -> Value {
 }
 
 pub fn comment_json(comment: &Comment, prefix: &str) -> Value {
+    let bot = comment.user.ends_with("[bot]");
+    let kind = if bot { "Bot" } else { "User" };
     json!({
         "id": comment.id,
         "node_id": format!("{prefix}_{}", comment.id),
-        "user": { "login": comment.user },
+        "user": { "login": comment.user, "type": kind },
         "body": comment.body,
         "state": comment.state,
         "commit_id": comment.commit,

@@ -160,6 +160,16 @@ export function describe(e: TicketEvent): EventView {
         detail: ids.join(', '),
       })
     }
+    case 'NOTICE_SKIPPED':
+      return v('quiet', `Skipped a notice of ${logins([p.author])}: ${str(p.says)}`, {
+        detail: str(p.feedback),
+      })
+    case 'FEEDBACK_IGNORED': {
+      const ids = Array.isArray(p.feedback) ? p.feedback.map(str) : []
+      return v('quiet', `Ignored feedback from ${logins(p.authors)}: not in review.reviewers`, {
+        detail: ids.join(', '),
+      })
+    }
     case 'WAITING':
       return v('state', str(p.reason), { markdown: true })
     case 'AGENT_TEXT':

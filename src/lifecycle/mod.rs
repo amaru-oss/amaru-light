@@ -8,6 +8,7 @@ mod graph;
 mod guide;
 mod history;
 mod mcp;
+mod notice;
 mod opinion;
 mod plan;
 mod pr_base;
