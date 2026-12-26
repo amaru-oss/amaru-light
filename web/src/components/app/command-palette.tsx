@@ -19,6 +19,7 @@ import { IssueTitle } from './issue-title'
 import { isLink, navItems } from './nav'
 import { useShell } from './shell-context'
 import { StateBadge } from './state-badge'
+import { isHeld } from '@/lib/tickets'
 import { THEMES } from './theme-toggle'
 
 /** Ctrl/Cmd+K: go to a page or a ticket, claim an issue, change the theme. */
@@ -138,7 +139,7 @@ export function CommandPalette({
                       <span className="min-w-0 flex-1 truncate">
                         <IssueTitle title={t.title || t.reference} />
                       </span>
-                      <StateBadge state={t.state} />
+                      <StateBadge state={t.state} waits={isHeld(t)} />
                     </CommandItem>
                   ))}
                 </CommandGroup>

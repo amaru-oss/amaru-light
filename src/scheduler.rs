@@ -99,10 +99,12 @@ impl Scheduler {
 
     /// A scheduler that follows the settings as they change.
     pub fn live(live: Arc<Live>, intake: Intake) -> Self {
-        let slots = live.current().settings.daemon.max_parallel;
+        let svc = live.current();
+        let slots = Arc::clone(&svc.slots);
+        slots.resize(svc.settings.daemon.max_parallel);
         Self {
             live,
-            slots: Arc::new(slots::Slots::new(slots)),
+            slots,
             running: Arc::default(),
             errors: Arc::default(),
             retry_pauses: RETRY_PAUSES.to_vec(),
@@ -282,6 +284,8 @@ mod reviews;
 mod run;
 mod sign_in;
 mod slots;
+
+pub(crate) use slots::{Place, Slots};
 
 #[cfg(test)]
 mod tests;

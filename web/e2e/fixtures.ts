@@ -297,6 +297,7 @@ function ticket(
     agent: 'claude',
     answer_on_page: false,
     waits_for_limit: null,
+    waits_for_slot: null,
     ...extra,
   }
 }
@@ -390,10 +391,15 @@ const tickets: Ticket[] = [
       replies: [],
     },
   }),
+  // Its step needs a worker slot, and every slot is taken.
+  ticket(8, 'PREPARING', 'Cache the rendered previews', 12, {
+    waits_for_slot: { position: 2, waiting: 5 },
+  }),
 ]
 
 const counts: TicketCounts = {
   by_state: {
+    PREPARING: 1,
     IMPLEMENTING: 1,
     ADDRESSING_REVIEW: 1,
     AWAITING_REVIEW: 1,
@@ -402,7 +408,7 @@ const counts: TicketCounts = {
     DONE: 1,
   },
   total: tickets.length,
-  by_agent: { claude: 6 },
+  by_agent: { claude: 7 },
   waiting: 1,
 }
 

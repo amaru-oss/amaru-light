@@ -85,7 +85,7 @@ function Earlier({ ticket, runs }: { ticket: number; runs: Run[] }) {
 
 /** The workflow run a ticket is on: its status, its step and what it asks of you. Hidden for a
  * ticket that never ran a workflow. */
-export function TicketRunCard({ ticket }: { ticket: number }) {
+export function TicketRunCard({ ticket, waits }: { ticket: number; waits: boolean }) {
   const runs = useQuery(ticketRunsQuery(ticket))
   const [run, ...earlier] = runs.data ?? []
   if (!run) return null
@@ -109,7 +109,7 @@ export function TicketRunCard({ ticket }: { ticket: number }) {
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <RunStatusBadge status={run.status} />
+          <RunStatusBadge status={run.status} waits={waits} />
           {live ? <Now run={run} /> : null}
           {earlier.length ? <Earlier ticket={ticket} runs={earlier} /> : null}
         </div>

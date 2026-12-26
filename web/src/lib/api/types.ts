@@ -154,6 +154,15 @@ export interface Ticket {
   answer_on_page: boolean
   /** The usage limit its next turn waits for; it goes on by itself. */
   waits_for_limit: UsageLimit | null
+  /** Its place in the queue for a worker slot; `null` when it does not wait. */
+  waits_for_slot: SlotPlace | null
+}
+
+/** A place in the queue for a worker slot (src/scheduler/slots.rs). */
+export interface SlotPlace {
+  /** From 1: the one that gets the next free slot. */
+  position: number
+  waiting: number
 }
 
 /** An account without usage left (src/db/config.rs): no turn starts on it

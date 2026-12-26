@@ -5,12 +5,14 @@ import {
   canUnblock,
   guideDelivery,
   guideHint,
+  isHeld,
   limitText,
   canSkipChecks,
   countsToGroups,
   groupOf,
   groupStates,
   selfReviewLabel,
+  slotText,
   stateLabel,
   ticketParams,
 } from './tickets'
@@ -58,6 +60,7 @@ function ticket(over: Partial<Ticket> = {}): Ticket {
     agent: 'claude',
     answer_on_page: false,
     waits_for_limit: null,
+    waits_for_slot: null,
     ...over,
   }
 }
@@ -217,4 +220,13 @@ group('labels', () => {
     expect(stateLabel('SELF_REVIEW')).toBe('self review')
     expect(selfReviewLabel('same_agent')).toBe('same agent')
   })
+})
+
+it('says where a ticket stands in the queue for a slot', () => {
+  expect(slotText({ position: 2, waiting: 5 })).toBe('Waiting for a slot (2 of 5)')
+})
+
+it('tells a ticket that waits for its turn from one at work', () => {
+  expect(isHeld(ticket({ state: 'PREPARING' }))).toBe(false)
+  expect(isHeld(ticket({ waits_for_slot: { position: 1, waiting: 1 } }))).toBe(true)
 })

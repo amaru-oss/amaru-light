@@ -9,6 +9,7 @@ use crate::{
     agents::InUse,
     db::{CheckSkip, Event, Guidance, Listed, UsageLimit},
     lifecycle::Services,
+    scheduler::Place,
     settings::{AgentSettings, DaemonSettings, Level, ProjectSettings, span_text},
     ticket::State as TicketState,
 };
@@ -125,6 +126,9 @@ pub(super) struct TicketView {
     /// The usage limit its next turn waits for: it goes on by itself after
     /// the reset.
     waits_for_limit: Option<UsageLimit>,
+    /// Its place in the queue for a worker slot: its state says what it does
+    /// once it has one.
+    waits_for_slot: Option<Place>,
 }
 
 pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
@@ -147,6 +151,12 @@ pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
         agent,
         answer_on_page: answer_on_page(svc, t),
         waits_for_limit: waits_for_limit(svc, t),
+        // A cancelled ticket leaves the queue a moment later.
+        waits_for_slot: t
+            .state
+            .needs_slot()
+            .then(|| svc.slots.place(t.id))
+            .flatten(),
         listed: Box::new(listed),
         issue_url,
         pr_url,

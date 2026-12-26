@@ -64,6 +64,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
         limit_stops: Arc::default(),
         wake: Arc::default(),
         wake_ids: Arc::default(),
+        slots: Arc::default(),
     };
     let live = Live::with_sources(svc, file, make_source);
     let svc = live.reload()?;

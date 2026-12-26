@@ -22,7 +22,7 @@ import {
 } from '@/components/ui/table'
 import type { Ticket } from '@/lib/api/types'
 import { firstLine, relative, stamp } from '@/lib/format'
-import { limitText, type SortKey } from '@/lib/tickets'
+import { isHeld, limitText, slotText, type SortKey } from '@/lib/tickets'
 import { cn } from '@/lib/utils'
 
 // The daemon sorts and pages the tickets; the table only shows the order.
@@ -60,7 +60,7 @@ const columns = column.columns([
           {t.agent ? ` · ${t.agent}` : ''}
           {t.goal === 'implement' ? '' : ` · ${t.goal}`}
         </span>
-        <StateBadge state={t.state} className="mt-1 w-fit sm:hidden" />
+        <StateBadge state={t.state} waits={isHeld(t)} className="mt-1 w-fit sm:hidden" />
         {t.state === 'BLOCKED' && t.reason ? (
           <span className="line-clamp-1 text-label font-normal text-warning">
             {firstLine(t.reason)}
@@ -69,6 +69,11 @@ const columns = column.columns([
         {t.waits_for_limit ? (
           <span className="line-clamp-1 text-label font-normal text-muted-foreground">
             Waiting: {limitText(t.waits_for_limit)}
+          </span>
+        ) : null}
+        {t.waits_for_slot ? (
+          <span className="line-clamp-1 text-label font-normal text-muted-foreground">
+            {slotText(t.waits_for_slot)}
           </span>
         ) : null}
         {t.state === 'WAITING' && t.reason ? (
@@ -81,7 +86,7 @@ const columns = column.columns([
   }),
   column.accessor('state', {
     header: 'State',
-    cell: (c) => <StateBadge state={c.getValue()} />,
+    cell: ({ row: { original: t } }) => <StateBadge state={t.state} waits={isHeld(t)} />,
   }),
   column.accessor('pr_number', {
     header: 'PR',

@@ -13,6 +13,7 @@ const SCREENS: Screen[] = [
   // Blocked until a workflow approval is answered on the page.
   { name: 'ticket-approval', path: '/#/tickets/6' },
   { name: 'ticket-feedback', path: '/#/tickets/7', setup: findCutFeedback },
+  { name: 'ticket-waiting-for-slot', path: '/#/tickets/8' },
   { name: 'projects', path: '/#/projects' },
   { name: 'project', path: '/#/projects/acme/widgets' },
   { name: 'workflows', path: '/#/projects/acme/widgets/workflows' },

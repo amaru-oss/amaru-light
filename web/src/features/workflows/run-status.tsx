@@ -32,11 +32,12 @@ export const STEP_ICON: Record<NodeState, LucideIcon> = {
 
 const spin = 'animate-spin [animation-duration:2.4s]'
 
-export function RunStatusBadge({ status }: { status: RunStatus }) {
+/** `waits`: the run's ticket waits for its turn, so the run does not look busy. */
+export function RunStatusBadge({ status, waits = false }: { status: RunStatus; waits?: boolean }) {
   const Icon = RUN_ICON[status]
   return (
     <Badge tone={RUN_TONE[status]}>
-      <Icon aria-hidden="true" className={status === 'running' ? spin : undefined} />
+      <Icon aria-hidden="true" className={status === 'running' && !waits ? spin : undefined} />
       {RUN_LABEL[status]}
     </Badge>
   )
