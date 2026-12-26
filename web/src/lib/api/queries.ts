@@ -5,6 +5,8 @@ import {
   keepPreviousData,
   queryOptions,
   useMutation,
+  useQueries,
+  useQuery,
   useQueryClient,
   type QueryClient,
 } from '@tanstack/react-query'
@@ -223,6 +225,19 @@ export const accountStatusQuery = (id: string, enabled: boolean) =>
     staleTime: Infinity,
   })
 
+/** The status of every account by id, as far as it is known. The daemon keeps
+ *  its answers, so this runs no command for an account it already asked. */
+export function useAccountStatuses(): Record<string, LoginStatus> {
+  const accounts = (useQuery(accountsQuery).data ?? []).filter((a) => !a.error)
+  const results = useQueries({ queries: accounts.map((a) => accountStatusQuery(a.id, true)) })
+  return Object.fromEntries(
+    accounts.flatMap((a, i) => {
+      const status = results[i]?.data
+      return status ? [[a.id, status]] : []
+    }),
+  )
+}
+
 export const loginQuery = (id: string, initial: LoginView | null) =>
   queryOptions({
     queryKey: keys.login(id),
@@ -426,6 +441,15 @@ export function useLogin(id: string) {
       view: await api.post<LoginView>(`${accountPath(account)}/login${path}`, body),
     }),
     onSuccess: ({ account, view }) => client.setQueryData(keys.login(account), view),
+  })
+}
+
+/** Ask an account's CLI again, instead of taking the daemon's last answer. */
+export function useCheckAccount(id: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.get<LoginStatus>(`${accountPath(id)}/status?refresh=true`),
+    onSuccess: (status) => client.setQueryData(keys.accountStatus(id), status),
   })
 }
 

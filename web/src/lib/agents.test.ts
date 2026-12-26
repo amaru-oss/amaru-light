@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentOption, ProfileResource, Resource } from './api/types'
+import type { Account, AgentOption, LoginStatus, ProfileResource, Resource } from './api/types'
 import {
   accountRefusal,
   cleanList,
@@ -9,10 +9,12 @@ import {
   emptyRole,
   extraResources,
   groupOptions,
+  identityLine,
   inPrompt,
   isResourceKind,
   isRoleTab,
   kindPlural,
+  nameWithIdentity,
   scopeLabel,
   ROLE_TABS,
   TAB_KIND,
@@ -23,6 +25,8 @@ import {
   roleResourceOn,
   roleSpec,
   setRoleResource,
+  sharedSignIns,
+  signedInAs,
   sourceProblem,
 } from './agents'
 
@@ -52,9 +56,65 @@ describe('agent options', () => {
     expect(optionSummary(runtime)).toBe('codex · default sign-in')
   })
 
+  it('says who the account is signed in as, once', () => {
+    const who = 'person@example.com'
+    expect(optionSummary(profile, who)).toBe(`Code Reviewer · claude · opus · Work (${who})`)
+    expect(optionSummary({ ...profile, account: who }, who)).toBe(
+      `Code Reviewer · claude · opus · ${who}`,
+    )
+    expect(optionSummary(runtime, who)).toBe(`codex · default sign-in (${who})`)
+  })
+
   it('labels a key, or shows it when unknown', () => {
     expect(optionLabel([profile], 'profile:rev')).toBe('Rev')
     expect(optionLabel([profile], 'gone')).toBe('gone')
+  })
+})
+
+describe('who an account is signed in as', () => {
+  const status = (s: Partial<LoginStatus>): LoginStatus => ({ signed_in: true, detail: '', ...s })
+  const person = status({ email: 'person@example.com', organization: 'Example Org', plan: 'team' })
+
+  it('shows email, organization and plan, as far as they are known', () => {
+    expect(identityLine(person)).toBe('person@example.com · Example Org · Team')
+    expect(identityLine(status({ email: 'person@example.com', plan: 'plus' }))).toBe(
+      'person@example.com · Plus',
+    )
+    const own = { ...person, organization: "person@example.com's Organization", plan: 'max' }
+    expect(identityLine(own)).toBe('person@example.com · Max')
+    expect(identityLine(status({ api_key: true, key_end: 'wxyz' }))).toBe('API key …wxyz')
+    expect(identityLine(status({ api_key: true }))).toBe('API key')
+  })
+
+  it('shows nothing when the CLI does not tell', () => {
+    for (const unknown of [undefined, status({}), status({ signed_in: false })]) {
+      expect(identityLine(unknown)).toBeNull()
+      expect(signedInAs(unknown)).toBeNull()
+      expect(nameWithIdentity('Work', unknown)).toBe('Work')
+    }
+  })
+
+  it('puts the email beside the name, unless it is the name', () => {
+    expect(nameWithIdentity('Work', person)).toBe('Work · person@example.com')
+    expect(nameWithIdentity('person@example.com', person)).toBe('person@example.com')
+  })
+
+  it('finds the accounts that share a person and organization', () => {
+    const account = (id: string, driver = 'claude') =>
+      ({ id, driver, builtin: id.startsWith('default:') }) as Account
+    const [work, home, codex] = [account('work'), account('home'), account('codex', 'codex')]
+    const [first, second] = [account('default:claude'), account('default:other')]
+    const all = [work, home, codex, first, second]
+    expect(sharedSignIns(all, { work: person, home: person, codex: person })).toEqual([
+      [work, home],
+    ])
+    expect(sharedSignIns(all, { work: person, 'default:claude': person })).toEqual([[work, first]])
+    const elsewhere = { ...person, organization: 'Other Org' }
+    expect(sharedSignIns(all, { work: person, home: elsewhere })).toEqual([])
+    // Two runtimes of one CLI share its default sign-in on purpose.
+    expect(sharedSignIns(all, { 'default:claude': person, 'default:other': person })).toEqual([])
+    const key = status({ api_key: true, key_end: 'wxyz' })
+    expect(sharedSignIns(all, { work: key, home: key })).toEqual([])
   })
 })
 

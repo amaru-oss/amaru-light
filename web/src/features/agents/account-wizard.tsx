@@ -9,6 +9,7 @@ import {
   KeyRound,
   LoaderCircle,
   LogIn,
+  Pencil,
   RotateCcw,
   Send,
   ShieldCheck,
@@ -36,8 +37,10 @@ import {
   loginQuery,
   useCreateAccount,
   useLogin,
+  useRenameAccount,
 } from '@/lib/api/queries'
-import type { Account, Runtime, SignInMethod } from '@/lib/api/types'
+import type { Account, LoginStatus, Runtime, SignInMethod } from '@/lib/api/types'
+import { identityLine } from '@/lib/agents'
 import { ProjectScopePicker, scopeReady } from './project-scope-picker'
 import { Session } from './session'
 
@@ -251,6 +254,39 @@ function signInDone(
   return signedIn === true && !running && (mode !== 'api_key' || sent)
 }
 
+/** The sign-in worked: as whom, and the email offered as the account's name. */
+function SignedIn({ account, status }: { account: Account; status: LoginStatus | undefined }) {
+  const rename = useRenameAccount(account.id)
+  const name = rename.data?.name ?? account.name
+  const who = identityLine(status)
+  // The daemon takes names of up to 80 characters.
+  const email = !account.builtin && (status?.email?.length ?? 81) <= 80 ? status?.email : undefined
+  return (
+    <div className="flex flex-col items-center gap-1.5 rounded-md bg-secondary p-4 text-center">
+      <CircleCheck className="size-7 text-success" aria-hidden="true" />
+      <p className="text-control font-semibold wrap-anywhere">{name} is signed in</p>
+      {who ? <p className="text-body-sm wrap-anywhere">{who}</p> : null}
+      <p className="text-body-sm text-muted-foreground">
+        Pick it on a profile to run agents with it.
+      </p>
+      {email && email !== name ? (
+        <Button
+          size="sm"
+          disabled={rename.isPending}
+          onClick={() =>
+            rename.mutate(email, {
+              onError: (e) => toast.error('Could not rename the account', errorText(e)),
+            })
+          }
+        >
+          <Pencil />
+          Use the email as its name
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
 /** The last step: the sign-in running, then whether it worked. */
 function SignInStep({
   account,
@@ -276,15 +312,7 @@ function SignInStep({
     )
 
   if (signInDone(status.data?.signed_in, view?.running, mode, sent)) {
-    return (
-      <div className="flex flex-col items-center gap-1.5 rounded-md bg-secondary p-4 text-center">
-        <CircleCheck className="size-7 text-success" aria-hidden="true" />
-        <p className="text-control font-semibold">{account.name} is signed in</p>
-        <p className="text-body-sm text-muted-foreground">
-          Pick it on a profile to run agents with it.
-        </p>
-      </div>
-    )
+    return <SignedIn account={account} status={status.data} />
   }
   return (
     <div className="flex flex-col gap-3">
