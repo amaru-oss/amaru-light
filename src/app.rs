@@ -37,13 +37,18 @@ pub fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// Read the daemon file, when there is one, move what it still declares into
-/// the database, and build live services with the settings kept there.
-pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
+/// Read the daemon file, when there is one, open the database it names, and
+/// move what the file still declares into it.
+fn open(config: Option<&Path>) -> Result<(Settings, Store)> {
     let mut file = Settings::bootstrap(config, &default_home(), &env)?;
-    let state = file.state_dir();
-    let store = Store::open(&state.join("amaru.db"))?;
+    let store = Store::open(&file.state_dir().join("amaru.db"))?;
     crate::configure::adopt(&store, &mut file)?;
+    Ok((file, store))
+}
+
+/// Build live services with the settings kept in the database.
+pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
+    let (file, store) = open(config)?;
     let web = file.daemon.github_url();
     let github = github(&file, &web);
     let clients = Clients {
@@ -53,7 +58,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
     let make_source: MakeSource = Box::new(move |settings| Arc::new(trackers(settings, &clients)));
     let svc = Services {
         store: Arc::new(store),
-        workspace: Workspace::new(&state).with_url_base(&format!("{web}/")),
+        workspace: Workspace::new(&file.state_dir()).with_url_base(&format!("{web}/")),
         prompts: Prompts::new(Some(file.base_dir.join("prompts")).filter(|d| d.is_dir())),
         source: make_source(&file),
         pulls: Arc::clone(&github) as Arc<dyn TicketSource>,
