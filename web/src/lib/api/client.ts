@@ -49,12 +49,12 @@ export function setToken(value: string | null): void {
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
-async function request<T>(
+async function send(
   method: Method,
   path: string,
   body?: unknown,
   signal?: AbortSignal,
-): Promise<T> {
+): Promise<Response> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   const saved = token()
   if (saved) headers.Authorization = `Bearer ${saved}`
@@ -82,19 +82,31 @@ async function request<T>(
     for (const listener of authListeners) listener()
     throw new ApiError(401, 'A valid token is required.')
   }
-  const data: unknown = await response.json().catch(() => null)
   if (!response.ok) {
+    const data: unknown = await response.json().catch(() => null)
     const message =
       data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
         ? data.error
         : `HTTP ${response.status}`
     throw new ApiError(response.status, message)
   }
-  return data as T
+  return response
+}
+
+async function request<T>(
+  method: Method,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await send(method, path, body, signal)
+  return (await response.json().catch(() => null)) as T
 }
 
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>('GET', path, undefined, signal),
+  /** An answer that is not JSON. */
+  text: async (path: string) => (await send('GET', path)).text(),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),

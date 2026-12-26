@@ -47,7 +47,12 @@ struct Setup {
     project: &'static str,
     /// The daemon file's `guard` settings.
     guard: &'static str,
-    /// More of the runtime's entry in the daemon file, after its command.
+    /// The policy: `key: value` pairs.
+    policy: &'static str,
+    /// The daemon file declares the runtimes, the project and the policy, as
+    /// before the database held them; else `amaru config apply` stores them.
+    declared: bool,
+    /// More of the runtime's entry, after its command.
     runtime: &'static str,
     /// `review.resolve_threads`: offer again a line comment left unanswered.
     resolve_threads: bool,
@@ -56,8 +61,8 @@ struct Setup {
     review_self: &'static str,
     /// More of the daemon file; `{wanaku}` stands for simhub's Wanaku URL.
     daemon: &'static str,
-    /// Extra runtime entries in the daemon file, after the main one; `{bin}`
-    /// stands for the simhub-agent path.
+    /// Extra runtime entries, after the main one; `{bin}` stands for the
+    /// simhub-agent path.
     extra_agents: &'static str,
     /// The project's fork; empty for a project the bot pushes to itself.
     fork: &'static str,
@@ -67,7 +72,9 @@ const DEFAULT: Setup = Setup {
     driver: "claude",
     check: "test -f feature.txt",
     project: "",
-    guard: "{enabled: false}",
+    guard: "{}",
+    policy: "poll_interval: 1s, bot_login: bot, guard_enabled: false",
+    declared: false,
     runtime: "",
     resolve_threads: false,
     review_self: "off",
@@ -127,18 +134,33 @@ impl World {
             .collect()
     }
 
-    fn start(&mut self) {
-        let log = std::fs::File::create(self.root().join("daemon.log")).unwrap();
+    /// `amaru` with the daemon file and `args`.
+    fn amaru(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_amaru"));
         command
             // Relative, as people type it: the daemon runs git elsewhere.
-            .args(["--config", "daemon.yaml", "serve"])
+            .args(["--config", "daemon.yaml"])
+            .args(args)
             .current_dir(self.root())
             .stdin(Stdio::null())
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
             .kill_on_drop(true);
         isolate(&mut command, self.root(), &self.hub);
+        command
+    }
+
+    /// Start the daemon; the first time, store its settings before.
+    fn start(&mut self) {
+        let settings = self.root().join("config.yaml");
+        if settings.exists() {
+            let mut apply = self.amaru(&["config", "apply", "config.yaml", "project.yaml"]);
+            let out = apply.as_std_mut().output().unwrap();
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "config apply: {error}");
+            std::fs::remove_file(settings).unwrap();
+        }
+        let log = std::fs::File::create(self.root().join("daemon.log")).unwrap();
+        let mut command = self.amaru(&["serve"]);
+        command.stdout(log.try_clone().unwrap()).stderr(log);
         self.daemon = Some(command.spawn().unwrap());
     }
 
@@ -317,21 +339,40 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
+/// What a daemon file of an earlier release has besides its runtimes.
+const DECLARED: &str =
+    "poll_interval: 1s\nbot_login: bot\nguard: {enabled: false}\nprojects: [project.yaml]\n";
+
+/// The daemon file, and unless it declares them, the runtimes and the policy
+/// for `config apply`.
+fn write_daemon_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
+    let driver = setup.driver;
+    let bin = agent_binary().display().to_string();
+    let extra_agents = setup.extra_agents.replace("{bin}", &bin);
+    let runtimes = format!(
+        "  {driver}: {{driver: {driver}, command: \"{bin}\"{}}}\n{extra_agents}",
+        setup.runtime
+    );
+    let bootstrap = format!(
+        "state_dir: state\ngh: gh\ngithub_host: github.localhost\nweb: {{listen: \"127.0.0.1:{port}\"}}\n{}",
+        setup.daemon.replace("{wanaku}", &hub.wanaku_url())
+    );
+    let daemon = if setup.declared {
+        format!("{bootstrap}{DECLARED}agents:\n{runtimes}")
+    } else {
+        let settings = format!("runtimes:\n{runtimes}policy: {{{}}}\n", setup.policy);
+        std::fs::write(root.join("config.yaml"), settings).unwrap();
+        format!("{bootstrap}guard: {}\n", setup.guard)
+    };
+    std::fs::write(root.join("daemon.yaml"), daemon).unwrap();
+}
+
 fn write_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
     let jira = &hub.jira_url();
     std::fs::create_dir_all(root.join("home")).unwrap();
     std::fs::create_dir_all(root.join("agent")).unwrap();
+    write_daemon_files(root, port, setup, hub);
     let driver = setup.driver;
-    let bin = agent_binary().display().to_string();
-    let extra_agents = setup.extra_agents.replace("{bin}", &bin);
-    let daemon = format!(
-        "state_dir: state\npoll_interval: 1s\ngh: gh\ngithub_host: github.localhost\nbot_login: bot\nweb: {{listen: \"127.0.0.1:{port}\"}}\n\
-         agents:\n  {driver}: {{driver: {driver}, command: \"{bin}\"{}}}\n{extra_agents}projects: [project.yaml]\nguard: {}\n{}",
-        setup.runtime,
-        setup.guard,
-        setup.daemon.replace("{wanaku}", &hub.wanaku_url())
-    );
-    std::fs::write(root.join("daemon.yaml"), daemon).unwrap();
     let fork = if setup.fork.is_empty() {
         String::new()
     } else {
@@ -405,6 +446,50 @@ async fn takes_a_labelled_issue_to_a_merged_pull_request() {
     let branch = ticket["branch"].as_str().unwrap().to_owned();
     branch_deleted(&world, &branch).await;
     assert_eq!(bot_branches(&world, "bot/app").await, "");
+    check_invariants(&world);
+}
+
+/// Take what the database holds now out of the daemon file.
+fn remove_declared(root: &Path) {
+    let file = root.join("daemon.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let (bootstrap, _) = text.split_once(DECLARED).unwrap();
+    std::fs::write(&file, bootstrap).unwrap();
+    std::fs::remove_file(root.join("project.yaml")).unwrap();
+}
+
+/// The database takes over what an older daemon file declares: the work goes
+/// on without those keys, and under a new name of the runtime.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn settings_of_an_older_daemon_file_move_into_the_database() {
+    let setup = Setup {
+        declared: true,
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let (log, warning) = (world.log(), "still declares agents.claude, project me/app");
+    assert!(log.contains(warning) && log.contains("amaru config apply"));
+    // The person removes the keys, and renames the runtime on the page.
+    world.kill().await;
+    remove_declared(world.root());
+    world.start();
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    let to = json!({ "name": "main" });
+    let renamed = api(&world, "POST", "/api/runtimes/claude/rename", &to).await;
+    assert_eq!(renamed, 200);
+    assert!(!world.log().contains("still declares"), "{}", world.log());
+    // The open pull request and a new issue both go on.
+    review(&world, pr);
+    world.answered(pr).await;
+    let second = issue("Add another", &["amaru"]);
+    let second = world.hub.open_issue("me/app", second).unwrap();
+    world.wait_for(second, "AWAITING_REVIEW").await;
+    let export = world.amaru(&["config", "export"]).output().await.unwrap();
+    let export = String::from_utf8(export.stdout).unwrap();
+    assert!(export.contains("  main:\n"), "{export}");
     check_invariants(&world);
 }
 
@@ -598,7 +683,7 @@ async fn waits_for_slot(world: &World, number: u64, before: usize) {
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_review_round_gets_the_slot_before_a_new_ticket() {
     let setup = Setup {
-        daemon: "max_parallel: 1\n",
+        policy: "poll_interval: 1s, bot_login: bot, guard_enabled: false, max_parallel: 1",
         ..DEFAULT
     };
     let mut world = World::new(&setup).await;
@@ -671,7 +756,7 @@ async fn a_cancelled_ticket_stops_its_agent_and_frees_the_slot() {
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn an_unblocked_ticket_that_waits_for_a_slot_asks_nobody() {
     let setup = Setup {
-        daemon: "max_parallel: 1\n",
+        policy: "poll_interval: 1s, bot_login: bot, guard_enabled: false, max_parallel: 1",
         ..DEFAULT
     };
     let mut world = World::new(&setup).await;
@@ -1415,9 +1500,11 @@ async fn a_profile_reasoning_effort_reaches_the_agent() {
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_refused_account_blocks_the_ticket_before_any_turn() {
     // The project takes only accounts limited to it: the runtime's default
-    // sign-in is open to any project.
+    // sign-in is open to any project. Only an older daemon file can say so:
+    // `config apply` and the page refuse such a project.
     let setup = Setup {
         project: "own_accounts_only: true\n",
+        declared: true,
         ..DEFAULT
     };
     let mut world = World::new(&setup).await;
@@ -3864,6 +3951,7 @@ async fn takeover_carries_over_the_original_review() {
 async fn the_built_in_guard_screens_issues_in_the_daemon() {
     let setup = Setup {
         guard: "{config: guard.yaml}",
+        policy: "poll_interval: 1s, bot_login: bot",
         ..DEFAULT
     };
     let mut world = World::new(&setup).await;

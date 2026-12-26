@@ -138,7 +138,6 @@ const project: Project = {
       },
     },
   },
-  source: 'web',
   access: {
     checked_at: '2026-12-01T11:40:00Z',
     checks: [
@@ -149,8 +148,8 @@ const project: Project = {
   },
 }
 
-/** A project the daemon file declares: its settings are read-only here. */
-const FILE_REPO = 'acme/gadgets'
+/** A project that takes its tickets from Jira. */
+const JIRA_REPO = 'acme/gadgets'
 const gadgetsJira = {
   url: 'https://issues.example.org/jira',
   project: 'GADGET',
@@ -160,22 +159,34 @@ const gadgetsJira = {
   comment: true,
 }
 /** Its Jira refuses the token sent with `jira.user` as Basic auth. */
-const fileProject: Project = {
+const jiraProject: Project = {
   ...project,
-  repo: FILE_REPO,
+  repo: JIRA_REPO,
   jira: `GADGET (${gadgetsJira.url})`,
   jira_token_set: true,
-  settings: { ...project.settings, repo: FILE_REPO, jira: gadgetsJira },
-  source: 'file',
+  settings: {
+    ...project.settings,
+    repo: JIRA_REPO,
+    jira: gadgetsJira,
+    plan: 'adaptive',
+    effort: {
+      default: 'balanced',
+      max: 'max',
+      triage: 'claude',
+      escalate: true,
+      risk_paths: ['migrations/**'],
+      agents: { review: { max: 'profile:software-architect' } },
+    },
+  },
   access: {
     checked_at: '2026-12-01T09:15:00Z',
     checks: [
-      { id: 'github:repo', label: 'GitHub repository', status: 'ok', detail: FILE_REPO },
+      { id: 'github:repo', label: 'GitHub repository', status: 'ok', detail: JIRA_REPO },
       {
         id: 'github:push',
         label: 'Push access',
         status: 'ok',
-        detail: `can push to ${FILE_REPO}`,
+        detail: `can push to ${JIRA_REPO}`,
       },
       {
         id: 'jira',
@@ -197,7 +208,7 @@ const info: Info = {
   poll_interval_seconds: 60,
   max_parallel: 2,
   bot_login: 'amaru-bot',
-  projects: [project, fileProject],
+  projects: [project, jiraProject],
   agents: { claude: { ready: true, detail: 'signed in', checked_at: at(5) } },
   usage_limits: [limit],
   agent_names: ['claude'],
@@ -245,9 +256,7 @@ const info: Info = {
   },
   sources: {
     file: 'amaru.yaml',
-    projects: [FILE_REPO],
-    runtimes: ['claude'],
-    policy: [],
+    declared: ['agents.claude', 'project acme/gadgets', 'max_parallel'],
     overridden: [],
     problems: [],
   },
@@ -513,7 +522,7 @@ const keyed = (key: string, usd: number, sessions: number): CostBreakdown => ({
 /** Every project over the last 30 days: a deleted profile and bare runtime turns included. */
 const allCosts: CostsOverview = {
   summary: spent(38.4, 64),
-  by_project: [keyed(REPO, 24.1, 40), keyed(FILE_REPO, 11.3, 19), keyed('acme/legacy', 3.0, 5)],
+  by_project: [keyed(REPO, 24.1, 40), keyed(JIRA_REPO, 11.3, 19), keyed('acme/legacy', 3.0, 5)],
   by_profile: [
     {
       profile_id: 'engineer',
@@ -1292,7 +1301,6 @@ const runtimes: Runtimes = {
       name: 'lab',
       driver: 'opencode',
       provider: 'OpenCode',
-      source: 'web',
       installed: true,
       version: '2.5.1',
       path: '/home/amaru/.local/bin/opencode',
@@ -1321,7 +1329,6 @@ const runtimes: Runtimes = {
         path: '/usr/local/bin/codex',
       }),
       package: null,
-      snippet: 'codex:\n  driver: codex',
     },
     {
       ...runtime({
@@ -1331,7 +1338,6 @@ const runtimes: Runtimes = {
         install_command: 'npm i -g opencode-ai',
       }),
       package: 'opencode-ai',
-      snippet: 'opencode:\n  driver: opencode',
     },
   ],
 }
@@ -1420,7 +1426,7 @@ export const ANSWERS: Record<string, Answer> = {
   '/api/worktrees/size': (url: URL) => ({ path: url.searchParams.get('path'), bytes: 184_000_000 }),
   '/api/resolve': (url: URL) => {
     const ref = url.searchParams.get('ref') ?? ''
-    if (ref === `${FILE_REPO}#7`)
+    if (ref === `${JIRA_REPO}#7`)
       return new Refused(
         422,
         'https://issues.example.org/jira/rest/api/2/issue/GADGET-7: curl: (22) The requested URL returned error: 403',
@@ -1439,6 +1445,27 @@ export const ANSWERS: Record<string, Answer> = {
   '/api/workflows/pr-security': securityWorkflow,
   '/api/cron': cronJobs,
   '/api/runtimes': runtimes,
+  '/api/setup': {
+    needed: false,
+    completed_at: '2026-11-20T09:00:00Z',
+    how: 'finished',
+    file: 'amaru.yaml',
+    state_dir: '/home/amaru/amaru',
+    overridden: [],
+    problems: [],
+  },
+  '/api/settings/policy': {
+    effective: {
+      poll_interval: '1m',
+      max_parallel: 2,
+      bot_login: 'amaru-bot',
+      guard_enabled: false,
+      guard_inputs: ['issue', 'review'],
+      guard_on_error: 'block',
+      guard_timeout: '30s',
+    },
+    stored: { max_parallel: 2, bot_login: 'amaru-bot' },
+  },
   '/api/secrets': {
     secrets: [{ name: 'CONTEXT7_API_KEY', set_at: '2026-11-20T09:00:00Z', from_env: false }],
     suggested: [{ name: 'JIRA_TOKEN', in_env: false }],

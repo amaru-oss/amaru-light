@@ -1,0 +1,32 @@
+# The image applies this file, then project.yaml, each time the bot starts
+# (`amaru config apply`): what they name is set as it is here, also after a
+# change on the web page. What they leave out can be set there.
+
+policy:
+  poll_interval: 60s
+  max_parallel: 1
+  bot_login: {{bot_login}}
+
+# The runtimes: the agent CLIs the daemon can drive. Install each one and
+# sign it in on the web interface's Agents > Runtimes page; the image does
+# not ship them. A runtime names no model: a profile on the web page does.
+runtimes:
+  codex:
+    driver: codex
+    command: codex
+    instructions: agent-instructions.md
+    # The container is the sandbox, so Codex runs without approvals and
+    # without its own sandbox, which would block the network builds need.
+    args: [--dangerously-bypass-approvals-and-sandbox]
+  claude:
+    driver: claude
+    command: claude
+    instructions: agent-instructions.md
+    args: [--permission-mode, bypassPermissions]
+  # IBM Bob: install it on the Agents > Runtimes page (that accepts IBM's
+  # license) and give the container your own key as BOB_API_KEY.
+  bob:
+    driver: bob
+    command: bob
+    instructions: agent-instructions.md
+    args: [--accept-license]

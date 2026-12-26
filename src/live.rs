@@ -24,7 +24,7 @@ pub type MakeSource = Box<dyn Fn(&Settings) -> Arc<dyn TicketSource> + Send + Sy
 /// The current services, and what it takes to rebuild them.
 pub struct Live {
     current: RwLock<Arc<Services>>,
-    /// The settings read from the daemon file, before the stored ones.
+    /// The daemon file's bootstrap settings, before the stored ones.
     file: RwLock<Settings>,
     make_source: MakeSource,
     /// The last access check of each project. Kept here, not in the
@@ -99,9 +99,11 @@ impl Live {
     }
 
     /// Take new daemon file settings, read again after a change, and
-    /// rebuild. The state directory, the web address and the GitHub host stay
-    /// as they were until the next start.
+    /// rebuild; what the file still declares moves into the database. The
+    /// state directory, the web address and the GitHub host stay as they were
+    /// until the next start.
     pub fn reload_file(&self, mut file: Settings) -> Result<Arc<Services>> {
+        crate::configure::adopt(&self.current().store, &mut file)?;
         {
             let mut kept = self
                 .file
@@ -234,6 +236,7 @@ fn kept_classifier(now: &Services, settings: &Settings) -> Option<Arc<crate::gua
 mod tests {
     use super::*;
     use crate::testing::Fake;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn a_reload_takes_stored_settings_and_keeps_the_state_dir() {
@@ -251,10 +254,20 @@ mod tests {
         assert!(before.settings.project("me/web").is_none());
         let mut file = live.file_settings().unwrap();
         file.daemon.state_dir = "elsewhere".into();
-        file.daemon.max_parallel = 1;
+        file.daemon.gh = "/opt/gh".into();
+        // The database wins over what the file declares.
+        file.declared.policy.poll_interval = Some(crate::settings::Span(Duration::from_secs(60)));
+        file.declared.policy.max_parallel = Some(1);
         let again = live.reload_file(file).unwrap();
         assert_eq!(again.settings.state_dir(), before.settings.state_dir());
+        assert_eq!(again.settings.daemon.gh, "/opt/gh");
         assert_eq!(again.settings.daemon.max_parallel, 1);
+        assert_eq!(
+            again.settings.daemon.poll_interval,
+            before.settings.daemon.poll_interval
+        );
+        let problems = &again.settings.sources.problems;
+        assert!(problems.iter().any(|p| p.starts_with("poll_interval: ")));
     }
 
     /// The model loaded at startup stays while the guard settings hold, and

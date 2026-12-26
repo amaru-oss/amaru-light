@@ -1,7 +1,7 @@
 //! Preparing the agent CLIs before the daemon starts work.
 //!
 //! Each agent can name setup steps (argument lists for its command, such as
-//! installing a plugin) and an instructions file that becomes the CLI's own
+//! installing a plugin) and an instructions resource that becomes the CLI's own
 //! `CLAUDE.md` or `AGENTS.md`. Both run at every start, because the home
 //! directory that holds them is usually a volume that outlives the image.
 //! A failure is reported and the daemon starts anyway: an agent without a
@@ -9,24 +9,23 @@
 
 use crate::{
     agent::Instructions,
+    lifecycle::Services,
     process::{self, Exit, Spec},
-    settings::{AgentSettings, Settings},
+    settings::AgentSettings,
 };
 use anyhow::{Context, Result, bail};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::PathBuf, time::Duration};
 
 /// How long one setup step may take.
 const STEP_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Prepare every agent; return how many steps failed. Each step and each
 /// failure is reported on stderr.
-pub async fn prepare(settings: &Settings) -> usize {
+pub async fn prepare(svc: &Services) -> usize {
     let mut failed = 0;
-    for (name, agent) in &settings.daemon.agents {
-        failed += prepare_agent(&settings.base_dir, name, agent, &mut |line| {
+    for (name, agent) in &svc.settings.daemon.agents {
+        let text = svc.store.instructions(agent);
+        failed += prepare_agent(name, agent, text, &mut |line| {
             eprintln!("{line}");
         })
         .await;
@@ -35,26 +34,26 @@ pub async fn prepare(settings: &Settings) -> usize {
 }
 
 /// Prepare one agent, passing each report line to `report`; return how
-/// many steps failed. `base_dir` is where the daemon file is.
+/// many steps failed. `instructions` is the text of its resource, or why that
+/// could not be read (`Store::instructions`).
 pub async fn prepare_agent(
-    base_dir: &Path,
     name: &str,
     agent: &AgentSettings,
+    instructions: Result<Option<String>>,
     report: &mut (dyn FnMut(String) + Send),
 ) -> usize {
     let mut failed = 0;
-    if let Some(file) = &agent.instructions {
-        let source = base_dir.join(file);
-        match install_instructions(agent, &source) {
-            Ok(target) => report(format!(
-                "setup {name}: instructions {} -> {}",
-                source.display(),
-                target.display()
-            )),
-            Err(e) => {
-                report(format!("setup {name}: instructions failed: {e:#}"));
-                failed += 1;
-            }
+    let installed =
+        instructions.and_then(|text| text.map(|t| install_instructions(agent, &t)).transpose());
+    match installed {
+        Ok(None) => {}
+        Ok(Some(target)) => report(format!(
+            "setup {name}: instructions -> {}",
+            target.display()
+        )),
+        Err(e) => {
+            report(format!("setup {name}: instructions failed: {e:#}"));
+            failed += 1;
         }
     }
     for args in &agent.setup {
@@ -94,13 +93,13 @@ async fn run_step(agent: &AgentSettings, args: &[String]) -> Result<()> {
     }
 }
 
-/// Copy the instructions file to where the CLI reads its user-wide
-/// instructions, unless it is already there. Return that path.
-fn install_instructions(agent: &AgentSettings, source: &Path) -> Result<PathBuf> {
+/// Write the instructions to where the CLI reads its user-wide ones, unless
+/// they are already there. Return that path.
+pub fn install_instructions(agent: &AgentSettings, text: &str) -> Result<PathBuf> {
     let target = instructions_path(agent)?;
-    let text =
-        std::fs::read(source).with_context(|| format!("cannot read {}", source.display()))?;
-    if std::fs::read(&target).ok().as_deref() == Some(text.as_slice()) {
+    // A resource is kept without its last line break.
+    let text = format!("{}\n", text.trim_end());
+    if std::fs::read(&target).ok().as_deref() == Some(text.as_bytes()) {
         return Ok(target);
     }
     if let Some(dir) = target.parent() {

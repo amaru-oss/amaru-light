@@ -28,7 +28,7 @@ authority over the lifecycle. Two separate things:
     (`objection`); reports that do not fit a step are challenged
     (`step_error`); time budgets and idle timeouts; the prompt guard on
     untrusted text (`src/guard.rs`).
-  - **Configured** per runtime: CLI flags and env in the daemon file
+  - **Configured** per runtime: CLI flags and env
     (`AgentSettings.args`, e.g. a permission mode), accounts in separate
     config directories.
 - Worktrees are not a sandbox: the agent and checks run as the daemon
@@ -76,7 +76,7 @@ authority over the lifecycle. Two separate things:
 
 The rule at the right layer, its test, and the docs that state it
 (`amaru-docs/08 Engineering/amaru-light/architecture.md` principles, the role page help text, or the
-example daemon file).
+example files).
 
 ## References
 

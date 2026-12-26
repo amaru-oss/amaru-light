@@ -69,7 +69,7 @@ struct Cli {
 enum Command {
     /// Write a config file and ask for the bot account's token.
     Init,
-    /// Write the folder of a new bot: Containerfile, amaru.yaml, project.yaml.
+    /// Write the folder of a new bot: Containerfile and settings.
     New(scaffold::NewBot),
     /// Start a bot (it gets its own host port).
     Run {
@@ -166,7 +166,7 @@ fn dispatch(command: Command) -> Result<()> {
 fn new_bot(new: &scaffold::NewBot) -> Result<()> {
     let folder = scaffold::create(new)?;
     println!("Wrote {} ({} bot)", folder.display(), new.kind.name());
-    println!("Next: set your bot account and repository in amaru.yaml and project.yaml,");
+    println!("Next: set your bot account and repository in amaru-config.yaml and project.yaml,");
     println!(
         "then build and start it; see {}/README.md.",
         folder.display()

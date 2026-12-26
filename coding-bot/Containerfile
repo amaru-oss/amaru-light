@@ -60,8 +60,8 @@ ENV RUSTUP_HOME=/opt/rustup \
     PATH=/opt/cargo/bin:$PATH
 RUN mkdir -p /opt/rustup /opt/cargo && chown amaru:amaru /opt/rustup /opt/cargo
 
-# The daemon settings, at the path the base image's default command reads.
-COPY --chown=amaru:amaru amaru.yaml project.yaml /config/
+# The settings, at the paths the base image's entrypoint reads.
+COPY --chown=amaru:amaru amaru.yaml amaru-config.yaml project.yaml /config/
 
 USER amaru
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \

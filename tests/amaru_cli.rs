@@ -4,24 +4,27 @@
     clippy::panic,
     clippy::disallowed_methods
 )]
-//! The `amaru` binary against a temporary copy of the example settings.
+//! The `amaru` binary against a temporary copy of the example settings, which
+//! `amaru config apply` stores first.
 
 use std::{path::Path, process::Command};
 
-fn setup() -> tempfile::TempDir {
+/// The example files, and nothing stored yet.
+fn examples() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    let daemon = std::fs::read_to_string(examples.join("daemon.yaml")).unwrap();
-    std::fs::write(
-        dir.path().join("amaru.yaml"),
-        daemon.replace("../data", "data"),
-    )
-    .unwrap();
-    std::fs::copy(
-        examples.join("project.yaml"),
-        dir.path().join("project.yaml"),
-    )
-    .unwrap();
+    for file in ["amaru.yaml", "daemon.yaml", "project.yaml"] {
+        std::fs::copy(examples.join(file), dir.path().join(file)).unwrap();
+    }
+    dir
+}
+
+const APPLY: [&str; 4] = ["config", "apply", "daemon.yaml", "project.yaml"];
+
+fn setup() -> tempfile::TempDir {
+    let dir = examples();
+    let (ok, text) = amaru(dir.path(), &APPLY);
+    assert!(ok, "{text}");
     dir
 }
 
@@ -54,6 +57,39 @@ fn lists_commands() {
     ] {
         assert!(text.contains(command), "{command}");
     }
+}
+
+#[test]
+fn moves_the_settings_to_another_host_with_export_and_apply() {
+    let dir = examples();
+    let export = || amaru(dir.path(), &["config", "export"]).1;
+    let (ok, text) = amaru(dir.path(), &[&APPLY[..], &["--dry-run"]].concat());
+    assert!(ok, "{text}");
+    assert!(text.contains("+ project my-user/my-project"), "{text}");
+    assert!(text.contains("nothing was changed"), "{text}");
+    assert!(!export().contains("my-project"));
+
+    let (ok, text) = amaru(dir.path(), &APPLY);
+    assert!(ok, "{text}");
+    let exported = export();
+    assert!(exported.contains("agent: profile:claude"), "{exported}");
+    let (_, again) = amaru(dir.path(), &APPLY);
+    assert!(again.contains("nothing to change"), "{again}");
+
+    let other = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        dir.path().join("amaru.yaml"),
+        other.path().join("amaru.yaml"),
+    )
+    .unwrap();
+    std::fs::write(other.path().join("export.yaml"), &exported).unwrap();
+    let (ok, text) = amaru(other.path(), &["config", "apply", "export.yaml"]);
+    assert!(ok, "{text}");
+    assert_eq!(amaru(other.path(), &["config", "export"]).1, exported);
+
+    std::fs::write(other.path().join("bad.yaml"), "runtime: {}\n").unwrap();
+    let (ok, text) = amaru(other.path(), &["config", "apply", "bad.yaml"]);
+    assert!(!ok && text.contains("runtime"), "{text}");
 }
 
 #[test]

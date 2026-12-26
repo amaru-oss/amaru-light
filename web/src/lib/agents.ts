@@ -233,6 +233,26 @@ export function accountRefusal(projects: string[] | undefined, scope: ProjectSco
   return `Only ${list.join(', ')} · not allowed on this project`
 }
 
+/**
+ * Who can review a project's changes: the profiles whose account may run on
+ * it. Before there is one, the runtimes: choosing one makes its plain profile.
+ */
+export function reviewerOptions(options: AgentOption[], scope: ProjectScope): AgentOption[] {
+  const allowed = options.filter((o) => !accountRefusal(o.projects, scope))
+  const { profiles, runtimes } = groupOptions(allowed)
+  return profiles.length ? profiles : runtimes
+}
+
+/** The options as they are once `accounts` are assigned to project `repo`. */
+export function limitedTo(options: AgentOption[], accounts: string[], repo: string): AgentOption[] {
+  if (!accounts.length) return options
+  return options.map((o) =>
+    o.account_id && accounts.includes(o.account_id)
+      ? { ...o, projects: [...(o.projects ?? []), repo] }
+      : o,
+  )
+}
+
 /** A short label of where an account may run. */
 export function scopeLabel(projects: string[] | undefined): string {
   const list = projects ?? []

@@ -15,7 +15,7 @@ if [ "${AMARU_RIPWIRE_SKILLS:-1}" != 0 ] && [ -x "$skills" ]; then
             || echo "entrypoint: ripwire skills installer $client failed; continuing" >&2
     done
 fi
-# Settings mounted at /config/amaru.yaml are read as before. Without them,
+# A daemon file mounted at /config/amaru.yaml is read. Without one,
 # the daemon starts with its defaults, keeps its state on the /data volume,
 # listens on every address, and is set up on the web page.
 if [ -z "${AMARU_CONFIG:-}" ] && [ -f /config/amaru.yaml ]; then
@@ -25,6 +25,22 @@ if [ -z "${AMARU_CONFIG:-}" ]; then
     export AMARU_STATE_DIR="${AMARU_STATE_DIR:-/data}"
     export AMARU_LISTEN="${AMARU_LISTEN:-0.0.0.0:8765}"
 fi
+
+# Settings as code: what these files name is stored each time the daemon
+# starts, so an image that brings them wins over a change on the web page. A
+# file that cannot be applied stops the start, before any ticket runs on
+# other settings than it asks for.
+case " $* " in
+*" serve "*)
+    if [ -f /config/amaru-config.yaml ]; then
+        if [ -f /config/project.yaml ]; then
+            /app/bin/amaru config apply /config/amaru-config.yaml /config/project.yaml
+        else
+            /app/bin/amaru config apply /config/amaru-config.yaml
+        fi
+    fi
+    ;;
+esac
 
 # Wanaku, the MCP gateway every agent reaches its MCP servers through, runs
 # next to the daemon unless AMARU_WANAKU=0. The daemon reads AMARU_WANAKU

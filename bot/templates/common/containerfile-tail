@@ -1,5 +1,5 @@
 
-# The daemon settings, at the path the base image's entrypoint reads.
-COPY --chown=amaru:amaru amaru.yaml project.yaml agent-instructions.md /config/
+# The settings, at the paths the base image's entrypoint reads.
+COPY --chown=amaru:amaru amaru.yaml amaru-config.yaml project.yaml agent-instructions.md /config/
 
 USER amaru

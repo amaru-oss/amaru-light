@@ -1,4 +1,7 @@
 import type {
+  EffortLevel,
+  EffortPhase,
+  EffortSettings,
   JiraSettings,
   PrReviewSettings,
   ProjectSettings,
@@ -78,6 +81,44 @@ export const reviewFooters: { key: keyof ReviewFooters; label: string; hint: str
   { key: 'comment', label: 'Footer when it only comments', hint: footerHint },
 ]
 
+/** What a project without `effort` settings has. */
+export const defaultEffort: EffortSettings = {
+  default: 'balanced',
+  max: 'max',
+  triage: null,
+  escalate: false,
+  risk_paths: [],
+  agents: {},
+}
+
+/** The effort levels, lowest first. */
+export const LEVELS: readonly EffortLevel[] = ['lite', 'balanced', 'max']
+
+/** The phase agents with one set, or left to the ticket's agent when `agent` is empty. */
+export function withPhaseAgent(
+  agents: EffortSettings['agents'],
+  phase: EffortPhase,
+  level: EffortLevel,
+  agent: string,
+): NonNullable<EffortSettings['agents']> {
+  const levels = { ...agents?.[phase] }
+  if (agent) levels[level] = agent
+  else delete levels[level]
+  const next = { ...agents, [phase]: levels }
+  if (!Object.keys(levels).length) delete next[phase]
+  return next
+}
+
+/** Why the plan and effort settings cannot be saved, or null. */
+function effortProblem(p: ProjectSettings): string | null {
+  const e = p.effort ?? defaultEffort
+  if (LEVELS.indexOf(e.max) < LEVELS.indexOf(e.default))
+    return 'The highest effort is not below the usual one.'
+  if ((p.plan === 'adaptive' || p.review.self === 'adaptive') && !e.triage)
+    return 'Choose the agent that judges the effort: the plan or the self-review goes by it.'
+  return null
+}
+
 export function sourceOf(p: ProjectSettings): Source {
   if (p.jira) return 'jira'
   if (p.tickets_from !== null) return 'other'
@@ -128,6 +169,8 @@ export function settingsProblem(p: ProjectSettings): string | null {
     return 'Give an issue label or an assignee, so Amaru knows which issues to take.'
   if (p.review.self === 'other_agent' && !p.review.reviewer_agent)
     return 'Choose the agent that reviews.'
+  const effort = effortProblem(p)
+  if (effort) return effort
   for (const span of [p.step_timeout, p.idle_timeout])
     if (!isSpan(span)) return `“${span}” is not a duration such as 30m or 2h.`
   for (const c of p.checks) {
@@ -177,6 +220,7 @@ export const SECTIONS = [
   'accounts',
   'checks',
   'review',
+  'effort',
   'pr_review',
   'workspace',
 ] as const
@@ -190,11 +234,23 @@ const PICK: Record<SectionKey, (p: ProjectSettings) => unknown> = {
   accounts: (p) => Boolean(p.own_accounts_only),
   checks: (p) => [p.checks, p.max_fix_rounds],
   review: (p) => p.review,
+  effort: (p) => {
+    const e = { ...defaultEffort, ...p.effort }
+    return [p.plan ?? 'off', e.default, e.max, e.triage, e.escalate, e.risk_paths, e.agents]
+  },
   pr_review: (p) => p.pr_review ?? noPrReview,
   workspace: (p) => p.workspace,
 }
 
-/** The sections where `next` differs from `saved`. */
-export function changedSections(saved: ProjectSettings, next: ProjectSettings): SectionKey[] {
-  return SECTIONS.filter((s) => JSON.stringify(PICK[s](saved)) !== JSON.stringify(PICK[s](next)))
+/** The sections where `next` differs from `saved`, or `accounts` are to be limited. */
+export function changedSections(
+  saved: ProjectSettings,
+  next: ProjectSettings,
+  accounts: string[] = [],
+): SectionKey[] {
+  return SECTIONS.filter(
+    (s) =>
+      (s === 'accounts' && accounts.length > 0) ||
+      JSON.stringify(PICK[s](saved)) !== JSON.stringify(PICK[s](next)),
+  )
 }

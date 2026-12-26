@@ -16,17 +16,21 @@ async fn adds_a_runtime_and_a_project_that_apply_at_once() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["runtime"]["command"], "codex");
     let (_, list) = call(&app, get("/api/runtimes")).await;
-    let sources: Vec<(&str, &str)> = list["configured"]
+    let names: Vec<&str> = list["configured"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| (r["name"].as_str().unwrap(), r["source"].as_str().unwrap()))
+        .map(|r| r["name"].as_str().unwrap())
         .collect();
-    assert!(sources.contains(&("codex", "web")) && sources.contains(&("claude", "file")));
+    assert_eq!(names, ["claude", "codex", "other"]);
     add_project(&app).await;
-    let (status, _) = call(&app, delete("/api/runtimes/codex")).await;
+    let (status, body) = call(&app, delete("/api/runtimes/codex")).await;
     assert_eq!(status, StatusCode::CONFLICT);
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("used by 1 project and 1 profile"), "{error}");
     let (status, _) = call(&app, delete("/api/projects/me/web")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, delete("/api/profiles/codex")).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = call(&app, delete("/api/runtimes/codex")).await;
     assert_eq!(status, StatusCode::OK);
@@ -56,9 +60,61 @@ async fn changes_a_runtimes_arguments_and_keeps_its_environment() {
         .unwrap();
     assert_eq!(codex["config"]["args"].as_array().unwrap().len(), 3);
     assert_eq!(codex["config"]["env_names"], json!(["OPENAI_BASE_URL"]));
-    // The file's runtime cannot be changed here.
-    let (status, _) = call(&app, put("/api/runtimes/claude", &change.to_string())).await;
+}
+
+/// A rename keeps the projects, the profiles and the accounts on the runtime.
+#[tokio::test]
+async fn renames_a_runtime_and_what_names_it() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let only = json!({"projects": ["me/app"]}).to_string();
+    call(&app, put("/api/accounts/default:claude/projects", &only)).await;
+    let to = |name: &str| json!({ "name": name }).to_string();
+    let (status, _) = call(&app, post("/api/runtimes/claude/rename", &to("other"))).await;
     assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = call(&app, post("/api/runtimes/claude/rename", &to("claude-max"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, info) = call(&app, get("/api/info")).await;
+    assert_eq!(info["projects"][0]["agent_detail"]["runtime"], "claude-max");
+    let (_, account) = call(&app, get("/api/accounts/default:claude-max")).await;
+    assert_eq!(account["projects"], json!(["me/app"]));
+    let (status, _) = call(&app, get("/api/runtimes/claude")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A project and the account limited to it are saved together, or not at all.
+#[tokio::test]
+async fn saves_a_project_with_its_account_in_one_step() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let web = |agent: &str| {
+        json!({"repo": "me/web", "agent": agent, "own_accounts_only": true,
+               "accounts": ["default:other"], "intake": {"labels": ["amaru"]}})
+        .to_string()
+    };
+    // claude's sign-in is open to any project, so nothing of this is kept.
+    let (status, body) = call(&app, post("/api/projects", &web("claude"))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (_, account) = call(&app, get("/api/accounts/default:other")).await;
+    assert_eq!(account["projects"], json!([]));
+    let (status, body) = call(&app, post("/api/projects", &web("other"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["agent"], "profile:other");
+    let (_, account) = call(&app, get("/api/accounts/default:other")).await;
+    assert_eq!(account["projects"], json!(["me/web"]));
+}
+
+/// The page links to the export; the test runtime's token is not in it.
+#[tokio::test]
+async fn exports_the_settings_without_values_of_variables() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let response = tower::ServiceExt::oneshot(app, get("/api/config")).await;
+    let body = response.unwrap().into_body();
+    let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(text.contains("repo: me/app") && text.contains("GH_TOKEN: null"));
+    assert!(!text.contains("made-up-token"), "{text}");
 }
 
 #[tokio::test]
@@ -90,26 +146,14 @@ async fn sets_changes_and_removes_an_opencode_endpoint() {
     assert!(local["config"]["endpoint"].is_null());
 }
 
-/// Add `me/web` on the `codex` runtime; the file's own entries stay.
+/// Add `me/web` on the `codex` runtime.
 async fn add_project(app: &axum::Router) {
     let project = json!({"repo": "me/web", "agent": "codex", "intake": {"labels": ["amaru"]}});
     let (status, body) = call(app, post("/api/projects", &project.to_string())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["agent"], "profile:codex");
     let (_, info) = call(app, get("/api/info")).await;
-    let web = info["projects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["repo"] == "me/web")
-        .unwrap();
-    assert_eq!(web["source"], "web");
     assert_eq!(info["setup_needed"], false);
-    // The daemon file's own entries are changed in the file.
-    let mine = json!({"repo": "me/app", "agent": "codex", "intake": {"labels": ["x"]}});
-    let (status, _) = call(app, put("/api/projects/me/app", &mine.to_string())).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = call(app, delete("/api/runtimes/claude")).await;
-    assert_eq!(status, StatusCode::CONFLICT);
 }
 
 /// The agent new tickets of `me/web` get, as the page shows it.
@@ -145,7 +189,7 @@ async fn a_new_project_agent_replaces_the_one_chosen_for_it() {
     let other = json!({"repo": "me/web", "agent": "other", "intake": {"labels": ["amaru"]}});
     let (status, body) = call(&app, put("/api/projects/me/web", &other.to_string())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(web_agent(&app).await, "other");
+    assert_eq!(web_agent(&app).await, "profile:other");
 }
 
 /// `me/web` on `claude`, with `codex` chosen for it: what its tickets get,
@@ -194,7 +238,7 @@ async fn a_new_fallback_agent_is_checked_instead_of_the_chosen_one() {
     // The save drops codex, so only other, limited to me/web, is checked.
     let (status, body) = save_strict(&app, "other").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(web_agent(&app).await, "other");
+    assert_eq!(web_agent(&app).await, "profile:other");
 }
 
 #[tokio::test]
@@ -216,19 +260,12 @@ async fn rejects_invalid_projects() {
 }
 
 #[tokio::test]
-async fn edits_the_policy_but_not_the_file_keys() {
+async fn edits_the_policy() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);
-    let (_, policy) = call(&app, get("/api/settings/policy")).await;
-    assert!(
-        policy["file_keys"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("poll_interval"))
-    );
     let (status, _) = call(
         &app,
-        put("/api/settings/policy", r#"{"poll_interval":"5m"}"#),
+        put("/api/settings/policy", r#"{"poll_interval":"5s"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);

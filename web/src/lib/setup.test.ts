@@ -131,15 +131,12 @@ const runtime = (name: string, driver: Runtime['driver'], installed: boolean): R
   diagnosis: null,
   install_notice: null,
   used_by: { projects: [], profiles: [] },
-  source: 'web',
   config: { args: ['--x'], env_names: [], setup: [], instructions: null },
 })
 
 const available = (name: string, driver: Runtime['driver'], installed: boolean) => ({
   ...runtime(name, driver, installed),
-  source: 'none' as const,
   package: `@x/${name}`,
-  snippet: '',
 })
 
 describe('runtime options', () => {
@@ -164,7 +161,7 @@ describe('runtime options', () => {
       ...runtimes,
       configured: [runtime('mine', 'opencode', false)],
     })
-    expect(options[0]).toMatchObject({ name: 'mine', source: 'web', args: ['--x'] })
+    expect(options[0]).toMatchObject({ name: 'mine', configured: true, args: ['--x'] })
     expect(defaultOption(options)).toBe('mine')
   })
 

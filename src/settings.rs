@@ -1,14 +1,17 @@
 //! Typed configuration for the daemon.
 //!
-//! Two kinds of YAML files exist: one daemon file per machine and one
-//! project file per repository. Both reject unknown keys, so a typo is an
-//! error instead of a silent default.
+//! The daemon file holds what one machine needs before the database opens.
+//! Runtimes, projects and the policy are kept in the database, and read
+//! through the same types (see [`Stored`]). All of them reject unknown keys,
+//! so a typo is an error instead of a silent default.
 
+mod declared;
 mod pr_review;
 mod stored;
 
 pub use amaru_forge::jira::JiraSettings;
 pub use amaru_support::process::DEFAULT_GITHUB_HOST;
+pub use declared::{Declared, is_daemon_file};
 pub use pr_review::{PrReviewSettings, ReviewFooters, Rounds};
 pub use stored::{Policy, Sources, Stored};
 
@@ -205,12 +208,12 @@ pub struct AgentSettings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
     /// The model passed to the CLI, set from the agent profile that runs
-    /// it. The daemon file may not set it: `validate_agent` refuses it.
+    /// it. A runtime may not set it: `validate_agent` refuses it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// How hard the model thinks, set from the agent profile that runs it.
     /// Each driver turns it into its own flag, or ignores it when the CLI
-    /// has none. Not a daemon-file setting; it comes from the profile.
+    /// has none. Not a runtime setting; it comes from the profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Extra environment variables for the agent process.
@@ -235,11 +238,12 @@ pub struct AgentSettings {
     /// every start, so each must be safe to repeat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<Vec<String>>,
-    /// A file, relative to the daemon file, that becomes the CLI's own
-    /// instructions for every project: `~/.claude/CLAUDE.md` for Claude Code,
-    /// `~/.codex/AGENTS.md` for Codex, `~/.bob/rules/amaru.md` for Bob.
+    /// The resource, by id, that becomes the CLI's own instructions for every
+    /// project: `~/.claude/CLAUDE.md` for Claude Code, `~/.codex/AGENTS.md`
+    /// for Codex, `~/.bob/rules/amaru.md` for Bob. In a YAML file, the path of
+    /// a file whose text becomes that resource.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instructions: Option<PathBuf>,
+    pub instructions: Option<String>,
     /// The command line that installs or updates the CLI from the web page,
     /// program first. Each driver has a default (`npm install --global` of
     /// its package); an empty list turns the Install button off.
@@ -347,8 +351,8 @@ fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// The name of a setting that belongs to an agent profile, not a runtime, if
-/// the daemon file set one on a runtime: `model` or `reasoning_effort`.
+/// The name of a setting that belongs to an agent profile, if a runtime has
+/// one: `model` or `reasoning_effort`.
 const fn profile_only_setting(agent: &AgentSettings) -> Option<&'static str> {
     if agent.model.is_some() {
         Some("model")
@@ -373,17 +377,20 @@ impl DriverKind {
     pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Bob, Self::OpenCode];
 }
 
-/// Machine-wide settings.
+/// Machine-wide settings. The daemon file sets where the daemon keeps its
+/// state and which tools of the host it uses; the fields it may not set come
+/// from the database (see [`Stored`]).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DaemonSettings {
     /// Database, mirrors and worktrees live here.
     #[serde(default = "default_state_dir")]
     pub state_dir: PathBuf,
-    #[serde(default = "default_poll")]
+    /// How often to look for work. Policy, kept in the database.
+    #[serde(skip_deserializing, default = "default_poll")]
     pub poll_interval: Span,
-    /// Tickets in progress at once, never more than 2.
-    #[serde(default = "default_parallel")]
+    /// Tickets in progress at once, up to [`MAX_PARALLEL`]. Policy.
+    #[serde(skip_deserializing, default = "default_parallel")]
     pub max_parallel: usize,
     /// The GitHub CLI; it reads the bot token from `GH_TOKEN`.
     #[serde(default = "default_gh")]
@@ -394,16 +401,12 @@ pub struct DaemonSettings {
     /// `https://<host>/`, `gh` gets it as `GH_HOST`, and links point to it.
     #[serde(default = "default_github_host")]
     pub github_host: String,
-    /// The bot account, used by the assignee selector.
-    #[serde(default)]
+    /// The bot account, used by the assignee selector. Policy.
+    #[serde(skip_deserializing)]
     pub bot_login: Option<String>,
-    /// The runtimes declared in this file; more can be added on the web page.
-    #[serde(default)]
+    /// The runtimes, by name, from the database.
+    #[serde(skip_deserializing)]
     pub agents: BTreeMap<String, AgentSettings>,
-    /// Project files, relative to this file; more projects can be added on
-    /// the web page.
-    #[serde(default)]
-    pub projects: Vec<PathBuf>,
     /// The web interface that `amaru serve` starts.
     #[serde(default)]
     pub web: WebSettings,
@@ -434,7 +437,6 @@ impl Default for DaemonSettings {
             github_host: default_github_host(),
             bot_login: None,
             agents: BTreeMap::new(),
-            projects: Vec::new(),
             web: WebSettings::default(),
             guard: GuardSettings::default(),
             wanaku: WanakuSettings::default(),
@@ -479,12 +481,13 @@ pub enum GuardOnError {
 }
 
 /// The prompt injection guard: a command that classifies untrusted text
-/// before the daemon gives it to an agent.
+/// before the daemon gives it to an agent. The daemon file sets `command` and
+/// `config`; the rest is policy, kept in the database.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GuardSettings {
     /// On by default: turning it off lets any text reach the agent.
-    #[serde(default = "yes")]
+    #[serde(skip_deserializing, default = "yes")]
     pub enabled: bool,
     /// The guard executable.
     #[serde(default = "default_guard_command")]
@@ -494,12 +497,12 @@ pub struct GuardSettings {
     #[serde(default)]
     pub config: Option<PathBuf>,
     /// Which texts are checked.
-    #[serde(default = "default_guard_inputs")]
+    #[serde(skip_deserializing, default = "default_guard_inputs")]
     pub inputs: Vec<GuardInput>,
-    #[serde(default)]
+    #[serde(skip_deserializing)]
     pub on_error: GuardOnError,
     /// The longest a check, or the model download at start, may take.
-    #[serde(default = "default_guard_timeout")]
+    #[serde(skip_deserializing, default = "default_guard_timeout")]
     pub timeout: Span,
 }
 
@@ -792,7 +795,8 @@ impl SelfReview {
 pub struct ReviewSettings {
     #[serde(default, rename = "self")]
     pub self_review: SelfReview,
-    /// Agent used when `self` is `other_agent`.
+    /// Reviews when `self` is `other_agent`: a profile (`profile:<id>`), or a
+    /// runtime's name as for [`ProjectSettings::agent`].
     #[serde(default)]
     pub reviewer_agent: Option<String>,
     /// Act on reviews received on the pull request.
@@ -1071,8 +1075,9 @@ pub struct ProjectSettings {
     pub tickets_work: TicketsWork,
     #[serde(default)]
     pub intake: IntakeSettings,
-    /// The project's fallback agent: a runtime of the daemon file, or a
-    /// profile (`profile:<id>`).
+    /// The project's fallback agent, a profile (`profile:<id>`). Where a
+    /// person writes it, a runtime's name stands for that runtime's plain
+    /// profile, which is made when it is missing (`Store::save_project`).
     pub agent: String,
     #[serde(default = "default_step_timeout")]
     pub step_timeout: Span,
@@ -1221,16 +1226,18 @@ const fn default_fix_rounds() -> u32 {
     3
 }
 
-/// The daemon's settings: the daemon file with every project it lists, and
-/// the runtimes, projects and policy stored from the web page.
+/// The daemon's settings: the daemon file, and the runtimes, projects and
+/// policy of the database.
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub daemon: DaemonSettings,
     pub projects: Vec<ProjectSettings>,
     /// Directory of the daemon file; relative paths resolve against it.
     pub base_dir: PathBuf,
-    /// Which settings come from the daemon file, and what was left out.
+    /// Where the settings were read from, and what was left out.
     pub sources: Sources,
+    /// What the daemon file still declares, for the database to adopt.
+    pub declared: Declared,
 }
 
 /// The most tickets the daemon will work on at once.
@@ -1272,8 +1279,6 @@ pub(crate) fn is_repo_name(name: &str) -> bool {
     })
 }
 
-/// The project's repository, its fork and the repository its tickets come
-/// from.
 /// A GitHub host is a host name, with an optional port: no scheme, path or
 /// spaces, which would make the clone URLs and links wrong.
 fn validate_github_host(host: &str) -> Result<()> {
@@ -1301,6 +1306,8 @@ fn validate_jira(repo: &str, jira: &JiraSettings) -> Result<()> {
     Ok(())
 }
 
+/// The project's repository, its fork and the repository its tickets come
+/// from.
 fn validate_repos(project: &ProjectSettings) -> Result<()> {
     let repo = &project.repo;
     if !is_repo_name(repo) {
@@ -1323,31 +1330,10 @@ fn validate_repos(project: &ProjectSettings) -> Result<()> {
 }
 
 impl Settings {
-    /// Read and check a daemon file and its project files.
+    /// Read and check a daemon file. What it declares besides the bootstrap
+    /// settings is in `declared`, and applies once the database adopted it.
     pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("cannot read {}", path.display()))?;
-        let daemon: DaemonSettings =
-            serde_yaml::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
-        // Absolute, as Git runs in other directories than the daemon's.
-        let base_dir = std::path::absolute(path)?
-            .parent()
-            .unwrap_or(Path::new("/"))
-            .to_path_buf();
-        let projects = daemon
-            .projects
-            .iter()
-            .map(|p| read_yaml(&base_dir.join(p)))
-            .collect::<Result<Vec<ProjectSettings>>>()?;
-        let sources = Sources::of_file(path, &text, &daemon, &projects);
-        let settings = Self {
-            daemon,
-            projects,
-            base_dir,
-            sources,
-        };
-        settings.validate()?;
-        Ok(settings)
+        declared::read(path)
     }
 
     /// The settings without a daemon file: every default, with the state in
@@ -1362,6 +1348,7 @@ impl Settings {
             projects: Vec::new(),
             base_dir: home.to_path_buf(),
             sources: Sources::default(),
+            declared: Declared::default(),
         }
     }
 
@@ -1463,18 +1450,7 @@ impl Settings {
         self.daemon
             .agents
             .get(name)
-            .with_context(|| format!("agent '{name}' is not defined in the daemon file"))
-    }
-
-    fn validate(&self) -> Result<()> {
-        self.validate_daemon()?;
-        for (name, agent) in &self.daemon.agents {
-            self.validate_agent(name, agent)?;
-        }
-        for project in &self.projects {
-            self.validate_project(project)?;
-        }
-        Ok(())
+            .with_context(|| format!("no runtime '{name}'"))
     }
 
     fn validate_daemon(&self) -> Result<()> {
@@ -1497,8 +1473,8 @@ impl Settings {
         self.daemon.wanaku.validate()
     }
 
-    /// Check a runtime as these settings would run it.
-    pub fn validate_agent(&self, name: &str, agent: &AgentSettings) -> Result<()> {
+    /// Check a runtime.
+    pub fn validate_agent(name: &str, agent: &AgentSettings) -> Result<()> {
         if let Some(field) = profile_only_setting(agent) {
             bail!(
                 "agent '{name}': {field} is not a runtime setting; set it on an agent profile (a role's Profiles tab)"
@@ -1517,15 +1493,6 @@ impl Settings {
         if agent.setup.iter().any(Vec::is_empty) {
             bail!("agent '{name}': a setup step needs at least one argument");
         }
-        if let Some(file) = &agent.instructions {
-            let path = self.base_dir.join(file);
-            if !path.is_file() {
-                bail!(
-                    "agent '{name}': instructions file {} does not exist",
-                    path.display()
-                );
-            }
-        }
         Ok(())
     }
 
@@ -1536,6 +1503,9 @@ impl Settings {
         let repo = &project.repo;
         validate_repos(project)?;
         self.validate_pr_review(project)?;
+        if project.agent.is_empty() {
+            bail!("{repo}: choose the project's agent");
+        }
         if !project.agent.starts_with(crate::agents::PROFILE_PREFIX) {
             self.agent(&project.agent)?;
         }
@@ -1568,9 +1538,7 @@ impl Settings {
         project.pr_review.validate().with_context(|| repo.clone())?;
         for name in &project.pr_review.agents {
             if !name.starts_with(crate::agents::PROFILE_PREFIX) && self.agent(name).is_err() {
-                bail!(
-                    "{repo}: pr_review names agent '{name}', which the daemon file does not define"
-                );
+                bail!("{repo}: pr_review names agent '{name}', which is no runtime");
             }
         }
         Ok(())
@@ -1592,7 +1560,7 @@ impl Settings {
         // sign-in and account checks cover them through `effort_agents`.
         for name in project.effort_agents() {
             if !name.starts_with(crate::agents::PROFILE_PREFIX) && self.agent(name).is_err() {
-                bail!("{repo}: effort names agent '{name}', which the daemon file does not define");
+                bail!("{repo}: effort names agent '{name}', which is no runtime");
             }
         }
         if (project.plan == Adaptive::Adaptive
@@ -1617,7 +1585,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("daemon.yaml"), daemon)?;
         std::fs::write(dir.path().join("demo.yaml"), project)?;
-        Settings::load(&dir.path().join("daemon.yaml"))
+        Settings::load_declared(&dir.path().join("daemon.yaml"))
     }
 
     #[test]
@@ -2077,20 +2045,16 @@ mod example_tests {
     use super::*;
 
     #[test]
-    fn example_files_load() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/daemon.yaml");
+    fn the_example_daemon_file_declares_only_how_the_daemon_starts() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/amaru.yaml");
         let settings = Settings::load(&path).unwrap();
-        assert_eq!(settings.projects.len(), 1);
-        assert_eq!(settings.projects[0].checks[0].run, "make check");
-        assert!(settings.projects[0].delete_merged_branches);
-        let minimal = Settings::load(&path.with_file_name("amaru.yaml")).unwrap();
-        assert!(minimal.projects.is_empty() && minimal.daemon.agents.is_empty());
+        assert!(settings.declared.is_empty());
     }
 
     #[test]
     fn a_relative_settings_path_gives_an_absolute_state_directory() {
         // Tests run in the package's directory.
-        let settings = Settings::load(Path::new("examples/daemon.yaml")).unwrap();
+        let settings = Settings::load(Path::new("examples/amaru.yaml")).unwrap();
         let expected = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/data");
         assert_eq!(settings.state_dir(), expected);
     }

@@ -243,13 +243,31 @@ export interface Pending {
   check_skips: CheckSkip[]
 }
 
-export type SelfReview = 'off' | 'same_agent' | 'other_agent'
+export type SelfReview = 'off' | 'same_agent' | 'other_agent' | 'on' | 'adaptive'
+
+/** Whether a phase runs: `Adaptive` in src/settings.rs. */
+export type PlanMode = 'off' | 'on' | 'adaptive'
+/** How much effort a ticket is worth, lowest first. */
+export type EffortLevel = 'lite' | 'balanced' | 'max'
+export type EffortPhase = 'plan' | 'implement' | 'review'
+
+/** How a project scales its effort (`EffortSettings`); left-out lists are empty. */
+export interface EffortSettings {
+  default: EffortLevel
+  max: EffortLevel
+  /** The agent that judges a ticket's effort. */
+  triage?: string | null
+  escalate: boolean
+  risk_paths?: string[]
+  agents?: Partial<Record<EffortPhase, Partial<Record<EffortLevel, string>>>>
+}
+
 /** What a project does with the tickets of another repository. */
 export type TicketsWork = 'tests' | 'implement'
 
 export type Reaction = 'off' | 'thumbs_up' | 'eyes' | 'heart' | 'rocket' | 'hooray' | 'laugh'
 
-/** A check of a project file. Durations as the file writes them: `45m`. */
+/** A project's check. Durations as the settings write them: `45m`. */
 export interface CheckSettings {
   name: string
   run: string
@@ -287,7 +305,7 @@ export interface ReviewFooters {
   comment: string
 }
 
-/** A project file, with every default filled in (`ProjectSettings`). */
+/** A project's settings, with every default filled in (`ProjectSettings`). */
 export interface ProjectSettings {
   repo: string
   base_branch: string
@@ -325,17 +343,21 @@ export interface ProjectSettings {
     rerequest: boolean
   }
   workspace: { keep_blocked: string }
+  plan?: PlanMode
+  /** Absent while nothing in it is set. */
+  effort?: EffortSettings
   /** Absent while nothing in it is set. */
   pr_review?: PrReviewSettings
 }
 
-/** An agent of the daemon file; only the names of its environment variables. */
+/** A runtime in effect; only the names of its environment variables. */
 export interface AgentConfig {
   driver: string
   command: string
   args: string[]
   env_names: string[]
   setup: string[][]
+  /** The id of the instructions resource its CLI gets. */
   instructions: string | null
   install: string[] | null
 }
@@ -397,8 +419,6 @@ export interface Project {
   /** Whether the Jira token's environment variable is set; never the token. */
   jira_token_set: boolean
   settings: ProjectSettings
-  /** `file`: the daemon file declares it; `web`: set on this page. */
-  source: 'file' | 'web'
   /** The last access check since the daemon started, or `null`. */
   access: AccessReport | null
 }
@@ -450,11 +470,6 @@ export interface Claimed {
   ticket: Ticket
 }
 
-export interface DefaultAgentResult {
-  agent: string
-  project: Project | null
-}
-
 /** A sign-in or install command run by the daemon. */
 export interface LoginView {
   running: boolean
@@ -477,7 +492,7 @@ export interface Diagnosis {
   hint: string
 }
 
-/** A runtime of the daemon file (src/web/runtimes.rs). */
+/** A runtime (src/web/runtimes.rs). */
 export interface Runtime {
   name: string
   driver: Driver
@@ -492,21 +507,20 @@ export interface Runtime {
   diagnosis: Diagnosis | null
   install_notice: string | null
   used_by: { projects: string[]; profiles: string[] }
-  source?: Source
   config: {
     args: string[]
     env_names: string[]
     setup: string[][]
+    /** The id of an instructions resource. */
     instructions: string | null
     /** The self-hosted endpoint of an OpenCode runtime. */
     endpoint?: Endpoint | null
   }
 }
 
-/** A known CLI the daemon file does not define: it can be installed, but runs no agent until added. */
+/** A known CLI without a runtime: it can be installed, but runs no agent until added. */
 export interface AvailableRuntime extends Runtime {
   package: string | null
-  snippet: string
 }
 
 export interface Runtimes {
@@ -731,6 +745,8 @@ export interface AgentOption {
   runtime?: string
   model?: string | null
   account?: string | null
+  /** The id of that account, the runtime's default sign-in included. */
+  account_id?: string
   /** Projects its account may run on; empty: any project. */
   projects?: string[]
   /** A profile's reasoning effort, when it sets one. */
@@ -808,15 +824,11 @@ export interface ProjectEvents {
   next_before: number | null
 }
 
-/** Who owns a setting: the daemon file, the web page, or nobody yet. */
-export type Source = 'file' | 'web' | 'none'
-
 /** Where the effective settings came from (`Sources` in src/settings/stored.rs). */
 export interface Sources {
   file: string | null
-  projects: string[]
-  runtimes: string[]
-  policy: string[]
+  /** The runtimes, projects and policy keys the file still declares. */
+  declared: string[]
   overridden: string[]
   problems: string[]
 }
@@ -879,8 +891,6 @@ export interface PolicyView {
     guard_timeout: string
   }
   stored: Policy
-  /** Policy keys the daemon file sets; the page cannot change them. */
-  file_keys: string[]
 }
 
 export interface SecretInfo {
@@ -905,6 +915,8 @@ export interface RuntimeSpec {
   setup?: string[][]
   /** Left out keeps the stored one; `null` removes it. */
   endpoint?: Endpoint | null
+  /** The id of an instructions resource, left out or `null` as for `endpoint`. */
+  instructions?: string | null
 }
 
 /** A self-hosted, OpenAI-compatible endpoint (`EndpointSettings` in src/settings.rs). */
@@ -917,10 +929,14 @@ export interface Endpoint {
   provider?: string
 }
 
-/** A project as the page sends it; left-out fields keep their defaults. */
+/**
+ * A project as the page sends it; left-out fields keep their defaults.
+ * `accounts` are limited to the project in the same transaction.
+ */
 export type ProjectSpec = {
   repo: string
   agent: string
+  accounts?: string[]
 } & Partial<Omit<ProjectSettings, 'repo' | 'agent'>>
 
 // --- Cost tracking ---

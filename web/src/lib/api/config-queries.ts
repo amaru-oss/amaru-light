@@ -123,6 +123,16 @@ export function useSaveRuntime(name?: string) {
   })
 }
 
+/** Rename a runtime; what refers to it follows. */
+export function useRenameRuntime(name: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (to: string) =>
+      api.post<{ name: string }>(`/api/runtimes/${enc(name)}/rename`, { name: to }),
+    onSuccess: () => refreshConfig(client),
+  })
+}
+
 export function useDeleteRuntime(name: string) {
   const client = useQueryClient()
   return useMutation({
@@ -138,6 +148,22 @@ export function useSavePolicy() {
     onSuccess: (view) => {
       client.setQueryData(configKeys.policy, view)
       void refreshConfig(client)
+    },
+  })
+}
+
+/** Download the runtimes, projects and policy as `amaru config export` prints them. */
+export function useExportConfig() {
+  return useMutation({
+    // Not a plain link: the request carries the page's token.
+    mutationFn: () => api.text('/api/config'),
+    onSuccess: (text) => {
+      const url = URL.createObjectURL(new Blob([text], { type: 'application/yaml' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'amaru-config.yaml'
+      link.click()
+      URL.revokeObjectURL(url)
     },
   })
 }

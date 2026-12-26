@@ -50,12 +50,7 @@ fn checked(web: &Web, spec: ProfileSpec) -> Result<ProfileSpec, ApiError> {
         .daemon
         .agents
         .get(&spec.runtime)
-        .ok_or_else(|| {
-            invalid(format!(
-                "the daemon file defines no runtime {:?}",
-                spec.runtime
-            ))
-        })?;
+        .ok_or_else(|| invalid(format!("no runtime {:?}", spec.runtime)))?;
     if let Some(id) = &spec.account {
         check_account(web, id, runtime.driver, &spec.runtime)?;
     }
@@ -252,6 +247,7 @@ pub(super) fn detail(svc: &Services, key: &str) -> Value {
             "kind": "runtime",
             "runtime": r.runtime,
             "model": r.settings.model,
+            "account_id": r.account,
             "projects": scope(svc, &r.account),
             // A runtime has no reasoning effort of its own; the flag only
             // says whether its driver would apply one from a profile.
@@ -267,6 +263,7 @@ pub(super) fn detail(svc: &Services, key: &str) -> Value {
         "runtime": r.runtime,
         "model": r.settings.model,
         "account": account,
+        "account_id": r.account,
         "projects": scope(svc, &r.account),
         "reasoning_effort": p.reasoning_effort,
         // Whether the profile's driver turns the effort into a flag; false

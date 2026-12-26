@@ -131,7 +131,7 @@ impl Services {
     }
 
     /// The agent new tickets of `project` get: the one chosen on the web
-    /// page or the command line, else the one in the project file.
+    /// page or the command line, else the project's own.
     pub fn default_agent(&self, project: &ProjectSettings) -> Result<String> {
         let chosen = self
             .store
@@ -245,8 +245,8 @@ impl Services {
         self.reviewers(project, &ticket)
     }
 
-    /// `name` when the daemon file still defines it, or the profile still
-    /// exists: a choice stored before it was removed is ignored.
+    /// `name` when that runtime or profile is there: a session may name one
+    /// that was removed since.
     fn defined(&self, name: Option<String>) -> Result<Option<String>> {
         Ok(match name {
             Some(n) if self.knows_agent(&n)? => Some(n),

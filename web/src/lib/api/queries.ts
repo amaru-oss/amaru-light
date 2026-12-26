@@ -17,7 +17,6 @@ import type {
   CronJob,
   CronJobSpec,
   CronLog,
-  DefaultAgentResult,
   Deleted,
   Info,
   InstallResult,
@@ -382,15 +381,6 @@ export function useChooseAgent(id: number) {
   return useMutation({
     mutationFn: (agent: string) => api.post<Ticket>(`/api/tickets/${id}/agent`, { agent }),
     onSuccess: (ticket) => refreshTicket(client, ticket),
-  })
-}
-
-export function useDefaultAgent() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (body: { repo: string; agent: string }) =>
-      api.post<DefaultAgentResult>('/api/projects/agent', body),
-    onSuccess: () => client.invalidateQueries({ queryKey: keys.info }),
   })
 }
 

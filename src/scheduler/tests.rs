@@ -429,11 +429,14 @@ async fn guidance_for_a_ticket_in_review_runs_a_turn_and_pushes() {
 async fn guidance_stops_a_running_agent_and_restarts_it_with_the_guidance() {
     let fake = Fake::new("").await;
     fake.forge.update_issue(1, |_| {});
-    std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
+    let stall = fake.dir.path().join("agent/stall");
+    std::fs::write(&stall, "").unwrap();
     let scheduler = scheduler(&fake, Intake::Autonomous);
     scheduler.tick().await.unwrap();
+    // The agent stalls once it removed the file. Stopped before that, it would
+    // stall again in its next turn.
     for _ in 0..200 {
-        if !fake.prompts().is_empty() {
+        if !stall.exists() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -526,8 +529,8 @@ async fn claims_nothing_while_the_agent_is_signed_out() {
     settle(&scheduler).await;
     assert_eq!(states(&fake), []);
     assert!(fake.prompts().is_empty());
-    assert!(!fake.svc.sign_ins.ready("claude"));
-    let found = &fake.svc.sign_ins.all()["claude"];
+    assert!(!fake.svc.sign_ins.ready("profile:claude"));
+    let found = &fake.svc.sign_ins.all()["profile:claude"];
     assert!(found.detail.contains("Not logged in"), "{}", found.detail);
     sign_out(&fake, false);
     settle(&scheduler).await;

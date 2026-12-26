@@ -38,10 +38,17 @@ The setup on the page checks the machine, stores the bot account's GitHub
 token, installs and signs in an agent CLI and adds the first project. All of
 it can be changed later on the page, without a restart.
 
-To manage the installation as code instead, declare runtimes and projects in
-`config/amaru.yaml` (every key is in `config/examples/daemon.yaml` and
-`config/examples/project.yaml`); the page then shows them read only, and
-`kill -HUP` makes the daemon read the file again.
+To keep the settings as code, or to move them to another machine, use
+`./amaru config export > config.yaml` and `./amaru config apply config.yaml`
+(`--dry-run` only says what would change). Every key is in
+`config/examples/daemon.yaml` and `config/examples/project.yaml`. A daemon
+that runs takes the change on `kill -HUP`. An export holds no secrets and no
+accounts.
+
+`config/amaru.yaml` of an earlier version may still declare runtimes,
+projects and policy keys. They are stored in the database at the first start,
+the daemon names them in a warning, and the next release refuses them: remove
+them from the file.
 
 `./amaru doctor` checks Git, `gh auth status`, each agent CLI, the projects
 and the prompt guard, as the setup does.

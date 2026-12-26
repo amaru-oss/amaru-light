@@ -20,17 +20,38 @@ fn project(repo: &str, agent: &str) -> ProjectSettings {
 }
 
 #[test]
-fn the_file_records_what_it_owns() {
+fn the_file_records_what_it_still_declares() {
     let (_dir, settings) = file();
-    let sources = &settings.sources;
-    assert!(sources.file_project("ME/demo"));
-    assert!(sources.runtimes.contains("claude"));
-    let keys: Vec<&str> = sources.policy.iter().map(String::as_str).collect();
-    assert_eq!(keys, ["guard_on_error", "poll_interval"]);
+    assert_eq!(
+        settings.sources.declared,
+        [
+            "agents.claude",
+            "project me/demo",
+            "poll_interval",
+            "guard.on_error"
+        ]
+    );
+    // It applies once the database adopted it.
+    assert!(settings.projects.is_empty() && settings.daemon.agents.is_empty());
+    assert_eq!(
+        settings.daemon.poll_interval,
+        DaemonSettings::default().poll_interval
+    );
 }
 
 #[test]
-fn stored_entries_complete_the_file() {
+fn an_unknown_key_says_where_settings_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("amaru.yaml");
+    for text in ["runtimes: {}\n", "poll_interval: 30s\npolicy: {}\n"] {
+        std::fs::write(&path, text).unwrap();
+        let error = format!("{:#}", Settings::load(&path).unwrap_err());
+        assert!(error.contains("amaru config apply"), "{error}");
+    }
+}
+
+#[test]
+fn stored_entries_are_laid_on_the_bootstrap_settings() {
     let (_dir, settings) = file();
     let stored = Stored {
         runtimes: BTreeMap::from([(
@@ -46,35 +67,39 @@ fn stored_entries_complete_the_file() {
         },
     };
     let all = settings.compose(&stored);
-    assert!(
-        all.sources.problems.is_empty(),
-        "{:?}",
-        all.sources.problems
-    );
-    assert_eq!(all.projects.len(), 2);
-    assert!(all.agent("codex").is_ok());
-    // The file's keys stay; the others take the stored values.
-    assert_eq!(all.daemon.poll_interval, Span::secs(30));
-    assert_eq!(all.daemon.guard.on_error, GuardOnError::Allow);
+    assert_eq!(all.sources.problems, Vec::<String>::new());
+    // The database alone says what there is, whatever the file declares.
+    assert_eq!(all.projects.len(), 1);
+    assert!(all.agent("codex").is_ok() && all.agent("claude").is_err());
+    assert_eq!(all.daemon.poll_interval, Span::secs(600));
+    assert_eq!(all.daemon.guard.on_error, GuardOnError::Block);
     assert_eq!(all.daemon.max_parallel, 1);
+    // A key taken out of the policy has its default again.
+    let none = all.compose(&Stored::default());
+    assert_eq!(none.daemon.max_parallel, 2);
 }
 
 #[test]
-fn clashing_and_invalid_entries_are_left_out() {
+fn invalid_entries_are_left_out() {
     let (_dir, settings) = file();
     let stored = Stored {
-        runtimes: BTreeMap::from([("claude".into(), AgentSettings::bare(DriverKind::Codex, "x"))]),
-        projects: vec![project("Me/Demo", "claude"), project("me/other", "nobody")],
+        runtimes: BTreeMap::from([(
+            "bad".into(),
+            AgentSettings {
+                model: Some("o3".into()),
+                ..AgentSettings::bare(DriverKind::Codex, "codex")
+            },
+        )]),
+        projects: vec![project("me/other", "nobody")],
         policy: Policy {
             max_parallel: Some(9),
             ..Policy::default()
         },
     };
     let all = settings.compose(&stored);
-    assert_eq!(all.projects.len(), 1);
-    assert_eq!(all.agent("claude").unwrap().driver, DriverKind::Claude);
+    assert!(all.projects.is_empty());
     assert_eq!(all.daemon.max_parallel, 2);
-    assert_eq!(all.sources.problems.len(), 4, "{:?}", all.sources.problems);
+    assert_eq!(all.sources.problems.len(), 3, "{:?}", all.sources.problems);
 }
 
 #[test]
@@ -149,14 +174,6 @@ fn a_named_file_must_exist() {
 
 #[test]
 fn policy_checks_its_values() {
-    assert!(
-        Policy {
-            poll_interval: Some(Span::secs(5)),
-            ..Policy::default()
-        }
-        .validate()
-        .is_err()
-    );
     assert!(
         Policy {
             bot_login: Some("a b".into()),
