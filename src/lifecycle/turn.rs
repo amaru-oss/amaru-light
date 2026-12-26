@@ -716,10 +716,11 @@ impl Job<'_> {
         read: fn(&std::path::Path) -> Result<T>,
     ) -> Result<T> {
         let ran = self.turn_and_read(agent, prompt, mode, read).await;
-        if let Err(e) = &ran
-            && let Some(limited) = e.downcast_ref::<UsageLimited>()
-        {
-            self.keep_after_limit(agent, mode, limited)?;
+        if let Err(e) = &ran {
+            match e.downcast_ref::<UsageLimited>() {
+                Some(limited) => self.keep_after_limit(agent, mode, limited)?,
+                None => self.take_back_guidance()?,
+            }
         }
         self.delivered.clear();
         ran

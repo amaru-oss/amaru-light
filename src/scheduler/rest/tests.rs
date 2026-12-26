@@ -1,7 +1,7 @@
 use crate::{
     scheduler::{
         Intake, Scheduler,
-        tests::{comment, kinds, open, review_feedback, settle, states},
+        tests::{comment, kinds, review_feedback, settle, states},
     },
     testing::Fake,
     ticket::{State, Ticket},
@@ -13,7 +13,7 @@ fn failing(fake: &Fake) -> PathBuf {
 }
 
 fn ticket(fake: &Fake) -> Ticket {
-    open(fake, 1).unwrap()
+    fake.svc.store.recent(1).unwrap().remove(0)
 }
 
 fn rests_ended(fake: &Fake) -> usize {
@@ -170,7 +170,6 @@ async fn a_comment_at_the_end_of_the_rest_is_not_lost() {
     scheduler.retry_pauses = vec![Duration::ZERO; 4];
     let scheduler = Arc::new(scheduler);
     settle(&scheduler).await;
-    assert!(!scheduler.resting(ticket(&fake).id));
     std::fs::remove_file(failing(&fake)).unwrap();
     let reply = comment("1", "me", "The service is back");
     fake.forge.state().issue_comments.push(reply);
@@ -178,11 +177,52 @@ async fn a_comment_at_the_end_of_the_rest_is_not_lost() {
     crate::actions::guide(&fake.svc, id, "Mind the docs", "web")
         .await
         .unwrap();
+    // Another ticket's job ends first: that starts nothing unread.
+    scheduler.dispatch().unwrap();
+    assert!(!scheduler.is_running(id));
     settle(&scheduler).await;
     let prompts = fake.prompts();
     let last = prompts.last().unwrap();
     assert!(last.contains("The service is back"), "{last}");
     assert!(last.contains("Mind the docs"), "{last}");
+}
+
+/// The planner has a session of its own, which a failed turn takes with it: the
+/// next try is told again.
+#[tokio::test]
+async fn a_comment_outlives_the_try_that_fails_again() {
+    let effort = "plan: on\n";
+    let fake = Fake::with_project("", effort).await;
+    let scheduler = at_rest(&fake).await;
+    std::fs::write(failing(&fake), "").unwrap();
+    let reply = comment("1", "me", "Use Postgres");
+    fake.forge.state().issue_comments.push(reply);
+    settle(&scheduler).await;
+    let id = ticket(&fake).id;
+    assert!(scheduler.resting(id));
+    settle(&scheduler).await;
+    assert_eq!(rests_ended(&fake), 1, "told once");
+
+    std::fs::remove_file(failing(&fake)).unwrap();
+    let before = fake.prompts().len();
+    crate::actions::retry(&fake.svc, id).await.unwrap();
+    settle(&scheduler).await;
+    let prompts = fake.prompts();
+    let told = |p: &String| p.contains("Use Postgres");
+    assert!(prompts[before..].iter().any(told), "{prompts:#?}");
+}
+
+/// A comment on a Jira issue is never read, and the page must not ask for one.
+#[tokio::test]
+async fn asks_for_a_reviewer_only_where_one_is_heard() {
+    let fake = Fake::jira().await;
+    let _scheduler = at_rest(&fake).await;
+    let mut resting = ticket(&fake);
+    let heard =
+        |t: &Ticket| serde_json::to_value(fake.svc.rests(t)).unwrap()["hears_reviewers"].clone();
+    assert_eq!(heard(&resting), false);
+    resting.pr_number = Some(7);
+    assert_eq!(heard(&resting), true);
 }
 
 /// A comment read just as a person cancels the ticket does not bring it back.
@@ -211,6 +251,7 @@ async fn says_why_the_ticket_rests_and_until_when() {
     let mut resting = ticket(&fake);
     let shown = serde_json::to_value(fake.svc.rests(&resting)).unwrap();
     assert_eq!(shown["errors"], 1);
+    assert_eq!(shown["hears_reviewers"], true);
     let error = shown["error"].as_str().unwrap();
     assert!(error.contains("API overloaded"), "{error}");
     let until: chrono::DateTime<chrono::Utc> = shown["until"].as_str().unwrap().parse().unwrap();

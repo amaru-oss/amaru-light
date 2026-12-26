@@ -244,8 +244,13 @@ impl Scheduler {
         self.claim_new().await?;
         self.claim_reviews().await?;
         for ticket in self.svc().store.unfinished()? {
+            let (id, rested) = (ticket.id, self.rested(&ticket));
             if let Err(e) = Box::pin(self.maintain(ticket)).await {
                 log(&format!("ticket update failed: {e:#}"));
+            }
+            // Also after a failed update, which must not hold it for ever.
+            if rested {
+                self.end_rested(id);
             }
         }
         self.dispatch()
