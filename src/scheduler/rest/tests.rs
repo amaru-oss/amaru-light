@@ -245,6 +245,20 @@ async fn a_comment_does_not_revive_a_cancelled_ticket() {
     assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
 }
 
+/// A rest without a connection is not one after an error of the ticket's.
+#[tokio::test]
+async fn says_that_the_ticket_rests_for_a_connection() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = patient(&fake);
+    fake.claim(1).await;
+    fake.forge.state().outage = Some("error connecting to api.github.com");
+    settle(&scheduler).await;
+    let shown = serde_json::to_value(fake.svc.rests(&ticket(&fake))).unwrap();
+    assert_eq!(shown["offline"], true);
+    assert_eq!(shown["errors"], 0);
+}
+
 #[tokio::test]
 async fn says_why_the_ticket_rests_and_until_when() {
     let fake = Fake::new("").await;
@@ -252,6 +266,7 @@ async fn says_why_the_ticket_rests_and_until_when() {
     let mut resting = ticket(&fake);
     let shown = serde_json::to_value(fake.svc.rests(&resting)).unwrap();
     assert_eq!(shown["errors"], 1);
+    assert_eq!(shown["offline"], false);
     assert_eq!(shown["hears_reviewers"], true);
     let error = shown["error"].as_str().unwrap();
     assert!(error.contains("API overloaded"), "{error}");
