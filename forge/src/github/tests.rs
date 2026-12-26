@@ -1055,6 +1055,7 @@ async fn submits_a_review_with_its_verdict_and_commit() {
         body: "Looks right".into(),
         verdict: Verdict::RequestChanges,
         commit: "fee".into(),
+        comments: Vec::new(),
     };
     gh.submit_review("me/app", 40, &review).await.unwrap();
     review.verdict = Verdict::Comment;
@@ -1177,4 +1178,44 @@ fn searches_for_an_issues_pull_requests_the_way_its_tracker_names_it() {
     assert_eq!(external, "repo:me/app type:pr is:open 7 in:body");
     let jira = query(IssueRef::Jira("APP-1".into()));
     assert_eq!(jira, "repo:me/app type:pr is:open APP-1 in:title,body");
+}
+
+fn note(line: u64, start_line: Option<u64>) -> LineNote {
+    LineNote {
+        path: "src/a.rs".into(),
+        line,
+        start_line,
+        body: "@file: no\nway".into(),
+    }
+}
+
+#[tokio::test]
+async fn submits_the_comments_of_a_review_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = "#!/bin/sh\necho \"$*\" > \"$(dirname \"$0\")/calls.log\"\n\
+        cat > \"$(dirname \"$0\")/body\"\n";
+    let gh = scripted(dir.path(), script);
+    let review = NewReview {
+        body: "Two problems".into(),
+        verdict: Verdict::Comment,
+        commit: "fee".into(),
+        comments: vec![note(4, None), note(9, Some(7))],
+    };
+    gh.submit_review("me/app", 40, &review).await.unwrap();
+    let call = calls(dir.path());
+    assert_eq!(
+        call.trim(),
+        "api -X POST repos/me/app/pulls/40/reviews --input -"
+    );
+    let body = std::fs::read_to_string(dir.path().join("body")).unwrap();
+    let body: Value = serde_json::from_str(&body).unwrap();
+    let text = "@file: no\nway";
+    assert_eq!(
+        body,
+        json!({ "event": "COMMENT", "body": "Two problems", "commit_id": "fee", "comments": [
+            { "path": "src/a.rs", "line": 4, "side": "RIGHT", "body": text },
+            { "path": "src/a.rs", "line": 9, "side": "RIGHT", "start_line": 7,
+              "start_side": "RIGHT", "body": text },
+        ] })
+    );
 }

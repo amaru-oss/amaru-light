@@ -36,7 +36,8 @@ pub struct Request {
     pub method: Method,
     /// The path under the API's root, such as `repos/me/app/pulls/1`.
     pub path: String,
-    /// The query of a GET, else the body: text, numbers and lists of text.
+    /// The query of a GET, else the body: text, numbers, lists of text
+    /// and lists of objects.
     pub fields: Vec<(&'static str, Value)>,
     /// Ask for the answer's `ETag`, to make the next request conditional.
     pub cached: bool,
@@ -159,8 +160,26 @@ impl GhCli {
     }
 }
 
-/// The arguments of `gh` for one request.
-fn args(request: &Request) -> Vec<String> {
+/// The body of `request` as JSON, when it has a list of objects: `gh` can put
+/// their fields together in another order than its arguments have.
+fn input(request: &Request) -> Option<String> {
+    let nested = |v: &Value| {
+        v.as_array()
+            .is_some_and(|all| all.iter().any(Value::is_object))
+    };
+    if request.method == Method::Get || !request.fields.iter().any(|(_, v)| nested(v)) {
+        return None;
+    }
+    let fields = request.fields.iter();
+    let body: serde_json::Map<_, _> = fields
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect();
+    Some(Value::Object(body).to_string())
+}
+
+/// The arguments of `gh` for one request, whose [`input`] is its body if
+/// `piped`.
+fn args(request: &Request, piped: bool) -> Vec<String> {
     let mut args = vec!["api".to_owned()];
     if request.cached {
         args.push("--include".into());
@@ -170,7 +189,10 @@ fn args(request: &Request) -> Vec<String> {
         args.extend(["-X".into(), request.method.name().into()]);
     }
     args.push(request.path.clone());
-    for (name, value) in &request.fields {
+    if piped {
+        args.extend(["--input".into(), "-".into()]);
+    }
+    for (name, value) in request.fields.iter().filter(|_| !piped) {
         match value {
             Value::String(text) => args.extend(["-f".into(), format!("{name}={text}")]),
             Value::Array(all) => {
@@ -271,9 +293,11 @@ fn answer(request: &Request, output: &process::Output, stdout: String) -> Result
 #[async_trait]
 impl GitHubApi for GhCli {
     async fn send(&self, request: &Request) -> Result<Answer> {
+        let stdin = input(request);
         let spec = process::Spec {
             program: self.program.clone(),
-            args: args(request),
+            args: args(request, stdin.is_some()),
+            stdin,
             cwd: std::env::temp_dir(),
             timeout: self.timeout,
             ..process::Spec::default()

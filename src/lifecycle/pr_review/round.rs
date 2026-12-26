@@ -2,7 +2,11 @@
 //! workflow run.
 
 use super::{DIRECTED, POSTED, READY, WRITTEN};
-use crate::{db::Event, forge::Verdict, workflow::records::StepRun};
+use crate::{
+    db::Event,
+    forge::{LineNote, Verdict},
+    workflow::records::StepRun,
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +20,16 @@ pub(super) struct Written {
     pub verdict: Verdict,
     pub summary: String,
     pub text: String,
+    /// What it says about lines of the diff, which `text` leaves out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<LineNote>,
+}
+
+impl Written {
+    /// All it wrote, as one text.
+    pub fn whole(&self) -> String {
+        super::lines::listed(&self.text, &self.comments)
+    }
 }
 
 /// Whose texts a review step adds to the round's review, in this order: a

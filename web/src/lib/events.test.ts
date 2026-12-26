@@ -376,6 +376,16 @@ it('tells what each reviewer said and what was posted', () => {
   )
   expect(written.text).toBe('Architect asked for changes: The cache never expires')
   expect(written).toMatchObject({ detail: 'src/cache.rs:4 …', markdownDetail: true, fold: true })
+  const onLines = describe(
+    event('REVIEW_WRITTEN', {
+      text: 'Two problems.',
+      comments: [
+        { path: 'a.rs', line: 4, body: 'Wrong' },
+        { path: 'b.rs', start_line: 2, line: 3, body: 'Slow' },
+      ],
+    }),
+  )
+  expect(onLines.detail).toBe('Two problems.\n\n### `a.rs:4`\n\nWrong\n\n### `b.rs:2-3`\n\nSlow')
   expect(describe(event('REVIEW_POSTING', { marker: 'x' })).hidden).toBe(true)
   const posted = describe(event('REVIEW_POSTED', { round: 2, verdict: 'approve' }))
   expect(posted.text).toBe('Posted the review of round 2: approved')

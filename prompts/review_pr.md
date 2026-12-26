@@ -17,9 +17,19 @@ Look at the change with `git diff {{base}}...{{head}}` and `git log {{base}}..{{
 Write the review in Markdown to `.amaru/review.md`:
 
 - Start with one or two sentences on whether the change does what it says, and what matters most.
-- Then the findings, the most serious first. Each names its file and line as `path:line`, says what goes wrong and when, and what would fix it.
-- Say which findings must be fixed before the merge, and which are suggestions.
+- Then the findings that have no single place in the change, the most serious first: something that is missing, or a problem in code that the pull request does not touch, named as `path:line`. A finding about lines of the change goes in `comments` instead (below); here, at most name it in a few words.
+- Each finding, here or in a comment, says what goes wrong and when, and what would fix it.
+- Say of each finding whether it must be fixed before the merge or is a suggestion.
 - Mention nobody with `@`, and do not repeat the description of the pull request.
+
+Amaru posts each of the `comments` next to its lines in the pull request, so a comment has to make sense there on its own:
+
+- `path` is the file from the repository root, as it is called after the change. `line` is the line number in that file at commit `{{head}}`, not a position in the diff. For several lines, `line` is the last one and `start_line` the first.
+- Use lines that the diff shows: added ones, or unchanged ones close to them. For removed code, take the nearest line that is left. Amaru moves a comment on any other line into the review.
+- `body` is Markdown. Write one comment for each finding, on the lines where the fix belongs, and name the other places in it instead of repeating it there.
+- When the fix is a short replacement of exactly these lines, you can add it as a ```` ```suggestion ```` block, which the author can apply with a click.
+
+This is how the review is delivered also when a skill or your role gives you a report format of its own: keep its content, and put each finding where it goes here. Leave `comments` empty when there is nothing to say about a line.
 
 Your verdict is `request_changes` when something must be fixed before the merge, `approve` when nothing must, and `comment` when you cannot tell, for example because a question needs an answer first.
 
@@ -30,7 +40,10 @@ When you finish, write the file `.amaru/result.json` in the repository root
   "contract": 2,
   "outcome": "completed" | "blocked",
   "summary": "what you found, in a sentence",
-  "outputs": {"verdict": "approve" | "request_changes" | "comment"}
+  "outputs": {
+    "verdict": "approve" | "request_changes" | "comment",
+    "comments": [{"path": "src/a.rs", "start_line": 10, "line": 12, "body": "what is wrong, and the fix"}]
+  }
 }
 
 Report "completed" once the review is written, or "blocked" with the reason in the summary when you cannot review at all. Do not change any other file, do not commit, do not push, and do not post anything on GitHub.

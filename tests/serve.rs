@@ -4976,6 +4976,77 @@ async fn reviews_a_labelled_pull_request_in_two_rounds() {
     check_invariants(&world);
 }
 
+/// A reviewer that comments on a line of the change and on one that is not in
+/// it, then approves; what it could read the second time goes to the file.
+async fn comments_on_lines() -> (World, u64, PathBuf) {
+    let setup = Setup {
+        project: "pr_review: {enabled: true, labels: [needs-review], max_rounds: 2, verdict: true}\n",
+        ..DEFAULT
+    };
+    let world = World::new(&setup).await;
+    let read = world.root().join("read");
+    let mut first = reviewer("request_changes", "One problem.");
+    first["comments"] = json!([
+        { "path": "feature.txt", "line": 1, "body": "@done is not a word" },
+        { "path": "feature.txt", "line": 99, "body": "Nothing is here" },
+    ]);
+    let mut second = reviewer("approve", "Fixed.");
+    let copy = format!("cp .amaru/context/pr-reviews.md {}", read.display());
+    second["run"] = json!([copy]);
+    world.scenario(&json!({ "turns": [first, second] }));
+    let pr = me_opens_a_pull_request(&world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    (world, pr, read)
+}
+
+/// The one comment on a line that the first review came with. The other finding
+/// is in its text.
+fn comment_on_a_line(world: &World, pr: u64) -> Comment {
+    let review = reviews_by_the_bot(world, pr).remove(0);
+    assert_eq!(review.state.as_deref(), Some("CHANGES_REQUESTED"));
+    assert!(!review.body.contains("is not a word"), "{}", review.body);
+    let moved = "### `feature.txt:99`\n\nNothing is here";
+    assert!(review.body.contains(moved), "{}", review.body);
+    let pull = world.hub.item("me/app", pr).unwrap().pr.unwrap();
+    let mut comments = pull.line_comments;
+    assert_eq!(comments.len(), 1, "{comments:#?}");
+    let comment = comments.remove(0);
+    let said = (comment.user.as_str(), comment.body.as_str());
+    assert_eq!(said, ("bot", "@done is not a word"));
+    let place = (comment.path.as_deref(), comment.line);
+    assert_eq!(place, (Some("feature.txt"), Some(1)));
+    assert_eq!(comment.commit, review.commit);
+    comment
+}
+
+/// What a reviewer says about a line of the change is a comment on that line,
+/// which its author can answer; the next round reads both.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_reviewer_comments_on_the_lines_it_means() {
+    let (mut world, pr, read) = comments_on_lines().await;
+    world.start();
+    world.wait_for(pr, "AWAITING_REVIEW").await;
+    let comment = comment_on_a_line(&world, pr);
+    let answer = Comment {
+        user: "me".into(),
+        body: "It is now".into(),
+        in_reply_to: Some(comment.id),
+        ..comment
+    };
+    world.hub.add_line_comment("me/app", pr, answer).unwrap();
+    let files = [("feature.txt", "right\n")];
+    let push = world.hub.push("me/app", UPSTREAM_BRANCH, &files);
+    push.await.unwrap();
+    world.wait_for(pr, "DONE").await;
+    let read = std::fs::read_to_string(read).unwrap();
+    assert!(read.contains("is not a word"), "{read}");
+    assert!(read.contains("It is now"), "{read}");
+    assert_eq!(reviews_by_the_bot(&world, pr).len(), 2);
+    only_reviewed(&world, pr);
+    check_invariants(&world);
+}
+
 /// Wait until the daemon listed the open pull requests twice more: what the
 /// first list asked for is claimed by then.
 async fn wait_for_two_polls(world: &World) {

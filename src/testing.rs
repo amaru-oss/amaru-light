@@ -332,6 +332,9 @@ pub struct ForgeState {
     /// The error a review of a commit that is not the newest one fails with, as
     /// after a force push.
     pub commit_error: Option<String>,
+    /// The error a review with comments on lines fails with, as GitHub's 422
+    /// for a line that the diff does not show.
+    pub line_error: Option<String>,
     /// What `submitted_reviews` gives besides `reviews`.
     pub submitted: Vec<Submitted>,
     /// Reviews people asked for: the pull request, the login and when.
@@ -401,6 +404,20 @@ pub struct ExternalPr {
     pub title: String,
     pub body: String,
     pub pr: PullRequest,
+}
+
+impl ForgeState {
+    /// Why the forge does not take `review`, as set by a test.
+    fn refusal(&self, pr: u64, review: &NewReview) -> Option<String> {
+        let decides = review.verdict != Verdict::Comment;
+        let newest = |p: &Pull| p.number != pr || p.head_sha == review.commit;
+        let old = !self.pulls.iter().all(newest);
+        let verdict = self.verdict_error.as_ref().filter(|_| decides);
+        let commit = self.commit_error.as_ref().filter(|_| old);
+        let line = self.line_error.as_ref();
+        let line = line.filter(|_| !review.comments.is_empty());
+        verdict.or(commit).or(line).cloned()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -817,24 +834,9 @@ impl Forge for FakeForge {
     }
     async fn submit_review(&self, _: &str, pr: u64, review: &NewReview) -> Result<()> {
         let mut state = self.state();
-        if let Some(message) = state.verdict_error.clone()
-            && review.verdict != Verdict::Comment
-        {
-            return Err(Refused {
-                status: 422,
-                message,
-            }
-            .into());
-        }
-        let newest = |p: &Pull| p.number != pr || p.head_sha == review.commit;
-        if let Some(message) = state.commit_error.clone()
-            && !state.pulls.iter().all(newest)
-        {
-            return Err(Refused {
-                status: 422,
-                message,
-            }
-            .into());
+        if let Some(message) = state.refusal(pr, review) {
+            let status = 422;
+            return Err(Refused { status, message }.into());
         }
         state.reviews.push((pr, review.clone()));
         // As on GitHub, a review answers the request for it.

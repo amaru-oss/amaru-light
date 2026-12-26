@@ -16,8 +16,8 @@ use super::{
 use crate::{
     contract::{REVIEW_FILE, StepOutcome},
     db::Event,
-    forge::{Feedback, FeedbackKind, NewReview, Pull, PullRequest, Refused, Verdict},
-    settings::GuardInput,
+    forge::{Feedback, FeedbackKind, LineNote, NewReview, Pull, PullRequest, Refused, Verdict},
+    settings::{GuardInput, ReviewFooters},
     ticket::{Goal, Kind, State, Ticket},
     workflow::{model::SystemAction, plan::StepStatus, records::StepRun},
 };
@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::Path;
 
+mod lines;
 mod round;
 
 use round::{Ready, Round, Visit, Written};
@@ -215,38 +216,69 @@ fn remove(file: &Path) -> Result<()> {
     }
 }
 
-/// The body of a round's review. `moved` says that the pull request has newer
-/// commits than the reviewers read. The project's `footer` comes after all the
-/// reviewers wrote, also when that had to be cut.
-fn body(
-    written: &[Written],
+/// A round's review before it is posted.
+struct Draft<'a> {
+    written: &'a [Written],
     round: u32,
+    /// The commit the reviewers read.
+    head: &'a str,
+    /// The pull request has newer commits than that.
     moved: bool,
-    footer: Option<&str>,
-    marker: &str,
-) -> String {
-    let head = written.first().map_or("", |w| short(&w.head));
-    let mut out = format!("Amaru's review of `{head}`");
-    if round > 1 {
-        out.push_str(&format!(", round {round}"));
+    marker: &'a str,
+    footers: &'a ReviewFooters,
+    /// The login that opened the pull request.
+    author: &'a str,
+}
+
+impl Draft<'_> {
+    /// The review with `verdict`. What the reviewers say about single lines
+    /// goes next to these lines when `inline`, else in the text.
+    fn review(&self, verdict: Verdict, inline: bool) -> NewReview {
+        let comments = if inline {
+            lines::of_round(self.written)
+        } else {
+            Vec::new()
+        };
+        NewReview {
+            body: self.body(self.footers.text(verdict, self.author).as_deref(), inline),
+            verdict,
+            commit: self.head.to_owned(),
+            comments,
+        }
     }
-    if moved {
-        out.push_str(". Newer commits came while it was written, and it does not cover them");
+
+    /// The text of the review. The project's `footer` comes after all the
+    /// reviewers wrote, also when that had to be cut.
+    fn body(&self, footer: Option<&str>, inline: bool) -> String {
+        let mut out = format!("Amaru's review of `{}`", short(self.head));
+        if self.round > 1 {
+            out.push_str(&format!(", round {}", self.round));
+        }
+        if self.moved {
+            out.push_str(". Newer commits came while it was written, and it does not cover them");
+        }
+        out.push_str(".\n\n");
+        let text = |w: &Written| {
+            if inline {
+                w.text.trim().to_owned()
+            } else {
+                w.whole()
+            }
+        };
+        let texts: Vec<String> = match self.written {
+            [only] => vec![text(only)],
+            all => all
+                .iter()
+                .map(|w| format!("## {}\n\n{}", w.name, text(w)))
+                .collect(),
+        };
+        let footer = footer.map_or_else(String::new, |f| format!("\n\n---\n\n{f}"));
+        let room = MAX_REVIEW.saturating_sub(footer.chars().count());
+        out.push_str(&cut(&texts.join("\n\n"), room));
+        out.push_str(&footer);
+        out.push_str(&format!("\n\n{}", self.marker));
+        out
     }
-    out.push_str(".\n\n");
-    let texts: Vec<String> = match written {
-        [only] => vec![only.text.trim().to_owned()],
-        all => all
-            .iter()
-            .map(|w| format!("## {}\n\n{}", w.name, w.text.trim()))
-            .collect(),
-    };
-    let footer = footer.map_or_else(String::new, |f| format!("\n\n---\n\n{f}"));
-    let room = MAX_REVIEW.saturating_sub(footer.chars().count());
-    out.push_str(&cut(&texts.join("\n\n"), room));
-    out.push_str(&footer);
-    out.push_str(&format!("\n\n{marker}"));
-    out
 }
 
 /// Whether the forge refused the verdict, rather than the review: GitHub takes
@@ -392,7 +424,8 @@ impl Job<'_> {
         // An earlier turn can have left a link there, which a write would follow.
         remove(&file)?;
         let Some(before) = before else { return Ok(()) };
-        std::fs::write(&file, &before.text).with_context(|| format!("cannot write {EARLIER_FILE}"))
+        std::fs::write(&file, before.whole())
+            .with_context(|| format!("cannot write {EARLIER_FILE}"))
     }
 
     /// One reviewer's turn, in a session of its own, in the worktree as it is.
@@ -401,7 +434,8 @@ impl Job<'_> {
         remove(&self.worktree()?.join(REVIEW_FILE))?;
         let review = self.review_turn(agent, prompt).await?;
         let summary = review.report.summary.trim().to_owned();
-        if let Some(secret) = self.svc.secret_in(&format!("{summary}\n{}", review.text))? {
+        let whole = lines::listed(&review.text, &review.comments);
+        if let Some(secret) = self.svc.secret_in(&format!("{summary}\n{whole}"))? {
             self.event(HELD_BACK, &json!({ "name": name, "secret": secret }))?;
             self.log(&format!("{name}'s review holds the value of {secret}"));
             // The author of the pull request reads this too: it does not say
@@ -413,16 +447,38 @@ impl Job<'_> {
         if review.report.outcome != StepOutcome::Completed {
             return Err(blocked(format!("{name} could not review: {summary}")));
         }
+        let (text, comments) = self.on_lines(&review.text, review.comments, head).await?;
         let written = Written {
             agent: agent.to_owned(),
             name,
             head: head.to_owned(),
             verdict: review.verdict,
             summary,
-            text: review.text,
+            text,
+            comments,
         };
         self.event(WRITTEN, &serde_json::to_value(&written)?)?;
         Ok(written)
+    }
+
+    /// Sort out which of a reviewer's `comments` can go next to their lines.
+    async fn on_lines(
+        &self,
+        text: &str,
+        comments: Vec<LineNote>,
+        head: &str,
+    ) -> Result<(String, Vec<LineNote>)> {
+        if comments.is_empty() {
+            return Ok((text.to_owned(), comments));
+        }
+        let (worktree, base) = (self.worktree()?, self.base_ref()?);
+        let shown = self.svc.workspace.shown(&worktree, &base, head).await;
+        // Going on is safe: when GitHub refuses a comment, all of them go in
+        // the text of the review.
+        let shown = shown.inspect_err(|e| {
+            self.log(&format!("cannot tell which lines the diff shows: {e:#}"));
+        });
+        Ok(lines::sorted(text, comments, shown.ok().as_ref()))
     }
 
     /// How people know a reviewer: its profile's name, else its runtime's.
@@ -642,24 +698,22 @@ impl Job<'_> {
         let verdict = self.round_verdict(pull, written, moved);
         let (run, _) = self.step.context("no workflow step runs")?;
         let marker = format!("<!-- amaru review {}-{run}-{round} -->", self.ticket.id);
-        let review_with = |verdict| {
-            let footer = self.project.pr_review.footers.text(verdict, &pull.author);
-            NewReview {
-                body: body(written, round, moved, footer.as_deref(), &marker),
-                verdict,
-                commit: head.to_owned(),
-            }
+        let draft = Draft {
+            written,
+            round,
+            head,
+            moved,
+            marker: &marker,
+            footers: &self.project.pr_review.footers,
+            author: &pull.author,
         };
-        let review = review_with(verdict);
-        if let Some(there) = self.posted_before(&review, &marker).await? {
+        if let Some(there) = self.posted_before(head, &marker).await? {
             return Ok(there);
         }
-        match self
-            .submit(&review, review_with(Verdict::Comment), &marker)
-            .await
-        {
+        match self.submit(&draft, verdict).await {
             Err(e) if moved && refuses_request(&e) => {
                 self.log(&format!("the review was refused, commenting: {e:#}"));
+                let review = draft.review(verdict, false);
                 self.comment_instead(&review.body, &marker).await?;
                 Ok(Verdict::Comment)
             }
@@ -680,7 +734,7 @@ impl Job<'_> {
     /// The verdict of this round's review when a try the daemon did not hear
     /// back from did post it. Only what its own account wrote counts: anyone can
     /// copy the marker into a comment.
-    async fn posted_before(&self, review: &NewReview, marker: &str) -> Result<Option<Verdict>> {
+    async fn posted_before(&self, head: &str, marker: &str) -> Result<Option<Verdict>> {
         let last = self.svc.store.last_event(self.ticket.id, POSTING)?;
         let Some(tried) = last.filter(|e| e.payload["marker"] == marker) else {
             return Ok(None);
@@ -692,7 +746,7 @@ impl Job<'_> {
             |author: &str, body: &str| author.eq_ignore_ascii_case(&me) && body.contains(marker);
         let there = forge.submitted_reviews(repo, number).await?;
         let mut there = there.iter();
-        if let Some(r) = there.find(|r| r.commit == review.commit && mine(&r.author, &r.body)) {
+        if let Some(r) = there.find(|r| r.commit == head && mine(&r.author, &r.body)) {
             return Ok(Some(r.verdict));
         }
         if tried.payload["comment"] != true {
@@ -715,28 +769,39 @@ impl Job<'_> {
         }
     }
 
-    /// Submit the review, or the same one `as_comment` when the forge refuses
+    /// Submit the review, or the same one as a comment when the forge refuses
     /// its verdict. The verdict it was taken with.
-    async fn submit(
-        &self,
-        review: &NewReview,
-        as_comment: NewReview,
-        marker: &str,
-    ) -> Result<Verdict> {
-        let (repo, number) = (&self.ticket.repo, self.ticket.number);
-        self.event(POSTING, &json!({ "marker": marker }))?;
-        let sent = self.svc.forge.submit_review(repo, number, review).await;
-        match sent {
-            Err(e) if review.verdict != Verdict::Comment && refuses_verdict(&e) => {
+    async fn submit(&self, draft: &Draft<'_>, verdict: Verdict) -> Result<Verdict> {
+        self.event(POSTING, &json!({ "marker": draft.marker }))?;
+        match self.submit_as(draft, verdict).await {
+            Err(e) if verdict != Verdict::Comment && refuses_verdict(&e) => {
                 let error = format!("{e:#}");
                 self.log(&format!("the verdict was refused, commenting: {error}"));
-                let payload = json!({ "verdict": review.verdict, "error": error });
+                let payload = json!({ "verdict": verdict, "error": error });
                 self.event("REVIEW_VERDICT_REFUSED", &payload)?;
-                let forge = &self.svc.forge;
-                forge.submit_review(repo, number, &as_comment).await?;
-                Ok(as_comment.verdict)
+                self.submit_as(draft, Verdict::Comment).await?;
+                Ok(Verdict::Comment)
             }
-            sent => sent.map(|()| review.verdict),
+            sent => sent.map(|()| verdict),
+        }
+    }
+
+    /// Submit the review with its comments next to their lines. The forge
+    /// refuses all of it for one line it does not show, and does not say
+    /// which: then the comments go in the text.
+    async fn submit_as(&self, draft: &Draft<'_>, verdict: Verdict) -> Result<()> {
+        let (repo, number) = (&self.ticket.repo, self.ticket.number);
+        let forge = &self.svc.forge;
+        let review = draft.review(verdict, true);
+        match forge.submit_review(repo, number, &review).await {
+            Err(e) if !review.comments.is_empty() && refuses_request(&e) => {
+                self.log(&format!(
+                    "the review was refused, trying without comments on lines: {e:#}"
+                ));
+                let review = draft.review(verdict, false);
+                forge.submit_review(repo, number, &review).await
+            }
+            sent => sent,
         }
     }
 }
@@ -755,8 +820,19 @@ mod tests {
             verdict: Verdict::Approve,
             summary: String::new(),
             text: format!("{start}{}\n```\n", "let x = 1;\n".repeat(MAX_REVIEW / 10)),
+            comments: Vec::new(),
         };
-        let body = body(&[written], 2, true, Some("Your turn, @ann"), "<!-- m -->");
+        let footers = ReviewFooters::default();
+        let draft = Draft {
+            written: &[written],
+            round: 2,
+            head: "abcdef123",
+            moved: true,
+            marker: "<!-- m -->",
+            footers: &footers,
+            author: "ann",
+        };
+        let body = draft.body(Some("Your turn, @ann"), true);
         assert!(body.chars().count() < 65_536, "GitHub takes it");
         let (review, end) = body.split_once("\n```\n\n_The review is longer").unwrap();
         assert!(review.contains(start));

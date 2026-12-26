@@ -2,7 +2,7 @@ use super::*;
 use process::{Exit, Output};
 
 fn argv(request: &Request) -> String {
-    args(request).join(" ")
+    args(request, false).join(" ")
 }
 
 #[test]
