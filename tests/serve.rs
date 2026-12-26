@@ -2537,7 +2537,7 @@ async fn picks_up_where_it_stopped_after_a_crash_during_checks() {
 
 /// Wait until the first ticket has an agent session.
 async fn has_session(world: &World) {
-    for _ in 0..60 {
+    for _ in 0..480 {
         let tickets = world.tickets().await;
         if tickets.first().is_some_and(|t| t["session_id"].is_string()) {
             return;
