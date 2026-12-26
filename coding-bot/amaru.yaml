@@ -1,34 +1,7 @@
-# Daemon settings for the Amaru Light coding bot. GH_TOKEN holds orp-bot's token.
+# How the daemon of the Amaru Light coding bot starts. GH_TOKEN holds orp-bot's
+# token. What it works with is in amaru-config.yaml and project.yaml.
 state_dir: /home/amaru/amaru   # inside the home volume, next to the Codex login
-poll_interval: 60s
-max_parallel: 1
-gh: gh
-bot_login: orp-bot
 web:
   # 8767, so that it does not clash with the other bots (8765, 8766) on
   # the same host. Publish it with -p 127.0.0.1:8767:8767.
   listen: 0.0.0.0:8767
-
-agents:
-  codex:
-    driver: codex
-    command: codex
-    # The container is the sandbox, and cargo needs the network, so Codex
-    # runs without approvals and without its own sandbox.
-    args: [--dangerously-bypass-approvals-and-sandbox]
-    # Run at every start, into the home volume; each step is safe to repeat.
-    setup:
-      - [plugin, marketplace, add, Open-Harness-Engineering/ai-agents-oss-helper]
-      - [plugin, add, oss-helper@ai-agents-oss-helper]
-  # Claude Code is installed too. To use it, add it here and set
-  # `agent: claude` in project.yaml, then rebuild the image.
-  # claude:
-  #   driver: claude
-  #   command: claude
-  #   args: [--permission-mode, bypassPermissions]
-  #   setup:
-  #     - [plugin, marketplace, add, Open-Harness-Engineering/ai-agents-oss-helper]
-  #     - [plugin, install, oss-helper@ai-agents-oss-helper]
-
-projects:
-  - project.yaml

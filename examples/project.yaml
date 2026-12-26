@@ -1,4 +1,5 @@
-# Settings for one repository.
+# Settings for one repository, as `amaru config export` lists it under
+# `projects`. `amaru config apply` takes a file with one project too.
 repo: my-user/my-project
 base_branch: main
 # fork: my-bot/my-project   # push to a fork and open pull requests upstream
@@ -13,7 +14,9 @@ intake:
   skip_labels: [amaru:hold, needs-human]
   priority_labels: [priority:high, priority:medium]
 
-agent: claude
+# A profile. A runtime's name (`claude`) stands for that runtime's plain
+# profile, which is made when it is missing. So for review.reviewer_agent.
+agent: profile:claude
 step_timeout: 45m
 # own_accounts_only: true  # run only on accounts limited to this project
 
@@ -28,6 +31,7 @@ review:
   # adaptive: Amaru weighs the actual diff before reviewing — it skips a trivial
   # change, reviews a risky one at `max`, and asks a triage turn only when the
   # change is unclear. It needs effort.triage, and reviews with effort.agents.review.
+  # reviewer_agent: profile:claude-review  # reviews with `self: other_agent`
   respond: true            # act on reviews received on the pull request
   reviewers: [my-user]     # only these logins' feedback reaches the agent
   max_rounds: 5

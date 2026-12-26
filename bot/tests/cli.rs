@@ -7,6 +7,7 @@
     clippy::disallowed_methods
 )]
 
+use amaru_light::configure::Document;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -534,6 +535,7 @@ fn check_new_bot(fake: &Fake, kind: &str) {
     for file in [
         "Containerfile",
         "amaru.yaml",
+        "amaru-config.yaml",
         "project.yaml",
         "agent-instructions.md",
         "README.md",
@@ -541,7 +543,21 @@ fn check_new_bot(fake: &Fake, kind: &str) {
         let text = std::fs::read_to_string(folder.join(file)).unwrap();
         assert!(!text.contains("{{"), "{file}: {text}");
     }
-    let settings = amaru_light::settings::Settings::load(&folder.join("amaru.yaml")).unwrap();
+    // As the image's entrypoint stores them, with the state in the test's folder.
+    let daemon = fake.path(&format!("{name}-daemon.yaml"));
+    std::fs::write(&daemon, format!("state_dir: {name}-state\n")).unwrap();
+    let documents = ["amaru-config.yaml", "project.yaml"]
+        .map(|file| Document::read(&folder.join(file)).unwrap());
+    let services = amaru_light::app::services(&daemon).unwrap();
+    amaru_light::configure::apply(&services, &documents, false).unwrap();
+    let settings = amaru_light::app::services(&daemon)
+        .unwrap()
+        .settings
+        .clone();
+    let own = amaru_light::settings::Settings::load(&folder.join("amaru.yaml")).unwrap();
+    assert!(own.declared.is_empty());
+    let claude = &settings.daemon.agents["claude"];
+    assert!(services.store.instructions(claude).unwrap().is_some());
     let project = &settings.projects[0];
     assert_eq!(project.repo, "acme/widget");
     assert_eq!(project.fork.as_deref(), Some("acme-bot/widget"));

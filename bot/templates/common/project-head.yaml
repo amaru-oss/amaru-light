@@ -10,6 +10,6 @@ intake:
   # once the bot account has access to the repository.
   labels: [needs-implementation]
 
-agent: codex                        # or claude, or bob (see amaru.yaml)
+agent: codex                        # or claude, or bob (see amaru-config.yaml)
 step_timeout: 45m
 

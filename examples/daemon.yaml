@@ -1,24 +1,31 @@
-# Machine-wide settings for the amaru daemon.
-# The bot account's token is read by `gh` from the GH_TOKEN environment variable.
-state_dir: data          # relative to this file
-poll_interval: 60s
-max_parallel: 2          # tickets in progress at once (1 to 4)
-gh: gh
-github_host: github.com  # or a GitHub Enterprise host, such as github.example.com
-bot_login: amaru-bot     # optional; its own comments never count as review feedback
-web:
-  listen: 127.0.0.1:8765 # the web interface; 0.0.0.0:8765 in a container
+# What `amaru config export` prints: the runtimes, the projects, the profiles
+# they name and the daemon-wide policy, which the daemon keeps in its database.
+# `amaru config apply daemon.yaml project.yaml` stores them; `--dry-run` only
+# says what would change. Applying creates and changes what a file names and
+# deletes nothing. A daemon that runs reads the change on SIGHUP or a restart.
+#
+# An export holds no secret: it leaves out the secrets, the accounts and the
+# values of a runtime's environment variables (`NAME: null`).
+# How the daemon starts is in its own file: see amaru.yaml.
 
 # The runtimes: the agent CLIs the daemon can drive. A runtime names no
 # model; an agent profile (a role's Profiles tab on the web page) picks the
 # runtime and the model.
-agents:
+runtimes:
   claude:
     driver: claude
     command: claude
     # The agent runs unattended in its own worktree; it must be able to run
     # the project's build and tests without asking.
     args: [--permission-mode, bypassPermissions]
+    # Written to the CLI's own instructions file. A path relative to this file
+    # (`instructions: agent-instructions.md`) works too. Both are kept as a
+    # resource of kind Instructions.
+    # instructions:
+    #   id: house-rules
+    #   name: House rules
+    #   content: |
+    #     Keep the change small.
   # Codex instead of, or next to, Claude Code. In a container, the container
   # is the sandbox; --full-auto keeps Codex's own sandbox, which blocks the
   # network that most builds need.
@@ -69,30 +76,33 @@ agents:
   #     CLOUD_ML_REGION: global
   #     # GOOGLE_APPLICATION_CREDENTIALS: /path/to/service-account.json
 
-projects:
-  - project.yaml
+# The profiles the projects name, by id: a role on a runtime, with an optional
+# model, reasoning effort and account. The role and the account must exist
+# where the file is applied.
+profiles:
+  claude:
+    name: claude
+    role: senior-software-engineer
+    runtime: claude
+    # model: opus
+    # reasoning_effort: high   # low | medium | high | xhigh | max
+    # account: claude-work
 
-# The prompt guard checks issue text and review comments with a local
-# classifier before an agent reads them. It is on unless `enabled: false`;
-# the first start downloads its model (about 300 MB) into
-# ~/.cache/amaru-guard. See the prompt guard page of the documentation.
-# guard:
-#   enabled: true
-#   config: guard.yaml        # the guard's own settings, relative to this file
-#   inputs: [issue, review]   # add `checks` for failed check output
-#   on_error: block
+# An export lists the projects here, each as in project.yaml.
+# projects:
+#   - repo: my-user/my-project
+#     agent: profile:claude
 
-# Wanaku (https://github.com/wanaku-ai/wanaku), the MCP gateway: while it is
-# on, every enabled HTTP MCP server is a Wanaku forward, and every agent
-# reaches them through one entry, <mcp_url>/<namespace>/mcp, with each call
-# in Wanaku's audit log. Stdio servers then reach no agent. It is off by
-# default; the container runs Wanaku and turns it on with AMARU_WANAKU=1,
-# and AMARU_WANAKU=0 turns it off. AMARU_WANAKU_UI_PORT overrides ui_port and
-# AMARU_WANAKU_UI_URL overrides ui_url.
-# wanaku:
-#   enabled: false
-#   api_url: http://127.0.0.1:8080   # the management API (no authentication)
-#   mcp_url: http://127.0.0.1:8081   # the MCP endpoint, as the agents reach it
-#   ui_port: 8080                    # the Admin UI's host port; the link uses the page's host
-#   ui_url: https://wanaku.example.test/admin/   # or the Admin UI's whole address
-#   namespace: amaru
+# The daemon-wide policy. Keys left out have their defaults.
+policy:
+  poll_interval: 1m
+  max_parallel: 2              # tickets in progress at once (1 to 4)
+  bot_login: amaru-bot         # its own comments never count as review feedback
+  # The prompt guard checks issue text and review comments with a local
+  # classifier before an agent reads them. It is on unless turned off; the
+  # first start downloads its model (about 300 MB) into ~/.cache/amaru-guard.
+  # See the prompt guard page of the documentation.
+  guard_enabled: true
+  guard_inputs: [issue, review] # add `checks` for failed check output
+  guard_on_error: block         # or allow
+  guard_timeout: 15m

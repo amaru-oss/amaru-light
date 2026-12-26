@@ -168,6 +168,7 @@ pub fn parse_issue(text: &str, web: &str) -> Option<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::configure::Document;
 
     const GH: &str = "https://github.com";
 
@@ -220,19 +221,40 @@ mod tests {
         );
     }
 
+    /// The examples must apply on an empty database, on their own.
     #[test]
     fn builds_services_from_the_examples() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/daemon.yaml");
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
         let dir = tempfile::tempdir().unwrap();
-        let copy = dir.path().join("daemon.yaml");
-        std::fs::copy(&path, &copy).unwrap();
-        std::fs::copy(
-            path.with_file_name("project.yaml"),
-            dir.path().join("project.yaml"),
-        )
-        .unwrap();
+        let copy = dir.path().join("amaru.yaml");
+        std::fs::copy(examples.join("amaru.yaml"), &copy).unwrap();
+        let documents = ["daemon.yaml", "project.yaml"]
+            .map(|file| Document::read(&examples.join(file)).unwrap());
+        crate::configure::apply(&services(&copy).unwrap(), &documents, false).unwrap();
         let svc = services(&copy).unwrap();
-        assert_eq!(svc.settings.projects.len(), 1);
+        assert_eq!(svc.settings.projects[0].checks[0].run, "make check");
+        assert_eq!(svc.settings.daemon.max_parallel, 2);
+        assert!(svc.settings.sources.problems.is_empty());
         assert!(dir.path().join("data/amaru.db").exists());
+    }
+
+    #[test]
+    fn the_coding_bots_own_settings_apply() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("coding-bot");
+        assert!(
+            Settings::load(&folder.join("amaru.yaml"))
+                .unwrap()
+                .declared
+                .is_empty()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = dir.path().join("amaru.yaml");
+        std::fs::write(&daemon, "state_dir: data\n").unwrap();
+        let documents = ["amaru-config.yaml", "project.yaml"]
+            .map(|file| Document::read(&folder.join(file)).unwrap());
+        crate::configure::apply(&services(&daemon).unwrap(), &documents, false).unwrap();
+        let settings = services(&daemon).unwrap().settings.clone();
+        assert_eq!(settings.projects[0].agent, "profile:codex");
+        assert_eq!(settings.daemon.bot_login.as_deref(), Some("orp-bot"));
     }
 }

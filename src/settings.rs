@@ -2045,20 +2045,16 @@ mod example_tests {
     use super::*;
 
     #[test]
-    fn example_files_load() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/daemon.yaml");
-        let settings = Settings::load_declared(&path).unwrap();
-        assert_eq!(settings.projects.len(), 1);
-        assert_eq!(settings.projects[0].checks[0].run, "make check");
-        assert!(settings.projects[0].delete_merged_branches);
-        let minimal = Settings::load(&path.with_file_name("amaru.yaml")).unwrap();
-        assert!(minimal.projects.is_empty() && minimal.daemon.agents.is_empty());
+    fn the_example_daemon_file_declares_only_how_the_daemon_starts() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/amaru.yaml");
+        let settings = Settings::load(&path).unwrap();
+        assert!(settings.declared.is_empty());
     }
 
     #[test]
     fn a_relative_settings_path_gives_an_absolute_state_directory() {
         // Tests run in the package's directory.
-        let settings = Settings::load(Path::new("examples/daemon.yaml")).unwrap();
+        let settings = Settings::load(Path::new("examples/amaru.yaml")).unwrap();
         let expected = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/data");
         assert_eq!(settings.state_dir(), expected);
     }
