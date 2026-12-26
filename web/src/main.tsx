@@ -28,8 +28,10 @@ const queryClient = new QueryClient({
       // A refused token or a missing ticket does not get better by asking again.
       retry: (count, error) =>
         !(error instanceof ApiError && (error.status === 401 || error.status === 404)) && count < 2,
-      refetchOnWindowFocus: true,
-      staleTime: 1_000,
+      // The daemon's notices say what to load again, also what changed while
+      // the page was out of view (`useLiveUpdates`).
+      refetchOnWindowFocus: false,
+      staleTime: 30_000,
     },
   },
 })

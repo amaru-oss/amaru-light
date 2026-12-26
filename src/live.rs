@@ -9,6 +9,7 @@
 
 use crate::{
     access::{AccessReport, Reports, Started},
+    changes::{Config, Notice},
     forge::TicketSource,
     lifecycle::Services,
     process,
@@ -95,6 +96,10 @@ impl Live {
             .current
             .write()
             .map_err(|_| anyhow!("services lock poisoned"))? = Arc::clone(&next);
+        // The store told of the row before the new settings were in place.
+        next.store.changes().publish(Notice::Config {
+            what: Config::Settings,
+        });
         Ok(next)
     }
 
@@ -159,7 +164,14 @@ impl Live {
     /// since it started. Says whether it was kept.
     pub fn finish_access(&self, repo: &str, started: Started, report: AccessReport) -> bool {
         let now = self.access_key(repo);
-        crate::scheduler::lock(&self.access).finish(repo, started, now.as_deref(), report)
+        let kept =
+            crate::scheduler::lock(&self.access).finish(repo, started, now.as_deref(), report);
+        if kept {
+            self.current().store.changes().publish(Notice::Config {
+                what: Config::Projects,
+            });
+        }
+        kept
     }
 
     /// The last access check of `repo`, while it describes its settings.

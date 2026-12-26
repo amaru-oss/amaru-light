@@ -8,7 +8,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { api } from './client'
-import { POLL } from './queries'
+import { ON_DEMAND } from './queries'
 import type {
   Graph,
   Intervention,
@@ -31,12 +31,12 @@ export const wfKeys = {
   workflow: (id: string) => ['workflows', id] as const,
   mappings: (repo: string) => ['workflows', 'mappings', repo] as const,
   runs: ['runs'] as const,
+  activeRuns: ['runs', 'active'] as const,
+  workflowRuns: ['runs', 'workflow'] as const,
   ticketRuns: (ticket: number) => ['runs', 'ticket', ticket] as const,
   run: (id: number) => ['runs', id] as const,
   step: (run: number, step: number) => ['runs', run, 'steps', step] as const,
 }
-
-const isActive = (run: Run | undefined) => run?.status === 'running' || run?.status === 'suspended'
 
 export const workflowsQuery = (repo: string) =>
   queryOptions({
@@ -59,9 +59,8 @@ export const mappingsQuery = (repo: string) =>
 /** A project's runs that are going, to count them by workflow. */
 export const activeRunsQuery = (repo: string) =>
   queryOptions({
-    queryKey: [...wfKeys.runs, 'active', repo] as const,
+    queryKey: [...wfKeys.activeRuns, repo] as const,
     queryFn: () => api.get<RunList>(`/api/runs?repo=${enc(repo)}&active=true&limit=200`),
-    refetchInterval: POLL.list,
   })
 
 export type RunFilter = 'active' | 'waiting' | 'finished' | 'all'
@@ -78,13 +77,12 @@ export const RUNS_PAGE = 25
 /** One workflow's runs in a project, newest first, a page at a time. */
 export const workflowRunsQuery = (repo: string, workflow: string, filter: RunFilter, page = 1) =>
   queryOptions({
-    queryKey: [...wfKeys.runs, 'workflow', repo, workflow, filter, page] as const,
+    queryKey: [...wfKeys.workflowRuns, repo, workflow, filter, page] as const,
     queryFn: () =>
       api.get<RunList>(
         `/api/runs?repo=${enc(repo)}&workflow=${enc(workflow)}${RUN_FILTER[filter]}` +
           `&limit=${RUNS_PAGE}&offset=${(page - 1) * RUNS_PAGE}`,
       ),
-    refetchInterval: POLL.list,
   })
 
 /** A ticket's runs, newest first. */
@@ -92,21 +90,18 @@ export const ticketRunsQuery = (ticket: number) =>
   queryOptions({
     queryKey: wfKeys.ticketRuns(ticket),
     queryFn: () => api.get<Run[]>(`/api/tickets/${ticket}/runs`),
-    refetchInterval: POLL.list,
   })
 
 export const runQuery = (id: number) =>
   queryOptions({
     queryKey: wfKeys.run(id),
     queryFn: () => api.get<RunDetail>(`/api/runs/${id}`),
-    refetchInterval: (query) => (isActive(query.state.data?.run) ? POLL.stream : false),
   })
 
-export const stepQuery = (run: number, step: number, live: boolean) =>
+export const stepQuery = (run: number, step: number) =>
   queryOptions({
     queryKey: wfKeys.step(run, step),
     queryFn: () => api.get<StepDetail>(`/api/runs/${run}/steps/${step}`),
-    refetchInterval: live ? POLL.stream : false,
   })
 
 /** The server's checks of a graph, as JSON without the positions. */
@@ -119,6 +114,7 @@ export const validateQuery = (graph: string) =>
       }),
     staleTime: Infinity,
     placeholderData: keepPreviousData,
+    meta: ON_DEMAND,
   })
 
 // ---------- mutations ----------

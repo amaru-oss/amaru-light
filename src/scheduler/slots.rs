@@ -357,6 +357,11 @@ impl Slots {
         })
     }
 
+    /// The tickets that wait for a slot, in no order.
+    pub fn queue(&self) -> Vec<i64> {
+        lock(&self.inner).waiting.iter().map(|w| w.id).collect()
+    }
+
     /// Whether ticket `id` has a slot, and so is at work.
     pub fn holds(&self, id: i64) -> bool {
         lock(&self.inner).holders.values().any(|(h, _)| *h == id)

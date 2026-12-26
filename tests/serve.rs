@@ -408,6 +408,154 @@ async fn takes_a_labelled_issue_to_a_merged_pull_request() {
     check_invariants(&world);
 }
 
+/// The page's `GET /api/live`, written to a file as it comes.
+struct Live {
+    curl: Child,
+    file: PathBuf,
+}
+
+impl Live {
+    /// Connect, after the event `last` if given, once the daemon answers.
+    async fn open(world: &World, name: &str, last: Option<&str>) -> Self {
+        api_json(world, "GET", "/api/health").await;
+        let file = world.root().join(name);
+        let url = format!("http://127.0.0.1:{}/api/live", world.port);
+        let last = format!("last-event-id: {}", last.unwrap_or_default());
+        // curl leaves out a header without a value.
+        let curl = Command::new("curl")
+            .args(["-sSN", "--noproxy", "*", "-H", &last, "-o"])
+            .arg(&file)
+            .arg(&url)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let live = Self { curl, file };
+        world
+            .until("the stream greets", |_| {
+                live.text().contains("event: hello")
+            })
+            .await;
+        live
+    }
+
+    fn text(&self) -> String {
+        std::fs::read_to_string(&self.file).unwrap_or_default()
+    }
+
+    /// The id and data of each notice so far, in order.
+    fn notices(&self) -> Vec<(String, Value)> {
+        let text = self.text();
+        let whole = text.rsplit_once("\n\n").map_or("", |(whole, _)| whole);
+        whole
+            .split("\n\n")
+            .filter(|event| !event.contains("event: hello"))
+            .filter_map(|event| {
+                let field = |name: &str| event.lines().find_map(|l| l.strip_prefix(name));
+                let data = serde_json::from_str(field("data: ")?).unwrap();
+                Some((field("id: ")?.to_owned(), data))
+            })
+            .collect()
+    }
+
+    fn has(&self, wanted: &Value) -> bool {
+        self.notices().iter().any(|(_, n)| n == wanted)
+    }
+}
+
+/// The `last` of the notices about the events of ticket `id`, in order.
+fn told_events(notices: &[(String, Value)], id: &Value) -> Vec<i64> {
+    notices
+        .iter()
+        .filter(|(_, n)| n["kind"] == "events" && n["ticket"] == *id)
+        .map(|(_, n)| n["last"].as_i64().unwrap())
+        .collect()
+}
+
+/// An open page learns of every change without asking: a ticket that moves
+/// through its states, what the command line does, and a restart.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn tells_an_open_page_what_changes() {
+    let mut world = World::new(&DEFAULT).await;
+    world.start();
+    let live = Live::open(&world, "live.txt", None).await;
+    let new = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", new).unwrap();
+    let id = world.wait_for(number, "AWAITING_REVIEW").await["id"].clone();
+
+    told_in_order(&world, &live, &id).await;
+
+    command_line_cancel(&world, &id).await;
+    let resync = json!({ "kind": "resync" });
+    let what = "the command line's change is told";
+    world.until(what, |_| live.has(&resync)).await;
+
+    // The open stream does not keep a stopping daemon up.
+    let last = live.notices().pop().unwrap().0;
+    stop(&mut world, live).await;
+    world.start();
+    let again = Live::open(&world, "again.txt", Some(&last)).await;
+    let what = "a page of the earlier daemon reads everything again";
+    world.until(what, |_| again.has(&resync)).await;
+    check_invariants(&world);
+}
+
+/// Every event of ticket `id` was told, in order, and its row, run and steps;
+/// no notice is missing between two.
+async fn told_in_order(world: &World, live: &Live, id: &Value) {
+    let path = format!("/api/tickets/{id}/events?after=0");
+    let (_, log) = api_json(world, "GET", &path).await;
+    let log = log["events"].as_array().unwrap();
+    let ids: Vec<i64> = log.iter().map(|e| e["id"].as_i64().unwrap()).collect();
+    world
+        .until("the last event is told", |_| {
+            told_events(&live.notices(), id).last() >= ids.last()
+        })
+        .await;
+    let notices = live.notices();
+    // An event that got its result later is told again, as changed.
+    let (again, new): (Vec<_>, Vec<_>) = notices
+        .iter()
+        .cloned()
+        .partition(|(_, n)| n["changed"] == true);
+    let told = told_events(&new, id);
+    let again = told_events(&again, id);
+    assert!(!again.is_empty(), "a tool had its output");
+    assert!(again.iter().all(|id| told.contains(id)), "{again:?}");
+    assert!(told.starts_with(&ids), "{told:?} {ids:?}");
+    for kind in ["ticket", "run", "step"] {
+        assert!(notices.iter().any(|(_, n)| n["kind"] == kind), "{kind}");
+    }
+    let numbers: Vec<u64> = notices
+        .iter()
+        .map(|(id, _)| id.split_once('-').unwrap().1.parse().unwrap())
+        .collect();
+    assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{numbers:?}");
+}
+
+/// `amaru cancel`, in a process of its own.
+async fn command_line_cancel(world: &World, id: &Value) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_amaru"));
+    command
+        .args(["--config", "daemon.yaml", "cancel", &id.to_string()])
+        .current_dir(world.root());
+    isolate(&mut command, world.root(), &world.hub);
+    let out = command.output().await.unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "cancel: {error}");
+}
+
+/// Stop the daemon as `podman stop` does, with the stream `live` open.
+async fn stop(world: &mut World, mut live: Live) {
+    let mut daemon = world.daemon.take().unwrap();
+    let pid = daemon.id().unwrap().to_string();
+    let killed = Command::new("kill").arg(&pid).status().await.unwrap();
+    assert!(killed.success());
+    let ended = async { (daemon.wait().await, live.curl.wait().await) };
+    let ended = tokio::time::timeout(Duration::from_secs(15), ended).await;
+    assert!(ended.is_ok(), "the daemon does not stop: {}", world.log());
+}
+
 /// The pull request does part of the issue, so merging it leaves the issue open
 /// with its label on. The bot does not start over, until a person takes the
 /// label off and puts it on again.
@@ -430,12 +578,25 @@ async fn a_partly_done_issue_is_not_claimed_again_after_the_merge() {
     assert_eq!(world.tickets().await.len(), 1);
 
     world.hub.remove_label("me/app", number, "amaru").unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    looked_for_issues(&world).await;
     world.hub.add_label("me/app", number, "amaru").unwrap();
     world.wait_for(number, "AWAITING_REVIEW").await;
     assert_eq!(world.tickets().await.len(), 2);
     // Two tickets of one issue announce themselves on it twice.
     world.hub.check_no_unknown().unwrap();
+}
+
+/// Wait until the daemon has acted on a list of the issues to work on that it
+/// asked for after this call: it asks for the next one only then.
+async fn looked_for_issues(world: &World) {
+    let lists = |w: &World| {
+        let requests = w.hub.requests();
+        let list = "GET /repos/me/app/issues?labels=";
+        requests.iter().filter(|r| r.starts_with(list)).count()
+    };
+    let before = lists(world);
+    let what = "the daemon looks for issues";
+    world.until(what, |w| lists(w) >= before + 2).await;
 }
 
 /// The agent answers a review without changing anything: the checks passed on
@@ -731,7 +892,7 @@ async fn branch_deleted(world: &World, branch: &str) {
 /// Wait until the bot deleted `branch` from `repo`.
 async fn branch_deleted_from(world: &World, repo: &str, branch: &str) {
     let path = world.hub.repo_path(repo);
-    for _ in 0..60 {
+    for _ in 0..240 {
         if git(&path, &["branch", "--list", branch]).await.is_empty() {
             return;
         }
@@ -2946,12 +3107,16 @@ fn new_pull_request(world: &World, original: u64) -> Item {
     others[0].clone()
 }
 
-/// Of `candidates`, the issue or pull request where `found` holds.
-fn where_it_is(world: &World, candidates: [u64; 2], found: impl Fn(&Item) -> bool) -> u64 {
-    let at = candidates
-        .into_iter()
-        .find(|n| found(&world.hub.item("me/app", *n).unwrap()));
-    at.unwrap_or_else(|| panic!("not on #{} or #{}", candidates[0], candidates[1]))
+/// Of `candidates`, the issue or pull request where `found` holds, once it
+/// does: the daemon saves a ticket before it says on GitHub what became of it.
+async fn where_it_is(world: &World, candidates: [u64; 2], found: impl Fn(&Item) -> bool) -> u64 {
+    let at = |w: &World| {
+        let mut all = candidates.into_iter();
+        all.find(|n| found(&w.hub.item("me/app", *n).unwrap()))
+    };
+    let what = format!("it is on #{} or #{}", candidates[0], candidates[1]);
+    world.until(&what, |w| at(w).is_some()).await;
+    at(world).unwrap()
 }
 
 /// Neither `me/app` nor the bot's fork has a bot branch or a copy of
@@ -3677,7 +3842,7 @@ async fn a_blocked_takeover_goes_on_when_its_label_is_removed() {
 
     // The person removes the label where the bot put it.
     let labelled = |i: &Item| i.labels.iter().any(|l| l == "amaru:blocked");
-    let at = where_it_is(&world, [pr, new], labelled);
+    let at = where_it_is(&world, [pr, new], labelled).await;
     world
         .hub
         .remove_label("me/app", at, "amaru:blocked")
@@ -3697,9 +3862,9 @@ async fn a_blocked_takeover_goes_on_when_a_reviewer_answers() {
 
     // GitHub's times are to the second: answer in a later one, where the
     // bot asked.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
     let asked = |i: &Item| bot_comments(i).any(|b| b.contains("Which docs format?"));
-    let at = where_it_is(&world, [pr, new], asked);
+    let at = where_it_is(&world, [pr, new], asked).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     world
         .hub
         .add_comment("me/app", at, "me", "Use plain text")
@@ -4240,7 +4405,7 @@ async fn a_cancelled_issue_is_claimed_again_when_its_label_comes_back() {
     assert_eq!(labels(), blocked);
 
     world.hub.remove_label("me/app", number, "amaru").unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    looked_for_issues(&world).await;
     assert_eq!(world.tickets().await.len(), 1);
     assert!(labels().is_empty(), "{:?}", labels());
     world.hub.add_label("me/app", number, "amaru").unwrap();

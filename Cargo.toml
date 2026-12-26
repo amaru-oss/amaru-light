@@ -18,13 +18,16 @@ async-trait = "0.1.92"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "tower-log"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+# The stream behind `GET /api/live`; already in the tree through axum.
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 nix = { version = "0.32.0", features = ["signal", "process"] }
 # A lock its holder can take again, for store calls inside a transaction
 # (`Store::together`). Already in the tree through cel.
 parking_lot = "0.12"
-# fallible_uint keeps the u64/usize conversions that rusqlite 0.33 put behind a feature.
-rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+# fallible_uint keeps the u64/usize conversions that rusqlite 0.33 put behind a feature;
+# hooks tells which rows changed (src/db/notices.rs).
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint", "hooks"] }
 # The web page, built into web/dist by `make web`; a build without it serves a note.
 rust-embed = { version = "8", features = ["mime-guess"] }
 serde = { version = "1", features = ["derive"] }

@@ -8,6 +8,7 @@ mod accounts;
 mod api;
 mod assets;
 mod browse;
+mod changes;
 mod config;
 mod costs;
 mod cron;
@@ -20,7 +21,12 @@ mod setup;
 mod token;
 mod workflows;
 
-use crate::{lifecycle::Services, live::Live, login::Logins, scheduler::log};
+use crate::{
+    lifecycle::Services,
+    live::Live,
+    login::{Logins, Of},
+    scheduler::log,
+};
 use anyhow::{Context, Result};
 use axum::{
     Router,
@@ -84,12 +90,14 @@ pub fn router(svc: Arc<Services>, token: Option<String>) -> Router {
 
 /// Build the routes, with `token` required by the API when set.
 pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
+    let svc = live.current();
+    let logins = |of| Arc::new(Logins::telling(svc.store.changes(), of));
     let web = Web {
-        svc: live.current(),
         live,
         token,
-        logins: Arc::default(),
-        installs: Arc::default(),
+        logins: logins(Of::SignIns),
+        installs: logins(Of::Installs),
+        svc,
     };
     let api = api::routes()
         .merge(runtimes::routes())
@@ -104,6 +112,7 @@ pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
         .merge(config::routes())
         .merge(setup::routes())
         .merge(costs::routes())
+        .merge(changes::routes())
         .layer(middleware::from_fn_with_state(web.clone(), guard));
     assets::routes().merge(api).with_state(web)
 }
@@ -114,7 +123,8 @@ pub async fn start(
     live: Arc<Live>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<tokio::task::JoinHandle<()>> {
-    let settings = Arc::clone(&live.current().settings);
+    let svc = live.current();
+    let settings = Arc::clone(&svc.settings);
     let listen = settings.daemon.web.listen.clone();
     let addr: SocketAddr = listen.parse().context("invalid web.listen")?;
     let token = token::choose(&settings.state_dir(), &addr, crate::app::env(TOKEN_ENV))?;
@@ -123,10 +133,14 @@ pub async fn start(
         .with_context(|| format!("cannot listen on {addr} (web.listen)"))?;
     log(&format!("web: http://{addr}"));
     let app = live_router(live, token);
+    tokio::spawn(changes::follow_others(Arc::clone(&svc.store), stop.clone()));
     Ok(tokio::spawn(async move {
         let server = axum::serve(listener, app).with_graceful_shutdown(async move {
             // A dropped sender also ends the server.
             let _ = stop.wait_for(|s| *s).await;
+            // The server waits for its open connections, and the pages'
+            // streams end only when told to.
+            svc.store.changes().close();
         });
         if let Err(e) = server.await {
             log(&format!("web: stopped: {e}"));

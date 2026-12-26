@@ -134,7 +134,6 @@ function Monitor({
   const { node, tab } = view
   const onNode = (next: string | undefined) => onView({ node: next })
   const { run, graph, steps, interventions } = detail
-  const live = isActiveRun(run.status)
   const flow = useMemo(() => toFlow(graph, [], steps), [graph, steps])
   const latest = useMemo(() => latestSteps(steps), [steps])
   const names = new Map(graph.nodes.map((n) => [n.id, n.name]))
@@ -164,7 +163,6 @@ function Monitor({
           node={chosen}
           step={latest.get(chosen.id)}
           open={open.find((i) => i.node === chosen.id)}
-          live={live}
           chain={steps.filter(
             (s) =>
               s.outcome?.handover && (s.node === chosen.id || s.outcome.handover.to === chosen.id),

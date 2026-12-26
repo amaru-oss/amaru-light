@@ -155,6 +155,7 @@ impl Scheduler {
         if let Some(errors) = lock(&self.errors).get_mut(&id) {
             errors.rest = None;
         }
+        self.svc().tell_ticket(id);
     }
 
     /// Start a ticket that rests after an error at once when a person said
@@ -237,6 +238,7 @@ impl Scheduler {
                 errors.comments = comments;
             }
         }
+        self.svc().tell_ticket(ticket.id);
         log(&format!(
             "{}: new {by}; trying again now",
             ticket.reference()

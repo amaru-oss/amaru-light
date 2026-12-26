@@ -46,6 +46,11 @@ impl UsageLimit {
     }
 }
 
+/// Whether the web page shows the setting `key`.
+pub(super) fn on_page(key: &str) -> bool {
+    key == POLICY || key == SETUP || key.starts_with(USAGE_LIMIT)
+}
+
 /// Whether the first setup was finished, or skipped.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SetupState {

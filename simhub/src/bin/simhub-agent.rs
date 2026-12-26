@@ -488,6 +488,20 @@ fn emit_start(driver: Driver, session: &str) {
         Driver::Bob => json!({ "type": "message", "role": "assistant", "content": "Working." }),
     };
     println!("{line}");
+    if driver == Driver::Claude {
+        // A tool whose output comes after its call, as in every real turn.
+        let call = json!({ "type": "tool_use", "id": "look", "name": "Bash", "input": { "command": "ls" } });
+        println!(
+            "{}",
+            json!({ "type": "assistant", "message": { "content": [call] } })
+        );
+        let output =
+            json!({ "type": "tool_result", "tool_use_id": "look", "content": "README.md" });
+        println!(
+            "{}",
+            json!({ "type": "user", "message": { "content": [output] } })
+        );
+    }
 }
 
 /// Claude Code's `result` message, with the session's running totals.

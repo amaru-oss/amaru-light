@@ -311,6 +311,7 @@ impl Scheduler {
         for id in ids {
             lock(&self.errors).remove(&id);
             lock(&self.svc().limit_stops).remove(&id);
+            self.svc().tell_ticket(id);
         }
     }
 }

@@ -29,7 +29,7 @@ version. They share drawing code, never state.
   `drawer.tsx`.
 - Monitor: `monitor-page.tsx` (read-only canvas, `toFlow(graph, [],
   steps)`), `step-drawer.tsx`, `run-status.tsx`, `intervention-form.tsx`;
-  polling in `workflow-queries.ts` (`POLL.stream` while a run is active).
+  kept up to date by the `run` and `step` notices (`web/src/lib/api/notices.ts`).
 - Types: `web/src/lib/api/workflow-types.ts`, mirroring
   `src/workflow/model.rs`, `plan.rs`, `records.rs`.
 - Current React Flow docs for any API you have not used here before.
@@ -58,11 +58,12 @@ version. They share drawing code, never state.
    `/api/workflows/validate` is authoritative and gates publishing. Show
    issues on the node/edge and in the list.
 7. **Monitor** — never editable; states come from the latest step run per
-   node (`latestSteps`); poll only while the run is active; the step
+   node (`latestSteps`); change notices keep them live, never a
+   `refetchInterval`; the step
    drawer shows outcome, outputs, artifacts, handover, events, and the
    open intervention form.
 8. **Viewport** — `fitView` on load; keep zoom/pan on data refreshes so
-   polling does not jump the view.
+   an update does not jump the view.
 9. **Accessibility and performance** — `aria-label` on the canvas and
    icon controls; keyboard reachable drawers and lists as an alternative
    to the canvas; memoize `toFlow`/`styleEdges` results (`useMemo`) and

@@ -1,9 +1,10 @@
 use crate::{
+    changes::Notice,
     scheduler::{
         Intake, Scheduler,
-        tests::{comment, kinds, review_feedback, settle, states},
+        tests::{api, comment, kinds, review_feedback, settle, states},
     },
-    testing::Fake,
+    testing::{Fake, told},
     ticket::{State, Ticket},
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -264,4 +265,63 @@ async fn says_why_the_ticket_rests_and_until_when() {
     crate::actions::retry(&fake.svc, id).await.unwrap();
     settle(&scheduler).await;
     assert!(fake.svc.rests(&ticket(&fake)).is_none());
+}
+
+/// What the page shows of the ticket's rest.
+async fn shown(fake: &Fake) -> serde_json::Value {
+    let path = format!("/api/tickets/{}", ticket(fake).id);
+    api(fake, &path).await["waits_after_error"].clone()
+}
+
+/// The page does not poll: it asks again only for what it is told of, and the
+/// rest is not in the ticket's row.
+#[tokio::test]
+async fn tells_the_page_when_a_rest_starts_and_a_person_ends_it() {
+    let fake = Fake::new("").await;
+    let mut reader = fake.svc.store.changes().read(None);
+    let scheduler = at_rest(&fake).await;
+    let id = ticket(&fake).id;
+    let row = Notice::Ticket { id };
+    let events = fake.svc.store.events(id, 0).unwrap();
+    let error = events.iter().find(|e| e.kind == "ERROR").unwrap().id;
+    let all = told(&mut reader).await;
+    let recorded = |n: &Notice| matches!(n, Notice::Events { last, .. } if *last == error);
+    let at = all.iter().position(recorded).unwrap();
+    assert!(all[at..].contains(&row), "{all:?}");
+    assert_eq!(shown(&fake).await["errors"], 1);
+
+    // A person says something.
+    crate::actions::guide(&fake.svc, id, "Try it again", "web")
+        .await
+        .unwrap();
+    told(&mut reader).await;
+    scheduler.hear(&ticket(&fake)).await.unwrap();
+    assert!(told(&mut reader).await.contains(&row));
+    assert!(shown(&fake).await.is_null());
+}
+
+/// Its time is over, or a person asks for a retry.
+#[tokio::test]
+async fn tells_the_page_when_a_rest_is_over() {
+    let fake = Fake::new("").await;
+    let scheduler = at_rest(&fake).await;
+    let id = ticket(&fake).id;
+    let row = Notice::Ticket { id };
+    let mut reader = fake.svc.store.changes().read(None);
+    told(&mut reader).await;
+    scheduler.end_rested(id);
+    assert_eq!(told(&mut reader).await, std::slice::from_ref(&row));
+    assert!(shown(&fake).await.is_null());
+
+    let failed = anyhow::anyhow!("no connection");
+    crate::scheduler::lock(&fake.svc.errors)
+        .entry(id)
+        .or_default()
+        .add(&failed, &crate::db::now(), &[Duration::from_secs(3600); 4]);
+    assert!(!shown(&fake).await.is_null());
+    crate::actions::retry(&fake.svc, id).await.unwrap();
+    told(&mut reader).await;
+    scheduler.drain_retries();
+    assert_eq!(told(&mut reader).await, [row]);
+    assert!(shown(&fake).await.is_null());
 }
