@@ -45,6 +45,13 @@ if [ -f "$dir/stall" ]; then
   echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
   sleep 30
 fi
+# Runs a tool and then hangs, on the prompt that has `hang-on`: once.
+if [ -f "$dir/hang-on" ] && printf '%s' "$prompt" | grep -qF -- "$(cat "$dir/hang-on")"; then
+  rm "$dir/hang-on"
+  echo '{"type":"system","subtype":"init","session_id":"sess-hung"}'
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}}]}}'
+  sleep 30
+fi
 while [ -f "$dir/hold" ]; do sleep 0.1; done
 if [ -f "$dir/lose-session" ]; then case "$*" in *"--resume "*)
   rm "$dir/lose-session"; echo "No conversation found with session ID" >&2; exit 1 ;; esac; fi

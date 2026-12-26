@@ -2288,6 +2288,44 @@ async fn picks_up_where_it_stopped_after_a_crash_during_checks() {
     check_invariants(&world);
 }
 
+/// The daemon dies in the middle of a turn: the next one resumes the session
+/// the agent was in, and says why.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn resumes_the_session_of_a_turn_that_a_crash_cut_off() {
+    let mut world = World::new(&DEFAULT).await;
+    let hung = json!({ "when": "implement", "tool": "Bash", "stall": 20 });
+    world.scenario(&json!({ "turns": [hung, { "when": "implement" }] }));
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    world.start();
+    world
+        .until("the agent runs a tool", |w| w.log().contains("runs Bash"))
+        .await;
+    world.kill().await;
+
+    world.start();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(kinds(&world), ["implement", "implement"]);
+    let turns = world.turns();
+    let told = |turn: &Value| turn["prompt"].to_string().contains("Amaru was restarted");
+    assert_eq!([told(&turns[0]), told(&turns[1])], [false, true]);
+    let args = turns[1]["args"].to_string();
+    assert!(args.contains(r#""--resume","sess-1""#), "{args}");
+    let resumed = json!({ "session": "sess-1" });
+    wait_for_only_event(
+        &world,
+        &ticket["id"],
+        "TURN_RESUMED_AFTER_RESTART",
+        &resumed,
+    )
+    .await;
+    check_invariants(&world);
+}
+
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn opens_one_pull_request_when_github_loses_the_answer() {

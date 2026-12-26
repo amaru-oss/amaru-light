@@ -2257,6 +2257,117 @@ async fn resumes_an_agent_that_ran_out_of_time() {
     assert!(prompts[1].contains("reached its time limit of 2s"));
 }
 
+/// Drive a new ticket until its agent hangs in a tool call on a prompt with
+/// `on`, then drop the job, as a daemon that dies does. The ticket as stored.
+async fn cut_off(fake: &Fake, on: &str) -> Ticket {
+    std::fs::write(fake.dir.path().join("agent/hang-on"), on).unwrap();
+    let ticket = fake.claim(1).await;
+    let id = ticket.id;
+    let tool_runs = async {
+        while fake
+            .svc
+            .store
+            .last_event(id, "AGENT_TOOL")
+            .unwrap()
+            .is_none()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        t = drive(fake, ticket) => panic!("ended in {:?}", t.state),
+        () = tool_runs => {}
+    }
+    fake.svc.store.get(id).unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn a_turn_cut_off_by_a_restart_goes_on_in_its_session() {
+    let fake = Fake::new("").await;
+    let ticket = cut_off(&fake, "").await;
+    assert_eq!(ticket.session_id.as_deref(), Some("sess-hung"));
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let args = std::fs::read_to_string(fake.dir.path().join("agent/args-1")).unwrap();
+    assert!(args.contains("--resume sess-hung"), "{args}");
+    let noted = |p: &String| p.contains("Amaru was restarted while you worked");
+    let prompts = fake.prompts();
+    assert_eq!(prompts.iter().filter(|p| noted(p)).count(), 1);
+    assert!(
+        noted(&prompts[1]),
+        "the turn after the restart, and no other"
+    );
+    assert!(prompts[1].contains("Add a feature"), "with the task");
+}
+
+#[tokio::test]
+async fn a_cut_off_session_that_is_gone_starts_a_new_one_once() {
+    let fake = Fake::new("").await;
+    let ticket = cut_off(&fake, "").await;
+    std::fs::write(fake.dir.path().join("agent/lose-session"), "").unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let lost = fake.svc.store.events_of_kind(ticket.id, "SESSION_LOST");
+    assert_eq!(lost.unwrap().len(), 1);
+    assert_eq!(ticket.session_id.as_deref(), Some("sess-1"));
+}
+
+/// A reviewer's session is its own: the ticket keeps the engineer's.
+#[tokio::test]
+async fn a_review_cut_off_by_a_restart_leaves_the_session_of_the_ticket() {
+    let fake = Fake::with_project("", "review: {self: same_agent}\n").await;
+    let ticket = cut_off(&fake, "Review the changes on branch").await;
+    assert_eq!(ticket.state, State::SelfReview);
+    assert_eq!(ticket.session_id.as_deref(), Some("sess-1"));
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let resumed = fake
+        .svc
+        .store
+        .last_event(ticket.id, "TURN_RESUMED_AFTER_RESTART");
+    assert!(resumed.unwrap().is_none());
+}
+
+/// The engineer is cut off while it answers the self-review. The reviewer has a
+/// turn of its own first after the restart, and the engineer is still told.
+#[tokio::test]
+async fn a_resumed_turn_cut_off_by_a_restart_is_told_after_another_agents_turn() {
+    let fake = Fake::with_project("", "review: {self: same_agent}\n").await;
+    let findings = fake.dir.path().join("agent/findings");
+    std::fs::write(&findings, "").unwrap();
+    let ticket = cut_off(&fake, "A reviewer found these problems").await;
+    assert_eq!(ticket.state, State::SelfReview);
+    std::fs::write(&findings, "").unwrap();
+    let before = fake.prompts().len();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    let told = |p: &String| p.contains("Amaru was restarted");
+    assert!(!told(&prompts[before]), "the reviewer: {}", prompts[before]);
+    assert!(told(&prompts[before + 1]), "{}", prompts[before + 1]);
+}
+
+/// Until the agent runs a tool there is nothing worth resuming, and the turn
+/// may yet be refused for its usage limit.
+#[tokio::test]
+async fn a_session_without_work_is_not_kept_early() {
+    let fake = Fake::new("").await;
+    std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
+    let ticket = fake.claim(1).await;
+    let id = ticket.id;
+    let store = &fake.svc.store;
+    let opened = async {
+        while store.last_event(id, "AGENT_SESSION").unwrap().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        t = drive(&fake, ticket) => panic!("ended in {:?}", t.state),
+        () = opened => {}
+    }
+    assert_eq!(store.get(id).unwrap().unwrap().session_id, None);
+}
+
 #[tokio::test]
 async fn reruns_a_check_before_fixing_it_and_calls_it_flaky() {
     let fake = Fake::new("test -f ../flaky || { touch ../flaky; false; }").await;

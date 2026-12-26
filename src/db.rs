@@ -1318,6 +1318,26 @@ impl Store {
         Ok(parse_events(rows)?.pop())
     }
 
+    /// Whether the last agent turn in `session` has no end on record: the daemon
+    /// stopped in the middle of it. A turn that resumes a session names it with
+    /// its prompt, a new session is on record once the agent names it, and
+    /// `AGENT_TURN` names both when the turn ends. One written before it did
+    /// ends whatever ran.
+    pub fn turn_cut_off(&self, ticket: i64, session: &str) -> Result<bool> {
+        let rows = self.event_rows(
+            "SELECT id, at, kind, payload, run_id, step_id FROM events
+             WHERE ticket_id = ?1 AND kind IN ('AGENT_PROMPT', 'AGENT_SESSION', 'AGENT_TURN')
+               AND (json_extract(payload, '$.session') = ?2
+                    OR json_extract(payload, '$.resumed') = ?2
+                    OR (kind = 'AGENT_TURN' AND json_extract(payload, '$.session') IS NULL))
+             ORDER BY id DESC LIMIT 1",
+            params![ticket, session],
+        )?;
+        Ok(parse_events(rows)?
+            .pop()
+            .is_some_and(|e| e.kind != "AGENT_TURN"))
+    }
+
     /// Every event of `kind` of a ticket, oldest first.
     pub fn events_of_kind(&self, ticket: i64, kind: &str) -> Result<Vec<Event>> {
         let rows = self.event_rows(

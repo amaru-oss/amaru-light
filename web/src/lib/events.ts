@@ -306,6 +306,8 @@ export function describe(e: TicketEvent): EventView {
         'quiet',
         `Moved the pull request from \`${str(p.from)}\` to \`${str(p.to)}\`${p.because ? `: ${str(p.because)}` : ''}`,
       )
+    case 'TURN_RESUMED_AFTER_RESTART':
+      return v('quiet', 'A restart cut the last agent turn off; resuming its session')
     case 'SESSION_LOST':
       return v('quiet', 'The agent session could not be resumed; started a new one')
     case 'LABEL_SKIPPED':

@@ -131,16 +131,17 @@ impl Job<'_> {
     /// Run one turn of the CLI. A login without usage left fails it with
     /// [`UsageLimited`]: before the CLI starts when the limit is known.
     async fn run_agent(
-        &self,
+        &mut self,
         agent_name: &str,
         prompt: &str,
         session: Option<&str>,
+        mode: Session,
     ) -> Result<TurnResult> {
         let resolved = self.allowed(agent_name, session)?;
         self.within_limit(agent_name, &resolved)?;
         let agent = Agent::new(resolved.settings.clone());
         // Boxed: a running process is large, and every step holds this future.
-        let result = Box::pin(self.launch(agent_name, &agent, prompt, session)).await?;
+        let result = Box::pin(self.launch(agent_name, &agent, (prompt, session), mode)).await?;
         self.record_turn(agent_name, &result, session)?;
         if let Some(hit) = result.limited() {
             let worked = result.session_id.clone().filter(|_| result.worked());
@@ -151,11 +152,11 @@ impl Job<'_> {
 
     /// Start the CLI and follow it to its end.
     async fn launch(
-        &self,
+        &mut self,
         agent_name: &str,
         agent: &Agent,
-        prompt: &str,
-        session: Option<&str>,
+        (prompt, session): (&str, Option<&str>),
+        mode: Session,
     ) -> Result<TurnResult> {
         let without = self.withheld();
         let mcp = self.mcp_servers(agent_name, agent, session, &without)?;
@@ -163,8 +164,9 @@ impl Job<'_> {
         let place = self.place(&cwd, without);
         let how = session.map_or_else(|| "new session".to_owned(), |s| format!("session {s}"));
         self.log(&format!("{agent_name} turn started ({how})"));
-        self.record_prompt(prompt);
+        self.record_prompt(prompt, session);
         let mut notice = String::new();
+        let mut open = None;
         agent
             .run(
                 &Turn {
@@ -175,9 +177,30 @@ impl Job<'_> {
                 place,
                 &mut |event| {
                     self.note(agent_name, &mut notice, event);
+                    if mode == Session::Ticket {
+                        self.keep_early(agent_name, &mut open, event);
+                    }
                 },
             )
             .await
+    }
+
+    /// Keep the session of a running turn once the agent runs a tool in it, so
+    /// that a restart of the daemon resumes it. Not before: a turn refused for
+    /// its usage limit opens a session too, and does no work in it. `open` is
+    /// the session the CLI named and that is not kept yet.
+    fn keep_early(&mut self, agent: &str, open: &mut Option<String>, event: &AgentEvent) {
+        match event {
+            AgentEvent::Session(id) => *open = Some(id.clone()),
+            AgentEvent::Tool { .. } => {
+                let Some(session) = open.take() else { return };
+                // The turn goes on, and keeps its session when it ends.
+                if let Err(e) = self.adopt_session(agent, &session) {
+                    self.log(&format!("cannot keep the running session: {e:#}"));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// What this call cost on its own. A CLI that reports the session's
@@ -262,6 +285,7 @@ impl Job<'_> {
         self.event(
             "AGENT_TURN",
             &json!({ "exit": format!("{:?}", result.exit), "error": result.is_error,
+                     "session": result.session_id, "resumed": session,
                      "cost_usd": own.cost_usd,
                      "session_cost_usd": own.session.and_then(|s| s.cost_usd),
                      "turns": result.turns,
@@ -304,15 +328,22 @@ impl Job<'_> {
 
     /// Record the prompt as timeline events. When the prompt has a system
     /// part (role or profile, joined by `\n\n---\n\n`), it goes into a
-    /// separate `SYSTEM_PROMPT` event so the timeline shows both.
-    fn record_prompt(&self, prompt: &str) {
+    /// separate `SYSTEM_PROMPT` event so the timeline shows both. The other one
+    /// names the session the turn resumes (`Store::turn_cut_off`).
+    fn record_prompt(&self, prompt: &str, session: Option<&str>) {
         if let Some(pos) = prompt.rfind("\n\n---\n\n") {
             let system = &prompt[..pos];
             let user = &prompt[pos + 7..];
             self.note_event("SYSTEM_PROMPT", &json!({ "prompt": system }));
-            self.note_event("AGENT_PROMPT", &json!({ "prompt": user }));
+            self.note_event(
+                "AGENT_PROMPT",
+                &json!({ "prompt": user, "session": session }),
+            );
         } else {
-            self.note_event("AGENT_PROMPT", &json!({ "prompt": prompt }));
+            self.note_event(
+                "AGENT_PROMPT",
+                &json!({ "prompt": prompt, "session": session }),
+            );
         }
     }
 
@@ -394,7 +425,7 @@ impl Job<'_> {
     /// resume it: the operator switched the ticket to `agent`, which starts
     /// a new session with the work so far.
     async fn first_try(
-        &self,
+        &mut self,
         agent: &str,
         prompt: &str,
         mode: Session,
@@ -405,7 +436,8 @@ impl Job<'_> {
         };
         let owner = self.session_owner();
         if session.is_none() || owner == agent {
-            let result = self.run_agent(agent, prompt, session.as_deref()).await?;
+            let prompt = self.after_restart(prompt, session.as_deref())?;
+            let result = Box::pin(self.run_agent(agent, &prompt, session.as_deref(), mode)).await?;
             return Ok((result, session));
         }
         self.event(
@@ -414,7 +446,24 @@ impl Job<'_> {
         )?;
         self.log(&format!("switching from {owner} to {agent}"));
         let fresh = self.context_pack(prompt).await?;
-        Ok((self.run_agent(agent, &fresh, None).await?, None))
+        let result = Box::pin(self.run_agent(agent, &fresh, None, mode)).await?;
+        Ok((result, None))
+    }
+
+    /// `prompt`, with a note when it resumes `session` after a turn in it that a
+    /// restart of the daemon cut off. The task stays in it: a review may have
+    /// brought more feedback in the meantime.
+    fn after_restart(&self, prompt: &str, session: Option<&str>) -> Result<String> {
+        let Some(session) = session else {
+            return Ok(prompt.to_owned());
+        };
+        if !self.svc.store.turn_cut_off(self.ticket.id, session)? {
+            return Ok(prompt.to_owned());
+        }
+        self.log("a restart cut the agent's last turn off: resuming its session");
+        self.event("TURN_RESUMED_AFTER_RESTART", &json!({ "session": session }))?;
+        let note = self.svc.prompts.text("interrupted", &[]);
+        Ok(format!("{}\n\n{note}", prompt.trim_end()))
     }
 
     async fn attempt(&mut self, agent: &str, prompt: &str, mode: Session) -> Result<TurnResult> {
@@ -425,7 +474,7 @@ impl Job<'_> {
         if lost_session {
             self.event("SESSION_LOST", &json!({ "stderr": result.stderr }))?;
             let fresh = self.context_pack(prompt).await?;
-            result = self.run_agent(agent, &fresh, None).await?;
+            result = Box::pin(self.run_agent(agent, &fresh, None, mode)).await?;
             self.signed_in(agent, &result).await?;
         }
         if mode == Session::Ticket {
@@ -444,6 +493,14 @@ impl Job<'_> {
 
     /// Make `session` of `agent` the ticket's, for its next turn to resume.
     pub(super) fn keep_session(&mut self, agent: &str, session: &str) -> Result<()> {
+        // The session has what was in the prompt.
+        self.delivered.clear();
+        self.adopt_session(agent, session)
+    }
+
+    /// As [`Self::keep_session`], while the turn may still lose the session: the
+    /// guidance in its prompt is not settled yet.
+    fn adopt_session(&mut self, agent: &str, session: &str) -> Result<()> {
         let fresh = self.ticket.session_id.as_deref() != Some(session)
             || self.ticket.session_agent.as_deref() != Some(agent)
             || self.ticket.session_pin.is_none();
@@ -452,8 +509,6 @@ impl Job<'_> {
         }
         self.ticket.session_id = Some(session.to_owned());
         self.ticket.session_agent = Some(agent.to_owned());
-        // The session has what was in the prompt.
-        self.delivered.clear();
         self.save()
     }
 
@@ -476,7 +531,8 @@ impl Job<'_> {
                 &json!({ "timeout": limit, "round": resumes }),
             )?;
             let prompt = self.svc.prompts.render("timeout", &[("timeout", &limit)]);
-            result = self.run_agent(agent, &prompt, Some(&session)).await?;
+            result =
+                Box::pin(self.run_agent(agent, &prompt, Some(&session), Session::Ticket)).await?;
             self.signed_in(agent, &result).await?;
         }
         Ok(result)
@@ -651,7 +707,7 @@ impl Job<'_> {
                 .svc
                 .prompts
                 .render("missing_result", &[("error", &format!("{error:#}"))]);
-            let retry = self.run_agent(agent, &ask, session.as_deref()).await?;
+            let retry = Box::pin(self.run_agent(agent, &ask, session.as_deref(), mode)).await?;
             self.signed_in(agent, &retry).await?;
             match read(&worktree) {
                 Ok(report) => return Ok(report),
