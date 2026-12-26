@@ -110,7 +110,9 @@ export function staleAfter(notice: Notice): Stale[] {
         under(notice.id === undefined ? keys.cronLogsAll : keys.cronLogs(notice.id)),
       ]
     case 'config':
-      return notice.what === 'workflows' ? [under(wfKeys.all)] : SETTINGS
+      if (notice.what === 'workflows') return [under(wfKeys.all)]
+      // Also told when someone signed in or out.
+      return notice.what === 'accounts' ? [...SETTINGS, under(keys.accountStatuses)] : SETTINGS
     case 'sign_in':
       return [only(keys.login(notice.account))]
     case 'install':
@@ -128,12 +130,16 @@ export function staleAfter(notice: Notice): Stale[] {
 /** Queries that only run when asked: they run tools or walk the disk. */
 const onDemand = (query: Query) => query.meta?.onDemand === true
 
-/** Ask again for all the page shows, while no notices come. The runtimes are
- *  left out: each answer runs every agent CLI to know its version. */
+/** Asking for these can run an agent CLI: the runtimes, each time, for their
+ *  versions, and an account, while the daemon has no answer about it. */
+const RUNS_CLIS: unknown[] = [keys.runtimes[0], keys.accountStatuses[0]]
+
+/** Ask again for all the page shows, while no notices come, but not for what
+ *  runs the agent CLIs. */
 export function pollAll(client: QueryClient) {
   rereadRecentEvents(client)
   void client.invalidateQueries({
-    predicate: (query) => !onDemand(query) && query.queryKey[0] !== keys.runtimes[0],
+    predicate: (query) => !onDemand(query) && !RUNS_CLIS.includes(query.queryKey[0]),
   })
 }
 

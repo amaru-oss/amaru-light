@@ -21,7 +21,7 @@ import { Switch } from '@/components/ui/switch'
 import { AgentSelect } from '@/features/agent-select'
 import { Field } from '@/features/agents/field'
 import { secretsQuery } from '@/lib/api/config-queries'
-import { accountsQuery } from '@/lib/api/queries'
+import { accountsQuery, useAccountStatuses } from '@/lib/api/queries'
 import type {
   AgentOption,
   PrReviewSettings,
@@ -30,7 +30,7 @@ import type {
   SelfReview,
   TicketsWork,
 } from '@/lib/api/types'
-import { accountRefusal, reviewerOptions, scopeLabel } from '@/lib/agents'
+import { accountRefusal, identityLine, reviewerOptions, scopeLabel } from '@/lib/agents'
 import { noPrReview, reviewFooters, withSource, type Source } from '@/lib/project-settings'
 import { optionLabel } from '@/lib/agents'
 import { items } from '@/lib/setup'
@@ -1060,6 +1060,7 @@ export function AccountsFields({
   limit,
 }: FieldsProps & { limit: Limit }) {
   const accounts = useQuery(accountsQuery)
+  const statuses = useAccountStatuses()
   const scope = { repo: p.repo, ownAccountsOnly: p.own_accounts_only }
   const list = (accounts.data ?? []).filter((a) => !a.error)
   return (
@@ -1087,18 +1088,20 @@ export function AccountsFields({
             const projects = chosen ? [...saved, p.repo] : saved
             const why = accountRefusal(projects, scope)
             const limited = projects.length > 0
+            const who = identityLine(statuses[a.id])
             return (
               <li
                 key={a.id}
-                className={`flex items-center gap-3 px-3 py-2.5 not-first:border-t ${why ? 'opacity-60' : ''}`}
+                className={`flex flex-wrap items-center gap-3 px-3 py-2.5 not-first:border-t sm:flex-nowrap ${why ? 'opacity-60' : ''}`}
               >
                 {why ? (
                   <Ban aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                 ) : (
                   <CircleCheck aria-hidden className="size-4 shrink-0 text-success" />
                 )}
-                <div className="flex min-w-0 flex-1 flex-col">
+                <div className="flex min-w-0 flex-1 basis-3/4 flex-col sm:basis-0">
                   <span className="truncate text-control">{a.name}</span>
+                  {who ? <span className="text-label font-normal wrap-anywhere">{who}</span> : null}
                   <span className="truncate text-label text-muted-foreground">{a.runtime}</span>
                 </div>
                 <Badge tone={limited && !why ? 'success' : 'neutral'}>

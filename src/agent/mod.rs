@@ -13,7 +13,7 @@ pub mod mcp;
 mod opencode;
 mod read_only;
 
-pub use cli::{Cli, Instructions};
+pub use cli::{Cli, Identity, IdentitySource, Instructions};
 pub use limit::Limit;
 pub use read_only::{ReadOnly, Refusal, refused};
 

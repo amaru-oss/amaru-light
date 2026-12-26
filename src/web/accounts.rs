@@ -11,12 +11,13 @@ use super::{
 };
 use crate::{
     agents::{Account, AccountSpec, DEFAULT_ACCOUNT_PREFIX, MAX_NAME, account_dir},
+    lifecycle::{default_account, login_of},
     login::{self, LoginStatus, LoginView},
     settings::AgentSettings,
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post, put},
 };
@@ -285,7 +286,9 @@ async fn remove(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Val
     Ok(Json(json!({ "deleted": id })))
 }
 
+/// Delete a stored account's directory, and forget who was signed in there.
 fn forget_dir(web: &Web, id: &str) -> Result<(), ApiError> {
+    web.svc.sign_ins.forget_account(id);
     let dir = account_dir(&web.svc.settings.state_dir(), id).map_err(|e| ApiError::rejected(&e))?;
     match std::fs::remove_dir_all(&dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(ApiError::new(
@@ -296,18 +299,58 @@ fn forget_dir(web: &Web, id: &str) -> Result<(), ApiError> {
     }
 }
 
-async fn status(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<LoginStatus> {
+#[derive(Debug, Deserialize)]
+struct StatusQuery {
+    /// Ask the CLI again, whatever it said before.
+    #[serde(default)]
+    refresh: bool,
+}
+
+/// Whether an account is signed in and as whom: the last answer, or a new one
+/// when there is none.
+async fn status(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    Query(query): Query<StatusQuery>,
+) -> ApiResult<LoginStatus> {
     let (_, a, _) = resolve(&web, &id)?;
     if !crate::install::installed(&a) {
-        return Ok(Json(LoginStatus {
-            signed_in: None,
-            detail: format!(
-                "{} is not installed: install it on the Runtimes tab",
-                a.command
-            ),
-        }));
+        return Ok(Json(LoginStatus::unknown(format!(
+            "{} is not installed: install it on the Runtimes tab",
+            a.command
+        ))));
     }
-    Ok(Json(login::status(&a).await))
+    let kept = web.svc.sign_ins.account(&login_of(&id, &a));
+    match kept.filter(|_| !query.refresh) {
+        Some(kept) => Ok(Json(kept)),
+        None => Ok(Json(check(&web, &id, &a).await)),
+    }
+}
+
+/// Ask the CLI, and keep what it says. An answer it could not give is not
+/// kept, nor one from the middle of a sign-in, which is about to change.
+async fn check(web: &Web, id: &str, a: &AgentSettings) -> LoginStatus {
+    let sign_ins = &web.svc.sign_ins;
+    let login = login_of(id, a);
+    let signing_in = signing_in(web, id, &login);
+    let number = sign_ins.start_check();
+    let found = login::account_status(a).await;
+    if found.signed_in.is_some() && !signing_in {
+        sign_ins.keep_account(&login, number, found.clone());
+    }
+    found
+}
+
+/// Whether a sign-in runs for account `id`, or for a runtime's own account on
+/// the same `login`.
+fn signing_in(web: &Web, id: &str, login: &str) -> bool {
+    let running = |id: &str| web.logins.get(id).is_some_and(|l| l.running);
+    let agents = &web.svc.settings.daemon.agents;
+    running(id)
+        || agents.iter().any(|(runtime, a)| {
+            let other = default_account(runtime);
+            login_of(&other, a) == login && running(&other)
+        })
 }
 
 async fn progress(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<LoginView> {
@@ -339,6 +382,7 @@ async fn start(
         .start(&id, &a, key.as_deref())
         .await
         .map_err(|e| ApiError::rejected(&e))?;
+    web.svc.sign_ins.forget_account(&login_of(&id, &a));
     Ok(Json(view))
 }
 
@@ -387,8 +431,11 @@ async fn logout(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Log
         forget_dir(&web, &id)?;
     } else {
         run_logout(&a, &args).await?;
+        web.svc.sign_ins.forget_account(&login_of(&id, &a));
     }
-    Ok(Json(login::status(&a).await))
+    let found = check(&web, &id, &a).await;
+    web.svc.tell_sign_ins();
+    Ok(Json(found))
 }
 
 async fn run_logout(a: &AgentSettings, args: &[String]) -> Result<(), ApiError> {

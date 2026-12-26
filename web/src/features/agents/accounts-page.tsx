@@ -5,14 +5,16 @@ import { Callout, EmptyState, ErrorState } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { accountsQuery, runtimesQuery } from '@/lib/api/queries'
+import { accountsQuery, runtimesQuery, useAccountStatuses } from '@/lib/api/queries'
 import type { Account } from '@/lib/api/types'
+import { sharedSignIns, signedInAs } from '@/lib/agents'
 import { AccountWizard } from './account-wizard'
 import { AccountRow } from './account-row'
 
 export function AccountsPage() {
   const accounts = useQuery(accountsQuery)
   const runtimes = useQuery(runtimesQuery)
+  const statuses = useAccountStatuses()
   const [open, setOpen] = useState(false)
   if (accounts.isPending || runtimes.isPending) {
     return (
@@ -59,6 +61,18 @@ export function AccountsPage() {
           </EmptyState>
         </Card>
       ) : null}
+      {sharedSignIns(usable, statuses).map((list) => (
+        <Callout
+          key={list.map((a) => a.id).join()}
+          tone="warning"
+          title={`Signed in as the same person: ${list.map((a) => a.name).join(', ')}`}
+        >
+          These accounts are all {signedInAs(statuses[list[0]?.id ?? ''])}. They{' '}
+          {/* Without an organization they may be in two of one person's. */}
+          {statuses[list[0]?.id ?? '']?.organization ? 'share' : 'probably share'} one usage limit,
+          so switching between them does not help when it is reached.
+        </Callout>
+      ))}
       {[...groups].map(([label, list]) => (
         <section key={label} className="flex flex-col gap-2" aria-label={label}>
           <h2 className="text-label text-muted-foreground">{label}</h2>

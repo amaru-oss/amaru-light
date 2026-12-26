@@ -7,6 +7,7 @@
 use super::Services;
 use crate::{
     agents::{AgentKey, DEFAULT_ACCOUNT_PREFIX, Profile, Role, account_dir},
+    login::without_emails,
     settings::{AgentSettings, ProjectSettings},
     ticket::SessionPin,
 };
@@ -30,17 +31,22 @@ pub fn default_account(runtime: &str) -> String {
     format!("{DEFAULT_ACCOUNT_PREFIX}{runtime}")
 }
 
+/// The login the CLI uses for `account`, which a usage limit and the kept
+/// status belong to: the stored account, or the place that runtimes without
+/// one keep their sign-in in, which `claude` and `claude-opus` can share.
+pub fn login_of(account: &str, settings: &AgentSettings) -> String {
+    if account.starts_with(DEFAULT_ACCOUNT_PREFIX)
+        && let Some(shared) = crate::login::shared_login(settings)
+    {
+        return shared;
+    }
+    account.to_owned()
+}
+
 impl Resolved {
-    /// The login the CLI uses, which a usage limit belongs to: the stored
-    /// account, or the place that runtimes without one keep their sign-in
-    /// in, which `claude` and `claude-opus` can share.
+    /// The login the CLI uses ([`login_of`]).
     pub fn login(&self) -> String {
-        if self.account.starts_with(DEFAULT_ACCOUNT_PREFIX)
-            && let Some(shared) = crate::login::shared_login(&self.settings)
-        {
-            return shared;
-        }
-        self.account.clone()
+        login_of(&self.account, &self.settings)
     }
 
     /// Where a session started with these settings lives.
@@ -138,7 +144,7 @@ impl Services {
         if account.driver != settings.driver {
             bail!(
                 "account {} signs in to {:?}, not to this runtime",
-                account.name,
+                without_emails(&account.name),
                 account.driver
             );
         }
@@ -171,7 +177,8 @@ impl Services {
         if ok {
             return Ok(None);
         }
-        let name = self.account_name(account)?;
+        // The reason goes to an event, the log and the issue.
+        let name = without_emails(&self.account_name(account)?);
         Ok(Some(if allowed.is_empty() {
             format!(
                 "{} takes only accounts limited to it, and {name} is open to any project",
@@ -195,7 +202,8 @@ impl Services {
         }
     }
 
-    /// What the page calls an account.
+    /// What the page calls an account. The name can be an email address: take
+    /// it out with [`without_emails`] for anything but the page.
     pub(super) fn account_name(&self, id: &str) -> Result<String> {
         if let Some(runtime) = id.strip_prefix(DEFAULT_ACCOUNT_PREFIX) {
             return Ok(format!("{runtime} (default sign-in)"));
