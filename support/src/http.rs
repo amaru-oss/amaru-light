@@ -5,7 +5,7 @@
 //! server; [`Curl`] is the one client. The whole request goes to curl's
 //! stdin, so no token, header or URL shows up in the process list.
 
-use crate::process::{self, Exit, Spec};
+use crate::process::{self, Exit, Spec, Unreachable, says_no_connection};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use std::{fmt, time::Duration};
@@ -101,8 +101,9 @@ impl Response {
     }
 }
 
-/// Sends HTTP requests. An error means that no answer came; a status such
-/// as 404 is an answer.
+/// Sends HTTP requests. An error means that no answer came, an
+/// [`Unreachable`] one that there was no connection; a status such as 404 is
+/// an answer.
 #[async_trait]
 pub trait HttpClient: Send + Sync + fmt::Debug {
     async fn send(&self, request: &Request) -> Result<Response>;
@@ -190,10 +191,17 @@ impl HttpClient for Curl {
         })
         .await?;
         if output.exit == Exit::TimedOut {
-            bail!("no answer within {}s", request.timeout.as_secs());
+            // Not told apart from one slow request, as `gh` is: the scheduler
+            // only asks GitHub whether it is there, not this server.
+            let limit = request.timeout.as_secs();
+            return Err(Unreachable(format!("no answer within {limit}s")).into());
         }
         if !output.success() {
-            bail!("{}", failure(&output));
+            let why = failure(&output);
+            if says_no_connection(&why) {
+                return Err(Unreachable(why).into());
+            }
+            bail!("{why}");
         }
         Response::new(&output.stderr, body)
     }

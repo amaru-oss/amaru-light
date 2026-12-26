@@ -1,7 +1,7 @@
 //! The rest a ticket takes after an error, and what a person says that ends it
 //! early.
 
-use super::{Scheduler, lock, log, maintain};
+use super::{OFFLINE_GROWTH, Scheduler, lock, log, maintain};
 use crate::{
     db::CommentCursor,
     lifecycle::{Services, new_reviews},
@@ -18,7 +18,10 @@ use std::{
 /// The errors in a row of one ticket, and when it may run again.
 #[derive(Clone, Debug, Default)]
 pub struct Errors {
+    /// Those that count towards blocking the ticket.
     count: u32,
+    /// Those from no connection since the last one that counted.
+    offline: u32,
     rest: Option<Rest>,
     /// When the first try that failed began: guidance and comments from before
     /// it are no reason to try again.
@@ -38,6 +41,8 @@ struct Rest {
     until: String,
     /// The error before it.
     error: String,
+    /// Whether that one came from no connection.
+    offline: bool,
 }
 
 /// Why a ticket rests, for its page.
@@ -47,10 +52,23 @@ pub struct Resting {
     errors: u32,
     /// The last one.
     error: String,
+    /// Whether that one came from no connection, which `errors` leaves out.
+    offline: bool,
     /// When the ticket is tried again.
     until: String,
     /// Whether what a reviewer says ends the rest.
     hears_reviewers: bool,
+}
+
+impl Rest {
+    fn new(error: &anyhow::Error, pause: Duration, offline: bool) -> Self {
+        Self {
+            retry_at: Instant::now() + pause,
+            until: (chrono::Utc::now() + pause).to_rfc3339(),
+            error: format!("{error:#}"),
+            offline,
+        }
+    }
 }
 
 impl Errors {
@@ -63,19 +81,38 @@ impl Errors {
         began: &str,
         pauses: &[Duration],
     ) -> (u32, Option<Duration>) {
+        self.began(began);
+        let index = usize::try_from(self.count).unwrap_or(usize::MAX);
+        self.count += 1;
+        self.offline = 0;
+        let pause = pauses.get(index).copied();
+        self.rest = pause.map(|pause| Rest::new(error, pause, false));
+        (self.count, pause)
+    }
+
+    /// Rest after an error from no connection, of a try that began at `began`:
+    /// for `first` after the first in a row, then for twice as long each time, up
+    /// to `OFFLINE_GROWTH` times `first`. How many there were in a row, and the
+    /// pause.
+    pub(super) fn add_offline(
+        &mut self,
+        error: &anyhow::Error,
+        began: &str,
+        first: Duration,
+    ) -> (u32, Duration) {
+        self.began(began);
+        let pause = first * 2_u32.saturating_pow(self.offline).min(OFFLINE_GROWTH);
+        self.offline = self.offline.saturating_add(1);
+        self.rest = Some(Rest::new(error, pause, true));
+        (self.offline, pause)
+    }
+
+    /// A try that began at `began` failed: the first one says since when.
+    fn began(&mut self, began: &str) {
         if self.since.is_empty() {
             began.clone_into(&mut self.since);
             began.clone_into(&mut self.comments.at);
         }
-        let index = usize::try_from(self.count).unwrap_or(usize::MAX);
-        self.count += 1;
-        let pause = pauses.get(index).copied();
-        self.rest = pause.map(|pause| Rest {
-            retry_at: Instant::now() + pause,
-            until: (chrono::Utc::now() + pause).to_rfc3339(),
-            error: format!("{error:#}"),
-        });
-        (self.count, pause)
     }
 
     fn rested(&self) -> bool {
@@ -96,6 +133,7 @@ impl Services {
         Some(Resting {
             errors: errors.count,
             error: rest.error.clone(),
+            offline: rest.offline,
             until: rest.until.clone(),
             hears_reviewers: self.hears_reviewers(ticket),
         })
@@ -232,6 +270,7 @@ impl Scheduler {
         let by = heard.what;
         if let Some(errors) = lock(&self.errors).get_mut(&ticket.id) {
             errors.count = 0;
+            errors.offline = 0;
             errors.rest = None;
             errors.heard.extend(heard.ids);
             if let Some(comments) = heard.comments {

@@ -268,6 +268,10 @@ export function describe(e: TicketEvent): EventView {
         fold: str(p.output).split('\n').length > 12,
       })
     case 'ERROR':
+      if (p.offline)
+        return v('quiet', 'No connection; the ticket goes on by itself once it is back', {
+          detail: str(p.error),
+        })
       return v('bad', `Error${p.count ? ` (${str(p.count)} in a row)` : ''}`, {
         detail: str(p.error),
       })
@@ -334,6 +338,7 @@ export function describe(e: TicketEvent): EventView {
     case 'SESSION_LOST':
       return v('quiet', 'The agent session could not be resumed; started a new one')
     case 'LABEL_SKIPPED':
+      if (p.offline) return v('quiet', `Could not add the ${str(p.label)} label: no connection`)
       return v('quiet', `Could not add the ${str(p.label)} label; going on without it`)
     case 'REACTION_SKIPPED':
       return v('quiet', `Could not react to ${str(p.feedback)}; going on without it`)
