@@ -224,12 +224,10 @@ async fn an_applied_agent_is_the_one_new_tickets_get() {
     let same = [document(dir.path(), &text).unwrap()];
     let applied = apply(&fake.svc, &same, false).unwrap();
     assert!(applied.changes.is_empty(), "{applied:?}");
-    let [warning] = applied.warnings.as_slice() else {
-        panic!("{applied:?}");
-    };
+    assert_eq!(applied.warnings.len(), 1, "{applied:?}");
     assert!(
-        warning.starts_with("project me/web: new tickets get other"),
-        "{warning}"
+        applied.warnings[0].starts_with("project me/web: new tickets get other"),
+        "{applied:?}"
     );
     assert_eq!(store.chosen_agent(&scope).unwrap().unwrap(), "other");
 
