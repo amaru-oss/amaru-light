@@ -56,6 +56,8 @@ impl Scheduler {
         // probe is happy, so the raw `found.ready` would reverse the sign-out.
         let ready = self.svc().sign_ins.ready(name);
         if changed {
+            // The page must not keep showing the account as it was.
+            self.svc().sign_ins.forget_account(&resolved.account);
             if ready {
                 log(&format!(
                     "agent {name} is signed in; taking work for it again"
