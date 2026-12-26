@@ -1,4 +1,4 @@
-import type { AdoptMode } from '@/lib/api/types'
+import type { AdoptMode, AwaitedPr, Ticket } from '@/lib/api/types'
 
 /** Derived state for the claim dialog's adoption-mode selector. */
 
@@ -27,6 +27,27 @@ export function adoptChoice(ref: {
 }): AdoptChoice {
   const adopts = ref.isPr || ref.hasExistingPr
   return { show: adopts && !ref.own, implicitBabysit: adopts && ref.own }
+}
+
+/** Whose pull request a ticket asks about, and whether babysit is possible. */
+export function babysitText(pr: AwaitedPr): string {
+  const owner = pr.author ? `${pr.author} opened it` : 'It is open'
+  const from = pr.head_repo ? ` from ${pr.head_repo}` : ''
+  if (pr.babysit === 'closed') return `${owner}${from}. It is closed, so only takeover is possible.`
+  if (pr.babysit === 'possible') return `${owner}${from}. Amaru can push to its branch.`
+  const why =
+    pr.babysit === 'no_access'
+      ? 'Amaru cannot push to its branch'
+      : 'Amaru cannot push to its branch, and it does not allow edits by maintainers'
+  return `${owner}${from}. ${why}, so only takeover is possible.`
+}
+
+/** Whether a ticket has nothing left to choose, because the pull request it
+ *  asked about is closed. An adopted ticket that opened its own pull request
+ *  still has: it asks again until it has a mode. */
+export function nothingToChoose(t: Pick<Ticket, 'data'>, pr: AwaitedPr | undefined): boolean {
+  const tookOver = t.data.goal === 'implement' && t.data.supersedes != null
+  return pr?.babysit === 'closed' && !tookOver
 }
 
 /** What the claim dialog's reference allows. */

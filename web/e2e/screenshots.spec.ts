@@ -12,6 +12,8 @@ const SCREENS: Screen[] = [
   { name: 'ticket', path: '/#/tickets/1' },
   // Blocked until a workflow approval is answered on the page.
   { name: 'ticket-approval', path: '/#/tickets/6' },
+  // Blocked until a person chooses babysit or takeover.
+  { name: 'ticket-awaiting-mode', path: '/#/tickets/9' },
   { name: 'ticket-feedback', path: '/#/tickets/7', setup: findCutFeedback },
   { name: 'ticket-waiting-for-slot', path: '/#/tickets/8' },
   { name: 'projects', path: '/#/projects' },

@@ -1,6 +1,7 @@
 import { describe as group, expect, it } from 'vitest'
 import type { StateInfo, Ticket } from './api/types'
 import {
+  awaitedMode,
   canPublish,
   canUnblock,
   guideDelivery,
@@ -124,6 +125,19 @@ group('a ticket that waits for an answer on the page', () => {
     expect(guideHint(ticket(waiting))).not.toContain('next poll')
     expect(guideDelivery(ticket({ state: 'BLOCKED' }))).toContain('next poll')
     expect(guideDelivery(ticket({ state: 'AWAITING_REVIEW' }))).toContain('next poll')
+  })
+})
+
+group('awaitedMode', () => {
+  const data = { goal: 'implement', awaiting_mode: 50 } as const
+  it('takes the place of Unblock while the ticket is blocked', () => {
+    expect(awaitedMode(ticket({ state: 'BLOCKED', data }))).toBe(50)
+    expect(canUnblock(ticket({ state: 'BLOCKED', data }))).toBe(false)
+    expect(guideHint(ticket({ state: 'BLOCKED', data }))).toContain('babysit or takeover')
+    expect(guideDelivery(ticket({ state: 'BLOCKED', data }))).toContain('babysit or takeover')
+    expect(awaitedMode(ticket({ state: 'QUEUED', data }))).toBeNull()
+    expect(awaitedMode(ticket({ state: 'BLOCKED' }))).toBeNull()
+    expect(awaitedMode(ticket({ state: 'BLOCKED', data: { goal: 'review' } }))).toBeNull()
   })
 })
 

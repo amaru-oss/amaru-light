@@ -16,7 +16,6 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { toast } from '@/components/ui/toast'
 import { errorText } from '@/components/app/page'
 import { infoQuery, resolveRef, useClaim } from '@/lib/api/queries'
@@ -25,6 +24,7 @@ import type { AdoptMode, ResolvedRef } from '@/lib/api/types'
 import { canAnalyze, canReview, claimChoice, claimModes } from '@/lib/claim'
 import { stateLabel } from '@/lib/tickets'
 import { AgentSelect } from '../agent-select'
+import { AdoptModeField } from './adopt-mode-field'
 
 /** Minimum length before we try to resolve the reference. */
 const MIN_REF_LENGTH = 5
@@ -99,10 +99,15 @@ export function ClaimDialog({
   const isPr = resolved?.kind === 'pull_request'
   const isExternal = isPr && resolved.external
   const hasExistingPr = !isPr && (resolved?.existing_prs?.length ?? 0) > 0
-  // Babysit pushes to the pull request's own branch, so it needs access there.
-  const canBabysit = isPr ? resolved.maintainer_can_modify || !isExternal : !!resolved?.can_adopt
   // A ticket that waits for a person to choose a mode takes the choice here.
   const awaitingMode = resolved?.existing_ticket?.awaiting_mode
+  // Babysit pushes to the pull request's own branch, so it needs access there.
+  const awaitedPr = resolved?.existing_ticket?.awaited_pr
+  const canBabysit = awaitedPr
+    ? awaitedPr.babysit === 'possible'
+    : isPr
+      ? resolved.maintainer_can_modify || !isExternal
+      : !!resolved?.can_adopt
   const claimContext = {
     isPr,
     hasExistingPr,
@@ -420,33 +425,11 @@ export function ClaimDialog({
           {showAdoptMode ? (
             <form.Field name="adopt_mode">
               {(field) => (
-                <div className="flex flex-col gap-1.5">
-                  <Label>Adoption mode</Label>
-                  <ToggleGroup
-                    type="single"
-                    value={field.state.value}
-                    onValueChange={(v) => field.handleChange((v || '') as '' | AdoptMode)}
-                    className="grid grid-cols-2"
-                  >
-                    <ToggleGroupItem value="takeover" className="flex flex-col items-start py-2">
-                      <span className="font-medium">Takeover</span>
-                      <span className="text-label font-normal text-muted-foreground">
-                        New PR on a bot-owned branch
-                      </span>
-                    </ToggleGroupItem>
-                    <ToggleGroupItem
-                      value="babysit"
-                      disabled={!canBabysit}
-                      className="flex flex-col items-start py-2"
-                    >
-                      <span className="font-medium">Babysit</span>
-                      <span className="text-label font-normal text-muted-foreground">
-                        Push to the PR&apos;s branch
-                        {!canBabysit && ' (no access)'}
-                      </span>
-                    </ToggleGroupItem>
-                  </ToggleGroup>
-                </div>
+                <AdoptModeField
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  canBabysit={canBabysit}
+                />
               )}
             </form.Field>
           ) : null}

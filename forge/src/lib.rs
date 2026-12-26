@@ -318,6 +318,34 @@ pub struct ExistingTicket {
     /// takeover for: claiming with a mode settles it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub awaiting_mode: Option<u64>,
+    /// What decides that choice about the pull request; missing when it could
+    /// not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awaited_pr: Option<AwaitedPr>,
+}
+
+/// The pull request a ticket asks babysit or takeover for.
+#[derive(Clone, Debug, Serialize)]
+pub struct AwaitedPr {
+    pub number: u64,
+    pub url: String,
+    pub author: String,
+    /// Where its branch is.
+    pub head_repo: String,
+    pub babysit: Babysit,
+}
+
+/// Whether the daemon can push to a pull request's branch, as babysit does.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Babysit {
+    Possible,
+    /// It has no access, and the pull request allows no maintainer edits.
+    NoEdits,
+    /// It has no access, and maintainer edits are not what is missing.
+    NoAccess,
+    /// The pull request is closed.
+    Closed,
 }
 
 #[async_trait]

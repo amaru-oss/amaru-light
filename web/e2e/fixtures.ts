@@ -395,6 +395,14 @@ const tickets: Ticket[] = [
   ticket(8, 'PREPARING', 'Cache the rendered previews', 12, {
     waits_for_slot: { position: 2, waiting: 5 },
   }),
+  // It found a pull request on its issue: babysit or takeover, not Unblock.
+  ticket(9, 'BLOCKED', 'Speed up the full-text search', 15, {
+    reason: `PR #253 addresses this issue — choose babysit or takeover on the web page, or with \`amaru claim ${REPO}#109 --babysit\` / \`--takeover\`. Babysit pushes to its branch; takeover continues it in a new pull request`,
+    blocked_from: 'PREPARING',
+    blocked_at: at(15),
+    branch: null,
+    data: { goal: 'implement', awaiting_mode: 253 },
+  }),
 ]
 
 const counts: TicketCounts = {
@@ -403,7 +411,7 @@ const counts: TicketCounts = {
     IMPLEMENTING: 1,
     ADDRESSING_REVIEW: 1,
     AWAITING_REVIEW: 1,
-    BLOCKED: 2,
+    BLOCKED: 3,
     QUEUED: 1,
     DONE: 1,
   },
@@ -763,6 +771,29 @@ const resolveResponses: Record<string, ResolvedRef> = {
     can_adopt: true,
     external: true,
     existing_ticket: { id: 7, state: 'BLOCKED', awaiting_mode: 251 },
+  },
+  // Ticket 9 found this one, whose author forbids maintainer edits.
+  [`${REPO}#109`]: {
+    repo: REPO,
+    name: `${REPO}#109`,
+    kind: 'issue',
+    title: 'Speed up the full-text search',
+    author: 'octocat',
+    open: true,
+    existing_prs: [253],
+    external: true,
+    existing_ticket: {
+      id: 9,
+      state: 'BLOCKED',
+      awaiting_mode: 253,
+      awaited_pr: {
+        number: 253,
+        url: `https://github.com/${REPO}/pull/253`,
+        author: 'contributor',
+        head_repo: 'contributor/widgets',
+        babysit: 'no_edits',
+      },
+    },
   },
   // An external pull request whose author forbids maintainer edits: takeover only.
   [`${REPO}#260`]: {

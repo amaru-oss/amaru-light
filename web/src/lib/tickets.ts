@@ -116,8 +116,15 @@ export function canSkipChecks(
 }
 
 /** Unblocking does not answer a workflow approval or required form. */
-export function canUnblock(t: Pick<Ticket, 'state' | 'answer_on_page'>): boolean {
-  return t.state === 'BLOCKED' && !t.answer_on_page
+export function canUnblock(t: Pick<Ticket, 'state' | 'answer_on_page' | 'data'>): boolean {
+  return t.state === 'BLOCKED' && !t.answer_on_page && awaitedMode(t) === null
+}
+
+/** The pull request a blocked ticket waits for a person to choose babysit or
+ *  takeover for: going on without a mode only asks again. */
+export function awaitedMode(t: Pick<Ticket, 'state' | 'data'>): number | null {
+  if (t.state !== 'BLOCKED' || t.data.goal !== 'implement') return null
+  return t.data.awaiting_mode ?? null
 }
 
 /** Whether retrying makes sense: cancelled, or active but not running. */
@@ -143,12 +150,13 @@ function isRetryableActive(state: TicketState): boolean {
 
 /** What happens to guidance sent now, by the ticket's state. */
 export function guideHint(
-  t: Pick<Ticket, 'state' | 'goal' | 'pr_number' | 'answer_on_page'>,
+  t: Pick<Ticket, 'state' | 'goal' | 'pr_number' | 'answer_on_page' | 'data'>,
 ): string {
   if (t.goal === 'review') return reviewGuideHint(t.state)
   switch (t.state) {
     case 'BLOCKED':
       if (t.answer_on_page) return 'The ticket stays blocked and keeps your directions.'
+      if (awaitedMode(t) !== null) return 'The ticket still waits for babysit or takeover.'
       return 'The ticket continues with your directions.'
     case 'AWAITING_REVIEW':
       return 'The agent follows them, the checks run, and the branch is pushed again.'
@@ -186,9 +194,10 @@ function reviewGuideHint(state: Ticket['state']): string {
  * When guidance sent now reaches an agent: at the daemon's next poll, or,
  * while the workflow waits for an answer on this page, after that answer.
  */
-export function guideDelivery(t: Pick<Ticket, 'state' | 'answer_on_page'>): string {
+export function guideDelivery(t: Pick<Ticket, 'state' | 'answer_on_page' | 'data'>): string {
   if (t.state === 'BLOCKED' && t.answer_on_page)
     return 'The next agent step gets them once the workflow request is answered on this page.'
+  if (awaitedMode(t) !== null) return 'The agent gets them once you choose babysit or takeover.'
   return 'The daemon picks them up at its next poll.'
 }
 

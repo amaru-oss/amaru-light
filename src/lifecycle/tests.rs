@@ -885,6 +885,21 @@ async fn existing_pr_blocks_without_mode_then_adopts_with_it() {
     assert!(body.contains("Supersedes #50."), "{body}");
 }
 
+/// The pull request it asked about is closed: the ticket works on the issue,
+/// and a later block does not ask for a mode.
+#[tokio::test]
+async fn an_unblocked_ticket_forgets_the_choice_once_the_pr_is_closed() {
+    let fake = Fake::new("").await;
+    pr_50_for_issue_1(&fake);
+    let mut ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.awaiting_mode(), Some(50));
+    fake.forge.state().external_prs.clear();
+    fake.unblock(&mut ticket);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.awaiting_mode(), None);
+}
+
 #[tokio::test]
 async fn autonomous_claim_asks_how_to_adopt_an_existing_pr() {
     let fake = Fake::new("").await;
@@ -1052,7 +1067,7 @@ fn assert_asks_for_mode(reason: &str) {
             && reason.contains("amaru claim me/app#100 --takeover"),
         "names both CLI commands: {reason}"
     );
-    assert!(reason.contains("web Claim dialog"), "{reason}");
+    assert!(reason.contains("the ticket's web page"), "{reason}");
     assert!(
         !reason.contains("Cancel"),
         "no cancel-and-reclaim: {reason}"

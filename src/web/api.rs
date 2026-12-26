@@ -627,6 +627,7 @@ async fn enrich(
                 id: t.id,
                 state: t.state.as_str().to_owned(),
                 awaiting_mode: t.awaiting_mode(),
+                awaited_pr: awaited_pr(web, project, &t).await,
             });
         }
         Ok(None) => {}
@@ -635,6 +636,45 @@ async fn enrich(
             "{repo}#{number}: cannot look up its ticket: {e:#}"
         )),
     }
+}
+
+/// The pull request the ticket waits for a mode for. A failed read is logged:
+/// both modes stay open then, and the claim checks the chosen one anyway.
+async fn awaited_pr(
+    web: &Web,
+    project: &ProjectSettings,
+    t: &crate::ticket::Ticket,
+) -> Option<crate::forge::AwaitedPr> {
+    use crate::forge::Babysit;
+    let number = t.awaiting_mode()?;
+    let read = async {
+        let pr = web.svc.forge.pr(&project.repo, number).await?;
+        let target = actions::push_target(&web.svc, project, &pr).await?;
+        // Maintainer edits are about forks: on the project's own repository
+        // only write access is missing.
+        let upstream = pr.head_repo.eq_ignore_ascii_case(&project.repo);
+        let babysit = match target {
+            _ if !pr.open => Babysit::Closed,
+            Some(_) => Babysit::Possible,
+            None if upstream || pr.maintainer_can_modify => Babysit::NoAccess,
+            None => Babysit::NoEdits,
+        };
+        anyhow::Ok(crate::forge::AwaitedPr {
+            number,
+            url: pr.url,
+            author: pr.author,
+            head_repo: pr.head_repo,
+            babysit,
+        })
+    };
+    read.await
+        .inspect_err(|e| {
+            crate::scheduler::log(&format!(
+                "{}: cannot tell whether PR #{number} can be babysat: {e:#}",
+                t.reference()
+            ));
+        })
+        .ok()
 }
 
 async fn enrich_pr(web: &Web, repo: &str, number: u64, r: &mut crate::forge::ResolvedRef) {

@@ -2926,6 +2926,33 @@ async fn babysits_a_contributor_pull_request_on_its_own_branch() {
     check_invariants(&world);
 }
 
+/// A ticket asks what to do with Alice's pull request, and she closes it: the
+/// page shows the question until a person unblocks the ticket, which then does
+/// the work itself and asks no more.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_ticket_does_the_work_once_the_pull_request_it_asked_about_is_closed() {
+    let mut world = World::new(&DEFAULT).await;
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    let theirs = alice_opens_a_pull_request(&world, Some(number)).await;
+    world.start();
+    let blocked = world.wait_for(number, "BLOCKED").await;
+    assert_eq!(blocked["data"]["awaiting_mode"], theirs);
+
+    world.hub.close("me/app", theirs).unwrap();
+    let path = format!("/api/tickets/{}/unblock", blocked["id"]);
+    let (status, body) = call(&world, "POST", &path, &json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_ne!(ticket["pr_number"], theirs);
+    assert_eq!(ticket["data"]["awaiting_mode"], Value::Null);
+    assert_eq!(kinds(&world), ["implement"]);
+    check_invariants(&world);
+}
+
 /// Alice stacks one pull request on another, on branches of `me/app`, and has
 /// both babysat. The second follows the first: it is rebased when the first
 /// moves, and goes to main once the first is merged, with what Alice pushed

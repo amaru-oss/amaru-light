@@ -18,8 +18,9 @@ import { Callout, EmptyState, ErrorState, PageHeader } from '@/components/app/pa
 import { StateBadge } from '@/components/app/state-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { relative, stamp } from '@/lib/format'
-import { isHeld, slotText, stateLabel } from '@/lib/tickets'
+import { awaitedMode, isHeld, slotText, stateLabel } from '@/lib/tickets'
 import { TicketRunCard } from '@/features/workflows/ticket-run-card'
+import { AdoptPanel } from './adopt-panel'
 import { FeedbackPanel } from './feedback-panel'
 import { GuideForm } from './guide-form'
 import { PendingPanel } from './pending-panel'
@@ -82,6 +83,7 @@ export function TicketPage({ id }: { id: number }) {
     )
   }
 
+  const awaited = awaitedMode(t)
   return (
     <>
       <PageHeader
@@ -130,6 +132,7 @@ export function TicketPage({ id }: { id: number }) {
           </div>
         </Callout>
       ) : null}
+      {awaited === null ? null : <AdoptPanel key={awaited} ticket={t} number={awaited} />}
       {t.waits_for_limit ? <UsageLimits limits={[t.waits_for_limit]} /> : null}
       {t.state === 'WAITING' && t.reason ? (
         <Callout tone="info" icon={Hourglass} title="Waiting: the daemon goes on by itself">
