@@ -1,5 +1,6 @@
 //! The review of the pull requests people open (`pr_review` in a project).
 
+use crate::forge::Verdict;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,54 @@ pub struct PrReviewSettings {
     /// Let the review approve the pull request or request changes. Off, it
     /// only comments.
     pub verdict: bool,
+    /// What the review ends with, by the verdict it goes out with.
+    pub footers: ReviewFooters,
+}
+
+/// The last lines of a review, one text per verdict. An empty one adds
+/// nothing.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReviewFooters {
+    pub approve: String,
+    pub request_changes: String,
+    pub comment: String,
+}
+
+/// Stands for the login that opened the pull request.
+const AUTHOR: &str = "{{author}}";
+/// The longest footer, in characters: a review has little room besides the
+/// reviewers' texts.
+const MAX_FOOTER: usize = 500;
+
+impl ReviewFooters {
+    /// The footer of a review with this verdict on a pull request that `author`
+    /// opened; `None` when the project has none for it.
+    pub fn text(&self, verdict: Verdict, author: &str) -> Option<String> {
+        let text = match verdict {
+            Verdict::Approve => &self.approve,
+            Verdict::RequestChanges => &self.request_changes,
+            Verdict::Comment => &self.comment,
+        };
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.replace(AUTHOR, author))
+    }
+
+    fn validate(&self) -> Result<()> {
+        for (key, text) in [
+            ("approve", &self.approve),
+            ("request_changes", &self.request_changes),
+            ("comment", &self.comment),
+        ] {
+            if text.chars().count() > MAX_FOOTER {
+                bail!("pr_review.footers.{key} is longer than {MAX_FOOTER} characters");
+            }
+            if text.replace(AUTHOR, "").contains("{{") {
+                bail!("pr_review.footers.{key} has a placeholder other than {AUTHOR}");
+            }
+        }
+        Ok(())
+    }
 }
 
 impl PrReviewSettings {
@@ -41,7 +90,7 @@ impl PrReviewSettings {
                 bail!("pr_review.agents names '{agent}' twice");
             }
         }
-        Ok(())
+        self.footers.validate()
     }
 
     /// Whether these labels of a pull request ask for its review.
@@ -147,6 +196,30 @@ mod tests {
         let settings = read("labels: [needs-review, security]").unwrap();
         assert!(settings.wants(&["Needs-Review".into(), "bug".into()]));
         assert!(!settings.wants(&["bug".into()]));
+    }
+
+    #[test]
+    fn a_footer_names_the_author_and_goes_with_its_verdict() {
+        let settings =
+            read("footers: {approve: 'Approved, @{{author}}. {{author}} merges.', comment: ' '}")
+                .unwrap();
+        let text = |verdict| settings.footers.text(verdict, "ann");
+        assert_eq!(
+            text(Verdict::Approve).unwrap(),
+            "Approved, @ann. ann merges."
+        );
+        assert_eq!(text(Verdict::RequestChanges), None, "not set");
+        assert_eq!(text(Verdict::Comment), None, "blank");
+    }
+
+    #[test]
+    fn refuses_a_footer_that_would_go_out_wrong() {
+        let error = read("footers: {approve: 'Hi @{{autor}}'}").unwrap_err();
+        assert!(error.to_string().contains("{{author}}"), "{error}");
+        assert!(read("footers: {reject: 'No'}").is_err(), "an unknown key");
+        let of = |length| format!("footers: {{comment: '{}'}}", "x".repeat(length));
+        assert!(read(&of(MAX_FOOTER)).is_ok());
+        assert!(read(&of(MAX_FOOTER + 1)).is_err());
     }
 
     #[test]

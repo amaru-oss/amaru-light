@@ -205,15 +205,39 @@ async fn several_reviewers_give_one_review_and_one_verdict() {
     assert_eq!(reviews(&fake)[1].verdict, Verdict::Approve);
 }
 
+const FOOTERS: &str = ", footers: {approve: 'Approved @{{author}}', request_changes: 'Rejected @{{author}}', comment: 'Commented @{{author}}'}";
+
+/// The visible end of a review, without its hidden marker.
+fn ending(review: &NewReview) -> &str {
+    let (text, _) = review.body.rsplit_once("\n\n<!-- amaru review").unwrap();
+    text.rsplit_once("\n\n---\n\n").unwrap().1
+}
+
+#[tokio::test]
+async fn a_review_ends_with_the_footer_of_its_verdict() {
+    let (fake, scheduler) = reviewing(&format!(", verdict: true{FOOTERS}")).await;
+    fake.verdicts(&[APPROVE, CHANGES]);
+    for number in [300, 301] {
+        fake.push_pull(number, &format!("{number}.txt"), "new")
+            .await;
+        settle(&scheduler).await;
+    }
+    let posted = reviews(&fake);
+    let ends: Vec<&str> = posted.iter().map(ending).collect();
+    assert_eq!(ends, ["Approved @contributor", "Rejected @contributor"]);
+}
+
 #[tokio::test]
 async fn a_verdict_github_refuses_goes_out_as_a_comment() {
-    let (fake, scheduler) = reviewing(", verdict: true").await;
+    let (fake, scheduler) = reviewing(&format!(", verdict: true{FOOTERS}")).await;
+    fake.verdicts(&[APPROVE]);
     fake.forge.state().verdict_error = Some("Can not approve".into());
     fake.push_pull(300, "parser.txt", "new").await;
     settle(&scheduler).await;
     let posted = reviews(&fake);
     assert_eq!(posted.len(), 1);
     assert_eq!(posted[0].verdict, Verdict::Comment);
+    assert_eq!(ending(&posted[0]), "Commented @contributor");
     let ticket = latest(&fake);
     assert_eq!(ticket.state, State::Done);
     let refused = fake

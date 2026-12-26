@@ -31,7 +31,7 @@ import type {
   TicketsWork,
 } from '@/lib/api/types'
 import { accountRefusal, scopeLabel } from '@/lib/agents'
-import { noPrReview, withSource, type Source } from '@/lib/project-settings'
+import { noPrReview, reviewFooters, withSource, type Source } from '@/lib/project-settings'
 import { optionLabel } from '@/lib/agents'
 import { items } from '@/lib/setup'
 
@@ -939,6 +939,22 @@ export function PrReviewFields({
         disabled={disabled}
         onChange={(verdict) => set({ verdict })}
       />
+      {reviewFooters.map(({ key, label }) => (
+        <Field
+          key={key}
+          id={`settings-pr-footer-${key}`}
+          label={label}
+          hint="The last line of the review. {{author}} is who opened the pull request. Empty: none."
+        >
+          <Input
+            id={`settings-pr-footer-${key}`}
+            value={r.footers[key]}
+            disabled={disabled}
+            autoComplete="off"
+            onChange={(e) => set({ footers: { ...r.footers, [key]: e.target.value } })}
+          />
+        </Field>
+      ))}
     </div>
   )
 }

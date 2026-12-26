@@ -4492,7 +4492,7 @@ fn reviews_by_the_bot(world: &World, pr: u64) -> Vec<Comment> {
 }
 
 const REVIEWING: Setup = Setup {
-    project: "pr_review:\n  enabled: true\n  labels: [needs-review]\n  agents: [claude, second]\n  max_rounds: 2\n  verdict: true\n",
+    project: "pr_review:\n  enabled: true\n  labels: [needs-review]\n  agents: [claude, second]\n  max_rounds: 2\n  verdict: true\n  footers: {approve: 'Approved, @{{author}}', request_changes: 'Your turn, @{{author}}'}\n",
     extra_agents: "  second: {driver: codex, command: \"{bin}\"}\n",
     ..DEFAULT
 };
@@ -4663,6 +4663,7 @@ async fn reviews_a_labelled_pull_request_in_two_rounds() {
     assert_eq!(first.state.as_deref(), Some("CHANGES_REQUESTED"));
     assert!(first.body.contains("The design holds."));
     assert!(first.body.contains("feature.txt:1 is wrong."));
+    assert!(first.body.contains("\n\n---\n\nYour turn, @me\n"));
 
     world.kill().await;
     let (branch, files) = (UPSTREAM_BRANCH, [("feature.txt", "right\n")]);
@@ -4674,6 +4675,7 @@ async fn reviews_a_labelled_pull_request_in_two_rounds() {
     let reviews = reviews_by_the_bot(&world, pr);
     assert_eq!(reviews.len(), 2, "{reviews:#?}");
     assert_eq!(reviews[1].state.as_deref(), Some("APPROVED"));
+    assert!(reviews[1].body.contains("\n\n---\n\nApproved, @me\n"));
     assert_eq!(kinds(&world), ["review_pr"; 4]);
     assert_eq!(head(&world, "me/app", branch).await, pushed);
     only_reviewed(&world, pr);

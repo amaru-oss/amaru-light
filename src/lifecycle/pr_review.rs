@@ -132,8 +132,15 @@ fn remove(file: &Path) -> Result<()> {
 }
 
 /// The body of a round's review. `moved` says that the pull request has newer
-/// commits than the reviewers read.
-fn body(written: &[Written], round: u32, moved: bool, marker: &str) -> String {
+/// commits than the reviewers read. The project's `footer` comes after all the
+/// reviewers wrote, also when that had to be cut.
+fn body(
+    written: &[Written],
+    round: u32,
+    moved: bool,
+    footer: Option<&str>,
+    marker: &str,
+) -> String {
     let head = written.first().map_or("", |w| short(&w.head));
     let mut out = format!("Amaru's review of `{head}`");
     if round > 1 {
@@ -150,7 +157,10 @@ fn body(written: &[Written], round: u32, moved: bool, marker: &str) -> String {
             .map(|w| format!("## {}\n\n{}", w.name, w.text.trim()))
             .collect(),
     };
-    out.push_str(&cut(&texts.join("\n\n"), MAX_REVIEW));
+    let footer = footer.map_or_else(String::new, |f| format!("\n\n---\n\n{f}"));
+    let room = MAX_REVIEW.saturating_sub(footer.chars().count());
+    out.push_str(&cut(&texts.join("\n\n"), room));
+    out.push_str(&footer);
     out.push_str(&format!("\n\n{marker}"));
     out
 }
@@ -524,6 +534,18 @@ impl Job<'_> {
         }
     }
 
+    /// The verdict to send: a decision only when the project lets it, and never
+    /// on the bot's own pull request or on commits that were not read.
+    fn round_verdict(&self, pull: &Pull, written: &[Written], moved: bool) -> Verdict {
+        let bot = self.svc.settings.daemon.bot_login.as_deref();
+        let own = bot.is_some_and(|b| pull.author.eq_ignore_ascii_case(b));
+        if self.project.pr_review.verdict && !own && !moved {
+            combined(written)
+        } else {
+            Verdict::Comment
+        }
+    }
+
     /// Post what the reviewers wrote about `head`; the verdict it went out with.
     async fn post_round(
         &self,
@@ -533,24 +555,25 @@ impl Job<'_> {
         head: &str,
     ) -> Result<Verdict> {
         let moved = pull.head_sha != head;
-        let bot = self.svc.settings.daemon.bot_login.as_deref();
-        let own = bot.is_some_and(|b| pull.author.eq_ignore_ascii_case(b));
-        let verdict = if self.project.pr_review.verdict && !own && !moved {
-            combined(written)
-        } else {
-            Verdict::Comment
-        };
+        let verdict = self.round_verdict(pull, written, moved);
         let (run, _) = self.step.context("no workflow step runs")?;
         let marker = format!("<!-- amaru review {}-{run}-{round} -->", self.ticket.id);
-        let review = NewReview {
-            body: body(written, round, moved, &marker),
-            verdict,
-            commit: head.to_owned(),
+        let review_with = |verdict| {
+            let footer = self.project.pr_review.footers.text(verdict, &pull.author);
+            NewReview {
+                body: body(written, round, moved, footer.as_deref(), &marker),
+                verdict,
+                commit: head.to_owned(),
+            }
         };
+        let review = review_with(verdict);
         if let Some(there) = self.posted_before(&review, &marker).await? {
             return Ok(there);
         }
-        match self.submit(review.clone(), &marker).await {
+        match self
+            .submit(&review, review_with(Verdict::Comment), &marker)
+            .await
+        {
             Err(e) if moved && refuses_request(&e) => {
                 self.log(&format!("the review was refused, commenting: {e:#}"));
                 self.comment_instead(&review.body, &marker).await?;
@@ -608,23 +631,28 @@ impl Job<'_> {
         }
     }
 
-    /// Submit the review. The verdict it was taken with: a comment when the
-    /// forge refused its own.
-    async fn submit(&self, mut review: NewReview, marker: &str) -> Result<Verdict> {
+    /// Submit the review, or the same one `as_comment` when the forge refuses
+    /// its verdict. The verdict it was taken with.
+    async fn submit(
+        &self,
+        review: &NewReview,
+        as_comment: NewReview,
+        marker: &str,
+    ) -> Result<Verdict> {
         let (repo, number) = (&self.ticket.repo, self.ticket.number);
         self.event(POSTING, &json!({ "marker": marker }))?;
-        let sent = self.svc.forge.submit_review(repo, number, &review).await;
+        let sent = self.svc.forge.submit_review(repo, number, review).await;
         match sent {
             Err(e) if review.verdict != Verdict::Comment && refuses_verdict(&e) => {
                 let error = format!("{e:#}");
                 self.log(&format!("the verdict was refused, commenting: {error}"));
                 let payload = json!({ "verdict": review.verdict, "error": error });
                 self.event("REVIEW_VERDICT_REFUSED", &payload)?;
-                review.verdict = Verdict::Comment;
-                self.svc.forge.submit_review(repo, number, &review).await?;
+                let forge = &self.svc.forge;
+                forge.submit_review(repo, number, &as_comment).await?;
+                Ok(as_comment.verdict)
             }
-            sent => sent?,
+            sent => sent.map(|()| review.verdict),
         }
-        Ok(review.verdict)
     }
 }

@@ -1,4 +1,10 @@
-import type { JiraSettings, PrReviewSettings, ProjectSettings, TicketsWork } from '@/lib/api/types'
+import type {
+  JiraSettings,
+  PrReviewSettings,
+  ProjectSettings,
+  ReviewFooters,
+  TicketsWork,
+} from '@/lib/api/types'
 import { isRepo } from '@/lib/setup'
 
 /** Where a project's tickets come from. */
@@ -57,7 +63,15 @@ export const noPrReview: PrReviewSettings = {
   agents: [],
   max_rounds: 1,
   verdict: false,
+  footers: { approve: '', request_changes: '', comment: '' },
 }
+
+/** The footers of a review, and how the page names each. */
+export const reviewFooters: { key: keyof ReviewFooters; label: string }[] = [
+  { key: 'approve', label: 'Footer when it approves' },
+  { key: 'request_changes', label: 'Footer when it requests changes' },
+  { key: 'comment', label: 'Footer when it only comments' },
+]
 
 export function sourceOf(p: ProjectSettings): Source {
   if (p.jira) return 'jira'
