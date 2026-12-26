@@ -1338,6 +1338,49 @@ async fn profiles_are_offered_as_agents_and_kept_while_used() {
 }
 
 #[tokio::test]
+async fn a_profile_named_only_in_a_projects_effort_is_in_use() {
+    let fake = Fake::with_project(
+        "",
+        "effort: { triage: profile:judge, agents: { plan: { lite: profile:lite } } }\n",
+    )
+    .await;
+    let app = router(Arc::clone(&fake.svc), None);
+    for name in ["Judge", "Lite", "Spare"] {
+        let spec = format!(r#"{{"name":"{name}","role":"triage","runtime":"claude"}}"#);
+        send(&app, "/api/profiles", &spec).await;
+    }
+    let (_, list) = call(&app, get("/api/profiles")).await;
+    let used = |id: &str| {
+        let list = list.as_array().unwrap();
+        let found = list.iter().find(|p| p["id"] == id).unwrap();
+        found["used_by"].clone()
+    };
+    assert_eq!(used("judge"), json!(["me/app (effort)"]));
+    assert_eq!(used("lite"), json!(["me/app (effort)"]));
+    assert_eq!(used("spare"), json!([]));
+    let refused = call(&app, delete("/api/profiles/lite")).await.0;
+    assert_eq!(refused, StatusCode::CONFLICT);
+}
+
+/// A project goes back to the agent in its settings when the one chosen on the
+/// page is reset, so that one stays in use.
+#[tokio::test]
+async fn the_agent_in_a_projects_settings_is_in_use_behind_a_chosen_one() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let mut project = fake.svc.settings.projects[0].clone();
+    project.agent = "profile:rev".into();
+    let uses = || profiles::project_uses(&fake.svc, &project, "profile:rev").unwrap();
+    assert_eq!(uses(), ["me/app"]);
+    let spec = r#"{"name":"Other","role":"triage","runtime":"claude"}"#;
+    send(&app, "/api/profiles", spec).await;
+    let choose = r#"{"repo":"me/app","agent":"profile:other"}"#;
+    let chosen = send(&app, "/api/projects/agent", choose).await.0;
+    assert_eq!(chosen, StatusCode::OK);
+    assert_eq!(uses(), ["me/app (agent in its settings)"]);
+}
+
+#[tokio::test]
 async fn a_project_may_be_saved_with_a_profile_as_its_fallback_agent() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);

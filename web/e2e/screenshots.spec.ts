@@ -69,6 +69,7 @@ const SCREENS: Screen[] = [
   },
   { name: 'runtimes', path: '/#/agents/runtimes' },
   { name: 'roles', path: '/#/agents' },
+  { name: 'profiles', path: '/#/agents/profiles' },
   // Opened on its last tab: the tab list shows it in view, and that more
   // tabs are hidden at its start on narrow screens.
   { name: 'role-profiles', path: '/#/agents/roles/software-architect?tab=profiles' },
