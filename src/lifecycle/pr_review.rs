@@ -86,10 +86,10 @@ pub(super) fn wants_another_round(svc: &Services, ticket: &Ticket, head: &str) -
 }
 
 /// Whether someone asked the bot's account for another review of the pull
-/// request of `ticket` since its last one began or ended. `asked` are the
+/// request of `ticket` since it was claimed, last reviewed or ended. `asked` are the
 /// logins that the pull request still waits for: GitHub takes one off when it
 /// submits a review. A request can stay after that all the same (the review
-/// went out as a comment, or the operator cancelled it), so its time decides,
+/// went out as a comment, or a person decided against it), so its time decides,
 /// which takes a call that GitHub answers from its cache.
 pub async fn asked_again(svc: &Services, ticket: &Ticket, asked: &[String]) -> Result<bool> {
     if asked.is_empty() {
@@ -97,7 +97,11 @@ pub async fn asked_again(svc: &Services, ticket: &Ticket, asked: &[String]) -> R
     }
     let me = match &svc.settings.daemon.bot_login {
         Some(login) => login.clone(),
-        None => svc.forge.login().await?,
+        None => svc
+            .forge
+            .login()
+            .await
+            .context("cannot tell whether the bot was asked for a review: set bot_login")?,
     };
     if !asked.iter().any(|l| l.eq_ignore_ascii_case(&me)) {
         return Ok(false);
@@ -105,25 +109,26 @@ pub async fn asked_again(svc: &Services, ticket: &Ticket, asked: &[String]) -> R
     let (repo, number) = (&ticket.repo, ticket.number);
     let at = svc.forge.review_requested_at(repo, number, &me).await?;
     let Some(at) = at else { return Ok(false) };
-    Ok(!reviewed_after(svc, ticket, &at)?)
+    Ok(!answered_after(svc, ticket, &at)?)
 }
 
-/// Whether a review of `ticket` began, went out or was cancelled after `at`, a
-/// time as GitHub writes it: without fractions of a second.
-fn reviewed_after(svc: &Services, ticket: &Ticket, at: &str) -> Result<bool> {
+/// Whether `ticket` was claimed, reviewed or ended after `at`, a time as GitHub
+/// writes it: without fractions of a second. A ticket can end without a review:
+/// the operator cancels it, or its workflow asks a person first, who declines.
+fn answered_after(svc: &Services, ticket: &Ticket, at: &str) -> Result<bool> {
     let seconds = |at: &str| {
         let read = chrono::DateTime::parse_from_rfc3339(at);
         let read = read.with_context(|| format!("cannot read the time '{at}'"))?;
         anyhow::Ok(read.timestamp())
     };
     let at = seconds(at)?;
-    for kind in [STARTED, POSTED, "CANCELLED"] {
+    // Of a ticket that goes on, a new state does not answer a request.
+    let ended = ticket.state.is_terminal().then_some("STATE");
+    let kinds = ["CLAIMED", STARTED, POSTED, "CANCELLED"];
+    for kind in kinds.into_iter().chain(ended) {
         let last = svc.store.last_event(ticket.id, kind)?;
-        if last
-            .map(|e| seconds(&e.at))
-            .transpose()?
-            .is_some_and(|t| t > at)
-        {
+        let last = last.map(|e| seconds(&e.at)).transpose()?;
+        if last.is_some_and(|last| last > at) {
             return Ok(true);
         }
     }
