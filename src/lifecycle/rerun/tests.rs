@@ -155,14 +155,32 @@ async fn waits_while_github_still_shows_the_first_attempt() {
 }
 
 #[tokio::test]
-async fn a_rate_limit_is_not_a_refusal() {
+async fn a_request_that_fails_for_a_passing_reason_is_made_again() {
     let (fake, ticket) = in_review().await;
     fake.forge.state().rerun_error = Some("API rate limit exceeded (HTTP 403)".into());
     fails(&fake, "check-1", RUN, 1);
-    assert!(poll_review(&fake.svc, ticket.clone()).await.is_err());
+    for _ in 0..2 {
+        assert!(poll_review(&fake.svc, ticket.clone()).await.is_err());
+    }
+    assert_eq!(events(&fake, &ticket, "CI_RERUN_FAILED"), 1);
     assert_eq!(events(&fake, &ticket, "CI_RERUN_SKIPPED"), 0);
+    fake.forge.state().rerun_error = None;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    assert_eq!(ticket.state, State::AwaitingReview, "it waits for the run");
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(fake.forge.state().reruns, [RUN]);
+    assert_eq!(events(&fake, &ticket, "CI_RERUN"), 1);
+}
+
+/// GitHub took the request, and its answer got lost.
+#[tokio::test]
+async fn a_run_that_is_already_going_again_is_waited_for() {
+    let (fake, ticket) = in_review().await;
+    fake.forge.state().rerun_error = Some("This workflow is already running (HTTP 403)".into());
+    fails(&fake, "check-1", RUN, 1);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(events(&fake, &ticket, "CI_RERUN"), 1);
+    assert_eq!(events(&fake, &ticket, "CI_RERUN_SKIPPED"), 0);
 }
 
 #[tokio::test]
@@ -178,21 +196,26 @@ async fn an_account_that_may_not_write_asks_for_no_rerun() {
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::AddressingReview);
     assert!(fake.forge.state().reruns.is_empty());
-    assert_eq!(events(&fake, &ticket, "CI_RERUN_SKIPPED"), 1);
+    // The settings say that it takes write access: no event on every ticket.
+    assert_eq!(events(&fake, &ticket, "CI_RERUN_SKIPPED"), 0);
 }
 
 #[test]
 fn each_run_gets_one_second_try() {
     let now = Utc::now();
     let run = |status, attempt| CiRun { status, attempt };
-    let just_now = Some(now - Duration::seconds(30));
-    let long_ago = Some(now - Duration::minutes(11));
+    let (seconds, minutes) = (now - Duration::seconds(30), now - Duration::minutes(11));
+    let (just_now, long_ago) = (Some(Asked::Taken(seconds)), Some(Asked::Taken(minutes)));
     let ended = CiStatus::Completed;
     assert_eq!(next(run(ended, 1), None, now), Next::Rerun);
     // GitHub does not show the second attempt yet, or never will.
     assert_eq!(next(run(ended, 1), just_now, now), Next::Wait);
     assert_eq!(next(run(ended, 1), long_ago, now), Next::Fix);
     assert_eq!(next(run(ended, 2), just_now, now), Next::Fix);
+    // A request that failed is made again, but not for ever.
+    let failed = |at| Some(Asked::Failed(at));
+    assert_eq!(next(run(ended, 1), failed(seconds), now), Next::Rerun);
+    assert_eq!(next(run(ended, 1), failed(minutes), now), Next::Fix);
     // A person ran it again before the daemon looked.
     assert_eq!(next(run(ended, 2), None, now), Next::Fix);
     assert_eq!(next(run(CiStatus::Running, 1), None, now), Next::Wait);

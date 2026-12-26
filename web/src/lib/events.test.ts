@@ -250,8 +250,10 @@ it('tells that failed CI jobs were re-run, or why not', () => {
     tone: 'quiet',
     detail: 'Run 42 on abcdef0',
   })
-  const v = describe(event('CI_RERUN_SKIPPED', { error: 'Resource not accessible' }))
-  expect(v).toMatchObject({ tone: 'quiet', detail: 'Resource not accessible' })
+  for (const kind of ['CI_RERUN_FAILED', 'CI_RERUN_SKIPPED']) {
+    const v = describe(event(kind, { error: 'Resource not accessible' }))
+    expect(v).toMatchObject({ tone: 'quiet', detail: 'Resource not accessible' })
+  }
 })
 
 it('says what a skipped notice is', () => {
