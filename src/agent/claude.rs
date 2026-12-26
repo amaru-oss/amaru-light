@@ -1,6 +1,9 @@
 //! Claude Code: `claude -p --output-format stream-json`.
 
-use super::{AgentEvent, Cli, Driver, Instructions, Limit, Turn, TurnResult, limit};
+use super::{
+    AgentEvent, Cli, Driver, Instructions, Limit, Refusal, Turn, TurnResult, limit,
+    read_only::{self, Flag},
+};
 use crate::mcp::{McpArgs, McpSet};
 use crate::settings::AgentSettings;
 use serde_json::Value;
@@ -29,9 +32,57 @@ pub(super) const CLI: Cli = Cli {
     },
     reasoning_effort: true,
     endpoint: false,
+    read_only: Some(&[Refusal {
+        says: "unknown option '--restricted'",
+        advice: "this version of Claude Code has no restricted mode; update it on the Agents page",
+    }]),
     cloud: &["CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_BEDROCK"],
     driver: || Box::new(Claude),
 };
+
+/// The flags of a runtime that would give a read-only turn more rights.
+const RIGHTS: &[Flag] = &[
+    Flag::Alone("--dangerously-skip-permissions"),
+    Flag::Alone("--allow-dangerously-skip-permissions"),
+    Flag::One("--permission-mode"),
+    Flag::One("--permission-prompt-tool"),
+    Flag::Many("--allowedTools"),
+    Flag::Many("--allowed-tools"),
+    Flag::Many("--tools"),
+    Flag::Many("--add-dir"),
+];
+
+/// The arguments of a read-only turn. `--restricted` leaves out the user's
+/// and the project's settings files, with their hooks and permissions, and
+/// keeps the file tools in the worktree; there is no shell. Tools that no rule
+/// allows are refused instead of asked about. `--restricted` leaves out
+/// `CLAUDE.md` files too, so the user-wide one, which the operator wrote, is
+/// given again.
+fn read_only_args(turn: &Turn<'_>, settings: &AgentSettings) -> Vec<String> {
+    let mut args: Vec<String> = ["--restricted", "--strict-mcp-config"]
+        .map(String::from)
+        .into();
+    if let Ok(file) = crate::setup::instructions_path(settings)
+        && file.is_file()
+    {
+        let file = file.display().to_string();
+        args.extend(["--append-system-prompt-file".into(), file]);
+    }
+    args.extend(
+        [
+            "--tools",
+            "Read,Grep,Glob,Write,Edit",
+            "--permission-mode",
+            "dontAsk",
+            "--allowedTools",
+        ]
+        .map(String::from),
+    );
+    args.extend(read_only::WRITES.map(|file| format!("Edit(/{file})")));
+    let servers = turn.mcp.iter().flat_map(|set| &set.launches);
+    args.extend(servers.map(|s| format!("mcp__{}", s.key)));
+    args
+}
 
 fn tool_input_summary(name: &str, input: &Value) -> String {
     match name {
@@ -176,11 +227,14 @@ impl Driver for Claude {
             args.extend(["--resume".into(), session.to_owned()]);
         }
         args.extend(super::mcp_args(self, turn));
-        args.extend(settings.args.iter().cloned());
+        args.extend(read_only::own_args(turn, settings, RIGHTS));
         // After the runtime's own args, so the profile's effort wins over one
         // a runtime set in `args`. Claude Code takes `--effort <level>`.
         if let Some(effort) = settings.reasoning_effort {
             args.extend(["--effort".into(), effort.as_str().to_owned()]);
+        }
+        if turn.read_only.is_some() {
+            args.extend(read_only_args(turn, settings));
         }
         args
     }
@@ -297,6 +351,7 @@ mod tests {
                 prompt: "x",
                 session: None,
                 mcp: None,
+                read_only: None,
             },
             &settings(),
         );
@@ -311,6 +366,7 @@ mod tests {
                 prompt: "x",
                 session: Some("abc"),
                 mcp: None,
+                read_only: None,
             },
             &settings(),
         );
@@ -323,6 +379,7 @@ mod tests {
             prompt: "x",
             session: None,
             mcp: None,
+            read_only: None,
         };
         // None: no --effort flag.
         assert!(
@@ -446,5 +503,46 @@ mod tests {
                 id: Some("t2".into()),
             }
         );
+    }
+
+    fn docs_server() -> McpSet {
+        McpSet {
+            launches: vec![crate::mcp::McpLaunch {
+                key: "docs".into(),
+                spec: crate::mcp::McpServerSpec::default(),
+            }],
+            exclusive: false,
+            gateway: false,
+        }
+    }
+
+    /// The runtime's own permissions go, and the operator's instructions,
+    /// which `--restricted` leaves out, come back.
+    #[test]
+    fn a_read_only_turn_can_only_write_its_result() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("CLAUDE.md");
+        std::fs::write(&file, "Be kind.").unwrap();
+        let mut settings = settings();
+        let dir = home.path().display().to_string();
+        settings.env.insert("CLAUDE_CONFIG_DIR".into(), dir);
+        let set = docs_server();
+        let read_only = read_only::ReadOnly::new("/w".as_ref(), "/g".as_ref());
+        let mut turn = Turn {
+            prompt: "x",
+            session: None,
+            mcp: Some(&set),
+            read_only: Some(&read_only),
+        };
+        let args = Claude.args(&turn, &settings).join(" ");
+        assert!(!args.contains("bypassPermissions"), "{args}");
+        assert!(args.contains("--restricted --strict-mcp-config"), "{args}");
+        let rights = "--tools Read,Grep,Glob,Write,Edit --permission-mode dontAsk --allowedTools Edit(/.amaru/review.md) Edit(/.amaru/result.json) mcp__docs";
+        assert!(args.ends_with(rights), "{args}");
+        let given = format!("--append-system-prompt-file {}", file.display());
+        assert!(args.contains(&given), "{args}");
+        turn.read_only = None;
+        let args = Claude.args(&turn, &settings).join(" ");
+        assert!(args.contains("bypassPermissions") && !args.contains("--restricted"));
     }
 }

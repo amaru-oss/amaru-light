@@ -64,6 +64,7 @@ export const noPrReview: PrReviewSettings = {
   agents: [],
   max_rounds: 1,
   verdict: false,
+  access: 'read_only',
   footers: { approve: '', request_changes: '', comment: '' },
 }
 

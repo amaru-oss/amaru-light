@@ -4789,6 +4789,12 @@ const REVIEWING: Setup = Setup {
     ..DEFAULT
 };
 
+const BOB_REVIEWS: Setup = Setup {
+    project: "pr_review: {enabled: true, labels: [needs-review], agents: [second]}\n",
+    extra_agents: "  second: {driver: bob, command: \"{bin}\"}\n",
+    ..DEFAULT
+};
+
 fn reviewer(verdict: &str, review: &str) -> Value {
     json!({ "when": "review_pr", "verdict": verdict, "review": review })
 }
@@ -4850,6 +4856,62 @@ async fn a_review_neither_gets_nor_tells_the_bots_token() {
         assert!(comment.contains("holds a secret"), "{comment}");
         assert!(!comment.contains(BOT_TOKEN), "{comment}");
     }
+    check_invariants(&world);
+}
+
+/// The reason of the review of a new pull request, which blocks.
+async fn blocked_review(world: &mut World) -> String {
+    let pr = me_opens_a_pull_request(world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    world.start();
+    let blocked = world.wait_for(pr, "BLOCKED").await;
+    assert!(reviews_by_the_bot(world, pr).is_empty());
+    blocked["reason"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Reviewers get read-only rights. One whose sandbox does not start, as in a
+/// container that forbids it, stops the review at once and says what to do.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_reviewer_without_a_sandbox_stops_the_review_and_says_what_to_do() {
+    let mut world = World::new(&REVIEWING).await;
+    let refused = "Error: thread/start failed: bwrap: No permissions to create a new namespace";
+    world.scenario(&json!({ "turns": [
+        reviewer("approve", "Fine."),
+        { "when": "review_pr", "stderr": refused },
+    ] }));
+    let reason = blocked_review(&mut world).await;
+    for part in ["seccomp=unconfined", "pr_review.access"] {
+        assert!(reason.contains(part), "{reason}");
+    }
+    let turns = world.turns();
+    assert_eq!(turns.len(), 2, "it is not tried again");
+    let args = |n: usize| turns[n]["args"].to_string();
+    assert!(args(0).contains("--restricted"), "{}", args(0));
+    let profile = "default_permissions=";
+    assert!(args(1).contains(profile), "{}", args(1));
+    check_invariants(&world);
+}
+
+/// Bob has no mode Amaru can rely on: it reviews only with full rights.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn bob_reviews_only_where_the_project_gives_full_rights() {
+    let mut limited = World::new(&BOB_REVIEWS).await;
+    let reason = blocked_review(&mut limited).await;
+    assert!(reason.contains("pr_review.access"), "{reason}");
+    assert!(limited.turns().is_empty(), "it did not start");
+    check_invariants(&limited);
+    let full = Setup {
+        project: "pr_review: {enabled: true, labels: [needs-review], agents: [second], access: full}\n",
+        ..BOB_REVIEWS
+    };
+    let mut world = World::new(&full).await;
+    let pr = me_opens_a_pull_request(&world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    world.start();
+    world.wait_for(pr, "DONE").await;
+    assert_eq!(reviews_by_the_bot(&world, pr).len(), 1);
     check_invariants(&world);
 }
 

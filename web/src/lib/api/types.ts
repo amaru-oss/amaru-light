@@ -277,6 +277,8 @@ export interface PrReviewSettings {
   agents: string[]
   max_rounds: number | 'unlimited'
   verdict: boolean
+  /** What the reviewers may do while they read the pull request. */
+  access: 'read_only' | 'full'
   footers: ReviewFooters
 }
 

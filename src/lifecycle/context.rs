@@ -100,6 +100,42 @@ impl Job<'_> {
         self.write_referenced(&dir, &referenced)
     }
 
+    /// Write what the pull request changes, for a reviewer that cannot run
+    /// `git`: its commits, its diff, and in a later round the diff since the
+    /// commit reviewed `before`.
+    pub(super) async fn write_change(&mut self, before: Option<&str>) -> Result<()> {
+        let (worktree, base) = (self.worktree()?, self.base_ref()?);
+        let dir = ensure_dir(&worktree)?;
+        let (log, stat) = self.svc.workspace.summary(&worktree, &base).await?;
+        std::fs::write(
+            dir.join("pr-commits.md"),
+            format!("# Commits\n\n{log}\n\n# Changed files\n\n```\n{stat}\n```\n"),
+        )
+        .context("cannot write pr-commits.md")?;
+        self.context_files.push("pr-commits.md".into());
+        // A reviewer without it would approve what it did not see.
+        self.write_range(&dir, &format!("{base}...HEAD"), "pr-diff.md")
+            .await?;
+        let Some(before) = before else { return Ok(()) };
+        // A rebase can have taken the commit away; the whole diff is enough.
+        let range = format!("{before}..HEAD");
+        match self.write_range(&dir, &range, SINCE_FILE).await {
+            Err(e) => self.skip_context(&format!("`git diff {range}`"), &e),
+            done => done,
+        }
+    }
+
+    /// Write the diff of `range` to `file` in the context directory `dir`.
+    async fn write_range(&mut self, dir: &Path, range: &str, file: &str) -> Result<()> {
+        let (worktree, limit) = (self.worktree()?, MAX_REVIEW_DIFF_BYTES);
+        let (diff, total) = self.svc.workspace.diff_of(&worktree, range, limit).await?;
+        let title = format!("`git diff {range}`");
+        if write_diff(&dir.join(file), &title, (&diff, total), limit)? {
+            self.context_files.push(file.into());
+        }
+        Ok(())
+    }
+
     fn write_referenced(&mut self, dir: &Path, referenced: &[Referenced]) -> Result<()> {
         for r in referenced {
             write_referenced_issue(dir, r.number, &r.issue, &r.comments)?;
@@ -256,6 +292,8 @@ pub fn manifest(files: &[String]) -> String {
             "pr.md" => "pull request metadata",
             "pr-reviews.md" => "reviews and comments on the pull request",
             "pr-diff.md" => "current diff",
+            SINCE_FILE => "what changed since the last review",
+            "pr-commits.md" => "its commits and changed files",
             other if other.starts_with("referenced-issues/") => "referenced issue",
             _ => "",
         };
@@ -391,22 +429,46 @@ pub fn write_pr_reviews(dir: &Path, feedback: &[Feedback]) -> Result<()> {
 /// The most of a diff the agent's context gets.
 pub(super) const MAX_DIFF_BYTES: usize = 50_000;
 
-/// Write `diff`, the start of a diff of `total` bytes.
-pub fn write_pr_diff(dir: &Path, diff: &str, total: usize) -> Result<()> {
+/// What changed since the last review of a pull request.
+pub(super) const SINCE_FILE: &str = "pr-diff-since-last-review.md";
+
+/// The most of a pull request's diff its reviewers get: one without a shell has
+/// nothing else to read it from.
+const MAX_REVIEW_DIFF_BYTES: usize = 1_000_000;
+
+/// Write `diff`, the start of a diff of `total` bytes, at most `limit` of them,
+/// to `file`. `false` when there is nothing to write.
+fn write_diff(
+    path: &Path,
+    title: &str,
+    (diff, total): (&str, usize),
+    limit: usize,
+) -> Result<bool> {
     if diff.trim().is_empty() {
-        return Ok(());
+        return Ok(false);
     }
-    let body = if total > diff.len() || diff.len() > MAX_DIFF_BYTES {
-        let end = (0..=MAX_DIFF_BYTES.min(diff.len()))
+    let (notice, body) = if total > diff.len() || diff.len() > limit {
+        let end = (0..=limit.min(diff.len()))
             .rev()
             .find(|i| diff.is_char_boundary(*i))
             .unwrap_or(0);
-        format!("{}...\n\n(truncated, {total} bytes total)\n", &diff[..end])
+        // At the top as well: not everyone reads such a file to its end.
+        let notice = format!("**Truncated:** only the first {end} of {total} bytes are here.\n\n");
+        let cut = format!("{}...\n\n(truncated, {total} bytes total)\n", &diff[..end]);
+        (notice, cut)
     } else {
-        diff.to_owned()
+        (String::new(), diff.to_owned())
     };
-    let content = format!("# Pull request diff\n\n```diff\n{body}```\n");
-    std::fs::write(dir.join("pr-diff.md"), content).context("cannot write pr-diff.md")
+    let content = format!("# {title}\n\n{notice}```diff\n{body}```\n");
+    std::fs::write(path, content).with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(true)
+}
+
+/// Write `diff`, the start of a diff of `total` bytes.
+pub fn write_pr_diff(dir: &Path, diff: &str, total: usize) -> Result<()> {
+    let path = dir.join("pr-diff.md");
+    write_diff(&path, "Pull request diff", (diff, total), MAX_DIFF_BYTES)?;
+    Ok(())
 }
 
 const MAX_REFERENCED_ISSUES: usize = 10;
@@ -539,6 +601,13 @@ mod tests {
         write_pr_diff(dir.path(), &big, big.len()).unwrap();
         let content = std::fs::read_to_string(dir.path().join("pr-diff.md")).unwrap();
         assert!(content.contains("truncated"));
+        assert!(
+            content
+                .lines()
+                .nth(2)
+                .unwrap()
+                .starts_with("**Truncated:**")
+        );
         assert!(content.len() < MAX_DIFF_BYTES + 500);
     }
 }

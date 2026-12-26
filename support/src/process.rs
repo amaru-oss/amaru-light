@@ -138,6 +138,9 @@ pub struct Spec {
     pub timeout: Duration,
     /// Stop the process once it prints nothing on stdout for this long.
     pub idle: Option<Duration>,
+    /// Replace what is not UTF-8 on stdout instead of failing. Only for text
+    /// that is read, never for a name or a value that is used.
+    pub lossy: bool,
 }
 
 /// How a run ended.
@@ -216,10 +219,19 @@ async fn spawn(spec: &Spec) -> Result<Child> {
     }
 }
 
-async fn pump(stdout: ChildStdout, on_line: &mut (dyn FnMut(&str) + Send)) -> Result<()> {
-    let mut lines = BufReader::new(stdout).lines();
-    while let Some(line) = lines.next_line().await? {
-        on_line(&line);
+async fn pump(
+    stdout: ChildStdout,
+    lossy: bool,
+    on_line: &mut (dyn FnMut(&str) + Send),
+) -> Result<()> {
+    let mut lines = BufReader::new(stdout).split(b'\n');
+    while let Some(line) = lines.next_segment().await? {
+        let line = line.strip_suffix(b"\r").unwrap_or(&line);
+        if lossy {
+            on_line(&String::from_utf8_lossy(line));
+        } else {
+            on_line(std::str::from_utf8(line)?);
+        }
     }
     Ok(())
 }
@@ -343,7 +355,7 @@ async fn watch_child(
             last.store(millis_since(start), Ordering::Relaxed);
         }
     };
-    let mut pumping = Box::pin(pump(stdout, &mut seen));
+    let mut pumping = Box::pin(pump(stdout, spec.lossy, &mut seen));
     let mut deadline = Box::pin(tokio::time::sleep(spec.timeout));
     let mut closed = false;
     let ended = loop {

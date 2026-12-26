@@ -33,8 +33,25 @@ pub struct PrReviewSettings {
     /// Let the review approve the pull request or request changes. Off, it
     /// only comments.
     pub verdict: bool,
+    /// What the reviewers may do while they read the pull request.
+    pub access: ReviewAccess,
     /// What the review ends with, by the verdict it goes out with.
     pub footers: ReviewFooters,
+}
+
+/// The rights of the reviewers of a pull request, whose text and code someone
+/// else wrote and can use to direct them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewAccess {
+    /// They read the worktree and write only their review. What the operator
+    /// gave them still counts: the MCP servers of a profile, and what Claude
+    /// Code gets with `--settings`. A CLI or container
+    /// that cannot keep them to it blocks the review.
+    #[default]
+    ReadOnly,
+    /// Those of an agent that writes code: whatever its runtime allows.
+    Full,
 }
 
 /// The last lines of a review, one text per verdict. An empty one adds
@@ -199,6 +216,7 @@ mod tests {
             settings.wants(&[], &[]),
             "no label asks for every pull request"
         );
+        assert_eq!(settings.access, ReviewAccess::ReadOnly);
     }
 
     #[test]
@@ -273,6 +291,7 @@ mod tests {
         assert!(read("agents: [claude, claude]").is_err());
         assert!(read("labels: ['']").is_err());
         assert!(read("requested_from: [' ']").is_err());
+        assert!(read("access: some").is_err(), "a typo gives no rights");
         assert!(read("label: needs-review").is_err(), "an unknown key");
     }
 }

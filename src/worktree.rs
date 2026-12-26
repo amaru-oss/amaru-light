@@ -51,6 +51,50 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
     process::capture("git", args, cwd, GIT_TIMEOUT).await
 }
 
+/// Git output that a person or an agent reads, cut after about `limit` bytes,
+/// and the size of the whole. A line that is not UTF-8, such as one of an old
+/// source file, is kept with what is wrong in it replaced.
+async fn git_text(cwd: &Path, args: &[&str], limit: usize) -> Result<(String, usize)> {
+    let spec = process::Spec {
+        program: "git".into(),
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        cwd: cwd.to_path_buf(),
+        timeout: GIT_TIMEOUT,
+        lossy: true,
+        ..process::Spec::default()
+    };
+    let (mut text, mut total) = (String::new(), 0);
+    let output = process::run(&spec, None, &mut |line| {
+        total += line.len() + 1;
+        if text.len() <= limit {
+            text.push_str(line);
+            text.push('\n');
+        }
+    })
+    .await?;
+    if !output.success() {
+        bail!(
+            "git {} failed ({:?}): {}",
+            args.join(" "),
+            output.exit,
+            output.stderr.trim()
+        );
+    }
+    Ok((text, total))
+}
+
+/// Show a changed submodule also when `.gitmodules` says to ignore it.
+const ALL_SUBMODULES: &str = "--ignore-submodules=none";
+
+/// List the changed files with their whole paths, which git shortens to fit 80
+/// columns, and with bars that stay short.
+const STAT: [&str; 4] = [
+    "diff",
+    "--stat=1000",
+    "--stat-graph-width=40",
+    ALL_SUBMODULES,
+];
+
 /// Git options that run no hook: a repository can keep its hooks in a tracked
 /// directory, and someone else's branch then brings its own.
 const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
@@ -305,10 +349,10 @@ impl Workspace {
 
     /// The worktree `name` on `head`, a commit someone else wrote, for an agent
     /// that only reads it: no branch is checked out, and what an earlier turn
-    /// changed is gone. The files that configure agents stay as they are where
-    /// `head` left `base_ref` ([`configures_agents`]): the author of the change
-    /// must not direct the agent that reviews it. The change itself still has
-    /// them, in `git diff`.
+    /// changed is gone. The files that steer a review stay as they are where
+    /// `head` left `base_ref` ([`steers_a_review`]): the author of the change
+    /// must not direct the agent that reviews it, or hide the change from it.
+    /// The change itself still has them, in `git diff`.
     pub async fn detached(
         &self,
         target: &Target,
@@ -329,7 +373,7 @@ impl Workspace {
         exclude_amaru(&mirror).await?;
         let fork = self.merge_base(&path, base_ref, head).await?;
         let mut theirs = self.changed(&path, base_ref).await?;
-        theirs.retain(|f| configures_agents(f));
+        theirs.retain(|f| steers_a_review(f));
         // New files go first: one of them can be a link where the base has a
         // directory, or the other way round.
         let (known, new): (Vec<_>, Vec<_>) = {
@@ -699,45 +743,33 @@ impl Workspace {
     /// Commit subjects and a diff summary against `base_ref`.
     pub async fn summary(&self, worktree: &Path, base_ref: &str) -> Result<(String, String)> {
         let range = format!("{base_ref}..HEAD");
-        let log = git(worktree, &["log", "--format=- %s", &range]).await?;
-        let stat = git(worktree, &["diff", "--stat", &format!("{base_ref}...HEAD")]).await?;
+        let (log, _) = git_text(worktree, &["log", "--format=- %s", &range], usize::MAX).await?;
+        let range = format!("{base_ref}...HEAD");
+        let (stat, _) = git_text(worktree, &[&STAT[..], &[&range]].concat(), usize::MAX).await?;
         Ok((log, stat))
     }
 
     /// The change of the worktree's HEAD since it forked from `base_ref`,
-    /// without what `base_ref` gained since, cut after about `limit` bytes;
-    /// and the size of the whole diff.
+    /// without what `base_ref` gained since: see [`Self::diff_of`].
     pub async fn diff(
         &self,
         worktree: &Path,
         base_ref: &str,
         limit: usize,
     ) -> Result<(String, usize)> {
-        let range = format!("{base_ref}...HEAD");
-        let spec = process::Spec {
-            program: "git".into(),
-            args: vec!["diff".into(), range.clone()],
-            cwd: worktree.to_path_buf(),
-            timeout: GIT_TIMEOUT,
-            ..process::Spec::default()
-        };
-        let (mut text, mut total) = (String::new(), 0);
-        let output = process::run(&spec, None, &mut |line| {
-            total += line.len() + 1;
-            if text.len() <= limit {
-                text.push_str(line);
-                text.push('\n');
-            }
-        })
-        .await?;
-        if !output.success() {
-            bail!(
-                "git diff {range} failed ({:?}): {}",
-                output.exit,
-                output.stderr.trim()
-            );
-        }
-        Ok((text, total))
+        self.diff_of(worktree, &format!("{base_ref}...HEAD"), limit)
+            .await
+    }
+
+    /// The diff of `range`, cut after about `limit` bytes, and the size of the
+    /// whole diff.
+    pub async fn diff_of(
+        &self,
+        worktree: &Path,
+        range: &str,
+        limit: usize,
+    ) -> Result<(String, usize)> {
+        git_text(worktree, &["diff", ALL_SUBMODULES, range], limit).await
     }
 
     /// The lines that the diff of the commit `head` since it forked from
@@ -867,9 +899,11 @@ async fn start_over(worktree: &Path, head: &str) -> Result<()> {
 }
 
 /// Whether an agent CLI, or Amaru, takes directions, hooks, commands or tools
-/// from the file `path` of a repository, wherever in it the file is.
-fn configures_agents(path: &str) -> bool {
-    const NAMES: [&str; 14] = [
+/// from the file `path` of a repository, wherever in it the file is, or git
+/// how to show a change: `* -diff` in `.gitattributes` hides the changed lines,
+/// and `ignore = all` in `.gitmodules` a changed submodule.
+fn steers_a_review(path: &str) -> bool {
+    const NAMES: [&str; 16] = [
         "agents.md",
         "agents.override.md",
         "claude.md",
@@ -884,6 +918,8 @@ fn configures_agents(path: &str) -> bool {
         ".bob",
         ".bobrules",
         ".amaru",
+        ".gitattributes",
+        ".gitmodules",
     ];
     // Without regard to case, as macOS opens them.
     path.split('/')
