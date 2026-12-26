@@ -10,7 +10,7 @@ use amaru_support::lock;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -58,7 +58,12 @@ pub struct GitHub {
     /// The review threads last read per `(repo, pr)`, to skip the GraphQL
     /// query while the pull request has not changed.
     threads: Arc<Mutex<ThreadGates>>,
+    /// Each is logged once, and not at every poll of the issue that names it.
+    dead: Arc<Mutex<DeadReferences>>,
 }
+
+/// The dependencies that do not exist, as `(repo, issue, dependency)`.
+type DeadReferences = HashSet<(String, u64, u64)>;
 
 /// The review-threads gate, keyed by `(repo, pr)`.
 type ThreadGates = HashMap<(String, u64), ThreadGate>;
@@ -418,6 +423,7 @@ impl GitHub {
             thread_refresh: THREAD_REFRESH,
             cache: Arc::default(),
             threads: Arc::default(),
+            dead: Arc::default(),
         }
     }
 
@@ -600,9 +606,11 @@ impl GitHub {
         match self.raw_issue(repo, number).await {
             Ok(raw) => Ok(raw["state"] == "open"),
             Err(e) if is_not_found(&e) => {
-                amaru_support::log(&format!(
-                    "{repo}#{named_in} depends on #{number}, which does not exist: ignored"
-                ));
+                if lock(&self.dead).insert((repo.to_owned(), named_in, number)) {
+                    amaru_support::log(&format!(
+                        "{repo}#{named_in} depends on #{number}, which does not exist: ignored"
+                    ));
+                }
                 Ok(false)
             }
             Err(e) => Err(e),

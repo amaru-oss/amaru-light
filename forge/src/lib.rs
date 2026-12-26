@@ -779,23 +779,26 @@ impl References {
     }
 
     /// The numbers after a marker: on its line or, when that says nothing more,
-    /// below it. A bulleted list goes on over blank lines and over the
-    /// indented lines of a longer item.
+    /// below it. A bulleted list goes on over blank lines and over what is
+    /// indented below an item, and ends with its level: in a nested list, the
+    /// next item of the outer one is not in it.
     fn list(&self, text: &str) -> Vec<u64> {
         let (line, below) = text.split_once('\n').unwrap_or((text, ""));
         let line = line.trim_start_matches(['*', '_', ':', ' ', '\t']);
         if !line.trim().is_empty() {
             return self.line(line);
         }
-        let below = below.trim_start();
-        if bullet(below).is_none() {
-            return self.line(below);
+        let mut lines = below.lines().filter(|l| !l.trim().is_empty()).peekable();
+        let Some(first) = lines.peek().copied() else {
+            return Vec::new();
+        };
+        if bullet(first).is_none() {
+            return self.line(first.trim_start());
         }
-        below
-            .lines()
-            .take_while(|l| {
-                bullet(l).is_some() || l.trim().is_empty() || l.starts_with([' ', '\t'])
-            })
+        let level = indent(first);
+        lines
+            .take_while(|l| indent(l) > level || (indent(l) == level && bullet(l).is_some()))
+            .filter(|l| indent(l) == level)
             .filter_map(bullet)
             .flat_map(|line| self.line(line))
             .collect()
@@ -818,6 +821,11 @@ impl References {
         }
         found
     }
+}
+
+/// How far a line is indented.
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
 }
 
 /// The text of a bulleted line, without a task's checkbox.
@@ -1168,6 +1176,11 @@ mod tests {
         assert_eq!(dependencies("Blocked by:\r\n- #12\r\n- #13\r\n"), [12, 13]);
         assert_eq!(dependencies("**Depends on:**\n\n* #12\n* #13"), [12, 13]);
         assert_eq!(dependencies("### Depends on\n* #12\n* #13"), [12, 13]);
+        let nested = "- **Depends on:**\n  - #12\n- **Blocks:**\n  - #14";
+        assert_eq!(dependencies(nested), [12]);
+        let note = "Depends on:\n- #12\n  - #7 was split out of it\n- #13";
+        assert_eq!(dependencies(note), [12, 13]);
+        assert!(dependencies("- Depends on:\n- Blocks:\n  - #14").is_empty());
         // Only a marker with nothing after it starts a list.
         let italic = "*Depends on* #12\n- #13 is a follow-up";
         assert_eq!(dependencies(italic), [12]);
