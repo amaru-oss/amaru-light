@@ -139,6 +139,7 @@ impl Job<'_> {
         mode: Session,
     ) -> Result<TurnResult> {
         let resolved = self.allowed(agent_name, session)?;
+        self.can_be_read_only(agent_name, resolved.settings.driver)?;
         self.within_limit(agent_name, &resolved)?;
         let agent = Agent::new(resolved.settings.clone());
         let cut_off = self.cut_off(session)?;
@@ -163,6 +164,7 @@ impl Job<'_> {
             let worked = result.session_id.clone().filter(|_| result.worked());
             self.hit_limit(agent_name, &resolved, hit, worked)?;
         }
+        self.started_read_only(resolved.settings.driver, &result)?;
         Ok(result)
     }
 
@@ -178,17 +180,19 @@ impl Job<'_> {
         let mcp = self.mcp_servers(agent_name, agent, session, &without)?;
         let cwd = self.worktree()?;
         let place = self.place(&cwd, without);
+        let read_only = self.read_only(&cwd);
         let how = session.map_or_else(|| "new session".to_owned(), |s| format!("session {s}"));
         self.log(&format!("{agent_name} turn started ({how})"));
         self.record_prompt(prompt, session);
         let mut notice = String::new();
         let mut open = None;
-        agent
+        let result = agent
             .run(
                 &Turn {
                     prompt,
                     session,
                     mcp: mcp.as_ref(),
+                    read_only: read_only.as_ref(),
                 },
                 place,
                 &mut |event| {
@@ -198,7 +202,8 @@ impl Job<'_> {
                     }
                 },
             )
-            .await
+            .await;
+        self.close_read_only(&cwd).and(result)
     }
 
     /// Keep the session of a running turn once the agent runs a tool in it, so
@@ -756,7 +761,8 @@ impl Job<'_> {
             }
         }
         Err(blocked(format!(
-            "the agent did not report its result: {error:#}"
+            "the agent did not report its result: {error:#}{}",
+            self.no_result_hint()
         )))
     }
 

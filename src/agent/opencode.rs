@@ -16,7 +16,10 @@
 //! configuration. The key stays a `{env:NAME}` reference that OpenCode fills
 //! in from its environment, so the configuration never holds it.
 
-use super::{AgentEvent, Cli, Driver, Instructions, Turn, TurnResult};
+use super::{
+    AgentEvent, Cli, Driver, Instructions, Turn, TurnResult,
+    read_only::{self, Flag},
+};
 use crate::mcp::{McpArgs, McpSet};
 use crate::settings::{AgentSettings, EndpointSettings};
 use serde_json::{Map, Value, json};
@@ -66,9 +69,47 @@ pub(super) const CLI: Cli = Cli {
     },
     reasoning_effort: false,
     endpoint: true,
+    read_only: Some(&[]),
     cloud: &[],
     driver: || Box::new(OpenCode),
 };
+
+/// The variables that turn a project's configuration off. The first wins when
+/// both are set.
+const NO_PROJECT_CONFIG: [&str; 2] = [
+    "OPENCODE_CONFIG_PROJECT_DISABLE",
+    "OPENCODE_DISABLE_PROJECT_CONFIG",
+];
+
+/// The agent that read-only turns run as. It is Amaru's own, because the
+/// permissions someone configured for another agent would come after ours.
+const REVIEWER: &str = "amaru-review";
+
+/// The flags of a runtime that would give a read-only turn more rights.
+const RIGHTS: &[Flag] = &[
+    Flag::Alone("--auto"),
+    Flag::One("--agent"),
+    Flag::Alone("--worktree"),
+    Flag::Alone("-w"),
+];
+
+/// [`REVIEWER`]: it reads the worktree and writes its result. Every other
+/// tool is refused, also those of MCP servers.
+fn reviewer() -> Value {
+    let rule = |action: &str, resource: &str, effect: &str| json!({ "action": action, "resource": resource, "effect": effect });
+    let writes = read_only::WRITES.map(|file| rule("edit", file, "allow"));
+    let mut rules = vec![
+        rule("*", "*", "deny"),
+        rule("read", "*", "allow"),
+        rule("grep", "*", "allow"),
+        rule("glob", "*", "allow"),
+    ];
+    rules.extend(writes);
+    json!({ "agents": { REVIEWER: {
+        "mode": "primary",
+        "permissions": rules,
+    } } })
+}
 
 /// The provider an endpoint stands for, as OpenCode's `providers` entry.
 fn provider(endpoint: &EndpointSettings) -> Value {
@@ -155,7 +196,10 @@ impl Driver for OpenCode {
             args.extend(["--session".into(), session.to_owned()]);
         }
         args.extend(super::mcp_args(self, turn));
-        args.extend(settings.args.iter().cloned());
+        args.extend(read_only::own_args(turn, settings, RIGHTS));
+        if turn.read_only.is_some() {
+            args.extend(["--agent".into(), REVIEWER.into()]);
+        }
         // OpenCode has no reasoning-effort flag (effort is a per-model, per-
         // provider setting in its own config), so `settings.reasoning_effort`
         // is left unused here; the API reports it as having no effect.
@@ -167,6 +211,15 @@ impl Driver for OpenCode {
             .endpoint
             .iter()
             .map(|e| (CONFIG.to_owned(), provider(e).to_string()))
+            .collect()
+    }
+
+    fn read_only_env(&self) -> BTreeMap<String, String> {
+        // The project's configuration can bring plugins, which are code.
+        NO_PROJECT_CONFIG
+            .map(|name| (name.to_owned(), "1".to_owned()))
+            .into_iter()
+            .chain([(CONFIG.to_owned(), reviewer().to_string())])
             .collect()
     }
 
@@ -230,6 +283,7 @@ mod tests {
                 prompt: "x",
                 session: None,
                 mcp: None,
+                read_only: None,
             },
             &settings(),
         );
@@ -246,6 +300,7 @@ mod tests {
                 prompt: "x",
                 session: Some("ses_1"),
                 mcp: None,
+                read_only: None,
             },
             &settings(),
         );
@@ -259,6 +314,7 @@ mod tests {
             prompt: "x",
             session: None,
             mcp: None,
+            read_only: None,
         };
         let plain = OpenCode.args(&turn, &settings());
         let mut s = settings();
@@ -380,5 +436,41 @@ mod tests {
         };
         let line = r#"{"type":"step_start","sessionID":"ses_3","part":{"type":"step-start"}}"#;
         assert!(OpenCode.parse(line, &mut result).is_empty());
+    }
+
+    /// An agent of Amaru's own holds the permissions, and the runtime's own
+    /// configuration cannot loosen it.
+    #[test]
+    fn a_read_only_turn_runs_as_an_agent_that_only_writes_its_result() {
+        let mut settings = settings();
+        let own = r#"{"share":"disabled","agents":{"amaru-review":{"permissions":[]}}}"#;
+        settings.env.insert(CONFIG.into(), own.into());
+        let off = NO_PROJECT_CONFIG.map(|name| (name.to_owned(), "0".to_owned()));
+        settings.env.extend(off);
+        let dir = tempfile::tempdir().unwrap();
+        let read_only = read_only::ReadOnly::new("/w".as_ref(), "/g".as_ref());
+        let turn = Turn {
+            prompt: "x",
+            session: None,
+            mcp: None,
+            read_only: Some(&read_only),
+        };
+        let place = super::super::Workplace {
+            cwd: dir.path(),
+            timeout: std::time::Duration::from_secs(1),
+            idle: None,
+            cancel: None,
+            without: Vec::new(),
+        };
+        let (spec, _) = super::super::Agent::new(settings).spec(&turn, &place);
+        assert!(!spec.args.contains(&"--auto".into()), "{:?}", spec.args);
+        assert!(spec.args.ends_with(&["--agent".into(), REVIEWER.into()]));
+        assert_eq!(NO_PROJECT_CONFIG.map(|name| &spec.env[name]), ["1", "1"]);
+        let config: Value = serde_json::from_str(&spec.env[CONFIG]).unwrap();
+        assert_eq!(config["share"], "disabled");
+        let rules = &config["agents"][REVIEWER]["permissions"];
+        let deny = json!({ "action": "*", "resource": "*", "effect": "deny" });
+        assert_eq!(rules[0], deny, "what follows it is all that is allowed");
+        assert_eq!(rules[4]["resource"], ".amaru/review.md");
     }
 }

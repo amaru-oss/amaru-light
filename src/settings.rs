@@ -12,7 +12,7 @@ mod stored;
 pub use amaru_forge::jira::JiraSettings;
 pub use amaru_support::process::DEFAULT_GITHUB_HOST;
 pub use declared::{Declared, is_daemon_file};
-pub use pr_review::{PrReviewSettings, ReviewFooters, Rounds};
+pub use pr_review::{PrReviewSettings, ReviewAccess, ReviewFooters, Rounds};
 pub use stored::{Policy, Sources, Stored};
 
 use crate::{

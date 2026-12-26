@@ -15,6 +15,7 @@ mod plan;
 mod pr_base;
 mod pr_review;
 mod profile;
+mod read_only;
 mod rerun;
 mod resolve;
 mod review;
