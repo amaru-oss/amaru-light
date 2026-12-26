@@ -29,8 +29,14 @@ function intakeOf(project: Project, item: Item): string {
   if (item === 'issue') return 'The intake settings say which ones come in.'
   const review = project.settings.pr_review
   if (!review?.enabled) return 'Automatic review is off: only those you ask Amaru to review.'
-  return review.labels.length
-    ? `The project settings take those labelled ${review.labels.join(' or ')}.`
+  const by = [
+    review.labels.length ? `labelled ${review.labels.join(' or ')}` : '',
+    review.requested_from.length
+      ? `with a review requested from ${review.requested_from.join(' or ')}`
+      : '',
+  ].filter(Boolean)
+  return by.length
+    ? `The project settings take those ${by.join(' and ')}.`
     : 'The project settings take every one that people open.'
 }
 

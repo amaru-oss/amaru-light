@@ -127,6 +127,7 @@ const project: Project = {
     pr_review: {
       enabled: true,
       labels: ['needs-review'],
+      requested_from: [],
       agents: ['profile:software-architect', 'claude'],
       max_rounds: 2,
       verdict: true,

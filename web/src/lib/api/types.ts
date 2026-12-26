@@ -257,6 +257,8 @@ export interface PrReviewSettings {
   enabled: boolean
   /** Any of these; empty takes every pull request opened from then on. */
   labels: string[]
+  /** Any of these logins; empty does not look at who was asked to review. */
+  requested_from: string[]
   /** Runtimes and profiles, in order; empty is the project's review agent. */
   agents: string[]
   max_rounds: number | 'unlimited'

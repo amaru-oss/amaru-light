@@ -14,6 +14,10 @@ pub struct PrReviewSettings {
     /// Take only the pull requests with one of these labels. Empty takes
     /// every pull request opened since the review was turned on.
     pub labels: Vec<String>,
+    /// Take only the pull requests that wait for a review from one of these
+    /// logins. Empty does not look at who was asked. With `labels` too, a pull
+    /// request needs both.
+    pub requested_from: Vec<String>,
     /// Who reviews, one after the other: runtimes of the daemon file or
     /// profiles (`profile:<id>`), whose roles say what each one looks at.
     /// Empty is the project's review agent.
@@ -87,6 +91,9 @@ impl PrReviewSettings {
         if self.labels.iter().any(|l| l.trim().is_empty()) {
             bail!("pr_review.labels must not hold an empty label");
         }
+        if self.requested_from.iter().any(|l| l.trim().is_empty()) {
+            bail!("pr_review.requested_from must not hold an empty login");
+        }
         for (i, agent) in self.agents.iter().enumerate() {
             if self.agents.iter().take(i).any(|a| a == agent) {
                 bail!("pr_review.agents names '{agent}' twice");
@@ -95,14 +102,25 @@ impl PrReviewSettings {
         self.footers.validate()
     }
 
-    /// Whether these labels of a pull request ask for its review.
-    pub fn wants(&self, labels: &[String]) -> bool {
-        self.labels.is_empty()
-            || self
-                .labels
-                .iter()
-                .any(|l| labels.iter().any(|have| have.eq_ignore_ascii_case(l)))
+    /// Whether someone chooses the pull requests to review, with a label or a
+    /// request, rather than each new one being taken.
+    pub const fn chosen(&self) -> bool {
+        !self.labels.is_empty() || !self.requested_from.is_empty()
     }
+
+    /// Whether a pull request with these labels, and with reviews requested
+    /// from these logins, is to be reviewed.
+    pub fn wants(&self, labels: &[String], requested: &[String]) -> bool {
+        any_of(&self.labels, labels) && any_of(&self.requested_from, requested)
+    }
+}
+
+/// Whether `have` holds one of `wanted`, or nothing is wanted.
+fn any_of(wanted: &[String], have: &[String]) -> bool {
+    wanted.is_empty()
+        || wanted
+            .iter()
+            .any(|w| have.iter().any(|h| h.eq_ignore_ascii_case(w)))
 }
 
 /// How many rounds a review has: a number, or `unlimited`.
@@ -172,7 +190,10 @@ mod tests {
         let settings = read("enabled: true").unwrap();
         assert_eq!(settings.max_rounds, Rounds::AtMost(1));
         assert!(!settings.verdict);
-        assert!(settings.wants(&[]), "no label asks for every pull request");
+        assert!(
+            settings.wants(&[], &[]),
+            "no label asks for every pull request"
+        );
     }
 
     #[test]
@@ -196,8 +217,24 @@ mod tests {
     #[test]
     fn one_of_its_labels_is_enough() {
         let settings = read("labels: [needs-review, security]").unwrap();
-        assert!(settings.wants(&["Needs-Review".into(), "bug".into()]));
-        assert!(!settings.wants(&["bug".into()]));
+        assert!(settings.wants(&["Needs-Review".into(), "bug".into()], &[]));
+        assert!(!settings.wants(&["bug".into()], &[]));
+    }
+
+    #[test]
+    fn a_request_counts_only_from_its_logins_and_adds_to_the_labels() {
+        let settings = read("requested_from: [ann]").unwrap();
+        assert!(settings.chosen());
+        assert!(settings.wants(&[], &["bob".into(), "Ann".into()]));
+        assert!(!settings.wants(&[], &["bob".into()]));
+        assert!(
+            !settings.wants(&["ann".into()], &[]),
+            "a label is no request"
+        );
+        let both = read("{labels: [needs-review], requested_from: [ann]}").unwrap();
+        assert!(both.wants(&["needs-review".into()], &["ann".into()]));
+        assert!(!both.wants(&["needs-review".into()], &[]));
+        assert!(!both.wants(&[], &["ann".into()]));
     }
 
     #[test]
@@ -230,6 +267,7 @@ mod tests {
     fn refuses_what_would_review_twice_or_never() {
         assert!(read("agents: [claude, claude]").is_err());
         assert!(read("labels: ['']").is_err());
+        assert!(read("requested_from: [' ']").is_err());
         assert!(read("label: needs-review").is_err(), "an unknown key");
     }
 }
