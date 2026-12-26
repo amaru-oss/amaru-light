@@ -20,7 +20,7 @@ mod review;
 mod risk;
 mod scope;
 mod screen;
-mod secrets;
+pub(crate) mod secrets;
 mod settle;
 mod stack;
 mod steps;
