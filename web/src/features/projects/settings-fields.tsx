@@ -30,7 +30,7 @@ import type {
   SelfReview,
   TicketsWork,
 } from '@/lib/api/types'
-import { accountRefusal, scopeLabel } from '@/lib/agents'
+import { accountRefusal, reviewerOptions, scopeLabel } from '@/lib/agents'
 import { noPrReview, reviewFooters, withSource, type Source } from '@/lib/project-settings'
 import { optionLabel } from '@/lib/agents'
 import { items } from '@/lib/setup'
@@ -47,7 +47,7 @@ export function Pair({ children }: { children: ReactNode }) {
 }
 
 /** A comma separated list; keeps what is typed until it parses the same. */
-function ListInput({
+export function ListInput({
   id,
   value,
   onChange,
@@ -80,6 +80,38 @@ function ListInput({
 /** Optional text: empty is null. */
 const opt = (s: string) => (s === '' ? null : s)
 
+/** A select of a few known values. */
+export function Choice<T extends string>({
+  id,
+  label,
+  value,
+  choices,
+  onChange,
+  disabled,
+}: {
+  id: string
+  label: string
+  value: T
+  choices: { value: T; label: string }[]
+  onChange: (next: T) => void
+  disabled?: boolean
+}) {
+  return (
+    <Select value={value} disabled={disabled} onValueChange={(v) => onChange(v as T)}>
+      <SelectTrigger id={id} aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {choices.map((c) => (
+          <SelectItem key={c.value} value={c.value}>
+            {c.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
 function NumberInput({
   id,
   value,
@@ -103,7 +135,7 @@ function NumberInput({
   )
 }
 
-function SwitchRow({
+export function SwitchRow({
   id,
   label,
   hint,
@@ -652,7 +684,12 @@ const SELF: { value: SelfReview; label: string }[] = [
   { value: 'off', label: 'Off' },
   { value: 'same_agent', label: 'Same agent' },
   { value: 'other_agent', label: 'Another agent' },
+  { value: 'on', label: "The review phase's agent" },
+  { value: 'adaptive', label: 'When the effort calls for it' },
 ]
+
+/** Self-reviews that go by the project's effort settings, which the wizard does not show. */
+const PHASED: SelfReview[] = ['on', 'adaptive']
 
 const REACTIONS: { value: Reaction; label: string }[] = [
   { value: 'thumbs_up', label: '👍 thumbs up' },
@@ -682,30 +719,28 @@ export function ReviewFields({
           label="Self-review"
           hint="Review the diff before opening the pull request."
         >
-          <Select
+          <Choice
+            id="settings-self-review"
+            label="Self-review"
             value={r.self}
+            choices={compact ? SELF.filter((s) => !PHASED.includes(s.value)) : SELF}
             disabled={disabled}
-            onValueChange={(v) => set({ self: v as SelfReview })}
-          >
-            <SelectTrigger id="settings-self-review" aria-label="Self-review">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {SELF.map((s) => (
-                <SelectItem key={s.value} value={s.value}>
-                  {s.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            onChange={(self) => set({ self })}
+          />
         </Field>
         {r.self === 'other_agent' ? (
-          <Field id="settings-reviewer" label="Reviewer" hint="The agent that reviews.">
+          <Field
+            id="settings-reviewer"
+            label="Reviewer"
+            hint="A profile whose account may run on this project."
+          >
             <AgentSelect
               id="settings-reviewer"
               label="Reviewer"
-              options={options}
-              project={p.repo ? { repo: p.repo, ownAccountsOnly: p.own_accounts_only } : undefined}
+              options={reviewerOptions(options, {
+                repo: p.repo,
+                ownAccountsOnly: p.own_accounts_only,
+              })}
               value={r.reviewer_agent ?? ''}
               disabled={disabled}
               onChange={(reviewer_agent) => set({ reviewer_agent })}
@@ -999,12 +1034,23 @@ export function WorkspaceFields({ value: p, onChange, disabled }: FieldsProps) {
   )
 }
 
+/** The accounts to limit to the project with the next save. */
+export interface Limit {
+  accounts: string[]
+  onChange: (accounts: string[]) => void
+}
+
 /**
- * The accounts this project's agents may sign in with, and the switch that
- * takes only accounts limited to it. The daemon checks the same rule every
- * time an agent turn starts.
+ * The accounts this project's agents may sign in with, the switch that takes
+ * only accounts limited to it, and limiting one to it. The daemon checks the
+ * same rule every time an agent turn starts.
  */
-export function AccountsFields({ value: p, onChange, disabled }: FieldsProps) {
+export function AccountsFields({
+  value: p,
+  onChange,
+  disabled,
+  limit,
+}: FieldsProps & { limit: Limit }) {
   const accounts = useQuery(accountsQuery)
   const scope = { repo: p.repo, ownAccountsOnly: p.own_accounts_only }
   const list = (accounts.data ?? []).filter((a) => !a.error)
@@ -1027,8 +1073,12 @@ export function AccountsFields({ value: p, onChange, disabled }: FieldsProps) {
       ) : list.length ? (
         <ul aria-label="Accounts" className="flex flex-col rounded-md border">
           {list.map((a) => {
-            const why = accountRefusal(a.projects, scope)
-            const limited = (a.projects ?? []).length > 0
+            const saved = a.projects ?? []
+            const here = saved.some((r) => r.toLowerCase() === p.repo.toLowerCase())
+            const chosen = limit.accounts.includes(a.id)
+            const projects = chosen ? [...saved, p.repo] : saved
+            const why = accountRefusal(projects, scope)
+            const limited = projects.length > 0
             return (
               <li
                 key={a.id}
@@ -1045,8 +1095,31 @@ export function AccountsFields({ value: p, onChange, disabled }: FieldsProps) {
                 </div>
                 <Badge tone={limited && !why ? 'success' : 'neutral'}>
                   {limited ? <Lock aria-hidden /> : <Globe aria-hidden />}
-                  {scopeLabel(a.projects)}
+                  {scopeLabel(projects)}
                 </Badge>
+                {here ? null : (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={disabled}
+                    aria-pressed={chosen}
+                    aria-label={`Assign ${a.name} to this project`}
+                    title={
+                      saved.length
+                        ? 'It keeps the projects it has.'
+                        : 'Other projects can no longer use it.'
+                    }
+                    onClick={() =>
+                      limit.onChange(
+                        chosen
+                          ? limit.accounts.filter((id) => id !== a.id)
+                          : [...limit.accounts, a.id],
+                      )
+                    }
+                  >
+                    {chosen ? 'Undo' : 'Assign'}
+                  </Button>
+                )}
                 <span className="w-20 text-label text-muted-foreground">
                   {why ? 'not allowed' : 'may run'}
                 </span>
@@ -1056,7 +1129,8 @@ export function AccountsFields({ value: p, onChange, disabled }: FieldsProps) {
         </ul>
       ) : null}
       <p className="text-label text-muted-foreground">
-        Change where an account may run on Agents → Accounts → Projects.
+        Assigning limits an account to the projects it is assigned to. Take one away on Agents →
+        Accounts → Projects.
       </p>
     </div>
   )

@@ -10,7 +10,6 @@ import { toast } from '@/components/ui/toast'
 import { CodeInput } from '@/features/agents/account-wizard'
 import { Field } from '@/features/agents/field'
 import { Session } from '@/features/agents/session'
-import { FileBadge } from '@/features/settings/config-cards'
 import { useSaveRuntime } from '@/lib/api/config-queries'
 import {
   accountsQuery,
@@ -141,7 +140,6 @@ function OptionTile({
           <span className="flex flex-wrap items-center gap-2">
             <span className="text-body font-semibold">{o.label}</span>
             <code className="text-code text-muted-foreground">{o.command}</code>
-            {o.source === 'file' ? <FileBadge /> : null}
           </span>
           <span className="text-label font-normal break-words text-muted-foreground">
             {optionDetail(o, signedIn)}
@@ -245,16 +243,15 @@ function AccountBox({ option: o, onSave }: { option: RuntimeOption; onSave: () =
 /** Name and extra arguments of the selected runtime, and saving it. */
 function RuntimeForm({ option: o, nav }: { option: RuntimeOption; nav: Nav }) {
   const create = useSaveRuntime()
-  const update = useSaveRuntime(o.source === 'web' ? o.name : undefined)
+  const update = useSaveRuntime(o.configured ? o.name : undefined)
   const [name, setName] = useState(o.name)
   const [args, setArgs] = useState(o.args.join(' '))
   const [error, setError] = useState<string | null>(null)
   const busy = create.isPending || update.isPending
   const save = (then: () => void) => {
     setError(null)
-    if (o.source === 'file') return then()
     const spec = { driver: o.driver, args: words(args) }
-    if (o.source === 'web') {
+    if (o.configured) {
       if (words(args).join(' ') === o.args.join(' ')) return then()
       return update.mutate(
         { ...spec, command: o.command },
@@ -282,29 +279,24 @@ function RuntimeForm({ option: o, nav }: { option: RuntimeOption; nav: Nav }) {
         <Field
           id="runtime-name"
           label="Runtime name"
-          hint="Projects and profiles refer to it by this name."
+          hint="You can rename it later on the Agents page."
         >
           <Input
             id="runtime-name"
             value={name}
-            disabled={o.source !== 'none'}
+            disabled={o.configured}
             onChange={(e) => setName(e.target.value)}
           />
         </Field>
         <Field
           id="runtime-args"
-          label={
-            <span className="flex items-center gap-2">
-              Extra arguments {o.source === 'file' ? <FileBadge /> : null}
-            </span>
-          }
+          label="Extra arguments"
           hint="The agent runs unattended in its own worktree."
         >
           <Input
             id="runtime-args"
             className="font-mono"
             value={args}
-            disabled={o.source === 'file'}
             onChange={(e) => setArgs(e.target.value)}
           />
         </Field>
@@ -349,7 +341,7 @@ export function RuntimeStep({ nav }: { nav: Nav }) {
         })}
       </div>
       {selected ? (
-        <RuntimeForm key={`${selected.name}-${selected.source}`} option={selected} nav={nav} />
+        <RuntimeForm key={`${selected.name}-${selected.configured}`} option={selected} nav={nav} />
       ) : (
         <Footer nav={nav} />
       )}

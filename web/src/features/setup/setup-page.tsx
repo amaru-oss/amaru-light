@@ -100,7 +100,7 @@ function Stepper({ step, onStep }: { step: StepId; onStep: (s: StepId) => void }
         })}
       </ol>
       <p className="px-2.5 pt-3 pb-1 text-label font-normal text-muted-foreground">
-        Settings come from the web page. A daemon file, when there is one, owns what it declares.
+        Settings are stored in the database; change them on this page at any time.
       </p>
     </nav>
   )

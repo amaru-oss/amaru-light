@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   changedSections,
   cleaned,
+  defaultEffort,
   isSpan,
   newProject,
   noPrReview,
   settingsProblem,
   sourceOf,
+  withPhaseAgent,
   withSource,
 } from './project-settings'
 
@@ -81,6 +83,33 @@ describe('project settings', () => {
     const c = cleaned(p)
     expect(c.fork).toBeNull()
     expect(c.intake.assignee).toBeNull()
+  })
+
+  it('needs an agent that judges the effort when something goes by it', () => {
+    const p = base()
+    expect(settingsProblem({ ...p, plan: 'adaptive' })).toMatch(/judges the effort/)
+    const review = { ...p, review: { ...p.review, self: 'adaptive' as const } }
+    expect(settingsProblem(review)).toMatch(/judges the effort/)
+    const effort = { ...defaultEffort, triage: 'claude' }
+    expect(settingsProblem({ ...review, plan: 'adaptive', effort })).toBeNull()
+    const low = { ...defaultEffort, default: 'max' as const, max: 'lite' as const }
+    expect(settingsProblem({ ...p, effort: low })).toMatch(/not below/)
+  })
+
+  it('sets and clears the agent of a phase', () => {
+    const one = withPhaseAgent(undefined, 'review', 'max', 'profile:architect')
+    expect(one).toEqual({ review: { max: 'profile:architect' } })
+    const two = withPhaseAgent(one, 'plan', 'lite', 'claude')
+    expect(withPhaseAgent(two, 'plan', 'lite', '')).toEqual(one)
+    expect(withPhaseAgent(one, 'review', 'max', '')).toEqual({})
+  })
+
+  it('counts accounts to assign and the effort as changes', () => {
+    const p = base()
+    expect(changedSections(p, p, ['claude-work'])).toEqual(['accounts'])
+    // A project without the section has the defaults.
+    expect(changedSections(p, { ...p, plan: 'off', effort: defaultEffort })).toEqual([])
+    expect(changedSections(p, { ...p, plan: 'on' })).toEqual(['effort'])
   })
 
   it('names the sections that changed', () => {

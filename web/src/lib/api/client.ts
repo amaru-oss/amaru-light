@@ -72,12 +72,13 @@ export async function openStream(path: string, last: string | undefined, signal:
   return response.body.getReader()
 }
 
-async function request<T>(
+/** The answer to a request to the API; an error unless it succeeded. */
+async function answerTo(
   method: Method,
   path: string,
   body?: unknown,
   signal?: AbortSignal,
-): Promise<T> {
+): Promise<Response> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (method !== 'GET') {
     headers['Content-Type'] = 'application/json'
@@ -101,19 +102,31 @@ async function request<T>(
     throw new ApiError(0, 'The daemon is not reachable.')
   }
   daemonUp.set(true)
-  const data: unknown = await response.json().catch(() => null)
   if (!response.ok) {
+    const data: unknown = await response.json().catch(() => null)
     const message =
       data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
         ? data.error
         : `HTTP ${response.status}`
     throw new ApiError(response.status, message)
   }
-  return data as T
+  return response
+}
+
+async function request<T>(
+  method: Method,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await answerTo(method, path, body, signal)
+  return (await response.json().catch(() => null)) as T
 }
 
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>('GET', path, undefined, signal),
+  /** An answer that is not JSON. */
+  text: async (path: string) => (await answerTo('GET', path)).text(),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),

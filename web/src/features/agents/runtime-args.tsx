@@ -1,39 +1,20 @@
-import { Check, LoaderCircle, Lock } from 'lucide-react'
+import { Check, LoaderCircle } from 'lucide-react'
 import { useId, useState } from 'react'
 import { errorText } from '@/components/app/page'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
 import { useSaveRuntime } from '@/lib/api/config-queries'
 import type { Runtime } from '@/lib/api/types'
-import { commandLine } from '@/lib/settings'
 import { argsChanged, lines } from '@/lib/setup'
 
-/**
- * The extra arguments a runtime's CLI gets on every turn: editable for a
- * runtime set on the web page, shown for one the daemon file defines.
- */
+/** The extra arguments a runtime's CLI gets on every turn. */
 export function RuntimeArgs({ runtime: r }: { runtime: Runtime }) {
   const id = useId()
   const save = useSaveRuntime(r.name)
   const saved = r.config.args.join('\n')
   const [draft, setDraft] = useState<string | null>(null)
   const text = draft ?? saved
-  if (r.source !== 'web') {
-    return (
-      <div className="flex flex-wrap items-center gap-2 text-label font-normal text-muted-foreground">
-        <span>Arguments</span>
-        <code className="text-code text-foreground">
-          {r.config.args.length ? commandLine(r.config.args) : 'none'}
-        </code>
-        <Badge tone="muted" title="Defined in the daemon file; change them there.">
-          <Lock aria-hidden="true" />
-          daemon file
-        </Badge>
-      </div>
-    )
-  }
   const submit = () =>
     save.mutate(
       { driver: r.driver, command: r.command, args: lines(text) },

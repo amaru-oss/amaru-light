@@ -1,6 +1,4 @@
-// How the page words values of the settings files.
-
-import type { Reaction } from './api/types'
+// How the page words settings.
 
 const UNITS: Record<string, [string, string]> = {
   s: ['second', 'seconds'],
@@ -20,18 +18,12 @@ export function spanLabel(span: string): string {
   return `${count} ${count === 1 ? names[0] : names[1]}`
 }
 
-const REACTIONS: Record<Reaction, string> = {
-  off: 'none',
-  thumbs_up: '👍 thumbs up',
-  eyes: '👀 eyes',
-  heart: '❤️ heart',
-  rocket: '🚀 rocket',
-  hooray: '🎉 hooray',
-  laugh: '😄 laugh',
-}
-
-export function reactionLabel(reaction: Reaction): string {
-  return REACTIONS[reaction]
+/** The title of the banner for what the daemon file still declares. */
+export function importedText(count: number, file: string | null): string {
+  const name = file?.split('/').pop() || 'the daemon file'
+  return count === 1
+    ? `1 entity was imported from ${name}. Remove it from the file.`
+    : `${count} entities were imported from ${name}. Remove them from the file.`
 }
 
 /** A command line as the operator would type it. */

@@ -5,6 +5,7 @@ import {
   CircleDot,
   FolderGit2,
   Funnel,
+  Gauge,
   GitBranch,
   GitPullRequest,
   Inbox,
@@ -12,7 +13,6 @@ import {
   ListChecks,
   LoaderCircle,
   MessageSquare,
-  Settings2,
   Trash2,
   TriangleAlert,
 } from 'lucide-react'
@@ -29,13 +29,13 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
-import { FileBadge } from '@/features/settings/config-cards'
 import { useDeleteProject, useSaveProject } from '@/lib/api/config-queries'
 import type { AccessReport, AgentOption, Project, ProjectSettings } from '@/lib/api/types'
 import { changedSections, cleaned, settingsProblem, type SectionKey } from '@/lib/project-settings'
+import { limitedTo } from '@/lib/agents'
 import { cn } from '@/lib/utils'
 import { AccessWarnings, useAccessCheck } from './access-status'
-import { ProjectSettingsSections } from './project-card'
+import { EffortFields } from './effort-fields'
 import { useProject } from './project-context'
 import { Section } from './section'
 import {
@@ -49,6 +49,7 @@ import {
   SourceFields,
   WorkspaceFields,
   type FieldsProps,
+  type Limit,
 } from './settings-fields'
 
 type Area = SectionKey | 'danger'
@@ -105,6 +106,12 @@ const AREAS: {
     description: () => 'Before and after the pull request opens.',
   },
   {
+    key: 'effort',
+    title: 'Plan and effort',
+    icon: Gauge,
+    description: () => 'How much work a ticket is worth, and which agent does each phase of it.',
+  },
+  {
     key: 'pr_review',
     title: 'Pull request reviews',
     icon: GitPullRequest,
@@ -132,6 +139,7 @@ function fields(
   props: FieldsProps,
   options: AgentOption[],
   project: Project,
+  limit: Limit,
 ): ReactNode {
   switch (area) {
     case 'repository':
@@ -149,11 +157,13 @@ function fields(
         />
       )
     case 'accounts':
-      return <AccountsFields {...props} />
+      return <AccountsFields {...props} limit={limit} />
     case 'checks':
       return <ChecksFields {...props} />
     case 'review':
       return <ReviewFields {...props} options={options} />
+    case 'effort':
+      return <EffortFields {...props} options={options} />
     case 'pr_review':
       return <PrReviewFields {...props} options={options} />
     case 'workspace':
@@ -224,12 +234,14 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
   const remove = useDeleteProject(p.repo)
   const navigate = useNavigate()
   const [draft, setDraft] = useState<ProjectSettings | null>(null)
+  // Accounts to limit to this project with the next save.
+  const [accounts, setAccounts] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
   // The access check run after the last save: warns, never refuses it.
   const access = useAccessCheck()
   const [checked, setChecked] = useState<AccessReport | null>(null)
   const value = draft ?? p.settings
-  const changed = draft ? changedSections(p.settings, draft) : []
+  const changed = changedSections(p.settings, value, accounts)
   const dirty = changed.length > 0
   const blocker = useBlocker({
     shouldBlockFn: () => dirty,
@@ -243,17 +255,26 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
       setDraft(next)
     },
   }
+  const limit: Limit = {
+    accounts,
+    onChange: (next) => {
+      setError(null)
+      setAccounts(next)
+    },
+  }
+  const offered = limitedTo(options, accounts, p.repo)
   const submit = () => {
     const next = cleaned(value)
     const problem = settingsProblem(next)
     if (problem) return setError(problem)
     const sent = draft
-    save.mutate(next, {
+    save.mutate(accounts.length ? { ...next, accounts } : next, {
       // Runs once /api/info has the saved settings (see refreshConfig). An
       // edit made while saving is built on what was sent: keep it.
       onSuccess: () => {
         toast.success('Saved; the next ticket uses it')
         setDraft((d) => (d === sent ? null : d))
+        setAccounts((a) => (a === accounts ? [] : a))
         setChecked(null)
         access.run(p.repo, setChecked)
       },
@@ -284,6 +305,7 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
                     onSuccess: () => {
                       toast.success(`Removed ${p.repo}`)
                       setDraft(null)
+                      setAccounts([])
                       // The blocker still sees this render's unsaved changes.
                       void navigate({ to: '/projects', ignoreBlocker: true })
                     },
@@ -298,7 +320,7 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
                 }
               />
             ) : (
-              fields(key, props, options, p)
+              fields(key, props, offered, p, limit)
             )}
           </Section>
         ))}
@@ -329,6 +351,7 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
               variant="ghost"
               onClick={() => {
                 setDraft(null)
+                setAccounts([])
                 setError(null)
               }}
             >
@@ -363,23 +386,8 @@ function Editor({ project: p, options }: { project: Project; options: AgentOptio
   )
 }
 
-/** A project's settings: editable when set on the web page, read only when the file declares it. */
+/** A project's settings. */
 export function ProjectSettingsTab() {
   const { project, info } = useProject()
-  if (project.source === 'web')
-    return <Editor key={project.repo} project={project} options={info.agent_options} />
-  return (
-    <Section
-      icon={Settings2}
-      title="Project file"
-      description={
-        <span className="flex flex-wrap items-center gap-2">
-          <FileBadge />
-          Declared in the daemon file. Change it there, then send the daemon SIGHUP or restart it.
-        </span>
-      }
-    >
-      <ProjectSettingsSections project={project} options={info.agent_options} />
-    </Section>
-  )
+  return <Editor key={project.repo} project={project} options={info.agent_options} />
 }

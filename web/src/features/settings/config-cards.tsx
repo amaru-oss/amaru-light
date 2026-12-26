@@ -1,7 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Check, KeyRound, LoaderCircle, Lock, Plus, Trash2, Wand2 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import {
+  Check,
+  Download,
+  FileDown,
+  KeyRound,
+  LoaderCircle,
+  Plus,
+  Trash2,
+  Wand2,
+} from 'lucide-react'
+import { useState } from 'react'
 import { Confirm } from '@/components/app/confirm-button'
 import { Callout, errorText } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
@@ -19,37 +28,22 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { Field } from '@/features/agents/field'
-import { policyOf } from '@/features/setup/steps'
+import { GuardInputs } from '@/features/setup/guard-inputs'
 import { SecretDialog } from '@/features/setup/dialogs'
 import {
   policyQuery,
   secretsQuery,
   setupQuery,
   useDeleteSecret,
+  useExportConfig,
   useSavePolicy,
 } from '@/lib/api/config-queries'
+import { infoQuery } from '@/lib/api/queries'
 import type { Policy, PolicyView } from '@/lib/api/types'
 import { relative } from '@/lib/format'
+import { importedText } from '@/lib/settings'
 
-export function FileBadge() {
-  return (
-    <Badge tone="muted" title="Set in the daemon file; change it there.">
-      <Lock aria-hidden="true" />
-      daemon file
-    </Badge>
-  )
-}
-
-function Labelled({ owned, children }: { owned: boolean; children: ReactNode }) {
-  return (
-    <span className="flex items-center gap-2">
-      {children}
-      {owned ? <FileBadge /> : null}
-    </span>
-  )
-}
-
-type Form = Required<Omit<Policy, 'bot_login' | 'guard_inputs'>> & { bot_login: string }
+type Form = Required<Omit<Policy, 'bot_login'>> & { bot_login: string }
 
 function formOf(view: PolicyView): Form {
   const e = view.effective
@@ -58,6 +52,7 @@ function formOf(view: PolicyView): Form {
     max_parallel: e.max_parallel,
     bot_login: e.bot_login ?? '',
     guard_enabled: e.guard_enabled,
+    guard_inputs: e.guard_inputs,
     guard_on_error: e.guard_on_error,
     guard_timeout: e.guard_timeout,
   }
@@ -69,39 +64,20 @@ function changesOf(form: Form): Policy {
   return bot_login.trim() ? { ...rest, bot_login: bot_login.trim() } : rest
 }
 
-function PolicyFields({
-  view,
-  form,
-  set,
-}: {
-  view: PolicyView
-  form: Form
-  set: (f: Form) => void
-}) {
-  const owned = (key: string) => view.file_keys.includes(key)
+function PolicyFields({ form, set }: { form: Form; set: (f: Form) => void }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-4 sm:flex-row">
-        <Field
-          id="p-poll"
-          label={<Labelled owned={owned('poll_interval')}>Look for issues every</Labelled>}
-          hint="At least 10s."
-        >
+        <Field id="p-poll" label="Look for issues every" hint="At least 10s.">
           <Input
             id="p-poll"
             value={form.poll_interval}
-            disabled={owned('poll_interval')}
             onChange={(e) => set({ ...form, poll_interval: e.target.value })}
           />
         </Field>
-        <Field
-          id="p-parallel"
-          label={<Labelled owned={owned('max_parallel')}>Tickets at once</Labelled>}
-          hint="1 to 4."
-        >
+        <Field id="p-parallel" label="Tickets at once" hint="1 to 4.">
           <Select
             value={String(form.max_parallel)}
-            disabled={owned('max_parallel')}
             onValueChange={(v) => set({ ...form, max_parallel: Number(v) })}
           >
             <SelectTrigger id="p-parallel" aria-label="Tickets at once">
@@ -116,38 +92,34 @@ function PolicyFields({
           </Select>
         </Field>
       </div>
-      <Field
-        id="p-bot"
-        label={<Labelled owned={owned('bot_login')}>Bot login</Labelled>}
-        hint="Empty: the account gh acts as."
-      >
+      <Field id="p-bot" label="Bot login" hint="Empty: the account gh acts as.">
         <Input
           id="p-bot"
           value={form.bot_login}
-          disabled={owned('bot_login')}
           onChange={(e) => set({ ...form, bot_login: e.target.value })}
         />
       </Field>
       <div className="flex items-center gap-3">
-        <Labelled owned={owned('guard_enabled')}>
-          <span className="text-control">Prompt guard</span>
-        </Labelled>
+        <span className="text-control">Prompt guard</span>
         <Switch
           aria-label="Prompt guard"
           className="ml-auto"
           checked={form.guard_enabled}
-          disabled={owned('guard_enabled')}
           onCheckedChange={(on) => set({ ...form, guard_enabled: on })}
         />
       </div>
+      <Field id="p-inputs" label="Screen">
+        <GuardInputs
+          id="p-inputs"
+          value={form.guard_inputs}
+          disabled={!form.guard_enabled}
+          onChange={(guard_inputs) => set({ ...form, guard_inputs })}
+        />
+      </Field>
       <div className="flex flex-col gap-4 sm:flex-row">
-        <Field
-          id="p-onerror"
-          label={<Labelled owned={owned('guard_on_error')}>When the guard fails</Labelled>}
-        >
+        <Field id="p-onerror" label="When the guard fails">
           <Select
             value={form.guard_on_error}
-            disabled={owned('guard_on_error')}
             onValueChange={(v) => set({ ...form, guard_on_error: v as Form['guard_on_error'] })}
           >
             <SelectTrigger id="p-onerror" aria-label="When the guard fails">
@@ -159,14 +131,10 @@ function PolicyFields({
             </SelectContent>
           </Select>
         </Field>
-        <Field
-          id="p-gtimeout"
-          label={<Labelled owned={owned('guard_timeout')}>Guard timeout</Labelled>}
-        >
+        <Field id="p-gtimeout" label="Guard timeout">
           <Input
             id="p-gtimeout"
             value={form.guard_timeout}
-            disabled={owned('guard_timeout')}
             onChange={(e) => set({ ...form, guard_timeout: e.target.value })}
           />
         </Field>
@@ -175,16 +143,14 @@ function PolicyFields({
   )
 }
 
-/** The daemon-wide policy; what the daemon file sets is locked. */
+/** The daemon-wide policy. */
 export function PolicyCard() {
   const view = useQuery(policyQuery).data
   const save = useSavePolicy()
   const [form, setForm] = useState<Form | null>(null)
   const submit = () => {
     if (!view || !form) return
-    const policy = policyOf(view, changesOf(form))
-    if (!form.bot_login.trim()) delete policy.bot_login
-    save.mutate(policy, {
+    save.mutate(changesOf(form), {
       onSuccess: () => {
         toast.success('Policy saved')
         setForm(null)
@@ -196,14 +162,12 @@ export function PolicyCard() {
     <Card>
       <CardHeader>
         <CardTitle>Daemon policy</CardTitle>
-        <CardDescription>
-          Applies from the next round, without a restart. Keys the daemon file sets are locked.
-        </CardDescription>
+        <CardDescription>Applies from the next round, without a restart.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         {view ? (
           <>
-            <PolicyFields view={view} form={form ?? formOf(view)} set={setForm} />
+            <PolicyFields form={form ?? formOf(view)} set={setForm} />
             <div className="flex justify-end gap-2">
               {form ? <Button onClick={() => setForm(null)}>Discard</Button> : null}
               <Button variant="primary" disabled={!form || save.isPending} onClick={submit}>
@@ -313,6 +277,47 @@ export function SecretsCard() {
   )
 }
 
+/** Download the runtimes, projects and policy as a file `amaru config apply` reads. */
+function ExportButton() {
+  const download = useExportConfig()
+  return (
+    <Button
+      size="sm"
+      disabled={download.isPending}
+      onClick={() =>
+        download.mutate(undefined, {
+          onError: (e) => toast.error('Could not export the settings', errorText(e)),
+        })
+      }
+    >
+      {download.isPending ? <LoaderCircle className="animate-spin" /> : <Download />}
+      Export settings
+    </Button>
+  )
+}
+
+/** Shown while the daemon file still declares what now lives in the database. */
+export function ImportedBanner() {
+  const sources = useQuery(infoQuery).data?.sources
+  if (!sources?.declared.length) return null
+  return (
+    <Callout
+      tone="warning"
+      icon={FileDown}
+      title={importedText(sources.declared.length, sources.file)}
+    >
+      <div className="flex flex-col items-start gap-3">
+        <span>
+          The daemon no longer reads them from the file, and the next release refuses a file that
+          has them: {sources.declared.join(', ')}. The export has the same settings, for{' '}
+          <code className="text-code">amaru config apply</code>.
+        </span>
+        <ExportButton />
+      </div>
+    </Callout>
+  )
+}
+
 /** Where the settings live, what replaced them, and the way back to the setup. */
 export function SourcesCard() {
   const setup = useQuery(setupQuery).data
@@ -324,8 +329,9 @@ export function SourcesCard() {
         <CardDescription>
           {setup.file ? (
             <>
-              Daemon file <code className="text-code">{setup.file}</code>; everything else is stored
-              in <code className="text-code">{setup.state_dir}</code>.
+              The daemon file <code className="text-code">{setup.file}</code> says how the daemon
+              starts. Runtimes, projects and the policy are stored in{' '}
+              <code className="text-code">{setup.state_dir}</code>.
             </>
           ) : (
             <>
@@ -342,11 +348,12 @@ export function SourcesCard() {
           </p>
         ) : null}
         {setup.problems.map((p) => (
-          <Callout key={p} tone="warning" title="Left out">
+          <Callout key={p} tone="warning" title="Needs a look">
             {p}
           </Callout>
         ))}
-        <div>
+        <div className="flex flex-wrap gap-2">
+          <ExportButton />
           <Button size="sm" asChild>
             <Link to="/setup">
               <Wand2 />
