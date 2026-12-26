@@ -593,11 +593,27 @@ impl GitHub {
             .filter_map(|i| i["number"].as_u64())
             .collect();
         for number in body_dependencies(&issue.body, repo, &self.web) {
-            if !open.contains(&number) && self.raw_issue(repo, number).await?["state"] == "open" {
+            if !open.contains(&number) && self.is_open(repo, number, issue.number).await? {
                 open.push(number);
             }
         }
         Ok(open)
+    }
+
+    /// Whether `number`, which the body of issue `named_in` depends on, is
+    /// open. A number that does not exist, such as a typo or a deleted issue,
+    /// blocks nothing: failing on it would stop the intake of every issue.
+    async fn is_open(&self, repo: &str, number: u64, named_in: u64) -> Result<bool> {
+        match self.raw_issue(repo, number).await {
+            Ok(raw) => Ok(raw["state"] == "open"),
+            Err(e) if is_not_found(&e) => {
+                amaru_support::log(&format!(
+                    "{repo}#{named_in} depends on #{number}, which does not exist: ignored"
+                ));
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     async fn raw_issue(&self, repo: &str, number: u64) -> Result<Value> {

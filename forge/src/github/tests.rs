@@ -668,15 +668,22 @@ async fn the_thread_gate_is_pruned_when_the_pull_request_closes() {
 }
 
 /// A fake `gh` for the `blocked_by` error paths: issue 1's dependencies answer
-/// 404 (an older GitHub with no dependency API), issue 2's answer 502.
+/// 404 (an older GitHub with no dependency API), issue 2's answer 502. Issue 999
+/// does not exist, and 502 cannot be read.
 const BLOCKED_BY: &str = r#"#!/bin/sh
 echo "$*" >> "$(dirname "$0")/calls.log"
 case "$*" in
   (*issues/2/dependencies/blocked_by*)
     printf 'HTTP/2.0 502 Bad Gateway\r\n\r\n'; echo 'gh: HTTP 502' >&2; exit 1 ;;
+  (*issues/502)
+    printf 'HTTP/2.0 502 Bad Gateway\r\n\r\n'; echo 'gh: HTTP 502' >&2; exit 1 ;;
+  (*issues/999)
+    printf 'HTTP/2.0 404 Not Found\r\n\r\n'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
   (*dependencies/blocked_by*)
     printf 'HTTP/2.0 404 Not Found\r\n\r\n'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
   (*issues/1) printf 'HTTP/2.0 200 OK\r\nETag: "e1"\r\n\r\n{"number":1,"title":"One","body":"","state":"open","labels":[],"assignees":[],"created_at":"2026-01-01T00:00:00Z"}\n' ;;
+  (*issues/3) printf 'HTTP/2.0 200 OK\r\nETag: "e3"\r\n\r\n{"number":3,"title":"Three","body":"Depends on #999, #1","state":"open","labels":[],"assignees":[],"created_at":"2026-01-01T00:00:00Z"}\n' ;;
+  (*issues/4) printf 'HTTP/2.0 200 OK\r\nETag: "e4"\r\n\r\n{"number":4,"title":"Four","body":"Depends on #502","state":"open","labels":[],"assignees":[],"created_at":"2026-01-01T00:00:00Z"}\n' ;;
   (*issues/2) printf 'HTTP/2.0 200 OK\r\nETag: "e2"\r\n\r\n{"number":2,"title":"Two","body":"","state":"open","labels":[],"assignees":[],"created_at":"2026-01-01T00:00:00Z"}\n' ;;
   (*) printf 'HTTP/2.0 200 OK\r\nETag: "e"\r\n\r\n{}\n' ;;
 esac
@@ -692,6 +699,18 @@ async fn blockers_treat_a_404_as_unblocked_but_surface_other_errors() {
     assert!(issue.blocked_by.is_empty());
     // Any other error fails intake instead of silently reading as unblocked.
     let error = gh.issue("me/app", 2).await.unwrap_err();
+    assert!(format!("{error:#}").contains("HTTP 502"), "{error:#}");
+}
+
+/// One wrong number in one issue must not stop the intake of the project.
+#[tokio::test]
+async fn a_dependency_that_does_not_exist_blocks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted(dir.path(), BLOCKED_BY);
+    let issue = gh.issue("me/app", 3).await.unwrap();
+    assert_eq!(issue.blocked_by, [1], "without #999");
+    // One that cannot be read now fails, instead of reading as unblocked.
+    let error = gh.issue("me/app", 4).await.unwrap_err();
     assert!(format!("{error:#}").contains("HTTP 502"), "{error:#}");
 }
 
