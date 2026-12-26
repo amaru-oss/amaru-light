@@ -22,7 +22,7 @@ import {
 } from '@/components/ui/table'
 import type { Ticket } from '@/lib/api/types'
 import { firstLine, relative, stamp } from '@/lib/format'
-import { isHeld, limitText, slotText, type SortKey } from '@/lib/tickets'
+import { isHeld, limitText, restText, slotText, type SortKey } from '@/lib/tickets'
 import { cn } from '@/lib/utils'
 
 // The daemon sorts and pages the tickets; the table only shows the order.
@@ -69,6 +69,11 @@ const columns = column.columns([
         {t.waits_for_limit ? (
           <span className="line-clamp-1 text-label font-normal text-muted-foreground">
             Waiting: {limitText(t.waits_for_limit)}
+          </span>
+        ) : null}
+        {t.waits_after_error ? (
+          <span className="line-clamp-1 text-label font-normal text-muted-foreground">
+            {restText(t.waits_after_error)}
           </span>
         ) : null}
         {t.waits_for_slot ? (

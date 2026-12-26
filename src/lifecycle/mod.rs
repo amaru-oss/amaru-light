@@ -62,7 +62,7 @@ pub use mcp::McpChoice;
 pub use pr_review::asked_again;
 pub use resolve::Resolved;
 use review::release;
-pub use review::{finish, poll_review};
+pub use review::{finish, new_reviews, poll_review};
 pub use stack::{
     delete_owed_integrations, drop_integration, drop_unused_integration, stack_conflict_holds,
 };
@@ -95,6 +95,8 @@ pub struct Services {
     pub rights: Arc<KnownRights>,
     /// Ticket ids whose error backoff should be cleared by the scheduler.
     pub retries: Arc<Mutex<HashSet<i64>>>,
+    /// The errors in a row of each ticket, and its rest after them, by id.
+    pub errors: Arc<Mutex<HashMap<i64, crate::scheduler::Errors>>>,
     /// The tickets a usage limit stopped, by id.
     pub limit_stops: Arc<Mutex<HashMap<i64, LimitStop>>>,
     /// Wakes the scheduler loop when a ticket needs attention now.

@@ -1629,6 +1629,46 @@ async fn a_usage_limit_in_a_review_waits_for_the_reset() {
     check_invariants(&world);
 }
 
+/// The agent fails in a review round, and the ticket rests for a minute. A
+/// stranger's comment changes nothing; the reviewer's next one starts the round
+/// again at once, with that comment in it.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_reviewers_comment_ends_the_rest_after_an_error() {
+    let mut world = World::new(&DEFAULT).await;
+    // Requesting a review needs more than read access.
+    world.hub.grant("me/app", "bot").unwrap();
+    let failed = json!({ "when": "address_review", "fail": "API overloaded" });
+    let docs = json!({ "when": "address_review", "files": { "docs.txt": "docs\n" } });
+    // The turn that resumes the session fails, and so does the one in a new one.
+    world.scenario(&json!({ "turns": [failed, failed, docs] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let say = |who, body| world.hub.add_comment("me/app", pr, who, body).unwrap();
+    say("me", "Please add docs");
+    let resting = |t: &Value| !t["waits_after_error"].is_null();
+    let waiting = world
+        .ticket_where(number, "the ticket rests", resting)
+        .await;
+    let error = waiting["waits_after_error"]["error"].as_str().unwrap();
+    assert!(error.contains("API overloaded"), "{error}");
+    assert_eq!(waiting["state"], "ADDRESSING_REVIEW");
+
+    say("stranger", "Hurry up");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(world.turns().len(), 3);
+    say("me", "The service is back");
+    world.answered(pr).await;
+
+    let turns = world.turns();
+    assert_eq!(turns.len(), 4);
+    let prompt = turns[3]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("The service is back"), "{prompt}");
+    let started = |n: usize| turns[n]["at"].as_i64().unwrap();
+    assert!(started(3) < started(2) + 45, "it rested to the end");
+    check_invariants(&world);
+}
+
 /// A follow-up added to a thread while the agent works, before the thread is
 /// resolved, is still read: the round that resolved the thread does not bury
 /// it. Fails if resolved threads are dropped from the feedback.

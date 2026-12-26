@@ -9,7 +9,7 @@ use crate::{
     agents::InUse,
     db::{CheckSkip, Event, Guidance, Listed, UsageLimit},
     lifecycle::Services,
-    scheduler::Place,
+    scheduler::{Place, Resting},
     settings::{AgentSettings, DaemonSettings, Level, ProjectSettings, span_text},
     ticket::State as TicketState,
 };
@@ -126,6 +126,9 @@ pub(super) struct TicketView {
     /// The usage limit its next turn waits for: it goes on by itself after
     /// the reset.
     waits_for_limit: Option<UsageLimit>,
+    /// Its rest after an error: it is tried again by itself. None while it
+    /// waits for a usage limit, which may last longer.
+    waits_after_error: Option<Resting>,
     /// Its place in the queue for a worker slot: its state says what it does
     /// once it has one.
     waits_for_slot: Option<Place>,
@@ -145,23 +148,27 @@ pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
         .settings
         .project(&t.repo)
         .and_then(|p| svc.ticket_agent(p, t).ok());
+    let waits_for_limit = waits_for_limit(svc, t);
     TicketView {
         goal: t.goal(),
         reference: listed.ticket.reference(),
         agent,
         answer_on_page: answer_on_page(svc, t),
-        waits_for_limit: waits_for_limit(svc, t),
-        // A cancelled ticket leaves the queue a moment later.
-        waits_for_slot: t
-            .state
-            .needs_slot()
-            .then(|| svc.slots.place(t.id))
-            .flatten(),
+        waits_after_error: waits_for_limit.is_none().then(|| svc.rests(t)).flatten(),
+        waits_for_limit,
+        waits_for_slot: waits_for_slot(svc, t),
         listed: Box::new(listed),
         issue_url,
         pr_url,
         branch_url,
     }
+}
+
+/// The ticket's place in the queue for a worker slot. A cancelled one leaves the
+/// queue a moment later.
+fn waits_for_slot(svc: &Services, t: &crate::ticket::Ticket) -> Option<Place> {
+    let queued = t.state.needs_slot();
+    queued.then(|| svc.slots.place(t.id)).flatten()
 }
 
 /// Where the daemon pushes the ticket's branch: for a babysit, the adopted

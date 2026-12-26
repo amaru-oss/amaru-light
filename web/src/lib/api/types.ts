@@ -169,8 +169,20 @@ export interface Ticket {
   answer_on_page: boolean
   /** The usage limit its next turn waits for; it goes on by itself. */
   waits_for_limit: UsageLimit | null
+  /** Its rest after an error; it is tried again by itself. */
+  waits_after_error: ErrorRest | null
   /** Its place in the queue for a worker slot; `null` when it does not wait. */
   waits_for_slot: SlotPlace | null
+}
+
+/** The rest a ticket takes after an error (src/scheduler/rest.rs). */
+export interface ErrorRest {
+  /** How many errors there were in a row. */
+  errors: number
+  /** The last one. */
+  error: string
+  /** When the ticket is tried again. */
+  until: string
 }
 
 /** A place in the queue for a worker slot (src/scheduler/slots.rs). */

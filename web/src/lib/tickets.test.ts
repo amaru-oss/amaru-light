@@ -8,6 +8,7 @@ import {
   guideHint,
   isHeld,
   limitText,
+  restText,
   canSkipChecks,
   countsToGroups,
   groupOf,
@@ -61,6 +62,7 @@ function ticket(over: Partial<Ticket> = {}): Ticket {
     agent: 'claude',
     answer_on_page: false,
     waits_for_limit: null,
+    waits_after_error: null,
     waits_for_slot: null,
     ...over,
   }
@@ -73,6 +75,13 @@ it('says when the work of a limited account goes on', () => {
   expect(limitText({ ...limit, resets_at: null }, now)).toBe(
     'Work hit its usage limit and did not say until when; work is tried again at 20:40 UTC',
   )
+})
+
+it('says when a ticket is tried again after errors', () => {
+  const now = Date.parse('2026-12-15T17:34:00Z')
+  const rest = { errors: 4, until: '2026-12-15T18:34:00Z' }
+  expect(restText(rest, now)).toBe('Waiting after 4 errors, next try at 18:34 UTC')
+  expect(restText({ ...rest, errors: 1 }, now)).toBe('Waiting after 1 error, next try at 18:34 UTC')
 })
 
 const states: StateInfo[] = [
@@ -243,4 +252,6 @@ it('says where a ticket stands in the queue for a slot', () => {
 it('tells a ticket that waits for its turn from one at work', () => {
   expect(isHeld(ticket({ state: 'PREPARING' }))).toBe(false)
   expect(isHeld(ticket({ waits_for_slot: { position: 1, waiting: 1 } }))).toBe(true)
+  const rest = { errors: 1, error: 'API overloaded', until: '2026-12-15T18:34:00Z' }
+  expect(isHeld(ticket({ waits_after_error: rest }))).toBe(true)
 })

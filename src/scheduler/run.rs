@@ -15,7 +15,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::sync::watch;
 
@@ -308,6 +308,7 @@ impl Scheduler {
         outranked: Option<Outranked>,
     ) -> Result<crate::ticket::State> {
         let id = ticket.id;
+        let began = crate::db::now();
         // The job keeps the services it starts with, settings and all.
         let svc = self.svc();
         let had = svc.forget_stop(&ticket)?;
@@ -333,31 +334,32 @@ impl Scheduler {
             )?;
             return Err(error.context("the agent is not signed in; the ticket waits for it"));
         }
-        let pause = self.count_error(id, &error)?;
-        if pause.is_none() {
-            // Start from the stored ticket: the job may have saved progress.
-            let stored = self.svc().store.get(id)?;
-            let stored = stored.unwrap_or_else(|| job.into_ticket());
-            let mut fresh = new_job(&svc, stored, None, None, None)?;
-            Box::pin(fresh.fail(&error)).await?;
-            lock(&self.errors).remove(&id);
+        if self.count_error(id, &error, &began)?.is_none() {
+            Box::pin(self.give_up(&svc, job.into_ticket(), &error)).await?;
         }
         Err(error)
     }
 
-    /// Count one more error in a row for the ticket, record it, and set when
-    /// the ticket runs again. Returns that pause, or none when the pauses
+    /// Block `ticket`, whose pauses are used up, with its last `error`.
+    async fn give_up(&self, svc: &Services, ticket: Ticket, error: &anyhow::Error) -> Result<()> {
+        let id = ticket.id;
+        // Start from the stored ticket: the job may have saved progress.
+        let stored = self.svc().store.get(id)?.unwrap_or(ticket);
+        let mut fresh = new_job(svc, stored, None, None, None)?;
+        Box::pin(fresh.fail(error)).await?;
+        lock(&self.errors).remove(&id);
+        Ok(())
+    }
+
+    /// Count one more error in a row for the ticket, of the try that `began`
+    /// then, record it, and set when the ticket runs again. Returns that pause, or none when the pauses
     /// are used up and the ticket should be blocked.
-    fn count_error(&self, id: i64, error: &anyhow::Error) -> Result<Option<Duration>> {
-        let (count, pause) = {
-            let mut errors = lock(&self.errors);
-            let entry = errors.entry(id).or_default();
-            entry.count += 1;
-            let index = usize::try_from(entry.count - 1).unwrap_or(usize::MAX);
-            let pause = self.retry_pauses.get(index).copied();
-            entry.retry_at = pause.map(|p| Instant::now() + p);
-            (entry.count, pause)
-        };
+    fn count_error(&self, id: i64, error: &anyhow::Error, began: &str) -> Result<Option<Duration>> {
+        let (count, pause) =
+            lock(&self.errors)
+                .entry(id)
+                .or_default()
+                .add(error, began, &self.retry_pauses);
         let retry_in = pause.map(|p| p.as_secs());
         self.svc().store.event(
             id,
@@ -372,14 +374,6 @@ impl Scheduler {
             ));
         }
         Ok(pause)
-    }
-
-    /// Whether the ticket rests after an error, and must not start yet.
-    pub(super) fn resting(&self, id: i64) -> bool {
-        lock(&self.errors)
-            .get(&id)
-            .and_then(|e| e.retry_at)
-            .is_some_and(|at| Instant::now() < at)
     }
 }
 

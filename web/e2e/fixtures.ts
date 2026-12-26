@@ -303,6 +303,7 @@ function ticket(
     agent: 'claude',
     answer_on_page: false,
     waits_for_limit: null,
+    waits_after_error: null,
     waits_for_slot: null,
     ...extra,
   }
@@ -409,13 +410,22 @@ const tickets: Ticket[] = [
     branch: null,
     data: { goal: 'implement', awaiting_mode: 253 },
   }),
+  ticket(10, 'ADDRESSING_REVIEW', 'Sort the results by relevance', 8, {
+    pr_number: 214,
+    pr_url: `https://github.com/${REPO}/pull/214`,
+    waits_after_error: {
+      errors: 3,
+      error: 'the agent claude failed: API Error: 529 Overloaded. Try again in a moment.',
+      until: at(-7),
+    },
+  }),
 ]
 
 const counts: TicketCounts = {
   by_state: {
     PREPARING: 1,
     IMPLEMENTING: 1,
-    ADDRESSING_REVIEW: 1,
+    ADDRESSING_REVIEW: 2,
     AWAITING_REVIEW: 1,
     BLOCKED: 3,
     QUEUED: 1,

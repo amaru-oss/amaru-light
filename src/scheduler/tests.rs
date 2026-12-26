@@ -830,7 +830,7 @@ async fn a_failed_local_check_is_fixed_on_a_worker_slot() {
 }
 
 /// A comment on issue 1, made a few seconds from now.
-fn comment(id: &str, author: &str, body: &str) -> (u64, crate::forge::IssueComment) {
+pub(super) fn comment(id: &str, author: &str, body: &str) -> (u64, crate::forge::IssueComment) {
     let created_at = (chrono::Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
     let (id, author, body) = (id.into(), author.into(), body.into());
     (

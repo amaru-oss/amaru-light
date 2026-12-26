@@ -454,6 +454,32 @@ pub(super) async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     Ok(())
 }
 
+/// The ids of the reviews and comments on the ticket's pull request that wait
+/// for the agent and that it is not working on already. None for a ticket that
+/// reviews the pull request: what others say there is not for its agent.
+pub async fn new_reviews(svc: &Services, ticket: &Ticket) -> Result<Vec<String>> {
+    let project = svc.settings.project(&ticket.repo);
+    let project = project.context("unknown project")?;
+    let own = ticket.number_is_pr().then_some(ticket.number);
+    let number = ticket.pr_number.or(own);
+    let Some(number) = number.filter(|_| ticket.goal() != Goal::Review) else {
+        return Ok(Vec::new());
+    };
+    let pr = svc.forge.pr(&ticket.repo, number).await?;
+    if !pr.open {
+        return Ok(Vec::new());
+    }
+    let round = ticket.review.iter().flat_map(|r| &r.feedback);
+    let known: BTreeSet<&str> = round.map(|f| f.id.as_str()).collect();
+    let found = pending(svc, project, ticket, &pr).await?.actionable;
+    let new = found.into_iter().filter(|f| {
+        !matches!(f.kind, FeedbackKind::FailedCheck | FeedbackKind::Conflict)
+            && !known.contains(f.id.as_str())
+            && !ticket.addressing_feedback.contains(&f.id)
+    });
+    Ok(new.map(|f| f.id).collect())
+}
+
 /// Whether the pending feedback differs from the last addressing attempt.
 /// True when any id appeared or disappeared since: a resolved item shrinks
 /// the set and is a signal that the human acted, so the ticket re-attempts

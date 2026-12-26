@@ -1256,6 +1256,7 @@ impl Fake {
             sign_ins: Arc::default(),
             rights: Arc::default(),
             retries: Arc::default(),
+            errors: Arc::default(),
             limit_stops: Arc::default(),
             wake: Arc::default(),
             wake_ids: Arc::default(),

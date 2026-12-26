@@ -262,6 +262,8 @@ export function describe(e: TicketEvent): EventView {
       return v('bad', `Error${p.count ? ` (${str(p.count)} in a row)` : ''}`, {
         detail: str(p.error),
       })
+    case 'REST_ENDED':
+      return v('state', `New ${str(p.by)}: trying again now`)
     case 'SELF_REVIEW':
       return v(
         'agent',
