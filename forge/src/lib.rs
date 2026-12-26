@@ -807,7 +807,7 @@ impl References {
     /// The numbers of the references `text` starts with, on one line. One that
     /// starts a new sentence part, as in "#1, #2 builds on this", is not in it.
     fn line(&self, text: &str) -> Vec<u64> {
-        let line = text.lines().next().unwrap_or_default();
+        let line = text.lines().next().unwrap_or_default().trim_end();
         let mut found = Vec::new();
         let mut next = Some(line);
         while let Some((n, after)) = next.and_then(|text| self.item(text)) {
@@ -1162,6 +1162,8 @@ mod tests {
         assert_eq!(dependencies("Depends on #1. #2 is unrelated"), [1]);
         assert_eq!(dependencies("Depends on #1 and closes #2"), [1]);
         assert_eq!(dependencies("Depends on #1,"), [1]);
+        // GitHub's web form sends Windows line endings.
+        assert_eq!(dependencies("Depends on #1, #2\r\nMore\r\n"), [1, 2]);
         assert!(dependencies("**Depends on:** M4-02.").is_empty());
     }
 
