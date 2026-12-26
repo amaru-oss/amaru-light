@@ -885,6 +885,75 @@ async fn reaches_lines(file: &std::path::Path, count: usize) {
     assert_eq!(lines(), count, "{}", file.display());
 }
 
+/// Issue 1 in the check that comes before a second opinion, which is what
+/// makes it pass. The check goes on once the file given back exists.
+async fn before_a_second_opinion() -> (Fake, Arc<Scheduler>, std::path::PathBuf) {
+    // The check runs again before anyone is asked: that run waits.
+    let check = "echo run >> ../runs; [ $(wc -l < ../runs) -lt 2 ] || while [ ! -f ../go ]; do sleep 0.1; done; test -f second.txt";
+    let fake = Fake::with_project(check, "max_fix_rounds: 0\n").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    scheduler.tick().await.unwrap();
+    let worktrees = fake.dir.path().join("state/repos/me/app/worktrees");
+    reaches_lines(&worktrees.join("runs"), 2).await;
+    (fake, scheduler, worktrees.join("go"))
+}
+
+fn opinions_asked(fake: &Fake) -> usize {
+    let prompts = fake.prompts();
+    let asked = prompts.iter().filter(|p| p.contains("a second engineer"));
+    asked.count()
+}
+
+/// The ticket rested, and the other agent is asked again after the outage.
+async fn gets_its_second_opinion(fake: &Fake, scheduler: &Arc<Scheduler>) {
+    let ticket = open(fake, 1).unwrap();
+    assert_eq!(ticket.state, State::Checking, "{:?}", ticket.reason);
+    assert_eq!(ticket.second_opinion, None, "nobody gave one");
+    assert!(errors(fake, ticket.id).iter().all(|(offline, _)| *offline));
+    let asked = opinions_asked(fake);
+    fake.forge.state().outage = None;
+    settle(scheduler).await;
+    assert_eq!(states(fake), [(1, State::AwaitingReview)]);
+    assert_eq!(opinions_asked(fake), asked + 1);
+    let given = open(fake, 1).unwrap().second_opinion;
+    assert_eq!(given.as_deref(), Some("other"));
+}
+
+#[tokio::test]
+async fn an_outage_before_a_second_opinion_does_not_use_it_up() {
+    let (fake, scheduler, go) = before_a_second_opinion().await;
+    fake.forge.state().outage = OUTAGE;
+    std::fs::write(go, "").unwrap();
+    for _ in 0..3 {
+        settle(&scheduler).await;
+    }
+    assert_eq!(opinions_asked(&fake), 0);
+    Box::pin(gets_its_second_opinion(&fake, &scheduler)).await;
+}
+
+/// The agent CLI fails with an error of its own, which names no network.
+#[tokio::test]
+async fn an_outage_during_a_second_opinion_does_not_use_it_up() {
+    let (fake, scheduler, go) = before_a_second_opinion().await;
+    let agent = fake.dir.path().join("agent");
+    std::fs::write(agent.join("hold"), "").unwrap();
+    std::fs::write(agent.join("fail"), "").unwrap();
+    std::fs::write(go, "").unwrap();
+    for _ in 0..200 {
+        if opinions_asked(&fake) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(opinions_asked(&fake), 1);
+    fake.forge.state().outage = OUTAGE;
+    std::fs::remove_file(agent.join("hold")).unwrap();
+    settle(&scheduler).await;
+    std::fs::remove_file(agent.join("fail")).unwrap();
+    Box::pin(gets_its_second_opinion(&fake, &scheduler)).await;
+}
+
 /// GitHub shows that a ticket stopped during an outage once it can.
 #[tokio::test]
 async fn a_blocked_label_lost_to_an_outage_is_added_later() {

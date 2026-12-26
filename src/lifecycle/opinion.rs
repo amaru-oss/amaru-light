@@ -1,7 +1,7 @@
 //! A second opinion: when the ticket's agent runs out of fix rounds on a
 //! failing check, another agent looks at it once before a person is asked.
 
-use super::{Job, StepEnd, UsageLimited, blocked, turn::Session, turn::as_refs};
+use super::{Job, StepEnd, blocked, turn::Session, turn::as_refs};
 use crate::{
     checks,
     contract::{Report, Status},
@@ -64,10 +64,10 @@ impl Job<'_> {
         ))
     }
 
-    /// The opinion of a turn that `ran`. One that hit a usage limit gave none:
-    /// the ticket still has one to ask for.
+    /// The opinion of a turn that `ran`. One that failed, as at a usage limit or
+    /// without a network, gave none: the ticket still has one to ask for.
     fn given(&mut self, ran: Result<Report>) -> Result<Report> {
-        if ran.as_ref().is_err_and(anyhow::Error::is::<UsageLimited>) {
+        if ran.is_err() {
             self.ticket.second_opinion = None;
             self.save()?;
         }
