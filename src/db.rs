@@ -1322,7 +1322,8 @@ impl Store {
     /// stopped in the middle of it. A turn that resumes a session names it with
     /// its prompt, a new session is on record once the agent names it, and
     /// `AGENT_TURN` names both when the turn ends. One written before it did
-    /// ends whatever ran.
+    /// ends whatever ran. One with `cut_off` ended before the agent did
+    /// anything about the turn cut off before it, which is then still open.
     pub fn turn_cut_off(&self, ticket: i64, session: &str) -> Result<bool> {
         let rows = self.event_rows(
             "SELECT id, at, kind, payload, run_id, step_id FROM events
@@ -1335,7 +1336,7 @@ impl Store {
         )?;
         Ok(parse_events(rows)?
             .pop()
-            .is_some_and(|e| e.kind != "AGENT_TURN"))
+            .is_some_and(|e| e.kind != "AGENT_TURN" || e.payload["cut_off"] == true))
     }
 
     /// Every event of `kind` of a ticket, oldest first.

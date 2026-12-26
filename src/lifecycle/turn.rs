@@ -12,6 +12,7 @@ use crate::{
 };
 use anyhow::Result;
 use serde_json::json;
+use std::pin::Pin;
 
 /// How many times a turn that ran out of time is resumed before the ticket
 /// stops.
@@ -140,9 +141,24 @@ impl Job<'_> {
         let resolved = self.allowed(agent_name, session)?;
         self.within_limit(agent_name, &resolved)?;
         let agent = Agent::new(resolved.settings.clone());
+        let cut_off = self.cut_off(session)?;
+        let prompt = if cut_off {
+            self.after_restart(prompt, session)?
+        } else {
+            prompt.to_owned()
+        };
         // Boxed: a running process is large, and every step holds this future.
-        let result = Box::pin(self.launch(agent_name, &agent, (prompt, session), mode)).await?;
-        self.record_turn(agent_name, &result, session)?;
+        // Its type is erased: the compiler gives up on one nested this deep.
+        let run: Pin<Box<dyn Future<Output = Result<TurnResult>> + Send + '_>> =
+            Box::pin(self.launch(agent_name, &agent, (&prompt, session), mode));
+        let result = match run.await {
+            Ok(result) => result,
+            Err(e) => {
+                self.record_failed_start(&e, session, cut_off)?;
+                return Err(e);
+            }
+        };
+        self.record_turn(agent_name, &result, session, cut_off)?;
         if let Some(hit) = result.limited() {
             let worked = result.session_id.clone().filter(|_| result.worked());
             self.hit_limit(agent_name, &resolved, hit, worked)?;
@@ -267,7 +283,15 @@ impl Job<'_> {
 
     /// Log the end of an agent turn, which resumed `session` if any, and
     /// record it as an event.
-    fn record_turn(&self, agent: &str, result: &TurnResult, session: Option<&str>) -> Result<()> {
+    /// `cut_off` says that a restart had cut off the turn before it in the
+    /// session: a turn refused for its usage limit leaves that as it was.
+    fn record_turn(
+        &self,
+        agent: &str,
+        result: &TurnResult,
+        session: Option<&str>,
+        cut_off: bool,
+    ) -> Result<()> {
         let own = &self.turn_cost(result, session);
         let cost = own
             .cost_usd
@@ -286,6 +310,7 @@ impl Job<'_> {
             "AGENT_TURN",
             &json!({ "exit": format!("{:?}", result.exit), "error": result.is_error,
                      "session": result.session_id, "resumed": session,
+                     "cut_off": cut_off && result.limited().is_some() && !result.worked(),
                      "cost_usd": own.cost_usd,
                      "session_cost_usd": own.session.and_then(|s| s.cost_usd),
                      "turns": result.turns,
@@ -436,8 +461,7 @@ impl Job<'_> {
         };
         let owner = self.session_owner();
         if session.is_none() || owner == agent {
-            let prompt = self.after_restart(prompt, session.as_deref())?;
-            let result = Box::pin(self.run_agent(agent, &prompt, session.as_deref(), mode)).await?;
+            let result = Box::pin(self.run_agent(agent, prompt, session.as_deref(), mode)).await?;
             return Ok((result, session));
         }
         self.event(
@@ -450,20 +474,36 @@ impl Job<'_> {
         Ok((result, None))
     }
 
-    /// `prompt`, with a note when it resumes `session` after a turn in it that a
-    /// restart of the daemon cut off. The task stays in it: a review may have
-    /// brought more feedback in the meantime.
-    fn after_restart(&self, prompt: &str, session: Option<&str>) -> Result<String> {
-        let Some(session) = session else {
-            return Ok(prompt.to_owned());
-        };
-        if !self.svc.store.turn_cut_off(self.ticket.id, session)? {
-            return Ok(prompt.to_owned());
+    /// Whether a restart of the daemon cut off the last turn in `session`.
+    fn cut_off(&self, session: Option<&str>) -> Result<bool> {
+        match session {
+            Some(session) => self.svc.store.turn_cut_off(self.ticket.id, session),
+            None => Ok(false),
         }
+    }
+
+    /// `prompt` with the note that a restart cut the last turn off. The task
+    /// stays in it: a review may have brought more feedback in the meantime.
+    fn after_restart(&self, prompt: &str, session: Option<&str>) -> Result<String> {
         self.log("a restart cut the agent's last turn off: resuming its session");
         self.event("TURN_RESUMED_AFTER_RESTART", &json!({ "session": session }))?;
         let note = self.svc.prompts.text("interrupted", &[]);
         Ok(format!("{}\n\n{note}", prompt.trim_end()))
+    }
+
+    /// Record the end of a turn whose CLI could not be run, so that it does not
+    /// read as one that a restart cut off.
+    fn record_failed_start(
+        &self,
+        error: &anyhow::Error,
+        session: Option<&str>,
+        cut_off: bool,
+    ) -> Result<()> {
+        self.event(
+            "AGENT_TURN",
+            &json!({ "exit": "None", "error": format!("{error:#}"),
+                     "resumed": session, "cut_off": cut_off }),
+        )
     }
 
     async fn attempt(&mut self, agent: &str, prompt: &str, mode: Session) -> Result<TurnResult> {
