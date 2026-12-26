@@ -73,6 +73,19 @@ pub struct CheckRun {
     pub name: String,
     pub conclusion: String,
     pub summary: String,
+    /// The GitHub Actions run it is a job of, if any.
+    pub run: Option<u64>,
+}
+
+/// A GitHub Actions run.
+#[derive(Clone, Debug)]
+pub struct ActionsRun {
+    /// The commit it runs on.
+    pub sha: String,
+    /// False while its jobs run.
+    pub completed: bool,
+    /// 1, and one more for each re-run.
+    pub attempt: u64,
 }
 
 /// A request simhub answers with an error instead of its route, to see how
@@ -102,6 +115,8 @@ pub struct Repo {
     pub items: Vec<Item>,
     /// Check runs by commit sha.
     pub checks: BTreeMap<String, Vec<CheckRun>>,
+    /// GitHub Actions runs by id.
+    pub runs: BTreeMap<u64, ActionsRun>,
 }
 
 impl Repo {

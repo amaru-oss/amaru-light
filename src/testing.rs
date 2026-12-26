@@ -4,9 +4,10 @@
 use crate::{
     db::Store,
     forge::{
-        Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest, NewReview, NotAnIssue,
-        Pull, PullRequest, Reaction, RefKind, Refused, Repository, ResolvedRef, Rights, Selector,
-        Submitted, Target, TicketSource, Verdict, body_closes, pr_addresses,
+        CiRun, CiStatus, Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest,
+        NewReview, NotAnIssue, Pull, PullRequest, Reaction, RefKind, Refused, Repository,
+        ResolvedRef, Rights, Selector, Submitted, Target, TicketSource, Verdict, body_closes,
+        pr_addresses,
     },
     lifecycle::Services,
     process,
@@ -278,6 +279,13 @@ pub struct ForgeState {
     pub request_review_error: Option<String>,
     /// Feedback ids reacted to, in order.
     pub reactions: Vec<String>,
+    /// The CI runs `ci_run` knows, by id.
+    pub ci_runs: std::collections::BTreeMap<u64, CiRun>,
+    /// The CI runs whose failed jobs were started again, in order.
+    pub reruns: Vec<u64>,
+    /// The error a re-run is refused with, as GitHub's 403 for a token
+    /// without `actions: write`.
+    pub rerun_error: Option<String>,
     /// Review re-requests made, as `(pr_number, logins)`, in order.
     pub requested_reviewers: Vec<(u64, Vec<String>)>,
     /// The login the forge reports as each pull request's author, so a test
@@ -846,6 +854,29 @@ impl Forge for FakeForge {
     }
     async fn feedback(&self, _: &str, _: &PullRequest) -> Result<Vec<Feedback>> {
         Ok(self.state().feedback.clone())
+    }
+    async fn ci_run(&self, _: &str, run: u64) -> Result<CiRun> {
+        let state = self.state();
+        state.ci_runs.get(&run).copied().context("no such run")
+    }
+    /// Like GitHub, takes only a completed run, and lists its failed checks no
+    /// more: the new try reports its own.
+    async fn rerun_failed_jobs(&self, _: &str, run: u64) -> Result<()> {
+        let mut state = self.state();
+        if let Some(message) = state.rerun_error.clone() {
+            return Err(Refused {
+                status: 403,
+                message,
+            }
+            .into());
+        }
+        let known = state.ci_runs.get_mut(&run).context("no such run")?;
+        anyhow::ensure!(known.status == CiStatus::Completed, "already running");
+        known.status = CiStatus::Running;
+        known.attempt += 1;
+        state.reruns.push(run);
+        state.feedback.retain(|f| f.ci_run != Some(run));
+        Ok(())
     }
     async fn reply(&self, _: &str, _: u64, to: &Feedback, body: &str) -> Result<()> {
         self.state().replies.push((to.id.clone(), body.into()));

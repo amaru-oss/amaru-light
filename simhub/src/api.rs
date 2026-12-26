@@ -332,6 +332,9 @@ async fn repos(hub: &Hub, req: &Req, repo: &str, rest: &[&str]) -> Result<Option
         (["forks"], _) if req.method == Method::POST => fork(hub, req, repo).await?,
         (["milestones"], _) if get => (StatusCode::OK, json!([])),
         (["commits", sha, "check-runs"], _) if get => check_runs(hub, req, repo, sha),
+        (["actions", "runs", id, call @ ..], _) => {
+            return Ok(actions_run(hub, req, repo, id, call));
+        }
         (["issues", ..], _) => return Ok(issues(hub, req, repo, &rest[1..], number)),
         (["pulls", ..], _) => return pulls(hub, req, repo, &rest[1..], number).await,
         (["git", "ref", "heads", branch @ ..], _) if get && !branch.is_empty() => {
@@ -955,10 +958,70 @@ fn answer_to(original: Comment, req: &Req, id: u64) -> Comment {
     }
 }
 
+/// Routes under `/repos/{owner}/{name}/actions/runs/{id}`.
+fn actions_run(hub: &Hub, req: &Req, repo: &str, id: &str, call: &[&str]) -> Option<Answer> {
+    match call {
+        [] if req.method == Method::GET => Some(run_status(hub, repo, id)),
+        ["rerun-failed-jobs"] if req.method == Method::POST => {
+            Some(rerun_failed_jobs(hub, req, repo, id))
+        }
+        _ => None,
+    }
+}
+
+fn run_status(hub: &Hub, repo: &str, id: &str) -> Answer {
+    with_repo(hub, repo, |_, r| {
+        let run = id.parse().ok().and_then(|id: u64| r.runs.get(&id));
+        run.map_or_else(not_found, |run| {
+            let status = if run.completed {
+                "completed"
+            } else {
+                "in_progress"
+            };
+            let run = json!({ "id": id, "head_sha": run.sha, "status": status,
+                              "run_attempt": run.attempt });
+            (StatusCode::OK, run)
+        })
+    })
+}
+
+/// Start the failed jobs of a run again. GitHub wants write access and a run
+/// that is over; the checks of the failed jobs give way to new ones.
+fn rerun_failed_jobs(hub: &Hub, req: &Req, repo: &str, id: &str) -> Answer {
+    let mut state = hub.lock();
+    let allowed = state.repo(repo).is_some_and(|r| r.can_push(&req.login));
+    if !allowed {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "Must have admin rights to Repository.",
+        );
+    }
+    let id = id.parse().unwrap_or_default();
+    let Some(r) = state.repo_mut(repo) else {
+        return not_found();
+    };
+    let Some(run) = r.runs.get_mut(&id) else {
+        return not_found();
+    };
+    if !run.completed {
+        return fail(StatusCode::FORBIDDEN, "This workflow is already running");
+    }
+    run.completed = false;
+    run.attempt += 1;
+    if let Some(checks) = r.checks.get_mut(&run.sha) {
+        checks.retain(|c| c.run != Some(id) || c.conclusion == "success");
+    }
+    (StatusCode::CREATED, json!({}))
+}
+
 fn check_runs(hub: &Hub, req: &Req, repo: &str, sha: &str) -> Answer {
     with_repo(hub, repo, |_, r| {
         let runs: Vec<Value> = r.checks.get(sha).into_iter().flatten().map(|c| {
+            let url = c.run.map(|run| {
+                format!("https://github.localhost/{}/actions/runs/{run}/job/{}", r.full_name, c.id)
+            });
             json!({ "id": c.id, "name": c.name, "status": "completed", "conclusion": c.conclusion,
+                    "details_url": url,
                     "output": { "title": c.name, "summary": c.summary } })
         }).collect();
         (

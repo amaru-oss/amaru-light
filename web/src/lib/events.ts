@@ -175,6 +175,14 @@ export function describe(e: TicketEvent): EventView {
         detail: ids.join(', '),
       })
     }
+    case 'CI_RERUN':
+      return v('quiet', 'CI failed: asked GitHub to run the failed jobs once more', {
+        detail: `Run ${str(p.run)} on ${str(p.commit).slice(0, 7)}`,
+      })
+    case 'CI_RERUN_SKIPPED':
+      return v('quiet', 'Could not re-run the failed CI jobs: the agent looks at them at once', {
+        detail: str(p.error),
+      })
     case 'NOTICE_SKIPPED':
       return v('quiet', `Skipped a notice of ${logins([p.author])}: ${str(p.says)}`, {
         detail: str(p.feedback),

@@ -215,6 +215,31 @@ pub struct Feedback {
     /// still waits on, and answers it there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_pr: Option<u64>,
+    /// The CI run a `FailedCheck` belongs to, when the forge can run its
+    /// failed jobs again: a GitHub Actions run of the pull request's
+    /// repository. `None` for a check of another app and every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_run: Option<u64>,
+}
+
+/// Where a CI run stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CiStatus {
+    /// Its jobs are queued or running.
+    Running,
+    /// Every job ended.
+    Completed,
+    /// It waits for something that may take days, such as a person who
+    /// approves a deployment.
+    Held,
+}
+
+/// A CI run: the jobs one workflow started for a commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CiRun {
+    pub status: CiStatus,
+    /// 1 for the first try, one more each time somebody runs it again.
+    pub attempt: u64,
 }
 
 /// The emoji the daemon puts on feedback it picks up.
@@ -470,6 +495,12 @@ impl Rights {
     pub fn below_triage(self) -> bool {
         self == Self::Read
     }
+
+    /// Whether the account is known not to be allowed to write, as running CI
+    /// again needs.
+    pub const fn below_write(self) -> bool {
+        matches!(self, Self::Read | Self::Triage)
+    }
 }
 
 #[async_trait]
@@ -502,6 +533,14 @@ pub trait Forge: Send + Sync {
     async fn pr(&self, repo: &str, number: u64) -> Result<PullRequest>;
     /// Reviews, comments and failing checks on the pull request.
     async fn feedback(&self, repo: &str, pr: &PullRequest) -> Result<Vec<Feedback>>;
+    /// Look up a CI run of `repo`, named by [`Feedback::ci_run`].
+    async fn ci_run(&self, repo: &str, run: u64) -> Result<CiRun> {
+        anyhow::bail!("this forge cannot look up CI run {run} of {repo}")
+    }
+    /// Run the failed jobs of a completed CI run again.
+    async fn rerun_failed_jobs(&self, repo: &str, run: u64) -> Result<()> {
+        anyhow::bail!("this forge cannot repeat CI run {run} of {repo}")
+    }
     /// Answer feedback: in its thread for line comments, otherwise on the PR.
     async fn reply(&self, repo: &str, pr: u64, to: &Feedback, body: &str) -> Result<()>;
     /// Comment on a pull request. Not [`TicketSource::comment`]: a project's

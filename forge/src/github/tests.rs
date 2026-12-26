@@ -176,6 +176,7 @@ fn line_comment(id: &str) -> Feedback {
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
+        ci_run: None,
     }
 }
 
@@ -1061,4 +1062,56 @@ fn reads_who_submitted_a_review_and_what_it_said() {
     for other in ["COMMENTED", "DISMISSED"] {
         assert_eq!(read(other).verdict, Verdict::Comment, "{other}");
     }
+}
+
+#[test]
+fn finds_the_actions_run_behind_a_check() {
+    let run = |url: &str| actions_run("https://github.com", "me/app", url);
+    let job = "https://github.com/me/app/actions/runs/51917810122/job/160517722619";
+    assert_eq!(run(job), Some(51_917_810_122));
+    assert_eq!(run("https://github.com/Me/App/actions/runs/7"), Some(7));
+    for other in [
+        "",
+        "https://ci.example.com/me/app/actions/runs/7",
+        "https://github.com/me/other/actions/runs/7",
+        "https://github.com/me/app/runs/7",
+        "https://github.com/me/app/actions/runs/",
+    ] {
+        assert_eq!(run(other), None, "{other}");
+    }
+}
+
+/// A `gh` that knows the runs 1 to 3 of `me/app`.
+const RUNS: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/calls.log"
+body=$(case "$*" in
+  (*"runs/1") echo '{"id":1,"status":"completed","run_attempt":2}' ;;
+  (*"runs/2") echo '{"id":2,"status":"in_progress","run_attempt":1}' ;;
+  (*"runs/3") echo '{"id":3,"status":"waiting","run_attempt":1}' ;;
+esac)
+case "$*" in
+  *--include*) printf 'HTTP/2.0 200 OK\r\nETag: "etag"\r\n\r\n%s\n' "$body" ;;
+esac
+"#;
+
+#[tokio::test]
+async fn reads_a_ci_run_and_starts_its_failed_jobs_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = scripted(dir.path(), RUNS);
+    let expected = [
+        (1, CiStatus::Completed, 2),
+        (2, CiStatus::Running, 1),
+        (3, CiStatus::Held, 1),
+    ];
+    for (id, status, attempt) in expected {
+        let run = github.ci_run("me/app", id).await.unwrap();
+        assert_eq!(run, CiRun { status, attempt });
+    }
+    github.rerun_failed_jobs("me/app", 1).await.unwrap();
+    let calls = calls(dir.path());
+    let last = calls.lines().last().unwrap();
+    assert_eq!(
+        last,
+        "api -X POST repos/me/app/actions/runs/1/rerun-failed-jobs"
+    );
 }

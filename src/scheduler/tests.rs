@@ -1179,6 +1179,7 @@ pub(super) fn review_feedback(id: &str) -> Feedback {
         thread_root: None,
         thread_resolved: false,
         on_pr: None,
+        ci_run: None,
     }
 }
 
