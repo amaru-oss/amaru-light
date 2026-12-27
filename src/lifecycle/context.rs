@@ -430,6 +430,8 @@ pub fn write_pr_reviews(dir: &Path, feedback: &[Feedback]) -> Result<()> {
         let place = f.place().map_or_else(String::new, |p| format!(" on {p}"));
         let approval = if f.in_approval() {
             ", in an approval"
+        } else if f.asks_nothing() {
+            ", in a dismissed review"
         } else {
             ""
         };

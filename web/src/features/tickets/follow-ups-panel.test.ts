@@ -22,7 +22,7 @@ const note = (id: number, over: Partial<FollowUp> = {}): FollowUp => ({
   issue: null,
   issue_url: null,
   title: `Note ${id}`,
-  answered: false,
+  round_over: false,
   ...over,
 })
 
@@ -49,13 +49,13 @@ it('shows what became of the others, and no dismissed one', () => {
     follow_ups: [
       note(1, { status: 'issue', issue: 'me/app#12', issue_url: 'https://example.com/12' }),
       note(2, { status: 'fix' }),
-      note(3, { status: 'fix', answered: true }),
+      note(3, { status: 'fix', round_over: true }),
       note(4, { status: 'dismissed' }),
     ],
   })
   expect(decided).toContain('me/app#12')
   expect(decided).toContain('fix requested')
-  expect(decided).toContain('answered on the pull request')
+  expect(decided).toContain('review round finished')
   expect(decided).not.toContain('Note 4')
   expect(decided).not.toContain('Dismiss')
   expect(html({ follow_ups: [note(4, { status: 'dismissed' })] })).toBe('')

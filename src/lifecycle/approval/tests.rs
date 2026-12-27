@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    forge::FeedbackKind,
+    forge::{FeedbackKind, ReviewState},
     lifecycle::{Services, poll_review, tests::drive},
     testing::Fake,
     ticket::State,
@@ -16,8 +16,8 @@ fn review(author: &str, verdict: Verdict, commit: &str) -> Submitted {
     }
 }
 
-/// A line comment, or the text of a review when `verdict` says so.
-fn item(id: &str, author: &str, verdict: Option<Verdict>) -> Feedback {
+/// A line comment, from a review in this state.
+fn item(id: &str, author: &str, review: Option<ReviewState>) -> Feedback {
     Feedback {
         id: id.into(),
         kind: FeedbackKind::LineComment,
@@ -33,13 +33,13 @@ fn item(id: &str, author: &str, verdict: Option<Verdict>) -> Feedback {
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
-        verdict,
+        review,
         url: None,
     }
 }
 
 fn note(id: &str, author: &str) -> Feedback {
-    item(id, author, Some(Verdict::Approve))
+    item(id, author, Some(ReviewState::Approved))
 }
 
 /// A ticket whose pull request waits for the reviewers `me` and `ana`.
@@ -64,7 +64,7 @@ fn request_changes(fake: &Fake, author: &str, id: &str) {
     let mut state = fake.forge.state();
     let refusal = review(author, Verdict::RequestChanges, "abc");
     state.submitted.push(refusal);
-    let asked = item(id, author, Some(Verdict::RequestChanges));
+    let asked = item(id, author, Some(ReviewState::ChangesRequested));
     state.feedback.push(asked);
 }
 
@@ -197,19 +197,87 @@ async fn what_comes_after_an_approval_is_still_handled() {
     assert_eq!(kept(&fake.svc, &ticket), [open("line-6")]);
 }
 
-/// Branch protection may dismiss approvals at each push. GitHub then says the
-/// review is a remark, which must not turn its notes into a round.
+/// As branch protection may do at each push.
+fn dismiss_approvals(fake: &Fake) {
+    let mut state = fake.forge.state();
+    for f in state.feedback.iter_mut().filter(|f| f.in_approval()) {
+        f.review = Some(ReviewState::Dismissed);
+    }
+    for r in &mut state.submitted {
+        if r.verdict == Verdict::Approve {
+            (r.verdict, r.dismissed) = (Verdict::Comment, true);
+        }
+    }
+}
+
+/// `ana` asks for changes, and `me` approves with a note before the round's
+/// push, which dismisses the approval: no poll reads it while it is valid.
+/// `queued`: the round had not started yet when `me` approved.
+async fn approved_during_a_round(queued: bool) {
+    let (fake, ticket) = waiting("").await;
+    request_changes(&fake, "ana", "line-7");
+    let ticket = poll(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AddressingReview);
+    if queued {
+        approve(&fake, "me", &["line-8"]);
+    }
+    let ticket = drive(&fake, ticket).await;
+    if queued {
+        assert_eq!(kept(&fake.svc, &ticket), [open("line-8")], "by the round");
+    } else {
+        approve(&fake, "me", &["line-8"]);
+    }
+    dismiss_approvals(&fake);
+    let turns = fake.prompts().len();
+    let ticket = drive(&fake, poll(&fake, ticket).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(fake.prompts().len(), turns);
+    assert_eq!(ticket.review_rounds, 1);
+    assert_eq!(ticket.handled_feedback, ["line-7"]);
+    assert_eq!(kept(&fake.svc, &ticket), [open("line-8")]);
+}
+
+#[tokio::test]
+async fn an_approval_before_a_queued_round_starts_no_other() {
+    Box::pin(approved_during_a_round(true)).await;
+}
+
+#[tokio::test]
+async fn an_approval_dismissed_before_it_was_read_starts_no_round() {
+    Box::pin(approved_during_a_round(false)).await;
+}
+
+/// The note was deleted on GitHub before the round: its thread takes no reply,
+/// and the reviewers still hear that the round is over.
+#[tokio::test]
+async fn answers_a_deleted_note_on_the_pull_request() {
+    let (fake, ticket) = waiting("").await;
+    approve(&fake, "me", &["line-7"]);
+    let ticket = poll(&fake, ticket).await;
+    ask_to_fix(&fake, &ticket, "line-7");
+    {
+        let mut state = fake.forge.state();
+        state.feedback.clear();
+        state.deleted_comments.push("line-7".into());
+    }
+    let ticket = drive(&fake, poll(&fake, ticket).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let state = fake.forge.state();
+    let said: Vec<&str> = state.pr_comments.iter().map(|(_, b)| b.as_str()).collect();
+    assert_eq!(said[0], "renamed");
+    assert!(said[1].starts_with("Amaru addressed"), "{said:?}");
+    assert_eq!(said.len(), 2);
+    assert!(!state.requested_reviewers.is_empty());
+}
+
+/// GitHub then does not say any more that the review was an approval, which must
+/// not turn its notes into a round.
 #[tokio::test]
 async fn a_note_stays_a_follow_up_when_its_approval_is_dismissed() {
     let (fake, ticket) = waiting("").await;
     approve(&fake, "me", &["line-7"]);
     let ticket = poll(&fake, ticket).await;
-    {
-        let mut state = fake.forge.state();
-        state.feedback[0].verdict = Some(Verdict::Comment);
-        state.submitted[0].verdict = Verdict::Comment;
-        state.submitted[0].dismissed = true;
-    }
+    dismiss_approvals(&fake);
     let ticket = poll(&fake, ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview);
     assert_eq!(said(&ticket), "waiting for review");

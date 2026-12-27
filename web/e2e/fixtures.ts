@@ -566,7 +566,7 @@ const followUps: FollowUps = {
       issue: null,
       issue_url: null,
       title: 'Looks good! The retry delays could be a **setting** one day.',
-      answered: false,
+      round_over: false,
     },
     {
       id: 2,
@@ -584,7 +584,7 @@ const followUps: FollowUps = {
       issue: null,
       issue_url: null,
       title: 'This name could say that it is a queue.',
-      answered: true,
+      round_over: true,
     },
     {
       id: 3,
@@ -602,7 +602,7 @@ const followUps: FollowUps = {
       issue: `${REPO}#231`,
       issue_url: `https://github.com/${REPO}/issues/231`,
       title: 'We may want the same for e-mail.',
-      answered: false,
+      round_over: false,
     },
   ],
   issues_in: REPO,

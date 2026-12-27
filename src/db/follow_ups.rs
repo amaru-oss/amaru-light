@@ -1,4 +1,5 @@
-//! The notes reviewers left in approvals, which a person may follow up on.
+//! The notes reviewers left in approvals and dismissed reviews, which a person may
+//! follow up on.
 //!
 //! They are kept apart from the ticket row, like guidance: a person decides
 //! about one while the ticket's job may save its own copy of the ticket.
@@ -169,7 +170,7 @@ mod tests {
             thread_resolved: false,
             on_pr: None,
             ci_run: None,
-            verdict: Some(crate::forge::Verdict::Approve),
+            review: Some(crate::forge::ReviewState::Approved),
             url: None,
         }
     }

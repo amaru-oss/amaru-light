@@ -22,7 +22,7 @@ async fn approved(fake: &Fake) -> Ticket {
         let note = json!({ "id": id, "kind": "line_comment", "author": "me",
             "body": format!("Look at {id}"), "path": null, "line": null, "node_id": null,
             "thread_node_id": null, "thread_root": null, "on_pr": null, "outdated": null,
-            "verdict": "approve" });
+            "review": "approved" });
         let note = serde_json::from_value(note).unwrap();
         fake.forge.add_feedback(note);
     }
@@ -53,7 +53,7 @@ async fn a_person_decides_about_each_note() {
     let (_, after) = call(&app, post(&act(1, "fix"), "")).await;
     let fix = &after["follow_ups"][1];
     assert_eq!(
-        (&fix["status"], &fix["answered"]),
+        (&fix["status"], &fix["round_over"]),
         (&json!("fix"), &json!(false))
     );
     let (_, after) = call(&app, post(&act(2, "dismiss"), "")).await;

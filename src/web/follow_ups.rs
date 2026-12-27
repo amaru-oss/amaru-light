@@ -40,8 +40,10 @@ struct FollowUpView {
     follow_up: FollowUp,
     /// The title an issue for it starts with.
     title: String,
-    /// The agent's round about it is over, and the answer is on the pull request.
-    answered: bool,
+    /// The review round about it is over. That does not say that the agent changed
+    /// something or answered: it may have skipped the note, or the prompt guard
+    /// withheld it.
+    round_over: bool,
 }
 
 fn all(web: &Web, id: i64) -> ApiResult<FollowUps> {
@@ -49,9 +51,12 @@ fn all(web: &Web, id: i64) -> ApiResult<FollowUps> {
     let ticket = svc.store.get(id)?.ok_or_else(|| ApiError::not_found(id))?;
     let view = |follow_up: FollowUp| FollowUpView {
         title: actions::issue_title(&follow_up.feedback),
-        answered: follow_up.status == FollowUpStatus::Fix
+        round_over: follow_up.status == FollowUpStatus::Fix
             && ticket.handled_feedback.contains(&follow_up.feedback.id),
-        follow_up,
+        follow_up: FollowUp {
+            status: actions::follow_up_status(&ticket, &follow_up),
+            ..follow_up
+        },
     };
     Ok(Json(FollowUps {
         follow_ups: svc.store.follow_ups(id)?.into_iter().map(view).collect(),

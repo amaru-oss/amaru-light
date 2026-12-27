@@ -416,10 +416,7 @@ async fn pulls(
         ([], _) if get => list_pulls(hub, req, repo).await?,
         ([], _) if post => open_pull(hub, req, repo).await?,
         ([_], Some(n)) if req.method == Method::PATCH => retarget(hub, req, repo, n).await?,
-        ([_], Some(n)) if get => match pull(hub, repo, n).await? {
-            Some(value) => (StatusCode::OK, value),
-            None => not_found(),
-        },
+        ([_], Some(n)) if get => shown_pull(hub, repo, n).await?,
         ([_, "commits"], Some(n)) if get => commits(hub, req, repo, n).await?,
         ([_, "reviews"], Some(n)) if get => reviews(hub, req, repo, n, |p| (&p.reviews, "PRR")),
         ([_, "reviews"], Some(n)) if post => submit_review(hub, req, repo, n).await?,
@@ -805,6 +802,33 @@ pub(crate) async fn clone_fork(hub: &Hub, upstream: &str, full_name: &str) -> Re
     };
     hub.lock().repos.insert(full_name.to_lowercase(), entry);
     Ok(full_name.to_owned())
+}
+
+/// The answer to `GET /repos/{repo}/pulls/{number}`.
+async fn shown_pull(hub: &Hub, repo: &str, number: u64) -> Result<Answer> {
+    Box::pin(dismiss_stale(hub, repo, number)).await?;
+    Ok(match pull(hub, repo, number).await? {
+        Some(value) => (StatusCode::OK, value),
+        None => not_found(),
+    })
+}
+
+/// Dismiss the approvals of older commits where branch protection says so. GitHub
+/// does it at the push; the daemon reads the pull request before its reviews.
+async fn dismiss_stale(hub: &Hub, repo: &str, number: u64) -> Result<()> {
+    let head = {
+        let state = hub.lock();
+        let repo = state.repo(repo).filter(|r| r.dismisses_stale);
+        repo.and_then(|r| r.item(number)?.pr.clone())
+    };
+    let Some(pr) = head else {
+        return Ok(());
+    };
+    let sha = git::head_sha(&hub.path(&pr.head_repo), &pr.head_ref).await?;
+    if let Some(repo) = hub.lock().repo_mut(repo) {
+        repo.dismiss_stale(number, &sha);
+    }
+    Ok(())
 }
 
 /// A pull request as the pulls API shows it, with its head and

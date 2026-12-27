@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    forge::{FeedbackKind, Verdict},
+    forge::{FeedbackKind, ReviewState},
     testing::Fake,
     ticket::State,
 };
@@ -21,7 +21,7 @@ fn note(body: &str) -> Feedback {
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
-        verdict: Some(Verdict::Approve),
+        review: Some(ReviewState::Approved),
         url: Some("https://github.com/me/app/pull/9#discussion_r7".into()),
     }
 }
@@ -75,6 +75,19 @@ async fn opens_one_issue_that_says_where_the_note_is_from() {
 }
 
 #[tokio::test]
+async fn an_issue_says_that_its_review_was_dismissed() {
+    let fake = Fake::new("").await;
+    let (ticket, _) = with_note(&fake).await;
+    let note = Feedback {
+        review: Some(ReviewState::Dismissed),
+        ..note("Rename it")
+    };
+    let body = issue_body(&fake.svc, &ticket, &note);
+    assert!(body.contains("that was dismissed since"), "{body}");
+    assert!(!body.contains("approving"), "{body}");
+}
+
+#[tokio::test]
 async fn gives_the_note_back_when_the_tracker_refuses() {
     let fake = Fake::new("").await;
     let (ticket, id) = with_note(&fake).await;
@@ -101,6 +114,26 @@ async fn fixes_only_in_an_open_pull_request() {
     dismiss_follow_up(&fake.svc, ticket.id, id, "web").unwrap();
     assert_eq!(status(&fake, &ticket), FollowUpStatus::Dismissed);
     assert!(dismiss_follow_up(&fake.svc, ticket.id, id, "web").is_err());
+}
+
+/// The pull request merged before the round that was asked for: a person can
+/// still make an issue of the note.
+#[tokio::test]
+async fn a_fix_that_comes_no_more_is_decided_again() {
+    let fake = Fake::new("").await;
+    let (mut ticket, id) = with_note(&fake).await;
+    fix_follow_up(&fake.svc, ticket.id, id, "web").unwrap();
+    assert!(dismiss_follow_up(&fake.svc, ticket.id, id, "web").is_err());
+    ticket.state = State::Done;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let note = fake.svc.store.follow_ups(ticket.id).unwrap().remove(0);
+    assert_eq!(follow_up_status(&ticket, &note), FollowUpStatus::Open);
+    let issue = open_follow_up_issue(&fake.svc, ticket.id, id, ("Rename", "web")).await;
+    assert_eq!(issue.unwrap().name, "me/app#501");
+    assert_eq!(status(&fake, &ticket), FollowUpStatus::Issue);
+    // One whose round is over stays as it is.
+    ticket.handled_feedback.push(note.feedback.id.clone());
+    assert_eq!(follow_up_status(&ticket, &note), FollowUpStatus::Fix);
 }
 
 #[test]

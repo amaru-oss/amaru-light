@@ -156,6 +156,8 @@ pub struct Repo {
     pub checks: BTreeMap<String, Vec<CheckRun>>,
     /// GitHub Actions runs by id.
     pub runs: BTreeMap<u64, ActionsRun>,
+    /// Branch protection dismisses approvals of older commits at each push.
+    pub dismisses_stale: bool,
 }
 
 impl Repo {
@@ -276,6 +278,26 @@ pub fn issue_json(repo: &Repo, item: &Item) -> Value {
         });
     }
     value
+}
+
+impl Repo {
+    /// Dismiss the approvals of `number` of another commit than `head`.
+    pub fn dismiss_stale(&mut self, number: u64, head: &str) {
+        let Some(item) = self.item_mut(number).filter(|i| i.open) else {
+            return;
+        };
+        let mut dismissed = false;
+        for review in item.pr.iter_mut().flat_map(|p| &mut p.reviews) {
+            let approves = review.state.as_deref() == Some("APPROVED");
+            if approves && review.commit.as_deref().is_some_and(|c| c != head) {
+                review.state = Some("DISMISSED".into());
+                dismissed = true;
+            }
+        }
+        if dismissed {
+            item.touch();
+        }
+    }
 }
 
 /// A pull request as GitHub's pulls API writes it; `head_sha` and

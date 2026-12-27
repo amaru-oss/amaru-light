@@ -112,8 +112,8 @@ export interface FollowUp {
   issue_url: string | null
   /** The title an issue for it starts with. */
   title: string
-  /** The agent's round about it is over. */
-  answered: boolean
+  /** The review round about it is over, whether or not the agent answered it. */
+  round_over: boolean
 }
 
 export interface FollowUps {

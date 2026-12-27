@@ -213,6 +213,18 @@ pub struct Submitted {
     pub commit: String,
 }
 
+/// The state of a review, as GitHub gives it.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    Approved,
+    ChangesRequested,
+    Commented,
+    /// Somebody dismissed it, or GitHub did, as it does with approvals at each
+    /// push where branch protection says so. What it said before is not known.
+    Dismissed,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FeedbackKind {
@@ -273,11 +285,11 @@ pub struct Feedback {
     /// repository. `None` for a check of another app and every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci_run: Option<u64>,
-    /// What the review it belongs to says of the pull request: for a `Review`,
+    /// The state of the review it belongs to: for a `Review`,
     /// and for a `LineComment` that came with one. `None` for every other kind,
     /// and for feedback stored before this was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verdict: Option<Verdict>,
+    pub review: Option<ReviewState>,
     /// The web page of the review or comment, when the forge names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -305,7 +317,13 @@ pub struct OldLines {
 impl Feedback {
     /// Whether it is a note in a review that approves the pull request.
     pub fn in_approval(&self) -> bool {
-        self.verdict == Some(Verdict::Approve)
+        self.review == Some(ReviewState::Approved)
+    }
+
+    /// Whether its review asks for no change: one that approves, and one that was
+    /// dismissed, which was an approval or a withdrawn request for changes.
+    pub fn asks_nothing(&self) -> bool {
+        self.in_approval() || self.review == Some(ReviewState::Dismissed)
     }
 
     /// The file and line it is on, in Markdown; `None` when it is not about a

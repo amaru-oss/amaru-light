@@ -2432,26 +2432,20 @@ fn add_follow_up(world: &World, pr: u64, on_line: u64) {
 }
 
 /// `user` reviews `pr` with this `state` and text, and comments on a line of
-/// `feature.txt` in the same review. Gives back the id of the line comment.
-async fn review_with_a_line(
-    world: &World,
-    pr: u64,
-    (user, state): (&str, &str),
-    text: &str,
-) -> u64 {
+/// `feature.txt` in the same review.
+async fn review_with_a_line(world: &World, pr: u64, (user, state): (&str, &str), text: &str) {
     let review = Comment {
         state: Some(state.to_owned()),
         commit: Some(ticket_head(world, pr).await),
         ..by(user, text)
     };
-    let review = world.hub.add_review("me/app", pr, review).unwrap();
     let on_line = Comment {
         path: Some("feature.txt".to_owned()),
         line: Some(1),
-        review: Some(review),
         ..by(user, &format!("{text}, on a line"))
     };
-    world.hub.add_line_comment("me/app", pr, on_line).unwrap()
+    let both = (review, on_line);
+    world.hub.add_review_with_line("me/app", pr, both).unwrap();
 }
 
 /// Wait until the ticket shows this review decision.
@@ -2470,7 +2464,9 @@ async fn polled_twice(world: &World, pr: u64) {
 /// The follow-ups of ticket `id`: the text of each note and its status.
 async fn follow_ups(world: &World, id: &Value) -> (Vec<Value>, Vec<(String, String)>) {
     let (_, all) = api_json(world, "GET", &format!("/api/tickets/{id}/follow-ups")).await;
-    let all = all["follow_ups"].as_array().unwrap().clone();
+    let mut all = all["follow_ups"].as_array().unwrap().clone();
+    // A poll reads the line comments after the reviews, so either may be first.
+    all.sort_by_key(|f| f["feedback"]["body"].as_str().map(str::len));
     let text = |v: &Value| v.as_str().unwrap().to_owned();
     let told = |f: &Value| (text(&f["feedback"]["body"]), text(&f["status"]));
     let short = all.iter().map(told).collect();
@@ -2487,7 +2483,8 @@ async fn follow_up(world: &World, id: &Value, note: &Value, what: &str) -> Value
     };
     let (status, after) = call(world, "POST", &path, &title).await;
     assert_eq!(status, 200, "{what}: {after}");
-    after
+    let mut all = after["follow_ups"].as_array().unwrap().iter();
+    all.find(|f| f["id"] == note["id"]).unwrap().clone()
 }
 
 fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -2524,7 +2521,7 @@ async fn notes_in_an_approval_start_no_round_and_become_follow_ups() {
     let after = follow_up(&world, id, &notes[0], "issue").await;
     let opened = opened_for_a_note(&world, pr);
     let name = format!("me/app#{opened}");
-    assert_eq!(after["follow_ups"][0]["issue"], name);
+    assert_eq!(after["issue"], name);
     follow_up(&world, id, &notes[1], "fix").await;
     fixed_only_the_line(&world, number, pr).await;
     check_invariants(&world);
@@ -2575,6 +2572,51 @@ async fn fixed_only_the_line(world: &World, number: u64, pr: u64) {
     );
 }
 
+/// The repository dismisses approvals at each push, and `me` approves with notes
+/// while the round about a bot's comment is running: its push dismisses the
+/// approval before a poll reads it. The notes start no round all the same.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_approval_that_a_rounds_push_dismisses_starts_no_round() {
+    let mut world = World::new(&DEFAULT).await;
+    world.hub.dismiss_stale_approvals("me/app").unwrap();
+    let gate = world.root().join("go");
+    let hold = format!("while [ ! -f {} ]; do sleep 0.2; done", gate.display());
+    let docs =
+        json!({ "when": "address_review", "files": { "docs.txt": "docs\\n" }, "run": [hold] });
+    world.scenario(&json!({ "turns": [docs] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = ticket["pr_number"].as_u64().unwrap();
+    let asked = by("coderabbitai[bot]", "Say more here");
+    let asked = Comment {
+        path: Some("feature.txt".to_owned()),
+        line: Some(1),
+        ..asked
+    };
+    world.hub.add_line_comment("me/app", pr, asked).unwrap();
+    let working = |w: &World| kinds(w).len() == 2;
+    world.until("the round started", working).await;
+    review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
+    std::fs::write(gate, "").unwrap();
+    world.answered(pr).await;
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    polled_twice(&world, pr).await;
+    only_kept_the_notes(&world, number, pr).await;
+}
+
+/// One round ran, the approval was dismissed, and its notes are follow-ups.
+async fn only_kept_the_notes(world: &World, number: u64, pr: u64) {
+    assert_eq!(kinds(world), ["implement", "address_review"]);
+    let reviews = world.hub.item("me/app", pr).unwrap().pr.unwrap().reviews;
+    assert_eq!(reviews[0].state.as_deref(), Some("DISMISSED"));
+    let ticket = shows(world, number, "waiting").await;
+    assert_eq!(ticket["review_rounds"], 1);
+    let (_, told) = follow_ups(world, &ticket["id"]).await;
+    let open = [("Nice", "open"), ("Nice, on a line", "open")];
+    assert_eq!(told, pairs(&open));
+    check_invariants(world);
+}
+
 /// A reviewer approves, then requests changes: only that gets a round, and the
 /// ticket is not approved any more.
 #[tokio::test]
@@ -2608,10 +2650,10 @@ async fn a_note_on_a_jira_tickets_pull_request_becomes_a_jira_issue() {
     shows(&world, 1, "approved").await;
     let (notes, _) = follow_ups(&world, &ticket["id"]).await;
     let after = follow_up(&world, &ticket["id"], &notes[0], "issue").await;
-    assert_eq!(after["follow_ups"][0]["issue"], "APP-2");
+    assert_eq!(after["issue"], "APP-2");
     assert_eq!(world.hub.jira_issue("APP-2").unwrap().summary, "Nice");
     let after = follow_up(&world, &ticket["id"], &notes[1], "dismiss").await;
-    assert_eq!(after["follow_ups"][1]["status"], "dismissed");
+    assert_eq!(after["status"], "dismissed");
     polled_twice(&world, pr).await;
     assert_eq!(kinds(&world), ["implement"]);
     github_one_untouched(&world);

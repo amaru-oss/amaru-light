@@ -133,15 +133,31 @@ async fn tells_what_the_reviews_decided() {
     let Received { feedback, reviews } = received.unwrap();
     let verdicts: Vec<Verdict> = reviews.iter().map(|r| r.verdict).collect();
     assert_eq!(verdicts, [Verdict::Approve, Verdict::RequestChanges]);
-    let verdicts: Vec<Option<Verdict>> = feedback.iter().map(|f| f.verdict).collect();
+    let states: Vec<Option<ReviewState>> = feedback.iter().map(|f| f.review).collect();
     let expected = [
-        Some(Verdict::RequestChanges),
-        Some(Verdict::Approve),
-        Some(Verdict::Comment),
+        Some(ReviewState::ChangesRequested),
+        Some(ReviewState::Approved),
+        Some(ReviewState::Commented),
         None,
     ];
-    assert_eq!(verdicts, expected);
+    assert_eq!(states, expected);
     assert_eq!(feedback[1].url.as_deref(), Some("https://pr/3"));
+}
+
+/// A dismissed review is not a remark: it asks for nothing.
+#[test]
+fn tells_a_dismissed_review_from_a_remark() {
+    let read = |state: &str| {
+        let raw = json!({ "id": 1, "state": state, "body": "a nit", "user": { "login": "me" } });
+        let comment = json!({ "databaseId": 2, "pullRequestReview": { "state": state } });
+        let mut read = review_feedback(&[raw]);
+        read.push(line_feedback(None, false, &comment));
+        [read[0].asks_nothing(), read[1].asks_nothing()]
+    };
+    assert_eq!(read("DISMISSED"), [true, true]);
+    assert_eq!(read("APPROVED"), [true, true]);
+    assert_eq!(read("COMMENTED"), [false, false]);
+    assert_eq!(read("CHANGES_REQUESTED"), [false, false]);
 }
 
 #[tokio::test]
@@ -202,7 +218,7 @@ fn line_comment(id: &str) -> Feedback {
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
-        verdict: None,
+        review: None,
         url: None,
     }
 }

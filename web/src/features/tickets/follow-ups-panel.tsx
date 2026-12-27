@@ -27,8 +27,8 @@ const MAX_TITLE = 255
 function Outcome({ note }: { note: FollowUp }) {
   if (note.status === 'opening') return <Badge tone="info">opening the issue</Badge>
   if (note.status === 'fix') {
-    return note.answered ? (
-      <Badge tone="success">answered on the pull request</Badge>
+    return note.round_over ? (
+      <Badge>review round finished</Badge>
     ) : (
       <Badge tone="info">fix requested</Badge>
     )
@@ -204,7 +204,8 @@ export function FollowUpsPanel({ id }: { id: number }) {
           Possible follow-ups
         </h2>
         <p className="text-body-sm text-muted-foreground">
-          Notes from approvals. The agent does nothing about them unless you ask.
+          Notes from approvals and dismissed reviews. The agent does nothing about them unless you
+          ask.
         </p>
       </div>
       <Card>

@@ -382,6 +382,8 @@ pub struct ForgeState {
     pub opened_issues: Vec<(String, String)>,
     /// The error `create_issue` fails with, as for a tracker without a token.
     pub create_issue_error: Option<String>,
+    /// Line comments that were deleted: nobody can reply in their thread.
+    pub deleted_comments: Vec<String>,
     /// What `submitted_reviews` and `feedback` give as the reviews.
     pub submitted: Vec<Submitted>,
     /// Reviews people asked for: the pull request, the login and when.
@@ -1086,6 +1088,9 @@ impl Forge for FakeForge {
         Ok(())
     }
     async fn reply(&self, _: &str, _: u64, to: &Feedback, body: &str) -> Result<()> {
+        if self.state().deleted_comments.contains(&to.id) {
+            return Err(not_found());
+        }
         self.state().replies.push((to.id.clone(), body.into()));
         Ok(())
     }

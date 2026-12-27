@@ -1,5 +1,5 @@
-//! What a person does with a note in an approval: open an issue for it, have it
-//! fixed in the pull request, or dismiss it.
+//! What a person does with a note in an approval or a dismissed review: open an
+//! issue for it, have it fixed in the pull request, or dismiss it.
 
 use crate::{
     db::{FollowUp, FollowUpStatus},
@@ -11,13 +11,24 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 
-/// The ticket and its follow-up `id`, while nobody decided about it.
+/// What became of a follow-up of `ticket`. A fix that was asked for comes no more
+/// once the pull request is not open: a person decides about the note again.
+pub fn follow_up_status(ticket: &Ticket, follow_up: &FollowUp) -> FollowUpStatus {
+    let over = ticket.review_decision().is_none();
+    let handled = ticket.handled_feedback.contains(&follow_up.feedback.id);
+    match follow_up.status {
+        FollowUpStatus::Fix if over && !handled => FollowUpStatus::Open,
+        status => status,
+    }
+}
+
+/// The ticket and its follow-up `id`, while a person can decide about it.
 fn undecided(svc: &Services, ticket: i64, id: i64) -> Result<(Ticket, FollowUp)> {
     let ticket = svc.store.get(ticket)?.context("no such ticket")?;
     let all = svc.store.follow_ups(ticket.id)?;
     let found = all.into_iter().find(|f| f.id == id);
     let follow_up = found.with_context(|| format!("no follow-up {id}"))?;
-    if follow_up.status != FollowUpStatus::Open {
+    if follow_up_status(&ticket, &follow_up) != FollowUpStatus::Open {
         return Err(decided());
     }
     Ok((ticket, follow_up))
@@ -27,7 +38,7 @@ fn decided() -> anyhow::Error {
     anyhow::anyhow!("someone decided about this note already")
 }
 
-/// Record that the open `follow_up` becomes `to`, with an event about it.
+/// Record that the undecided `follow_up` becomes `to`, with an event about it.
 fn decide(
     svc: &Services,
     ticket: i64,
@@ -35,7 +46,7 @@ fn decide(
     (to, by): (FollowUpStatus, &str),
 ) -> Result<()> {
     svc.store.together(|| {
-        if !(svc.store).move_follow_up(follow_up.id, FollowUpStatus::Open, to)? {
+        if !(svc.store).move_follow_up(follow_up.id, follow_up.status, to)? {
             return Err(decided());
         }
         let payload = json!({ "to": to, "feedback": follow_up.feedback.id, "by": by });
@@ -85,8 +96,8 @@ pub async fn open_follow_up_issue(
 ) -> Result<OpenedIssue> {
     let title = clean_title(title)?;
     let (ticket, follow_up) = undecided(svc, ticket, id)?;
-    let (open, opening) = (FollowUpStatus::Open, FollowUpStatus::Opening);
-    if !svc.store.move_follow_up(id, open, opening)? {
+    let (before, opening) = (follow_up.status, FollowUpStatus::Opening);
+    if !svc.store.move_follow_up(id, before, opening)? {
         return Err(decided());
     }
     let body = issue_body(svc, &ticket, &follow_up.feedback);
@@ -94,12 +105,12 @@ pub async fn open_follow_up_issue(
     let issue = match opened {
         Ok(issue) => issue,
         Err(e) => {
-            svc.store.move_follow_up(id, opening, open)?;
+            svc.store.move_follow_up(id, opening, before)?;
             return Err(e.context("cannot open the issue"));
         }
     };
     crate::scheduler::log(&format!(
-        "{}: opened {} for a note in an approval",
+        "{}: opened {} for a review note",
         ticket.reference(),
         issue.url
     ));
@@ -119,6 +130,11 @@ fn issue_body(svc: &Services, ticket: &Ticket, note: &Feedback) -> String {
         .map(|line| format!("> {line}").trim_end().to_owned())
         .collect();
     let place = (note.place()).map_or_else(String::new, |p| format!(" on {p}"));
+    let when = if note.in_approval() {
+        "while approving a pull request"
+    } else {
+        "in a review of a pull request that was dismissed since"
+    };
     let web = svc.settings.daemon.github_url();
     let number = note.on_pr.or(ticket.pr_number);
     let pull = number.map_or_else(String::new, |n| {
@@ -126,7 +142,7 @@ fn issue_body(svc: &Services, ticket: &Ticket, note: &Feedback) -> String {
     });
     let review = (note.url.as_ref()).map_or_else(String::new, |url| format!("\nReview: {url}"));
     format!(
-        "{}\n\n{} wrote this{place} while approving a pull request.\n{pull}{review}\n",
+        "{}\n\n{} wrote this{place} {when}.\n{pull}{review}\n",
         quoted.join("\n"),
         note.author
     )

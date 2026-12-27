@@ -35,9 +35,9 @@ export interface EventView {
 /** What a person decided about a note in an approval. */
 function followUp(p: Record<string, unknown>): string {
   const asked = `from the ${str(p.by)}`
-  if (p.to === 'issue') return `Opened ${str(p.issue)} for a note in an approval, ${asked}`
-  if (p.to === 'fix') return `Asked to fix a note in an approval, ${asked}`
-  return `Dismissed a note in an approval, ${asked}`
+  if (p.to === 'issue') return `Opened ${str(p.issue)} for a review note, ${asked}`
+  if (p.to === 'fix') return `Asked to fix a review note, ${asked}`
+  return `Dismissed a review note, ${asked}`
 }
 
 function str(value: unknown): string {
@@ -231,7 +231,7 @@ export function describe(e: TicketEvent): EventView {
       )
     case 'FOLLOW_UPS_KEPT': {
       const ids = Array.isArray(p.feedback) ? p.feedback.map(str) : []
-      return v('quiet', 'Kept the notes of an approval as possible follow-ups', {
+      return v('quiet', 'Kept review notes that ask for no change as possible follow-ups', {
         detail: ids.join(', '),
       })
     }

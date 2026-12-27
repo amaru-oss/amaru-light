@@ -5,6 +5,10 @@
 //! an approval start no review round. They are kept as possible follow-ups, and
 //! a person says what becomes of each (`actions::fix_follow_up` and the others).
 //! One that a person asks to fix is feedback for the agent from then on.
+//!
+//! A dismissed review is treated the same, whoever dismissed it: GitHub does not
+//! tell what it said, and an approval that a push dismissed must not start the
+//! round that its reviewer did not ask for.
 
 use super::Services;
 use crate::{
@@ -79,7 +83,7 @@ pub(super) fn keep_notes(svc: &Services, ticket: &Ticket, notes: &[Feedback]) ->
     })?;
     if !new.is_empty() {
         crate::scheduler::log(&format!(
-            "{}: kept notes of an approval as possible follow-ups: {}",
+            "{}: kept notes that ask for no change as possible follow-ups: {}",
             ticket.reference(),
             new.join(", ")
         ));
@@ -105,7 +109,7 @@ pub(super) fn asked_to_fix(
         let now = at.map(|i| all.remove(i));
         if status == FollowUpStatus::Fix && !ticket.handled_feedback.contains(&feedback.id) {
             asked.push(Feedback {
-                verdict: feedback.verdict,
+                review: feedback.review,
                 ..now.unwrap_or(feedback)
             });
         }

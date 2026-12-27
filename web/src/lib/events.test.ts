@@ -22,7 +22,7 @@ it('says what the reviewers decided and what became of their notes', () => {
     'Review: approved, for an older commit',
   )
   expect(said('FOLLOW_UP', { to: 'issue', issue: 'me/app#9', by: 'web' })).toBe(
-    'Opened me/app#9 for a note in an approval, from the web',
+    'Opened me/app#9 for a review note, from the web',
   )
   expect(said('FOLLOW_UP', { to: 'fix', by: 'web' })).toContain('Asked to fix')
   expect(said('FOLLOW_UP', { to: 'dismissed', by: 'web' })).toContain('Dismissed')

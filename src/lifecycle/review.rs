@@ -20,7 +20,8 @@ const NEW_IDS: &str = "\nAmaru adds co-author lines to your new commits after th
 pub(super) struct Pending {
     /// What the agent should act on.
     actionable: Vec<Feedback>,
-    /// What reviewers wrote in an approval: nobody asks the agent to act on it.
+    /// What reviewers wrote in a review that asks for nothing, as an approval:
+    /// nobody asks the agent to act on it.
     pub(super) notes: Vec<Feedback>,
     /// Reviews and line comments left out only because their author is not
     /// in `review.reviewers`. PR comments are not in it: on a public
@@ -97,7 +98,7 @@ impl Pending {
         for item in listed {
             match super::notice::of(&item) {
                 Some(says) => self.notices.push((item, says)),
-                None if item.in_approval() => self.notes.push(item),
+                None if item.asks_nothing() => self.notes.push(item),
                 None => self.actionable.push(item),
             }
         }
@@ -162,8 +163,8 @@ fn describe(feedback: &[Feedback], unanswered: &[String]) -> String {
         .iter()
         .map(|f| {
             let place = f.place().map_or_else(String::new, |p| format!(" on {p}"));
-            let asked = if f.in_approval() {
-                " (a note in an approval, which a person asked to fix in this pull request)"
+            let asked = if f.asks_nothing() {
+                " (the review asks for no change, but a person asked to fix this in this pull request)"
             } else {
                 ""
             };
@@ -291,7 +292,7 @@ fn conflict(ticket: &Ticket, project_base: &str, pr: &PullRequest) -> Option<Fee
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
-        verdict: None,
+        review: None,
         url: None,
     })
 }
@@ -697,6 +698,27 @@ fn republish_stacked(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     super::go_on(svc, ticket, state, |_| Ok(()))
 }
 
+/// Reply to `to` on pull request `pr`. A line comment that was deleted meanwhile
+/// has no thread to reply in: the reply is a comment on the pull request then.
+pub(super) async fn reply(
+    svc: &Services,
+    repo: &str,
+    pr: u64,
+    to: &Feedback,
+    body: &str,
+) -> Result<()> {
+    match svc.forge.reply(repo, pr, to, body).await {
+        Err(e) if to.kind == FeedbackKind::LineComment && crate::forge::is_not_found(&e) => {
+            crate::scheduler::log(&format!(
+                "{repo}#{pr}: {} is gone; replying on the pull request",
+                to.id
+            ));
+            svc.forge.comment_on_pr(repo, pr, body).await
+        }
+        done => done,
+    }
+}
+
 /// Keep what the reviewers decided and the notes in their approvals. Then start
 /// a review round when new, actionable feedback is waiting, except for
 /// failed CI jobs that get a second try first (`rerun`); block the
@@ -1002,11 +1024,15 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// The new feedback that the guard lets through.
+    /// The new feedback that the guard lets through. The notes in approvals are
+    /// kept here too: this round's push may dismiss an approval that no poll saw.
     async fn screened_feedback(&mut self, pr: &PullRequest) -> Result<Vec<Feedback>> {
-        let feedback = pending(self.svc, self.project, &self.ticket, pr)
-            .await?
-            .actionable;
+        let Pending {
+            actionable: feedback,
+            notes,
+            ..
+        } = pending(self.svc, self.project, &self.ticket, pr).await?;
+        approval::keep_notes(self.svc, &self.ticket, &notes)?;
         self.screen_feedback(pr.number, feedback).await
     }
 
@@ -1018,15 +1044,15 @@ impl Job<'_> {
 
     /// Whether this round counts against `max_rounds`: not when it only offers
     /// comments again (every item was already skipped in a previous round, so it is in
-    /// `unanswered_feedback`), nor when it is only about notes in approvals: a
-    /// person asked for each of those. Offering a nit once more must not, across
+    /// `unanswered_feedback`), nor when it is only about reviews that ask for
+    /// nothing: a person asked for each of those. Offering a nit once more must not, across
     /// many reviewer rounds, block the ticket; `answer_round` still handles each
     /// offered-again item after a second skip, so this cannot loop. With
     /// `review.resolve_threads` off, `unanswered_feedback` is always empty.
     fn round_counts(&self, feedback: &[Feedback]) -> bool {
         feedback
             .iter()
-            .any(|f| !f.in_approval() && !self.ticket.unanswered_feedback.contains(&f.id))
+            .any(|f| !f.asks_nothing() && !self.ticket.unanswered_feedback.contains(&f.id))
     }
 
     /// Count the round the agent just went through.
@@ -1320,7 +1346,7 @@ impl Job<'_> {
                 continue;
             };
             let on = item.on_pr.unwrap_or(pr);
-            self.svc.forge.reply(repo, on, item, &reply.body).await?;
+            self::reply(self.svc, repo, on, item, &reply.body).await?;
             if item.kind == FeedbackKind::LineComment
                 && let Some(thread_id) = &item.thread_node_id
                 && let Err(e) = self.svc.forge.resolve_thread(thread_id).await
@@ -1353,7 +1379,7 @@ mod tests {
             thread_resolved: false,
             on_pr: None,
             ci_run: None,
-            verdict: None,
+            review: None,
             url: None,
         }
     }

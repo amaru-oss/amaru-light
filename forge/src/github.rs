@@ -4,8 +4,8 @@ use super::{
     Build, BuildResult, CiRun, CiStatus, FailedJob, Feedback, FeedbackKind, Forge, ForkError,
     Identity, Issue, IssueComment, LineNote, Merged, NewPullRequest, NewReview, NotAnIssue,
     OldLines, OpenedIssue, Pull, PullCommit, PullRequest, Reaction, Received, RefKind, Repository,
-    ResolvedRef, Rights, Selector, Submitted, Target, TicketSource, Verdict, body_closes,
-    body_dependencies, pr_addresses,
+    ResolvedRef, ReviewState, Rights, Selector, Submitted, Target, TicketSource, Verdict,
+    body_closes, body_dependencies, pr_addresses,
 };
 use crate::IssueRef;
 use amaru_support::lock;
@@ -264,7 +264,7 @@ fn feedback(id: String, kind: FeedbackKind, raw: &Value) -> Feedback {
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
-        verdict: None,
+        review: None,
         url: raw["html_url"].as_str().map(str::to_owned),
     }
 }
@@ -288,18 +288,27 @@ fn line_feedback(thread_id: Option<&str>, resolved: bool, c: &Value) -> Feedback
         thread_resolved: resolved,
         on_pr: None,
         ci_run: None,
-        verdict: Some(verdict(&c["pullRequestReview"]["state"])),
+        review: Some(review_state(&c["pullRequestReview"]["state"])),
         url: c["url"].as_str().map(str::to_owned),
+    }
+}
+
+fn review_state(state: &Value) -> ReviewState {
+    match state.as_str() {
+        Some("APPROVED") => ReviewState::Approved,
+        Some("CHANGES_REQUESTED") => ReviewState::ChangesRequested,
+        Some("DISMISSED") => ReviewState::Dismissed,
+        _ => ReviewState::Commented,
     }
 }
 
 /// What a review in this state says of the pull request. A dismissed one says
 /// nothing any more.
-fn verdict(state: &Value) -> Verdict {
-    match state.as_str() {
-        Some("APPROVED") => Verdict::Approve,
-        Some("CHANGES_REQUESTED") => Verdict::RequestChanges,
-        _ => Verdict::Comment,
+const fn verdict(state: ReviewState) -> Verdict {
+    match state {
+        ReviewState::Approved => Verdict::Approve,
+        ReviewState::ChangesRequested => Verdict::RequestChanges,
+        ReviewState::Commented | ReviewState::Dismissed => Verdict::Comment,
     }
 }
 
@@ -309,7 +318,7 @@ fn review_feedback(reviews: &[Value]) -> Vec<Feedback> {
         .iter()
         .filter(|r| r["state"] == "CHANGES_REQUESTED" || !text(&r["body"]).trim().is_empty())
         .map(|r| Feedback {
-            verdict: Some(verdict(&r["state"])),
+            review: Some(review_state(&r["state"])),
             ..feedback(format!("review-{}", r["id"]), FeedbackKind::Review, r)
         })
         .collect()
@@ -1248,11 +1257,12 @@ fn line_comment(note: &LineNote) -> Value {
 }
 
 fn submitted(raw: &Value) -> Submitted {
+    let state = review_state(&raw["state"]);
     Submitted {
         author: text(&raw["user"]["login"]),
         body: text(&raw["body"]),
-        verdict: verdict(&raw["state"]),
-        dismissed: raw["state"] == "DISMISSED",
+        verdict: verdict(state),
+        dismissed: state == ReviewState::Dismissed,
         commit: text(&raw["commit_id"]),
     }
 }
@@ -1498,7 +1508,7 @@ fn check_feedback(sha: &str, r: &Value) -> Feedback {
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
-        verdict: None,
+        review: None,
         url: r["html_url"].as_str().map(str::to_owned),
     }
 }

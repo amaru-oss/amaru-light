@@ -275,7 +275,7 @@ impl Job<'_> {
             rejection.reason
         );
         let repo = self.ticket.repo.clone();
-        self.svc.forge.reply(&repo, pr, item, &note).await
+        super::review::reply(self.svc, &repo, pr, item, &note).await
     }
 
     /// Keep a reviewer's rejected item on the ticket for a person to read; the
