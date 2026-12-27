@@ -2694,6 +2694,24 @@ async fn a_rejected_runtime_is_asked_for_a_second_opinion_when_there_is_no_other
     assert_eq!(ticket.second_opinion.as_deref(), Some("other"));
 }
 
+/// The rejection is on record under the name of a profile that shares the login.
+#[tokio::test]
+async fn a_second_opinion_passes_over_a_runtime_whose_login_was_rejected() {
+    let mut fake = Fake::new("test -f second.txt").await;
+    let login = fake.svc.resolve("other").unwrap().login();
+    let mut settings = (*fake.svc.settings).clone();
+    let mut spare = settings.daemon.agents["other"].clone();
+    let own_login = fake.dir.path().join("spare").display().to_string();
+    spare.env.insert("CLAUDE_CONFIG_DIR".into(), own_login);
+    settings.daemon.agents.insert("spare".into(), spare);
+    Arc::get_mut(&mut fake.svc).unwrap().settings = Arc::new(settings);
+    let sign_ins = &fake.svc.sign_ins;
+    sign_ins.reject("profile:other", &login, "invalid_grant".into(), None);
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.second_opinion.as_deref(), Some("spare"));
+}
+
 #[tokio::test]
 async fn a_second_opinion_skips_an_agent_the_project_refuses() {
     let fake = Fake::new("test -f second.txt").await;

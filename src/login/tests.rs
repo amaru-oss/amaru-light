@@ -497,6 +497,8 @@ fn a_rejection_holds_for_every_agent_on_the_login() {
     // Not on a cloud back end: a new sign-in would not show, so it does not hold.
     sign_ins.reject("profile:codex", "default:codex", detail, None);
     assert!(!sign_ins.rejected("default:codex", &found(None)));
+    assert!(sign_ins.rejected_unseen("default:codex"));
+    assert!(!sign_ins.rejected_unseen("default:claude"));
 }
 
 #[tokio::test]
