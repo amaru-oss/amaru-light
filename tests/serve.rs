@@ -2749,6 +2749,7 @@ async fn a_note_on_a_jira_tickets_pull_request_becomes_a_jira_issue() {
     let pr = jira_pull_request(&world);
     review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
     shows(&world, 1, "approved").await;
+    polled_twice(&world, pr).await;
     let (notes, _) = follow_ups(&world, &ticket["id"]).await;
     let after = follow_up(&world, &ticket["id"], &notes[0], "issue").await;
     assert_eq!(after["issue"], "APP-2");
