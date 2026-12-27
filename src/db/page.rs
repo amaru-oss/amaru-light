@@ -125,7 +125,8 @@ fn facets(query: &TicketQuery, clauses: &mut Vec<String>, args: &mut Vec<Sql>) {
         clauses.push(format!(
             "coalesce(json_extract(data, '$.decision.verdict'), 'waiting') = {p}
              AND json_extract(data, '$.pr_number') IS NOT NULL
-             AND coalesce(json_extract(data, '$.data.goal'), 'implement') = 'implement'
+             AND coalesce(json_extract(data, '$.data.goal'), 'implement')
+                 IN ('implement', 'backport')
              AND state NOT IN ({terminal})"
         ));
     }

@@ -900,7 +900,7 @@ impl Ticket {
     /// is open. `db::page` filters by the same rule.
     pub fn review_decision(&self) -> Option<ReviewDecision> {
         let open = self.pr_number.is_some() && !self.state.is_terminal();
-        (open && self.goal() == Goal::Implement).then(|| self.decision.unwrap_or_default())
+        (open && self.goal().writes_code()).then(|| self.decision.unwrap_or_default())
     }
 
     /// The implementation payload, when this is an implementation ticket.

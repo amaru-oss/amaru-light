@@ -497,6 +497,36 @@ async fn backports_a_merged_pull_request_to_the_branch_its_label_names() {
     check_invariants(&world);
 }
 
+/// The pull request of a backport is reviewed like any other: the notes of its
+/// approval start no round.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_approval_of_a_backport_starts_no_round() {
+    let setup = Setup {
+        project: "backport: {enabled: true}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let upstream = world.hub.repo_path("me/app");
+    git(&upstream, &["branch", "3.x", "main"]).await;
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    world.hub.add_label("me/app", pr, "backport/3.x").unwrap();
+    world.hub.merge("me/app", pr).await.unwrap();
+    let backport = world.wait_for(pr, "AWAITING_REVIEW").await;
+    let opened = backport["pr_number"].as_u64().unwrap();
+    review_with_a_line(&world, opened, ("me", "APPROVED"), "Nice").await;
+    shows(&world, pr, "approved").await;
+    let (_, listed) = api_json(&world, "GET", "/api/tickets?page=1&decision=approved").await;
+    assert_eq!(listed["total"], 1, "{listed}");
+    polled_twice(&world, opened).await;
+    assert_eq!(kinds(&world), ["implement"]);
+    let (_, told) = follow_ups(&world, &backport["id"]).await;
+    let open = [("Nice", "open"), ("Nice, on a line", "open")];
+    assert_eq!(told, pairs(&open));
+    check_invariants(&world);
+}
+
 /// A person asks for a backport to `4.x`, which no label names.
 async fn asks_for_another_branch(world: &World, pr: u64) {
     let path = format!("/api/prs/me/app/{pr}/backport");

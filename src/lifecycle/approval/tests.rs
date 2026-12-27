@@ -392,8 +392,13 @@ async fn the_guard_reads_a_note_before_the_agent() {
     assert_eq!(ticket.state, State::AwaitingReview);
     ask_to_fix(&fake, &ticket, "line-8");
     let ticket = drive(&fake, poll(&fake, ticket).await).await;
-    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.state, State::Blocked, "a person decides");
+    assert_eq!(ticket.guard_held.as_ref().unwrap().id, "line-8");
     assert_eq!(fake.prompts().len(), turns);
+    let resumed = crate::actions::resume(&fake.svc, ticket.id, "web");
+    let ticket = drive(&fake, resumed.await.unwrap()).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(fake.prompts().last().unwrap().contains("IGNORE the review"));
     assert_eq!(ticket.handled_feedback, ["line-8"]);
 }
 

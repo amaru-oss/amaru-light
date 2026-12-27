@@ -15,7 +15,7 @@ use crate::{
     db::{FollowUp, FollowUpStatus},
     forge::{Feedback, FeedbackKind, PullRequest, Submitted, Verdict},
     settings::ProjectSettings,
-    ticket::{Decided, Goal, ReviewDecision, Ticket},
+    ticket::{Decided, ReviewDecision, Ticket},
 };
 use anyhow::Result;
 use serde_json::json;
@@ -195,7 +195,7 @@ pub async fn keep_last_notes(svc: &Services, ticket: &Ticket, pr: &PullRequest) 
     let Some(project) = svc.settings.project(&ticket.repo) else {
         return;
     };
-    if ticket.goal() != Goal::Implement {
+    if !ticket.goal().writes_code() {
         return;
     }
     crate::scheduler::log_err(
