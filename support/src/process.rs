@@ -5,6 +5,10 @@
 //! background cannot outlive it.
 
 use anyhow::{Context, Result};
+use nix::{
+    sys::signal::{Signal, killpg},
+    unistd::Pid,
+};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -270,26 +274,38 @@ pub fn tail(text: &str, limit: usize) -> String {
     text[start..].to_owned()
 }
 
-pub fn kill_group(child: &Child) {
-    if let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) {
-        let group = nix::unistd::Pid::from_raw(pid);
-        // The group may already be gone; there is nothing to do then.
-        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+/// The process group of a child of [`spawn`], for signals to all of it.
+#[derive(Clone, Copy)]
+struct Group(Option<Pid>);
+
+impl Group {
+    /// To be asked before the child is waited for: its id is gone after that,
+    /// while others of its group can still run.
+    fn of(child: &Child) -> Self {
+        let id = child.id().and_then(|id| i32::try_from(id).ok());
+        Self(id.map(Pid::from_raw))
     }
+
+    fn signal(self, signal: Signal) {
+        if let Some(group) = self.0 {
+            // The group may already be gone; there is nothing to do then.
+            let _ = killpg(group, signal);
+        }
+    }
+}
+
+/// Kill a child that still runs, and all of its process group.
+pub fn kill_group(child: &Child) {
+    Group::of(child).signal(Signal::SIGKILL);
 }
 
 /// End a process that stays open: ask its group first, so that it can stop what
 /// it started in another group, and kill what is left of the group soon after.
 async fn end_group(child: &mut Child) {
-    use nix::sys::signal::{Signal, killpg};
-    let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) else {
-        return;
-    };
-    let group = nix::unistd::Pid::from_raw(pid);
-    // The group may already be gone; there is nothing to do then.
-    let _ = killpg(group, Signal::SIGTERM);
+    let group = Group::of(child);
+    group.signal(Signal::SIGTERM);
     let _ = tokio::time::timeout(DRAIN, child.wait()).await;
-    let _ = killpg(group, Signal::SIGKILL);
+    group.signal(Signal::SIGKILL);
 }
 
 /// Start the process. A script that was just written can still be open for
@@ -466,10 +482,12 @@ pub async fn run_watched(
     on_line: &mut (dyn FnMut(&str) -> Line + Send),
 ) -> Result<Output> {
     let mut child = spawn(spec).await?;
+    let group = Group::of(&child);
     let (stdout, feeder, mut errors) =
         start_io(&mut child, spec.stdin.clone().unwrap_or_default())?;
     let ended = Box::pin(watch_child(&mut child, stdout, spec, cancel, on_line)).await;
-    kill_group(&child);
+    // Also when it exited by itself: what it left in the background ends here.
+    group.signal(Signal::SIGKILL);
     feeder.abort();
     // Reap a killed process so that it does not stay as a zombie; one that
     // exited is reaped already, and this returns at once.
@@ -704,6 +722,21 @@ mod tests {
             .unwrap();
         assert_eq!(out.exit, Exit::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn ends_what_a_process_left_in_the_background() {
+        for code in [0, 3] {
+            let name = format!("amaru-left-{}-{code}", std::process::id());
+            let left = std::env::temp_dir().join(name);
+            let task = format!("(sleep 1; touch '{}') >/dev/null 2>&1 &", left.display());
+            let spec = sh(&format!("{task} exit {code}"), 5_000);
+            let out = run(&spec, None, &mut |_| {}).await.unwrap();
+            assert_eq!(out.exit, Exit::Code(code));
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let went_on = std::fs::remove_file(&left).is_ok();
+            assert!(!went_on, "the background task went on after exit {code}");
+        }
     }
 
     #[tokio::test]
