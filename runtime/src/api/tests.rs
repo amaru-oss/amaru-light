@@ -1,0 +1,423 @@
+//! The router against the contract, and what every operation gets for free.
+
+use super::*;
+use crate::{
+    domain::{Phase, Refusal, same_revision},
+    store::{Begun, Database, StateFolder},
+};
+use amaru_contracts::types::{RuntimeCompleteSetup, RuntimeSetup};
+use axum::{
+    Json,
+    body::{Body as Bytes, to_bytes},
+    extract::Path,
+    http::{Method, StatusCode},
+    routing::{get, post},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    sync::{LazyLock, Mutex},
+    time::Duration,
+};
+use tower::ServiceExt as _;
+
+/// To check the answers. Compiling them for each would take minutes.
+static SCHEMAS: LazyLock<Schemas> = LazyLock::new(|| Schemas::new().unwrap());
+
+const METHODS: [Method; 5] = [
+    Method::GET,
+    Method::POST,
+    Method::PUT,
+    Method::PATCH,
+    Method::DELETE,
+];
+
+fn contract() -> Value {
+    serde_yaml::from_str(amaru_contracts::openapi::RUNTIME).unwrap()
+}
+
+/// The operations of the contract: method, path and description.
+fn operations(contract: &Value) -> Vec<(Method, String, Value)> {
+    let paths = contract["paths"].as_object().unwrap();
+    let all = paths.iter().flat_map(|(path, methods)| {
+        METHODS.iter().filter_map(move |method| {
+            let found = methods.get(method.as_str().to_lowercase())?;
+            Some((method.clone(), path.clone(), found.clone()))
+        })
+    });
+    all.collect()
+}
+
+/// An API with its reports.
+fn api() -> (Arc<Api>, Arc<Mutex<Vec<String>>>) {
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&reports);
+    let api = Api {
+        schemas: Schemas::new().unwrap(),
+        health: Arc::new(|| Health {
+            phase: Phase::Ok,
+            started_at: chrono::DateTime::UNIX_EPOCH,
+            uptime: Duration::from_secs(5),
+        }),
+        report: Arc::new(move |operation, error| {
+            seen.lock().unwrap().push(format!("{operation}: {error}"));
+        }),
+    };
+    (Arc::new(api), reports)
+}
+
+fn request(method: &Method, path: &str, body: &str) -> Request {
+    let request = axum::http::Request::builder().method(method).uri(path);
+    let request = request.header("Content-Type", "application/json; charset=utf-8");
+    request.body(Bytes::from(body.to_owned())).unwrap()
+}
+
+async fn send(router: &Router, request: Request) -> (StatusCode, Value) {
+    let answer = router.clone().oneshot(request).await.unwrap();
+    let status = answer.status();
+    let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+/// The code of an error, which has to follow the contract.
+fn code(answer: &Value) -> &str {
+    let problems = SCHEMAS.check("Error.json", answer).unwrap();
+    assert!(problems.is_empty(), "{problems:?} in {answer}");
+    answer["error"]["code"].as_str().unwrap()
+}
+
+#[test]
+fn every_operation_is_served_or_listed_as_not_built() {
+    let contract = contract();
+    let all = operations(&contract);
+    // Also `head`, `options` and `trace` would be operations.
+    let text = amaru_contracts::openapi::RUNTIME;
+    assert_eq!(all.len(), text.matches(" operationId: ").count());
+    let all: BTreeSet<_> = all
+        .iter()
+        .map(|o| o.2["operationId"].as_str().unwrap())
+        .collect();
+
+    let list = include_str!("not-built.txt");
+    let list = list.lines().filter(|line| !line.starts_with('#'));
+    let listed: BTreeSet<&str> = list.flat_map(str::split_whitespace).collect();
+    let served: BTreeSet<&str> = operations::all().iter().map(|o| o.id).collect();
+    let both: Vec<_> = served.intersection(&listed).collect();
+    assert!(both.is_empty(), "served, so take it off the list: {both:?}");
+    let known: BTreeSet<&str> = served.union(&listed).copied().collect();
+    let differ: Vec<_> = known.symmetric_difference(&all).collect();
+    assert!(differ.is_empty(), "the contract differs in {differ:?}");
+}
+
+/// Each method on each path of the contract: only what the table names is
+/// there, and it is what the contract has there.
+#[tokio::test]
+async fn the_router_has_the_paths_and_methods_of_the_contract() {
+    let contract = contract();
+    let all = operations(&contract);
+    let served: Vec<_> = operations::all().iter().map(|o| o.id).collect();
+    let router = serve(api().0, operations::all());
+    let paths: BTreeSet<&String> = all.iter().map(|o| &o.1).collect();
+    let mut found = 0;
+    for path in paths {
+        for method in &METHODS {
+            let here = all.iter().find(|o| o.0 == *method && o.1 == *path);
+            let id = here.map(|o| o.2["operationId"].as_str().unwrap());
+            let expected = id.is_some_and(|id| served.contains(&id));
+            let real = format!("/v1{}", path.replace(['{', '}'], ""));
+            let (status, answer) = send(&router, request(method, &real, "{}")).await;
+            if expected {
+                assert_ne!(status, StatusCode::NOT_FOUND, "{method} {path}");
+                found += 1;
+            } else {
+                assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+                assert_eq!(code(&answer), "not_found");
+            }
+        }
+    }
+    assert_eq!(found, served.len());
+}
+
+/// Until there is a sign-in (#524), what needs one must not be served.
+#[test]
+fn only_what_anyone_may_call_is_served() {
+    let contract = contract();
+    let all = operations(&contract);
+    for served in operations::all() {
+        let (_, _, found) = all
+            .iter()
+            .find(|o| o.2["operationId"] == served.id)
+            .unwrap();
+        assert_eq!(found["security"], json!([]), "{}", served.id);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_follows_the_contract() {
+    let contract = contract();
+    let router = serve(api().0, operations::all());
+    let (status, answer) = send(&router, request(&Method::GET, "/v1/health", "")).await;
+    assert_eq!(status, StatusCode::OK);
+    let content = &contract["paths"]["/health"]["get"]["responses"]["200"]["content"];
+    let schema = content["application/json"]["schema"]["$ref"]
+        .as_str()
+        .unwrap();
+    let schema = schema.strip_prefix("../schemas/").unwrap();
+    let problems = SCHEMAS.check(schema, &answer).unwrap();
+    assert!(problems.is_empty(), "{problems:?} in {answer}");
+    assert_eq!(
+        (&answer["status"], &answer["uptimeSeconds"]),
+        (&json!("ok"), &json!(5))
+    );
+}
+
+#[test]
+fn a_code_has_the_status_of_the_contract() {
+    let contract = contract();
+    let text = contract["components"]["responses"]["Error"]["description"]
+        .as_str()
+        .unwrap();
+    let words: Vec<&str> = text
+        .split([' ', ',', '.', '\n'])
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut seen = 0;
+    for (i, word) in words.iter().enumerate() {
+        let Ok(code) = word.parse() else { continue };
+        // The next number is its status: `forbidden and forbidden_origin 403`.
+        let status = words[i..]
+            .iter()
+            .find_map(|w| w.parse::<u16>().ok())
+            .unwrap();
+        assert_eq!(answer::status(code), status, "{word}");
+        seen += 1;
+    }
+    assert_eq!(seen, 9);
+}
+
+#[test]
+fn a_page_has_the_limits_of_the_contract() {
+    let limit = &contract()["components"]["parameters"]["limit"]["schema"];
+    assert_eq!(limit["default"], Page::DEFAULT);
+    assert_eq!(
+        (&limit["minimum"], &limit["maximum"]),
+        (&json!(1), &json!(Page::MAX))
+    );
+}
+
+/// A command that needs the database: it counts in `done` how often it ran.
+async fn completed(
+    database: Database,
+    done: Arc<Mutex<u32>>,
+    body: Body<RuntimeCompleteSetup>,
+) -> Result<Response, Failure> {
+    let work = match database.begin(body.command("completeSetup")?).await? {
+        Begun::Again(answer) => return Ok(stored(StatusCode::OK, answer)),
+        Begun::First(work) => work,
+    };
+    let times = {
+        let mut done = done.lock().unwrap();
+        *done += 1;
+        *done
+    };
+    let answer = json!({"needed": false, "problems": [format!("time {times}")]});
+    let answer: RuntimeSetup = serde_json::from_value(answer).unwrap();
+    let answer = serde_json::to_string(&answer).unwrap();
+    Ok(stored(StatusCode::OK, work.finish(answer).await?))
+}
+
+async fn list(page: Page) -> Json<Value> {
+    let names = ["a", "b", "d", "e", "ç"].into_iter();
+    let after = page.after.clone();
+    let rest = names.filter(|n| after.as_ref().is_none_or(|after| *n > after.as_str()));
+    let (items, next) = page.cut(rest.take(page.look_up()).collect(), |n| *n);
+    Json(json!({ "items": items, "nextCursor": next }))
+}
+
+async fn delete(Revision(expected): Revision) -> Result<Json<Value>, Failure> {
+    same_revision(expected, 7)?;
+    Ok(Json(json!({})))
+}
+
+async fn fail(Path(secret): Path<String>) -> Failure {
+    Refusal::Failed(format!("the disk has no {secret}").into()).into()
+}
+
+/// Operations that are not in the table, to try what each gets.
+fn examples(database: &Database, done: &Arc<Mutex<u32>>) -> Vec<Operation> {
+    let (database, done) = (database.clone(), Arc::clone(done));
+    let complete = move |body| completed(database, done, body);
+    let of = |id, path, handler| Operation { id, path, handler };
+    vec![
+        of("complete", "/complete", post(complete.clone())),
+        of("completeOne", "/complete/{id}", post(complete)),
+        of("list", "/list", get(list)),
+        of("delete", "/delete", axum::routing::delete(delete)),
+        of("fail", "/fail/{secret}", get(fail)),
+    ]
+}
+
+/// `request` is refused as one that the contract does not allow, for `problem`.
+async fn is_invalid(router: &Router, request: Request, problem: &str) {
+    let (status, answer) = send(router, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert_eq!(code(&answer), "invalid_request");
+    assert_eq!(answer["error"]["details"]["problems"], json!([problem]));
+}
+
+struct Fixture {
+    folder: tempfile::TempDir,
+    done: Arc<Mutex<u32>>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        Self {
+            folder,
+            done: Arc::default(),
+        }
+    }
+
+    /// Start with what the last one left.
+    async fn start(&self) -> (Router, Database, StateFolder) {
+        let folder = StateFolder::open(&self.folder.path().join("state")).unwrap();
+        let database = Database::sqlite(&folder).await.unwrap();
+        let router = serve(api().0, examples(&database, &self.done));
+        (router, database, folder)
+    }
+}
+
+fn complete(key: &str, outcome: &str) -> String {
+    json!({"idempotencyKey": key, "outcome": outcome}).to_string()
+}
+
+#[tokio::test]
+async fn a_key_gives_its_first_answer_after_a_restart_too() {
+    let fixture = Fixture::new();
+    let (router, database, folder) = fixture.start().await;
+    let ask = |body: &str| request(&Method::POST, "/v1/complete", body);
+    let (status, first) = send(&router, ask(&complete("k", "finished"))).await;
+    assert_eq!(
+        (status, &first["problems"][0]),
+        (StatusCode::OK, &json!("time 1"))
+    );
+    database.close().await;
+    drop((router, database, folder));
+
+    let (router, ..) = fixture.start().await;
+    // The same request, written in another way.
+    let again = "{ \"outcome\": \"finished\",\n \"idempotencyKey\": \"k\" }";
+    assert_eq!(send(&router, ask(again)).await, (StatusCode::OK, first));
+
+    let (status, answer) = send(&router, ask(&complete("k", "skipped"))).await;
+    assert_eq!((status, code(&answer)), (StatusCode::CONFLICT, "conflict"));
+    // Of another record, it is another request too.
+    let one = request(&Method::POST, "/v1/complete/1", &complete("k", "finished"));
+    assert_eq!(send(&router, one).await.0, StatusCode::CONFLICT);
+    assert_eq!(*fixture.done.lock().unwrap(), 1);
+
+    let (_, other) = send(&router, ask(&complete("l", "finished"))).await;
+    assert_eq!(other["problems"][0], "time 2");
+}
+
+#[tokio::test]
+async fn a_body_that_the_contract_does_not_allow_does_nothing() {
+    let fixture = Fixture::new();
+    let (router, ..) = fixture.start().await;
+    let later = complete("k", "later");
+    let more = r#"{"idempotencyKey": "k", "outcome": "finished", "a": 1}"#;
+    let long = complete(&"k".repeat(201), "finished");
+    let large = complete(&"k".repeat(1024 * 1024), "finished");
+    for (body, problem) in [
+        ("{", "malformed"),
+        (r#"{"outcome": "finished"}"#, "required@/"),
+        (&later, "enum@/outcome"),
+        (more, "additionalProperties@/"),
+        (&long, "maxLength@/idempotencyKey"),
+        (&large, "maxLength@/"),
+    ] {
+        is_invalid(
+            &router,
+            request(&Method::POST, "/v1/complete", body),
+            problem,
+        )
+        .await;
+    }
+    let mut plain = request(&Method::POST, "/v1/complete", &complete("k", "finished"));
+    let kind = "text/plain".parse().unwrap();
+    plain.headers_mut().insert("Content-Type", kind);
+    is_invalid(&router, plain, "type@/").await;
+    assert_eq!(*fixture.done.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_list_comes_in_pages() {
+    let (router, ..) = Fixture::new().start().await;
+    let ask = |query: &str| request(&Method::GET, &format!("/v1/list?{query}"), "");
+    let mut query = "limit=2".to_owned();
+    let mut pages = Vec::new();
+    loop {
+        let answer = send(&router, ask(&query)).await.1;
+        pages.push(answer["items"].clone());
+        let Some(next) = answer["nextCursor"].as_str() else {
+            break;
+        };
+        query = format!("limit=2&cursor={next}");
+    }
+    assert_eq!(pages, [json!(["a", "b"]), json!(["d", "e"]), json!(["ç"])]);
+
+    // A page that is just full is the last one.
+    let all = send(&router, ask("limit=5")).await.1;
+    assert_eq!(all["nextCursor"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_page_that_the_contract_does_not_allow_is_refused() {
+    let (router, ..) = Fixture::new().start().await;
+    for (query, problem) in [
+        ("limit=0", "limit"),
+        ("limit=201", "limit"),
+        ("limit=x", "limit"),
+        ("cursor=%21", "cursor"),
+        ("cursor=_w", "cursor"),
+    ] {
+        let path = format!("/v1/list?{query}");
+        is_invalid(&router, request(&Method::GET, &path, ""), problem).await;
+    }
+}
+
+#[tokio::test]
+async fn an_old_revision_is_a_conflict() {
+    let (router, ..) = Fixture::new().start().await;
+    let delete = |query: &str| request(&Method::DELETE, &format!("/v1/delete{query}"), "");
+    assert_eq!(
+        send(&router, delete("?expectedRevision=7")).await.0,
+        StatusCode::OK
+    );
+    let (status, answer) = send(&router, delete("?expectedRevision=6")).await;
+    assert_eq!((status, code(&answer)), (StatusCode::CONFLICT, "conflict"));
+    assert_eq!(answer["error"]["details"]["currentRevision"], 7);
+    for query in ["", "?expectedRevision=0", "?expectedRevision=x"] {
+        assert_eq!(
+            send(&router, delete(query)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failure_inside_is_reported_and_not_told() {
+    let fixture = Fixture::new();
+    let folder = StateFolder::open(fixture.folder.path()).unwrap();
+    let database = Database::sqlite(&folder).await.unwrap();
+    let (api, reports) = api();
+    let router = serve(api, examples(&database, &fixture.done));
+    let (status, answer) = send(&router, request(&Method::GET, "/v1/fail/room", "")).await;
+    assert_eq!(
+        (status, code(&answer)),
+        (StatusCode::INTERNAL_SERVER_ERROR, "internal")
+    );
+    assert!(!answer.to_string().contains("room"), "{answer}");
+    assert_eq!(*reports.lock().unwrap(), ["fail: the disk has no room"]);
+}

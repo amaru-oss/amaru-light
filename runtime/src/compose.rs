@@ -5,12 +5,13 @@ use crate::{
         log::{self, Level},
         signals::StopSignals,
     },
-    api::{self, HealthSource},
+    api::{self, Api, HealthSource},
     domain::{Health, Phase},
     scheduler::Tasks,
     settings::{Database as Chosen, Settings},
     store::{Database, Secrets, StateFolder},
 };
+use amaru_contracts::Schemas;
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::{
@@ -94,11 +95,13 @@ async fn serve_until_stopped(
 ) -> Result<()> {
     let phase = watch::Sender::new(Phase::Starting);
     let mut tasks = Tasks::default();
+    // Before it says that it started, as it cannot answer without them.
+    let schemas = Schemas::new()?;
     let listener = TcpListener::bind(settings.listen)
         .await
         .with_context(|| format!("cannot listen on {}", settings.listen))?;
     let address = listener.local_addr()?;
-    tasks.start(serve(listener, phase.subscribe()));
+    tasks.start(serve(listener, schemas, phase.subscribe()));
     phase.send_replace(Phase::Ok);
     log_start(settings, folder, address, database.schema_version().await?);
     let signal = tokio::select! {
@@ -127,8 +130,19 @@ fn log_start(settings: &Settings, folder: &StateFolder, address: SocketAddr, sch
 }
 
 /// Serve the API until the process stops, and then the requests it has.
-async fn serve(listener: TcpListener, phase: watch::Receiver<Phase>) -> Result<()> {
-    let app = api::router(health_of(phase.clone()));
+async fn serve(
+    listener: TcpListener,
+    schemas: Schemas,
+    phase: watch::Receiver<Phase>,
+) -> Result<()> {
+    let app = api::router(Api {
+        schemas,
+        health: health_of(phase.clone()),
+        report: Arc::new(|operation, error| {
+            let fields = [("operation", operation.into()), ("error", error.into())];
+            log::write(Level::Error, "request_failed", &fields);
+        }),
+    });
     axum::serve(listener, app)
         .with_graceful_shutdown(stopping(phase))
         .await

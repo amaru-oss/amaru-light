@@ -1,0 +1,108 @@
+//! What the API answers when it did not do a request: `Error.json`, with a
+//! status for each code.
+
+use crate::domain::Refusal;
+use amaru_contracts::{
+    Problems,
+    types::{Error, ErrorCode, ErrorError},
+};
+use axum::{
+    Json,
+    http::{StatusCode, header::CONTENT_TYPE},
+    response::{IntoResponse, Response},
+};
+use serde_json::{Map, Value, json};
+
+/// Why a request got no result.
+#[derive(Debug)]
+pub enum Failure {
+    /// The request is not one of the contract: the reason, and what is wrong
+    /// where in it, by the ids of the contract's fixtures.
+    Invalid(String, Problems),
+    NotFound(String),
+    Refused(Refusal),
+}
+
+impl From<Refusal> for Failure {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+/// What went wrong inside, next to an answer that does not say it.
+#[derive(Clone, Debug)]
+pub struct Cause(pub String);
+
+/// The answer of a command, as it was stored: again the same bytes.
+pub fn stored(status: StatusCode, answer: String) -> Response {
+    (status, [(CONTENT_TYPE, "application/json")], answer).into_response()
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Invalid(message, problems) => error(
+                ErrorCode::InvalidRequest,
+                &message,
+                json!({ "problems": problems }),
+            ),
+            Self::NotFound(message) => error(ErrorCode::NotFound, &message, json!({})),
+            Self::Refused(refusal) => refused(refusal),
+        }
+    }
+}
+
+fn refused(refusal: Refusal) -> Response {
+    match refusal {
+        Refusal::NotFound => error(ErrorCode::NotFound, "there is no such record", json!({})),
+        Refusal::KeyReused => error(
+            ErrorCode::Conflict,
+            "this idempotencyKey was used for another request",
+            json!({}),
+        ),
+        Refusal::Changed { current } => error(
+            ErrorCode::Conflict,
+            "someone changed this since you read it: read it again",
+            json!({ "currentRevision": current }),
+        ),
+        Refusal::Failed(cause) => {
+            let message = "Amaru Runtime failed to do this; its log says why";
+            let mut answer = error(ErrorCode::Internal, message, json!({}));
+            answer.extensions_mut().insert(Cause(cause.to_string()));
+            answer
+        }
+    }
+}
+
+fn error(code: ErrorCode, message: &str, details: Value) -> Response {
+    let details: Map<String, Value> = match details {
+        Value::Object(details) => details,
+        _ => Map::new(),
+    };
+    let body = Error {
+        error: ErrorError {
+            code,
+            message: message.to_owned(),
+            details: (!details.is_empty()).then(|| details.into()),
+        },
+    };
+    (status(code), Json(body)).into_response()
+}
+
+/// The statuses that `runtime.yaml` gives the codes.
+pub(super) const fn status(code: ErrorCode) -> StatusCode {
+    match code {
+        ErrorCode::InvalidRequest => StatusCode::BAD_REQUEST,
+        ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
+        ErrorCode::Forbidden | ErrorCode::ForbiddenOrigin => StatusCode::FORBIDDEN,
+        ErrorCode::NotFound => StatusCode::NOT_FOUND,
+        ErrorCode::Conflict => StatusCode::CONFLICT,
+        ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+        ErrorCode::ProviderUnavailable => StatusCode::UNPROCESSABLE_ENTITY,
+        // Runtime does not answer with the last two: the contract gives them
+        // no status.
+        ErrorCode::Internal | ErrorCode::ProtocolMismatch | ErrorCode::NeedsGrant => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    }
+}
