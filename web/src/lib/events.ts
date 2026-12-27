@@ -387,6 +387,13 @@ export function describe(e: TicketEvent): EventView {
       )
     case 'REVIEW_DIRECTED':
       return v('quiet', 'The directions are for every reviewer', { hidden: true })
+    case 'ROUND_REQUESTED':
+      if (p.because === 'claim' || p.because === 'closed')
+        return v('quiet', 'A review round starts', { hidden: true })
+      return v(
+        'state',
+        p.because === 'request' ? 'Asked for another review' : 'New commits to review',
+      )
     case 'REVIEW_STARTED':
       return v('quiet', 'Reading the pull request', { hidden: true })
     case 'REVIEW_READY':

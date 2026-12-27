@@ -23,7 +23,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::Path;
 
 mod lines;
@@ -41,6 +41,9 @@ const HELD_BACK: &str = "REVIEW_HELD_BACK";
 const DIRECTED: &str = "REVIEW_DIRECTED";
 /// A review step starts on a commit: the payload names it.
 const STARTED: &str = "REVIEW_STARTED";
+/// A round starts, before anyone is asked about it: for which commit and which
+/// request. No commit when its reviewers had nothing to read.
+pub(super) const ROUND: &str = "ROUND_REQUESTED";
 /// Every reviewer of a review step is done: the payload is [`Ready`].
 const READY: &str = "REVIEW_READY";
 /// The review is about to go out: the payload names its marker, and says
@@ -73,28 +76,63 @@ pub(super) struct PostEnd {
     pub more: bool,
 }
 
-/// Whether the pull request at `head` has commits that `ticket` did not take a
-/// look at yet. One counts also when its reviewer was blocked, or when its
-/// workflow did not post the review.
-pub(super) fn wants_another_round(svc: &Services, ticket: &Ticket, head: &str) -> Result<bool> {
+/// Why the ticket waiting for a review of the pull request at `head` starts
+/// another round, as the payload of `ROUND_REQUESTED`: a request, or commits that
+/// no round was for yet. None when nothing is new.
+pub(super) async fn next_round(
+    svc: &Services,
+    ticket: &Ticket,
+    head: &str,
+    asked: &[String],
+) -> Result<Option<Value>> {
+    let at = requested_at(svc, ticket, asked).await?;
+    let again = match &at {
+        Some(at) => !answered_after(svc, ticket, at)?,
+        None => false,
+    };
+    // The request is part of it also when the commits are why: one answer is
+    // then for both.
+    let round = |because| json!({ "head": head, "requested": at, "because": because });
+    if again {
+        return Ok(Some(round("request")));
+    }
+    let last = last_round(svc, ticket)?;
+    let new = last.is_none_or(|e| e.payload["head"] != head);
+    Ok(new.then(|| round("commits")))
+}
+
+/// What the last round of `ticket` was for. One counts also when its reviewer was
+/// blocked, when its workflow did not post the review, or when a person declined
+/// it.
+fn last_round(svc: &Services, ticket: &Ticket) -> Result<Option<Event>> {
     let store = &svc.store;
-    let last = match store.last_event(ticket.id, STARTED)? {
+    let started = match store.last_event(ticket.id, STARTED)? {
         // An older build does not record it.
         None => store.last_event(ticket.id, READY)?,
         started => started,
     };
-    Ok(last.is_none_or(|e| e.payload["head"] != head))
+    let requested = store.last_event(ticket.id, ROUND)?;
+    Ok(started.into_iter().chain(requested).max_by_key(|e| e.id))
 }
 
 /// Whether someone asked the bot's account for another review of the pull
-/// request of `ticket` since it was claimed, last reviewed or ended. `asked` are the
+/// request of `ticket` that nothing answered yet (`answered_after`). `asked` are the
 /// logins that the pull request still waits for: GitHub takes one off when it
 /// submits a review. A request can stay after that all the same (the review
 /// went out as a comment, or a person decided against it), so its time decides,
 /// which takes a call that GitHub answers from its cache.
 pub async fn asked_again(svc: &Services, ticket: &Ticket, asked: &[String]) -> Result<bool> {
+    match requested_at(svc, ticket, asked).await? {
+        Some(at) => Ok(!answered_after(svc, ticket, &at)?),
+        None => Ok(false),
+    }
+}
+
+/// When the review that the pull request of `ticket` still waits for from the
+/// bot's account was last asked for.
+async fn requested_at(svc: &Services, ticket: &Ticket, asked: &[String]) -> Result<Option<String>> {
     if asked.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let me = match &svc.settings.daemon.bot_login {
         Some(login) => login.clone(),
@@ -105,17 +143,17 @@ pub async fn asked_again(svc: &Services, ticket: &Ticket, asked: &[String]) -> R
             .context("cannot tell whether the bot was asked for a review: set bot_login")?,
     };
     if !asked.iter().any(|l| l.eq_ignore_ascii_case(&me)) {
-        return Ok(false);
+        return Ok(None);
     }
     let (repo, number) = (&ticket.repo, ticket.number);
-    let at = svc.forge.review_requested_at(repo, number, &me).await?;
-    let Some(at) = at else { return Ok(false) };
-    Ok(!answered_after(svc, ticket, &at)?)
+    svc.forge.review_requested_at(repo, number, &me).await
 }
 
 /// Whether `ticket` was claimed, reviewed or ended after `at`, a time as GitHub
-/// writes it: without fractions of a second. A ticket can end without a review:
-/// the operator cancels it, or its workflow asks a person first, who declines.
+/// writes it: without fractions of a second, or had a round for the request made
+/// then. A ticket can end without a review: the operator cancels it, or its
+/// workflow asks a person first, who declines. That answers what was asked until
+/// then. The end after a posted review does not: it was about that review.
 fn answered_after(svc: &Services, ticket: &Ticket, at: &str) -> Result<bool> {
     let seconds = |at: &str| {
         let read = chrono::DateTime::parse_from_rfc3339(at);
@@ -123,9 +161,16 @@ fn answered_after(svc: &Services, ticket: &Ticket, at: &str) -> Result<bool> {
         anyhow::Ok(read.timestamp())
     };
     let at = seconds(at)?;
+    let round = svc.store.last_event(ticket.id, ROUND)?;
+    let requested = round.as_ref().and_then(|e| e.payload["requested"].as_str());
+    if requested.map(seconds).transpose()? == Some(at) {
+        return Ok(true);
+    }
+    let posted = svc.store.last_event(ticket.id, POSTED)?;
+    let posted = posted.is_some_and(|p| round.is_none_or(|r| p.id > r.id));
     // Of a ticket that goes on, a new state does not answer a request.
-    let ended = ticket.state.is_terminal().then_some("STATE");
-    let kinds = ["CLAIMED", STARTED, POSTED, "CANCELLED"];
+    let ended = (ticket.state.is_terminal() && !posted).then_some("STATE");
+    let kinds = ["CLAIMED", ROUND, STARTED, POSTED, "CANCELLED"];
     for kind in kinds.into_iter().chain(ended) {
         let last = svc.store.last_event(ticket.id, kind)?;
         let last = last.map(|e| seconds(&e.at)).transpose()?;
@@ -308,7 +353,12 @@ impl Job<'_> {
         self.ticket.branch = Some(name);
         self.ticket.reason = None;
         if self.svc.store.active_run(self.ticket.id)?.is_none() {
-            self.start_new(&pull.labels)?;
+            // A person who declines this round decides on this commit only.
+            let round = json!({ "head": pull.head_sha, "because": "claim" });
+            self.svc.store.together(|| {
+                self.start_new(&pull.labels)?;
+                self.event(ROUND, &round)
+            })?;
         }
         Ok(State::Preparing)
     }
@@ -361,7 +411,9 @@ impl Job<'_> {
         let pull = self.read_pull().await?;
         self.save()?;
         if !pull.open {
-            // The post step sees it too, and the wait after it ends the ticket.
+            // The post step sees it too, and the wait after it ends the ticket,
+            // or starts another round when the pull request was opened again.
+            self.event(ROUND, &json!({ "head": null, "because": "closed" }))?;
             return Ok("The pull request is not open any more.".into());
         }
         self.take_directions()?;

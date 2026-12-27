@@ -572,10 +572,15 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     if !pr.open {
         Box::pin(end_with_pull(svc, &mut ticket, &pr)).await?;
     } else if ticket.goal() == Goal::Review {
-        if super::pr_review::wants_another_round(svc, &ticket, &pr.head_sha)?
-            || super::asked_again(svc, &ticket, &pr.requested_reviewers).await?
-        {
-            start_addressing(svc, &mut ticket)?;
+        let asked = &pr.requested_reviewers;
+        let round = super::pr_review::next_round(svc, &ticket, &pr.head_sha, asked).await?;
+        if let Some(round) = round {
+            // A person who declines the round is not asked about it again.
+            svc.store.together(|| {
+                svc.store
+                    .event(ticket.id, super::pr_review::ROUND, &round)?;
+                start_addressing(svc, &mut ticket)
+            })?;
         }
     } else if Box::pin(base_changed(svc, project, &mut ticket, &pr)).await
         || (ticket.is_stacked() && Box::pin(stacked_base_moved(svc, project, &ticket)).await?)
