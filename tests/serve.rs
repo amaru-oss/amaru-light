@@ -4651,6 +4651,42 @@ async fn a_stacked_ticket_follows_its_parent_after_a_babysit() {
     check_invariants(&world);
 }
 
+/// Someone takes the last commit of the parent's branch out again: the child has
+/// the parent's new tip already, but the commit must leave it too.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_stacked_child_leaves_a_commit_its_parent_dropped() {
+    let mut world = World::new(&DEFAULT).await;
+    let (parent, child) = parent_and_stacked_child(&world);
+    world.start();
+    let first = world.wait_for(parent, "AWAITING_REVIEW").await;
+    let second = world.wait_for(child, "AWAITING_REVIEW").await;
+    let branches = [&first, &second].map(|t| t["branch"].as_str().unwrap());
+    let more = [("more.txt", "more\n")];
+    let pushed = world.hub.push("bot/app", branches[0], &more).await.unwrap();
+    assert!(until_contains(&world, "bot/app", branches[1], &pushed).await);
+
+    let fork = world.hub.repo_path("bot/app");
+    let files = async || git(&fork, &["ls-tree", "--name-only", branches[1]]).await;
+    let head = format!("refs/heads/{}", branches[0]);
+    let before = format!("{pushed}~1");
+    git(&fork, &["update-ref", &head, &before]).await;
+    let mut tries = 0;
+    while files().await.contains("more.txt") {
+        tries += 1;
+        assert!(tries < 120, "the dropped commit stays\n{}", world.log());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let left = files().await;
+    assert!(
+        left.contains("feature.txt") && left.contains("child.txt"),
+        "{left}"
+    );
+    world.wait_for(child, "AWAITING_REVIEW").await;
+    assert_eq!(world.turns().len(), 2, "a turn for a conflict");
+    check_invariants(&world);
+}
+
 /// Two issues labelled for the bot, the second blocked by the first, so its
 /// ticket stacks on the first's branch. The agent adds `feature.txt` for the
 /// first and `child.txt` for the second. Gives back their numbers.

@@ -4550,6 +4550,92 @@ async fn leaves_the_old_parent_out_with_a_merge_commit() {
     assert_eq!(below, "second try\n");
 }
 
+/// The agent merged main, whose next commit changes the same lines, and the
+/// parent was put on both: no commit of main is replayed onto the parent.
+#[tokio::test]
+async fn replays_no_commit_of_main_for_a_rewritten_parent() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    let parent = first.branch.unwrap();
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = stop_at(&fake, fake.claim(2).await, "publish").await;
+    fake.upstream_commit("later.txt", "one\n").await;
+    merge_main(&fake, &second).await;
+    fake.upstream_commit("later.txt", "two\n").await;
+    rebase_parent(&fake, &parent, &second).await;
+    let second = drive(&fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(!asked_about(&fake, "cannot push the branch"), "a conflict");
+    let branch = second.branch.as_deref().unwrap();
+    assert_eq!(commits_on(&fake, &parent, branch).await, 1);
+    let later = shown(&fake, &format!("{branch}:later.txt")).await;
+    assert_eq!(later, "two\n");
+}
+
+/// The same, but the ticket was published with the merge first: taking the merge
+/// out copied main's commit onto its branch, where only the change is the same.
+#[tokio::test]
+async fn replays_no_copy_of_a_commit_of_main_for_a_rewritten_parent() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    let parent = first.branch.unwrap();
+    contributor_commit(&fake, &parent, "below.txt", "of the parent\n").await;
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = stop_at(&fake, fake.claim(2).await, "publish").await;
+    // A file that the agent lists, so that it stays on the branch.
+    fake.upstream_commit("second.txt", "one\n").await;
+    merge_main(&fake, &second).await;
+    let second = drive(&fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    let branch = second.branch.clone().unwrap();
+    assert_eq!(commits_on(&fake, &parent, &branch).await, 2, "a copy");
+    fake.upstream_commit("second.txt", "two\n").await;
+    fake.svc.workspace.fetch_upstream("me/app").await.unwrap();
+    rebase_parent(&fake, &parent, &second).await;
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Publishing);
+    let second = drive(&fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(!has_event(&fake, &second, "REBASE_CONFLICT"));
+    assert!(!asked_about(&fake, "below.txt"), "the parent's file");
+    shown(&fake, &format!("{branch}:below.txt")).await;
+    assert_eq!(commits_on(&fake, &parent, &branch).await, 1);
+    let main = shown(&fake, &format!("{branch}:second.txt")).await;
+    assert_eq!(main, "two\n");
+}
+
+/// Merge main into the branch of `ticket`, as its agent does.
+async fn merge_main(fake: &Fake, ticket: &Ticket) {
+    fake.svc.workspace.fetch_upstream("me/app").await.unwrap();
+    let who = ["-c", "user.name=Agent", "-c", "user.email=a@example.com"];
+    let merge = ["merge", "--quiet", "--no-edit", "upstream/main"];
+    let worktree = ticket.worktree.as_deref().unwrap();
+    run_git(worktree, &[&who[..], &merge[..]].concat()).await;
+}
+
+/// The parent drops its last commit while the ticket waits for its review: the
+/// ticket is published again without it, once.
+#[tokio::test]
+async fn a_dropped_commit_wakes_a_ticket_in_review() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    let parent = first.branch.unwrap();
+    contributor_commit(&fake, &parent, "below.txt", "dropped\n").await;
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    let work = author_clone(&fake, &parent).await;
+    run_git(&work, &["reset", "--quiet", "--hard", "HEAD~1"]).await;
+    run_git(&work, &["push", "--quiet", "--force", "origin", &parent]).await;
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Publishing);
+    let second = drive(&fake, second).await;
+    let branch = second.branch.clone().unwrap();
+    assert_eq!(commits_on(&fake, &parent, &branch).await, 1);
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::AwaitingReview, "published once");
+}
+
 /// Commit `files` to the ticket's branch, one of which conflicts with main.
 async fn conflicting(fake: &Fake, ticket: &Ticket, files: &[&str]) {
     let worktree = ticket.worktree.clone().unwrap();
