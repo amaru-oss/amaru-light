@@ -255,10 +255,7 @@ function RuntimeForm({ option: o, nav }: { option: RuntimeOption; nav: Nav }) {
     const spec = { driver: o.driver, args: words(args) }
     if (o.configured) {
       if (words(args).join(' ') === o.args.join(' ')) return then()
-      return update.mutate(
-        { ...spec, command: o.command },
-        { onSuccess: then, onError: (e) => setError(errorText(e)) },
-      )
+      return update.mutate(spec, { onSuccess: then, onError: (e) => setError(errorText(e)) })
     }
     if (!isRuntimeName(name)) {
       return setError('A name is lowercase letters, digits, - and _, starting with a letter.')

@@ -17,7 +17,7 @@ export function RuntimeArgs({ runtime: r }: { runtime: Runtime }) {
   const text = draft ?? saved
   const submit = () =>
     save.mutate(
-      { driver: r.driver, command: r.command, args: lines(text) },
+      { driver: r.driver, args: lines(text) },
       {
         onSuccess: () => {
           toast.success(`Saved the arguments of ${r.name}`, 'The next turn uses them.')

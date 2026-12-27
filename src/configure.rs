@@ -50,16 +50,19 @@ const RESERVED: [&str; 9] = [
 #[serde(deny_unknown_fields)]
 pub struct RuntimeSpec {
     pub driver: DriverKind,
-    /// The executable; the driver's usual one when empty.
+    /// The executable; the driver's usual one when empty. Left out on a change
+    /// that keeps the driver, the stored one stays.
     #[serde(default)]
-    pub command: String,
-    /// Extra arguments the CLI gets on every turn.
+    pub command: Option<String>,
+    /// Extra arguments the CLI gets on every turn. Left out on a change that
+    /// keeps the driver, the stored ones stay.
     #[serde(default)]
-    pub args: Vec<String>,
-    /// Left out on a change: the stored variables stay. The page never
-    /// sees their values, so it cannot send them back.
+    pub args: Option<Vec<String>>,
+    /// The variables to change: a value sets one, `null` removes it, and the
+    /// stored ones it does not name stay. The page never sees their values,
+    /// so it cannot send them back.
     #[serde(default)]
-    pub env: Option<BTreeMap<String, String>>,
+    pub env: BTreeMap<String, Option<String>>,
     /// Left out on a change: the stored steps stay.
     #[serde(default)]
     pub setup: Option<Vec<Vec<String>>>,
@@ -84,29 +87,33 @@ where
 }
 
 impl RuntimeSpec {
-    /// The runtime, with blank items left out. What the page left out is as in
-    /// `stored`, the runtime it changes; the commands only while the driver is
-    /// the same, as another CLI has others.
+    /// The runtime. What the page left out is as in `stored`, the runtime it
+    /// changes; the commands and `args` only while the driver is the same, as
+    /// another CLI has others. Lists that are there replace the
+    /// stored ones; `env` changes only the variables it names.
     pub fn over(self, stored: Option<&AgentSettings>) -> AgentSettings {
-        let command = match self.command.trim() {
-            "" => self.driver.cli().name.to_owned(),
-            given => given.to_owned(),
-        };
         let mut runtime = kept(self.driver, stored);
-        runtime.command = command;
-        runtime.args = non_blank(self.args);
-        if let Some(env) = self.env {
-            runtime.env = env
-                .into_iter()
-                .map(|(k, v)| (k.trim().to_owned(), v))
-                .filter(|(k, _)| !k.is_empty())
-                .collect();
+        if let Some(command) = self.command {
+            runtime.command = match command.trim() {
+                "" => self.driver.cli().name.to_owned(),
+                given => given.to_owned(),
+            };
+        }
+        if let Some(args) = self.args {
+            runtime.args = non_blank(args);
+        }
+        for (name, value) in self.env {
+            match (name.trim(), value) {
+                ("", _) => {}
+                (name, Some(value)) => drop(runtime.env.insert(name.to_owned(), value)),
+                (name, None) => drop(runtime.env.remove(name)),
+            }
         }
         if let Some(setup) = self.setup {
+            // The arguments as they are: an empty one can have a meaning.
             runtime.setup = setup
                 .into_iter()
-                .map(non_blank)
-                .filter(|step| !step.is_empty())
+                .filter(|step| step.iter().any(|arg| !arg.trim().is_empty()))
                 .collect();
         }
         if let Some(endpoint) = self.endpoint {
@@ -119,8 +126,7 @@ impl RuntimeSpec {
     }
 }
 
-/// What a runtime of `driver` keeps of `stored`, the runtime it was. The
-/// caller sets the command.
+/// What a runtime of `driver` keeps of `stored`, the runtime it was.
 fn kept(driver: DriverKind, stored: Option<&AgentSettings>) -> AgentSettings {
     let bare = AgentSettings::bare(driver, driver.cli().name);
     match stored {

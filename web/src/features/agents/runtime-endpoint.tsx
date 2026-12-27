@@ -110,7 +110,7 @@ export function RuntimeEndpoint({ runtime: r }: { runtime: Runtime }) {
     JSON.stringify(endpoint) !== JSON.stringify(endpointOf(endpointForm(stored)).endpoint)
   const submit = (next: typeof endpoint) =>
     save.mutate(
-      { driver: r.driver, command: r.command, args: r.config.args, endpoint: next },
+      { driver: r.driver, endpoint: next },
       {
         onSuccess: () => {
           toast.success(
