@@ -299,10 +299,9 @@ impl World {
     }
 }
 
-/// simhub-agent, built next to this test by `make itest`.
+/// simhub-agent, which `make itest` builds next to `amaru`.
 fn agent_binary() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let dir = exe.parent().and_then(Path::parent).unwrap();
+    let dir = Path::new(env!("CARGO_BIN_EXE_amaru")).parent().unwrap();
     let agent = dir.join("simhub-agent");
     assert!(
         agent.exists(),
