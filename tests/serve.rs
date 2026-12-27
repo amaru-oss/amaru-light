@@ -3987,6 +3987,61 @@ async fn a_ticket_does_the_work_once_the_pull_request_it_asked_about_is_closed()
     check_invariants(&world);
 }
 
+/// Alice opens another pull request that closes issue `number`.
+async fn alice_tries_again(world: &World, number: u64) -> u64 {
+    let again = Item {
+        title: "Add a feature, again".into(),
+        body: format!("Closes #{number}"),
+        user: "alice".into(),
+        ..Item::default()
+    };
+    let files = [("feature.txt", "done\n")];
+    let head = ("alice/app", "again");
+    let pull = world.hub.open_pull("me/app", head, again, &files).await;
+    pull.unwrap()
+}
+
+/// Wait until the only ticket asks how to adopt `pull`.
+async fn asks_about(world: &World, pull: u64) {
+    for _ in 0..240 {
+        let ticket = &world.tickets().await[0];
+        if ticket["state"] == "BLOCKED" && ticket["data"]["awaiting_mode"] == pull {
+            assert_eq!(ticket["data"]["adopt_mode"], Value::Null);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("it never asked about #{pull}\n{}", world.log());
+}
+
+/// Alice closes the pull request a ticket asked about and opens another one
+/// before a person answers: the answer is not used for the new one, which the
+/// ticket asks about in turn.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_chosen_takeover_is_not_used_for_another_pull_request() {
+    let mut world = World::new(&DEFAULT).await;
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    let first = alice_opens_a_pull_request(&world, Some(number)).await;
+    world.start();
+    let blocked = world.wait_for(number, "BLOCKED").await;
+    assert_eq!(blocked["data"]["awaiting_mode"], first);
+
+    world.hub.close("me/app", first).unwrap();
+    let second = alice_tries_again(&world, number).await;
+    let reference = format!("me/app#{number}");
+    claimed(&world, &reference, "takeover").await;
+    asks_about(&world, second).await;
+
+    claimed(&world, &reference, "takeover").await;
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(ticket["data"]["supersedes"], second);
+    check_invariants(&world);
+}
+
 /// Alice stacks one pull request on another, on branches of `me/app`, and has
 /// both babysat. The second follows the first: it is rebased when the first
 /// moves, and goes to main once the first is merged, with what Alice pushed

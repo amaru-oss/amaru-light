@@ -973,7 +973,8 @@ impl Forge for FakeForge {
         {
             return Ok(e.pr.clone());
         }
-        let mut pr = self.pr_for(usize::try_from(number - 100)?);
+        let index = number.checked_sub(100).ok_or_else(not_found)?;
+        let mut pr = self.pr_for(usize::try_from(index)?);
         let next = {
             let mut state = self.state();
             (!state.mergeable_reads.is_empty()).then(|| state.mergeable_reads.remove(0))

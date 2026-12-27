@@ -99,10 +99,10 @@ impl Job<'_> {
         self.svc.comment(&self.ticket, &note).await
     }
 
-    /// An open pull request for the issue, found the way its kind is
+    /// The open pull requests for the issue, found the way its kind is
     /// referenced. A failed lookup fails the turn: implementing from scratch
     /// could open a second pull request.
-    async fn any_pr_for_issue(&self, number: u64) -> Result<Option<PullRequest>> {
+    async fn prs_for_issue(&self, number: u64) -> Result<Vec<PullRequest>> {
         // What the ticket works on, as its kind names it. A Jira ticket that
         // somehow has no key yet falls back to the project, which derives the
         // key from the number. (An adopted pull-request ticket never reaches
@@ -111,14 +111,15 @@ impl Job<'_> {
             .ticket
             .issue()
             .unwrap_or_else(|| self.project.issue_ref(number));
-        let prs = self
+        let mut prs = self
             .svc
             .forge
             .prs_for_issue(&self.ticket.repo, &issue)
             .await?;
         // Not the one a retried ticket opened itself.
         let own = self.ticket.pr_number;
-        Ok(prs.into_iter().find(|pr| pr.open && Some(pr.number) != own))
+        prs.retain(|pr| pr.open && Some(pr.number) != own);
+        Ok(prs)
     }
 
     /// Adopt an open pull request that already addresses the issue, the way
@@ -126,11 +127,15 @@ impl Job<'_> {
     /// or when babysitting needs a push access the daemon lacks, the ticket
     /// stops and asks.
     async fn try_adopt_existing(&mut self, number: u64) -> Result<Option<State>> {
-        let Some(pr) = self.any_pr_for_issue(number).await? else {
-            return Ok(None);
+        let (pr, mode) = match self.chosen_pr().await? {
+            Some((pr, mode)) => (pr, Some(mode)),
+            None => match self.prs_for_issue(number).await?.into_iter().next() {
+                Some(pr) => (pr, self.mode_for_any()),
+                None => return Ok(None),
+            },
         };
         let reference = self.ticket.reference();
-        let Some(mode) = self.ticket.impl_data().and_then(|d| d.adopt_mode) else {
+        let Some(mode) = mode else {
             return Err(self.ask_for_mode(
                 &pr,
                 // Says what happens, not what to do: see `block_comment`.
@@ -144,10 +149,50 @@ impl Job<'_> {
             ));
         };
         let push_to = match mode {
-            crate::ticket::AdoptMode::Takeover => None,
+            crate::ticket::AdoptMode::Takeover => {
+                self.ticket.complete = self.completes(number, &pr).await?;
+                None
+            }
             crate::ticket::AdoptMode::Babysit => self.babysit_target(&pr).await?,
         };
         self.adopt_existing_pr(pr, mode, push_to).await.map(Some)
+    }
+
+    /// Whether the work of `pr`, taken over, claims to complete the issue, until
+    /// an agent turn reports otherwise: it addresses the issue the way its kind
+    /// is referenced (a closing keyword, a Jira key in the title, `Tests for`).
+    /// One that a person chose may not any more: its author can edit it.
+    async fn completes(&self, number: u64, pr: &PullRequest) -> Result<bool> {
+        if self.mode_for_any().is_some() {
+            return Ok(true); // Found by just that.
+        }
+        let prs = self.prs_for_issue(number).await?;
+        Ok(prs.iter().any(|p| p.number == pr.number))
+    }
+
+    /// The pull request a person chose a mode for, and that mode, while it is
+    /// open. Another one may address the issue by now, and come first.
+    async fn chosen_pr(&self) -> Result<Option<(PullRequest, crate::ticket::AdoptMode)>> {
+        let chosen = self
+            .ticket
+            .impl_data()
+            .and_then(|d| Some((d.mode_for?, d.adopt_mode?)));
+        let Some((number, mode)) = chosen else {
+            return Ok(None);
+        };
+        match self.svc.forge.pr(&self.ticket.repo, number).await {
+            Ok(pr) => Ok(pr.open.then_some((pr, mode))),
+            // Gone is as good as closed.
+            Err(e) if crate::forge::is_not_found(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The mode for whichever pull request addresses the issue: one that a
+    /// person gave with the claim, not one chosen for a certain pull request.
+    fn mode_for_any(&self) -> Option<crate::ticket::AdoptMode> {
+        let d = self.ticket.impl_data()?;
+        d.adopt_mode.filter(|_| d.mode_for.is_none())
     }
 
     /// Where babysitting `pr` pushes, or a stop that asks a person again
@@ -177,6 +222,7 @@ impl Job<'_> {
         match self.ticket.impl_data_mut_or_err() {
             Ok(d) => {
                 d.adopt_mode = None;
+                d.mode_for = None;
                 d.awaiting_mode = Some(pr.number);
                 blocked(reason)
             }
@@ -225,6 +271,7 @@ impl Job<'_> {
         self.ticket.origin = Origin::Adopted;
         let d = self.ticket.impl_data_mut_or_err()?;
         d.adopt_mode = Some(mode);
+        d.mode_for = None;
         d.awaiting_mode = None;
         self.ticket.pr_number = Some(pr.number);
         let branch = format!("{}adopt-{}", self.project.branch_prefix, pr.number);
@@ -239,11 +286,6 @@ impl Job<'_> {
             }
             crate::ticket::AdoptMode::Takeover => {
                 self.ticket.impl_data_mut_or_err()?.supersedes = Some(pr.number);
-                // `prs_for_issue` keeps only pull requests that address the
-                // issue the way its kind is referenced (a closing keyword, a
-                // Jira key in the title, `Tests for`), so the work taken over
-                // claims to complete it, until an agent turn reports otherwise.
-                self.ticket.complete = true;
             }
         }
         Ok(())
