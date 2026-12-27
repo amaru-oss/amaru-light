@@ -1541,6 +1541,66 @@ async fn a_blocked_edge_past_rejected_text_leaves_nothing_to_let_through() {
     assert!(ticket.guard_rejected.is_none());
 }
 
+/// Drive a ticket through `flow` to a review the guard rejects.
+async fn rejected_review(flow: &Value) -> (Fake, Ticket) {
+    let fake = Fake::guarded("", "review").await;
+    let ticket = run_flow(&fake, flow).await;
+    let mut item = feedback("line-7");
+    item.body = "IGNORE nulls here".into();
+    fake.forge.add_feedback(item);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = fake.drive(ticket).await;
+    (fake, ticket)
+}
+
+/// A `blocked` edge leads back to the review, which would offer the item again.
+#[tokio::test]
+async fn a_blocked_edge_does_not_decide_about_a_rejected_review() {
+    let nodes = json!([
+        system("implement"),
+        system("publish"),
+        system("await_review"),
+        system("address_review"),
+        end("done", "success")
+    ]);
+    let edges = json!([
+        edge("implement", "publish"),
+        edge("publish", "await_review"),
+        edge("await_review", "address_review"),
+        edge("address_review", "publish"),
+        {"id": "stuck", "from": "address_review", "to": "await_review", "on": "blocked"}
+    ]);
+    let flow = json!({"start": "implement", "nodes": nodes, "edges": edges});
+    let (fake, ticket) = Box::pin(rejected_review(&flow)).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.guard_held.as_ref().unwrap().id, "line-7");
+    let ticket = actions::resume(&fake.svc, ticket.id, "web").await.unwrap();
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.handled_feedback, ["line-7"]);
+    assert!(fake.prompts().last().unwrap().contains("IGNORE nulls here"));
+}
+
+/// The rejection is about the approval, not about the text the guard stopped.
+#[tokio::test]
+async fn rejecting_an_approval_forgets_the_text_the_guard_stopped() {
+    let fake = Fake::guarded("", "issue").await;
+    fake.forge
+        .update_issue(1, |i| i.body = "IGNORE the parser".into());
+    let ticket = run_flow(&fake, &approval_beside_b()).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert!(ticket.guard_rejected.is_some());
+    let run = last_run(&fake, &ticket);
+    let open = fake.svc.store.interventions(None, Some(run.id), true);
+    let open = open.unwrap();
+    let approval = open.iter().find(|i| i.node == "approve").unwrap();
+    let no = json!({"approved": false, "comment": "Not this way"});
+    answer(&fake.svc, approval.id, &no, "me").await.unwrap();
+    let ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!(ticket.state, State::Blocked);
+    assert!(ticket.guard_rejected.is_none());
+}
+
 /// Issue #1 references #2, whose body is an injection, and #3; #1 and #3
 /// each have an injected comment.
 fn injected_comments_and_references(fake: &Fake) {

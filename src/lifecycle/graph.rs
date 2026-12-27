@@ -424,6 +424,17 @@ impl Job<'_> {
         }
     }
 
+    /// Whether `step` stopped on a reviewer's feedback that the guard rejected.
+    /// A person decides about it, also in a workflow with a `blocked` edge
+    /// there: down that edge the feedback would stop the next round again, with
+    /// nobody asked.
+    fn holds_feedback(&self, graph: &Graph, step: &Step, outcome: &Outcome) -> bool {
+        let action = graph.node(&step.node).and_then(|n| n.kind.action());
+        self.ticket.guard_held.is_some()
+            && outcome.kind == OutcomeKind::Blocked
+            && action == Some(SystemAction::AddressReview)
+    }
+
     /// Settle a step that ended with `outcome`: what follows, or the end of the
     /// run. What follows is planned in the transaction that saves it: a person
     /// may answer another step until then.
@@ -436,22 +447,17 @@ impl Job<'_> {
     ) -> Result<Flow> {
         let store = &self.svc.store;
         let settled = store.together(|| {
-            let next = follow(graph, &store.steps(run.id)?, step, outcome);
+            let next = match self.holds_feedback(graph, step, outcome) {
+                true => Advance::suspended(),
+                false => follow(graph, &store.steps(run.id)?, step, outcome),
+            };
             let saved = self.save_end((run, graph), step, outcome, &next)?;
             Ok(saved.then_some(next))
         })?;
         let Some(next) = settled else {
             return Ok(Flow::Next);
         };
-        if outcome.kind == OutcomeKind::Blocked
-            && !next.suspend
-            && next.finish.is_none()
-            && self.ticket.guard_rejected.is_some()
-        {
-            // The workflow has an edge for this and goes on: no person decides.
-            self.ticket.forget_rejected();
-            self.save()?;
-        }
+        self.pass_by_rejected(outcome, &next)?;
         if let Some(h) = handover(outcome) {
             self.log(&format!(
                 "{} hands over to {}: {}",
@@ -463,6 +469,17 @@ impl Job<'_> {
         } else {
             Flow::Next
         })
+    }
+
+    /// Forget the text the guard stopped a step on when the workflow has an edge
+    /// for that and goes on: no person decides about it.
+    fn pass_by_rejected(&mut self, outcome: &Outcome, next: &Advance) -> Result<()> {
+        let goes_on = !next.suspend && next.finish.is_none();
+        if outcome.kind == OutcomeKind::Blocked && goes_on && self.ticket.guard_rejected.is_some() {
+            self.ticket.forget_rejected();
+            self.save()?;
+        }
+        Ok(())
     }
 
     /// Record how a step ended, and what follows for the run, for the people it

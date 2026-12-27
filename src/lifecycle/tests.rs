@@ -1739,7 +1739,11 @@ async fn a_reviewers_comment_keeps_a_rejected_review_pending() {
         .await
         .unwrap();
     assert!(ticket.guard_allowed.is_empty());
-    // The directions reach the agent, the review waits for its own decision.
+    // What the agent does with the directions is pushed, then the review waits
+    // for its own decision.
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.state, State::Blocked);
     assert_eq!(ticket.guard_held.as_ref().unwrap().id, "line-8");
