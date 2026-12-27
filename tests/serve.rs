@@ -3863,7 +3863,10 @@ async fn opens_one_pull_request_when_github_loses_the_answer() {
         .unwrap();
     world.start();
     world
-        .until("the error reaches the daemon", |w| w.log().contains("502"))
+        // Not the bare number: the port in the log may hold it.
+        .until("the error reaches the daemon", |w| {
+            w.log().contains("HTTP 502")
+        })
         .await;
     let tickets = world.tickets().await;
     world.retry(&tickets[0]["id"]).await;
