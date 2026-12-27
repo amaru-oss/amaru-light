@@ -1,0 +1,178 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! The program itself: it starts, answers, stops, and says why it cannot.
+
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
+use serde_json::Value;
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
+    net::TcpStream,
+    process::{Child, ChildStderr, Command},
+    time::timeout,
+};
+
+const LIMIT: Duration = Duration::from_secs(20);
+
+struct Program {
+    child: Child,
+    log: Lines<BufReader<ChildStderr>>,
+}
+
+impl Program {
+    /// Start it with `settings` in a file in `folder`.
+    fn start(folder: &Path, settings: &str) -> Self {
+        std::fs::write(folder.join("runtime.yaml"), settings).unwrap();
+        // A relative path, as a person gives it.
+        let mut child = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
+            .args(["--config", "runtime.yaml"])
+            .current_dir(folder)
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let log = BufReader::new(child.stderr.take().unwrap()).lines();
+        Self { child, log }
+    }
+
+    /// The next entry of its log, which has to be `event`.
+    async fn entry(&mut self, event: &str) -> Value {
+        let line = timeout(LIMIT, self.log.next_line()).await.unwrap().unwrap();
+        let entry: Value = serde_json::from_str(&line.expect("the log ended")).unwrap();
+        assert_eq!(entry["event"], event, "{entry}");
+        entry
+    }
+
+    fn signal(&self, signal: Signal) {
+        let pid = i32::try_from(self.child.id().unwrap()).unwrap();
+        kill(Pid::from_raw(pid), signal).unwrap();
+    }
+
+    async fn code(&mut self) -> Option<i32> {
+        timeout(LIMIT, self.child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .code()
+    }
+}
+
+/// `GET path`: the status line and the body.
+async fn get(address: &str, path: &str) -> (String, String) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    (head.lines().next().unwrap().into(), body.into())
+}
+
+const SETTINGS: &str = "state_dir: state\nlisten: 127.0.0.1:0\n";
+
+#[tokio::test]
+async fn starts_reports_its_health_and_stops() {
+    for signal in [Signal::SIGTERM, Signal::SIGINT] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut program = Program::start(dir.path(), SETTINGS);
+        let started = program.entry("started").await;
+        let state = dir.path().canonicalize().unwrap().join("state");
+        assert_eq!(started["stateDir"], state.to_str().unwrap());
+        let address = started["listen"].as_str().unwrap();
+
+        let (status, body) = get(address, "/v1/health").await;
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let health: Value = serde_json::from_str(&body).unwrap();
+        // The fields of the contract's Health.json, which allows no others.
+        let fields: Vec<&String> = health.as_object().unwrap().keys().collect();
+        let expected = ["runtimeVersion", "startedAt", "status", "uptimeSeconds"];
+        assert_eq!(fields, expected);
+        assert_eq!(health["status"], "ok");
+        assert_eq!(health["runtimeVersion"], env!("CARGO_PKG_VERSION"));
+        assert!(health["uptimeSeconds"].is_u64());
+        let started_at = health["startedAt"].as_str().unwrap();
+        chrono::DateTime::parse_from_rfc3339(started_at).unwrap();
+        assert!(get(address, "/v1/info").await.0.contains("404"));
+
+        program.signal(signal);
+        assert_eq!(program.entry("stopping").await["signal"], signal.as_str());
+        program.entry("stopped").await;
+        assert_eq!(program.code().await, Some(0));
+        assert!(TcpStream::connect(address).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_second_process_on_the_same_state_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Program::start(dir.path(), SETTINGS);
+    let started = first.entry("started").await;
+    let mut second = Program::start(dir.path(), SETTINGS);
+    let failed = second.entry("failed").await;
+    let error = failed["error"].as_str().unwrap();
+    assert!(error.contains("another amaru-runtime"), "{error}");
+    assert_eq!(second.code().await, Some(1));
+    let address = started["listen"].as_str().unwrap();
+    assert!(get(address, "/v1/health").await.0.contains("200"));
+
+    // A kill leaves the file, not the lock.
+    first.signal(Signal::SIGKILL);
+    first.code().await;
+    Program::start(dir.path(), SETTINGS).entry("started").await;
+}
+
+#[tokio::test]
+async fn bad_settings_stop_the_start_without_showing_a_password() {
+    let dir = tempfile::tempdir().unwrap();
+    for (settings, reason) in [
+        ("intake: true", "intake"),
+        ("database: postgres://me:hush@db/amaru", "sqlite"),
+        ("listen: 127.0.0.1", "listen"),
+    ] {
+        let mut program = Program::start(dir.path(), settings);
+        let failed = program.entry("failed").await.to_string();
+        assert!(failed.contains(reason), "{failed}");
+        assert!(failed.contains("runtime.yaml"), "{failed}");
+        assert!(!failed.contains("hush"), "{failed}");
+        assert_eq!(program.code().await, Some(1));
+    }
+}
+
+#[tokio::test]
+async fn a_port_in_use_is_named() {
+    let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = taken.local_addr().unwrap().to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let settings = format!("state_dir: state\nlisten: {address}\n");
+    let mut program = Program::start(dir.path(), &settings);
+    let failed = program.entry("failed").await.to_string();
+    assert!(failed.contains(&address), "{failed}");
+    assert_eq!(program.code().await, Some(1));
+}
+
+/// Ctrl-C on `amaru-runtime 2>&1 | jq .` ends the reader of the log too.
+#[tokio::test]
+async fn a_log_that_nobody_reads_does_not_cut_the_stop_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::start(dir.path(), SETTINGS);
+    program.entry("started").await;
+    drop(program.log);
+    let pid = i32::try_from(program.child.id().unwrap()).unwrap();
+    kill(Pid::from_raw(pid), Signal::SIGTERM).unwrap();
+    let ended = timeout(LIMIT, program.child.wait()).await.unwrap();
+    assert_eq!(ended.unwrap().code(), Some(0));
+}
+
+/// Linux only: macOS refuses to make a folder whose name is not UTF-8.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_state_folder_can_have_any_name() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join(OsStr::from_bytes(b"not-utf8-\xff"));
+    std::fs::create_dir(&folder).unwrap();
+    let mut program = Program::start(&folder, SETTINGS);
+    program.entry("started").await;
+}

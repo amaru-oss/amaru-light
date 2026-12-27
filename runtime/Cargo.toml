@@ -1,0 +1,25 @@
+[package]
+name = "amaru-runtime"
+version = "0.2.0-dev"
+edition = "2024"
+description = "Amaru Runtime: turns requests into verified, delivered work (preview, does no work yet)"
+license = "Apache-2.0"
+
+# Never the daemon (`amaru-light`): tests/boundary.rs checks it.
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+
+[dev-dependencies]
+nix = { version = "0.32.0", features = ["signal", "process"] }
+tempfile = "3"
+tokio = { version = "1.54.1", features = ["process", "io-util"] }
+
+[lints]
+workspace = true
