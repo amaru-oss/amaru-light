@@ -605,6 +605,184 @@ async fn signing_out_during_a_turn_does_not_count_as_an_error() {
     assert_eq!(notified(&fake), expected);
 }
 
+/// No turn runs that would find it: the poll that does tells it, once.
+#[tokio::test]
+async fn a_poll_tells_that_an_agent_in_use_is_signed_out() {
+    let fake = Fake::new("").await;
+    sign_out(&fake, true);
+    // Nothing uses this one.
+    let runtimes = &fake.svc.settings.daemon.agents;
+    assert!(runtimes.contains_key("other"));
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    scheduler.check_agents().await;
+    scheduler.check_agents().await;
+    assert_eq!(notified(&fake), [(Told::SignIn, true)]);
+    let alert = sign_in_alerts(&fake).remove(0);
+    assert_eq!(alert.subject, "agent:profile:claude:sign_in");
+    assert!(
+        alert
+            .description
+            .as_ref()
+            .unwrap()
+            .contains("Not logged in")
+    );
+    sign_out(&fake, false);
+    scheduler.check_agents().await;
+    assert_eq!(notified(&fake), [(Told::SignIn, false)]);
+}
+
+/// The person gave the project another agent instead of signing in.
+#[tokio::test]
+async fn a_polls_alert_ends_when_nothing_uses_the_agent() {
+    let fake = Fake::new("").await;
+    let profile = other_profile(&fake);
+    let choose = |agent| crate::actions::choose_default_agent(&fake.svc, "me/app", agent);
+    choose(Some(&profile)).unwrap();
+    std::fs::write(fake.dir.path().join("agent/signed-out-other"), "").unwrap();
+    let scheduler = scheduler(&fake, Intake::Manual);
+    scheduler.check_agents().await;
+    assert_eq!(notified(&fake), [(Told::SignIn, true)]);
+    choose(Some("profile:claude")).unwrap();
+    scheduler.check_agents().await;
+    assert_eq!(notified(&fake), [(Told::SignIn, false)]);
+}
+
+/// The sign-in alerts, the newest first.
+fn sign_in_alerts(fake: &Fake) -> Vec<crate::db::Notification> {
+    let filter = crate::db::NotificationFilter::All;
+    let mut all = fake.svc.store.notifications(filter, None, 100).unwrap();
+    all.retain(|n| n.kind == Told::SignIn);
+    all
+}
+
+/// A ticket with a session on the account "Work", which its profile left for
+/// "Home". Work is signed out: gives back the file that says so.
+async fn session_on_a_left_account(fake: &Fake, scheduler: &Arc<Scheduler>) -> std::path::PathBuf {
+    let (mut spec, profile) = crate::lifecycle::tests::work_profile(fake);
+    let ticket = fake.claim(1).await;
+    settle(scheduler).await;
+    assert_eq!(states(fake), [(1, State::AwaitingReview)]);
+    spec.account = Some("home".into());
+    fake.svc.store.update_profile(&profile.id, &spec).unwrap();
+    let accounts = fake.svc.settings.state_dir().join("accounts");
+    let flag = accounts.join("work/signed-out");
+    std::fs::write(&flag, "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/fail"), "").unwrap();
+    crate::actions::guide(&fake.svc, ticket.id, "Rename it", "web")
+        .await
+        .unwrap();
+    flag
+}
+
+/// The session of a ticket keeps its account when the profile gets another one:
+/// the alert is about the session's, and stays until that is signed in.
+#[tokio::test]
+async fn an_alert_about_the_account_of_a_session_stays_open() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    let flag = Box::pin(session_on_a_left_account(&fake, &scheduler)).await;
+    for _ in 0..3 {
+        settle(&scheduler).await;
+        scheduler.check_agents().await;
+    }
+    assert!(fake.svc.sign_ins.ready("profile:engineer"));
+    let alerts = sign_in_alerts(&fake);
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].resolved_at, None);
+    let detail = alerts[0].description.as_deref().unwrap();
+    assert!(
+        detail.contains("the account Work: Not logged in"),
+        "{detail}"
+    );
+    std::fs::remove_file(flag).unwrap();
+    scheduler.check_agents().await;
+    assert!(sign_in_alerts(&fake)[0].resolved_at.is_some());
+}
+
+/// The text of the one open sign-in alert, or None when it is resolved.
+fn open_alert(fake: &Fake) -> Option<String> {
+    let alerts = sign_in_alerts(fake);
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].count, 1);
+    let open = alerts[0].resolved_at.is_none();
+    open.then(|| alerts[0].description.clone().unwrap())
+}
+
+/// The profile's own account signs out too, and back in: the alert names the
+/// account to sign in to at each time.
+#[tokio::test]
+async fn an_alert_names_the_account_that_is_signed_out_now() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    Box::pin(session_on_a_left_account(&fake, &scheduler)).await;
+    settle(&scheduler).await;
+    let work = "the ticket's session uses the account Work: Not logged in";
+    assert_eq!(open_alert(&fake).as_deref(), Some(work));
+    let home = fake.svc.settings.state_dir().join("accounts/home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("signed-out"), "").unwrap();
+    scheduler.check_agents().await;
+    assert_eq!(open_alert(&fake).as_deref(), Some("Not logged in"));
+    std::fs::remove_file(home.join("signed-out")).unwrap();
+    scheduler.check_agents().await;
+    assert_eq!(open_alert(&fake).as_deref(), Some(work));
+}
+
+/// Nobody can sign in to a runtime that is no longer defined: a session on it does
+/// not keep the alert open.
+#[tokio::test]
+async fn a_session_on_a_runtime_that_is_gone_keeps_no_alert_open() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    Box::pin(session_on_a_left_account(&fake, &scheduler)).await;
+    settle(&scheduler).await;
+    assert!(open_alert(&fake).is_some());
+    let mut ticket = fake.svc.store.unfinished().unwrap().remove(0);
+    ticket.session_pin.as_mut().unwrap().runtime = "gone".into();
+    fake.svc.store.save(&mut ticket).unwrap();
+    scheduler.check_agents().await;
+    assert_eq!(open_alert(&fake), None);
+}
+
+/// The status command of a cloud runtime does not see that its credentials were
+/// rejected: the check of the profile's new account must not forget it.
+#[tokio::test]
+async fn an_alert_about_rejected_cloud_credentials_of_a_session_stays_open() {
+    let mut fake = Fake::new("").await;
+    let credentials = fake.dir.path().join("credentials.json");
+    std::fs::write(&credentials, "{}").unwrap();
+    use_vertex(&mut fake, &credentials);
+    let scheduler = scheduler(&fake, Intake::Manual);
+    let flag = Box::pin(session_on_a_left_account(&fake, &scheduler)).await;
+    settle(&scheduler).await;
+    std::fs::remove_file(flag).unwrap();
+    let ticket = fake.svc.store.unfinished().unwrap().remove(0);
+    let agent = "profile:engineer";
+    let session = fake.svc.other_login(agent, &ticket).unwrap().unwrap();
+    let print = crate::login::readiness(&session.settings).await;
+    let (login, print) = (session.login(), print.cloud_fingerprint);
+    let sign_ins = &fake.svc.sign_ins;
+    sign_ins.reject(agent, &login, "invalid_grant".into(), print);
+    for _ in 0..2 {
+        scheduler.check_agents().await;
+        let expected = "the ticket's session uses the account Work: invalid_grant";
+        assert_eq!(open_alert(&fake).as_deref(), Some(expected));
+    }
+    std::fs::write(&credentials, "{\"new\": 1}").unwrap();
+    scheduler.check_agents().await;
+    assert_eq!(open_alert(&fake), None);
+}
+
+/// Run the claude runtime on Vertex, with this credentials file.
+fn use_vertex(fake: &mut Fake, credentials: &std::path::Path) {
+    let mut settings = (*fake.svc.settings).clone();
+    let env = &mut settings.daemon.agents.get_mut("claude").unwrap().env;
+    env.insert("CLAUDE_CODE_USE_VERTEX".into(), "1".into());
+    let path = credentials.display().to_string();
+    env.insert("GOOGLE_APPLICATION_CREDENTIALS".into(), path);
+    Arc::get_mut(&mut fake.svc).unwrap().settings = Arc::new(settings);
+}
+
 /// Only a step of the workflow names the agent, so no project or ticket is known
 /// to use it: its alert stays, one for every try, until it is signed in.
 #[tokio::test]
@@ -1036,8 +1214,10 @@ async fn a_signed_out_runtime_gives_no_second_opinion_until_it_signs_in() {
     assert_eq!(opinions_asked(&fake), 0);
     assert!(!kinds(&fake, id).contains(&"SECOND_OPINION".to_owned()));
 
-    // Nothing names the profile any more, so no poll sees it sign in.
+    // Nothing names the profile any more, and no alert is about it, so no poll
+    // sees it sign in.
     crate::actions::cancel(&fake.svc, waiting).await.unwrap();
+    fake.svc.store.resolve_sign_in(&profile).unwrap();
     std::fs::remove_file(flag).unwrap();
     let mut ticket = open(&fake, 1).unwrap();
     fake.unblock(&mut ticket);

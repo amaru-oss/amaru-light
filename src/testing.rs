@@ -30,7 +30,7 @@ use std::{
 const AGENT: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 if [ "$1 $2" = "auth status" ]; then
-  if [ -f "$dir/signed-out" ] || [ -f "$dir/signed-out-${FAKE_AGENT:-claude}" ]; then echo "Not logged in"; exit 1; fi
+  if [ -f "$dir/signed-out" ] || [ -f "$dir/signed-out-${FAKE_AGENT:-claude}" ] || [ -f "$CLAUDE_CONFIG_DIR/signed-out" ]; then echo "Not logged in"; exit 1; fi
   echo "Logged in"; exit 0
 fi
 prompt=$(cat)

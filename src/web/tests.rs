@@ -248,6 +248,7 @@ async fn reports_settings_and_serves_the_page() {
     assert_eq!(info["projects"][0]["tickets_from"], json!(null));
     fake.svc.sign_ins.record(
         "profile:claude",
+        "default:claude",
         crate::login::Readiness {
             ready: false,
             detail: "Not logged in".into(),

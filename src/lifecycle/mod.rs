@@ -1281,4 +1281,4 @@ pub fn unblock(ticket: &mut Ticket) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

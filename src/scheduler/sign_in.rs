@@ -7,32 +7,76 @@
 //! uses it is started.
 
 use super::{Scheduler, log, log_err};
-use crate::{settings::ProjectSettings, ticket::Ticket};
-use std::collections::BTreeSet;
+use crate::{
+    lifecycle::Resolved,
+    settings::ProjectSettings,
+    ticket::{State, Ticket},
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 impl Scheduler {
     /// Check the sign-in of every agent a project or an unfinished ticket uses,
     /// and of those with an alert: only a workflow step may name such an agent.
+    /// One that is used and signed out gets an alert, also when no turn runs that
+    /// would find it.
     pub(super) async fn check_agents(&self) {
         let alerted = self.svc().store.sign_in_alerts().unwrap_or_else(|e| {
             // They stay open until a poll can read them.
             log(&format!("cannot read the sign-in alerts: {e:#}"));
             Vec::new()
         });
-        let mut names = self.used_agents();
-        names.extend(alerted.iter().cloned());
+        let alerted: BTreeMap<String, Option<i64>> = alerted.into_iter().collect();
+        let (used, all_known) = self.used_agents();
+        let mut names = used.clone();
+        names.extend(alerted.keys().cloned());
         for name in &names {
-            self.check_agent(name).await;
+            let ready = self.check_agent(name).await;
+            let settled = match alerted.get(name) {
+                // Only a poll found it signed out, and nothing uses it any more. For
+                // an alert of a turn that proves nothing, since only a step of a
+                // workflow may name the agent.
+                Some(None) if all_known && !used.contains(name) => {
+                    self.svc().store.resolve_sign_in(name)
+                }
+                Some(_) => self.settle_alert(name).await,
+                None if ready => Ok(()),
+                None => self.alert(name),
+            };
+            log_err(settled, "cannot keep a sign-in alert");
         }
-        log_err(
-            self.resolve_sign_ins(&alerted),
-            "cannot resolve the sign-in alerts",
-        );
+    }
+
+    /// Bring the alert of `agent`, just checked, in step: it is about the agent's
+    /// own login first, then about one that a session of it uses, and is resolved
+    /// when they are signed in or the agent is no longer defined. A turn records its
+    /// agent as signed out before it alerts, so the readiness read here is never
+    /// older than the alert.
+    async fn settle_alert(&self, agent: &str) -> anyhow::Result<()> {
+        let svc = self.svc();
+        if svc.knows_agent(agent)? {
+            if !svc.sign_ins.ready(agent) {
+                return self.alert(agent);
+            }
+            if let Some(detail) = Box::pin(self.session_signed_out(agent)).await? {
+                return svc.store.alert_signed_out(agent, &detail);
+            }
+        }
+        svc.store.resolve_sign_in(agent)
+    }
+
+    /// Tell that `agent`, just checked, is signed out.
+    fn alert(&self, agent: &str) -> anyhow::Result<()> {
+        let svc = self.svc();
+        let detail = svc.sign_ins.shown(agent).map(|(_, detail)| detail);
+        let detail = detail.unwrap_or_default();
+        // As much as a turn tells.
+        let detail = detail.lines().next().unwrap_or_default();
+        svc.store.alert_signed_out(agent, detail)
     }
 
     /// The agents a project or an unfinished ticket uses, without those that
-    /// only a step of its workflow names.
-    fn used_agents(&self) -> BTreeSet<String> {
+    /// only a step of its workflow names, and whether the tickets could be read.
+    fn used_agents(&self) -> (BTreeSet<String>, bool) {
         let settings = &self.svc().settings;
         let reviewers = settings
             .projects
@@ -55,9 +99,12 @@ impl Scheduler {
                     }
                 }
             }
-            Err(e) => log(&format!("cannot read the unfinished tickets: {e:#}")),
+            Err(e) => {
+                log(&format!("cannot read the unfinished tickets: {e:#}"));
+                return (names, false);
+            }
         }
-        names
+        (names, true)
     }
 
     /// Check one agent again; true when it can take work.
@@ -69,7 +116,8 @@ impl Scheduler {
         let found = crate::login::readiness(&resolved.settings).await;
         let detail = found.detail.lines().next().unwrap_or_default().to_owned();
         let shown = self.svc().sign_ins.shown(name);
-        let changed = self.svc().sign_ins.record(name, found);
+        let login = resolved.login();
+        let changed = self.svc().sign_ins.record(name, &login, found);
         if changed {
             // The kept answer is about the sign-in as it was. Forgotten before
             // the pages are told, which then ask for a new one.
@@ -155,17 +203,44 @@ impl Scheduler {
         out
     }
 
-    /// Resolve the alerts of the agents in `alerted`, all just checked, that are
-    /// signed in or no longer defined. That no project or ticket is known to use
-    /// an agent proves nothing. A turn records its agent as signed out before it
-    /// alerts, so the readiness read here is never older than the alert.
-    fn resolve_sign_ins(&self, alerted: &[String]) -> anyhow::Result<()> {
+    /// What the alert says when a ticket has a session of `agent` on another login
+    /// than the agent has now, which is signed out.
+    async fn session_signed_out(&self, agent: &str) -> anyhow::Result<Option<String>> {
+        for (login, session) in self.other_sessions(agent)? {
+            let found = crate::login::readiness(&session.settings).await;
+            let rejected = self.svc().sign_ins.rejection(&login, &found);
+            if found.ready && rejected.is_none() {
+                continue;
+            }
+            let detail = rejected.unwrap_or(found.detail);
+            let detail = detail.lines().next().unwrap_or_default();
+            return self.svc().session_detail(&session, detail).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// The sessions of `agent` on another login, by login. A ticket that waits for a
+    /// review needs no agent until then.
+    fn other_sessions(&self, agent: &str) -> anyhow::Result<BTreeMap<String, Resolved>> {
         let svc = self.svc();
-        for agent in alerted {
-            if svc.sign_ins.ready(agent) || !svc.knows_agent(agent)? {
-                svc.store.resolve_sign_in(agent)?;
+        let mut sessions = BTreeMap::new();
+        for ticket in svc.store.unfinished()? {
+            if ticket.state == State::AwaitingReview {
+                continue;
+            }
+            match svc.other_login(agent, &ticket) {
+                Ok(Some(session)) => {
+                    sessions.insert(session.login(), session);
+                }
+                Ok(None) => {}
+                // Its runtime or account is gone: nobody can sign in there, so it
+                // must not keep the alert open.
+                Err(e) => log(&format!(
+                    "{}: cannot check the login of its session: {e:#}",
+                    ticket.reference()
+                )),
             }
         }
-        Ok(())
+        Ok(sessions)
     }
 }

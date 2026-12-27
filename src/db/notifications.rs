@@ -29,7 +29,8 @@ use serde::{Deserialize, Serialize};
 pub struct Notification {
     pub id: i64,
     pub subject: String,
-    /// The last event or cron log it took in: `event:<id>` or `cron_log:<id>`.
+    /// The last event or cron log it took in: `event:<id>` or `cron_log:<id>`;
+    /// `poll:0` for a signed-out agent that a poll found.
     pub source: String,
     pub kind: Kind,
     pub severity: Severity,
@@ -408,12 +409,34 @@ impl Store {
         })
     }
 
-    /// The agents with an unresolved sign-in alert.
-    pub fn sign_in_alerts(&self) -> Result<Vec<String>> {
+    /// The agents with an unresolved sign-in alert, and the last ticket it is about;
+    /// none when only a poll found the agent signed out.
+    pub fn sign_in_alerts(&self) -> Result<Vec<(String, Option<i64>)>> {
         let kind = name(Kind::SignIn)?;
         let open = self.with(|c| select(c, "WHERE kind = ?1 AND resolved_at IS NULL", [kind]))?;
-        let agents = open.iter().filter_map(|n| notify::signs_in(&n.subject));
-        Ok(agents.map(str::to_owned).collect())
+        let alerts = open.iter().filter_map(|n| {
+            let agent = notify::signs_in(&n.subject)?;
+            Some((agent.to_owned(), n.ticket_id))
+        });
+        Ok(alerts.collect())
+    }
+
+    /// Open the sign-in alert of an agent that a poll found signed out, or bring
+    /// the text of the one it has in step.
+    pub fn alert_signed_out(&self, agent: &str, detail: &str) -> Result<()> {
+        let mut draft = notify::agent_signed_out(agent, Some(detail));
+        self.write(|c| {
+            if let Some(old) = unresolved(c, &draft.subject)? {
+                if old.description == draft.description {
+                    return Ok(());
+                }
+                draft.ticket = old.ticket_id;
+                draft.repo.clone_from(&old.repo);
+                return update(c, &old, &draft, &old.source, old.count);
+            }
+            // No event or log to name: a poll finds it again and again.
+            insert(c, &draft, ("poll", 0))
+        })
     }
 
     /// Resolve the sign-in alert of an agent.

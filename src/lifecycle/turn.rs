@@ -433,19 +433,29 @@ impl Job<'_> {
             self.found_signed_out(agent, &login, found)
         };
         self.svc.tell_sign_ins();
-        let detail = detail.lines().next().unwrap_or_default().to_owned();
-        self.event(
-            "AGENT_SIGNED_OUT",
-            &json!({ "agent": agent, "detail": detail }),
-        )?;
+        let detail = detail.lines().next().unwrap_or_default();
+        self.tell_signed_out(agent, detail)?;
         anyhow::bail!("agent {agent} is not signed in: {detail}")
+    }
+
+    /// Record that `agent` is signed out, and the account to sign in to when the
+    /// ticket's session uses another one than `agent` has now: the agent itself can
+    /// be signed in. The account's name is for the page only, and not part of the
+    /// error, which can end up on the issue.
+    fn tell_signed_out(&self, agent: &str, detail: &str) -> Result<()> {
+        let mut detail = detail.to_owned();
+        if let Some(session) = self.svc.other_login(agent, &self.ticket)? {
+            detail = self.svc.session_detail(&session, &detail)?;
+        }
+        let what = json!({ "agent": agent, "detail": detail });
+        self.event("AGENT_SIGNED_OUT", &what)
     }
 
     /// Keep that `agent` is signed out, and say why. The kept answer about its
     /// `login` is about the sign-in as it was.
     fn found_signed_out(&self, agent: &str, login: &str, found: login::Readiness) -> String {
         let detail = found.detail.clone();
-        self.svc.sign_ins.record(agent, found);
+        self.svc.sign_ins.record(agent, login, found);
         self.svc.sign_ins.forget_account(login);
         detail
     }

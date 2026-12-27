@@ -3056,7 +3056,7 @@ async fn never_takes_out_the_whole_change_of_an_agent_that_lists_no_files() {
 
 /// A profile for the test project, signed in with account "Work"; also
 /// adds an account "Home".
-fn work_profile(fake: &Fake) -> (crate::agents::ProfileSpec, crate::agents::Profile) {
+pub(crate) fn work_profile(fake: &Fake) -> (crate::agents::ProfileSpec, crate::agents::Profile) {
     use crate::agents::{AccountSpec, ProfileSpec, SignInMethod};
     let store = &fake.svc.store;
     for name in ["Work", "Home"] {

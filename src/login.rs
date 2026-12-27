@@ -762,10 +762,11 @@ impl SignIns {
     /// fingerprint is unchanged: the status command cannot see credentials that
     /// are present but rejected, so an unchanged fingerprint is no evidence of
     /// recovery. A changed fingerprint (a fresh sign-in), or a status command
-    /// that now reports not-ready itself, clears the rejection.
-    pub fn record(&self, name: &str, mut found: Readiness) -> bool {
+    /// that now reports not-ready itself, clears the rejection. A check of another
+    /// `login` than the rejected one says nothing about it.
+    pub fn record(&self, name: &str, login: &str, mut found: Readiness) -> bool {
         let mut state = self.state();
-        if let Some(rejection) = state.rejected.get(name) {
+        if let Some(rejection) = state.rejected.get(name).filter(|r| r.login == login) {
             if found.ready && found.cloud_fingerprint == rejection.fingerprint {
                 found.ready = false;
                 found.detail = rejection.detail.clone();
@@ -813,12 +814,17 @@ impl SignIns {
     /// `found`, a check made now, still sees the same ones. Never without a
     /// fingerprint: nothing would show that someone signed in again.
     pub fn rejected(&self, login: &str, found: &Readiness) -> bool {
-        found.cloud_fingerprint.is_some()
-            && self
-                .state()
-                .rejected
-                .values()
-                .any(|r| r.login == login && r.fingerprint == found.cloud_fingerprint)
+        self.rejection(login, found).is_some()
+    }
+
+    /// What the CLI said when it rejected the credentials that [`Self::rejected`]
+    /// is about.
+    pub fn rejection(&self, login: &str, found: &Readiness) -> Option<String> {
+        let fingerprint = found.cloud_fingerprint.as_ref()?;
+        let state = self.state();
+        let mut rejected = state.rejected.values();
+        let same = |r: &&Rejection| r.login == login && r.fingerprint.as_ref() == Some(fingerprint);
+        rejected.find(same).map(|r| r.detail.clone())
     }
 
     /// Whether a turn of any agent on `login` had its credentials rejected without

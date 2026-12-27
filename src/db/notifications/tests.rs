@@ -255,7 +255,10 @@ fn an_agent_has_one_sign_in_alert() {
     assert_eq!(shown.description.as_deref(), Some("Not logged in"));
     assert_eq!(shown.ticket_id, Some(two));
     assert_eq!(shown.repo.as_deref(), Some("me/other"));
-    assert_eq!(store.sign_in_alerts().unwrap(), ["claude"]);
+    assert_eq!(
+        store.sign_in_alerts().unwrap(),
+        [("claude".to_owned(), Some(two))]
+    );
     store.resolve_sign_in("claude").unwrap();
     assert_eq!(told(&store), [(Kind::SignIn, 2, false)]);
     assert!(store.sign_in_alerts().unwrap().is_empty());
