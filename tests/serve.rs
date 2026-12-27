@@ -1436,6 +1436,62 @@ async fn a_child_already_on_main_leaves_its_merged_parent() {
     check_invariants(&world);
 }
 
+/// The parent's branch is rewritten and merges during the child's turn: the
+/// parent's old commit, which main never got, does not go with the child, and no
+/// agent has to solve a conflict with it.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_child_leaves_the_old_commit_of_a_rewritten_parent() {
+    let mut world = World::new(&DEFAULT).await;
+    let gate = world.root().join("go");
+    let hold = format!("while [ ! -f {} ]; do sleep 0.2; done", gate.display());
+    let second_turn =
+        json!({ "when": "implement", "files": { "second.txt": "two\n" }, "run": [hold] });
+    world.scenario(&json!({ "turns": [{ "when": "implement" }, second_turn] }));
+    let (first, parent) = world.issue_to_pull_request().await;
+    let stacked = Item {
+        body: format!("Depends on #{first}"),
+        ..issue("Add more", &["amaru"])
+    };
+    let second = world.hub.open_issue("me/app", stacked).unwrap();
+    world
+        .until("the child's turn runs", |w| w.turns().len() == 2)
+        .await;
+    rewrite(&world, parent["branch"].as_str().unwrap()).await;
+    let pr = parent["pr_number"].as_u64().unwrap();
+    world.hub.merge("me/app", pr).await.unwrap();
+    world.wait_for(first, "DONE").await;
+    std::fs::write(&gate, "").unwrap();
+
+    let child = world.wait_for(second, "AWAITING_REVIEW").await;
+    assert_eq!(child["base"], "main", "{child:#}");
+    assert_eq!(world.turns().len(), 2, "a turn for a conflict");
+    only_the_rewritten_commit(&world, child["branch"].as_str().unwrap()).await;
+    check_invariants(&world);
+}
+
+/// The bot's `branch` has the parent's change once, as it was rewritten.
+async fn only_the_rewritten_commit(world: &World, branch: &str) {
+    let fork = world.hub.repo_path("bot/app");
+    let show = format!("{branch}:feature.txt");
+    assert_eq!(git(&fork, &["show", &show]).await, "better");
+    let log = git(&fork, &["log", "--format=%s", branch, "--", "feature.txt"]).await;
+    assert_eq!(log.lines().count(), 1, "the old commit too: {log}");
+}
+
+/// Amend the last commit of the bot's `branch` with another feature.txt.
+async fn rewrite(world: &World, branch: &str) {
+    let clone = world.root().join("rewrite");
+    let fork = world.hub.repo_path("bot/app").display().to_string();
+    let to = clone.display().to_string();
+    git(world.root(), &["clone", "-q", "-b", branch, &fork, &to]).await;
+    std::fs::write(clone.join("feature.txt"), "better\n").unwrap();
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    let amend = ["commit", "-qa", "--amend", "--no-edit"];
+    git(&clone, &[&who[..], &amend[..]].concat()).await;
+    git(&clone, &["push", "-qf", "origin", branch]).await;
+}
+
 async fn has_main_and_its_own_file(world: &World, child: &Value) {
     assert_eq!(child["base"], "main", "{child:#}");
     let fork = world.hub.repo_path("bot/app");

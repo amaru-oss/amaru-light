@@ -27,6 +27,9 @@ pub(super) fn names(numbers: &[u64]) -> String {
 /// is pushed as it is and the conflict is left to the pull request.
 pub const MAX_REBASE_TURNS: u32 = 2;
 
+/// The commit of its one parent that a stacked ticket's branch was put on.
+const PARENT_TIP: &str = "PARENT_TIP";
+
 impl Job<'_> {
     /// Rebase the branch onto its base when the base moved, before it is
     /// pushed. A clean rebase is pushed at once; conflicts go to the agent,
@@ -43,14 +46,15 @@ impl Job<'_> {
         Box::pin(self.finish_retarget()).await?;
         Box::pin(self.refresh_integration()).await?;
         let base = self.freshen_base().await?;
-        let fork = self.fork_point_for(&worktree, &base).await?;
+        let fork = self.fork_below(&worktree, &base).await?;
         // A fork point still in force means the base lacks it: the base does
         // not have the commits below it (a parent that has not merged, an old
-        // integration commit), or has them under other ids (a squash or rebase
-        // merge). The `--onto` must run to leave them out even when the base
+        // integration commit), has them under other ids (a squash or rebase
+        // merge), or no longer has them (a parent that was rewritten). The `--onto` must run to leave them out even when the base
         // is already an ancestor, so skip the "nothing to do" shortcut.
         if fork.is_none() && self.svc.workspace.contains(&worktree, &base).await? {
             self.clear_given_up()?;
+            self.remember_parent_tip().await?;
             return Ok(false);
         }
         self.remember_lease().await?;
@@ -62,19 +66,24 @@ impl Job<'_> {
             return Ok(false);
         }
         if self.ticket.rebase_turns >= MAX_REBASE_TURNS {
-            self.log(&format!(
-                "the branch still conflicts with {base}; pushing it as it is"
-            ));
-            // Remember the commit we gave up on so a stacked ticket is not
-            // republished for the same conflict. The fork point stays set
-            // for the next try, but only until the base contains it
-            // (`fork_point_for`), which also drops this give-up.
-            self.record_given_up(&worktree, &base).await?;
-            self.event("REBASE_GIVEN_UP", &json!({ "onto": base }))?;
+            self.push_as_it_is(&worktree, &base).await?;
             return Ok(false);
         }
         Box::pin(self.rebase_turn(&base, fork.as_deref())).await?;
         Ok(true)
+    }
+
+    /// Stop rebasing the branch onto `base`, whose conflicts the agent did not
+    /// solve, and remember the commit we gave up on so a stacked ticket is not
+    /// republished for the same conflict. The fork point stays set for the next
+    /// try, but only until the base contains it (`fork_point_for`), which also
+    /// drops this give-up.
+    async fn push_as_it_is(&mut self, worktree: &Path, base: &str) -> Result<()> {
+        self.log(&format!(
+            "the branch still conflicts with {base}; pushing it as it is"
+        ));
+        self.record_given_up(worktree, base).await?;
+        self.event("REBASE_GIVEN_UP", &json!({ "onto": base }))
     }
 
     /// A clean rebase: the branch now sits on the base, so the fork point and
@@ -82,8 +91,68 @@ impl Job<'_> {
     async fn after_clean_rebase(&mut self, base: &str) -> Result<()> {
         self.clear_fork_point()?;
         self.clear_given_up()?;
+        self.remember_parent_tip().await?;
         self.log(&format!("rebased the branch onto {base}"));
         self.event("BRANCH_REBASED", &json!({ "onto": base, "by": "amaru" }))
+    }
+
+    /// Remember the parent's commit that the branch is on (`PARENT_TIP`), before the
+    /// parent's branch can be rewritten: Git alone cannot tell the parent's old
+    /// commits on this branch from the ticket's own then. An integration branch
+    /// has its own record.
+    pub(super) async fn remember_parent_tip(&mut self) -> Result<()> {
+        if !self.ticket.is_stacked() || self.ticket.on_integration() {
+            return Ok(());
+        }
+        // Still to be left out: the parent can have gone back to a commit that
+        // the branch has as well.
+        if self.old_parent_tip().await?.is_some() {
+            return Ok(());
+        }
+        let (worktree, base) = (self.worktree()?, self.base_ref()?);
+        let ws = &self.svc.workspace;
+        let tip = ws.resolve(&worktree, &base).await?;
+        if self.parent_tip()?.as_ref() == Some(&tip) || !ws.contains(&worktree, &tip).await? {
+            return Ok(());
+        }
+        self.event(PARENT_TIP, &json!({ "base": base, "tip": tip }))
+    }
+
+    fn parent_tip(&self) -> Result<Option<String>> {
+        let last = self.svc.store.last_event(self.ticket.id, PARENT_TIP)?;
+        Ok(last.and_then(|e| e.payload["tip"].as_str().map(str::to_owned)))
+    }
+
+    /// The parent's commit that the branch was last put on, when the parent's
+    /// branch was rewritten since: the branch has the commit, and its base does
+    /// not.
+    async fn old_parent_tip(&self) -> Result<Option<String>> {
+        let Some(tip) = self.parent_tip()? else {
+            return Ok(None);
+        };
+        let (worktree, base) = (self.worktree()?, self.base_ref()?);
+        let ws = &self.svc.workspace;
+        let old =
+            ws.contains(&worktree, &tip).await? && !ws.is_ancestor(&worktree, &tip, &base).await?;
+        Ok(old.then_some(tip))
+    }
+
+    /// The commit that a rebase onto `base` starts from: the fork point in force,
+    /// or the old commit of a parent that was rewritten. None for a plain rebase.
+    async fn fork_below(&mut self, worktree: &Path, base: &str) -> Result<Option<String>> {
+        match self.fork_point_for(worktree, base).await? {
+            Some(fork) => Ok(Some(fork)),
+            None => self.old_parent_tip().await,
+        }
+    }
+
+    /// What the branch's own work is compared with: its base, or the parent's
+    /// commit below the work while the base was rewritten.
+    pub(super) async fn own_base(&self) -> Result<String> {
+        match self.old_parent_tip().await? {
+            Some(tip) => Ok(tip),
+            None => self.base_ref(),
+        }
     }
 
     /// Rebase a worktree made again from a branch that kept its old base (an
@@ -382,7 +451,7 @@ impl Job<'_> {
     /// The commit the branch's own work sits on, for the `--onto` rebase
     /// after a retarget: the fork point still in force (an earlier rebuild's
     /// whose rebase did not finish), else the integration commit, else where
-    /// the branch leaves its old base.
+    /// the branch leaves its old base (`own_base`).
     async fn retarget_fork(&mut self, old_base: &str) -> Result<String> {
         let worktree = self.worktree()?;
         if let Some(fork) = self.live_fork_point(&worktree).await? {
@@ -395,11 +464,9 @@ impl Job<'_> {
             return Ok(tip);
         }
         self.refresh_base(old_base).await;
-        let parent_ref = self.base_ref()?;
-        self.svc
-            .workspace
-            .merge_base(&worktree, "HEAD", &parent_ref)
-            .await
+        let below = self.own_base().await?;
+        let ws = &self.svc.workspace;
+        ws.merge_base(&worktree, "HEAD", &below).await
     }
 
     /// Refresh the ref the parent's branch is read by before retargeting. It
@@ -824,12 +891,14 @@ impl Job<'_> {
     /// only when the agent leaves merge commits after its turn.
     pub(super) async fn repair_history(&mut self) -> Result<()> {
         Box::pin(self.finish_unfinished()).await?;
+        // The agent can have rebased the branch in its turn.
+        self.remember_parent_tip().await?;
         let worktree = self.worktree()?;
         let base = self.base_ref()?;
         // Count from the fork point when one is in force: the branch then
         // still sits on an old integration commit, whose merges are the
         // parents', not the ticket's.
-        let fork = self.fork_point_for(&worktree, &base).await?;
+        let fork = self.fork_below(&worktree, &base).await?;
         if self.merges(fork.as_deref()).await? == 0 {
             return Ok(());
         }
@@ -838,6 +907,7 @@ impl Job<'_> {
             .rebase_or_onto(&worktree, &base, fork.as_deref())
             .await?
         {
+            self.remember_parent_tip().await?;
             self.log(&format!("rebased the merge commits away onto {base}"));
             self.event("BRANCH_REBASED", &json!({ "onto": base, "by": "amaru" }))?;
             return Ok(());

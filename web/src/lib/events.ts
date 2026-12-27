@@ -365,6 +365,8 @@ export function describe(e: TicketEvent): EventView {
     }
     case 'PARENT_MERGED':
       return v('quiet', `${issues(p.merged)} merged; still builds on ${issues(p.left)}`)
+    case 'PARENT_TIP':
+      return v('quiet', `Builds on commit ${str(p.tip).slice(0, 7)} of ${str(p.base)}`)
     case 'RETARGETED':
       return v(
         'quiet',
