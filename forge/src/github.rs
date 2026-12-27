@@ -546,6 +546,18 @@ impl GitHub {
         self
     }
 
+    /// Open an issue: its number and web page.
+    async fn post_issue(&self, repo: &str, title: &str, body: &str) -> Result<(u64, String)> {
+        let request = Request::post(format!("repos/{repo}/issues"))
+            .field("title", title)
+            .field("body", body);
+        let made = self.send(request).await?;
+        let number = made["number"].as_u64();
+        let number =
+            number.with_context(|| format!("GitHub gave no number for the new issue in {repo}"))?;
+        Ok((number, text(&made["html_url"])))
+    }
+
     /// A repository, or `None` when GitHub says it does not exist.
     async fn raw_repository(&self, repo: &str) -> Result<Option<Value>> {
         match self.send(Request::get(format!("repos/{repo}"))).await {
@@ -800,14 +812,10 @@ impl TicketSource for GitHub {
     }
 
     async fn create_issue(&self, repo: &str, title: &str, body: &str) -> Result<OpenedIssue> {
-        let request = Request::post(format!("repos/{repo}/issues"))
-            .field("title", title)
-            .field("body", body);
-        let raw = self.send(request).await?;
-        let number = raw["number"].as_u64().context("issue without number")?;
+        let (number, url) = self.post_issue(repo, title, body).await?;
         Ok(OpenedIssue {
             name: format!("{repo}#{number}"),
-            url: text(&raw["html_url"]),
+            url,
         })
     }
 
@@ -1032,13 +1040,7 @@ impl Forge for GitHub {
         if let Some(number) = open.and_then(|i| i["number"].as_u64()) {
             return Ok(number);
         }
-        let request = Request::post(format!("repos/{repo}/issues"))
-            .field("title", title)
-            .field("body", body);
-        let made = self.send(request).await?;
-        made["number"]
-            .as_u64()
-            .with_context(|| format!("GitHub gave no number for the new issue in {repo}"))
+        Ok(self.post_issue(repo, title, body).await?.0)
     }
 
     async fn close_issue(&self, repo: &str, number: u64) -> Result<()> {
