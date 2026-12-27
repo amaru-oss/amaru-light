@@ -1725,6 +1725,42 @@ async fn a_signed_out_runtime_gives_no_second_opinion() {
     check_invariants(&world);
 }
 
+/// The first runtime's credentials are rejected though its CLI says that it is
+/// signed in: the retry asks the next one, not the same again.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_rejected_second_opinion_goes_to_another_runtime() {
+    let setup = Setup {
+        check: "test -f fixed.txt",
+        project: "max_fix_rounds: 0\n",
+        extra_agents: "  second: {driver: codex, command: \"{bin}\"}\n  third: {driver: opencode, command: \"{bin}\"}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let rejected = json!({ "when": "second_opinion", "fail": "invalid_grant" });
+    let fix = json!({ "when": "second_opinion", "files": { "fixed.txt": "fixed\n" } });
+    world.scenario(&json!({ "turns": [rejected, fix] }));
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.start();
+    world
+        .until("the ticket rests after the rejected turn", |w| {
+            w.log().contains("in a row")
+        })
+        .await;
+    let resting = world.ticket_where(number, "it is there", |_| true).await;
+    world.retry(&resting["id"]).await;
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    let turns = world.turns();
+    let drivers: Vec<_> = turns
+        .iter()
+        .map(|t| t["driver"].as_str().unwrap())
+        .collect();
+    assert_eq!(drivers, ["claude", "codex", "opencode"]);
+    opened_from_the_fork(&world, number, &ticket).await;
+    check_invariants(&world);
+}
+
 /// The turn resumed the session `sess-1`.
 fn resumes_sess_1(turn: &Value) -> bool {
     let args: Vec<&str> = turn["args"]

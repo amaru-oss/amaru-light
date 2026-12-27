@@ -821,6 +821,14 @@ impl SignIns {
                 .any(|r| r.login == login && r.fingerprint == found.cloud_fingerprint)
     }
 
+    /// Whether a turn of any agent on `login` had its credentials rejected without
+    /// a fingerprint of them: they may be good again, but nothing shows it.
+    pub fn rejected_unseen(&self, login: &str) -> bool {
+        let state = self.state();
+        let mut rejected = state.rejected.values();
+        rejected.any(|r| r.login == login && r.fingerprint.is_none())
+    }
+
     /// What the page shows of `name`, apart from when it was checked.
     pub fn shown(&self, name: &str) -> Option<(bool, String)> {
         let state = self.state();

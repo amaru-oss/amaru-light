@@ -14,10 +14,12 @@ impl Job<'_> {
     /// The agent that gives the second opinion: the project's reviewer
     /// agent when it is another one, else the first other agent that is
     /// signed in: another runtime than the ticket's, as the same one without
-    /// its profile is no second opinion. One with usage left goes before one
-    /// that waits for its limit. An agent whose account may not run on the
-    /// project is skipped. None when the ticket had one already, or there is
-    /// none.
+    /// its profile is no second opinion. One that waits for its usage limit is
+    /// only asked when there is no other. So is one whose credentials were
+    /// rejected when nothing would show a new sign-in (`SignIns::rejected_unseen`),
+    /// until a check finds it signed out or the daemon restarts. An agent whose
+    /// account may not run on the project is skipped. None when the ticket had one
+    /// already, or there is none.
     async fn second_agent(&self) -> Result<Option<String>> {
         if self.ticket.second_opinion.is_some() {
             return Ok(None);
@@ -26,7 +28,7 @@ impl Job<'_> {
         let runtime = self.svc.resolve(&own)?.runtime;
         let agents = &self.svc.settings.daemon.agents;
         let reviewer = self.project.review.reviewer_agent.iter();
-        let mut limited = None;
+        let mut fallback = None;
         for a in reviewer.chain(agents.keys().filter(|name| **name != runtime)) {
             if *a == own || !self.svc.knows_agent(a)? {
                 continue;
@@ -36,12 +38,13 @@ impl Job<'_> {
             if refused.is_some() || !self.signed_in_now(a, &resolved).await {
                 continue;
             }
-            if self.svc.limit_on(&resolved)?.is_none() {
+            let rejected = self.svc.sign_ins.rejected_unseen(&resolved.login());
+            if !rejected && self.svc.limit_on(&resolved)?.is_none() {
                 return Ok(Some(a.clone()));
             }
-            limited.get_or_insert_with(|| a.clone());
+            fallback.get_or_insert_with(|| a.clone());
         }
-        Ok(limited)
+        Ok(fallback)
     }
 
     /// Ask the CLI whether `agent` is signed in, and log why not. The
