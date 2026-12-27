@@ -108,6 +108,8 @@ export interface ImplementationData {
   adopt_mode?: AdoptMode | null
   awaiting_mode?: number | null
   supersedes?: number | null
+  /** What a ticket about a failed build works on. */
+  build?: { name: string; issue: number | null }
 }
 
 /** A `Goal::Analyze` ticket carries no extra fields. */
@@ -351,6 +353,8 @@ export interface ProjectSettings {
     skip_labels: string[]
     priority_labels: string[]
     analyze_label: string | null
+    /** Open an issue for each workflow that fails on the base branch, and take it. */
+    broken_builds: boolean
   }
   agent: string
   step_timeout: string

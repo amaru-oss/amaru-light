@@ -116,6 +116,7 @@ export function projectOf(form: ProjectForm): ProjectSpec {
       skip_labels: ['amaru:hold', 'needs-human'],
       priority_labels: [],
       analyze_label: null,
+      broken_builds: false,
     },
     checks: checksOf(form.checks).map((c) => ({ ...c, timeout: '30m', remote: false })),
   }

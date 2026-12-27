@@ -18,7 +18,15 @@ import { Callout, EmptyState, ErrorState, PageHeader } from '@/components/app/pa
 import { StateBadge } from '@/components/app/state-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { relative, stamp } from '@/lib/format'
-import { awaitedMode, goalNote, isHeld, restText, slotText, stateLabel } from '@/lib/tickets'
+import {
+  awaitedMode,
+  failedBuild,
+  goalNote,
+  isHeld,
+  restText,
+  slotText,
+  stateLabel,
+} from '@/lib/tickets'
 import { TicketRunCard } from '@/features/workflows/ticket-run-card'
 import { AdoptPanel } from './adopt-panel'
 import { DescriptionPanel } from './description'
@@ -108,7 +116,9 @@ export function TicketPage({ id }: { id: number }) {
         stackActions
       >
         <div className="flex flex-wrap gap-2">
-          <ExternalLinkButton href={t.issue_url}>Issue</ExternalLinkButton>
+          <ExternalLinkButton href={t.issue_url}>
+            {failedBuild(t)?.issue === null ? 'CI run' : 'Issue'}
+          </ExternalLinkButton>
           {t.pr_url ? (
             <ExternalLinkButton href={t.pr_url}>
               <GitPullRequest aria-hidden="true" />

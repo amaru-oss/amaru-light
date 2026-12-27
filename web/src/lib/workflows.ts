@@ -30,9 +30,10 @@ const BUILT_IN: Record<Item, string> = {
   issue: DEFAULT_WORKFLOW,
   pull_request: 'builtin_review',
   backport: 'builtin_backport',
+  broken_build: 'builtin_fix_build',
 }
 
-export const ITEMS: readonly Item[] = ['issue', 'pull_request', 'backport']
+export const ITEMS: readonly Item[] = ['issue', 'pull_request', 'backport', 'broken_build']
 
 /** A project's assignment as the page edits it. */
 export interface Assignment {
@@ -51,6 +52,7 @@ export function toAssignment(mappings: Mapping[]): Assignment {
       issue: any('issue'),
       pull_request: any('pull_request'),
       backport: any('backport'),
+      broken_build: any('broken_build'),
     },
   }
 }
@@ -81,8 +83,14 @@ const ANY_TEXT: Record<Item, string> = {
   issue: 'any issue',
   pull_request: 'any pull request',
   backport: 'any backport',
+  broken_build: 'any broken build',
 }
-const ITEM_TEXT: Record<Item, string> = { issue: 'issue', pull_request: 'PR', backport: 'backport' }
+const ITEM_TEXT: Record<Item, string> = {
+  issue: 'issue',
+  pull_request: 'PR',
+  backport: 'backport',
+  broken_build: 'build',
+}
 
 /** What a workflow runs in a project: `label: bug`, or `any issue` for the rest of a type. */
 export function assignedTo(id: string, mappings: Mapping[]): { text: string; any: boolean }[] {
@@ -146,13 +154,15 @@ export const SYSTEM_LABEL: Record<SystemAction, string> = {
   review: 'Review pull request',
   post_review: 'Post review',
   cherry_pick: 'Cherry-pick pull request',
+  retry_build: 'Retry build',
+  report_build: 'Report build',
 }
 
 /** What a workflow that reviews pull requests may do. */
 const REVIEW_ACTIONS: readonly SystemAction[] = ['review', 'post_review', 'await_review']
 
 /** Whether the workflow reviews a pull request: it then does nothing else. */
-export const reviews = (graph: Graph) =>
+const reviews = (graph: Graph) =>
   graph.nodes.some(
     (n) => n.kind === 'system' && (n.action === 'review' || n.action === 'post_review'),
   )
@@ -171,8 +181,15 @@ const BACKPORT_ACTIONS: readonly SystemAction[] = [
 export const backports = (graph: Graph) =>
   graph.nodes.some((n) => n.kind === 'system' && n.action === 'cherry_pick')
 
+const BUILD_ACTIONS: readonly SystemAction[] = ['retry_build', 'report_build']
+
+/** Whether the workflow retries or reports a failed build. */
+const onBuilds = (graph: Graph) =>
+  graph.nodes.some((n) => n.kind === 'system' && BUILD_ACTIONS.includes(n.action))
+
 /** What the workflow runs on, as the server tells it from its steps. */
 export function itemOf(graph: Graph): Item {
+  if (onBuilds(graph)) return 'broken_build'
   if (reviews(graph)) return 'pull_request'
   return backports(graph) ? 'backport' : 'issue'
 }
@@ -419,10 +436,11 @@ export function withContract(node: SystemNode, contract: ImplementContract): Sys
 
 /**
  * A system step with another action. Only an implement step has boundaries of
- * its own, and only a review step a reviewer.
+ * its own, only a review step a reviewer, and only a report build step labels.
  */
 export function withAction(node: SystemNode, action: SystemAction): SystemNode {
-  const { contract, agent, ...rest } = node
+  const { contract, agent, labels, ...rest } = node
+  if (action === 'report_build' && labels) return { ...rest, action, labels }
   if (action === 'implement' && contract) return { ...rest, action, contract }
   return action === 'review' && agent ? { ...rest, action, agent } : { ...rest, action }
 }
@@ -451,11 +469,14 @@ export function quickIssues(graph: Graph): Issue[] {
   const seen = new Set<string>()
   const reviewing = reviews(graph)
   const backporting = backports(graph)
+  const building = onBuilds(graph)
   for (const n of graph.nodes) {
     if (reviewing && !reviewKeepsTo(n))
       node(n.id, 'A workflow that reviews pull requests cannot have this step.')
     if (backporting && n.kind === 'system' && !BACKPORT_ACTIONS.includes(n.action))
       node(n.id, 'A workflow that backports pull requests cannot have this step.')
+    if (building && n.kind === 'system' && (n.action === 'analyze' || n.action === 'post_analysis'))
+      node(n.id, 'A workflow for failed builds cannot have this step.')
     if (!ID.test(n.id)) node(n.id, 'A step id uses letters, digits, - and _.')
     else if (seen.has(n.id)) node(n.id, `Two steps have the id ${n.id}.`)
     seen.add(n.id)
@@ -529,6 +550,8 @@ export function conditionPaths(graph: Pick<Graph, 'nodes'>): string[] {
     if (n.kind === 'system' && n.action === 'cherry_pick') paths.push(`${n.id}.result`)
     if (n.kind === 'system' && n.action === 'post_review')
       paths.push(`${n.id}.verdict`, `${n.id}.round`, `${n.id}.more`)
+    if (n.kind === 'system' && n.action === 'retry_build') paths.push(`${n.id}.passed`)
+    if (n.kind === 'system' && n.action === 'report_build') paths.push(`${n.id}.issue`)
   }
   return paths
 }

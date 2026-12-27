@@ -109,6 +109,7 @@ const project: Project = {
       skip_labels: [],
       priority_labels: [],
       analyze_label: null,
+      broken_builds: true,
     },
     agent: 'claude',
     step_timeout: '45m',
@@ -673,6 +674,34 @@ const workflows: Workflow[] = [
     updated_at: at(60 * 24 * 30),
   },
   {
+    id: 'builtin_fix_build',
+    repo: '',
+    name: 'Fix build',
+    description:
+      'Run the failed jobs once more. When they fail again, fix the build and open a pull request. An issue reports it only when Amaru cannot fix it.',
+    builtin: true,
+    archived: false,
+    published: 1,
+    item: 'broken_build',
+    draft: null,
+    created_at: at(60 * 24 * 30),
+    updated_at: at(60 * 24 * 30),
+  },
+  {
+    id: 'builtin_report_build',
+    repo: '',
+    name: 'Report build',
+    description:
+      'Run the failed jobs once more. When they fail again, open an issue with their logs.',
+    builtin: true,
+    archived: false,
+    published: 1,
+    item: 'broken_build',
+    draft: null,
+    created_at: at(60 * 24 * 30),
+    updated_at: at(60 * 24 * 30),
+  },
+  {
     id: 'review-then-ship',
     repo: REPO,
     name: 'Review then ship',
@@ -691,6 +720,7 @@ const mappings: Mapping[] = [
   { item: 'issue', label: 'needs-analysis', workflow_id: 'builtin_analysis' },
   { item: 'issue', label: 'design-first', workflow_id: 'review-then-ship' },
   { item: 'pull_request', label: 'security', workflow_id: 'pr-security' },
+  { item: 'broken_build', label: 'Nightly', workflow_id: 'report-nightly' },
 ]
 
 // Ticket 1 runs a workflow that waits for an approval.
@@ -1227,8 +1257,70 @@ const securityWorkflow: WorkflowDetail = {
   mappings: [{ repo: REPO, item: 'pull_request', label: 'security' }],
 }
 
+/** Reports a broken build with the label that brings it to the intake. */
+const reportWorkflow: WorkflowDetail = {
+  workflow: {
+    ...securityWorkflow.workflow,
+    id: 'report-nightly',
+    name: 'Report the nightly',
+    description: 'An issue for the nightly build, which the intake takes.',
+    item: 'broken_build',
+  },
+  versions: [
+    {
+      ...reviewVersion,
+      workflow_id: 'report-nightly',
+      graph: {
+        start: 'retry',
+        nodes: [
+          {
+            id: 'retry',
+            name: 'Retry build',
+            kind: 'system',
+            action: 'retry_build',
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: 'result',
+            name: 'Retry result',
+            kind: 'condition',
+            position: { x: 0, y: 140 },
+          },
+          {
+            id: 'report',
+            name: 'Report build',
+            kind: 'system',
+            action: 'report_build',
+            labels: ['needs-implementation'],
+            position: { x: 0, y: 280 },
+          },
+          {
+            id: 'done',
+            name: 'Done',
+            kind: 'terminal',
+            result: 'success',
+            position: { x: 0, y: 420 },
+          },
+        ],
+        edges: [
+          { id: 'retry-result', from: 'retry', to: 'result' },
+          {
+            id: 'result-done',
+            from: 'result',
+            to: 'done',
+            when: { test: { path: 'retry.passed', op: 'eq', value: true } },
+          },
+          { id: 'result-report', from: 'result', to: 'report' },
+          { id: 'report-done', from: 'report', to: 'done' },
+        ],
+      },
+    },
+  ],
+  mappings: [{ repo: REPO, item: 'broken_build', label: 'Nightly' }],
+}
+
 /** What the list of workflows shows. */
-const listed: Workflow[] = [...workflows, securityWorkflow.workflow]
+const listed: Workflow[] = [...workflows, securityWorkflow.workflow, reportWorkflow.workflow]
 
 /** A fixed answer, or one computed from the request URL. */
 export type Answer = unknown | ((url: URL) => unknown)
@@ -1516,6 +1608,7 @@ export const ANSWERS: Record<string, Answer> = {
   '/api/workflows/review-then-ship': workflowDetail,
   '/api/workflows/wf-review': reviewWorkflow,
   '/api/workflows/pr-security': securityWorkflow,
+  '/api/workflows/report-nightly': reportWorkflow,
   '/api/cron': cronJobs,
   '/api/runtimes': runtimes,
   '/api/setup': {

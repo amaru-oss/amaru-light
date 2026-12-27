@@ -144,6 +144,11 @@ export function awaitedMode(t: Pick<Ticket, 'state' | 'data'>): number | null {
   return t.data.awaiting_mode ?? null
 }
 
+/** The failed build a ticket works on; `issue` is null until one reports it. */
+export function failedBuild(t: Pick<Ticket, 'data'>) {
+  return t.data.goal === 'implement' ? t.data.build : undefined
+}
+
 /** Whether retrying makes sense: cancelled, or active but not running. */
 export function canRetry(t: Pick<Ticket, 'state'>): boolean {
   return t.state === 'CANCELLED' || isRetryableActive(t.state)

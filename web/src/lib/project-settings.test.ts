@@ -54,6 +54,14 @@ describe('project settings', () => {
     expect(back.tickets_from).toBe('acme/issues')
   })
 
+  it('watches the builds only while the issues are its own', () => {
+    const p = { ...base(), intake: { ...base().intake, broken_builds: true } }
+    expect(changedSections(base(), p)).toEqual(['intake'])
+    expect(cleaned(p).intake.broken_builds).toBe(true)
+    const jira = withSource(p, 'jira', { jira: null, tickets_from: null })
+    expect(cleaned(jira).intake.broken_builds).toBe(false)
+  })
+
   it('refuses what the daemon refuses', () => {
     const p = base()
     expect(settingsProblem({ ...p, repo: 'nope' })).toMatch(/owner\/name/)

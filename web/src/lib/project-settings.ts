@@ -32,6 +32,7 @@ export function newProject(agent: string): ProjectSettings {
       skip_labels: ['amaru:hold', 'needs-human'],
       priority_labels: [],
       analyze_label: null,
+      broken_builds: false,
     },
     agent,
     step_timeout: '45m',
@@ -249,6 +250,8 @@ export function cleaned(p: ProjectSettings): ProjectSettings {
       ...p.intake,
       assignee: none(p.intake.assignee),
       analyze_label: none(p.intake.analyze_label),
+      // The daemon reports builds in the project's own repository only.
+      broken_builds: p.intake.broken_builds && sourceOf(p) === 'repo',
     },
     review: {
       ...p.review,

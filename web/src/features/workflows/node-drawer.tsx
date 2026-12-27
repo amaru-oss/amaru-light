@@ -279,6 +279,15 @@ function KindFields(props: Props & { agents: AgentOption[]; edges: WorkflowEdge[
               />
             </Row>
           ) : null}
+          {node.action === 'report_build' ? (
+            <LinesField
+              label="Labels of the issue"
+              value={node.labels}
+              onChange={(labels) => onChange({ ...node, labels })}
+              disabled={readOnly}
+              hint="One per line; empty for none. With a label that the project's intake takes, a ticket of its own works on the issue. The bot needs the right to add labels."
+            />
+          ) : null}
           <NumberField
             label="Visits"
             optional

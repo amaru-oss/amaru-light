@@ -221,19 +221,38 @@ describe('the assignment', () => {
   it('runs the built-in workflows where the project has no row', () => {
     expect(toAssignment([bug])).toEqual({
       rows: [bug],
-      any: { issue: 'default', pull_request: 'builtin_review', backport: 'builtin_backport' },
+      any: {
+        issue: 'default',
+        pull_request: 'builtin_review',
+        backport: 'builtin_backport',
+        broken_build: 'builtin_fix_build',
+      },
     })
     expect(toAssignment([row('pull_request', '', 'audit')]).any).toEqual({
       issue: 'default',
       pull_request: 'audit',
       backport: 'builtin_backport',
+      broken_build: 'builtin_fix_build',
     })
   })
 
   it('saves what differs from the built-in', () => {
     const rows = [{ ...bug, label: ' bug ' }]
-    const any = { issue: 'default', pull_request: 'audit', backport: 'builtin_backport' }
+    const any = {
+      issue: 'default',
+      pull_request: 'audit',
+      backport: 'builtin_backport',
+      broken_build: 'builtin_fix_build',
+    }
     expect(fromAssignment({ rows, any })).toEqual([bug, row('pull_request', '', 'audit')])
+  })
+
+  it('names a broken build by its GitHub Actions workflow', () => {
+    const nightly = row('broken_build', 'Nightly', 'report')
+    expect(assignedTo('report', [nightly])).toEqual([{ text: 'build: Nightly', any: false }])
+    expect(assignedTo('builtin_fix_build', [nightly])).toEqual([
+      { text: 'any broken build', any: true },
+    ])
   })
 
   it('moves a row past its neighbour of the same item type', () => {
@@ -301,6 +320,26 @@ describe('a workflow that reviews pull requests', () => {
         message: 'A workflow that reviews pull requests cannot have this step.',
       },
     ])
+  })
+
+  it('tells a workflow for failed builds by its steps', () => {
+    const retry = system('retry', 'retry_build')
+    expect(itemOf(flow(retry, system('fix', 'implement')))).toBe('broken_build')
+    expect(itemOf(flow(system('look', 'review')))).toBe('pull_request')
+    expect(itemOf(flow(system('fix', 'implement')))).toBe('issue')
+    expect(quickIssues(flow(retry, system('look', 'analyze')))).toEqual([
+      {
+        node: 'look',
+        edge: null,
+        message: 'A workflow for failed builds cannot have this step.',
+      },
+    ])
+  })
+
+  it('keeps labels with a report build step alone', () => {
+    const report = { ...system('report', 'report_build'), labels: ['ci'] }
+    expect(withAction(report, 'report_build')).toEqual(report)
+    expect(withAction(report, 'publish')).toStrictEqual(system('report', 'publish'))
   })
 
   it('keeps the reviewer with a review step alone', () => {

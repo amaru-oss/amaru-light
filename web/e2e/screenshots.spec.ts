@@ -193,6 +193,11 @@ const SCREENS: Screen[] = [
     setup: openReviewStep,
   },
   {
+    name: 'workflow-report-build-step',
+    path: '/#/projects/acme/widgets/workflows/report-nightly',
+    setup: openReportStep,
+  },
+  {
     name: 'workflow-assignment',
     path: '/#/projects/acme/widgets/workflows',
     setup: changeAssignment,
@@ -251,6 +256,11 @@ async function openImplementStep(page: Page) {
 async function openReviewStep(page: Page) {
   await page.locator('.react-flow__node[data-id="security"]').click()
   await page.getByRole('combobox', { name: 'Reviewer of the step' }).waitFor()
+}
+
+async function openReportStep(page: Page) {
+  await page.locator('.react-flow__node[data-id="report"]').click()
+  await page.getByRole('textbox', { name: 'Labels of the issue' }).waitFor()
 }
 
 /** Edit a profile, whose accounts each say who they are signed in as. */

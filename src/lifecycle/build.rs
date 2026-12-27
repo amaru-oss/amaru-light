@@ -25,6 +25,10 @@ const LOG_BYTES: usize = 6000;
 /// What the agent is asked for, on top of the text about the build.
 pub(super) const TASK: &str = "This is a build that failed, not an issue that somebody wrote: the text below has the end of the logs of its failed jobs. Find the cause and fix it; do not skip, disable or weaken what fails. When the cause is not in this repository, such as a registry that is down, a secret that is missing or a runner without the label that a job asks for, change nothing, report \"blocked\" and say what a person has to do.";
 
+/// What the issue about a build asks for. Posted on GitHub: in the indicative, as
+/// the prompt guard takes an instruction for an injection.
+const WANTED: &str = "A fix changes the cause, and does not skip or weaken what fails. A cause that is not in this repository needs a person instead.";
+
 /// The ticket for a failed build of `project`.
 pub(crate) async fn describe(svc: &Services, project: &ProjectSettings, build: Build) -> NewBuild {
     let branch = &project.base_branch;
@@ -167,14 +171,7 @@ impl Job<'_> {
     }
 
     async fn open_issue(&mut self, why: Option<&str>) -> Result<u64> {
-        let end = why.map_or_else(
-            || {
-                "Find the cause and fix it; do not skip or weaken what fails. When the cause is \
-                 not in this repository, change nothing and say what a person has to do."
-                    .to_owned()
-            },
-            unfixed,
-        );
+        let end = why.map_or_else(|| WANTED.to_owned(), unfixed);
         let (repo, title) = (&self.ticket.repo, &self.ticket.title);
         let text = format!("{}\n{end}\n", self.ticket.body);
         let number = self.svc.forge.open_issue(repo, title, &text).await?;
@@ -274,6 +271,27 @@ mod tests {
         assert_eq!(excerpt(log), expected);
         assert_eq!(excerpt("no error here\n"), "no error here");
         assert!(excerpt(&"é".repeat(LOG_BYTES)).len() <= LOG_BYTES);
+    }
+
+    #[test]
+    fn the_issue_tells_nobody_what_to_do() {
+        let build = Build {
+            workflow: 1,
+            name: "Nightly".into(),
+            id: 7,
+            run: crate::forge::CiRun {
+                status: crate::forge::CiStatus::Completed,
+                attempt: 1,
+            },
+            result: BuildResult::Failed,
+            commit: "abc".into(),
+            url: "the page".into(),
+            created_at: String::new(),
+        };
+        let text = body(&build, "main", &[]);
+        for posted in [WANTED, &text, &unfixed("no runner has a GPU")] {
+            crate::testing::assert_indicative(posted);
+        }
     }
 
     #[test]

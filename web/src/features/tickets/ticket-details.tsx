@@ -5,7 +5,7 @@ import { Card } from '@/components/ui/card'
 import { infoQuery, ticketCostsQuery } from '@/lib/api/queries'
 import type { Goal, Ticket } from '@/lib/api/types'
 import { duration, stamp, tokens, usd } from '@/lib/format'
-import { projectOf, roundsText, stateLabel } from '@/lib/tickets'
+import { failedBuild, projectOf, roundsText, stateLabel } from '@/lib/tickets'
 
 function Fact({ name, children }: { name: string; children: ReactNode }) {
   if (children === null || children === undefined || children === '' || children === false) {
@@ -54,7 +54,9 @@ export function TicketDetails({ ticket: t }: { ticket: Ticket }) {
           </Fact>
           <Fact name="Agent">{t.agent}</Fact>
           <Fact name="Goal">{GOAL[t.goal]}</Fact>
-          <Fact name="Origin">{ORIGIN[t.origin] ?? t.origin}</Fact>
+          <Fact name="Origin">
+            {failedBuild(t) ? 'Picked up from a failed build' : (ORIGIN[t.origin] ?? t.origin)}
+          </Fact>
           <Fact name="Fix rounds">{roundsText(t.fix_rounds, project?.max_fix_rounds)}</Fact>
           <Fact name="Review rounds">
             {roundsText(t.review_rounds, project?.review.max_rounds)}
