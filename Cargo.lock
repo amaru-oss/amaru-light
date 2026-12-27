@@ -105,6 +105,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "amaru-runtime"
+version = "0.2.0-dev"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "clap",
+ "nix",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "amaru-support"
 version = "0.2.0-dev"
 dependencies = [

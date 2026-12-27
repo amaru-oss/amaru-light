@@ -1,0 +1,18 @@
+# Settings of Amaru Runtime (`amaru-runtime --config <this file>`), a preview
+# that does no work yet. Amaru Light does not read this file. Each setting is
+# shown with its default. An unknown setting is an error.
+
+# Where Runtime keeps its state. A relative path starts at this file's folder.
+# One process at a time can use a folder. The default is `amaru-runtime` in
+# $XDG_STATE_HOME, or in ~/.local/state.
+#state_dir: /home/me/.local/state/amaru-runtime
+
+# Address and port of the API. Only this machine can connect to the default.
+#listen: 127.0.0.1:8775
+
+# Where the records are kept: `sqlite`, a file in the state folder.
+#database: sqlite
+
+# The container engine: `podman`, `docker`, or `auto` for the first of the two
+# that is there.
+#engine: auto

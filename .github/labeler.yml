@@ -8,6 +8,7 @@ needs-review:
       - any-glob-to-any-file:
           - forge/**
           - guard/**
+          - runtime/**
           - src/**
           - '**/*.rs'
 
@@ -18,4 +19,5 @@ needs-review:adversarial:
       - any-glob-to-any-file:
           - forge/**
           - guard/**
+          - runtime/**
           - src/**

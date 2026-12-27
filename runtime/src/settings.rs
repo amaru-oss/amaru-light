@@ -1,0 +1,175 @@
+//! The settings file: only what is needed to start. Everything else will be
+//! a record in the store.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use std::{
+    env,
+    net::{Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf, absolute},
+};
+
+/// Not 8765 or 8080, which Amaru Light and its Wanaku use: both programs can
+/// run on one machine.
+const PORT: u16 = 8775;
+
+/// The settings file, `examples/amaru-runtime.yaml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SettingsFile {
+    state_dir: Option<PathBuf>,
+    listen: Option<SocketAddr>,
+    database: Database,
+    engine: Engine,
+}
+
+/// Where the records are kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Database {
+    /// A file in the state folder.
+    #[default]
+    Sqlite,
+}
+
+impl<'de> Deserialize<'de> for Database {
+    /// By hand, as the usual error repeats the value: the address of a
+    /// database can hold its password.
+    fn deserialize<D: Deserializer<'de>>(value: D) -> Result<Self, D::Error> {
+        match serde_yaml::Value::deserialize(value)?.as_str() {
+            Some("sqlite") => Ok(Self::Sqlite),
+            _ => Err(D::Error::custom("database can only be `sqlite` for now")),
+        }
+    }
+}
+
+/// The container engine that runs the work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    /// Podman when it is there, or else Docker.
+    #[default]
+    Auto,
+    Podman,
+    Docker,
+}
+
+/// The settings, with the defaults filled in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Always absolute.
+    pub state_dir: PathBuf,
+    pub listen: SocketAddr,
+    pub database: Database,
+    pub engine: Engine,
+}
+
+impl Settings {
+    /// Read `file`, or take the defaults without one. A relative `state_dir`
+    /// is relative to the file's folder.
+    pub fn load(file: Option<&Path>) -> Result<Self> {
+        let Some(file) = file else {
+            return Self::from_file(SettingsFile::default(), Path::new(""));
+        };
+        let read = || {
+            let text = std::fs::read_to_string(file)?;
+            Self::from_file(parse(&text)?, file.parent().unwrap_or(Path::new("")))
+        };
+        read().with_context(|| format!("settings file {}", file.display()))
+    }
+
+    fn from_file(file: SettingsFile, folder: &Path) -> Result<Self> {
+        let state_dir = match file.state_dir {
+            Some(dir) => folder.join(dir),
+            None => default_state_dir(|name| env::var_os(name).map(PathBuf::from))?,
+        };
+        Ok(Self {
+            // A child process gets another working directory, where a
+            // relative path would name another folder.
+            state_dir: absolute(state_dir)?,
+            listen: file
+                .listen
+                .unwrap_or_else(|| (Ipv4Addr::LOCALHOST, PORT).into()),
+            database: file.database,
+            engine: file.engine,
+        })
+    }
+}
+
+fn parse(text: &str) -> Result<SettingsFile> {
+    // A file with comments only is empty, and means the defaults.
+    let file: Option<SettingsFile> = serde_yaml::from_str(text)?;
+    Ok(file.unwrap_or_default())
+}
+
+/// `amaru-runtime` in the user's state folder.
+fn default_state_dir(var: impl Fn(&str) -> Option<PathBuf>) -> Result<PathBuf> {
+    // The specification says to ignore a relative XDG_STATE_HOME.
+    let base = var("XDG_STATE_HOME")
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| var("HOME").map(|home| home.join(".local/state")))
+        .context("set state_dir: neither XDG_STATE_HOME nor HOME says where the state goes")?;
+    Ok(base.join("amaru-runtime"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_file_has_the_defaults() {
+        let example = include_str!("../../examples/amaru-runtime.yaml");
+        assert_eq!(parse(example).unwrap(), SettingsFile::default());
+        // Without the comment signs, each setting is one that is read.
+        let settings: Vec<&str> = example
+            .lines()
+            .filter_map(|line| line.strip_prefix("#"))
+            .filter(|line| !line.starts_with(' '))
+            .collect();
+        assert_eq!(settings.len(), 4, "{settings:?}");
+        let file = parse(&settings.join("\n")).unwrap();
+        let read = Settings::from_file(file, Path::new("/")).unwrap();
+        assert_eq!(read.listen, SocketAddr::from((Ipv4Addr::LOCALHOST, PORT)));
+        assert_eq!((read.database, read.engine), Default::default());
+    }
+
+    #[test]
+    fn a_setting_it_does_not_know_is_an_error() {
+        let error = parse("listen: 127.0.0.1:1\nmax_parallel: 2").unwrap_err();
+        assert!(error.to_string().contains("max_parallel"), "{error}");
+        assert!(parse("listen: localhost").is_err());
+        assert!(parse("engine: lxc").is_err());
+    }
+
+    #[test]
+    fn the_error_about_a_database_does_not_repeat_its_address() {
+        let error = parse("database: postgres://me:hush@db/amaru").unwrap_err();
+        assert!(!format!("{error:#} {error:?}").contains("hush"), "{error}");
+        assert!(error.to_string().contains("sqlite"), "{error}");
+    }
+
+    #[test]
+    fn a_relative_state_folder_becomes_absolute() {
+        let file = parse("state_dir: state").unwrap();
+        let read = Settings::from_file(file, Path::new("conf")).unwrap();
+        let expected = env::current_dir().unwrap().join("conf/state");
+        assert_eq!(read.state_dir, expected);
+    }
+
+    #[test]
+    fn the_default_state_folder_is_the_users() {
+        let with = |xdg: Option<&str>, home: Option<&str>| {
+            let (xdg, home) = (xdg.map(PathBuf::from), home.map(PathBuf::from));
+            default_state_dir(|name| match name {
+                "HOME" => home.clone(),
+                _ => xdg.clone(),
+            })
+        };
+        let of_home = Path::new("/h/.local/state/amaru-runtime");
+        assert_eq!(with(None, Some("/h")).unwrap(), of_home);
+        assert_eq!(with(Some("relative"), Some("/h")).unwrap(), of_home);
+        let given = with(Some("/x"), Some("/h")).unwrap();
+        assert_eq!(given, Path::new("/x/amaru-runtime"));
+        assert!(with(None, None).is_err());
+    }
+}
