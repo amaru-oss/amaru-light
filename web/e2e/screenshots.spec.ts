@@ -63,6 +63,21 @@ const SCREENS: Screen[] = [
   },
   { name: 'designer', path: '/#/projects/acme/widgets/workflows/review-then-ship' },
   { name: 'workflow-runs', path: '/#/projects/acme/widgets/workflows/review-then-ship/runs' },
+  { name: 'notifications', path: '/', setup: openNotifications },
+  {
+    name: 'notifications-errors',
+    path: '/',
+    setup: async (page) => {
+      await openNotifications(page)
+      await page.getByRole('radio', { name: 'Errors' }).click()
+      await page.getByRole('link', { name: 'Cron job nightly-clean failed' }).waitFor()
+    },
+  },
+  {
+    name: 'notifications-workflow',
+    path: '/#/projects/acme/widgets/workflows/review-then-ship',
+    setup: openNotifications,
+  },
   { name: 'costs', path: '/#/costs' },
   { name: 'costs-project', path: '/#/costs?project=acme/widgets' },
   { name: 'disk', path: '/#/disk' },
@@ -251,6 +266,15 @@ async function leaveUnsavedSettings(page: Page) {
   const dialog = page.getByRole('alertdialog', { name: 'Leave without saving?' })
   await expect(dialog).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Stay' })).toBeFocused()
+}
+
+/** Open the notification center, a popover or on a narrow screen a sheet. */
+async function openNotifications(page: Page) {
+  await page.getByRole('button', { name: /^Notifications/ }).click()
+  await page
+    .getByRole('dialog', { name: 'Notifications' })
+    .getByText('acme/widgets#42 waits for an approval')
+    .waitFor()
 }
 
 /** Open the drawer of the implement step. */
