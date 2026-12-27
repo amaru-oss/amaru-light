@@ -81,9 +81,11 @@ export function stepLine(step: string[]): string {
 
 /** One setup step per line, split at spaces; both can be inside of quotes. */
 export function stepsOf(text: string): { steps: string[][]; error: string | null } {
-  const line = /(?:[^\n"'\\]|\\[^]|"(?:[^"\\]|\\[^])*"|'[^']*')+/g
-  const word = /(?:[^\s"'\\]|\\[^]|"(?:[^"\\]|\\[^])*"|'[^']*')+/g
-  if (text.replace(line, '').trim()) return { steps: [], error: 'A quote is without its pair' }
+  const line = /(?:[^\n"'\\]|\\.|"(?:[^"\\]|\\[^])*"|'[^']*')+/g
+  const word = /(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\[^])*"|'[^']*')+/g
+  if (text.replace(line, '').trim()) {
+    return { steps: [], error: 'A quote is without its pair, or a line ends with a backslash' }
+  }
   const steps = (text.match(line) ?? []).map((l) => (l.match(word) ?? []).map(unquoted))
   return { steps: steps.filter((step) => step.length > 0), error: null }
 }

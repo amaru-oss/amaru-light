@@ -87,6 +87,7 @@ describe('setup forms', () => {
       ['d=e f', 'x y'],
     ])
     expect(stepsOf('a "b').error).toMatch(/quote/)
+    expect(stepsOf('plugin install \\\nname').error).toMatch(/backslash/)
   })
 
   it('reads NAME=value lines', () => {
