@@ -135,7 +135,8 @@ pub async fn start(
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot listen on {addr} (web.listen)"))?;
-    log(&format!("web: http://{addr}"));
+    // With port 0 the system picks the port.
+    log(&format!("web: http://{}", listener.local_addr()?));
     let app = live_router(live, token);
     tokio::spawn(changes::follow_others(Arc::clone(&svc.store), stop.clone()));
     Ok(tokio::spawn(async move {
