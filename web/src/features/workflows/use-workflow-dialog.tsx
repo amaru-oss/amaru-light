@@ -22,6 +22,13 @@ import { fromAssignment, toAssignment } from '@/lib/workflows'
 /** The label of the row for the rest of an item type: no row with a label has it. */
 const ANY = ''
 
+const THINGS: Record<Item, string> = {
+  issue: 'issues',
+  pull_request: 'pull requests to review',
+  backport: 'pull requests to backport',
+  broken_build: 'broken builds',
+}
+
 /** Offers to run a workflow that was just published where the project runs another. */
 function Offer({
   id,
@@ -46,7 +53,7 @@ function Offer({
     ...now.rows.filter((r) => r.item === item),
     { item, label: ANY, workflow_id: now.any[item] },
   ]
-  const things = item === 'issue' ? 'issues' : 'pull requests to review'
+  const things = THINGS[item]
   const nameOf = (flow: string) => flows.data?.find((f) => f.id === flow)?.name ?? flow
 
   const submit = async () => {
@@ -91,7 +98,9 @@ function Offer({
                     ? rows.length > 1
                       ? `All other ${things}`
                       : `All ${things}`
-                    : `Those labelled ${r.label}`}
+                    : item === 'broken_build'
+                      ? `Those of ${r.label}`
+                      : `Those labelled ${r.label}`}
                 </span>
                 <span className="text-label font-normal text-muted-foreground">
                   Now: {nameOf(r.workflow_id)}

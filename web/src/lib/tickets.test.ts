@@ -2,6 +2,7 @@ import { describe as group, expect, it } from 'vitest'
 import type { StateInfo, Ticket } from './api/types'
 import {
   awaitedMode,
+  failedBuild,
   canPublish,
   canUnblock,
   guideDelivery,
@@ -262,4 +263,11 @@ it('tells a ticket that waits for its turn from one at work', () => {
     hears_reviewers: true,
   }
   expect(isHeld(ticket({ waits_after_error: rest }))).toBe(true)
+})
+
+it('names the failed build only of a ticket about one', () => {
+  const build = { name: 'Nightly', issue: null }
+  expect(failedBuild({ data: { goal: 'implement', build } })).toBe(build)
+  expect(failedBuild({ data: { goal: 'implement' } })).toBeUndefined()
+  expect(failedBuild({ data: { goal: 'analyze' } })).toBeUndefined()
 })

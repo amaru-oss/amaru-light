@@ -40,6 +40,7 @@ import {
   personText,
   noBackport,
   reviewFooters,
+  sourceOf,
   withSource,
   type Source,
 } from '@/lib/project-settings'
@@ -566,6 +567,16 @@ export function IntakeFields({ value: p, onChange, disabled }: FieldsProps) {
           onChange={(e) => set({ analyze_label: opt(e.target.value) })}
         />
       </Field>
+      {sourceOf(p) === 'repo' ? (
+        <SwitchRow
+          id="settings-broken-builds"
+          label="Watch for broken builds"
+          hint="When a GitHub Actions workflow fails on the base branch, work on it. The Workflows tab says how: fix it, report it as an issue, or both. The failed jobs run once more first, if the account can write to the repository."
+          checked={p.intake.broken_builds}
+          disabled={disabled}
+          onChange={(broken_builds) => set({ broken_builds })}
+        />
+      ) : null}
     </div>
   )
 }

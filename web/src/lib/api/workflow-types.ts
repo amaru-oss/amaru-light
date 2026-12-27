@@ -19,6 +19,8 @@ export type SystemAction =
   | 'review'
   | 'post_review'
   | 'cherry_pick'
+  | 'retry_build'
+  | 'report_build'
 export type JoinPolicy = 'all' | 'any'
 export type TerminalResult = 'success' | 'failure' | 'cancelled'
 export type Op = 'eq' | 'ne' | 'gt' | 'lt' | 'in' | 'exists'
@@ -92,6 +94,8 @@ export interface SystemNode extends NodeBase {
   contract?: ImplementContract
   /** Who reviews in a review step; empty: the project's reviewers. */
   agent?: string
+  /** What a report build step puts on its issue. */
+  labels?: string[]
 }
 
 export interface ConditionNode extends NodeBase {
@@ -172,10 +176,16 @@ export interface WorkflowDetail {
   mappings: { repo: string; item: Item; label: string }[]
 }
 
-/** What an assignment tells apart: issues, pull requests to review, and merged ones to backport. */
-export type Item = 'issue' | 'pull_request' | 'backport'
+/**
+ * What an assignment tells apart: issues, pull requests to review, merged ones
+ * to backport, and failed builds.
+ */
+export type Item = 'issue' | 'pull_request' | 'backport' | 'broken_build'
 
-/** Which workflow runs a project's items of one type with a label; '' is any other label. */
+/**
+ * Which workflow runs a project's items of one type with a label; '' is any
+ * other label. A failed build goes by the name of its GitHub Actions workflow.
+ */
 export interface Mapping {
   item: Item
   label: string

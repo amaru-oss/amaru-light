@@ -24,6 +24,27 @@ const TITLE: Record<Item, string> = {
   issue: 'Issues',
   pull_request: 'Pull requests to review',
   backport: 'Pull requests to backport',
+  broken_build: 'Broken builds',
+}
+
+const LABEL = {
+  name: 'label',
+  hint: 'label',
+  add: 'Add a label',
+  rest: 'Any other label, or none',
+}
+
+/** What a row of an item type goes by, and what its last row takes. */
+const BY: Record<Item, { name: string; hint: string; add: string; rest: string }> = {
+  issue: LABEL,
+  pull_request: LABEL,
+  backport: LABEL,
+  broken_build: {
+    name: 'GitHub Actions workflow',
+    hint: 'name',
+    add: 'Add a GitHub Actions workflow',
+    rest: 'Any other',
+  },
 }
 
 /** What the intake takes by itself, which the assignment does not change. */
@@ -35,6 +56,10 @@ function intakeOf(project: Project, item: Item): string {
       ? `The project settings take the merged ones labelled ${label_prefix}<branch>.`
       : 'Automatic backports are off: only those you ask Amaru for.'
   }
+  if (item === 'broken_build')
+    return project.settings.intake.broken_builds
+      ? 'Those of the base branch, by the name of their GitHub Actions workflow.'
+      : 'The intake settings do not watch the builds of the base branch.'
   const review = project.settings.pr_review
   if (!review?.enabled) return 'Automatic review is off: only those you ask Amaru to review.'
   const by = [
@@ -80,9 +105,9 @@ function LabelRow({ row, place, last, fixed, workflows, onChange, onMove, onRemo
   return (
     <li className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
       <Input
-        aria-label={`${TITLE[row.item]}: label ${place}`}
+        aria-label={`${TITLE[row.item]}: ${BY[row.item].name} ${place}`}
         list="assignment-labels"
-        placeholder="label"
+        placeholder={BY[row.item].hint}
         className="w-full font-mono sm:w-52"
         value={row.label}
         disabled={fixed}
@@ -170,7 +195,7 @@ function ItemSection({
         ))}
         <li className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
           <span className="w-full shrink-0 text-control text-muted-foreground sm:w-52">
-            {mine.length ? 'Any other label, or none' : 'All of them'}
+            {mine.length ? BY[item].rest : 'All of them'}
           </span>
           <WorkflowSelect
             item={item}
@@ -194,13 +219,13 @@ function ItemSection({
         }
       >
         <Plus />
-        Add a label
+        {BY[item].add}
       </Button>
     </section>
   )
 }
 
-/** Which workflow runs the project's issues, and its pull requests to review or backport. */
+/** Which workflow runs the project's issues, pull requests to review or backport, and broken builds. */
 export function AssignmentCard({
   workflows,
   mappings,
@@ -235,7 +260,7 @@ export function AssignmentCard({
       <CardHeader>
         <CardTitle>Assignment</CardTitle>
         <CardDescription>
-          Which workflow runs what comes in. The first row whose label an item has decides.
+          Which workflow runs what comes in. The first row that names an item decides.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-6 lg:grid-cols-2 lg:gap-8">
@@ -266,7 +291,7 @@ export function AssignmentCard({
             </p>
           ) : unnamed ? (
             <p id="assignment-unnamed" className="mr-auto text-label text-muted-foreground">
-              Give each row a label, or remove it. The last row is for any other label.
+              Give each row a name, or remove it. The last row is for any other.
             </p>
           ) : null}
           <Button size="sm" onClick={() => change(null)} disabled={save.isPending}>
