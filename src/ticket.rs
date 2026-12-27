@@ -672,6 +672,11 @@ pub struct Ticket {
     /// `review.resolve_threads` is on: offered once more, then handled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unanswered_feedback: Vec<String>,
+    /// What the reviewers decided about the pull request, as the last poll read
+    /// it. [`Ticket::review_decision`] says whether it still means something.
+    /// `None` until one approves or asks for changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<ReviewDecision>,
     /// When the ticket became blocked, as an RFC 3339 time.
     pub blocked_at: Option<String>,
     /// The state to return to when a human unblocks the ticket.
@@ -812,6 +817,52 @@ pub struct Scope {
     pub turns: u32,
 }
 
+/// What the reviewers of a pull request say of it together.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Decided {
+    /// No reviewer approved it or asked for changes.
+    #[default]
+    Waiting,
+    /// At least one approves it and none asks for changes.
+    Approved,
+    ChangesRequested,
+}
+
+impl Decided {
+    pub const ALL: [Self; 3] = [Self::Waiting, Self::Approved, Self::ChangesRequested];
+
+    /// The name the ticket's JSON and the API use.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Approved => "approved",
+            Self::ChangesRequested => "changes_requested",
+        }
+    }
+}
+
+/// The decision of the reviewers, for people: it changes nothing in what the
+/// ticket does.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ReviewDecision {
+    pub verdict: Decided,
+    /// Every approval is of an older commit than the newest one.
+    #[serde(default)]
+    pub outdated: bool,
+}
+
+impl fmt::Display for ReviewDecision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match (self.verdict, self.outdated) {
+            (Decided::Waiting, _) => "waiting for review",
+            (Decided::Approved, false) => "approved",
+            (Decided::Approved, true) => "approved at an older commit",
+            (Decided::ChangesRequested, _) => "changes requested",
+        })
+    }
+}
+
 /// Review feedback the agent is addressing, until it is pushed and answered.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ReviewRound {
@@ -843,6 +894,13 @@ impl Ticket {
     /// finished a turn to fix it yet.
     pub fn fixing_checks(&self) -> bool {
         self.checks.as_ref().is_some_and(|c| c.failure.is_some())
+    }
+
+    /// What the reviewers decided, while the ticket works on a pull request that
+    /// is open. `db::page` filters by the same rule.
+    pub fn review_decision(&self) -> Option<ReviewDecision> {
+        let open = self.pr_number.is_some() && !self.state.is_terminal();
+        (open && self.goal() == Goal::Implement).then(|| self.decision.unwrap_or_default())
     }
 
     /// The implementation payload, when this is an implementation ticket.

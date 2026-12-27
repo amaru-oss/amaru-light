@@ -19,8 +19,9 @@ body=$(case "$*" in
   (*"issues/5") echo '{"number":5,"title":"Five","state":"open"}' ;;
   (*"pulls -f head="*) echo '[{"number":30,"html_url":"u","state":"open","head":{"sha":"abc"}}]' ;;
   (*"pulls/30/reviews"*) echo '[{"id":1,"state":"APPROVED","body":"","user":{"login":"me"}},{"id":2,"node_id":"PRR_2","state":"CHANGES_REQUESTED","body":"redo","user":{"login":"me"}}]' ;;
-  (*"reviewThreads"*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_3","isResolved":false,"comments":{"nodes":[{"databaseId":3,"id":"PRRC_3","body":"rename","path":"a.rs","line":4,"state":"SUBMITTED","author":{"__typename":"Bot","login":"coderabbitai"}}]}},{"id":"PRRT_5","isResolved":false,"comments":{"nodes":[{"databaseId":5,"id":"PRRC_5","body":"draft","path":"c.rs","line":1,"state":"PENDING","author":{"__typename":"User","login":"me"}}]}},{"id":"PRRT_9","isResolved":true,"comments":{"nodes":[{"databaseId":9,"id":"PRRC_9","body":"done already","path":"b.rs","line":2,"state":"SUBMITTED","author":{"__typename":"User","login":"me"}}]}}]}}}}}' ;;
+  (*"reviewThreads"*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_3","isResolved":false,"comments":{"nodes":[{"databaseId":3,"id":"PRRC_3","url":"https://pr/3","pullRequestReview":{"state":"APPROVED"},"body":"rename","path":"a.rs","line":4,"state":"SUBMITTED","author":{"__typename":"Bot","login":"coderabbitai"}}]}},{"id":"PRRT_5","isResolved":false,"comments":{"nodes":[{"databaseId":5,"id":"PRRC_5","body":"draft","path":"c.rs","line":1,"state":"PENDING","author":{"__typename":"User","login":"me"}}]}},{"id":"PRRT_9","isResolved":true,"comments":{"nodes":[{"databaseId":9,"id":"PRRC_9","body":"done already","path":"b.rs","line":2,"state":"SUBMITTED","author":{"__typename":"User","login":"me"}}]}}]}}}}}' ;;
   (*"pulls/30/comments"*) echo '[{"id":3,"body":"rename","path":"a.rs","line":4,"user":{"login":"me"}}]' ;;
+  (*"/issues "*"title="*) echo '{"number":77,"html_url":"https://issue/77"}' ;;
   (*"issues/30/comments"*) echo '[]' ;;
   (*"check-runs"*) echo '{"check_runs":[{"id":7,"name":"ci","conclusion":"failure","output":{"title":"tests","summary":"2 failed"}},{"id":8,"name":"lint","conclusion":"success"}]}' ;;
   (*"search/issues"*"5 in:body"*) echo '{"items":[{"number":30,"body":"Fixes #5","state":"open"},{"number":31,"body":"Fixes me/app#5","state":"open"},{"number":32,"body":"Fixes fork/app#5","state":"open"}]}' ;;
@@ -93,7 +94,7 @@ async fn collects_feedback_and_failed_checks() {
     };
     let pr = gh.find_pr(&target, "amaru/1-x").await.unwrap().unwrap();
     assert!(calls(dir.path()).contains("head=bot:amaru/1-x"));
-    let found = gh.feedback("org/app", &pr).await.unwrap();
+    let found = gh.feedback("org/app", &pr).await.unwrap().feedback;
     // The viewer's unsubmitted comment (PRRT_5, state PENDING) is left out.
     // The resolved thread (PRRT_9) is kept: a follow-up can land in an
     // answered thread, so `handled_feedback` drops duplicates instead.
@@ -120,6 +121,27 @@ async fn collects_feedback_and_failed_checks() {
     assert!(log.contains("reviewThreads"));
     assert!(log.contains("isResolved"), "{log}");
     assert!(log.contains("-F number=30"), "{log}");
+}
+
+/// A review and its line comments say what it decided; one without a text is a
+/// review too, but no feedback.
+#[tokio::test]
+async fn tells_what_the_reviews_decided() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let received = gh.feedback("org/app", &gated_pr("u1", "abc")).await;
+    let Received { feedback, reviews } = received.unwrap();
+    let verdicts: Vec<Verdict> = reviews.iter().map(|r| r.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Approve, Verdict::RequestChanges]);
+    let verdicts: Vec<Option<Verdict>> = feedback.iter().map(|f| f.verdict).collect();
+    let expected = [
+        Some(Verdict::RequestChanges),
+        Some(Verdict::Approve),
+        Some(Verdict::Comment),
+        None,
+    ];
+    assert_eq!(verdicts, expected);
+    assert_eq!(feedback[1].url.as_deref(), Some("https://pr/3"));
 }
 
 #[tokio::test]
@@ -180,6 +202,8 @@ fn line_comment(id: &str) -> Feedback {
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
+        verdict: None,
+        url: None,
     }
 }
 
@@ -877,7 +901,7 @@ fn paged(total: usize) -> (GitHub, Arc<Pages>) {
 #[tokio::test]
 async fn reads_every_page_of_reviews_comments_and_checks() {
     let (gh, _) = paged(201);
-    let reviews = gh.reviews("me/app", 1).await.unwrap();
+    let reviews = review_feedback(&gh.review_list("me/app", 1).await.unwrap());
     assert_eq!(reviews.len(), 201);
     assert_eq!(reviews[200].id, "review-201");
     let checks = gh.failed_checks("me/app", "abc").await.unwrap();
@@ -1112,6 +1136,33 @@ fn reads_who_submitted_a_review_and_what_it_said() {
     for other in ["COMMENTED", "DISMISSED"] {
         assert_eq!(read(other).verdict, Verdict::Comment, "{other}");
     }
+    assert!(read("DISMISSED").dismissed && !read("COMMENTED").dismissed);
+}
+
+#[tokio::test]
+async fn opens_an_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let opened = gh.create_issue("me/app", "Rename it", "> Rename it");
+    let opened = opened.await.unwrap();
+    assert_eq!(
+        (opened.name.as_str(), opened.url.as_str()),
+        ("me/app#77", "https://issue/77")
+    );
+    let calls = calls(dir.path());
+    assert!(calls.contains("title=Rename it"), "{calls}");
+    assert!(calls.contains("body=> Rename it"), "{calls}");
+}
+
+/// The end of a pull request is read once: the gate keeps nothing for it.
+#[tokio::test]
+async fn forgets_the_threads_of_a_closed_pull_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let mut pr = gated_pr("u1", "abc");
+    pr.open = false;
+    gh.feedback("org/app", &pr).await.unwrap();
+    assert!(lock(&gh.threads).is_empty());
 }
 
 #[test]

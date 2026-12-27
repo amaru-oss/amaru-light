@@ -8,7 +8,7 @@ use super::{
 use crate::{
     db::{Listed, SortBy, TicketQuery},
     lifecycle::Services,
-    ticket::{State as TicketState, Ticket},
+    ticket::{Decided, State as TicketState, Ticket},
 };
 use axum::{
     Json, Router,
@@ -53,6 +53,8 @@ pub(super) struct ListQuery {
     dir: Option<String>,
     /// Only tickets that wait for a person's answer.
     waiting: bool,
+    /// `waiting`, `approved` or `changes_requested`.
+    decision: Option<String>,
 }
 
 const fn bad(message: String) -> ApiError {
@@ -89,6 +91,11 @@ fn states(text: Option<&String>) -> Result<Vec<TicketState>, ApiError> {
         .collect()
 }
 
+fn decision(text: Option<&String>) -> Result<Option<Decided>, ApiError> {
+    let name = one_of("decision", text, &Decided::ALL.map(Decided::as_str))?;
+    Ok(name.and_then(|n| Decided::ALL.into_iter().find(|d| d.as_str() == n)))
+}
+
 fn sort_by(q: &ListQuery) -> Result<(SortBy, bool), ApiError> {
     let sort = match one_of(
         "sort",
@@ -117,6 +124,7 @@ fn ticket_query(q: &ListQuery) -> Result<TicketQuery, ApiError> {
         goal: one_of("goal", q.goal.as_ref(), &["implement", "analyze", "review"])?,
         q: given(q.q.as_ref()),
         waiting: q.waiting,
+        decision: decision(q.decision.as_ref())?,
         sort,
         ascending,
     })

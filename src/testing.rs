@@ -6,9 +6,10 @@ use crate::{
     db::Store,
     forge::{
         Build, BuildResult, CiRun, CiStatus, FailedJob, Feedback, Forge, ForkError, Identity,
-        Issue, IssueComment, Merged as MergedAs, NewPullRequest, NewReview, NotAnIssue, Pull,
-        PullCommit, PullRequest, Reaction, RefKind, Refused, Repository, ResolvedRef, Rights,
-        Selector, Submitted, Target, TicketSource, Verdict, body_closes, pr_addresses,
+        Issue, IssueComment, Merged as MergedAs, NewPullRequest, NewReview, NotAnIssue,
+        OpenedIssue, Pull, PullCommit, PullRequest, Reaction, Received, RefKind, Refused,
+        Repository, ResolvedRef, Rights, Selector, Submitted, Target, TicketSource, Verdict,
+        body_closes, pr_addresses,
     },
     lifecycle::Services,
     process,
@@ -377,7 +378,11 @@ pub struct ForgeState {
     /// The error a review with comments on lines fails with, as GitHub's 422
     /// for a line that the diff does not show.
     pub line_error: Option<String>,
-    /// What `submitted_reviews` gives besides `reviews`.
+    /// Issues opened, as their title and body: the first is number 501.
+    pub opened_issues: Vec<(String, String)>,
+    /// The error `create_issue` fails with, as for a tracker without a token.
+    pub create_issue_error: Option<String>,
+    /// What `submitted_reviews` and `feedback` give as the reviews.
     pub submitted: Vec<Submitted>,
     /// Reviews people asked for: the pull request, the login and when.
     pub review_requests: Vec<(u64, String, String)>,
@@ -740,6 +745,18 @@ impl TicketSource for FakeForge {
         state.labels.retain(|l| *l != (number, label.to_owned()));
         Ok(())
     }
+    async fn create_issue(&self, repo: &str, title: &str, body: &str) -> Result<OpenedIssue> {
+        let mut state = self.state();
+        if let Some(error) = &state.create_issue_error {
+            bail!("{error}");
+        }
+        state.opened_issues.push((title.into(), body.into()));
+        let number = 500 + state.opened_issues.len();
+        Ok(OpenedIssue {
+            name: format!("{repo}#{number}"),
+            url: format!("https://github.com/{repo}/issues/{number}"),
+        })
+    }
     async fn all_comments(&self, _: &str, number: u64) -> Result<Vec<IssueComment>> {
         let state = self.state();
         if state.missing.contains(&number) {
@@ -983,8 +1000,12 @@ impl Forge for FakeForge {
         }
         Ok(pr)
     }
-    async fn feedback(&self, _: &str, _: &PullRequest) -> Result<Vec<Feedback>> {
-        Ok(self.state().feedback.clone())
+    async fn feedback(&self, _: &str, _: &PullRequest) -> Result<Received> {
+        let state = self.state();
+        Ok(Received {
+            feedback: state.feedback.clone(),
+            reviews: state.submitted.clone(),
+        })
     }
     async fn ci_run(&self, _: &str, run: u64) -> Result<CiRun> {
         let state = self.state();

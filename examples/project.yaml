@@ -42,7 +42,7 @@ review:
   # change, reviews a risky one at `max`, and asks a triage turn only when the
   # change is unclear. It needs effort.triage, and reviews with effort.agents.review.
   # reviewer_agent: profile:claude-review  # reviews with `self: other_agent`
-  respond: true            # act on reviews received on the pull request
+  respond: true            # act on reviews received on the pull request; notes in an approval only become possible follow-ups on the ticket page
   reviewers: [my-user]     # only these logins' feedback reaches the agent
   max_rounds: 5
   fix_ci: true             # act on failed CI, after one re-run of failed GitHub Actions jobs if the account may write

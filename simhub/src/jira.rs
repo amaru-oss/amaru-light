@@ -1,6 +1,6 @@
 //! A stand-in for the part of Jira's REST API (version 2) that Amaru Light
 //! uses, under `/jira`: server info, the signed-in user, JQL search, one
-//! issue, and comments.
+//! issue, opening one, and comments.
 //!
 //! Reading needs no token, as on a public Jira; commenting needs one. Basic
 //! auth signs in as the user named, whatever the password, except a token
@@ -68,6 +68,7 @@ pub fn dispatch(hub: &Hub, req: &Req) -> Option<Answer> {
             ["serverInfo"] if get => Some((StatusCode::OK, json!({ "version": "9.12.0" }))),
             ["myself"] if get => Some(myself(req)),
             ["search"] if get => search(hub, req),
+            ["issue"] if post => Some(create(hub, req)),
             ["issue", key] if get => Some(issue(hub, key)),
             ["issue", key, "comment"] if post => Some(comment(hub, req, key)),
             _ => None,
@@ -94,6 +95,33 @@ fn issue(hub: &Hub, key: &str) -> Answer {
         .iter()
         .find(|i| i.key.eq_ignore_ascii_case(key))
         .map_or_else(not_found, |i| (StatusCode::OK, issue_json(i)))
+}
+
+/// Open an issue with the next number of its project. Like Jira, ask for a type
+/// and a summary.
+fn create(hub: &Hub, req: &Req) -> Answer {
+    if req.login.is_empty() {
+        return signed_out();
+    }
+    let fields = &req.body["fields"];
+    let given = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let (project, summary) = (given(&fields["project"]["key"]), given(&fields["summary"]));
+    if project.is_empty() || summary.is_empty() || given(&fields["issuetype"]["name"]).is_empty() {
+        return fail(StatusCode::BAD_REQUEST, "a required field is missing");
+    }
+    let mut state = hub.lock();
+    let numbers = state.jira.iter().filter_map(|i| {
+        let number = i.key.strip_prefix(&project)?.strip_prefix('-')?;
+        number.parse::<u64>().ok()
+    });
+    let key = format!("{project}-{}", numbers.max().unwrap_or_default() + 1);
+    state.jira.push(JiraIssue {
+        key: key.clone(),
+        summary,
+        description: given(&fields["description"]),
+        ..JiraIssue::default()
+    });
+    (StatusCode::CREATED, json!({ "key": key }))
 }
 
 fn comment(hub: &Hub, req: &Req, key: &str) -> Answer {

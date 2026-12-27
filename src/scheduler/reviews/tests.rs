@@ -684,6 +684,7 @@ async fn a_review_that_went_out_is_not_posted_again() {
         author: "Amaru-Bot".into(),
         body: format!("Amaru's review\n\n{marker}"),
         verdict: Verdict::Comment,
+        dismissed: false,
         commit,
     });
     settle(&scheduler).await;
@@ -701,6 +702,7 @@ async fn only_its_own_review_counts_as_posted() {
         author: author.into(),
         body: marker.clone(),
         verdict: Verdict::Approve,
+        dismissed: false,
         commit: commit.into(),
     };
     fake.forge.state().submitted = vec![review("someone", &commit), review("amaru-bot", "old")];

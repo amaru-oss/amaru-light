@@ -10,6 +10,11 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 
+mod follow_ups;
+pub use follow_ups::{
+    dismiss_follow_up, fix_follow_up, issue_title, issues_in, open_follow_up_issue,
+};
+
 /// The outcome of claiming an issue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Claimed {

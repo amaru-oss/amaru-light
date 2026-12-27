@@ -2,6 +2,7 @@
 //! human merges, with review feedback handled in the same agent session.
 
 mod analyze;
+mod approval;
 mod attribution;
 mod backport;
 mod branch;
@@ -54,6 +55,7 @@ use std::{
 };
 use tokio::sync::Notify;
 
+pub use approval::keep_last_notes;
 pub use branch::delete_owed;
 pub(crate) use build::{describe as describe_build, poll as poll_build};
 #[cfg(test)]

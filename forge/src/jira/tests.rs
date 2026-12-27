@@ -23,7 +23,7 @@ impl HttpClient for FakeHttp {
             }
             let body = serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
             self.posts.lock().unwrap().push((url, body));
-            return Ok(answer(201, "{}"));
+            return Ok(answer(201, r#"{"key":"CAMEL-77"}"#));
         }
         self.gets.lock().unwrap().push(request.clone());
         if let Some((status, body)) = self.refuse_gets {
@@ -86,6 +86,30 @@ fn raw_issue() -> Value {
 
 fn jira(http: &Arc<FakeHttp>, auth: Auth) -> Jira {
     Jira::with_auth(settings(), http.clone(), auth)
+}
+
+#[tokio::test]
+async fn opens_a_task_only_with_a_token() {
+    let http = Arc::new(FakeHttp::default());
+    let opened = jira(&http, Auth::Bearer("t".into()))
+        .create_issue("apache/camel", "Rename it", "> Use `x`")
+        .await
+        .unwrap();
+    assert_eq!(opened.name, "CAMEL-77");
+    assert_eq!(
+        opened.url,
+        "https://issues.example.org/jira/browse/CAMEL-77"
+    );
+    let (url, sent) = http.posts.lock().unwrap()[0].clone();
+    assert!(url.ends_with("/rest/api/2/issue"), "{url}");
+    assert_eq!(sent["fields"]["project"]["key"], "CAMEL");
+    assert_eq!(sent["fields"]["summary"], "Rename it");
+    assert_eq!(sent["fields"]["description"], "{quote}\nUse {{x}}\n{quote}");
+
+    let refused = jira(&http, Auth::Anonymous);
+    let refused = refused.create_issue("apache/camel", "T", "").await;
+    assert!(refused.unwrap_err().to_string().contains("JIRA_TOKEN"));
+    assert_eq!(http.posts.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

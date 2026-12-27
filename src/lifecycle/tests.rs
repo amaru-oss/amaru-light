@@ -1201,6 +1201,8 @@ fn feedback(id: &str, author: &str) -> Feedback {
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
+        verdict: None,
+        url: None,
     }
 }
 
@@ -2018,6 +2020,8 @@ fn rebase_review() -> Feedback {
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
+        verdict: None,
+        url: None,
     }
 }
 

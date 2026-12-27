@@ -10,7 +10,7 @@ pub struct Comment {
     pub id: u64,
     pub user: String,
     pub body: String,
-    /// For a review: `APPROVED`, `CHANGES_REQUESTED` or `COMMENTED`.
+    /// For a review: `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED` or `DISMISSED`.
     pub state: Option<String>,
     /// For a review: the commit it is about, when the request named one.
     pub commit: Option<String>,
@@ -20,6 +20,9 @@ pub struct Comment {
     /// For a line comment: a later push changed its file. GitHub then says only
     /// where it was.
     pub outdated: bool,
+    /// For a line comment: the review it came with. Without one it reads as part
+    /// of a review that only comments.
+    pub review: Option<u64>,
     /// For a reply to a line comment: the comment it answers.
     pub in_reply_to: Option<u64>,
     /// When it was written, RFC 3339; simhub sets it when it is added.
@@ -341,6 +344,7 @@ pub fn comment_json(comment: &Comment, prefix: &str) -> Value {
         "body": comment.body,
         "state": comment.state,
         "commit_id": comment.commit,
+        "html_url": page_of(comment),
         "path": comment.path,
         "line": comment.line.filter(|_| !comment.outdated),
         "original_line": comment.line,
@@ -348,6 +352,11 @@ pub fn comment_json(comment: &Comment, prefix: &str) -> Value {
         "created_at": written(comment),
         "updated_at": written(comment),
     })
+}
+
+/// The web page of a comment or review, on simhub.
+pub fn page_of(comment: &Comment) -> String {
+    format!("{BASE}/comments/{}", comment.id)
 }
 
 fn written(comment: &Comment) -> &str {

@@ -553,7 +553,9 @@ fn add_review(
     };
     let mut state = hub.lock();
     let id = state.next_id();
-    notes.iter_mut().for_each(|n| n.id = state.next_id());
+    notes
+        .iter_mut()
+        .for_each(|n| (n.id, n.review) = (state.next_id(), Some(id)));
     let Some(item) = state.repo_mut(repo).and_then(|r| r.item_mut(number)) else {
         return not_found();
     };
@@ -633,23 +635,28 @@ fn list_issues(hub: &Hub, req: &Req, repo: &str) -> Answer {
     })
 }
 
-/// Open an issue. GitHub lets everybody, and drops the labels of a login
-/// without triage rights; the daemon sends none.
+/// Open an issue as the caller. Like GitHub, take one from anybody who can read
+/// the repository, and refuse one without a title.
 fn create_issue(hub: &Hub, req: &Req, repo: &str) -> Answer {
+    let title = req.field("title");
+    if title.is_empty() {
+        return invalid("Validation Failed: title is missing");
+    }
     let mut state = hub.lock();
-    let Some(r) = state.repo_mut(repo) else {
+    let Some(repo) = state.repo_mut(repo) else {
         return not_found();
     };
     let item = Item {
-        number: r.next_number(),
-        title: req.field("title"),
+        number: repo.next_number(),
+        title,
         body: req.field("body"),
         user: req.login.clone(),
         open: true,
         ..Item::default()
     };
-    r.items.push(item.clone());
-    (StatusCode::CREATED, model::issue_json(r, &item))
+    let value = model::issue_json(repo, &item);
+    repo.items.push(item);
+    (StatusCode::CREATED, value)
 }
 
 /// Close an issue: its author may, and who has triage rights.
@@ -1094,6 +1101,7 @@ fn answer_to(original: Comment, req: &Req, id: u64) -> Comment {
         user: req.login.clone(),
         body: req.field("body"),
         in_reply_to: Some(original.id),
+        review: None,
         created_at: model::now(),
         ..original
     }
@@ -1416,7 +1424,7 @@ fn comment_nodes(pr: &Pr, root: &Comment) -> Vec<Value> {
         .filter(|c| c.in_reply_to == Some(root.id));
     std::iter::once(root)
         .chain(replies)
-        .map(thread_comment_json)
+        .map(|c| thread_comment_json(pr, c))
         .collect()
 }
 
@@ -1425,7 +1433,9 @@ fn comment_nodes(pr: &Pr, root: &Comment) -> Vec<Value> {
 /// `[bot]` suffix REST uses and reports it as `__typename: "Bot"`, so a user
 /// stored as `name[bot]` is split back into that shape; `state` defaults to
 /// `SUBMITTED` unless the test marks the comment `PENDING`.
-fn thread_comment_json(c: &Comment) -> Value {
+fn thread_comment_json(pr: &Pr, c: &Comment) -> Value {
+    let review = pr.reviews.iter().find(|r| Some(r.id) == c.review);
+    let review = review.and_then(|r| r.state.as_deref());
     let (login, typename) = match c.user.strip_suffix("[bot]") {
         Some(name) => (name, "Bot"),
         None => (c.user.as_str(), "User"),
@@ -1439,6 +1449,8 @@ fn thread_comment_json(c: &Comment) -> Value {
         "originalLine": c.line,
         "originalStartLine": Value::Null,
         "originalCommit": { "oid": c.commit },
+        "url": model::page_of(c),
+        "pullRequestReview": { "state": review.unwrap_or("COMMENTED") },
         "state": c.state.as_deref().unwrap_or("SUBMITTED"),
         "author": { "__typename": typename, "login": login },
     })

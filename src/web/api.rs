@@ -75,7 +75,7 @@ impl ApiError {
         &self.1
     }
 
-    fn not_found(id: i64) -> Self {
+    pub(super) fn not_found(id: i64) -> Self {
         Self(StatusCode::NOT_FOUND, format!("no ticket {id}"))
     }
 
@@ -117,6 +117,8 @@ pub(super) struct TicketView {
     reference: String,
     issue_url: String,
     pr_url: Option<String>,
+    /// What the reviewers decided, while its pull request is open.
+    review_decision: Option<crate::ticket::ReviewDecision>,
     branch_url: Option<String>,
     /// The agent that works on the ticket now.
     agent: Option<String>,
@@ -152,6 +154,7 @@ pub(super) fn view(svc: &Services, listed: Listed) -> TicketView {
     let waits_for_limit = waits_for_limit(svc, t);
     TicketView {
         goal: t.goal(),
+        review_decision: t.review_decision(),
         reference: listed.ticket.reference(),
         agent,
         answer_on_page: answer_on_page(svc, t),
@@ -376,7 +379,7 @@ async fn tickets(State(web): State<Web>, Query(q): Query<ListQuery>) -> Result<R
     Ok(Json(views).into_response())
 }
 
-fn load(web: &Web, id: i64) -> Result<TicketView, ApiError> {
+pub(super) fn load(web: &Web, id: i64) -> Result<TicketView, ApiError> {
     let listed = web.svc.store.get_listed(id)?;
     Ok(view(
         &web.svc,

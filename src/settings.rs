@@ -811,7 +811,8 @@ pub struct ReviewSettings {
     /// runtime's name as for [`ProjectSettings::agent`].
     #[serde(default)]
     pub reviewer_agent: Option<String>,
-    /// Act on reviews received on the pull request.
+    /// Act on reviews received on the pull request. What an approval says is
+    /// kept as possible follow-ups instead.
     #[serde(default = "yes")]
     pub respond: bool,
     /// Only these logins' reviews and comments reach the agent.

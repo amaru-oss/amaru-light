@@ -428,11 +428,15 @@ pub fn write_pr_reviews(dir: &Path, feedback: &[Feedback]) -> Result<()> {
     let mut content = String::from("# Pull request reviews and comments\n\n");
     for f in reviews {
         let place = f.place().map_or_else(String::new, |p| format!(" on {p}"));
+        let approval = if f.in_approval() {
+            ", in an approval"
+        } else {
+            ""
+        };
         content.push_str(&format!(
-            "## {:?} by {}{}\n\n{}\n\n",
+            "## {:?} by {}{place}{approval}\n\n{}\n\n",
             f.kind,
             f.author,
-            place,
             f.body.trim()
         ));
     }

@@ -6,9 +6,9 @@ use crate::{
     forge::IssueComment,
     lifecycle::{
         BLOCKED_LABEL, ReviewEnd, Services, drop_integration, drop_unused_integration, end_review,
-        end_with_pull, ended_pull, finish, go_on, label_blocked, poll_build, poll_review,
-        resume_run, stack_conflict_holds, try_label, unblock, unblocked_event, waiting_for,
-        waits_on_page,
+        end_with_pull, ended_pull, finish, go_on, keep_last_notes, label_blocked, poll_build,
+        poll_review, resume_run, stack_conflict_holds, try_label, unblock, unblocked_event,
+        waiting_for, waits_on_page,
     },
     settings::Retention,
     ticket::{Kind, State, Ticket},
@@ -298,6 +298,7 @@ impl Scheduler {
             None => None,
         };
         if let Some(pr) = pr.as_ref().filter(|pr| pr.merged) {
+            keep_last_notes(&self.svc(), &ticket, pr).await;
             finish(&self.svc(), &mut ticket, &pr.head_sha).await?;
             log(&format!(
                 "{}: pull request merged; done",
