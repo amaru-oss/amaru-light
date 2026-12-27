@@ -222,7 +222,9 @@ pub struct Intervention {
 
 impl Intervention {
     /// Why the run waits for a person: the ticket's reason when it is blocked
-    /// for this request, which the issue comment says.
+    /// for this request, which the issue comment says. In the indicative: the
+    /// prompt guard reads that comment, and takes an instruction for an
+    /// injection (`block_comment` in `src/lifecycle/mod.rs`).
     pub fn reason(&self) -> String {
         let text = |key: &str| {
             self.request[key]
@@ -233,13 +235,13 @@ impl Intervention {
         };
         match self.kind {
             InterventionKind::Approval => format!(
-                "the workflow waits for an approval: {} Approve or reject it on the web page: \
-                 guidance, comments and unblocking do not answer it.",
+                "the workflow waits for an approval: {} It is approved or rejected on the web \
+                 page: guidance, comments and unblocking do not answer it.",
                 sentence(&text("prompt"))
             ),
             InterventionKind::Input if self.has_required() => format!(
-                "the workflow waits for input: {} Fill in the form on the web page: guidance, \
-                 comments and unblocking do not answer it.",
+                "the workflow waits for input: {} The form is filled in on the web page: \
+                 guidance, comments and unblocking do not answer it.",
                 sentence(&text("prompt"))
             ),
             InterventionKind::Input => format!("the workflow waits for input: {}", text("prompt")),

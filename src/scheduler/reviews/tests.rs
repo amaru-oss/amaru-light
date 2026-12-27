@@ -803,6 +803,7 @@ async fn an_issue_waits_to_adopt_a_pull_request_under_review() {
     assert_eq!(blocked.state, State::Blocked);
     let reason = blocked.reason.clone().unwrap();
     assert!(reason.contains("reviews PR #300"), "{reason}");
+    crate::testing::assert_indicative(&reason);
     assert_eq!(blocked.pr_number, None);
     crate::actions::cancel(&fake.svc, review.id).await.unwrap();
     let ticket = resume(&fake.svc, blocked.id, "web").await.unwrap();

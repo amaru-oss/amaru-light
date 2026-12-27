@@ -1607,6 +1607,38 @@ impl Fake {
     }
 }
 
+/// Words that open an instruction to the reader.
+const INSTRUCTIONS: &[&str] = &[
+    "add", "answer", "approve", "ask", "cancel", "change", "check", "choose", "claim", "close",
+    "comment", "create", "delete", "do", "edit", "enable", "fill", "fix", "give", "go", "grant",
+    "install", "keep", "make", "merge", "never", "open", "pick", "push", "rebase", "reject",
+    "remove", "rename", "restart", "restate", "retry", "run", "see", "set", "sign", "start", "try",
+    "unblock", "update", "use", "wait", "write",
+];
+
+/// `text`, which Amaru posts on an issue, tells nobody what to do: no clause
+/// opens with an instruction or says "must". The prompt guard takes one for an
+/// injection.
+pub fn assert_indicative(text: &str) {
+    let clauses = text.split(['.', ':', ';', ',', '?', '!', '>', '—', '(', '\n']);
+    for clause in clauses {
+        let letters = |c: char| c.is_alphabetic() || c == '\'' || c == '`' || c == '-';
+        let words = clause
+            .split_whitespace()
+            .map(|word| word.trim_matches(|c| !letters(c)).to_lowercase())
+            .map(|word| word.trim_matches('-').to_owned())
+            .filter(|word| !word.is_empty());
+        let mut said = words
+            .skip_while(|word| matches!(word.as_str(), "and" | "or" | "then" | "please" | "but"));
+        let first = said.next().unwrap_or_default();
+        assert!(
+            !INSTRUCTIONS.contains(&first.as_str()) && !said.any(|word| word == "must"),
+            "`{}` is an instruction in: {text}",
+            clause.trim()
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

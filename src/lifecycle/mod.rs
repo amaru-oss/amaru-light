@@ -1078,6 +1078,12 @@ async fn comment_blocked(
 
 /// The comment a blocked ticket posts: the reason, how to let it continue, and
 /// whether a reviewer can answer on the issue to resume it.
+///
+/// It says what happens, never what to do, and so must every `reason` a ticket
+/// stops with: a sentence in the imperative reads to the prompt guard like an
+/// injection ("Remove the label" scores 98.7%, "Removing the label" 0.9%), and
+/// the issue's comments are screened with it. `assert_indicative` in the tests
+/// keeps to it.
 fn block_comment(
     project: &ProjectSettings,
     ticket: &Ticket,
@@ -1092,9 +1098,9 @@ fn block_comment(
     let next = if choosing {
         String::new()
     } else if labelled {
-        format!("Remove the `{BLOCKED_LABEL}` label to let it continue.")
+        format!("Removing the `{BLOCKED_LABEL}` label lets it continue.")
     } else {
-        format!("Run `amaru unblock {}` to let it continue.", ticket.id)
+        format!("Running `amaru unblock {}` lets it continue.", ticket.id)
     };
     let reviewers = project.provider().reads_answers() && !project.review.reviewers.is_empty();
     let answer = if answer == Answer::OnPage && reviewers {
@@ -1102,7 +1108,7 @@ fn block_comment(
     } else if choosing || !reviewers {
         ""
     } else {
-        " Or answer here: a comment from one of the project's reviewers resumes it, with the comment as directions for the agent."
+        " A comment here from one of the project's reviewers also resumes it, and becomes the directions for the agent."
     };
     format!(
         "{}:\n\n> {reason}\n\n{next}{answer}",

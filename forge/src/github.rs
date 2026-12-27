@@ -408,7 +408,7 @@ fn check_fork(repo: &Value, fork: &str, upstream: &str) -> Result<()> {
         None => "not a fork".to_owned(),
     };
     Err(ForkError(format!(
-        "{fork} exists but is {what}, not a fork of {upstream}; delete or rename it, or set `fork` to the bot's fork of {upstream}"
+        "{fork} exists but is {what}, not a fork of {upstream}. The project works once that repository is deleted or renamed, or once `fork` names the bot's fork of {upstream}"
     ))
     .into())
 }
@@ -533,7 +533,7 @@ impl GitHub {
         let full_name = text(&created["full_name"]);
         if !full_name.eq_ignore_ascii_case(fork) {
             return Err(ForkError(format!(
-                "GitHub made or kept the fork of {upstream} as {full_name}, not {fork}; set `fork: {full_name}` in the project file"
+                "GitHub made or kept the fork of {upstream} as {full_name}, not {fork}. The project works with `fork: {full_name}` in its file"
             ))
             .into());
         }

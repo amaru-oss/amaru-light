@@ -146,8 +146,8 @@ fn needs_page(i: &Intervention) -> bool {
 
 /// The request a blocked run names, and where a person answers: on the
 /// web page only when none of the open requests resumes on unblock. When
-/// one does, the reason names that one, so that the comment's "remove the
-/// label to let it continue" fits it.
+/// one does, the reason names that one, so that the comment's "removing the
+/// label lets it continue" fits it.
 pub(super) fn blocking(open: &[Intervention]) -> Option<(&Intervention, Answer)> {
     match open.iter().find(|i| !needs_page(i)) {
         Some(i) => Some((i, Answer::Anywhere)),

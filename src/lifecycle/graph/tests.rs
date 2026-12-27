@@ -5,7 +5,7 @@ use crate::{
     actions,
     db::RunQuery,
     lifecycle::{BLOCKED_LABEL, Job, StepEnd, WORKING_LABEL, poll_review},
-    testing::Fake,
+    testing::{Fake, assert_indicative},
     ticket::{Goal, Owed, Ticket},
     workflow::{
         builtin::{ANALYSIS_ID, DEFAULT_ID},
@@ -561,16 +561,17 @@ async fn guidance_does_not_approve() {
     assert_eq!(fake.prompts().len(), 1);
     let reason = ticket.reason.clone().unwrap();
     assert!(
-        reason.contains("Approve or reject it on the web page"),
+        reason.contains("approved or rejected on the web page"),
         "{reason}"
     );
     let last = fake.forge.state().comments.last().unwrap().1.clone();
     assert!(
-        last.contains("Approve or reject it on the web page"),
+        last.contains("approved or rejected on the web page"),
         "{last}"
     );
+    assert_indicative(&last);
     assert!(
-        !last.contains("Remove the") && !last.contains("amaru unblock"),
+        !last.contains("Removing the") && !last.contains("amaru unblock"),
         "{last}"
     );
     approve_with_guidance_kept(&fake, request.id).await;
@@ -653,12 +654,12 @@ async fn neither_guidance_nor_unblocking_fills_a_required_form() {
     });
     let ticket = run_flow(&fake, &flow).await;
     let run = last_run(&fake, &ticket);
+    let reason = ticket.reason.unwrap();
     assert!(
-        ticket
-            .reason
-            .unwrap()
-            .contains("Fill in the form on the web page")
+        reason.contains("The form is filled in on the web page"),
+        "{reason}"
     );
+    assert_indicative(&reason);
     let error = actions::resume(&fake.svc, ticket.id, "web")
         .await
         .unwrap_err();
@@ -717,7 +718,12 @@ async fn a_ticket_blocked_by_an_error_unblocks_while_an_approval_waits() {
     let ticket = actions::resume(&fake.svc, ticket.id, "web").await.unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Blocked);
-    assert!(ticket.reason.unwrap().contains("Approve or reject it"));
+    assert!(
+        ticket
+            .reason
+            .unwrap()
+            .contains("It is approved or rejected")
+    );
     let request = open_request(&fake, &run);
     assert!(request.response.is_none(), "unblocking did not approve");
     let b_done = steps(&fake, &run).contains(&("b".to_owned(), StepStatus::Done));
@@ -734,7 +740,7 @@ async fn unblocking_answers_a_question_and_leaves_the_approval_open() {
     assert!(ticket.reason.clone().unwrap().contains("Which API?"));
     let last = fake.forge.state().comments.last().unwrap().1.clone();
     assert!(
-        last.contains("Remove the") || last.contains("amaru unblock"),
+        last.contains("Removing the") || last.contains("amaru unblock"),
         "{last}"
     );
     assert!(!last.contains("do not answer it"), "{last}");
@@ -742,7 +748,12 @@ async fn unblocking_answers_a_question_and_leaves_the_approval_open() {
     fake.unblock(&mut ticket);
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Blocked);
-    assert!(ticket.reason.unwrap().contains("Approve or reject it"));
+    assert!(
+        ticket
+            .reason
+            .unwrap()
+            .contains("It is approved or rejected")
+    );
     let request = open_request(&fake, &run);
     assert_eq!(request.kind, InterventionKind::Approval);
     assert_eq!(fake.prompts().len(), 2, "b asked, then ran again");

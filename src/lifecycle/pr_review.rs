@@ -414,7 +414,7 @@ impl Job<'_> {
         }
         Err(blocked(
             "this workflow reviews pull requests, and the ticket is not a pull request to \
-             review: run another workflow on it",
+             review: it needs another workflow",
         ))
     }
 
