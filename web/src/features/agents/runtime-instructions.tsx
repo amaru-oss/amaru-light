@@ -27,8 +27,6 @@ export function RuntimeInstructions({ runtime: r }: { runtime: Runtime }) {
     save.mutate(
       {
         driver: r.driver,
-        command: r.command,
-        args: r.config.args,
         instructions: value === NONE ? null : value,
       },
       {

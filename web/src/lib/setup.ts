@@ -79,22 +79,18 @@ export function stepLine(step: string[]): string {
     .join(' ')
 }
 
-/** One setup step per line, split at spaces outside of quotes. */
+/** One setup step per line, split at spaces; both can be inside of quotes. */
 export function stepsOf(text: string): { steps: string[][]; error: string | null } {
-  const steps: string[][] = []
-  for (const line of lines(text)) {
-    if (!/^(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*'|\s)+$/.test(line)) {
-      return { steps, error: `"${line}" has a quote without its pair` }
-    }
-    const words = line.match(/(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g) ?? []
-    steps.push(words.map(unquoted))
-  }
-  return { steps, error: null }
+  const line = /(?:[^\n"'\\]|\\[^]|"(?:[^"\\]|\\[^])*"|'[^']*')+/g
+  const word = /(?:[^\s"'\\]|\\[^]|"(?:[^"\\]|\\[^])*"|'[^']*')+/g
+  if (text.replace(line, '').trim()) return { steps: [], error: 'A quote is without its pair' }
+  const steps = (text.match(line) ?? []).map((l) => (l.match(word) ?? []).map(unquoted))
+  return { steps: steps.filter((step) => step.length > 0), error: null }
 }
 
 function unquoted(word: string): string {
   return word.replace(
-    /"((?:[^"\\]|\\.)*)"|'([^']*)'|\\(.)/g,
+    /"((?:[^"\\]|\\[^])*)"|'([^']*)'|\\([^])/g,
     (_, double?: string, single?: string, escaped?: string) =>
       double !== undefined ? double.replace(/\\(["\\])/g, '$1') : (single ?? escaped ?? ''),
   )

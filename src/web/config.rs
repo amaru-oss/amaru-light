@@ -77,8 +77,8 @@ pub(super) async fn create_runtime(
     let name = body.name.trim().to_owned();
     let runtime = RuntimeSpec {
         driver: body.driver,
-        command: body.command,
-        args: body.args,
+        command: Some(body.command),
+        args: Some(body.args),
         env: body.env.into_iter().map(|(k, v)| (k, Some(v))).collect(),
         setup: Some(body.setup),
         endpoint: Some(body.endpoint),

@@ -14,12 +14,12 @@ import { envOf } from '@/lib/setup'
 export function RuntimeEnvironment({ runtime: r }: { runtime: Runtime }) {
   const id = useId()
   const save = useSaveRuntime(r.name)
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState<string | null>(null)
   const names = r.config.env_names
-  const { env, error } = envOf(draft)
+  const { env, error } = envOf(draft ?? '')
   const change = (what: NonNullable<RuntimeSpec['env']>, done: string, after?: () => void) =>
     save.mutate(
-      { driver: r.driver, command: r.command, args: r.config.args, env: what },
+      { driver: r.driver, env: what },
       {
         onSuccess: () => {
           toast.success(done, 'The next turn uses the change.')
@@ -29,7 +29,7 @@ export function RuntimeEnvironment({ runtime: r }: { runtime: Runtime }) {
       },
     )
   return (
-    <details className="group flex flex-col gap-3" open={names.length > 0 || draft !== ''}>
+    <details className="group flex flex-col gap-3" open={names.length > 0 || draft !== null}>
       <summary className="flex cursor-pointer list-none items-center gap-1.5 text-control">
         <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />
         Environment
@@ -68,7 +68,7 @@ export function RuntimeEnvironment({ runtime: r }: { runtime: Runtime }) {
           id={id}
           rows={2}
           className="font-mono"
-          value={draft}
+          value={draft ?? ''}
           placeholder="NAME=value"
           aria-describedby={`${id}-hint`}
           aria-invalid={error !== null}
@@ -84,8 +84,8 @@ export function RuntimeEnvironment({ runtime: r }: { runtime: Runtime }) {
               {error}
             </p>
           </div>
-          {draft ? (
-            <Button size="sm" variant="ghost" onClick={() => setDraft('')}>
+          {draft !== null ? (
+            <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
               Discard
             </Button>
           ) : null}
@@ -93,7 +93,7 @@ export function RuntimeEnvironment({ runtime: r }: { runtime: Runtime }) {
             size="sm"
             variant="primary"
             disabled={!Object.keys(env).length || error !== null || save.isPending}
-            onClick={() => change(env, `Saved the variables of ${r.name}`, () => setDraft(''))}
+            onClick={() => change(env, `Saved the variables of ${r.name}`, () => setDraft(null))}
           >
             {save.isPending ? <LoaderCircle className="animate-spin" /> : <Check />}
             Save variables

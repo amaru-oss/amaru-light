@@ -76,6 +76,7 @@ describe('setup forms', () => {
     const steps = [
       ['plugin', 'install', 'name@marketplace'],
       ['config', 'set', 'two words', 'say "hi"', 'C:\\x y', "it's", ''],
+      ['-c', 'echo a\necho b'],
     ]
     const text = steps.map(stepLine).join('\n')
     expect(text.split('\n')[0]).toBe('plugin install name@marketplace')

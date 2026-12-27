@@ -6,7 +6,7 @@ import { Textarea } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
 import { useSaveRuntime } from '@/lib/api/config-queries'
 import type { Runtime } from '@/lib/api/types'
-import { argsChanged, stepLine, stepsOf } from '@/lib/setup'
+import { stepLine, stepsOf } from '@/lib/setup'
 
 /** The steps that prepare a runtime's CLI, such as installing a plugin. */
 export function RuntimeSetup({ runtime: r }: { runtime: Runtime }) {
@@ -16,9 +16,10 @@ export function RuntimeSetup({ runtime: r }: { runtime: Runtime }) {
   const [draft, setDraft] = useState<string | null>(null)
   const text = draft ?? saved
   const { steps, error } = stepsOf(text)
+  const changed = JSON.stringify(steps) !== JSON.stringify(r.config.setup)
   const submit = () =>
     save.mutate(
-      { driver: r.driver, command: r.command, args: r.config.args, setup: steps },
+      { driver: r.driver, setup: steps },
       {
         onSuccess: () => {
           toast.success(`Saved the setup steps of ${r.name}`, 'They run now.')
@@ -63,7 +64,7 @@ export function RuntimeSetup({ runtime: r }: { runtime: Runtime }) {
           <Button
             size="sm"
             variant="primary"
-            disabled={!argsChanged(saved, text) || error !== null || save.isPending}
+            disabled={!changed || error !== null || save.isPending}
             onClick={submit}
           >
             {save.isPending ? <LoaderCircle className="animate-spin" /> : <Check />}

@@ -32,5 +32,5 @@ test('changes only the variables and steps that were edited', async ({ page }) =
   await steps.fill('plugin install "my reviewer"')
   await page.getByRole('button', { name: 'Save steps' }).last().click()
   await expect.poll(() => sent.at(-1)?.setup).toEqual([['plugin', 'install', 'my reviewer']])
-  expect(sent.at(-1)).not.toHaveProperty('env')
+  for (const change of sent) expect(Object.keys(change)).toHaveLength(2)
 })

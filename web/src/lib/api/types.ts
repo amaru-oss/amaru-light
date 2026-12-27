@@ -990,6 +990,7 @@ export interface Secrets {
 export interface RuntimeSpec {
   name?: string
   driver: Driver
+  /** On a change, what is left out stays as it is. */
   command?: string
   args?: string[]
   /** On a change, only the variables to set, or to remove with `null`. */
