@@ -771,12 +771,12 @@ async fn handle_feedback(
 }
 
 /// Whether a stacked ticket's base moved since its branch last sat on it: a
-/// ticket it is stacked on merged, or a parent's branch advanced past what
-/// this branch contains. Either way the branch needs rebasing (and an
-/// integration branch rebuilding). A branch advance is read from the
-/// project's push repository, one fetch per parent, with the worktree
-/// (recreated on demand) as the point of comparison; without one, only a
-/// merge is detected. No forge call.
+/// ticket it is stacked on merged, a parent's branch advanced past what this
+/// branch contains, or its only parent dropped commits that this branch still
+/// has. Each way the branch needs rebasing (and an integration branch
+/// rebuilding). A branch advance is read from the project's push repository,
+/// one fetch per parent, with the worktree (recreated on demand) as the point of
+/// comparison; without one, only a merge is detected. No forge call.
 async fn stacked_base_moved(
     svc: &Services,
     project: &ProjectSettings,
@@ -797,10 +797,7 @@ async fn stacked_base_moved(
     let Some(tips) = parent_tips(svc, project, ticket, &branches).await? else {
         return Ok(false);
     };
-    let mut moved = false;
-    for tip in &tips {
-        moved |= !svc.workspace.contains(&worktree, tip).await?;
-    }
+    let moved = parents_moved(svc, ticket, &worktree, &tips).await?;
     if !moved
         || ticket
             .stack_conflict
@@ -812,6 +809,27 @@ async fn stacked_base_moved(
         return Ok(false);
     }
     Ok(!given_up_on(svc, ticket, &worktree, &tips).await?)
+}
+
+/// Whether the branch of `ticket` lacks one of its parents' `tips`, or has a commit
+/// that its one parent dropped: the parent is then at one the branch has too.
+async fn parents_moved(
+    svc: &Services,
+    ticket: &Ticket,
+    worktree: &std::path::Path,
+    tips: &[String],
+) -> Result<bool> {
+    for tip in tips {
+        if !svc.workspace.contains(worktree, tip).await? {
+            return Ok(true);
+        }
+    }
+    let [tip] = tips else { return Ok(false) };
+    if ticket.on_integration() {
+        return Ok(false);
+    }
+    let old = super::history::old_parent_tip(svc, ticket, worktree, tip).await?;
+    Ok(old.is_some())
 }
 
 /// Fetch each parent branch and return their tips as commit ids, or None

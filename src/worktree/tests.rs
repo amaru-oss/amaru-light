@@ -627,6 +627,36 @@ async fn rebase_onto_keeps_the_contributors_commit() {
     );
 }
 
+/// The branch sits on a commit that its new base dropped, and has a commit of the
+/// base merged in that the base reverted since: neither comes back.
+#[tokio::test]
+async fn rebase_own_leaves_out_the_old_base_and_what_the_new_one_has() {
+    let Fixture {
+        dir: _d,
+        ws,
+        target,
+    } = fixture().await;
+    let wt = new_branch(&ws, &target).await;
+    let change = async |branch: &str, file: &str| {
+        run(&wt, &["checkout", "--quiet", branch]).await;
+        std::fs::write(wt.join(file), "x\n").unwrap();
+        run(&wt, &["add", file]).await;
+        run(&wt, &["commit", "--quiet", "-m", file]).await;
+        ws.head(&wt).await.unwrap()
+    };
+    run(&wt, &["branch", "new-base"]).await;
+    let dropped = change("amaru/1-fix", "dropped").await;
+    let reverted = change("new-base", "reverted").await;
+    run(&wt, &["revert", "--no-edit", &reverted]).await;
+    run(&wt, &["checkout", "--quiet", "amaru/1-fix"]).await;
+    run(&wt, &["merge", "--quiet", "--no-edit", &reverted]).await;
+    change("amaru/1-fix", "own").await;
+    assert!(ws.rebase_own(&wt, "new-base", &dropped).await.unwrap());
+    let own = run(&wt, &["log", "--format=%s", "new-base..HEAD"]).await;
+    assert_eq!(own.trim(), "own");
+    assert!(!wt.join("dropped").exists() && !wt.join("reverted").exists());
+}
+
 #[tokio::test]
 async fn rebase_onto_aborts_on_a_conflict() {
     let Fixture { dir, ws, target } = fixture().await;

@@ -3,8 +3,12 @@
 //! done. The daemon does what it can itself and gives the agent a turn for
 //! the rest; a person is the last resort.
 
-use super::{Job, blocked, stack::fetch_parent, turn::Session};
-use crate::{settings::GuardInput, ticket::Owed, worktree::kept_base};
+use super::{Job, Services, blocked, stack::fetch_parent, turn::Session};
+use crate::{
+    settings::GuardInput,
+    ticket::{Owed, Ticket},
+    worktree::kept_base,
+};
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::path::Path;
@@ -29,6 +33,28 @@ pub const MAX_REBASE_TURNS: u32 = 2;
 
 /// The commit of its one parent that a stacked ticket's branch was put on.
 const PARENT_TIP: &str = "PARENT_TIP";
+
+fn last_parent_tip(svc: &Services, ticket: &Ticket) -> Result<Option<String>> {
+    let last = svc.store.last_event(ticket.id, PARENT_TIP)?;
+    Ok(last.and_then(|e| e.payload["tip"].as_str().map(str::to_owned)))
+}
+
+/// The parent's commit that the branch of `ticket` was last put on, when the
+/// parent's branch was rewritten since: the branch has the commit, and `base`,
+/// where the parent's is now, does not.
+pub(super) async fn old_parent_tip(
+    svc: &Services,
+    ticket: &Ticket,
+    worktree: &Path,
+    base: &str,
+) -> Result<Option<String>> {
+    let Some(tip) = last_parent_tip(svc, ticket)? else {
+        return Ok(None);
+    };
+    let ws = &svc.workspace;
+    let old = ws.contains(worktree, &tip).await? && !ws.is_ancestor(worktree, &tip, base).await?;
+    Ok(old.then_some(tip))
+}
 
 impl Job<'_> {
     /// Rebase the branch onto its base when the base moved, before it is
@@ -119,22 +145,12 @@ impl Job<'_> {
     }
 
     fn parent_tip(&self) -> Result<Option<String>> {
-        let last = self.svc.store.last_event(self.ticket.id, PARENT_TIP)?;
-        Ok(last.and_then(|e| e.payload["tip"].as_str().map(str::to_owned)))
+        last_parent_tip(self.svc, &self.ticket)
     }
 
-    /// The parent's commit that the branch was last put on, when the parent's
-    /// branch was rewritten since: the branch has the commit, and its base does
-    /// not.
     async fn old_parent_tip(&self) -> Result<Option<String>> {
-        let Some(tip) = self.parent_tip()? else {
-            return Ok(None);
-        };
         let (worktree, base) = (self.worktree()?, self.base_ref()?);
-        let ws = &self.svc.workspace;
-        let old =
-            ws.contains(&worktree, &tip).await? && !ws.is_ancestor(&worktree, &tip, &base).await?;
-        Ok(old.then_some(tip))
+        old_parent_tip(self.svc, &self.ticket, &worktree, &base).await
     }
 
     /// The commit that a rebase onto `base` starts from: the fork point in force,
@@ -277,7 +293,7 @@ impl Job<'_> {
         fork: Option<&str>,
     ) -> Result<bool> {
         match fork {
-            Some(fork) => self.svc.workspace.rebase_onto(worktree, base, fork).await,
+            Some(fork) => self.svc.workspace.rebase_own(worktree, base, fork).await,
             None => self.svc.workspace.rebase(worktree, base).await,
         }
     }
@@ -835,6 +851,16 @@ impl Job<'_> {
         Ok(())
     }
 
+    /// What the agent runs to rebase the branch onto `base`, as the daemon tried.
+    async fn rebase_command(&self, base: &str, fork: Option<&str>) -> Result<String> {
+        let Some(fork) = fork else {
+            return Ok(format!("git rebase {base}"));
+        };
+        let ws = &self.svc.workspace;
+        let below = ws.join(&self.worktree()?, fork, base).await?;
+        Ok(format!("git rebase --onto {base} {below}"))
+    }
+
     /// The agent rebases the branch onto a base it conflicts with; the
     /// change then goes through the checks again. With a fork point, the
     /// agent rebases `--onto` it, as the daemon's clean rebase would have.
@@ -844,10 +870,7 @@ impl Job<'_> {
         ));
         self.event("REBASE_CONFLICT", &json!({ "onto": base, "fork": fork }))?;
         let branch = self.ticket.branch.clone().unwrap_or_default();
-        let command = match fork {
-            Some(fork) => format!("git rebase --onto {base} {fork}"),
-            None => format!("git rebase {base}"),
-        };
+        let command = self.rebase_command(base, fork).await?;
         let vars = [
             ("base", base),
             ("branch", branch.as_str()),
@@ -919,10 +942,7 @@ impl Job<'_> {
     /// rebase them away, and the ticket blocks when some are left.
     async fn merges_turn(&mut self, base: &str, fork: Option<&str>) -> Result<()> {
         let problem = "it has merge commits, and they do not rebase cleanly".to_owned();
-        let command = match fork {
-            Some(fork) => format!("git rebase --onto {base} {fork}"),
-            None => format!("git rebase {base}"),
-        };
+        let command = self.rebase_command(base, fork).await?;
         let fix = format!(
             "rebase it onto `{base}` with `{command}`, resolving the conflicts, so that only your own commits sit on top of `{base}`"
         );

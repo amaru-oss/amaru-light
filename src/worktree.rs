@@ -698,6 +698,26 @@ impl Workspace {
         Ok(false)
     }
 
+    /// The same, without the commits of `base_ref` that were merged into the branch,
+    /// and without copies of them.
+    pub async fn rebase_own(&self, worktree: &Path, base_ref: &str, fork: &str) -> Result<bool> {
+        let below = self.join(worktree, fork, base_ref).await?;
+        self.rebase_onto(worktree, base_ref, &below).await
+    }
+
+    /// A commit, on no branch, with both `a` and `b` as parents. `git rebase` takes
+    /// one commit whose history it leaves out: this is for leaving out two.
+    pub async fn join(&self, worktree: &Path, a: &str, b: &str) -> Result<String> {
+        let tree = format!("{a}^{{tree}}");
+        let why = "What a rebase leaves out";
+        let out = git(
+            worktree,
+            &["commit-tree", &tree, "-p", a, "-p", b, "-m", why],
+        )
+        .await?;
+        Ok(out.trim().to_owned())
+    }
+
     /// The most recent common ancestor of `a` and `b`, as a commit id.
     pub async fn merge_base(&self, worktree: &Path, a: &str, b: &str) -> Result<String> {
         let out = git(worktree, &["merge-base", a, b]).await?;
