@@ -214,6 +214,159 @@ async fn nothing_is_posted_until_a_person_approves() {
     assert_eq!(latest(&fake).state, State::Done);
 }
 
+/// Map `rounds` to a review, and a person who decides on every later round.
+fn map_asked_for_rounds(fake: &Fake) {
+    let nodes = [
+        step("review", "review", ""),
+        step("post", "post_review", ""),
+        step("wait", "await_review", ""),
+        approval(),
+        end("done"),
+    ];
+    let mut declined = edge("approve", "wait");
+    declined["on"] = json!("failed");
+    let mut ended = edge("post", "done");
+    ended["on"] = json!("failed");
+    let edges = [
+        edge("review", "post"),
+        edge("post", "wait"),
+        edge("wait", "approve"),
+        ended,
+        edge("approve", "review"),
+        declined,
+    ];
+    map(fake, "rounds", &nodes, &edges);
+}
+
+/// A person declines a later round: neither the push nor the request that
+/// brought it asks again, and the next ones do.
+#[tokio::test]
+async fn a_declined_round_is_not_asked_about_again() {
+    let (fake, scheduler) = reviewing_as_the_bot("").await;
+    map_asked_for_rounds(&fake);
+    push_labelled(&fake, 300, &["rounds"]).await;
+    settle(&scheduler).await;
+    assert_eq!(latest(&fake).state, State::AwaitingReview);
+    let decline = json!({ "approved": false });
+    for round in ["a push", "a request", "another push"] {
+        if round == "a request" {
+            fake.ask_review(300, "amaru-bot");
+        } else {
+            fake.push_pull(300, "parser.txt", round).await;
+        }
+        settle(&scheduler).await;
+        settle(&scheduler).await;
+        assert_eq!(latest(&fake).state, State::Blocked, "{round} asks");
+        answer(&fake, &decline).await;
+        for _ in 0..3 {
+            settle(&scheduler).await;
+        }
+        assert_eq!(latest(&fake).state, State::AwaitingReview, "after {round}");
+    }
+    assert_eq!(reviews(&fake).len(), 1);
+}
+
+/// Map `first` to a review that a person decides on before each round, and that
+/// waits when they say no.
+fn map_asks_before_each_round(fake: &Fake) {
+    let nodes = [
+        approval(),
+        step("review", "review", ""),
+        step("post", "post_review", ""),
+        step("wait", "await_review", ""),
+        end("done"),
+    ];
+    let mut declined = edge("approve", "wait");
+    declined["on"] = json!("failed");
+    let edges = [
+        edge("approve", "review"),
+        declined,
+        edge("review", "post"),
+        edge("post", "done"),
+        edge("wait", "approve"),
+    ];
+    map(fake, "first", &nodes, &edges);
+}
+
+/// A person declines the first round, before any reviewer started: only a later
+/// push asks again.
+#[tokio::test]
+async fn a_first_round_declined_before_its_review_is_not_asked_about_again() {
+    let (fake, scheduler) = reviewing_as_the_bot("").await;
+    map_asks_before_each_round(&fake);
+    push_labelled(&fake, 300, &["first"]).await;
+    settle(&scheduler).await;
+    assert_eq!(latest(&fake).state, State::Blocked);
+    answer(&fake, &json!({ "approved": false })).await;
+    for _ in 0..3 {
+        settle(&scheduler).await;
+    }
+    assert_eq!(latest(&fake).state, State::AwaitingReview);
+    fake.push_pull(300, "parser.txt", "more").await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(latest(&fake).state, State::Blocked, "a push asks");
+    // One that comes while the person decides is not what they declined.
+    fake.push_pull(300, "parser.txt", "meanwhile").await;
+    answer(&fake, &json!({ "approved": false })).await;
+    for _ in 0..3 {
+        settle(&scheduler).await;
+    }
+    assert_eq!(latest(&fake).state, State::Blocked, "so did that one");
+}
+
+/// The first question is about the commit that was there when it was asked.
+#[tokio::test]
+async fn a_push_during_the_first_question_is_asked_about() {
+    let (fake, scheduler) = reviewing_as_the_bot("").await;
+    map_asks_before_each_round(&fake);
+    push_labelled(&fake, 300, &["first"]).await;
+    settle(&scheduler).await;
+    assert_eq!(latest(&fake).state, State::Blocked);
+    fake.push_pull(300, "parser.txt", "meanwhile").await;
+    answer(&fake, &json!({ "approved": false })).await;
+    for _ in 0..3 {
+        settle(&scheduler).await;
+    }
+    assert_eq!(latest(&fake).state, State::Blocked, "asks about the push");
+}
+
+/// The review is out, and a person still has to end the ticket: a request made
+/// meanwhile is not answered by that.
+#[tokio::test]
+async fn a_request_made_before_a_late_answer_is_not_lost() {
+    let extra = ", requested_from: [amaru-bot]";
+    let (fake, scheduler) = reviewing_as_the_bot(extra).await;
+    let nodes = [
+        step("review", "review", ""),
+        step("post", "post_review", ""),
+        approval(),
+        end("done"),
+    ];
+    let edges = [
+        edge("review", "post"),
+        edge("post", "approve"),
+        edge("approve", "done"),
+    ];
+    map(&fake, "late", &nodes, &edges);
+    push_labelled(&fake, 300, &["late"]).await;
+    fake.ask_review(300, "amaru-bot");
+    settle(&scheduler).await;
+    let first = latest(&fake);
+    assert_eq!(first.state, State::Blocked);
+    assert_eq!(reviews(&fake).len(), 1);
+    // The times are to the second.
+    let second = std::time::Duration::from_millis(1100);
+    tokio::time::sleep(second).await;
+    fake.ask_review(300, "amaru-bot");
+    tokio::time::sleep(second).await;
+    answer(&fake, &json!({ "approved": true })).await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_ne!(latest(&fake).id, first.id, "the request gets its review");
+    assert_eq!(reviews(&fake).len(), 2);
+}
+
 /// Map `gated` to a review that goes back to its reviewer when a person rejects
 /// it, and is posted when they approve.
 fn map_sent_back(fake: &Fake) {

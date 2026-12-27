@@ -6640,6 +6640,53 @@ async fn a_rejected_review_goes_back_to_its_reviewer() {
     check_invariants(&world);
 }
 
+/// Give the pull request label to a workflow that asks a person before each later
+/// round, and waits again when they say no.
+async fn map_rounds_a_person_decides_on(world: &World) {
+    let mut wait = system_step("wait", "await_review", "");
+    wait["max_visits"] = json!(5);
+    let nodes = vec![
+        system_step("review", "review", "claude"),
+        system_step("post", "post_review", ""),
+        wait,
+        json!({"id": "approve", "name": "approve", "kind": "human", "request": "approval", "prompt": "Again?"}),
+    ];
+    let back = json!({"id": "back", "from": "approve", "to": "wait", "on": "failed"});
+    let id = publish_with(world, nodes, &[back]).await;
+    map_label(world, &id).await;
+}
+
+/// A person says no to another round: the push it was for asks no more, and the
+/// next push does.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_declined_round_waits_for_the_next_push() {
+    let mut world = World::new(&REVIEWING).await;
+    world.scenario(&json!({ "turns": [reviewer("comment", "Fine.")] }));
+    world.start();
+    map_rounds_a_person_decides_on(&world).await;
+    let pr = me_opens_a_pull_request(&world).await;
+    world.hub.add_label("me/app", pr, "needs-review").unwrap();
+    world.wait_for(pr, "AWAITING_REVIEW").await;
+    for text in ["better\n", "best\n"] {
+        let files = [("feature.txt", text)];
+        let push = world.hub.push("me/app", UPSTREAM_BRANCH, &files);
+        push.await.unwrap();
+        world.wait_for(pr, "BLOCKED").await;
+        let approval = open_approval(&world).await;
+        let path = format!("/api/interventions/{}/answer", approval["id"]);
+        let (status, _) = call(&world, "POST", &path, &json!({"approved": false})).await;
+        assert_eq!(status, 200);
+        world.wait_for(pr, "AWAITING_REVIEW").await;
+        wait_for_two_polls(&world).await;
+        world.wait_for(pr, "AWAITING_REVIEW").await;
+        let (_, open) = call(&world, "GET", "/api/interventions", &Value::Null).await;
+        assert_eq!(open, json!([]), "asked again");
+    }
+    assert_eq!(reviews_by_the_bot(&world, pr).len(), 1);
+    check_invariants(&world);
+}
+
 /// A label picks the project's own review workflow: its two steps, each with a
 /// reviewer of its own, read one commit across a push and a restart, and what
 /// they wrote goes out as one review once a person approves it.
