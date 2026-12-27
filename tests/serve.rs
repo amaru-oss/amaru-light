@@ -3757,10 +3757,11 @@ async fn gives_guidance_again_that_a_crash_cut_off() {
 }
 
 /// A socket that is bound but does not listen: it refuses connections and keeps
-/// its port, so that no other scenario can take it. Port 0 picks a free one.
+/// its port. Only another socket of this function can have the same port; port 0
+/// picks a free one.
 fn hold(port: u16) -> tokio::net::TcpSocket {
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.set_reuseaddr(true).unwrap();
+    socket.set_reuseport(true).unwrap();
     socket.bind(([127, 0, 0, 1], port).into()).unwrap();
     socket
 }
@@ -3770,8 +3771,9 @@ fn hold(port: u16) -> tokio::net::TcpSocket {
 struct Link {
     port: u16,
     hub: String,
-    /// Keeps the port while no connection gets through.
-    held: Option<tokio::net::TcpSocket>,
+    /// Keeps the port all the time, so that no other scenario can take it
+    /// between a cut and the next join.
+    _held: tokio::net::TcpSocket,
     open: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -3781,7 +3783,7 @@ impl Link {
         let mut link = Self {
             port: held.local_addr().unwrap().port(),
             hub: hub.proxy().trim_start_matches("http://").to_owned(),
-            held: Some(held),
+            _held: held,
             open: None,
         };
         link.join();
@@ -3789,7 +3791,7 @@ impl Link {
     }
 
     fn join(&mut self) {
-        let listener = self.held.take().unwrap().listen(1024).unwrap();
+        let listener = hold(self.port).listen(1024).unwrap();
         let hub = self.hub.clone();
         self.open = Some(tokio::spawn(async move {
             while let Ok((mut from, _)) = listener.accept().await {
@@ -3805,9 +3807,8 @@ impl Link {
     async fn cut(&mut self) {
         let open = self.open.take().unwrap();
         open.abort();
-        // Only once the task has ended is its port free to hold again.
+        // Its listener is closed only once the task has ended.
         let _ = open.await;
-        self.held = Some(hold(self.port));
     }
 }
 
@@ -3863,7 +3864,10 @@ async fn opens_one_pull_request_when_github_loses_the_answer() {
         .unwrap();
     world.start();
     world
-        .until("the error reaches the daemon", |w| w.log().contains("502"))
+        .until("the error reaches the daemon", |w| {
+            // The number alone could be in the port of the log's `web:` line.
+            w.log().contains("HTTP 502")
+        })
         .await;
     let tickets = world.tickets().await;
     world.retry(&tickets[0]["id"]).await;
