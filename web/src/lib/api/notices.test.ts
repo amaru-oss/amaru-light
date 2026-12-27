@@ -131,6 +131,11 @@ it('asks who is signed in again when an account changed, and only then', async (
   expect(await after({ kind: 'sign_in', account: 'work' })).toEqual([])
 })
 
+it('asks who is signed in again when a runtime was installed or removed', async () => {
+  show('status', keys.accountStatus('work'))
+  expect(await after({ kind: 'config', what: 'runtimes' })).toEqual(['status'])
+})
+
 it('does not ask for events the page has', async () => {
   ticketPage()
   expect(await after({ kind: 'events', ticket: 4, last: 10 })).toEqual([])

@@ -111,8 +111,11 @@ export function staleAfter(notice: Notice): Stale[] {
       ]
     case 'config':
       if (notice.what === 'workflows') return [under(wfKeys.all)]
-      // Also told when someone signed in or out.
-      return notice.what === 'accounts' ? [...SETTINGS, under(keys.accountStatuses)] : SETTINGS
+      // Also told when someone signed in or out, and when a runtime was
+      // installed or uninstalled, which changes what each account shows.
+      return notice.what === 'accounts' || notice.what === 'runtimes'
+        ? [...SETTINGS, under(keys.accountStatuses)]
+        : SETTINGS
     case 'sign_in':
       return [only(keys.login(notice.account))]
     case 'install':
