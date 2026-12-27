@@ -12,7 +12,9 @@
 //! "exit": 2, "limit": 12, "cost": 0.25, "api_ms": 1500}]}`. The n-th turn of a kind takes the n-th scenario turn with
 //! that `when`. A turn with `stall` hangs for that many seconds first; with
 //! `tool` too (Claude Code only), it runs a tool before that. A turn with `limit` is refused (Claude Code only): the account is out of
-//! usage for that many seconds. One with `stderr` prints that there and ends before it starts a session. Every turn is logged to `turns.jsonl` in the same folder
+//! usage for that many seconds. One with `stderr` prints that there and ends before it starts a session. One with
+//! `linger` stays for that many seconds after its result, as a CLI does whose
+//! agent left a task in the background. Every turn is logged to `turns.jsonl` in the same folder
 //! (kind, driver, start in Unix seconds, arguments, the MCP servers it was given, the prompt). A prompt of no
 //! known kind is logged as `unknown` and fails the turn, so that a test sees
 //! it instead of a silent default.
@@ -131,6 +133,9 @@ async fn main() -> Result<()> {
     }
     act(kind, &turn, &prompt).await?;
     emit(&out, None);
+    if let Some(secs) = turn["linger"].as_u64() {
+        tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+    }
     Ok(())
 }
 

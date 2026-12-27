@@ -19,7 +19,7 @@ pub use read_only::{ReadOnly, Refusal, refused};
 
 use crate::{
     mcp::{McpArgs, McpSet},
-    process::{self, Cancel, Exit, Spec},
+    process::{self, Cancel, Exit, Line, Spec},
     settings::AgentSettings,
 };
 use anyhow::{Context, Result};
@@ -123,6 +123,12 @@ pub trait Driver: Send + Sync {
     fn args(&self, turn: &Turn<'_>, settings: &AgentSettings) -> Vec<String>;
     /// Read one line of the CLI's JSON stream.
     fn parse(&self, line: &str, result: &mut TurnResult) -> Vec<AgentEvent>;
+    /// Whether the CLI may print lines without an event after the end of a turn
+    /// that is over: it starts every other turn with one that has an event. For
+    /// the others such a line means that the turn goes on.
+    fn chats(&self) -> bool {
+        false
+    }
     /// Environment variables the driver sets from the settings, under the
     /// agent's own `env`.
     fn env(&self, _settings: &AgentSettings) -> BTreeMap<String, String> {
@@ -176,6 +182,11 @@ pub struct Workplace<'a> {
     pub timeout: Duration,
     /// Stop the turn once the agent prints nothing for this long.
     pub idle: Option<Duration>,
+    /// The file the agent reports in, under `cwd`. Once it wrote it and the CLI says that the
+    /// turn is over, the CLI is not waited for: a task the agent left in the
+    /// background can keep it open. Without the file, that task may be what the
+    /// agent still waits for.
+    pub report: Option<&'static str>,
     pub cancel: Option<Cancel>,
     /// Environment variables the agent does not get, whoever sets them.
     pub without: Vec<String>,
@@ -190,6 +201,7 @@ impl<'a> Workplace<'a> {
             cwd,
             timeout,
             idle: None,
+            report: None,
             cancel: None,
             without: Vec::new(),
             env: BTreeMap::new(),
@@ -256,14 +268,20 @@ impl Agent {
             session_id: turn.session.map(str::to_owned),
             ..TurnResult::default()
         };
+        let report = place.report.map(|file| place.cwd.join(file));
+        // One left by an earlier turn says nothing about this one.
+        let before = report.as_deref().and_then(written);
         let output = process::run_watched(&spec, place.cancel, &mut |line| {
             let events = self.driver.parse(line, &mut result);
-            let is_progress = !events.iter().any(|e| matches!(e, AgentEvent::Retry(_)));
+            let shows = shown_by(&events, self.driver.chats(), || {
+                let now = report.as_deref().and_then(written);
+                now.is_some() && now != before
+            });
             for event in &events {
                 result.tools += u32::from(matches!(event, AgentEvent::Tool { .. }));
                 on_event(event);
             }
-            is_progress
+            shows
         })
         .await;
         remove_files(place.cwd, &files).await;
@@ -271,6 +289,25 @@ impl Agent {
         result.exit = Some(output.exit);
         result.stderr = output.stderr;
         Ok(result)
+    }
+}
+
+/// When the file was last written; None when it is not there.
+fn written(file: &Path) -> Option<std::time::SystemTime> {
+    file.metadata().and_then(|m| m.modified()).ok()
+}
+
+/// What a line of the CLI with these events says about the turn, given whether
+/// the agent `reported` its result. `chats` is [`Driver::chats`].
+fn shown_by(events: &[AgentEvent], chats: bool, reported: impl Fn() -> bool) -> Line {
+    if events.is_empty() && chats {
+        Line::Noise
+    } else if events.iter().any(|e| matches!(e, AgentEvent::Retry(_))) {
+        Line::Waiting
+    } else if events.contains(&AgentEvent::Finished) && reported() {
+        Line::Last
+    } else {
+        Line::Progress
     }
 }
 
@@ -433,8 +470,12 @@ mod tests {
     const FAKE: &str = r#"prompt=$(cat); printf '{"type":"system","subtype":"init","session_id":"s-1"}\n'; printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$prompt"; printf '{"type":"result","is_error":false,"result":"args: %s","session_id":"s-1","num_turns":2}\n' "$*""#;
 
     fn fake_claude(dir: &Path) -> Agent {
+        scripted(dir, FAKE)
+    }
+
+    fn scripted(dir: &Path, text: &str) -> Agent {
         let script = dir.join("fake-claude");
-        std::fs::write(&script, format!("#!/bin/sh\n{FAKE}\n")).unwrap();
+        std::fs::write(&script, format!("#!/bin/sh\n{text}\n")).unwrap();
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(&script, mode).unwrap();
         Agent::new(AgentSettings {
@@ -479,6 +520,51 @@ mod tests {
         assert_eq!(events[0], AgentEvent::Session("s-1".into()));
         assert_eq!(events[1], AgentEvent::Text("do it".into()));
         assert_eq!(events[2], AgentEvent::Finished);
+    }
+
+    /// A turn of a CLI that runs `first`, prints its result and stays open for a
+    /// minute. A report of an earlier turn is there.
+    async fn staying_open(first: &str) -> TurnResult {
+        let dir = tempfile::tempdir().unwrap();
+        let line = r#"{"type":"result","session_id":"s-1","total_cost_usd":0.5,"result":"ok"}"#;
+        let agent = scripted(dir.path(), &format!("{first}; echo '{line}'; sleep 60"));
+        std::fs::write(dir.path().join("result.json"), "{}").unwrap();
+        let place = Workplace {
+            idle: Some(Duration::from_secs(15)),
+            report: Some("result.json"),
+            ..Workplace::new(dir.path(), Duration::from_secs(50))
+        };
+        let turn = Turn {
+            prompt: "do it",
+            session: None,
+            mcp: None,
+            read_only: None,
+        };
+        agent.run(&turn, place, &mut |_| {}).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_cli_that_stays_open_is_stopped_once_the_agent_reported() {
+        let (reported, silent) = tokio::join!(
+            staying_open("sleep 0.1; echo '{}' > result.json"),
+            staying_open("true")
+        );
+        assert!(reported.succeeded(), "{reported:?}");
+        assert_eq!(reported.session_id.as_deref(), Some("s-1"));
+        assert_eq!(reported.cost_usd, Some(0.5));
+        // It may wait for its own background task before it reports.
+        assert_eq!(silent.exit, Some(Exit::Stalled));
+    }
+
+    #[test]
+    fn a_line_without_an_event_is_work_unless_the_cli_chats() {
+        assert_eq!(shown_by(&[], false, || true), Line::Progress);
+        assert_eq!(shown_by(&[], true, || true), Line::Noise);
+        let end = [AgentEvent::Finished];
+        assert_eq!(shown_by(&end, false, || true), Line::Last);
+        assert_eq!(shown_by(&end, false, || false), Line::Progress);
+        let retry = [AgentEvent::Retry("reconnecting".into())];
+        assert_eq!(shown_by(&retry, true, || true), Line::Waiting);
     }
 
     /// The environment of a turn of `settings` with one HTTP MCP server.
