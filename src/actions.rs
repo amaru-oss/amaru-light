@@ -847,8 +847,10 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
 /// Directions given here, by someone who can read the ticket's page, take the
 /// place of a reviewer's feedback that the guard stopped the ticket on.
 pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Ticket> {
+    let closed = Box::pin(closed_pull(svc, id)).await?;
     let guided = svc.store.together(|| {
         replace_held(svc, id, by)?;
+        forget_pull(svc, id, closed)?;
         record_guidance(svc, id, text, by)
     })?;
     after_guidance(svc, guided).await
@@ -869,7 +871,7 @@ pub(crate) async fn guide_from_comment(
 
 async fn after_guidance(svc: &Services, (ticket, reopened): (Ticket, bool)) -> Result<Ticket> {
     if reopened {
-        after_reopening(svc, &ticket).await;
+        Box::pin(after_reopening(svc, &ticket)).await;
     } else if ticket.state != State::Blocked {
         svc.queue_wake(ticket.id);
     }
@@ -976,7 +978,7 @@ fn clear_review_guard(svc: &Services, ticket: &mut Ticket) -> Result<()> {
 pub async fn skip_checks(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
     let (ticket, reopened) = svc.store.together(|| record_skip(svc, id, by))?;
     if reopened {
-        after_reopening(svc, &ticket).await;
+        Box::pin(after_reopening(svc, &ticket)).await;
     } else {
         svc.queue_wake(id);
     }
@@ -1140,7 +1142,7 @@ pub async fn retry(svc: &Services, id: i64) -> Result<Ticket> {
     let mut ticket = svc.store.get(id)?.context("no such ticket")?;
     match ticket.state {
         State::Cancelled => {
-            ticket.state = taken_up_in(svc, &ticket).await?;
+            ticket.state = take_up(svc, &mut ticket).await?;
             ticket.blocked_from = None;
             ticket.reason = None;
             // What stopped it before does not say what its next stop is about.
@@ -1170,17 +1172,49 @@ pub async fn retry(svc: &Services, id: i64) -> Result<Ticket> {
     }
 }
 
+/// The own pull request of a cancelled ticket, when a person closed it without
+/// merging. Who takes the ticket up again wants another one: with this one
+/// still its own, the ticket would end with it again. An adopted ticket keeps
+/// its own, which the scheduler follows, and so ends with it.
+async fn closed_pull(svc: &Services, id: i64) -> Result<Option<u64>> {
+    let ticket = svc.store.get(id)?;
+    let own = |t: &Ticket| t.state == State::Cancelled && t.origin != Origin::Adopted;
+    let Some(ticket) = ticket.filter(own) else {
+        return Ok(None);
+    };
+    let ended = crate::lifecycle::ended_pull(svc, &ticket).await?;
+    Ok(ended.filter(|pr| !pr.merged).map(|pr| pr.number))
+}
+
+/// Take the pull request `closed` from the ticket. For
+/// [`crate::db::Store::together`].
+fn forget_pull(svc: &Services, id: i64, closed: Option<u64>) -> Result<()> {
+    let Some(mut ticket) = svc.store.get(id)?.filter(|_| closed.is_some()) else {
+        return Ok(());
+    };
+    if ticket.pr_number == closed {
+        ticket.leave_pull();
+        svc.store.save(&mut ticket)?;
+    }
+    Ok(())
+}
+
 /// The state a retried ticket goes on in: that of the step its run stopped at,
 /// or, when the run does not say, the one it was blocked in. It starts over when
-/// it was not blocked either, and when its pull request is not open any more.
-async fn taken_up_in(svc: &Services, ticket: &Ticket) -> Result<State> {
+/// it was not blocked either, and when its pull request is not open any more. One
+/// that a person closed is then not its own any more (`closed_pull`).
+async fn take_up(svc: &Services, ticket: &mut Ticket) -> Result<State> {
     // The pull request may have changed since: a review reads it again.
     if ticket.goal() == Goal::Review {
         return Ok(State::Queued);
     }
     if let Some(pr) = ticket.pr_number
-        && !svc.forge.pr(&ticket.repo, pr).await?.open
+        && let pull = svc.forge.pr(&ticket.repo, pr).await?
+        && !pull.open
     {
+        if !pull.merged && ticket.origin != Origin::Adopted {
+            ticket.leave_pull();
+        }
         return Ok(State::Queued);
     }
     let stopped = crate::lifecycle::stopped_in(svc, ticket)?;
@@ -1779,6 +1813,12 @@ mod tests {
     async fn guidance_on_a_cancelled_ticket_reopens_it_without_the_guard() {
         let fake = Fake::new("").await;
         let ticket = fake.claim(5).await;
+        fake.forge.add_pr(crate::forge::NewPullRequest {
+            branch: "feat/5".into(),
+            base: "main".into(),
+            title: "Add it".into(),
+            body: String::new(),
+        });
         let mut cancelled = ticket.clone();
         cancelled.state = State::Cancelled;
         cancelled.pr_number = Some(100);

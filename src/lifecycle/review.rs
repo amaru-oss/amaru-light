@@ -508,6 +508,30 @@ fn has_new_feedback(ticket: &Ticket, feedback: &[Feedback]) -> bool {
     pending != addressing
 }
 
+/// The ticket's own pull request, when it merged or was closed: nothing more is
+/// written for it then. None for one that reviews a pull request. A takeover
+/// that did not open its own yet ends when the one it replaces merged: its work
+/// is in the base branch. That one closed, the takeover goes on.
+pub async fn ended_pull(svc: &Services, ticket: &Ticket) -> Result<Option<PullRequest>> {
+    let number = ticket.pr_number;
+    let Some(number) = number.filter(|_| ticket.goal() != Goal::Review) else {
+        return Ok(None);
+    };
+    let pr = svc.forge.pr(&ticket.repo, number).await?;
+    let replaced = ticket.impl_data().and_then(|d| d.supersedes) == Some(number);
+    Ok((pr.merged || (!pr.open && !replaced)).then_some(pr))
+}
+
+/// End the ticket with its pull request, which is not open any more: done when
+/// it merged, cancelled when it was closed.
+pub async fn end_with_pull(svc: &Services, ticket: &mut Ticket, pr: &PullRequest) -> Result<()> {
+    if pr.merged {
+        super::pr_base::take_landing(ticket, pr);
+        return finish(svc, ticket, &pr.head_sha).await;
+    }
+    cancel_closed(svc, ticket).await
+}
+
 /// Check a ticket waiting for review: merged, closed, or new feedback. One that
 /// reviews the pull request waits for new commits, or for a person to ask for
 /// another review, instead.
@@ -518,11 +542,8 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
         .context("unknown project")?;
     let number = ticket.pr_number.context("ticket has no pull request")?;
     let pr = svc.forge.pr(&ticket.repo, number).await?;
-    if pr.merged {
-        super::pr_base::take_landing(&mut ticket, &pr);
-        finish(svc, &mut ticket, &pr.head_sha).await?;
-    } else if !pr.open {
-        cancel_closed(svc, &mut ticket).await?;
+    if !pr.open {
+        Box::pin(end_with_pull(svc, &mut ticket, &pr)).await?;
     } else if ticket.goal() == Goal::Review {
         if super::pr_review::wants_another_round(svc, &ticket, &pr.head_sha)?
             || super::asked_again(svc, &ticket, &pr.requested_reviewers).await?
@@ -602,9 +623,9 @@ async fn retry_retarget(svc: &Services, ticket: &mut Ticket) -> Result<()> {
 /// The pull request was closed without merging: cancel the ticket and let go.
 async fn cancel_closed(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     ticket.reason = Some("the pull request was closed without merging".into());
-    ticket.state = State::Cancelled;
+    let from = std::mem::replace(&mut ticket.state, State::Cancelled);
     let why = "pull request closed";
-    let to = json!({ "from": State::AwaitingReview, "to": State::Cancelled, "why": why });
+    let to = json!({ "from": from, "to": State::Cancelled, "why": why });
     svc.store
         .save_with(ticket, Some(&Note::of("STATE", &to)), |t| {
             super::end_review(svc, t, ReviewEnd::Closed)

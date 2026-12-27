@@ -1,8 +1,8 @@
 //! The steps from a laimed issue to an open pull request.
 
 use super::{
-    Blocked, Brief, Job, Phase, StepEnd, WORKING_LABEL, blocked, plan::LEVELS, risk, try_label,
-    turn::Session, turn::as_refs,
+    Blocked, Brief, Cancelled, Job, Phase, StepEnd, WORKING_LABEL, blocked, ended_pull,
+    plan::LEVELS, risk, try_label, turn::Session, turn::as_refs,
 };
 use crate::workflow::{
     builtin,
@@ -1088,6 +1088,10 @@ impl Job<'_> {
         if Box::pin(self.ready_to_push()).await? {
             return Ok(StepEnd::Changed);
         }
+        // Merged or closed while the agent worked: `halt` ends the ticket.
+        if ended_pull(self.svc, &self.ticket).await?.is_some() {
+            return Err(Cancelled.into());
+        }
         self.require_adopt_mode()?;
         let target = self.target();
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
@@ -1228,10 +1232,16 @@ impl Job<'_> {
         Ok(false)
     }
 
-    async fn ensure_pr(&self, target: &Target, branch: &str) -> Result<PullRequest> {
+    pub(super) async fn ensure_pr(&self, target: &Target, branch: &str) -> Result<PullRequest> {
         let existing = self.svc.forge.find_pr(target, branch).await?;
+        let own = self.ticket.pr_number;
+        let ended_own = existing
+            .as_ref()
+            .is_some_and(|pr| !pr.open && Some(pr.number) == own);
         match existing.filter(|pr| pr.open) {
             Some(pr) => Ok(pr),
+            // It ended since the push: another one would propose the same work.
+            None if ended_own => Err(Cancelled.into()),
             None => {
                 self.svc
                     .forge

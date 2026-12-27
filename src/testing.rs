@@ -387,6 +387,8 @@ pub struct ForgeState {
     pub access_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Calls to `repo_access` waiting at the gate, or past it.
     pub access_waits: usize,
+    /// How many of the next reads of a pull request fail, as GitHub's 502.
+    pub pr_failures: usize,
     /// The error `remove_label` fails with, as for a bot without triage
     /// rights.
     pub remove_label_error: Option<String>,
@@ -765,6 +767,13 @@ fn refuse_bad_fork(target: &Target, fork_unusable: bool) -> Result<()> {
 }
 
 impl ForgeState {
+    /// Whether this read of a pull request fails (`pr_failures`).
+    fn fail_pr(&mut self) -> bool {
+        let fails = self.pr_failures > 0;
+        self.pr_failures = self.pr_failures.saturating_sub(1);
+        fails
+    }
+
     /// Fail as `gh` does when it runs out of time, if `call` is slow.
     fn in_time(&self, call: &str) -> Result<()> {
         if self.slow.contains(&call) {
@@ -844,7 +853,8 @@ impl Forge for FakeForge {
         }))
     }
     async fn find_pr(&self, _: &Target, branch: &str) -> Result<Option<PullRequest>> {
-        let index = self.state().prs.iter().position(|p| p.branch == branch);
+        // The newest, as GitHub lists them.
+        let index = self.state().prs.iter().rposition(|p| p.branch == branch);
         Ok(index.map(|i| self.pr_for(i)))
     }
     /// Like GitHub, make the fork as a copy of the upstream repository when
@@ -936,6 +946,9 @@ impl Forge for FakeForge {
         Ok(last.map(|(_, _, at)| at.clone()))
     }
     async fn pr(&self, _: &str, number: u64) -> Result<PullRequest> {
+        if self.state().fail_pr() {
+            bail!("HTTP 502: Bad gateway");
+        }
         if let Some(pr) = self.their_pr(number) {
             return Ok(pr);
         }
