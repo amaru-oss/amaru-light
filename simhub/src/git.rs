@@ -10,6 +10,14 @@ struct Output {
     stderr: String,
 }
 
+/// These win over the `user.name` and `user.email` a command is given.
+const IDENTITY: [&str; 4] = [
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+];
+
 async fn run(dir: &Path, args: &[&str]) -> Result<Output> {
     let mut command = tokio::process::Command::new("git");
     command.args(args).current_dir(dir).kill_on_drop(true);
@@ -17,6 +25,9 @@ async fn run(dir: &Path, args: &[&str]) -> Result<Output> {
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    for name in IDENTITY {
+        command.env_remove(name);
+    }
     let output = tokio::time::timeout(Duration::from_secs(60), command.output())
         .await
         .context("git took more than a minute")??;

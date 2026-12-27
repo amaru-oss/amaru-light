@@ -1241,13 +1241,27 @@ pub enum Merge {
 }
 
 async fn git(cwd: &Path, args: &[&str]) {
-    process::capture("git", args, cwd, Duration::from_secs(60))
-        .await
-        .unwrap();
+    git_out(cwd, args).await;
 }
 
+/// What Git answers, without the identity the host may set in the environment:
+/// that wins over the `user.name` and `user.email` the people here commit with.
 async fn git_out(cwd: &Path, args: &[&str]) -> String {
-    let out = process::capture("git", args, cwd, Duration::from_secs(60)).await;
+    let without = [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+    ];
+    let spec = process::Spec {
+        program: "git".into(),
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        without: without.map(str::to_owned).to_vec(),
+        cwd: cwd.to_path_buf(),
+        timeout: Duration::from_secs(60),
+        ..process::Spec::default()
+    };
+    let out = process::capture_spec(&spec).await;
     out.unwrap().trim().to_owned()
 }
 
