@@ -4,14 +4,19 @@ use super::{
     Blocked, Brief, Job, Phase, StepEnd, WORKING_LABEL, blocked, plan::LEVELS, risk, try_label,
     turn::Session, turn::as_refs,
 };
-use crate::workflow::{builtin, model::Graph, plan::RunStatus, records::Run};
+use crate::workflow::{
+    builtin,
+    model::Graph,
+    plan::RunStatus,
+    records::{Item, Run},
+};
 use crate::{
     checks::{self, Progress},
     contract::Status,
     forge::{NewPullRequest, PullRequest, Target, notice},
     lifecycle::risk::RiskAssessment,
     settings::{GuardInput, Level, SelfReview},
-    ticket::{Effort, EffortSource, Goal, Origin, Owed, ReviewEffort, State, Subject, slug},
+    ticket::{Effort, EffortSource, Goal, Kind, Origin, Owed, ReviewEffort, State, Subject, slug},
 };
 use anyhow::{Context, Result};
 
@@ -21,11 +26,23 @@ impl Job<'_> {
         if self.ticket.origin == Origin::Adopted {
             return self.prepare_adopted().await;
         }
+        if self.ticket.kind == Kind::Build {
+            return self.prepare_build().await;
+        }
         match self.ticket.goal() {
             Goal::Review => self.prepare_review().await,
             Goal::Backport => self.prepare_backport().await,
             Goal::Implement | Goal::Analyze => self.prepare_issue().await,
         }
+    }
+
+    /// A failed build depends on nothing, and there is nobody to tell yet: its
+    /// workflow decides whether an issue reports it.
+    async fn prepare_build(&mut self) -> Result<State> {
+        self.ticket.branch = Some(self.branch_name().await?);
+        self.ticket.base = Some(self.project.base_branch.clone());
+        self.start_mapped(&self.ticket.facets())?;
+        Ok(State::Preparing)
     }
 
     async fn prepare_issue(&mut self) -> Result<State> {
@@ -335,7 +352,8 @@ impl Job<'_> {
     /// The workflow the project assigns to these labels, if one fits the ticket.
     fn mapped(&self, labels: &[String]) -> Result<Option<(String, Graph)>> {
         let store = &self.svc.store;
-        store.workflow_for(self.project, labels, self.ticket.goal())
+        let item = Item::of(&self.ticket);
+        store.workflow_for(self.project, (item, labels), self.ticket.goal())
     }
 
     /// Start the workflow the project assigns to the issue's labels, once, or the
@@ -365,6 +383,7 @@ impl Job<'_> {
     pub(super) fn start_new(&self, labels: &[String]) -> Result<()> {
         let mapped = self.mapped(labels)?;
         let built_in = match self.ticket.goal() {
+            _ if self.ticket.kind == Kind::Build => builtin::FIX_BUILD_ID,
             Goal::Implement => builtin::DEFAULT_ID,
             Goal::Analyze => builtin::ANALYSIS_ID,
             Goal::Review => builtin::REVIEW_ID,

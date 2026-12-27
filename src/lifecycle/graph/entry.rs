@@ -177,7 +177,9 @@ fn stopped_at<'g>(graph: &'g Graph, steps: &[StepRun]) -> Option<&'g Node> {
         | SystemAction::PostAnalysis
         | SystemAction::Review
         | SystemAction::PostReview
-        | SystemAction::CherryPick => None,
+        | SystemAction::CherryPick
+        | SystemAction::RetryBuild
+        | SystemAction::ReportBuild => None,
         _ => graph.node(&stopped.node),
     }
 }

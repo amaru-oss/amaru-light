@@ -328,6 +328,7 @@ impl Scheduler {
 }
 
 mod backports;
+mod builds;
 mod intake;
 mod limits;
 mod maintain;

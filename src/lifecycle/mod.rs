@@ -5,6 +5,7 @@ mod analyze;
 mod attribution;
 mod backport;
 mod branch;
+mod build;
 pub(crate) mod context;
 mod graph;
 mod guide;
@@ -33,7 +34,7 @@ mod turn;
 use crate::{
     access::KnownRights,
     db::{AgentScope, Conflict, Note, Store, now},
-    forge::{Forge, ForkError, Target, TicketSource},
+    forge::{Forge, ForkError, Issue, Target, TicketSource},
     login::SignIns,
     process::Cancel,
     prompts::Prompts,
@@ -54,11 +55,12 @@ use std::{
 use tokio::sync::Notify;
 
 pub use branch::delete_owed;
+pub(crate) use build::{describe as describe_build, poll as poll_build};
 #[cfg(test)]
 pub use graph::disagreement;
 pub use graph::{
-    ReviewEnd, Taken, answer, end_review, give_runs, go_on, refuse_other_item, resume_run,
-    run_graph, start as start_run, stopped_in, take_stopped, waits_on_page,
+    ReviewEnd, Taken, answer, end_retry, end_review, give_runs, go_on, refuse_other_item,
+    resume_run, run_graph, start as start_run, stopped_in, take_stopped, waits_on_page,
 };
 pub use limit::{LimitStop, UsageLimited};
 pub use mcp::McpChoice;
@@ -118,7 +120,7 @@ impl fmt::Debug for Services {
 
 impl Services {
     /// The tracker that holds what `ticket` works on: where its comments and
-    /// labels go.
+    /// labels go, to its [`Ticket::item`].
     pub(crate) fn items(&self, ticket: &Ticket) -> &dyn TicketSource {
         if ticket.on_pull() {
             self.pulls.as_ref()
@@ -127,11 +129,28 @@ impl Services {
         }
     }
 
-    /// Comment on what `ticket` works on.
+    /// Comment on what `ticket` works on. A failed build that no issue reports
+    /// has no place for it: the ticket's page says the same.
     pub(crate) async fn comment(&self, ticket: &Ticket, body: &str) -> Result<()> {
-        self.items(ticket)
-            .comment(&ticket.repo, ticket.number, body)
-            .await
+        let Some(number) = ticket.item() else {
+            return Ok(());
+        };
+        self.items(ticket).comment(&ticket.repo, number, body).await
+    }
+
+    /// The issue `ticket` works on, as it is now. For a failed build that no
+    /// issue reports, what the ticket knows of the build.
+    pub(crate) async fn issue_of(&self, ticket: &Ticket) -> Result<Issue> {
+        if let Some(number) = ticket.item() {
+            return self.source.issue(&ticket.repo, number).await;
+        }
+        Ok(Issue {
+            number: ticket.number,
+            title: ticket.title.clone(),
+            body: ticket.body.clone(),
+            open: true,
+            ..Issue::default()
+        })
     }
 
     /// Tell the open web pages that an agent signed in or out.
@@ -1128,12 +1147,15 @@ fn block_comment(
 /// and the label only tells people what Amaru is doing. Not tried when the
 /// account is known not to be allowed to label.
 pub async fn try_unlabel(svc: &Services, ticket: &Ticket, label: &str) {
+    let Some(item) = ticket.item() else {
+        return;
+    };
     if svc.cannot_label(ticket).await {
         return;
     }
     if let Err(e) = svc
         .items(ticket)
-        .remove_label(&ticket.repo, ticket.number, label)
+        .remove_label(&ticket.repo, item, label)
         .await
     {
         svc.doubt_label_rights(ticket);
@@ -1152,14 +1174,13 @@ pub async fn try_unlabel(svc: &Services, ticket: &Ticket, label: &str) {
 /// call: the project's access check says so, once (`access::check`). Any
 /// other failure is logged and recorded as an event, and the ticket goes on.
 pub async fn try_label(svc: &Services, ticket: &mut Ticket, label: &str) -> bool {
+    let Some(item) = ticket.item() else {
+        return false;
+    };
     if svc.cannot_label(ticket).await {
         return false;
     }
-    match svc
-        .items(ticket)
-        .add_label(&ticket.repo, ticket.number, label)
-        .await
-    {
+    match svc.items(ticket).add_label(&ticket.repo, item, label).await {
         Ok(()) => {
             if !ticket.labels.iter().any(|l| l == label) {
                 ticket.labels.push(label.to_owned());

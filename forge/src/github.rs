@@ -1,10 +1,11 @@
 //! GitHub through its API, as the bot. [`GitHubApi`] carries the calls.
 
 use super::{
-    CiRun, CiStatus, Feedback, FeedbackKind, Forge, ForkError, Identity, Issue, IssueComment,
-    LineNote, Merged, NewPullRequest, NewReview, NotAnIssue, OldLines, Pull, PullCommit,
-    PullRequest, Reaction, RefKind, Repository, ResolvedRef, Rights, Selector, Submitted, Target,
-    TicketSource, Verdict, body_closes, body_dependencies, pr_addresses,
+    Build, BuildResult, CiRun, CiStatus, FailedJob, Feedback, FeedbackKind, Forge, ForkError,
+    Identity, Issue, IssueComment, LineNote, Merged, NewPullRequest, NewReview, NotAnIssue,
+    OldLines, Pull, PullCommit, PullRequest, Reaction, RefKind, Repository, ResolvedRef, Rights,
+    Selector, Submitted, Target, TicketSource, Verdict, body_closes, body_dependencies,
+    pr_addresses,
 };
 use crate::IssueRef;
 use amaru_support::lock;
@@ -914,20 +915,79 @@ impl Forge for GitHub {
 
     async fn ci_run(&self, repo: &str, run: u64) -> Result<CiRun> {
         let path = format!("repos/{repo}/actions/runs/{run}");
-        let raw = self.get(Request::get(path)).await?;
-        Ok(CiRun {
-            status: match raw["status"].as_str() {
-                Some("completed") => CiStatus::Completed,
-                Some("queued" | "in_progress" | "pending" | "requested") => CiStatus::Running,
-                _ => CiStatus::Held,
-            },
-            attempt: raw["run_attempt"].as_u64().unwrap_or(1),
-        })
+        Ok(to_run(&self.get(Request::get(path)).await?))
     }
 
     async fn rerun_failed_jobs(&self, repo: &str, run: u64) -> Result<()> {
         let path = format!("repos/{repo}/actions/runs/{run}/rerun-failed-jobs");
         self.send(Request::post(path)).await?;
+        Ok(())
+    }
+
+    /// One request for each of [`BUILD_EVENTS`], free while nothing changed.
+    async fn builds(&self, repo: &str, branch: &str) -> Result<Vec<Build>> {
+        let mut runs = Vec::new();
+        for event in BUILD_EVENTS {
+            let request = Request::get(format!("repos/{repo}/actions/runs"))
+                .field("branch", branch)
+                .field("event", event)
+                .field("exclude_pull_requests", "true")
+                .field("per_page", "20");
+            let page = self.get(request).await?;
+            runs.extend(items(&page["workflow_runs"]).iter().filter_map(to_build));
+        }
+        runs.sort_by_key(|b| std::cmp::Reverse(b.id));
+        let mut seen = HashSet::new();
+        runs.retain(|b| seen.insert(b.workflow));
+        Ok(runs)
+    }
+
+    async fn failed_jobs(&self, repo: &str, run: u64, limit: usize) -> Result<Vec<FailedJob>> {
+        let request = Request::get(format!("repos/{repo}/actions/runs/{run}/jobs"));
+        let jobs = self.every(request, |page| &page["jobs"]).await?;
+        let mut failed = Vec::new();
+        for job in jobs.iter().filter(|j| has_failed(j)).take(limit) {
+            let path = format!("repos/{repo}/actions/jobs/{}/logs", job["id"]);
+            // Plain text, not JSON, and too large to keep.
+            let log = match self.api.send(&Request::get(path)).await {
+                Ok(Answer::Fresh { body, .. }) => body,
+                Ok(Answer::NotModified) => String::new(),
+                // GitHub deletes logs after a while, and has none of a job
+                // that never started.
+                Err(e) if is_not_found(&e) => String::new(),
+                Err(e) => return Err(e),
+            };
+            failed.push(FailedJob {
+                name: text(&job["name"]),
+                url: text(&job["html_url"]),
+                log,
+            });
+        }
+        Ok(failed)
+    }
+
+    async fn open_issue(&self, repo: &str, title: &str, body: &str) -> Result<u64> {
+        let login = self.login().await?;
+        let mine = self.list_issues(repo, "creator", &login).await?;
+        let open = mine
+            .iter()
+            .find(|i| i.get("pull_request").is_none() && i["title"] == title);
+        if let Some(number) = open.and_then(|i| i["number"].as_u64()) {
+            return Ok(number);
+        }
+        let request = Request::post(format!("repos/{repo}/issues"))
+            .field("title", title)
+            .field("body", body);
+        let made = self.send(request).await?;
+        made["number"]
+            .as_u64()
+            .with_context(|| format!("GitHub gave no number for the new issue in {repo}"))
+    }
+
+    async fn close_issue(&self, repo: &str, number: u64) -> Result<()> {
+        let request =
+            Request::patch(format!("repos/{repo}/issues/{number}")).field("state", "closed");
+        self.send(request).await?;
         Ok(())
     }
 
@@ -1316,6 +1376,53 @@ impl GitHub {
             })
             .collect())
     }
+}
+
+/// What starts a run that builds a branch itself. A run for a pull request can
+/// name the same branch: a fork's `main` is called so too.
+const BUILD_EVENTS: [&str; 3] = ["push", "schedule", "workflow_dispatch"];
+
+fn to_run(raw: &Value) -> CiRun {
+    CiRun {
+        status: match raw["status"].as_str() {
+            Some("completed") => CiStatus::Completed,
+            Some("queued" | "in_progress" | "pending" | "requested") => CiStatus::Running,
+            _ => CiStatus::Held,
+        },
+        attempt: raw["run_attempt"].as_u64().unwrap_or(1),
+    }
+}
+
+/// Whether a run or a job of one ended without doing its work.
+fn has_failed(raw: &Value) -> bool {
+    matches!(
+        raw["conclusion"].as_str(),
+        Some("failure" | "timed_out" | "startup_failure")
+    )
+}
+
+/// `None` for a run that says nothing about the branch, such as a cancelled one.
+fn to_build(raw: &Value) -> Option<Build> {
+    let run = to_run(raw);
+    let result = if run.status != CiStatus::Completed {
+        BuildResult::Open
+    } else if raw["conclusion"] == "success" {
+        BuildResult::Passed
+    } else if has_failed(raw) {
+        BuildResult::Failed
+    } else {
+        return None;
+    };
+    Some(Build {
+        workflow: raw["workflow_id"].as_u64()?,
+        name: text(&raw["name"]),
+        id: raw["id"].as_u64()?,
+        run,
+        result,
+        commit: text(&raw["head_sha"]),
+        url: text(&raw["html_url"]),
+        created_at: text(&raw["created_at"]),
+    })
 }
 
 /// The GitHub Actions run of `repo` behind a check, from the address of its

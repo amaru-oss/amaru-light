@@ -25,7 +25,7 @@ fn spec(name: &str) -> WorkflowSpec {
 fn seeds_the_builtin_workflows_once() {
     let (dir, store) = store();
     let all = store.workflows(None).unwrap();
-    assert_eq!(all.len(), 5);
+    assert_eq!(all.len(), 8);
     assert!(all.iter().all(|w| w.builtin));
     let default = all.iter().find(|w| w.id == builtin::DEFAULT_ID).unwrap();
     assert_eq!(default.published, Some(1));
@@ -40,7 +40,7 @@ fn seeds_the_builtin_workflows_once() {
     assert_eq!(backport.published, Some(1));
     drop(store);
     let again = Store::open(&dir.path().join("state/amaru.db")).unwrap();
-    assert_eq!(again.workflows(None).unwrap().len(), 5);
+    assert_eq!(again.workflows(None).unwrap().len(), 8);
     assert!(again.archive_workflow(builtin::DEFAULT_ID).is_err());
     assert!(again.archive_workflow(builtin::ADOPT_ID).is_err());
     assert!(again.archive_workflow(builtin::ANALYSIS_ID).is_err());
@@ -143,10 +143,36 @@ fn lists_a_projects_own_and_shared_workflows() {
         .into_iter()
         .map(|w| w.name)
         .collect();
+    let builds = ["Fix build", "Report and fix build", "Report build"];
+    let (shared, own) = names.split_at(8);
+    assert_eq!(shared[..4], ["Adopt", "Analysis", "Backport", "Default"]);
+    assert_eq!(shared[4..7], builds);
     assert_eq!(
-        names,
-        ["Adopt", "Analysis", "Backport", "Default", "Review", "Mine"]
+        (shared[7].as_str(), own),
+        ("Review", &["Mine".to_owned()][..])
     );
+}
+
+/// A broken build goes by the name of its CI workflow, and runs only a workflow
+/// that is for builds.
+#[test]
+fn assigns_broken_builds_by_the_name_of_their_ci_workflow() {
+    let (_dir, store) = store();
+    let project = project("");
+    let nightly = row(Item::BrokenBuild, "Nightly", builtin::REPORT_BUILD_ID);
+    store.assign(&project, &[nightly]).unwrap();
+    let runs = |name: &str| {
+        let item = (Item::BrokenBuild, &[name.to_owned()][..]);
+        let found = store.workflow_for(&project, item, Goal::Implement).unwrap();
+        found.map(|(id, _)| id)
+    };
+    assert_eq!(runs("nightly").as_deref(), Some(builtin::REPORT_BUILD_ID));
+    assert_eq!(runs("CI"), None, "the built-in one");
+    let refused = |rows: &[Mapping]| format!("{:#}", store.assign(&project, rows).unwrap_err());
+    let issue = row(Item::Issue, "", builtin::FIX_BUILD_ID);
+    assert!(refused(&[issue]).contains("does not run on an issue"));
+    let build = row(Item::BrokenBuild, "", builtin::DEFAULT_ID);
+    assert!(refused(&[build]).contains("does not retry or report a build"));
 }
 
 fn project(intake: &str) -> ProjectSettings {
@@ -169,8 +195,12 @@ fn published(store: &Store, name: &str, graph: &Graph) -> String {
 }
 
 fn picked(store: &Store, project: &ProjectSettings, labels: &[&str], goal: Goal) -> String {
+    let item = match goal {
+        Goal::Review => Item::PullRequest,
+        _ => Item::Issue,
+    };
     let labels: Vec<String> = labels.iter().map(|&l| l.to_owned()).collect();
-    let found = store.workflow_for(project, &labels, goal).unwrap();
+    let found = store.workflow_for(project, (item, &labels), goal).unwrap();
     found.map_or_else(|| "built in".into(), |(id, _)| id)
 }
 

@@ -738,3 +738,21 @@ fn only_a_review_step_names_a_known_reviewer() {
     let stored = |agent| serde_json::to_value(with("review", agent)).unwrap();
     assert!(stored("")["nodes"][0].get("agent").is_none());
 }
+
+#[test]
+fn a_workflow_for_failed_builds_has_no_issue_to_analyze() {
+    let (retry, mut report) = (system("t", "retry_build"), system("b", "report_build"));
+    report["labels"] = json!(["ci"]);
+    let good = line(&[retry.clone(), report.clone()]);
+    assert_eq!(messages(&good), Vec::<String>::new());
+    let mixed = line(&[retry.clone(), system("a", "analyze")]);
+    assert!(has(&mixed, "failed builds cannot have this step"));
+    report["labels"] = json!([" "]);
+    assert!(has(&line(&[report]), "A label needs a name"));
+    let mut labelled = retry;
+    labelled["labels"] = json!(["ci"]);
+    assert!(has(
+        &line(&[labelled]),
+        "Only a report build step has labels"
+    ));
+}

@@ -105,6 +105,23 @@ pub struct ActionsRun {
     pub completed: bool,
     /// 1, and one more for each re-run.
     pub attempt: u64,
+    /// For a run that builds a branch and not a pull request.
+    pub build: Option<BranchBuild>,
+}
+
+/// What a run that builds a branch says besides its jobs.
+#[derive(Clone, Debug)]
+pub struct BranchBuild {
+    /// The workflow, which names its only job too.
+    pub workflow: String,
+    pub branch: String,
+    /// `push`, `schedule`, ...
+    pub event: String,
+    /// `success`, `failure`, ... of the last attempt that ended.
+    pub conclusion: String,
+    /// What the job printed.
+    pub log: String,
+    pub created_at: String,
 }
 
 /// A request simhub answers with an error instead of its route, to see how

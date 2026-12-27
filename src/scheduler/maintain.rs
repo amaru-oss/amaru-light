@@ -6,11 +6,11 @@ use crate::{
     forge::IssueComment,
     lifecycle::{
         BLOCKED_LABEL, ReviewEnd, Services, drop_integration, drop_unused_integration, end_review,
-        finish, go_on, label_blocked, poll_review, resume_run, stack_conflict_holds, try_label,
-        unblock, unblocked_event, waiting_for, waits_on_page,
+        finish, go_on, label_blocked, poll_build, poll_review, resume_run, stack_conflict_holds,
+        try_label, unblock, unblocked_event, waiting_for, waits_on_page,
     },
     settings::Retention,
-    ticket::{State, Ticket},
+    ticket::{Kind, State, Ticket},
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -30,7 +30,7 @@ impl Scheduler {
             let nothing = crate::forge::Issue::default();
             return Box::pin(self.maintain_states(&mut ticket, &nothing)).await;
         }
-        let issue = self.svc().source.issue(&ticket.repo, ticket.number).await?;
+        let issue = self.svc().issue_of(&ticket).await?;
         if !issue.open && !self.tests_elsewhere(&ticket) {
             return self.closed(ticket).await;
         }
@@ -56,6 +56,10 @@ impl Scheduler {
                 self.label_removed(ticket.clone()).await
             }
             State::Blocked => Box::pin(self.stays_blocked(ticket.clone())).await,
+            // A failed build depends on no issue: it waits for its second try.
+            State::Waiting if ticket.kind == Kind::Build => {
+                Box::pin(poll_build(&self.svc(), ticket.clone())).await
+            }
             State::Waiting => self.wake(ticket.clone(), &issue.blocked_by).await,
             State::AwaitingReview if self.has_guidance(ticket)? => {
                 self.take_guidance(ticket.clone())
@@ -154,7 +158,7 @@ impl Scheduler {
         let labels = if ticket.on_pull() {
             svc.forge.pr_labels(&ticket.repo, ticket.number).await?
         } else {
-            svc.source.issue(&ticket.repo, ticket.number).await?.labels
+            svc.issue_of(ticket).await?.labels
         };
         Ok(labels.iter().any(|l| l.eq_ignore_ascii_case(label)))
     }
@@ -391,10 +395,13 @@ pub(super) async fn replies(
     if reviewers.is_empty() {
         return Ok(Vec::new());
     }
+    let Some(number) = ticket.item() else {
+        return Ok(Vec::new());
+    };
     let since = cursor.map_or(start, |c| c.at.as_str());
     let comments = svc
         .items(ticket)
-        .comments_since(&ticket.repo, ticket.number, since)
+        .comments_since(&ticket.repo, number, since)
         .await?;
     let bot = svc.settings.daemon.bot_login.as_deref();
     answers(comments, reviewers, bot, start, cursor)

@@ -21,10 +21,12 @@ pub enum Kind {
     /// A merged pull request of the project's repository, to put on this branch
     /// too. The branch is part of the kind, so that each has a ticket of its own.
     Backport(String),
+    /// A failed CI run of the project's base branch, by the id of the run.
+    Build,
 }
 
 impl Kind {
-    /// How the store names it: `github`, `jira`, `pull_request`,
+    /// How the store names it: `github`, `jira`, `pull_request`, `build`,
     /// `backport:<branch>`, whose case counts as it does in Git, or
     /// `external:owner/name` in lower case, so that the issues of another
     /// `tickets_from` repository are other items.
@@ -35,6 +37,7 @@ impl Kind {
             Self::External(repo) => format!("external:{}", repo.to_lowercase()),
             Self::PullRequest => "pull_request".into(),
             Self::Backport(branch) => format!("backport:{branch}"),
+            Self::Build => "build".into(),
         }
     }
 
@@ -61,6 +64,7 @@ impl TryFrom<String> for Kind {
             "github" => Ok(Self::GitHub),
             "jira" => Ok(Self::Jira),
             "pull_request" => Ok(Self::PullRequest),
+            "build" => Ok(Self::Build),
             _ => match name.split_once(':') {
                 Some(("external", repo)) if !repo.is_empty() => Ok(Self::External(repo.to_owned())),
                 Some(("backport", branch)) if !branch.is_empty() => {

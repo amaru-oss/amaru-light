@@ -98,6 +98,13 @@ impl Graph {
         self.nodes.iter().any(picks)
     }
 
+    /// Whether the workflow retries or reports a failed build. Only such a
+    /// workflow runs on the tickets about one, and only on them.
+    pub fn runs_on_builds(&self) -> bool {
+        let does = |n: &Node| n.kind.action().is_some_and(SystemAction::is_for_builds);
+        self.nodes.iter().any(does)
+    }
+
     /// Whether a step does `work`, and no step does anything but `allowed`.
     fn does_only(&self, work: SystemAction, allowed: &[SystemAction]) -> bool {
         let does = |n: &Node| n.kind.action() == Some(work);
@@ -334,6 +341,13 @@ pub enum SystemAction {
     /// already, or `conflicts` with the branch as it was; and then the `command`
     /// that picks the change and the files in `conflicts`.
     CherryPick,
+    /// Run the failed jobs of a failed build once more and wait for them.
+    /// Outputs `passed`: whether the build, or a newer one of its CI workflow,
+    /// passed.
+    RetryBuild,
+    /// Open an issue about a failed build, with the step's `labels`, and say
+    /// why the step before could not fix it. Outputs `issue`.
+    ReportBuild,
 }
 
 impl SystemAction {
@@ -341,16 +355,22 @@ impl SystemAction {
     pub const fn outputs(self) -> &'static [&'static str] {
         match self {
             Self::Plan => &["level", "plan_needed", "plan"],
-            Self::RunChecks => &["passed"],
+            Self::RunChecks | Self::RetryBuild => &["passed"],
             Self::AwaitReview => &["result"],
             Self::PostReview => &["verdict", "round", "more"],
             Self::CherryPick => &["result", "command", "conflicts"],
+            Self::ReportBuild => &["issue"],
             _ => &[],
         }
     }
 
-    /// Actions that touch the pull request, or start the branch: never on a
-    /// parallel branch of the workflow.
+    /// Actions that only a ticket about a failed build has something for.
+    pub const fn is_for_builds(self) -> bool {
+        matches!(self, Self::RetryBuild | Self::ReportBuild)
+    }
+
+    /// Actions that touch the pull request or the build, or start the branch:
+    /// never on a parallel branch of the workflow.
     pub const fn is_exclusive(self) -> bool {
         matches!(
             self,
@@ -360,6 +380,8 @@ impl SystemAction {
                 | Self::Review
                 | Self::PostReview
                 | Self::CherryPick
+                | Self::RetryBuild
+                | Self::ReportBuild
         )
     }
 }
@@ -379,6 +401,10 @@ pub struct SystemStep {
     /// project's reviewers. Left out then, as `contract` is.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent: String,
+    /// The labels that a report build step puts on its issue. Left out when
+    /// there are none, as `contract` is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
 }
 
 /// The project's own boundaries for an implement step. The objective is the

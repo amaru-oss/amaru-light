@@ -29,7 +29,7 @@ use anyhow::{Context, Result};
 use serde_json::json;
 
 pub use entry::stopped_in;
-pub use human::{ReviewEnd, answer, end_review, resume_run, suspend_for, waits_on_page};
+pub use human::{ReviewEnd, answer, end_retry, end_review, resume_run, suspend_for, waits_on_page};
 pub use older::give_runs;
 pub use publish::{Taken, take_stopped};
 #[cfg(test)]
@@ -69,6 +69,8 @@ const fn mirror(action: SystemAction) -> State {
         }
         SystemAction::AwaitReview => State::AwaitingReview,
         SystemAction::AddressReview => State::AddressingReview,
+        SystemAction::RetryBuild => State::Waiting,
+        SystemAction::ReportBuild => State::Publishing,
     }
 }
 
@@ -103,7 +105,7 @@ fn start_at(
         .with_context(|| format!("{workflow} has no published version {version}"))?
         .graph;
     let of = svc.store.get(ticket)?.context("no such ticket")?;
-    refuse_other_item(&graph, Item::of(of.goal()))?;
+    refuse_other_item(&graph, Item::of(&of))?;
     let picked = at(&graph);
     let first = picked.as_ref().unwrap_or(&graph.start);
     let run = svc.store.together(|| {
@@ -148,7 +150,8 @@ fn start_newest(
 
 /// Refuse a workflow that is not for what the ticket works on. One that reviews
 /// pull requests changes no code, any other would change a branch that is not
-/// Amaru's, and one that backports needs a merged pull request.
+/// Amaru's, one that backports needs a merged pull request, and one for failed
+/// builds a CI run.
 pub fn refuse_other_item(graph: &Graph, item: Item) -> Result<()> {
     let runs_on = Item::run_by(graph);
     if runs_on == item {
@@ -161,8 +164,14 @@ pub fn refuse_other_item(graph: &Graph, item: Item) -> Result<()> {
         (Item::Backport, _) => {
             "the ticket backports a pull request, and this workflow does something else"
         }
+        (Item::BrokenBuild, _) => {
+            "the ticket is about a failed build, and this workflow does not retry or report one"
+        }
         (_, Item::Backport) => {
             "this workflow backports pull requests, and the ticket is not there to backport one"
+        }
+        (_, Item::BrokenBuild) => {
+            "this workflow is for failed builds, and the ticket is not about one"
         }
         _ => "this workflow reviews pull requests, and the ticket is not there to review one",
     }))
@@ -182,6 +191,17 @@ fn waiting_reviews<'a>(
         s.status == StepStatus::Waiting
             && matches!(graph.node(&s.node).map(|n| &n.kind),
                         Some(NodeKind::System(sys)) if sys.action == SystemAction::AwaitReview)
+    })
+}
+
+/// The steps that wait for the second try of a failed build.
+fn waiting_retries<'a>(
+    graph: &'a Graph,
+    steps: &'a [StepRun],
+) -> impl Iterator<Item = &'a StepRun> {
+    steps.iter().filter(|s| {
+        s.status == StepStatus::Waiting
+            && entry::action(graph, &s.node) == Some(SystemAction::RetryBuild)
     })
 }
 
@@ -370,7 +390,7 @@ impl Job<'_> {
         };
         match &node.kind {
             NodeKind::Agent(spec) => Box::pin(self.agent_step(&task, spec)).await,
-            NodeKind::System(s) => Box::pin(self.system_step(&task, s.action)).await,
+            NodeKind::System(s) => Box::pin(self.system_step(&task, s)).await,
             _ => Ok(Exec::Ended(Box::default())),
         }
     }
@@ -551,6 +571,9 @@ impl Job<'_> {
             if self.ticket.state != State::AwaitingReview {
                 self.transition(State::AwaitingReview)?;
             }
+            return Ok(());
+        }
+        if waiting_retries(graph, steps).next().is_some() {
             return Ok(());
         }
         let Some((first, answer)) = human::blocking(&open) else {

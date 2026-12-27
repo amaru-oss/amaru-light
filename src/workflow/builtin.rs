@@ -10,9 +10,17 @@ use super::{
 };
 use serde_json::json;
 
+mod builds;
+pub use builds::{
+    FIX_BUILD, FIX_BUILD_ID, REPORT_AND_FIX_BUILD, REPORT_AND_FIX_BUILD_ID, REPORT_BUILD,
+    REPORT_BUILD_ID, fix_build_graph, report_and_fix_build_graph, report_build_graph,
+};
+
 pub const DEFAULT_ID: &str = "default";
-pub const DEFAULT_NAME: &str = "Default";
-pub const DEFAULT_DESCRIPTION: &str = "Implement the issue, run the checks, open a pull request and follow its review: what Amaru runs for an issue that no label maps to another workflow.";
+const DEFAULT_NAME: &str = "Default";
+const DEFAULT_DESCRIPTION: &str = "Implement the issue, run the checks, open a pull request and follow its review: what Amaru runs for an issue that no label maps to another workflow.";
+/// Its id, name and description.
+pub const DEFAULT: (&str, &str, &str) = (DEFAULT_ID, DEFAULT_NAME, DEFAULT_DESCRIPTION);
 
 fn node(id: &str, name: &str, kind: NodeKind) -> Node {
     Node {
@@ -30,6 +38,7 @@ const fn system(action: SystemAction, max_visits: Option<u32>) -> NodeKind {
         max_visits,
         contract: None,
         agent: String::new(),
+        labels: Vec::new(),
     })
 }
 
@@ -133,8 +142,10 @@ fn edges() -> Vec<Edge> {
 }
 
 pub const ADOPT_ID: &str = "adopt";
-pub const ADOPT_NAME: &str = "Adopt";
-pub const ADOPT_DESCRIPTION: &str = "Take ownership of an existing pull request and shepherd it through checks and review to merge.";
+const ADOPT_NAME: &str = "Adopt";
+const ADOPT_DESCRIPTION: &str = "Take ownership of an existing pull request and shepherd it through checks and review to merge.";
+/// Its id, name and description.
+pub const ADOPT: (&str, &str, &str) = (ADOPT_ID, ADOPT_NAME, ADOPT_DESCRIPTION);
 
 /// Where the designer draws each step of the adopt workflow.
 fn adopt_place(id: &str) -> Position {
@@ -198,9 +209,11 @@ pub fn adopt_graph() -> Graph {
 
 /// Not a slug, so that no workflow a person already named "Analysis" has it.
 pub const ANALYSIS_ID: &str = "builtin_analysis";
-pub const ANALYSIS_NAME: &str = "Analysis";
-pub const ANALYSIS_DESCRIPTION: &str =
+const ANALYSIS_NAME: &str = "Analysis";
+const ANALYSIS_DESCRIPTION: &str =
     "Analyze the issue and post the analysis on it. No code changes and no pull request.";
+/// Its id, name and description.
+pub const ANALYSIS: (&str, &str, &str) = (ANALYSIS_ID, ANALYSIS_NAME, ANALYSIS_DESCRIPTION);
 
 /// The built-in Analysis workflow: one agent turn whose analysis is posted on
 /// the issue, as for an issue claimed for analysis.
@@ -221,8 +234,10 @@ pub fn analysis_graph() -> Graph {
 
 /// Not a slug, for the reason [`ANALYSIS_ID`] is not one.
 pub const REVIEW_ID: &str = "builtin_review";
-pub const REVIEW_NAME: &str = "Review";
-pub const REVIEW_DESCRIPTION: &str = "Review a pull request that someone opened and post the review on it, again after each push up to the project's number of rounds.";
+const REVIEW_NAME: &str = "Review";
+const REVIEW_DESCRIPTION: &str = "Review a pull request that someone opened and post the review on it, again after each push up to the project's number of rounds.";
+/// Its id, name and description.
+pub const REVIEW: (&str, &str, &str) = (REVIEW_ID, REVIEW_NAME, REVIEW_DESCRIPTION);
 
 /// A loop needs a limit. The project's `pr_review.max_rounds` ends this one;
 /// what is left is what `unlimited` comes to.
@@ -291,8 +306,10 @@ fn review_place(id: &str) -> Position {
 
 /// Not a slug, for the reason [`ANALYSIS_ID`] is not one.
 pub const BACKPORT_ID: &str = "builtin_backport";
-pub const BACKPORT_NAME: &str = "Backport";
-pub const BACKPORT_DESCRIPTION: &str = "Cherry-pick a merged pull request onto a maintenance branch, have an agent adapt it when it conflicts, and open a pull request there.";
+const BACKPORT_NAME: &str = "Backport";
+const BACKPORT_DESCRIPTION: &str = "Cherry-pick a merged pull request onto a maintenance branch, have an agent adapt it when it conflicts, and open a pull request there.";
+/// Its id, name and description.
+pub const BACKPORT: (&str, &str, &str) = (BACKPORT_ID, BACKPORT_NAME, BACKPORT_DESCRIPTION);
 
 /// The built-in Backport workflow. A change that applies goes straight to the
 /// checks; one that conflicts first goes to an agent, and to a self review.

@@ -38,7 +38,9 @@ person only at real boundaries, and always reaches an end step.
 3. **System steps.** Use the daemon's own work instead of asking an agent
    to push or open pull requests: `run_checks`, `self_review`, `publish`,
    `await_review`, `address_review`, `analyze` (posts its analysis itself),
-   `post_analysis` (posts what an agent step wrote).
+   `post_analysis` (posts what an agent step wrote). For a failed build of
+   the base branch: `retry_build` (outputs `passed`) and `report_build` (opens
+   an issue, with the step's `labels`).
 4. **Human steps.** `approval` (reject takes `failed`) or `input` (a form
    of `fields`). Add them only where a person must decide.
 5. **Branches.** A `condition` with edges whose `when` predicates or `cel`
@@ -57,11 +59,14 @@ person only at real boundaries, and always reaches an end step.
    publish. Publishing freezes the version; running tickets keep theirs.
 9. **Assign it.** Add it to the project's assignment
    (`PUT /api/projects/workflows`), an ordered list of rows with an `item`
-   (`issue` or `pull_request`), a `label` and the workflow. The first row whose
+   (`issue`, `pull_request` or `broken_build`), a `label` (for a broken build,
+   the name of its GitHub Actions workflow) and the workflow. The first row whose
    label the item has decides; an empty label is any other. Without a row,
-   issues run the built-in Default, and pull requests to review the built-in
-   Review. Only a workflow that does nothing but review
-   (`Graph::only_reviews`) runs on `pull_request`, and it never runs on `issue`.
+   issues run the built-in Default, pull requests to review the built-in
+   Review and broken builds the built-in Fix build. Only a workflow that does
+   nothing but review (`Graph::only_reviews`) runs on `pull_request`, only one
+   that retries or reports a build (`Graph::runs_on_builds`) on
+   `broken_build`, and neither ever runs on `issue`.
 
 ## Architectural constraints
 

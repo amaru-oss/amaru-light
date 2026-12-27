@@ -175,6 +175,11 @@ pub enum Subject {
         number: u64,
         onto: String,
     },
+    /// A failed CI run that no issue reports.
+    Build {
+        run: u64,
+        url: String,
+    },
 }
 
 impl Subject {
@@ -186,6 +191,7 @@ impl Subject {
             Self::Issue(IssueRef::Jira(key)) => key.clone(),
             Self::Issue(IssueRef::External { repo, number }) => format!("{repo}#{number}"),
             Self::Backport { number, onto } => format!("{repo}#{number} (backport to {onto})"),
+            Self::Build { run, .. } => format!("{repo} CI run {run}"),
         }
     }
 
@@ -198,6 +204,20 @@ impl Subject {
             | Self::Backport { number: n, .. } => format!("#{n}"),
             Self::Issue(IssueRef::Jira(key)) => key.clone(),
             Self::Issue(IssueRef::External { repo, number }) => format!("{repo}#{number}"),
+            Self::Build { run, .. } => format!("CI run {run}"),
+        }
+    }
+
+    /// What prompts call the work, before the repository's name: `issue #42`,
+    /// or `failed CI run 1234`.
+    pub fn noun(&self) -> String {
+        match self {
+            Self::Backport { number, onto } => {
+                format!("the backport of pull request #{number} to `{onto}`")
+            }
+            Self::PullRequest(n) => format!("pull request #{n}"),
+            Self::Build { run, .. } => format!("failed CI run {run}"),
+            _ => format!("issue {}", self.short()),
         }
     }
 
@@ -219,17 +239,20 @@ impl Subject {
             Self::Issue(IssueRef::External { repo, number }) => {
                 format!("{web}/{repo}/issues/{number}")
             }
+            Self::Build { url, .. } => url.clone(),
         })
     }
 
     /// How a pull request body links it: [`Subject::short`], as a Markdown
-    /// link for Jira, whose keys GitHub does not link. A backport says to where.
+    /// link for what GitHub does not link by itself: a Jira key or a CI run. A
+    /// backport says to where.
     pub fn markdown(&self, provider: Option<&dyn IssueProvider>) -> String {
         match self {
             Self::Issue(IssueRef::Jira(key)) => provider
                 .and_then(|p| p.page(key))
                 .map_or_else(|| key.clone(), |page| format!("[{key}]({page})")),
             Self::Backport { number, onto } => format!("#{number} to `{onto}`"),
+            Self::Build { url, .. } => format!("[{}]({url})", self.short()),
             _ => self.short(),
         }
     }
@@ -287,11 +310,28 @@ impl Subject {
         match (self, complete) {
             (Self::Issue(IssueRef::External { .. }), _) if tests => "Tests for",
             (Self::Issue(IssueRef::GitHub(_) | IssueRef::External { .. }), true) => "Closes",
-            (Self::Issue(IssueRef::Jira(_)), true) => "Fixes",
+            (Self::Issue(IssueRef::Jira(_)) | Self::Build { .. }, true) => "Fixes",
             (Self::Backport { .. }, _) => "Backport of",
             _ => "Part of",
         }
     }
+}
+
+/// The failed build of a ticket that is about one ([`Kind::Build`]).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BuildData {
+    /// The id and the name of its CI workflow.
+    pub workflow: u64,
+    pub name: String,
+    pub commit: String,
+    /// The page of the CI run.
+    pub url: String,
+    /// The issue that reports it, once the ticket's workflow opened one.
+    #[serde(default)]
+    pub issue: Option<u64>,
+    /// It passed after all, on its second try or in a newer run.
+    #[serde(default)]
+    pub passed: bool,
 }
 
 /// How an adopted pull request is handled.
@@ -425,6 +465,9 @@ pub struct ImplementationData {
     /// supersedes. `pr_number` names the new pull request once it is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supersedes: Option<u64>,
+    /// The failed build, for a ticket about one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<Box<BuildData>>,
 }
 
 /// Where an agent session lives: see `Ticket::session_pin`.
@@ -808,6 +851,16 @@ impl Ticket {
         }
     }
 
+    /// The failed build the ticket is about ([`Kind::Build`]).
+    pub fn build(&self) -> Option<&BuildData> {
+        self.impl_data()?.build.as_deref()
+    }
+
+    /// The failed build the ticket is about, to change.
+    pub fn build_mut(&mut self) -> Option<&mut BuildData> {
+        self.impl_data_mut()?.build.as_deref_mut()
+    }
+
     /// The implementation payload to change, or an error naming the ticket and
     /// its goal. Write paths use this instead of `impl_data_mut()` so a write
     /// meant for an implementation ticket never silently does nothing on
@@ -942,6 +995,24 @@ impl Ticket {
         self.stack_conflict = None;
     }
 
+    /// The number of the issue or pull request that the ticket labels and
+    /// comments on. None for a failed build that no issue reports.
+    pub fn item(&self) -> Option<u64> {
+        match self.kind {
+            Kind::Build => self.build()?.issue,
+            _ => Some(self.number),
+        }
+    }
+
+    /// What the project's assignment goes by: the labels, or the name of the
+    /// CI workflow that failed.
+    pub fn facets(&self) -> Vec<String> {
+        match self.build() {
+            Some(build) => vec![build.name.clone()],
+            None => self.labels.clone(),
+        }
+    }
+
     /// What the ticket works on.
     pub fn subject(&self) -> Subject {
         match &self.kind {
@@ -951,12 +1022,24 @@ impl Ticket {
                 onto: onto.clone(),
             },
             // A Jira issue has a key: without one, the number is a GitHub issue's.
-            _ => Subject::Issue(self.issue().unwrap_or(IssueRef::GitHub(self.number))),
+            _ => self.unreported().unwrap_or_else(|| {
+                Subject::Issue(self.issue().unwrap_or(IssueRef::GitHub(self.number)))
+            }),
         }
     }
 
+    /// The failed build that the ticket works on while no issue reports it.
+    fn unreported(&self) -> Option<Subject> {
+        let build = self.build().filter(|b| b.issue.is_none())?;
+        Some(Subject::Build {
+            run: self.number,
+            url: build.url.clone(),
+        })
+    }
+
     /// The issue the ticket works on. `None` for a pull request or its backport,
-    /// and for a Jira ticket without the key that names its issue.
+    /// for a failed build that no issue reports, and for a Jira ticket without the
+    /// key that names its issue.
     pub fn issue(&self) -> Option<IssueRef> {
         match &self.kind {
             Kind::GitHub => Some(IssueRef::GitHub(self.number)),
@@ -965,6 +1048,7 @@ impl Ticket {
                 repo: repo.clone(),
                 number: self.number,
             }),
+            Kind::Build => self.item().map(IssueRef::GitHub),
             Kind::PullRequest | Kind::Backport(_) => None,
         }
     }

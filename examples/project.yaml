@@ -22,6 +22,7 @@ intake:
   assignee: amaru-bot      # and/or issues assigned to the bot (it needs access to the repo)
   skip_labels: [amaru:hold, needs-human]
   priority_labels: [priority:high, priority:medium]
+  broken_builds: false     # true: work on the GitHub Actions workflows that fail on the base branch; the assigned workflow says how
 
 # A profile. A runtime's name (`claude`) stands for that runtime's plain
 # profile, which is made when it is missing. So for review.reviewer_agent.

@@ -5,7 +5,10 @@ use super::{
     plan::{Outcome, RunStatus, Step, StepStatus},
     validate::Issue,
 };
-use crate::{agents::MAX_NAME, ticket::Goal};
+use crate::{
+    agents::MAX_NAME,
+    ticket::{Goal, Kind, Ticket},
+};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -82,11 +85,15 @@ pub enum Item {
     PullRequest,
     /// A merged pull request to put on another branch.
     Backport,
+    /// A failed build of the base branch. Its rows go by the name of the CI
+    /// workflow instead of a label.
+    BrokenBuild,
 }
 
 impl Item {
-    pub const fn of(goal: Goal) -> Self {
-        match goal {
+    pub fn of(ticket: &Ticket) -> Self {
+        match ticket.goal() {
+            _ if ticket.kind == Kind::Build => Self::BrokenBuild,
             Goal::Review => Self::PullRequest,
             Goal::Backport => Self::Backport,
             Goal::Implement | Goal::Analyze => Self::Issue,
@@ -95,7 +102,9 @@ impl Item {
 
     /// What a workflow runs on.
     pub fn run_by(graph: &Graph) -> Self {
-        if graph.only_reviews() {
+        if graph.runs_on_builds() {
+            Self::BrokenBuild
+        } else if graph.only_reviews() {
             Self::PullRequest
         } else if graph.backports() {
             Self::Backport

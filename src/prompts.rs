@@ -142,7 +142,7 @@ mod tests {
         let prompts = Prompts::default();
         let text = prompts.render(
             "implement",
-            &[("issue", "#7"), ("repo", "me/app"), ("title", "T")],
+            &[("work", "issue #7"), ("repo", "me/app"), ("title", "T")],
         );
         assert!(text.starts_with("You are working on issue #7 of me/app"));
         assert!(text.contains(".amaru/result.json"));

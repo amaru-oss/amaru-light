@@ -12,7 +12,7 @@ use crate::{
     },
     ticket::{Owed, State},
     workflow::{
-        model::SystemAction,
+        model::{SystemAction, SystemStep},
         plan::{Outcome, OutcomeKind, Question},
     },
 };
@@ -49,30 +49,23 @@ const fn takes_guidance(action: SystemAction) -> bool {
             | SystemAction::AwaitReview
             | SystemAction::Review
             | SystemAction::PostReview
+            | SystemAction::RetryBuild
+            | SystemAction::ReportBuild
     )
 }
 
 impl Job<'_> {
-    pub(super) async fn system_step(&mut self, t: &Task<'_>, step: SystemAction) -> Result<Exec> {
+    pub(super) async fn system_step(&mut self, t: &Task<'_>, spec: &SystemStep) -> Result<Exec> {
+        let step = spec.action;
         let action = shown::acting(&self.ticket, step);
-        // A self review or publish step that came back to run remote checks
-        // holds no worker slot. Guidance that came meanwhile stops the job,
-        // and `step_state` then asks for a slot for the turn.
-        let slotless_recheck = self.ticket.recheck.is_due()
-            && self.worker == Some(false)
-            && matches!(action, SystemAction::SelfReview | SystemAction::Publish);
-        if takes_guidance(action) && !slotless_recheck {
+        if takes_guidance(action) && !self.rechecks_without_slot(action) {
             // The step's own work follows whatever the guidance changed.
             Box::pin(self.guide("")).await?;
         }
         match action {
             SystemAction::Plan => Box::pin(self.plan_step()).await,
             SystemAction::Implement => Box::pin(self.implement_step(t)).await,
-            SystemAction::Analyze => {
-                let brief = self.brief(t)?;
-                let summary = Box::pin(self.analyze(&brief.notes)).await?;
-                Ok(reported(summary))
-            }
+            SystemAction::Analyze => Box::pin(self.analyze_step(t)).await,
             SystemAction::RunChecks => Box::pin(self.checks_until_green()).await,
             SystemAction::SelfReview => Box::pin(self.review_step()).await,
             SystemAction::Publish if step == SystemAction::AwaitReview => {
@@ -85,7 +78,16 @@ impl Job<'_> {
             SystemAction::Review => Box::pin(self.pull_review_step(t)).await,
             SystemAction::PostReview => Box::pin(self.post_review_step()).await,
             SystemAction::CherryPick => Box::pin(self.cherry_pick_step()).await,
+            SystemAction::RetryBuild | SystemAction::ReportBuild => {
+                Box::pin(self.build_step(t, spec)).await
+            }
         }
+    }
+
+    async fn analyze_step(&mut self, t: &Task<'_>) -> Result<Exec> {
+        let brief = self.brief(t)?;
+        let summary = Box::pin(self.analyze(&brief.notes)).await?;
+        Ok(reported(summary))
     }
 
     async fn cherry_pick_step(&mut self) -> Result<Exec> {
@@ -98,6 +100,45 @@ impl Job<'_> {
                 ("conflicts", json!(files.join(", "))),
             ]),
         })
+    }
+
+    /// A self review or publish step that came back to run remote checks holds no
+    /// worker slot. Guidance that came meanwhile stops the job, and `step_state`
+    /// then asks for a slot for the turn.
+    fn rechecks_without_slot(&self, action: SystemAction) -> bool {
+        self.ticket.recheck.is_due()
+            && self.worker == Some(false)
+            && matches!(action, SystemAction::SelfReview | SystemAction::Publish)
+    }
+
+    async fn build_step(&mut self, t: &Task<'_>, spec: &SystemStep) -> Result<Exec> {
+        if spec.action == SystemAction::RetryBuild {
+            return self.retry_build_step().await;
+        }
+        self.report_build_step(t, &spec.labels).await
+    }
+
+    /// Give the failed jobs another try. The run waits for them; a poll ends the
+    /// wait (`build::poll`).
+    async fn retry_build_step(&mut self) -> Result<Exec> {
+        if let Some(passed) = self.retry_build().await? {
+            return Ok(ended(&[("passed", json!(passed))]));
+        }
+        self.ticket.reason = Some("the second try of the failed jobs".into());
+        self.save()?;
+        Ok(Exec::Wait)
+    }
+
+    async fn report_build_step(&mut self, t: &Task<'_>, labels: &[String]) -> Result<Exec> {
+        let steps = self.svc.store.steps(t.run.id)?;
+        let this = steps.iter().find(|s| s.id == t.step.id);
+        let before = this.and_then(|s| steps.iter().find(|b| Some(b.id) == s.from_step));
+        let stopped = before
+            .and_then(|s| s.outcome.as_ref())
+            .filter(|o| o.kind != OutcomeKind::Completed);
+        let why = stopped.map(|o| o.error.as_deref().unwrap_or(&o.summary));
+        let issue = self.report_build(why, labels).await?;
+        Ok(ended(&[("issue", json!(issue))]))
     }
 
     async fn pull_review_step(&mut self, t: &Task<'_>) -> Result<Exec> {

@@ -45,6 +45,8 @@ struct Setup {
     check: &'static str,
     /// More of the project file; `{jira}` stands for simhub's Jira URL.
     project: &'static str,
+    /// More of the project's `intake`, after its label.
+    intake: &'static str,
     /// The daemon file's `guard` settings.
     guard: &'static str,
     /// The policy: `key: value` pairs.
@@ -72,6 +74,7 @@ const DEFAULT: Setup = Setup {
     driver: "claude",
     check: "test -f feature.txt",
     project: "",
+    intake: "",
     guard: "{}",
     policy: "poll_interval: 1s, bot_login: bot, guard_enabled: false",
     declared: false,
@@ -386,8 +389,9 @@ fn write_files(root: &Path, port: u16, setup: &Setup, hub: &Simhub) {
         format!("fork: {}\n", setup.fork)
     };
     let project = format!(
-        "repo: me/app\n{fork}agent: {driver}\nintake: {{labels: [amaru]}}\n\
+        "repo: me/app\n{fork}agent: {driver}\nintake: {{labels: [amaru]{}}}\n\
          review: {{reviewers: [me, \"coderabbitai[bot]\"], resolve_threads: {}, self: {}}}\nchecks:\n  - {{name: check, run: \"{}\"}}\n{}",
+        setup.intake,
         setup.resolve_threads,
         setup.review_self,
         setup.check.replace("{root}", &root.display().to_string()),
@@ -2916,6 +2920,88 @@ async fn runs_failed_ci_jobs_again_before_the_agent_looks_at_them() {
     assert!(prompt.contains("test failure"), "{prompt}");
     let attempts = [download, test].map(|run| world.hub.run_attempt("me/app", run));
     assert_eq!(attempts, [Some(2), Some(2)], "each once");
+    check_invariants(&world);
+}
+
+const WATCHING: Setup = Setup {
+    intake: ", broken_builds: true",
+    ..DEFAULT
+};
+
+const BROKEN: &str = "2026-12-27T07:19:07.0568059Z error: unused import\n\
+                      2026-12-27T07:19:07.0682092Z ##[error]Process completed with exit code 2.\n";
+
+/// The issues of me/app the bot opened, by number.
+fn issues_of_the_bot(world: &World) -> Vec<u64> {
+    let items = (1..20).filter_map(|n| world.hub.item("me/app", n));
+    items
+        .filter(|i| i.pr.is_none() && i.user == "bot")
+        .map(|i| i.number)
+        .collect()
+}
+
+/// A build of main that fails: its failed jobs run again, and when they pass
+/// nothing comes of it. When they fail too, the bot opens a pull request, and no
+/// issue. The ticket waits through a restart of the daemon.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn fixes_a_build_of_main_that_fails_twice() {
+    let mut world = World::new(&WATCHING).await;
+    world.hub.grant("me/app", "bot").unwrap();
+    world.start();
+    let build = || world.hub.build("me/app", "Nightly", "failure", BROKEN);
+    let hiccup = build().unwrap();
+    started_again(&world, hiccup).await;
+    world.hub.end_build("me/app", hiccup, "success").unwrap();
+    world.wait_for(hiccup, "DONE").await;
+    assert!(world.turns().is_empty(), "no agent was needed");
+
+    let broken = build().unwrap();
+    started_again(&world, broken).await;
+    world.wait_for(broken, "WAITING").await;
+    world.kill().await;
+    world.hub.end_build("me/app", broken, "failure").unwrap();
+    world.start();
+    let ticket = world.wait_for(broken, "AWAITING_REVIEW").await;
+    let prompt = world.turns()[0]["prompt"].to_string();
+    assert!(prompt.contains("error: unused import"), "{prompt}");
+
+    let pr = ticket["pr_number"].as_u64().unwrap();
+    let body = world.hub.item("me/app", pr).unwrap().body;
+    assert!(body.contains(&format!("Fixes [CI run {broken}]")), "{body}");
+    world.hub.merge("me/app", pr).await.unwrap();
+    world.wait_for(broken, "DONE").await;
+    assert!(issues_of_the_bot(&world).is_empty());
+    check_invariants(&world);
+}
+
+/// Without write access nothing runs again. What the agent cannot fix becomes an
+/// issue that says why, and closes when the build passes.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn reports_a_build_that_it_cannot_fix() {
+    let mut world = World::new(&WATCHING).await;
+    let report = json!({ "status": "blocked", "summary": "The runner has no GPU",
+        "blocker": { "kind": "access", "detail": "Label a node with gpu=true" } });
+    world.scenario(&json!({ "turns": [
+        { "when": "implement", "result": report },
+        { "when": "challenge", "result": report },
+    ] }));
+    world.start();
+    let run = world.hub.build("me/app", "Nightly", "failure", BROKEN);
+    let run = run.unwrap();
+    world.wait_for(run, "DONE").await;
+    assert_eq!(world.hub.run_attempt("me/app", run), Some(1));
+    let number = issues_of_the_bot(&world)[0];
+    let issue = world.hub.item("me/app", number).unwrap();
+    assert_eq!(issue.title, "The Nightly workflow fails on main");
+    assert!(issue.body.contains("error: unused import"));
+    assert!(issue.body.contains("gpu=true"), "{}", issue.body);
+
+    world.hub.build("me/app", "Nightly", "success", "").unwrap();
+    let closed = |w: &World| !w.hub.item("me/app", number).unwrap().open;
+    world.until("the issue closes", closed).await;
+    assert_eq!(issues_of_the_bot(&world), [number], "one issue");
     check_invariants(&world);
 }
 

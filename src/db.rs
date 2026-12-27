@@ -22,7 +22,7 @@ mod notifications;
 mod page;
 mod workflows;
 
-pub use config::{Adopted, SecretInfo, SetupState, UsageLimit};
+pub use config::{Adopted, BrokenBuild, BrokenBuilds, SecretInfo, SetupState, UsageLimit};
 pub use costs::{
     CostBreakdown, CostSummary, ProfileBreakdown, RecordCost, SessionCost, SessionTotals,
 };
@@ -199,6 +199,18 @@ pub struct NewIssue<'a> {
     pub issue: &'a crate::forge::Issue,
     pub goal: Goal,
     pub origin: Origin,
+}
+
+/// A failed build of the base branch ([`Store::claim_build`]).
+#[derive(Clone, Debug)]
+pub struct NewBuild {
+    pub repo: String,
+    /// The CI run that failed.
+    pub run: u64,
+    pub title: String,
+    /// What failed, with the logs.
+    pub body: String,
+    pub build: crate::ticket::BuildData,
 }
 
 /// A pull request to review ([`Store::claim_review`]).
@@ -677,6 +689,17 @@ impl Store {
             ticket.set_analyze();
         }
         let claimed = serde_json::json!({ "origin": new.origin, "goal": new.goal.as_str() });
+        Ok(self.insert(&mut ticket, &claimed)?.then_some(ticket))
+    }
+
+    /// Queue a failed build, unless an unfinished ticket for its run exists.
+    pub fn claim_build(&self, new: NewBuild) -> Result<Option<Ticket>> {
+        let origin = Origin::Autonomous;
+        let mut ticket = Ticket::new(0, new.repo, new.run, new.title, origin);
+        ticket.kind = Kind::Build;
+        ticket.body = new.body;
+        ticket.impl_data_mut_or_err()?.build = Some(Box::new(new.build));
+        let claimed = serde_json::json!({ "origin": origin, "run": new.run });
         Ok(self.insert(&mut ticket, &claimed)?.then_some(ticket))
     }
 
