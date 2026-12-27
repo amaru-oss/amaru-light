@@ -222,9 +222,10 @@ pub struct Intervention {
 
 impl Intervention {
     /// Why the run waits for a person: the ticket's reason when it is blocked
-    /// for this request, which the issue comment says. In the indicative: the
-    /// prompt guard reads that comment, and takes an instruction for an
-    /// injection (`block_comment` in `src/lifecycle/mod.rs`).
+    /// for this request, which Amaru's comment says. In the indicative: the
+    /// prompt guard reads that comment on a pull request, and takes an
+    /// instruction for an injection (`block_comment` in
+    /// `src/lifecycle/mod.rs`).
     pub fn reason(&self) -> String {
         let text = |key: &str| {
             self.request[key]

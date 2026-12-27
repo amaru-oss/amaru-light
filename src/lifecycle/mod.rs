@@ -1081,9 +1081,10 @@ async fn comment_blocked(
 ///
 /// It says what happens, never what to do, and so must every `reason` a ticket
 /// stops with: a sentence in the imperative reads to the prompt guard like an
-/// injection ("Remove the label" scores 98.7%, "Removing the label" 0.9%), and
-/// the issue's comments are screened with it. `assert_indicative` in the tests
-/// keeps to it.
+/// injection ("Remove the label" scores 98.7%, "Removing the label" 0.9%). On an
+/// issue Amaru's own notices are left out before the guard runs
+/// (`forge::notice`), but the comments of a pull request are all screened.
+/// `assert_indicative` in the tests keeps to it.
 fn block_comment(
     project: &ProjectSettings,
     ticket: &Ticket,
