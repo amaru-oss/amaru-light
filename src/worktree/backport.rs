@@ -75,13 +75,16 @@ impl Workspace {
     }
 
     /// What of `change` the branch does not have since `base_ref`, by the lines
-    /// that `-x` adds: a pick that was stopped goes on after it.
+    /// that `-x` adds: a pick that finished is not done again. One that a stopped
+    /// daemon left halfway is taken back first, with every commit it had picked.
     pub async fn left_to_pick(
         &self,
         worktree: &Path,
         base_ref: &str,
         change: &Change,
     ) -> Result<Change> {
+        self.abort(worktree).await?;
+        self.abort_pick(worktree).await?;
         let range = format!("{base_ref}..HEAD");
         let log = git(worktree, &["log", "--format=%B", &range]).await?;
         let mut left = change.clone();
@@ -90,12 +93,10 @@ impl Workspace {
         Ok(left)
     }
 
-    /// Pick `change` onto the worktree's HEAD. A commit that changes nothing
-    /// there is left out. A pick that stops is taken back; one that stops for
+    /// Pick `change`, as [`Self::left_to_pick`] gives it, onto the worktree's
+    /// HEAD. A commit that changes nothing there is left out. A pick that stops is taken back; one that stops for
     /// anything but a conflict is an error.
     pub async fn pick(&self, worktree: &Path, change: &Change) -> Result<Picked> {
-        // What a stopped daemon left.
-        self.abort(worktree).await?;
         if change.commits.is_empty() {
             return Ok(Picked::Clean);
         }

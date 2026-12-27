@@ -1,4 +1,4 @@
-You are assessing a change for review: judging how much review effort the change on branch `{{branch}}` for {{issue}} of {{repo}} is worth. You do not review the change here, and you do not change any files.
+You are assessing a change for review: judging how much review effort the change on branch `{{branch}}` for {{work}} of {{repo}} is worth. You do not review the change here, and you do not change any files.
 
 Amaru's deterministic rules already looked at the diff and could not place it clearly: it needs your judgement on how carefully a reviewer should read it.
 

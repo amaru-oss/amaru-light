@@ -168,6 +168,27 @@ impl Job<'_> {
         self.context_diff(&dir, "branch-differences.md", (&title, limit), differs)
     }
 
+    /// Give a backport its context before the job's first agent turn, whichever
+    /// that is: after a clean pick no agent step came before it, so nothing has
+    /// written the files or screened the title and body yet.
+    pub(super) async fn know_the_source(&mut self) -> Result<()> {
+        if self.ticket.backport_to().is_none() || !self.context_files.is_empty() {
+            return Ok(());
+        }
+        Box::pin(self.prepare_agent_input()).await
+    }
+
+    /// What the reviewer of a backport compares it with. Empty for other tickets.
+    pub(super) fn compared_with(&self) -> String {
+        let Some(onto) = self.ticket.backport_to() else {
+            return String::new();
+        };
+        format!(
+            "\n\nThe change is a backport: {} is merged already, and the branch must make the same change on `{onto}`, adapted only where that branch differs. `.amaru/context/source-diff.md` has the change as it merged, and `.amaru/context/branch-differences.md` how the branches differ in the files it touches, when they do. Report what the backport lost, added or adapted wrongly, not what you would have done differently in the merged change.",
+            self.issue_name()
+        )
+    }
+
     fn write_source_pull(&mut self, dir: &Path, change: &Change) -> Result<()> {
         let t = &self.ticket;
         let about = format!(

@@ -1,4 +1,4 @@
-Continue your work on issue {{issue}} of {{repo}}: {{title}}
+Continue your work on {{work}} of {{repo}}: {{title}}
 
 You stopped earlier because: {{reason}}
 

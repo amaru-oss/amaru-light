@@ -1,4 +1,4 @@
-You are a second engineer, called in on {{issue}} of {{repo}}: {{title}}
+You are a second engineer, called in on {{work}} of {{repo}}: {{title}}
 
 The engineer who owns it works on branch `{{branch}}`, in this worktree. They tried {{rounds}} times to make the project check `{{check}}` pass, and it still fails:
 
