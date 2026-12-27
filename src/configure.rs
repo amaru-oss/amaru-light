@@ -443,12 +443,13 @@ const MIN_POLL: Duration = Duration::from_secs(10);
 /// Change the stored policy: keys that `changes` does not name stay as they are,
 /// and `null` gives one its default again (`Policy::with`).
 pub fn save_policy(svc: &Services, changes: Map<String, Value>) -> Result<()> {
-    // One that was stored before, as from the daemon file, may be shorter.
-    let polls = changes.contains_key("poll_interval");
     // Together, so that another change made meanwhile is not lost.
     svc.store.together(|| {
-        let policy = svc.store.policy()?.with(changes)?;
+        let before = svc.store.policy()?;
+        let policy = before.with(changes)?;
         policy.validate()?;
+        // One that was stored before, as from the daemon file, may be shorter.
+        let polls = policy.poll_interval != before.poll_interval;
         if polls && policy.poll_interval.is_some_and(|i| i.0 < MIN_POLL) {
             bail!("poll_interval must be at least 10s");
         }

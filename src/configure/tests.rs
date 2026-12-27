@@ -235,7 +235,8 @@ async fn the_policy_applies_after_a_reload_and_does_not_poll_too_often() {
         ..Policy::default()
     };
     svc.store.save_policy(&short).unwrap();
-    save(json!({ "max_parallel": 1 })).unwrap();
+    save(json!({ "max_parallel": 1, "poll_interval": "5s" })).unwrap();
+    assert!(save(json!({ "poll_interval": "6s" })).is_err());
     let daemon = &live.reload().unwrap().settings.daemon;
     assert_eq!(daemon.max_parallel, 1);
     assert_eq!(daemon.poll_interval, Span::secs(5));

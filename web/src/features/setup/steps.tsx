@@ -331,12 +331,12 @@ function policyForm(view: PolicyView): PolicyForm {
 export function PolicyStep({ nav }: { nav: Nav }) {
   const view = useQuery(policyQuery).data
   const save = useSavePolicy()
-  const [form, setForm] = useState<PolicyForm | null>(null)
+  const [edits, setEdits] = useState<Partial<PolicyForm>>({})
   if (!view) return <Skeleton className="h-48" />
-  const value = form ?? policyForm(view)
-  const set = (next: Partial<PolicyForm>) => setForm({ ...value, ...next })
+  const value = { ...policyForm(view), ...edits }
+  const set = (next: Partial<PolicyForm>) => setEdits({ ...edits, ...next })
   const submit = () =>
-    save.mutate(value, {
+    save.mutate(edits, {
       onSuccess: () => nav.next(),
       onError: (e) => toast.error('Could not save the policy', errorText(e)),
     })
