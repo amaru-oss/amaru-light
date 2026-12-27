@@ -1,7 +1,7 @@
 //! Notices of review bots: automated comments that say something about the
 //! review, and hold no review.
 
-use crate::forge::{Feedback, FeedbackKind};
+use crate::forge::{Feedback, FeedbackKind, IssueComment};
 
 /// What marks a known notice, and what it says. A marker is one of the hidden
 /// HTML comments the bot starts its text with.
@@ -25,10 +25,16 @@ const NOTICES: [(&str, &str); 3] = [
 /// the code.
 pub(super) fn of(item: &Feedback) -> Option<&'static str> {
     let general = matches!(item.kind, FeedbackKind::Review | FeedbackKind::Comment);
-    if !general || !item.author_is_bot {
-        return None;
-    }
-    hidden_start(&item.body).iter().find_map(|hidden| {
+    says(&item.body).filter(|_| general && item.author_is_bot)
+}
+
+/// Whether a comment on an issue or a pull request is a notice, as [`of`] tells.
+pub fn is_bot_notice(comment: &IssueComment) -> bool {
+    comment.author_is_bot && says(&comment.body).is_some()
+}
+
+fn says(body: &str) -> Option<&'static str> {
+    hidden_start(body).iter().find_map(|hidden| {
         let known = NOTICES.iter().find(|(marker, _)| hidden == marker);
         known.map(|(_, says)| *says)
     })

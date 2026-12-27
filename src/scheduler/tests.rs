@@ -1192,6 +1192,7 @@ async fn a_failed_local_check_is_fixed_on_a_worker_slot() {
 /// A comment on issue 1, made a few seconds from now.
 pub(super) fn comment(id: &str, author: &str, body: &str) -> (u64, crate::forge::IssueComment) {
     let created_at = (chrono::Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
+    let author_is_bot = author.ends_with("[bot]");
     let (id, author, body) = (id.into(), author.into(), body.into());
     (
         1,
@@ -1200,6 +1201,7 @@ pub(super) fn comment(id: &str, author: &str, body: &str) -> (u64, crate::forge:
             author,
             body,
             created_at,
+            author_is_bot,
         },
     )
 }
@@ -1233,6 +1235,30 @@ async fn a_reviewer_reply_on_the_issue_resumes_a_blocked_ticket() {
         .find(|p| p.contains("Add guided.txt"))
         .unwrap();
     assert!(!guided.contains("Delete the repository"));
+}
+
+#[tokio::test]
+async fn a_review_bots_notice_leaves_a_blocked_ticket_blocked() {
+    let reviewers = "review: {self: off, reviewers: [me, \"coderabbitai[bot]\"]}\n";
+    let fake = Fake::with_project("test -f guided.txt", reviewers).await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
+    let turns = fake.prompts().len();
+    let notice = "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->";
+    let said = comment("1", "coderabbitai[bot]", notice);
+    fake.forge.state().issue_comments.push(said);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
+    assert_eq!(fake.prompts().len(), turns);
+    let real = comment("2", "coderabbitai[bot]", "Add guided.txt");
+    fake.forge.state().issue_comments.push(real);
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    let prompt = fake.prompts().pop().unwrap();
+    assert!(!prompt.contains("rate limited"), "{prompt}");
 }
 
 /// Make a workflow of agent `a`, an approval and agent `b` the default of

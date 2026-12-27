@@ -2834,6 +2834,42 @@ async fn a_bots_notice_starts_no_round() {
     check_invariants(&world);
 }
 
+/// The same notice on the issue of a blocked ticket is no answer to it; what
+/// the bot writes next is.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_bots_notice_resumes_no_blocked_ticket() {
+    let setup = Setup {
+        check: "test -f fixed.txt",
+        project: "max_fix_rounds: 0\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let fix = json!({ "when": "guidance", "files": { "fixed.txt": "fixed\n" } });
+    world.scenario(&json!({ "turns": [fix] }));
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.start();
+    world.wait_for(number, "BLOCKED").await;
+    let marker = "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->";
+    let say = |text: &str| {
+        let hub = &world.hub;
+        hub.add_comment("me/app", number, "coderabbitai[bot]", text)
+    };
+    say(marker).unwrap();
+    // Longer than a few polls.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    world.wait_for(number, "BLOCKED").await;
+    assert_eq!(kinds(&world), ["implement"]);
+
+    say("Add fixed.txt").unwrap();
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
+    assert!(prompt.contains("Add fixed.txt"), "{prompt}");
+    assert!(!prompt.contains(marker), "{prompt}");
+    check_invariants(&world);
+}
+
 /// `me` requests changes and comments on a line; a stranger comments too.
 /// Gives back the ids of the review and the line comment.
 fn review(world: &World, pr: u64) -> (u64, u64) {
