@@ -74,10 +74,8 @@ async fn follow(svc: &Services, project: &ProjectSettings, build: Build) -> Resu
     if build.id < known.covered {
         return Ok(());
     }
-    let ticket = match known.ticket {
-        Some(id) => svc.store.get(id)?,
-        None => None,
-    };
+    let ticket = known.ticket.map(|id| svc.store.get(id)).transpose()?;
+    let ticket = ticket.flatten();
     let last = last(svc, ticket.as_ref()).await?;
     match (last, build.result) {
         // It may be the build of the merge that is about to close the issue.
@@ -88,7 +86,11 @@ async fn follow(svc: &Services, project: &ProjectSettings, build: Build) -> Resu
                 close_report(svc, &ticket, &build).await?;
             }
         }
-        (_, BuildResult::Passed) => known.ticket = None,
+        (_, BuildResult::Passed) => {
+            known.ticket = None;
+            // The runs before it are fixed. It can still fail when started again.
+            known.covered = known.covered.max(build.id.saturating_sub(1));
+        }
         (Last::Settled, BuildResult::Failed) if build.id > known.covered && is_recent(&build) => {
             return claim_one(svc, project, build).await;
         }

@@ -519,12 +519,14 @@ fn without_code(text: &str) -> String {
     kept
 }
 
-/// The three or more marks a code fence starts with, if `line` is one.
+/// The three or more marks a code fence starts with, if `line` is one. Backticks
+/// with another one after them on the line are inline code.
 fn fence_of(line: &str) -> Option<&str> {
     let line = line.trim_start();
     let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let end = line.find(|c| c != mark).unwrap_or(line.len());
-    (end >= 3).then(|| &line[..end])
+    let inline = mark == '`' && line[end..].contains('`');
+    (end >= 3 && !inline).then(|| &line[..end])
 }
 
 fn extract_refs(text: &str, own: u64, found: &mut Vec<u64>) {
@@ -563,6 +565,8 @@ mod tests {
     fn a_code_block_references_nothing() {
         let body = "See #1.\n````text\n#2 ERROR\n```\n#3 RUN\n````\nand #4\n~~~\n#5";
         assert_eq!(find_references(body, &[], 9), [1, 4]);
+        let inline = "```cargo test``` fails, see #1\nand #2";
+        assert_eq!(find_references(inline, &[], 9), [1, 2]);
     }
 
     #[test]
