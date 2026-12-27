@@ -28,6 +28,10 @@ struct SettingsFile {
 /// not in the file, as it can hold a password.
 pub const DATABASE_URL_ENV: &str = "AMARU_RUNTIME_DATABASE_URL";
 
+/// The environment variable that puts the key of the secrets in another file
+/// than `secret.key` in the state folder.
+pub const KEY_FILE_ENV: &str = "AMARU_RUNTIME_KEY_FILE";
+
 /// Where the records are kept.
 #[derive(Clone, Debug)]
 pub enum Database {
@@ -112,6 +116,9 @@ pub struct Settings {
     pub listen: SocketAddr,
     pub database: Database,
     pub engine: Engine,
+    /// The file with the key of the secrets, always absolute. It is not in the
+    /// database, so that a copy of the database gives no secret away.
+    pub key_file: PathBuf,
 }
 
 impl Settings {
@@ -133,10 +140,16 @@ impl Settings {
             Some(dir) => folder.join(dir),
             None => default_state_dir(|name| env::var_os(name).map(PathBuf::from))?,
         };
+        // A child process gets another working directory, where a relative
+        // path would name another folder.
+        let state_dir = absolute(state_dir)?;
+        let key_file = env::var_os(KEY_FILE_ENV).filter(|path| !path.is_empty());
         Ok(Self {
-            // A child process gets another working directory, where a
-            // relative path would name another folder.
-            state_dir: absolute(state_dir)?,
+            key_file: match key_file {
+                Some(path) => absolute(path)?,
+                None => state_dir.join("secret.key"),
+            },
+            state_dir,
             listen: file
                 .listen
                 .unwrap_or_else(|| (Ipv4Addr::LOCALHOST, PORT).into()),

@@ -11,12 +11,14 @@ anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+# Seals the secrets. Already in the tree through sqlx.
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 # Its SQLite library has to be the one that rusqlite of the daemon links
 # (Cargo allows one), so both move together: see .github/dependabot.yml.
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "migrate", "macros", "tls-rustls-ring-webpki"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "migrate", "macros", "chrono", "tls-rustls-ring-webpki"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 
 [dev-dependencies]

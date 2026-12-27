@@ -9,7 +9,7 @@ use crate::{
     domain::{Health, Phase},
     scheduler::Tasks,
     settings::{Database as Chosen, Settings},
-    store::{Database, StateFolder},
+    store::{Database, Secrets, StateFolder},
 };
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -34,7 +34,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
     // ends the start. A stop does not wait for it: giving up is safe, as each
     // migration runs in a transaction.
     let database = tokio::select! {
-        opened = open(settings, &folder) => opened?,
+        opened = start_store(settings, &folder) => opened?,
         signal = signals.next() => {
             log::write(Level::Info, "stopping", &[("signal", signal.into())]);
             log::write(Level::Info, "stopped", &[]);
@@ -46,6 +46,32 @@ pub async fn run(settings: &Settings) -> Result<()> {
     result?;
     log::write(Level::Info, "stopped", &[]);
     Ok(())
+}
+
+/// Open what the store has, also the secrets: a missing key ends the start.
+async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<Database> {
+    let database = open(settings, folder).await?;
+    Secrets::open(&database, &settings.key_file).await?;
+    Ok(database)
+}
+
+/// Seal every secret with a new key. The state folder has to be free.
+pub async fn change_key(settings: &Settings) -> Result<()> {
+    let folder = StateFolder::open(&settings.state_dir)?;
+    let database = open(settings, &folder).await?;
+    let secrets = Secrets::open(&database, &settings.key_file).await?;
+    let changed = secrets.change_key().await;
+    database.close().await;
+    changed.map(|_| log::write(Level::Info, "key_changed", &[]))
+}
+
+/// Delete every secret, for when their key is lost.
+pub async fn forget_secrets(settings: &Settings) -> Result<()> {
+    let folder = StateFolder::open(&settings.state_dir)?;
+    let database = open(settings, &folder).await?;
+    let deleted = Secrets::forget_all(&database).await;
+    database.close().await;
+    deleted.map(|n| log::write(Level::Info, "secrets_deleted", &[("count", n.into())]))
 }
 
 /// Open the database, and say which one when that fails.

@@ -5,7 +5,8 @@ use amaru_runtime::{
     compose,
     settings::Settings,
 };
-use clap::Parser;
+use anyhow::Result;
+use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
 /// Amaru Runtime. A preview: it reports its health and does no work yet.
@@ -15,13 +16,44 @@ struct Cli {
     /// The settings file; without one, the defaults
     #[arg(short, long, env = "AMARU_RUNTIME_CONFIG")]
     config: Option<PathBuf>,
+    /// Without a command, Runtime starts
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Look after the stored secrets, while Runtime is stopped
+    #[command(subcommand)]
+    Secrets(SecretsCommand),
+}
+
+#[derive(Subcommand)]
+enum SecretsCommand {
+    /// Seal every secret with a new key, and delete the old key
+    ChangeKey,
+    /// Delete every secret, for when the key file is lost
+    ForgetAll {
+        /// Yes, delete them: there is no way back
+        #[arg(long, required = true)]
+        yes: bool,
+    },
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    let settings = Settings::load(cli.config.as_deref())?;
+    match cli.command {
+        None => compose::run(&settings).await,
+        Some(Command::Secrets(SecretsCommand::ChangeKey)) => compose::change_key(&settings).await,
+        Some(Command::Secrets(SecretsCommand::ForgetAll { .. })) => {
+            compose::forget_secrets(&settings).await
+        }
+    }
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let run = async { compose::run(&Settings::load(cli.config.as_deref())?).await };
-    match run.await {
+    match run(Cli::parse()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log::write(
