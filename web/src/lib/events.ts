@@ -1,7 +1,8 @@
 // How each kind of ticket event reads on the timeline. Pure data; the
 // Timeline component draws it.
 
-import type { TicketEvent } from './api/types'
+import type { EffortSource, TicketEvent } from './api/types'
+import { effortSourceLabel } from './effort'
 import { size } from './format'
 import { DECISION, limitMessage, limitText, stateLabel } from './tickets'
 
@@ -423,6 +424,60 @@ export function describe(e: TicketEvent, zone: string): EventView {
       )
     case 'TURN_RESUMED_AFTER_RESTART':
       return v('quiet', 'A restart cut the last agent turn off; resuming its session')
+    case 'EFFORT_ASSESSED': {
+      const level = str(p.level)
+      const source = effortSourceLabel(str(p.source) as EffortSource)
+      const reasons = Array.isArray(p.reasons) ? p.reasons.map(str).filter(Boolean) : []
+      const phase = str(p.phase)
+      // A person sets the effort from the claim or from the page (`endpoint`);
+      // triage assesses it; the review phase reports its own read of the change.
+      const verb =
+        phase === 'claim' || phase === 'endpoint'
+          ? 'set'
+          : phase === 'review'
+            ? 'for review'
+            : 'assessed'
+      const plan =
+        p.plan_needed === true ? ', plan needed' : p.plan_needed === false ? ', no plan' : ''
+      const failed = p.triage_failed
+        ? p.source === 'user'
+          ? ' · triage failed, keeping the level a person set'
+          : ' · triage failed, using the default'
+        : ''
+      const ceiling = p.ceiling_applied ? ' · clamped to the ceiling' : ''
+      const skipped = phase === 'review' && p.skipped ? ' · review skipped as trivial' : ''
+      return v(
+        'state',
+        `Effort ${verb}: ${level} (from ${source})${plan}${failed}${ceiling}${skipped}`,
+        {
+          detail: reasons.length ? reasons.join('\n') : undefined,
+        },
+      )
+    }
+    case 'EFFORT_ESCALATED':
+      return v('state', `Effort raised from ${str(p.from)} to ${str(p.to)}: ${str(p.signal)}`, {
+        detail: str(p.reason) || undefined,
+      })
+    case 'PLAN_NEEDS_INPUT': {
+      const questions = Array.isArray(p.questions) ? p.questions.map(str).filter(Boolean) : []
+      return v('bad', 'The planner needs you to answer before it can plan', {
+        detail: questions.length ? questions.join('\n') : undefined,
+      })
+    }
+    case 'PLAN_WRITTEN':
+      return v('state', 'Wrote the plan', {
+        detail: str(p.summary) || undefined,
+        markdownDetail: true,
+      })
+    case 'HANDOVER': {
+      const to = str(p.to)
+      // The plan phase gets a sentence; a custom graph step names its target.
+      const text =
+        to === '' || to === 'plan'
+          ? 'Handed back to planning: the change needs design the plan did not foresee'
+          : `Handed over to ${to}`
+      return v('state', text, { detail: str(p.reason) || undefined })
+    }
     case 'SESSION_LOST':
       return v('quiet', 'The agent session could not be resumed; started a new one')
     case 'LABEL_SKIPPED':

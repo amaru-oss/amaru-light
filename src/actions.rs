@@ -655,7 +655,8 @@ fn claim_with_choices(
             let details = serde_json::json!({ "agent": agent });
             svc.store.event(ticket.id, "AGENT_CHOSEN", &details)?;
         }
-        set_user_effort(svc, &mut ticket, "claim", opts.effort, opts.plan)?;
+        // claim's `--plan`/`--no-plan` only ever sets; it never clears.
+        set_user_effort(svc, &mut ticket, "claim", opts.effort, opts.plan.map(Some))?;
         if let Some((workflow, version)) = opts.workflow {
             start_run(svc, ticket.id, workflow, version)?;
         }
@@ -671,7 +672,7 @@ fn set_user_effort(
     ticket: &mut Ticket,
     phase: &str,
     effort: Option<Level>,
-    plan: Option<bool>,
+    plan: Option<Option<bool>>,
 ) -> Result<()> {
     if effort.is_none() && plan.is_none() {
         return Ok(());
@@ -680,13 +681,18 @@ fn set_user_effort(
         .settings
         .project(&ticket.repo)
         .with_context(|| format!("{} is not a configured project", ticket.repo))?;
-    let plan_needed = plan.or_else(|| ticket.effort.as_ref().and_then(|e| e.plan_needed));
+    // Given: set or clear it. Absent: keep what the ticket had.
+    let plan_needed = plan.unwrap_or_else(|| ticket.effort.as_ref().and_then(|e| e.plan_needed));
     let level = effort.unwrap_or_else(|| ticket.effort_level(project));
     let effort = Effort {
         level,
         plan_needed,
         source: EffortSource::User,
-        reasons: vec![format!("set from the {phase}")],
+        reasons: vec![match phase {
+            "endpoint" => "set on the page".to_string(),
+            "claim" => "set at the claim".to_string(),
+            other => format!("set from the {other}"),
+        }],
         escalations: Vec::new(),
         review: None,
     };
@@ -715,7 +721,7 @@ pub fn set_effort(
     svc: &Services,
     id: i64,
     level: Option<Level>,
-    plan: Option<bool>,
+    plan: Option<Option<bool>>,
 ) -> Result<Ticket> {
     let mut ticket = svc.store.get(id)?.context("no such ticket")?;
     if !before_implementation(ticket.state) {

@@ -1,21 +1,11 @@
 import { AgentSelect } from '@/features/agent-select'
 import { Field } from '@/features/agents/field'
-import type {
-  AgentOption,
-  EffortLevel,
-  EffortPhase,
-  EffortSettings,
-  PlanMode,
-} from '@/lib/api/types'
+import type { AgentOption, EffortPhase, EffortSettings, PlanMode } from '@/lib/api/types'
+import { levelLabel } from '@/lib/effort'
 import { defaultEffort, LEVELS, withPhaseAgent } from '@/lib/project-settings'
 import { Choice, ListInput, Pair, SwitchRow, type FieldsProps } from './settings-fields'
 
-const LEVEL_NAMES: Record<EffortLevel, string> = {
-  lite: 'Lite',
-  balanced: 'Balanced',
-  max: 'Max',
-}
-const LEVEL_CHOICES = LEVELS.map((value) => ({ value, label: LEVEL_NAMES[value] }))
+const LEVEL_CHOICES = LEVELS.map((value) => ({ value, label: levelLabel(value) }))
 
 const PLANS: { value: PlanMode; label: string }[] = [
   { value: 'off', label: 'Off' },
@@ -123,10 +113,10 @@ export function EffortFields({
             {LEVELS.map((level) => {
               const id = `settings-${phase.value}-${level}`
               return (
-                <Field key={level} id={id} label={LEVEL_NAMES[level]}>
+                <Field key={level} id={id} label={levelLabel(level)}>
                   <AgentSelect
                     id={id}
-                    label={`${phase.label} agent, ${LEVEL_NAMES[level]}`}
+                    label={`${phase.label} agent, ${levelLabel(level)}`}
                     defaultLabel="The ticket's agent"
                     options={options}
                     project={project}

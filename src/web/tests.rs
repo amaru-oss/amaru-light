@@ -210,6 +210,122 @@ async fn refuses_the_effort_endpoint_after_implementation() {
 }
 
 #[tokio::test]
+async fn the_plan_choice_is_set_kept_or_cleared() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let plan = |id| {
+        fake.svc
+            .store
+            .get(id)
+            .unwrap()
+            .unwrap()
+            .effort
+            .unwrap()
+            .plan_needed
+    };
+    let (_, body) = call(&app, post("/api/tickets", r#"{"issue":"me/app#4"}"#)).await;
+    let id = body["ticket"]["id"].as_i64().unwrap();
+    let path = format!("/api/tickets/{id}/effort");
+    // An explicit choice is stored; a later call without one keeps it.
+    call(&app, post(&path, r#"{"plan":true}"#)).await;
+    assert_eq!(plan(id), Some(true));
+    call(&app, post(&path, r#"{"level":"balanced"}"#)).await;
+    assert_eq!(plan(id), Some(true));
+    // An explicit null clears it back to automatic.
+    call(&app, post(&path, r#"{"plan":null}"#)).await;
+    assert_eq!(plan(id), None);
+}
+
+fn git_in(cwd: &std::path::Path, args: &[&str]) {
+    std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+}
+
+/// A git worktree (what a real worktree is) holding an untracked plan, as the
+/// plan phase would have written it.
+fn plan_worktree() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    git_in(dir.path(), &["init", "-q"]);
+    std::fs::create_dir_all(dir.path().join(".amaru")).unwrap();
+    std::fs::write(
+        dir.path().join(crate::lifecycle::PLAN_FILE),
+        "## Scope\nDo the thing\n",
+    )
+    .unwrap();
+    dir
+}
+
+fn set_worktree(fake: &Fake, id: i64, worktree: &std::path::Path) {
+    let mut ticket = fake.svc.store.get(id).unwrap().unwrap();
+    ticket.worktree = Some(worktree.to_path_buf());
+    fake.svc.store.save(&mut ticket).unwrap();
+}
+
+#[tokio::test]
+async fn reads_the_plan_from_the_worktree() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, body) = call(&app, post("/api/tickets", r#"{"issue":"me/app#4"}"#)).await;
+    let id = body["ticket"]["id"].as_i64().unwrap();
+    let path = format!("/api/tickets/{id}/plan");
+    // With no worktree the plan is null, not an error.
+    let (status, body) = call(&app, get(&path)).await;
+    assert_eq!(
+        (status, body["plan"].clone()),
+        (StatusCode::OK, Value::Null)
+    );
+    // A worktree that holds an untracked plan reads it back.
+    let dir = plan_worktree();
+    set_worktree(&fake, id, dir.path());
+    let (status, body) = call(&app, get(&path)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["plan"].as_str().unwrap().contains("Scope"));
+    // An unknown ticket is a 404.
+    let (status, _) = call(&app, get("/api/tickets/99/plan")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn hides_a_plan_the_branch_tracks() {
+    // A plan the branch tracks is someone else's file (an adopted or reviewed
+    // pull request), not the plan Amaru wrote: the endpoint hides it.
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, body) = call(&app, post("/api/tickets", r#"{"issue":"me/app#4"}"#)).await;
+    let id = body["ticket"]["id"].as_i64().unwrap();
+    let dir = plan_worktree();
+    git_in(dir.path(), &["add", ".amaru/plan.md"]);
+    set_worktree(&fake, id, dir.path());
+    let (status, body) = call(&app, get(&format!("/api/tickets/{id}/plan"))).await;
+    assert_eq!(
+        (status, body["plan"].clone()),
+        (StatusCode::OK, Value::Null)
+    );
+}
+
+#[tokio::test]
+async fn a_swept_worktree_reads_as_no_plan() {
+    // A cancelled ticket keeps its worktree field after the sweep deleted the
+    // directory: the endpoint answers null, not an error.
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, body) = call(&app, post("/api/tickets", r#"{"issue":"me/app#4"}"#)).await;
+    let id = body["ticket"]["id"].as_i64().unwrap();
+    let dir = plan_worktree();
+    set_worktree(&fake, id, dir.path());
+    // The directory is gone, but the ticket still names it.
+    dir.close().unwrap();
+    let (status, body) = call(&app, get(&format!("/api/tickets/{id}/plan"))).await;
+    assert_eq!(
+        (status, body["plan"].clone()),
+        (StatusCode::OK, Value::Null)
+    );
+}
+
+#[tokio::test]
 async fn shows_the_settings_files_without_secrets() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);
