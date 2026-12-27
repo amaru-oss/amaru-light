@@ -482,7 +482,13 @@ impl Workspace {
         let exclude_seen = seen.map(|s| format!("^{s}"));
         // A NUL between the short SHA and the subject keeps a subject with
         // spaces whole; `%x00` writes it.
-        let mut args = vec!["log", "--format=%h%x00%s", tip, "^HEAD"];
+        let mut args = vec![
+            "log",
+            "--no-show-signature",
+            "--format=%h%x00%s",
+            tip,
+            "^HEAD",
+        ];
         if let Some(exclude) = &exclude_seen {
             args.push(exclude);
         }
@@ -777,7 +783,12 @@ impl Workspace {
     /// Commit subjects and a diff summary against `base_ref`.
     pub async fn summary(&self, worktree: &Path, base_ref: &str) -> Result<(String, String)> {
         let range = format!("{base_ref}..HEAD");
-        let (log, _) = git_text(worktree, &["log", "--format=- %s", &range], usize::MAX).await?;
+        let (log, _) = git_text(
+            worktree,
+            &["log", "--no-show-signature", "--format=- %s", &range],
+            usize::MAX,
+        )
+        .await?;
         let range = format!("{base_ref}...HEAD");
         let (stat, _) = git_text(worktree, &[&STAT[..], &[&range]].concat(), usize::MAX).await?;
         Ok((log, stat))
