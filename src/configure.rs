@@ -17,12 +17,13 @@ use crate::{
     lifecycle::Services,
     scheduler::log,
     settings::{
-        AgentSettings, DriverKind, EndpointSettings, Policy, ProjectSettings, SelfReview, Settings,
+        AgentSettings, DriverKind, EndpointSettings, ProjectSettings, SelfReview, Settings,
     },
     ticket::Ticket,
 };
 use anyhow::{Result, bail};
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use std::{collections::BTreeMap, time::Duration};
 
 /// The longest secret value accepted, in bytes.
@@ -439,13 +440,20 @@ pub fn delete_project(svc: &Services, repo: &str) -> Result<()> {
 /// The shortest `poll_interval` the page takes: each round costs GitHub calls.
 const MIN_POLL: Duration = Duration::from_secs(10);
 
-/// Replace the stored policy.
-pub fn save_policy(svc: &Services, policy: &Policy) -> Result<()> {
-    policy.validate()?;
-    if policy.poll_interval.is_some_and(|i| i.0 < MIN_POLL) {
-        bail!("poll_interval must be at least 10s");
-    }
-    svc.store.save_policy(policy)?;
+/// Change the stored policy: keys that `changes` does not name stay as they are,
+/// and `null` gives one its default again (`Policy::with`).
+pub fn save_policy(svc: &Services, changes: Map<String, Value>) -> Result<()> {
+    // One that was stored before, as from the daemon file, may be shorter.
+    let polls = changes.contains_key("poll_interval");
+    // Together, so that another change made meanwhile is not lost.
+    svc.store.together(|| {
+        let policy = svc.store.policy()?.with(changes)?;
+        policy.validate()?;
+        if polls && policy.poll_interval.is_some_and(|i| i.0 < MIN_POLL) {
+            bail!("poll_interval must be at least 10s");
+        }
+        svc.store.save_policy(&policy)
+    })?;
     log("settings: policy saved from the web page");
     Ok(())
 }

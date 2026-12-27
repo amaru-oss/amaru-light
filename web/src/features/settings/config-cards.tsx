@@ -39,7 +39,7 @@ import {
   useSavePolicy,
 } from '@/lib/api/config-queries'
 import { infoQuery } from '@/lib/api/queries'
-import type { Policy, PolicyView } from '@/lib/api/types'
+import type { Policy, PolicyChanges, PolicyView } from '@/lib/api/types'
 import { relative } from '@/lib/format'
 import { importedText } from '@/lib/settings'
 
@@ -58,10 +58,9 @@ function formOf(view: PolicyView): Form {
   }
 }
 
-/** The form as a policy: an empty bot login means the account gh acts as. */
-function changesOf(form: Form): Policy {
-  const { bot_login, ...rest } = form
-  return bot_login.trim() ? { ...rest, bot_login: bot_login.trim() } : rest
+/** What the form changes: an empty bot login means the account gh acts as. */
+function changesOf(form: Form): PolicyChanges {
+  return { ...form, bot_login: form.bot_login.trim() || null }
 }
 
 function PolicyFields({ form, set }: { form: Form; set: (f: Form) => void }) {

@@ -12,7 +12,7 @@ use super::{
 use crate::{
     access::AccessReport,
     configure::{self, RuntimeSpec},
-    settings::{Policy, ProjectSettings, span_text},
+    settings::{ProjectSettings, span_text},
 };
 use axum::{
     Json, Router,
@@ -22,7 +22,7 @@ use axum::{
     routing::{get, post, put},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 pub(super) fn routes() -> Router<Web> {
     Router::new()
@@ -249,8 +249,11 @@ async fn policy(State(web): State<Web>) -> ApiResult<Value> {
     Ok(Json(policy_view(&web)?))
 }
 
-async fn save_policy(State(web): State<Web>, Json(policy): Json<Policy>) -> ApiResult<Value> {
-    configure::save_policy(&web.svc, &policy).map_err(|e| ApiError::rejected(&e))?;
+async fn save_policy(
+    State(web): State<Web>,
+    Json(changes): Json<Map<String, Value>>,
+) -> ApiResult<Value> {
+    configure::save_policy(&web.svc, changes).map_err(|e| ApiError::rejected(&e))?;
     let web = applied(web)?;
     Ok(Json(policy_view(&web)?))
 }

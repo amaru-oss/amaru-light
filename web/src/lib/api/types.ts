@@ -957,6 +957,9 @@ export interface Policy {
   guard_timeout?: string
 }
 
+/** `PUT /api/settings/policy`: absent keys stay as they are, null gives one its default. */
+export type PolicyChanges = { [K in keyof Policy]: Policy[K] | null }
+
 /** `GET /api/settings/policy`. */
 export interface PolicyView {
   effective: {

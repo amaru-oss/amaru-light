@@ -99,11 +99,19 @@ impl Policy {
             .map(serde_json::Value::take))
     }
 
+    /// This policy with `changes`, by key: what they do not name stays, and
+    /// `null` gives a key its default again.
+    pub fn with(&self, changes: serde_json::Map<String, serde_json::Value>) -> Result<Self> {
+        let mut all = serde_json::to_value(self)?;
+        for (key, value) in changes {
+            all[key] = value;
+        }
+        Ok(serde_json::from_value(all)?)
+    }
+
     /// Set `key`, one of [`Self::KEYS`].
     pub fn set(&mut self, key: &str, value: serde_json::Value) -> Result<()> {
-        let mut all = serde_json::to_value(&*self)?;
-        all[key] = value;
-        *self = serde_json::from_value(all)?;
+        *self = self.with([(key.to_owned(), value)].into_iter().collect())?;
         Ok(())
     }
 

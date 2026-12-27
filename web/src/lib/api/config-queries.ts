@@ -7,7 +7,7 @@ import { keys, ON_DEMAND } from './queries'
 import type {
   AccessReport,
   Deleted,
-  Policy,
+  PolicyChanges,
   PolicyView,
   ProjectSettings,
   ProjectSpec,
@@ -145,7 +145,7 @@ export function useDeleteRuntime(name: string) {
 export function useSavePolicy() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: (policy: Policy) => api.put<PolicyView>('/api/settings/policy', policy),
+    mutationFn: (changes: PolicyChanges) => api.put<PolicyView>('/api/settings/policy', changes),
     onSuccess: (view) => {
       client.setQueryData(configKeys.policy, view)
       void refreshConfig(client)
