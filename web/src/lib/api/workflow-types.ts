@@ -202,6 +202,8 @@ export interface Run {
   ticket_id: number
   repo: string
   number: number
+  /** What the ticket works on: `owner/name#42`, a Jira key, or a CI run. */
+  reference: string
   title: string
   workflow_id: string
   workflow_name: string

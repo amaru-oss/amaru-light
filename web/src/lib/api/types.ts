@@ -353,7 +353,7 @@ export interface ProjectSettings {
     skip_labels: string[]
     priority_labels: string[]
     analyze_label: string | null
-    /** Open an issue for each workflow that fails on the base branch, and take it. */
+    /** Watch the builds of the base branch; the workflow for broken builds says what comes of one that fails. */
     broken_builds: boolean
   }
   agent: string

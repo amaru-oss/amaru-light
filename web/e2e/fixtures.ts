@@ -729,6 +729,7 @@ const run: Run = {
   ticket_id: 1,
   repo: REPO,
   number: 101,
+  reference: `${REPO}#101`,
   title: 'Add a dark mode toggle to the settings page',
   workflow_id: 'review-then-ship',
   workflow_name: 'Review then ship',

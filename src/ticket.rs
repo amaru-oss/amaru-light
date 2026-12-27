@@ -332,6 +332,10 @@ pub struct BuildData {
     /// It passed after all, on its second try or in a newer run.
     #[serde(default)]
     pub passed: bool,
+    /// The base branch moved on to the commit whose logs the ticket has: the
+    /// worktree follows before an agent reads them.
+    #[serde(default)]
+    pub moved: bool,
 }
 
 /// How an adopted pull request is handled.

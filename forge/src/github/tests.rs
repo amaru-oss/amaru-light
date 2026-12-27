@@ -1179,6 +1179,8 @@ body=$(case "$*" in
   (*event=schedule*) echo '{"workflow_runs":[{"id":12,"workflow_id":1,"name":"CI","status":"completed",
     "conclusion":"failure","run_attempt":2,"head_sha":"abc","html_url":"u","created_at":"2026-01-01T00:00:00Z"}]}' ;;
   (*event=*) echo '{"workflow_runs":[]}' ;;
+  (*runs/14) echo '{"id":14,"workflow_id":1,"status":"completed","conclusion":"cancelled"}' ;;
+  (*runs/15) echo '{"id":15,"workflow_id":1,"status":"completed","conclusion":"success"}' ;;
   (*runs/12/jobs*) echo '{"jobs":[{"id":1,"name":"lint","conclusion":"success"},
     {"id":2,"name":"test","conclusion":"failure","html_url":"j2"},
     {"id":3,"name":"old","conclusion":"failure","html_url":"j3"},
@@ -1186,7 +1188,7 @@ body=$(case "$*" in
   (*jobs/2/logs) printf '{not json\nerror: x' ;;
   (user | *" user") echo '{"login":"bot"}' ;;
   (*creator=bot*) echo '[{"number":5,"title":"It fails","state":"open","pull_request":{}},
-    {"number":6,"title":"It fails","state":"open"}]' ;;
+    {"number":6,"title":"It fails","state":"open","body":"why <!-- 1 -->"}]' ;;
   (*"-X POST repos/me/app/issues"*) echo '{"number":9}' ;;
   (*) echo '{}' ;;
 esac)
@@ -1211,6 +1213,11 @@ async fn finds_the_newest_build_of_each_workflow() {
     let calls = calls(dir.path());
     assert_eq!(calls.lines().count(), 3);
     assert!(calls.lines().all(|c| c.contains("branch=main")), "{calls}");
+
+    let one = github.build("me/app", 15).await.unwrap();
+    assert_eq!(one.map(|b| b.result), Some(BuildResult::Passed));
+    let cancelled = github.build("me/app", 14).await.unwrap();
+    assert_eq!(cancelled, None);
 }
 
 #[tokio::test]
@@ -1234,9 +1241,10 @@ async fn reads_the_logs_of_failed_jobs() {
 async fn opens_an_issue_once() {
     let dir = tempfile::tempdir().unwrap();
     let github = scripted(dir.path(), BUILDS);
-    let open = github.open_issue("me/app", "It fails", "why");
+    let open = github.open_issue("me/app", ("It fails", "why"), "<!-- 1 -->");
     assert_eq!(open.await.unwrap(), 6, "an earlier call opened it");
-    let open = github.open_issue("me/app", "Another", "why");
+    let same_title = ("It fails", "why");
+    let open = github.open_issue("me/app", same_title, "<!-- 2 -->");
     assert_eq!(open.await.unwrap(), 9);
     github.close_issue("me/app", 9).await.unwrap();
     let calls = calls(dir.path());

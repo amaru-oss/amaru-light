@@ -675,15 +675,25 @@ pub trait Forge: Send + Sync {
     async fn builds(&self, repo: &str, branch: &str) -> Result<Vec<Build>> {
         anyhow::bail!("this forge cannot list the CI runs of {repo} on {branch}")
     }
+    /// One CI run of a branch, by its id. `None` when it says nothing about the
+    /// branch, as one that was cancelled.
+    async fn build(&self, repo: &str, run: u64) -> Result<Option<Build>> {
+        anyhow::bail!("this forge cannot read CI run {run} of {repo}")
+    }
     /// The first `limit` failed jobs of the latest attempt of a CI run, with
     /// their logs. One request more for each.
     async fn failed_jobs(&self, repo: &str, run: u64, _limit: usize) -> Result<Vec<FailedJob>> {
         anyhow::bail!("this forge cannot read the jobs of CI run {run} of {repo}")
     }
     /// Open an issue in `repo` and give back its number. When this account has
-    /// an open one with the same title it is that one: an earlier call may have
-    /// come through without its answer.
-    async fn open_issue(&self, repo: &str, title: &str, _body: &str) -> Result<u64> {
+    /// an open one with `mark` in its body it is that one: an earlier call may
+    /// have come through without its answer. `body` has the mark too.
+    async fn open_issue(
+        &self,
+        repo: &str,
+        (title, _body): (&str, &str),
+        _mark: &str,
+    ) -> Result<u64> {
         anyhow::bail!("this forge cannot open the issue '{title}' in {repo}")
     }
     /// Close an issue of `repo` as completed.

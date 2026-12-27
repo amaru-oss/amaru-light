@@ -112,6 +112,27 @@ impl Job<'_> {
         Ok(())
     }
 
+    /// Bring the branch of a failed build onto the base when the ticket took the
+    /// logs of a newer commit: the agent reads the code that they are about. A
+    /// conflict with commits the branch has already is left for `freshen`.
+    pub(super) async fn follow_build(&mut self) -> Result<()> {
+        if !self.ticket.build().is_some_and(|b| b.moved) {
+            return Ok(());
+        }
+        let worktree = self.worktree()?;
+        let base = self.freshen_base().await?;
+        if !self.svc.workspace.contains(&worktree, &base).await? {
+            self.remember_lease().await?;
+            if self.svc.workspace.rebase(&worktree, &base).await? {
+                self.after_clean_rebase(&base).await?;
+            }
+        }
+        if let Some(build) = self.ticket.build_mut() {
+            build.moved = false;
+        }
+        self.save()
+    }
+
     /// Drop a fork point the branch no longer descends from, and return the one
     /// still in force. A fork point is for one `--onto` rebase; once the branch
     /// has been rebased (by the agent) or replaced (by a push), reusing it would

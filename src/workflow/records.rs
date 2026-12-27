@@ -144,6 +144,8 @@ pub struct Run {
     pub ticket_id: i64,
     pub repo: String,
     pub number: u64,
+    /// How the page names what the ticket works on (`Ticket::reference`).
+    pub reference: String,
     pub title: String,
     pub workflow_id: String,
     pub workflow_name: String,

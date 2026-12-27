@@ -83,7 +83,7 @@ function RunRow({ run }: { run: Run }) {
             <IssueTitle title={run.title || `Ticket ${run.ticket_id}`} />
           </span>
           <span className="truncate font-mono text-caption text-muted-foreground">
-            Ticket {run.ticket_id} · {run.repo}#{run.number}
+            Ticket {run.ticket_id} · {run.reference}
           </span>
         </span>
         <span className="hidden w-10 shrink-0 text-body-sm text-muted-foreground md:block">

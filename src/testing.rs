@@ -302,6 +302,9 @@ pub struct ForgeState {
     /// The newest run of each workflow on the base branch. Their status is
     /// here and not in `ci_runs`.
     pub builds: Vec<Build>,
+    /// What `build` says of runs that `builds` does not list; `None` for one
+    /// that was cancelled. It does not find any other.
+    pub own_builds: std::collections::BTreeMap<u64, Option<Build>>,
     /// Calls to `builds`.
     pub build_reads: usize,
     /// What `failed_jobs` gives for any run.
@@ -989,13 +992,27 @@ impl Forge for FakeForge {
         state.build_reads += 1;
         Ok(state.builds.clone())
     }
+    async fn build(&self, _: &str, run: u64) -> Result<Option<Build>> {
+        let state = self.state();
+        if let Some(build) = state.own_builds.get(&run) {
+            return Ok(build.clone());
+        }
+        match state.builds.iter().find(|b| b.id == run) {
+            Some(build) => Ok(Some(build.clone())),
+            None => Err(not_found()),
+        }
+    }
     async fn failed_jobs(&self, _: &str, _: u64, limit: usize) -> Result<Vec<FailedJob>> {
         let state = self.state();
         Ok(state.failed_jobs.iter().take(limit).cloned().collect())
     }
-    async fn open_issue(&self, _: &str, title: &str, body: &str) -> Result<u64> {
+    async fn open_issue(&self, _: &str, text: (&str, &str), mark: &str) -> Result<u64> {
+        let (title, body) = text;
         let mut state = self.state();
-        let same = state.issues.iter().find(|i| i.open && i.title == title);
+        let same = state
+            .issues
+            .iter()
+            .find(|i| i.open && i.body.contains(mark));
         if let Some(issue) = same {
             return Ok(issue.number);
         }

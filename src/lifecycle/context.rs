@@ -33,6 +33,7 @@ impl Job<'_> {
     /// issue's body carries its comments, so there a rejected comment is
     /// part of the issue and stops the ticket.
     pub(super) async fn prepare_agent_input(&mut self) -> Result<()> {
+        Box::pin(self.follow_build()).await?;
         let pr = self.context_pr().await?;
         Box::pin(self.prepare_input(pr.as_ref())).await
     }
@@ -485,7 +486,8 @@ pub fn write_pr_diff(dir: &Path, diff: &str, total: usize) -> Result<()> {
 
 const MAX_REFERENCED_ISSUES: usize = 10;
 
-/// Issue numbers referenced as `#NNN` in the body and comments.
+/// Issue numbers referenced as `#NNN` in the body and comments. Not in a code
+/// block, where GitHub links none either: a build log is full of `#12`.
 pub fn find_references(body: &str, comments: &[IssueComment], own: u64) -> Vec<u64> {
     let mut found = Vec::new();
     extract_refs(body, own, &mut found);
@@ -496,7 +498,37 @@ pub fn find_references(body: &str, comments: &[IssueComment], own: u64) -> Vec<u
     found
 }
 
+/// `text` without its fenced code blocks.
+fn without_code(text: &str) -> String {
+    let mut fence: Option<&str> = None;
+    let mut kept = String::with_capacity(text.len());
+    for line in text.lines() {
+        let marks = fence_of(line);
+        match (fence, marks) {
+            (None, Some(open)) => fence = Some(open),
+            (Some(open), Some(close)) if close.starts_with(open) && line.trim() == close => {
+                fence = None;
+            }
+            (Some(_), _) => {}
+            (None, None) => {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        }
+    }
+    kept
+}
+
+/// The three or more marks a code fence starts with, if `line` is one.
+fn fence_of(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let end = line.find(|c| c != mark).unwrap_or(line.len());
+    (end >= 3).then(|| &line[..end])
+}
+
 fn extract_refs(text: &str, own: u64, found: &mut Vec<u64>) {
+    let text = &without_code(text);
     for (pos, _) in text.match_indices('#') {
         if pos > 0 && text.as_bytes()[pos - 1].is_ascii_alphanumeric() {
             continue;
@@ -525,6 +557,12 @@ mod tests {
         }];
         let refs = find_references("Depends on #1, see #2", &comments, 5);
         assert_eq!(refs, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_code_block_references_nothing() {
+        let body = "See #1.\n````text\n#2 ERROR\n```\n#3 RUN\n````\nand #4\n~~~\n#5";
+        assert_eq!(find_references(body, &[], 9), [1, 4]);
     }
 
     #[test]
