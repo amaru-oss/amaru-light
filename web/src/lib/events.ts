@@ -2,7 +2,7 @@
 // Timeline component draws it.
 
 import type { TicketEvent } from './api/types'
-import { limitText, stateLabel } from './tickets'
+import { DECISION, limitText, stateLabel } from './tickets'
 
 export type EventTone =
   | 'state' // the ticket moved on
@@ -30,6 +30,14 @@ export interface EventView {
   markdownDetail?: boolean
   /** Hide this event from the timeline (merged into another). */
   hidden?: boolean
+}
+
+/** What a person decided about a note in an approval. */
+function followUp(p: Record<string, unknown>): string {
+  const asked = `from the ${str(p.by)}`
+  if (p.to === 'issue') return `Opened ${str(p.issue)} for a review note, ${asked}`
+  if (p.to === 'fix') return `Asked to fix a review note, ${asked}`
+  return `Dismissed a review note, ${asked}`
 }
 
 function str(value: unknown): string {
@@ -214,6 +222,21 @@ export function describe(e: TicketEvent): EventView {
       return v('quiet', `Skipped a notice of ${logins([p.author])}: ${str(p.says)}`, {
         detail: str(p.feedback),
       })
+    case 'REVIEW_DECISION':
+      return v(
+        'state',
+        `Review: ${stateLabel(DECISION[p.to as keyof typeof DECISION] ?? str(p.to))}${
+          p.outdated ? ', for an older commit' : ''
+        }`,
+      )
+    case 'FOLLOW_UPS_KEPT': {
+      const ids = Array.isArray(p.feedback) ? p.feedback.map(str) : []
+      return v('quiet', 'Kept review notes that ask for no change as possible follow-ups', {
+        detail: ids.join(', '),
+      })
+    }
+    case 'FOLLOW_UP':
+      return v('operator', followUp(p), { detail: str(p.url) || str(p.feedback) })
     case 'FEEDBACK_IGNORED': {
       const ids = Array.isArray(p.feedback) ? p.feedback.map(str) : []
       return v('quiet', `Ignored feedback from ${logins(p.authors)}: not in review.reviewers`, {

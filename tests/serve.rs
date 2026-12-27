@@ -497,6 +497,36 @@ async fn backports_a_merged_pull_request_to_the_branch_its_label_names() {
     check_invariants(&world);
 }
 
+/// The pull request of a backport is reviewed like any other: the notes of its
+/// approval start no round.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_approval_of_a_backport_starts_no_round() {
+    let setup = Setup {
+        project: "backport: {enabled: true}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let upstream = world.hub.repo_path("me/app");
+    git(&upstream, &["branch", "3.x", "main"]).await;
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    world.hub.add_label("me/app", pr, "backport/3.x").unwrap();
+    world.hub.merge("me/app", pr).await.unwrap();
+    let backport = world.wait_for(pr, "AWAITING_REVIEW").await;
+    let opened = backport["pr_number"].as_u64().unwrap();
+    review_with_a_line(&world, opened, ("me", "APPROVED"), "Nice").await;
+    shows(&world, pr, "approved").await;
+    let (_, listed) = api_json(&world, "GET", "/api/tickets?page=1&decision=approved").await;
+    assert_eq!(listed["total"], 1, "{listed}");
+    polled_twice(&world, opened).await;
+    assert_eq!(kinds(&world), ["implement"]);
+    let (_, told) = follow_ups(&world, &backport["id"]).await;
+    let open = [("Nice", "open"), ("Nice, on a line", "open")];
+    assert_eq!(told, pairs(&open));
+    check_invariants(&world);
+}
+
 /// A person asks for a backport to `4.x`, which no label names.
 async fn asks_for_another_branch(world: &World, pr: u64) {
     let path = format!("/api/prs/me/app/{pr}/backport");
@@ -2394,9 +2424,7 @@ async fn offers_an_unanswered_comment_again() {
 }
 
 /// `me` leaves a line comment, then approves with a nit in the body; gives the
-/// line id. The line comment comes first so that whichever way the daemon's
-/// polls fall, it reaches round 1 (where the scenario leaves it unanswered)
-/// rather than first appearing in round 2.
+/// line id. The nit starts no round: both rounds are about the line comment.
 fn approve_with_nit(world: &World, pr: u64) -> u64 {
     let on_line = Comment {
         path: Some("feature.txt".to_owned()),
@@ -2431,6 +2459,305 @@ fn add_follow_up(world: &World, pr: u64, on_line: u64) {
         ..by("me", "Also rename the file")
     };
     world.hub.add_line_comment("me/app", pr, follow_up).unwrap();
+}
+
+/// `user` reviews `pr` with this `state` and text, and comments on a line of
+/// `feature.txt` in the same review.
+async fn review_with_a_line(world: &World, pr: u64, (user, state): (&str, &str), text: &str) {
+    let review = Comment {
+        state: Some(state.to_owned()),
+        commit: Some(ticket_head(world, pr).await),
+        ..by(user, text)
+    };
+    let on_line = Comment {
+        path: Some("feature.txt".to_owned()),
+        line: Some(1),
+        ..by(user, &format!("{text}, on a line"))
+    };
+    let both = (review, on_line);
+    world.hub.add_review_with_line("me/app", pr, both).unwrap();
+}
+
+/// Wait until the ticket shows this review decision.
+async fn shows(world: &World, number: u64, verdict: &str) -> Value {
+    let what = format!("ticket {number} shows {verdict}");
+    let decided = |t: &Value| t["review_decision"]["verdict"] == verdict;
+    world.ticket_where(number, &what, decided).await
+}
+
+/// Wait until the daemon looked at `pr` twice more, and found nothing new.
+async fn polled_twice(world: &World, pr: u64) {
+    world.warm(pr).await;
+    world.warm(pr).await;
+}
+
+/// The follow-ups of ticket `id`: the text of each note and its status.
+async fn follow_ups(world: &World, id: &Value) -> (Vec<Value>, Vec<(String, String)>) {
+    let (_, all) = api_json(world, "GET", &format!("/api/tickets/{id}/follow-ups")).await;
+    let mut all = all["follow_ups"].as_array().unwrap().clone();
+    // A poll reads the line comments after the reviews, so either may be first.
+    all.sort_by_key(|f| f["feedback"]["body"].as_str().map(str::len));
+    let text = |v: &Value| v.as_str().unwrap().to_owned();
+    let told = |f: &Value| (text(&f["feedback"]["body"]), text(&f["status"]));
+    let short = all.iter().map(told).collect();
+    (all, short)
+}
+
+/// Decide `what` about a follow-up of ticket `id`, as its button does.
+async fn follow_up(world: &World, id: &Value, note: &Value, what: &str) -> Value {
+    let path = format!("/api/tickets/{id}/follow-ups/{}/{what}", note["id"]);
+    let title = if what == "issue" {
+        json!({ "title": note["title"] })
+    } else {
+        json!({})
+    };
+    let (status, after) = call(world, "POST", &path, &title).await;
+    assert_eq!(status, 200, "{what}: {after}");
+    let mut all = after["follow_ups"].as_array().unwrap().iter();
+    all.find(|f| f["id"] == note["id"]).unwrap().clone()
+}
+
+fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
+    let own = |(a, b): &(&str, &str)| ((*a).to_owned(), (*b).to_owned());
+    all.iter().map(own).collect()
+}
+
+/// An approval with notes asks for nothing: no turn runs, the ticket shows
+/// "Approved", and the notes wait on its page, also after a restart. A person
+/// then decides about each.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn notes_in_an_approval_start_no_round_and_become_follow_ups() {
+    let mut world = World::new(&DEFAULT).await;
+    world.scenario(&json!({ "turns": [docs_turn()] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let (pr, id) = (ticket["pr_number"].as_u64().unwrap(), &ticket["id"]);
+    assert_eq!(ticket["review_decision"]["verdict"], "waiting");
+    let before = ticket_head(&world, pr).await;
+    review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
+    let approved = shows(&world, number, "approved").await;
+    polled_twice(&world, pr).await;
+    assert_eq!(kinds(&world), ["implement"]);
+    assert_eq!(approved["state"], "AWAITING_REVIEW");
+    assert_eq!(approved["review_rounds"], 0);
+    assert_eq!(ticket_head(&world, pr).await, before, "nothing was pushed");
+    assert!(printed_status(&world).await.contains("approved"));
+    world.kill().await;
+    world.start();
+    let (notes, told) = follow_ups(&world, id).await;
+    let open = [("Nice", "open"), ("Nice, on a line", "open")];
+    assert_eq!(told, pairs(&open));
+
+    let after = follow_up(&world, id, &notes[0], "issue").await;
+    let opened = opened_for_a_note(&world, pr);
+    let name = format!("me/app#{opened}");
+    assert_eq!(after["issue"], name);
+    follow_up(&world, id, &notes[1], "fix").await;
+    fixed_only_the_line(&world, number, pr).await;
+    check_invariants(&world);
+}
+
+async fn ticket_head(world: &World, pr: u64) -> String {
+    let pull = world.hub.item("me/app", pr).unwrap().pr.unwrap();
+    head(world, &pull.head_repo, &pull.head_ref).await
+}
+
+/// What `amaru status` prints.
+async fn printed_status(world: &World) -> String {
+    let out = world.amaru(&["status"]).output().await.unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The issue the bot opened for the note "Nice" on `pr`.
+fn opened_for_a_note(world: &World, pr: u64) -> u64 {
+    let issue = world.hub.item("me/app", pr + 1).unwrap();
+    assert_eq!((issue.title.as_str(), issue.user.as_str()), ("Nice", "bot"));
+    assert!(
+        issue.pr.is_none() && issue.body.contains("> Nice"),
+        "{issue:#?}"
+    );
+    assert!(
+        issue.body.contains(&format!("me/app/pull/{pr}")),
+        "{issue:#?}"
+    );
+    issue.number
+}
+
+/// The round a person asked for is about the line comment and nothing else, and
+/// its push leaves an approval of an older commit.
+async fn fixed_only_the_line(world: &World, number: u64, pr: u64) {
+    world.answered(pr).await;
+    assert_eq!(kinds(world), ["implement", "address_review"]);
+    let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
+    assert!(prompt.contains("Nice, on a line"), "{prompt}");
+    assert!(!prompt.contains("`review-"), "{prompt}");
+    let outdated = |t: &Value| t["review_decision"]["outdated"] == true;
+    let what = "the approval is for an older commit";
+    let ticket = world.ticket_where(number, what, outdated).await;
+    assert_eq!(ticket["review_decision"]["verdict"], "approved");
+    let (_, told) = follow_ups(world, &ticket["id"]).await;
+    assert_eq!(
+        told,
+        pairs(&[("Nice", "issue"), ("Nice, on a line", "fix")])
+    );
+}
+
+/// The repository dismisses approvals at each push, and `me` approves with notes
+/// while the round about a bot's comment is running: its push dismisses the
+/// approval before a poll reads it. The notes start no round all the same.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_approval_that_a_rounds_push_dismisses_starts_no_round() {
+    let mut world = World::new(&DEFAULT).await;
+    world.hub.dismiss_stale_approvals("me/app").unwrap();
+    let gate = world.root().join("go");
+    let hold = format!("while [ ! -f {} ]; do sleep 0.2; done", gate.display());
+    let docs =
+        json!({ "when": "address_review", "files": { "docs.txt": "docs\\n" }, "run": [hold] });
+    world.scenario(&json!({ "turns": [docs] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = ticket["pr_number"].as_u64().unwrap();
+    let asked = by("coderabbitai[bot]", "Say more here");
+    let asked = Comment {
+        path: Some("feature.txt".to_owned()),
+        line: Some(1),
+        ..asked
+    };
+    world.hub.add_line_comment("me/app", pr, asked).unwrap();
+    let working = |w: &World| kinds(w).len() == 2;
+    world.until("the round started", working).await;
+    review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
+    std::fs::write(gate, "").unwrap();
+    world.answered(pr).await;
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    polled_twice(&world, pr).await;
+    only_kept_the_notes(&world, number, pr).await;
+}
+
+/// One round ran, the approval was dismissed, and its notes are follow-ups.
+async fn only_kept_the_notes(world: &World, number: u64, pr: u64) {
+    assert_eq!(kinds(world), ["implement", "address_review"]);
+    let reviews = world.hub.item("me/app", pr).unwrap().pr.unwrap().reviews;
+    assert_eq!(reviews[0].state.as_deref(), Some("DISMISSED"));
+    let ticket = shows(world, number, "waiting").await;
+    assert_eq!(ticket["review_rounds"], 1);
+    let (_, told) = follow_ups(world, &ticket["id"]).await;
+    let open = [("Nice", "open"), ("Nice, on a line", "open")];
+    assert_eq!(told, pairs(&open));
+    check_invariants(world);
+}
+
+/// A reviewer approves, then requests changes: only that gets a round, and the
+/// ticket is not approved any more.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_request_for_changes_after_an_approval_gets_a_round() {
+    let mut world = World::new(&DEFAULT).await;
+    world.scenario(&json!({ "turns": [docs_turn()] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = ticket["pr_number"].as_u64().unwrap();
+    review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
+    shows(&world, number, "approved").await;
+    review_with_a_line(&world, pr, ("me", "CHANGES_REQUESTED"), "Wait").await;
+    shows(&world, number, "changes_requested").await;
+    world.answered(pr).await;
+    assert_eq!(kinds(&world), ["implement", "address_review"]);
+    let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
+    // The notes of the approval only explain what is asked for.
+    let (items, notes) = prompt.split_once("Reviewers also left").expect(&prompt);
+    assert!(items.contains("Wait, on a line"), "{prompt}");
+    assert!(!items.contains("Nice"), "{prompt}");
+    assert!(notes.contains("Nice, on a line"), "{prompt}");
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    check_invariants(&world);
+}
+
+/// A reviewer approves, and later answers their own note with "please fix this
+/// one": the agent reads the note too, and only the reply is answered.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_reply_to_a_note_of_an_approval_gets_a_round_with_the_note() {
+    let mut world = World::new(&DEFAULT).await;
+    world.scenario(&json!({ "turns": [docs_turn()] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = ticket["pr_number"].as_u64().unwrap();
+    review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
+    shows(&world, number, "approved").await;
+    let comments = world.hub.item("me/app", pr).unwrap().pr.unwrap();
+    let on_line = comments.line_comments[0].id;
+    let reply = Comment {
+        path: Some("feature.txt".to_owned()),
+        line: Some(1),
+        in_reply_to: Some(on_line),
+        ..by("me", "Please fix this one here")
+    };
+    let reply = world.hub.add_line_comment("me/app", pr, reply).unwrap();
+    world.answered(pr).await;
+    assert_eq!(kinds(&world), ["implement", "address_review"]);
+    let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
+    let thread = format!("; `line-{reply}` replies to this thread:\n  Nice, on a line");
+    assert!(prompt.contains(&thread), "{prompt}");
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    let (_, told) = follow_ups(&world, &ticket["id"]).await;
+    let open = [("Nice", "open"), ("Nice, on a line", "open")];
+    assert_eq!(told, pairs(&open));
+    check_invariants(&world);
+}
+
+/// The notes on the pull request of a Jira ticket become issues in Jira.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_note_on_a_jira_tickets_pull_request_becomes_a_jira_issue() {
+    let world = jira_world(JIRA).await;
+    let ticket = world.wait_for(1, "AWAITING_REVIEW").await;
+    let pr = jira_pull_request(&world);
+    review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
+    shows(&world, 1, "approved").await;
+    let (notes, _) = follow_ups(&world, &ticket["id"]).await;
+    let after = follow_up(&world, &ticket["id"], &notes[0], "issue").await;
+    assert_eq!(after["issue"], "APP-2");
+    assert_eq!(world.hub.jira_issue("APP-2").unwrap().summary, "Nice");
+    let after = follow_up(&world, &ticket["id"], &notes[1], "dismiss").await;
+    assert_eq!(after["status"], "dismissed");
+    polled_twice(&world, pr).await;
+    assert_eq!(kinds(&world), ["implement"]);
+    github_one_untouched(&world);
+    check_invariants(&world);
+}
+
+/// With `tickets_from`, the note becomes an issue where the project's issues are.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_note_becomes_an_issue_of_the_repository_the_tickets_come_from() {
+    let (world, number) = issues_elsewhere().await;
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    let pr = ticket["pr_number"].as_u64().unwrap();
+    review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
+    shows(&world, number, "approved").await;
+    let (notes, _) = follow_ups(&world, &ticket["id"]).await;
+    follow_up(&world, &ticket["id"], &notes[0], "issue").await;
+    let opened = world.hub.item("me/issues", number + 1).unwrap();
+    assert_eq!(opened.title, "Nice");
+    assert_eq!(kinds(&world), ["implement"]);
+    check_invariants(&world);
+}
+
+/// An adopted pull request: the approval of the contributor's work asks for
+/// nothing either.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_approval_of_an_adopted_pull_request_starts_no_round() {
+    let mut world = World::new(&DEFAULT).await;
+    let pr = babysit_with_turns(&mut world, &[]).await;
+    let ticket = world.wait_for(pr, "AWAITING_REVIEW").await;
+    let turns = kinds(&world);
+    review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
+    shows(&world, pr, "approved").await;
+    let (_, told) = follow_ups(&world, &ticket["id"]).await;
+    assert_eq!(told.len(), 2);
+    polled_twice(&world, pr).await;
+    assert_eq!(kinds(&world), turns);
+    check_invariants(&world);
 }
 
 /// A review bot says that its review is in progress, and posts it later: only
@@ -4889,6 +5216,28 @@ async fn a_review_the_guard_rejects_waits_for_a_person() {
     let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
     assert!(prompt.contains(text), "{prompt}");
     world.wait_for(number, "AWAITING_REVIEW").await;
+    check_invariants(&world);
+}
+
+/// A ticket stopped on a request for changes still shows it when the reviewer
+/// looks again and approves.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_blocked_ticket_shows_that_its_pull_request_was_approved() {
+    let mut world = guarded().await;
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let text = "Say how an attack on the parser fails";
+    review_with_a_line(&world, pr, ("me", "CHANGES_REQUESTED"), text).await;
+    world.wait_for(number, "BLOCKED").await;
+    // The poll that blocks it may have read the reviews before this one came, and
+    // the line comments after: the next poll then reads the decision.
+    let blocked = shows(&world, number, "changes_requested").await;
+    assert_eq!(blocked["state"], "BLOCKED");
+    review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
+    let approved = shows(&world, number, "approved").await;
+    assert_eq!(approved["state"], "BLOCKED");
+    assert_eq!(kinds(&world), ["implement"]);
     check_invariants(&world);
 }
 

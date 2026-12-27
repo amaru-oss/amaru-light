@@ -8,6 +8,7 @@ import {
   type SortingState,
 } from '@tanstack/react-table'
 import { ArrowDown, ArrowUp, ArrowUpDown, GitPullRequest } from 'lucide-react'
+import { DecisionBadge } from '@/components/app/decision-badge'
 import { IssueTitle } from '@/components/app/issue-title'
 import { StateBadge } from '@/components/app/state-badge'
 import { Button } from '@/components/ui/button'
@@ -60,7 +61,10 @@ const columns = column.columns([
           {t.agent ? ` · ${t.agent}` : ''}
           {goalNote(t.goal) ? ` · ${t.goal}` : ''}
         </span>
-        <StateBadge state={t.state} waits={isHeld(t)} className="mt-1 w-fit sm:hidden" />
+        <span className="mt-1 flex flex-wrap gap-1 sm:hidden">
+          <StateBadge state={t.state} waits={isHeld(t)} />
+          {t.review_decision ? <DecisionBadge decision={t.review_decision} /> : null}
+        </span>
         {t.state === 'BLOCKED' && t.reason ? (
           <span className="line-clamp-1 text-label font-normal text-warning">
             {firstLine(t.reason)}
@@ -91,7 +95,12 @@ const columns = column.columns([
   }),
   column.accessor('state', {
     header: 'State',
-    cell: ({ row: { original: t } }) => <StateBadge state={t.state} waits={isHeld(t)} />,
+    cell: ({ row: { original: t } }) => (
+      <span className="flex flex-col items-start gap-1">
+        <StateBadge state={t.state} waits={isHeld(t)} />
+        {t.review_decision ? <DecisionBadge decision={t.review_decision} /> : null}
+      </span>
+    ),
   }),
   column.accessor('pr_number', {
     header: 'PR',

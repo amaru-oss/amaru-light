@@ -13,6 +13,7 @@ mod config;
 mod costs;
 mod cron;
 mod disk;
+mod follow_ups;
 mod mcp;
 mod notifications;
 mod profiles;
@@ -111,6 +112,7 @@ pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
         .merge(notifications::routes())
         .merge(disk::routes())
         .merge(browse::routes())
+        .merge(follow_ups::routes())
         .merge(config::routes())
         .merge(setup::routes())
         .merge(costs::routes())

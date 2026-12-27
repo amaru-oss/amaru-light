@@ -818,7 +818,7 @@ export function ReviewFields({
       <SwitchRow
         id="settings-respond"
         label="Act on reviews"
-        hint="Address review comments on the pull request."
+        hint="Address review comments on the pull request. Notes in an approval are kept as possible follow-ups instead."
         checked={r.respond}
         disabled={disabled}
         onChange={(respond) => set({ respond })}

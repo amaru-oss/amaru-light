@@ -11,7 +11,7 @@
 //! bot may not write to must not stop the work. Jira issues are never
 //! labelled.
 
-use super::{Issue, Selector, TicketSource, notice::begins_like_one};
+use super::{Issue, OpenedIssue, Selector, TicketSource, notice::begins_like_one};
 use amaru_support::{
     http::{HttpClient, Request, encode},
     process,
@@ -384,6 +384,30 @@ impl TicketSource for Jira {
             amaru_support::log(&format!("{key}: cannot comment: {e:#}"));
         }
         Ok(())
+    }
+
+    /// Open it as a task, with the token's account as its reporter.
+    async fn create_issue(&self, _: &str, title: &str, body: &str) -> Result<OpenedIssue> {
+        if self.auth == Auth::Anonymous {
+            bail!(
+                "opening a Jira issue needs a token in {}",
+                self.settings.token_env
+            );
+        }
+        let fields = json!({
+            "project": { "key": self.settings.project },
+            "issuetype": { "name": "Task" },
+            "summary": title,
+            "description": to_wiki(body),
+        });
+        let url = self.api("issue");
+        let raw = self.post(&url, &json!({ "fields": fields })).await?;
+        let key = text(&raw["key"]);
+        anyhow::ensure!(!key.is_empty(), "{url}: Jira gave no key");
+        Ok(OpenedIssue {
+            url: self.settings.browse(&key),
+            name: key,
+        })
     }
 
     async fn add_label(&self, _: &str, number: u64, label: &str) -> Result<()> {

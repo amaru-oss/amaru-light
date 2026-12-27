@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { ReactNode } from 'react'
+import { DecisionBadge } from '@/components/app/decision-badge'
 import { IssueTitle } from '@/components/app/issue-title'
 import { Markdown } from '@/components/app/markdown'
 import { ApiError } from '@/lib/api/client'
@@ -31,6 +32,7 @@ import { TicketRunCard } from '@/features/workflows/ticket-run-card'
 import { AdoptPanel } from './adopt-panel'
 import { DescriptionPanel } from './description'
 import { FeedbackItem, FeedbackPanel } from './feedback-panel'
+import { FollowUpsPanel } from './follow-ups-panel'
 import { GuideForm } from './guide-form'
 import { PendingPanel } from './pending-panel'
 import { TicketActions } from './ticket-actions'
@@ -103,6 +105,10 @@ export function TicketPage({ id }: { id: number }) {
           <span className="flex flex-wrap items-center gap-2">
             <code className="font-mono text-code text-foreground">{t.reference}</code>
             <StateBadge state={t.state} waits={isHeld(t)} />
+            {t.review_decision ? <DecisionBadge decision={t.review_decision} /> : null}
+            {t.review_decision?.outdated ? (
+              <span className="text-label">the approval is for an older commit</span>
+            ) : null}
             {t.waits_for_slot ? (
               <span className="text-label">{slotText(t.waits_for_slot)}</span>
             ) : null}
@@ -193,6 +199,7 @@ export function TicketPage({ id }: { id: number }) {
           <TicketRunCard ticket={t.id} waits={isHeld(t)} />
           <PendingPanel id={t.id} />
           <FeedbackPanel ticket={t} />
+          <FollowUpsPanel id={t.id} />
           <Timeline id={t.id} />
         </div>
         <TicketDetails ticket={t} />

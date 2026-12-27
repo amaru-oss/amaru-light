@@ -41,6 +41,7 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(NOTIFICATIONS),
     Step::Sql(ATTRIBUTION),
     Step::Sql(BACKPORT),
+    Step::Sql(FOLLOW_UPS),
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -278,6 +279,22 @@ CREATE TABLE comment_cursors (
     blocked_at TEXT NOT NULL,
     at TEXT NOT NULL,
     ids TEXT NOT NULL
+);
+";
+
+/// The notes in approvals that a person may follow up on (`Store::follow_ups`).
+/// `feedback_id` is the id of the review or comment, `feedback` all of it.
+const FOLLOW_UPS: &str = "
+CREATE TABLE follow_ups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER NOT NULL REFERENCES tickets (id),
+    feedback_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    feedback TEXT NOT NULL,
+    status TEXT NOT NULL,
+    issue TEXT,
+    issue_url TEXT,
+    UNIQUE (ticket_id, feedback_id)
 );
 ";
 

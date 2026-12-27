@@ -1,11 +1,11 @@
 //! Watching the pull request and acting on the feedback it receives.
 
-use super::{Job, Phase, ReviewEnd, Services, StepEnd, blocked, turn::Session};
+use super::{Job, Phase, ReviewEnd, Services, StepEnd, approval, blocked, turn::Session};
 use crate::{
-    db::Note,
-    forge::{Feedback, FeedbackKind, PullRequest, Target},
-    settings::ProjectSettings,
-    ticket::{Goal, Owed, ReviewRound, State, Ticket},
+    db::{FollowUpStatus, Note},
+    forge::{Feedback, FeedbackKind, PullRequest, Received, Target},
+    settings::{GuardInput, ProjectSettings},
+    ticket::{Goal, Owed, ReviewDecision, ReviewRound, State, Ticket},
 };
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -17,9 +17,15 @@ const NEW_IDS: &str = "\nAmaru adds co-author lines to your new commits after th
 
 /// What a pull request's open feedback asks of the daemon.
 #[derive(Default)]
-struct Pending {
+pub(super) struct Pending {
     /// What the agent should act on.
     actionable: Vec<Feedback>,
+    /// What reviewers wrote in a review that asks for nothing, as an approval:
+    /// nobody asks the agent to act on it.
+    pub(super) notes: Vec<Feedback>,
+    /// The notes that are follow-ups of the ticket already, which nobody asks the
+    /// agent to fix, with what became of each.
+    follow_ups: Vec<(Feedback, FollowUpStatus)>,
     /// Reviews and line comments left out only because their author is not
     /// in `review.reviewers`. PR comments are not in it: on a public
     /// repository, passers-by would flood the ticket's events.
@@ -27,12 +33,14 @@ struct Pending {
     /// Notices of review bots, with what each says: there is nothing in them
     /// to act on.
     notices: Vec<(Feedback, &'static str)>,
+    /// What the reviewers decided.
+    decision: ReviewDecision,
 }
 
 /// Sort the feedback into what the agent should act on, from an allowed
-/// reviewer or a failing check, what is ignored for its author, and the
-/// notices of review bots. What was handled before, and what `bot` wrote, is
-/// in neither. With `review.resolve_threads` on, a line comment the agent
+/// reviewer or a failing check, the notes in approvals, what is ignored for its
+/// author, and the notices of review bots. What was handled before, and what
+/// `bot` wrote, is in none. With `review.resolve_threads` on, a line comment the agent
 /// skipped is offered again (it is in `unanswered_feedback`, not
 /// `handled_feedback`) only while its thread is open; once a person resolves
 /// the thread it is dropped. A comment skipped in a thread that was already
@@ -87,11 +95,13 @@ pub(super) fn by_reviewer(project: &ProjectSettings, item: &Feedback) -> bool {
 }
 
 impl Pending {
-    /// Add the feedback of reviewers and checks, the notices apart.
+    /// Add the feedback of reviewers and checks, the notices and the notes in
+    /// approvals apart.
     fn take(&mut self, listed: Vec<Feedback>) {
         for item in listed {
             match super::notice::of(&item) {
                 Some(says) => self.notices.push((item, says)),
+                None if item.asks_nothing() => self.notes.push(item),
                 None => self.actionable.push(item),
             }
         }
@@ -156,6 +166,11 @@ fn describe(feedback: &[Feedback], unanswered: &[String]) -> String {
         .iter()
         .map(|f| {
             let place = f.place().map_or_else(String::new, |p| format!(" on {p}"));
+            let asked = if f.asks_nothing() {
+                " (the review asks for no change, but a person asked to fix this in this pull request)"
+            } else {
+                ""
+            };
             let again = if unanswered.contains(&f.id) {
                 // "an earlier round", not "the last round": when a person
                 // resolves a skipped comment's thread and later reopens it, the
@@ -165,7 +180,7 @@ fn describe(feedback: &[Feedback], unanswered: &[String]) -> String {
                 ""
             };
             format!(
-                "- id `{}` ({:?} by {}{place}){again}:\n  {}",
+                "- id `{}` ({:?} by {}{place}){asked}{again}:\n  {}",
                 f.id,
                 f.kind,
                 f.author,
@@ -280,20 +295,30 @@ fn conflict(ticket: &Ticket, project_base: &str, pr: &PullRequest) -> Option<Fee
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
+        review: None,
+        url: None,
     })
 }
 
-async fn pending(
+pub(super) async fn pending(
     svc: &Services,
     project: &ProjectSettings,
     ticket: &Ticket,
     pr: &PullRequest,
 ) -> Result<Pending> {
-    let mut all = svc.forge.feedback(&ticket.repo, pr).await?;
+    let Received {
+        feedback: mut all,
+        reviews,
+    } = svc.forge.feedback(&ticket.repo, pr).await?;
     all.extend(conflict(ticket, &project.base_branch, pr));
     all.extend(carried_over(svc, ticket, pr).await?);
+    let follow_ups = svc.store.follow_ups(ticket.id)?;
+    let known = approval::take_known(ticket, follow_ups, &mut all);
     let bot = svc.settings.daemon.bot_login.as_deref();
     let mut pending = sort(project, bot, ticket, all);
+    pending.actionable.extend(known.asked);
+    pending.follow_ups = known.others;
+    pending.decision = approval::decided(&project.review.reviewers, &reviews, &pr.head_sha);
     if bot.is_none() {
         // Without `bot_login`, the daemon's own replies are only known by the
         // account that opened the pull request.
@@ -321,8 +346,9 @@ async fn carried_over(svc: &Services, ticket: &Ticket, pr: &PullRequest) -> Resu
     if !old.open {
         return Ok(Vec::new());
     }
-    let feedback = svc.forge.feedback(&ticket.repo, &old).await?;
-    Ok(feedback
+    let received = svc.forge.feedback(&ticket.repo, &old).await?;
+    Ok(received
+        .feedback
         .into_iter()
         .filter(|f| !matches!(f.kind, FeedbackKind::FailedCheck | FeedbackKind::Conflict))
         .map(|f| Feedback {
@@ -527,6 +553,7 @@ pub async fn ended_pull(svc: &Services, ticket: &Ticket) -> Result<Option<PullRe
 pub async fn end_with_pull(svc: &Services, ticket: &mut Ticket, pr: &PullRequest) -> Result<()> {
     if pr.merged {
         super::pr_base::take_landing(ticket, pr);
+        approval::keep_last_notes(svc, ticket, pr).await;
         return finish(svc, ticket, &pr.head_sha).await;
     }
     cancel_closed(svc, ticket).await
@@ -675,7 +702,29 @@ fn republish_stacked(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     super::go_on(svc, ticket, state, |_| Ok(()))
 }
 
-/// Start a review round when new, actionable feedback is waiting, except for
+/// Reply to `to` on pull request `pr`. A line comment that was deleted meanwhile
+/// has no thread to reply in: the reply is a comment on the pull request then.
+pub(super) async fn reply(
+    svc: &Services,
+    repo: &str,
+    pr: u64,
+    to: &Feedback,
+    body: &str,
+) -> Result<()> {
+    match svc.forge.reply(repo, pr, to, body).await {
+        Err(e) if to.kind == FeedbackKind::LineComment && crate::forge::is_not_found(&e) => {
+            crate::scheduler::log(&format!(
+                "{repo}#{pr}: {} is gone; replying on the pull request",
+                to.id
+            ));
+            svc.forge.comment_on_pr(repo, pr, body).await
+        }
+        done => done,
+    }
+}
+
+/// Keep what the reviewers decided and the notes in their approvals. Then start
+/// a review round when new, actionable feedback is waiting, except for
 /// failed CI jobs that get a second try first (`rerun`); block the
 /// ticket when the same feedback is still open and the last round made no
 /// headway; otherwise leave it awaiting review.
@@ -687,11 +736,16 @@ async fn handle_feedback(
 ) -> Result<Ticket> {
     let Pending {
         actionable: feedback,
+        notes,
         ignored,
         notices,
+        decision,
+        ..
     } = pending(svc, project, &ticket, pr).await?;
     skip_notices(svc, &mut ticket, notices)?;
     report_ignored(svc, &ticket, &ignored)?;
+    approval::keep_notes(svc, &ticket, &notes)?;
+    approval::note_decision(svc, &mut ticket, decision)?;
     if feedback.is_empty() {
         return Ok(ticket);
     }
@@ -847,7 +901,7 @@ impl Job<'_> {
             .pr_number
             .context("ticket has no pull request")?;
         let pr = self.svc.forge.pr(&self.ticket.repo, number).await?;
-        let feedback = Box::pin(self.screened_feedback(&pr)).await?;
+        let (feedback, notes) = Box::pin(self.screened_feedback(&pr)).await?;
         if feedback.is_empty() {
             self.ticket.review = None;
             // The feedback disappeared between the poll and here: clear the
@@ -856,7 +910,7 @@ impl Job<'_> {
             self.save()?;
             return Ok(StepEnd::NoFeedback);
         }
-        let prompt = self.start_round(&pr, feedback).await?;
+        let prompt = self.start_round(&pr, feedback, &notes).await?;
         let agent = self.phase_agent(Phase::Implement)?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         // Before anything else takes in more commits: it knows of these.
@@ -881,7 +935,12 @@ impl Job<'_> {
     /// counts once the agent went through it (`count_round`): a turn that
     /// failed, stalled or hit a usage limit is the same round when it runs
     /// again.
-    async fn start_round(&mut self, pr: &PullRequest, feedback: Vec<Feedback>) -> Result<String> {
+    async fn start_round(
+        &mut self,
+        pr: &PullRequest,
+        feedback: Vec<Feedback>,
+        notes: &[Feedback],
+    ) -> Result<String> {
         self.refresh().await?;
         // `refresh` may have taken in commits someone else pushed to the
         // branch: tell the agent so it works on top of them. Cleared once its
@@ -891,7 +950,7 @@ impl Job<'_> {
         self.write_review_context(&feedback).await?;
         self.acknowledge(&feedback).await?;
         self.require_round_left(&feedback)?;
-        let prompt = self.review_prompt(pr, &feedback)?;
+        let prompt = self.review_prompt(pr, &feedback, notes)?;
         self.ticket.review = Some(Box::new(ReviewRound {
             feedback,
             replies: Vec::new(),
@@ -929,17 +988,21 @@ impl Job<'_> {
         Ok(())
     }
 
-    fn review_prompt(&self, pr: &PullRequest, feedback: &[Feedback]) -> Result<String> {
+    fn review_prompt(
+        &self,
+        pr: &PullRequest,
+        feedback: &[Feedback],
+        notes: &[Feedback],
+    ) -> Result<String> {
         let base = self.base_ref()?;
+        let items = describe(feedback, &self.ticket.unanswered_feedback);
+        let notes = approval::describe_notes(feedback, notes);
         let branch = self.ticket.branch.clone().unwrap_or_default();
         let mut prompt = self.svc.prompts.render(
             "address_review",
             &[
                 ("pr_url", &pr.url),
-                (
-                    "feedback",
-                    &describe(feedback, &self.ticket.unanswered_feedback),
-                ),
+                ("feedback", &format!("{items}{notes}")),
                 ("base", &base),
                 ("branch", &branch),
             ],
@@ -975,12 +1038,26 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// The new feedback that the guard lets through.
-    async fn screened_feedback(&mut self, pr: &PullRequest) -> Result<Vec<Feedback>> {
-        let feedback = pending(self.svc, self.project, &self.ticket, pr)
-            .await?
-            .actionable;
-        self.screen_feedback(pr.number, feedback).await
+    /// The new feedback that the guard lets through, and the notes it may refer
+    /// to. The notes in approvals are kept here too: this round's push may dismiss
+    /// an approval that no poll saw.
+    async fn screened_feedback(
+        &mut self,
+        pr: &PullRequest,
+    ) -> Result<(Vec<Feedback>, Vec<Feedback>)> {
+        let Pending {
+            actionable: feedback,
+            notes,
+            follow_ups: mut others,
+            ..
+        } = pending(self.svc, self.project, &self.ticket, pr).await?;
+        approval::keep_notes(self.svc, &self.ticket, &notes)?;
+        others.extend(notes.into_iter().map(|n| (n, FollowUpStatus::Open)));
+        let feedback = self.screen_feedback(pr.number, feedback).await?;
+        let notes = approval::referred_to(&feedback, others);
+        let what = |n: &Feedback| format!("{:?} `{}` by {}", n.kind, n.id, n.author);
+        let notes = self.keep_passed(GuardInput::Review, notes, what, |n| &n.body);
+        Ok((feedback, Box::pin(notes).await?))
     }
 
     /// React to feedback that arrived after the poll, and remember it.
@@ -991,16 +1068,15 @@ impl Job<'_> {
 
     /// Whether this round counts against `max_rounds`: not when it only offers
     /// comments again (every item was already skipped in a previous round, so it is in
-    /// `unanswered_feedback`). Offering a nit once more must not, across many
-    /// reviewer rounds, block the ticket on what was an approval; `answer_round`
-    /// still handles each offered-again item after a second skip, so this cannot
-    /// loop. With `review.resolve_threads` off, `unanswered_feedback` is always
-    /// empty, so every round counts, as before.
+    /// `unanswered_feedback`), nor when it is only about reviews that ask for
+    /// nothing: a person asked for each of those. Offering a nit once more must not, across
+    /// many reviewer rounds, block the ticket; `answer_round` still handles each
+    /// offered-again item after a second skip, so this cannot loop. With
+    /// `review.resolve_threads` off, `unanswered_feedback` is always empty.
     fn round_counts(&self, feedback: &[Feedback]) -> bool {
-        self.ticket.unanswered_feedback.is_empty()
-            || feedback
-                .iter()
-                .any(|f| !self.ticket.unanswered_feedback.contains(&f.id))
+        feedback
+            .iter()
+            .any(|f| !f.asks_nothing() && !self.ticket.unanswered_feedback.contains(&f.id))
     }
 
     /// Count the round the agent just went through.
@@ -1294,7 +1370,7 @@ impl Job<'_> {
                 continue;
             };
             let on = item.on_pr.unwrap_or(pr);
-            self.svc.forge.reply(repo, on, item, &reply.body).await?;
+            self::reply(self.svc, repo, on, item, &reply.body).await?;
             if item.kind == FeedbackKind::LineComment
                 && let Some(thread_id) = &item.thread_node_id
                 && let Err(e) = self.svc.forge.resolve_thread(thread_id).await
@@ -1327,6 +1403,8 @@ mod tests {
             thread_resolved: false,
             on_pr: None,
             ci_run: None,
+            review: None,
+            url: None,
         }
     }
 

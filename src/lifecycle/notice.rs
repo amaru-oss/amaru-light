@@ -69,6 +69,8 @@ mod tests {
             thread_resolved: false,
             on_pr: None,
             ci_run: None,
+            review: None,
+            url: None,
         }
     }
 

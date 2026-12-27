@@ -186,6 +186,39 @@ impl Simhub {
         })
     }
 
+    /// Submit a review of pull request `number` together with its comment on a line,
+    /// as GitHub shows them: nobody sees one without the other. Gives back the ids
+    /// of both.
+    pub fn add_review_with_line(
+        &self,
+        repo: &str,
+        number: u64,
+        (review, mut on_line): (Comment, Comment),
+    ) -> Result<(u64, u64)> {
+        let mut state = self.hub.lock();
+        let (id, line_id) = (state.next_id(), state.next_id());
+        let item = state.repo_mut(repo).and_then(|r| r.item_mut(number));
+        let item = item.context("no such pull request")?;
+        item.touch();
+        let pr = item.pr.as_mut().context("no such pull request")?;
+        (on_line.id, on_line.review, on_line.created_at) = (line_id, Some(id), model::now());
+        pr.line_comments.push(on_line);
+        pr.reviews.push(Comment {
+            id,
+            created_at: model::now(),
+            ..review
+        });
+        Ok((id, line_id))
+    }
+
+    /// Have branch protection dismiss the approvals of a pull request at each push.
+    pub fn dismiss_stale_approvals(&self, repo: &str) -> Result<()> {
+        let mut state = self.hub.lock();
+        let repo = state.repo_mut(repo).context("no such repository")?;
+        repo.dismisses_stale = true;
+        Ok(())
+    }
+
     /// Comment on a line of pull request `number` (`path` and `line` set).
     /// Gives back its id.
     pub fn add_line_comment(&self, repo: &str, number: u64, comment: Comment) -> Result<u64> {

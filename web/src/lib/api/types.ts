@@ -89,6 +89,39 @@ export interface Feedback {
   path: string | null
   line: number | null
   node_id?: string | null
+  /** Its page on GitHub, when the daemon knows it. */
+  url?: string | null
+}
+
+/** What the reviewers of a pull request decided together (`Decided` in src/ticket.rs). */
+export type ReviewVerdict = 'waiting' | 'approved' | 'changes_requested'
+
+export interface ReviewDecision {
+  verdict: ReviewVerdict
+  /** Every approval is of an older commit than the newest one. */
+  outdated: boolean
+}
+
+/** A note in an approval, and what became of it (src/db/follow_ups.rs). */
+export interface FollowUp {
+  id: number
+  at: string
+  feedback: Feedback
+  status: 'open' | 'fix' | 'opening' | 'issue' | 'dismissed'
+  issue: string | null
+  issue_url: string | null
+  /** The title an issue for it starts with. */
+  title: string
+  /** The review round about it is over, whether or not the agent answered it. */
+  round_over: boolean
+}
+
+export interface FollowUps {
+  follow_ups: FollowUp[]
+  /** Where an issue is opened: `owner/name`, or `Jira`; `null` without a project. */
+  issues_in: string | null
+  /** The pull request is open, so a note can be fixed in it. */
+  can_fix: boolean
 }
 
 export interface Reply {
@@ -182,6 +215,8 @@ export interface Ticket {
   waits_after_error: ErrorRest | null
   /** Its place in the queue for a worker slot; `null` when it does not wait. */
   waits_for_slot: SlotPlace | null
+  /** `null` unless the ticket works on a pull request that is open. */
+  review_decision: ReviewDecision | null
 }
 
 /** The rest a ticket takes after an error (src/scheduler/rest.rs). */

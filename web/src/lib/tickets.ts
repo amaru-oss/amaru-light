@@ -5,6 +5,7 @@ import type {
   ErrorRest,
   Project,
   ProjectSettings,
+  ReviewVerdict,
   SlotPlace,
   StateInfo,
   Ticket,
@@ -48,6 +49,13 @@ export function groupOf(state: TicketState, states?: StateInfo[]): Group {
 /** `SELF_REVIEW` reads as "self review". */
 export function stateLabel(state: string): string {
   return state.toLowerCase().replace(/_/g, ' ')
+}
+
+/** What the reviewers decided, in words. */
+export const DECISION: Record<ReviewVerdict, string> = {
+  waiting: 'Waiting for review',
+  approved: 'Approved',
+  changes_requested: 'Changes requested',
 }
 
 /** What a usage limit means for the work on its account. */
@@ -251,6 +259,8 @@ export interface TicketFilters {
   agent?: string
   origin?: Ticket['origin']
   goal?: Ticket['goal']
+  /** Only tickets whose open pull request has this review decision. */
+  decision?: ReviewVerdict
   /** Only tickets whose workflow run waits for your answer. */
   waiting?: boolean
   page?: number
@@ -280,7 +290,7 @@ export function ticketParams(f: TicketFilters, states?: StateInfo[]): string {
   })
   const groups = groupStates(f.group, states)
   if (groups.length) params.set('state', groups.join(','))
-  for (const key of ['q', 'repo', 'agent', 'origin', 'goal', 'sort', 'dir'] as const) {
+  for (const key of ['q', 'repo', 'agent', 'origin', 'goal', 'decision', 'sort', 'dir'] as const) {
     const value = f[key]?.trim()
     if (value) params.set(key, value)
   }

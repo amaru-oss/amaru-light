@@ -504,12 +504,24 @@ fn status(svc: &Services, ticket: Option<i64>) -> Result<()> {
                 .as_deref()
                 .map(|r| format!(" ({r})"))
                 .unwrap_or_default();
-            println!("{:>4}  {:<18} {}{pr}{reason}", t.id, t.state, t.reference());
+            let decision = t
+                .review_decision()
+                .map(|d| format!(", {d}"))
+                .unwrap_or_default();
+            println!(
+                "{:>4}  {:<18} {}{pr}{decision}{reason}",
+                t.id,
+                t.state,
+                t.reference()
+            );
         }
         return Ok(());
     };
     let t = svc.store.get(id)?.context("no such ticket")?;
     println!("{} {}: {}\n", t.reference(), t.state, t.title);
+    if let (Some(pr), Some(decision)) = (t.pr_number, t.review_decision()) {
+        println!("Pull request #{pr}: {decision}\n");
+    }
     for event in svc.store.events(id, 0)? {
         println!("{}  {:<14} {}", event.at, event.kind, event.payload);
     }

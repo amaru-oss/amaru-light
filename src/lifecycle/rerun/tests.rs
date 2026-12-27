@@ -23,6 +23,8 @@ fn failed(id: &str, run: Option<u64>) -> Feedback {
         thread_resolved: false,
         on_pr: None,
         ci_run: run,
+        review: None,
+        url: None,
     }
 }
 

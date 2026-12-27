@@ -207,8 +207,22 @@ pub struct Submitted {
     pub body: String,
     /// A review dismissed since reads as a comment.
     pub verdict: Verdict,
+    /// Somebody dismissed it: its author decides nothing any more.
+    pub dismissed: bool,
     /// The commit it is about.
     pub commit: String,
+}
+
+/// The state of a review, as GitHub gives it.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    Approved,
+    ChangesRequested,
+    Commented,
+    /// Somebody dismissed it, or GitHub did, as it does with approvals at each
+    /// push where branch protection says so. What it said before is not known.
+    Dismissed,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -271,6 +285,22 @@ pub struct Feedback {
     /// repository. `None` for a check of another app and every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci_run: Option<u64>,
+    /// The state of the review it belongs to: for a `Review`,
+    /// and for a `LineComment` that came with one. `None` for every other kind,
+    /// and for feedback stored before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewState>,
+    /// The web page of the review or comment, when the forge names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// What people and checks say about a pull request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Received {
+    pub feedback: Vec<Feedback>,
+    /// Every review, oldest first, also those without a text.
+    pub reviews: Vec<Submitted>,
 }
 
 /// Lines of a file as they were at a commit.
@@ -285,6 +315,17 @@ pub struct OldLines {
 }
 
 impl Feedback {
+    /// Whether it is a note in a review that approves the pull request.
+    pub fn in_approval(&self) -> bool {
+        self.review == Some(ReviewState::Approved)
+    }
+
+    /// Whether its review asks for no change: one that approves, and one that was
+    /// dismissed, which was an approval or a withdrawn request for changes.
+    pub fn asks_nothing(&self) -> bool {
+        self.in_approval() || self.review == Some(ReviewState::Dismissed)
+    }
+
     /// The file and line it is on, in Markdown; `None` when it is not about a
     /// file.
     pub fn place(&self) -> Option<String> {
@@ -501,6 +542,10 @@ pub trait TicketSource: Send + Sync {
     async fn comment(&self, repo: &str, number: u64, body: &str) -> Result<()>;
     async fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<()>;
     async fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<()>;
+    /// Open an issue in the tracker of `repo`. `body` is Markdown.
+    async fn create_issue(&self, repo: &str, title: &str, _body: &str) -> Result<OpenedIssue> {
+        anyhow::bail!("the tracker of {repo} cannot open the issue {title:?}")
+    }
     /// All comments on the issue, oldest first.
     async fn all_comments(&self, _repo: &str, _number: u64) -> Result<Vec<IssueComment>> {
         Ok(Vec::new())
@@ -539,6 +584,17 @@ pub trait TicketSource: Send + Sync {
         Ok(None)
     }
 }
+
+/// An issue that was just opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedIssue {
+    /// How people name it: `owner/name#42` or a Jira key.
+    pub name: String,
+    pub url: String,
+}
+
+/// The most characters of an issue's title: Jira takes 255, GitHub 256.
+pub const MAX_ISSUE_TITLE: usize = 255;
 
 /// A comment on an issue.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -661,7 +717,7 @@ pub trait Forge: Send + Sync {
     async fn open_pr(&self, target: &Target, pr: &NewPullRequest) -> Result<PullRequest>;
     async fn pr(&self, repo: &str, number: u64) -> Result<PullRequest>;
     /// Reviews, comments and failing checks on the pull request.
-    async fn feedback(&self, repo: &str, pr: &PullRequest) -> Result<Vec<Feedback>>;
+    async fn feedback(&self, repo: &str, pr: &PullRequest) -> Result<Received>;
     /// Look up a CI run of `repo`, named by [`Feedback::ci_run`].
     async fn ci_run(&self, repo: &str, run: u64) -> Result<CiRun> {
         anyhow::bail!("this forge cannot look up CI run {run} of {repo}")
@@ -880,6 +936,10 @@ impl TicketSource for Trackers {
     async fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
         let (source, repo) = self.of(repo);
         source.remove_label(repo, number, label).await
+    }
+    async fn create_issue(&self, repo: &str, title: &str, body: &str) -> Result<OpenedIssue> {
+        let (source, repo) = self.of(repo);
+        source.create_issue(repo, title, body).await
     }
     async fn all_comments(&self, repo: &str, number: u64) -> Result<Vec<IssueComment>> {
         let (source, repo) = self.of(repo);

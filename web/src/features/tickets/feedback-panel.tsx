@@ -1,5 +1,5 @@
 import { AlertOctagon, FileCode2, GitMerge, MessageCircle, MessagesSquare } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Markdown } from '@/components/app/markdown'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -51,8 +51,17 @@ function Body({ text }: { text: string }) {
   )
 }
 
-/** One piece of feedback: what it is, who wrote it, where, and its text. */
-export function FeedbackItem({ f, replied = false }: { f: Feedback; replied?: boolean }) {
+/** One piece of feedback: what it is, who wrote it, where, and its text; `badge`
+ *  says what became of it. */
+export function FeedbackItem({
+  f,
+  badge,
+  children,
+}: {
+  f: Feedback
+  badge?: ReactNode
+  children?: ReactNode
+}) {
   const { label, icon: Icon } = KIND[f.kind] ?? KIND.comment
   return (
     <div className="flex flex-col gap-2">
@@ -70,9 +79,10 @@ export function FeedbackItem({ f, replied = false }: { f: Feedback; replied?: bo
             {f.line ? `:${f.line}` : ''}
           </code>
         ) : null}
-        {replied ? <Badge tone="success">replied</Badge> : null}
+        {badge}
       </div>
       {f.body ? <Body text={f.body} /> : null}
+      {children}
     </div>
   )
 }
@@ -91,7 +101,10 @@ export function FeedbackPanel({ ticket }: { ticket: Ticket }) {
         <ul className="divide-y divide-border">
           {feedback.map((f) => (
             <li key={f.id} className="p-4">
-              <FeedbackItem f={f} replied={replied.has(f.id)} />
+              <FeedbackItem
+                f={f}
+                badge={replied.has(f.id) ? <Badge tone="success">replied</Badge> : null}
+              />
             </li>
           ))}
         </ul>

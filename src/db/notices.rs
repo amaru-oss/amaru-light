@@ -96,7 +96,7 @@ fn notices(c: &Connection, table: &str, row: i64, changed: bool) -> Result<Vec<N
     }
     Ok(match table {
         "tickets" => vec![Notice::Ticket { id: row }],
-        "guidance" | "check_skips" => {
+        "guidance" | "check_skips" | "follow_ups" => {
             let sql = format!("SELECT ticket_id FROM {table} WHERE rowid = ?1");
             let ticket: Option<i64> = c.query_row(&sql, [row], |r| r.get(0)).optional()?;
             ticket.map(|id| Notice::Ticket { id }).into_iter().collect()

@@ -865,7 +865,11 @@ async fn serves_the_page_with_a_fresh_style_nonce() {
 
 /// Tickets 1..=n of `me/app`, titled `Ticket <n>`; every third is done.
 fn seed(fake: &Fake, n: u64) {
-    for number in 1..=n {
+    seed_from(fake, 1..=n);
+}
+
+fn seed_from(fake: &Fake, numbers: std::ops::RangeInclusive<u64>) {
+    for number in numbers {
         let title = format!("Ticket {number}");
         let origin = crate::ticket::Origin::Manual;
         let mut ticket = fake
@@ -989,6 +993,7 @@ async fn refuses_unknown_list_values() {
         "state=NOPE",
         "origin=x",
         "goal=x",
+        "decision=x",
     ] {
         let (status, body) = call(&app, get(&format!("/api/tickets?page=1&{query}"))).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{query}");
@@ -1515,6 +1520,7 @@ mod changes;
 mod costs;
 
 mod cron;
+mod follow_ups;
 
 mod workflows;
 

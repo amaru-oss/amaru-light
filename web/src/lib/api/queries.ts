@@ -21,6 +21,7 @@ import type {
   CronJobSpec,
   CronLog,
   Deleted,
+  FollowUps,
   Info,
   InstallResult,
   McpCatalogEntry,
@@ -71,6 +72,7 @@ export const keys = {
   awaited: (id: number, since: string | null) => ['awaited', id, since] as const,
   events: (id: number) => ['tickets', id, 'events'] as const,
   pending: (id: number) => ['tickets', id, 'pending'] as const,
+  followUps: (id: number) => ['tickets', id, 'follow-ups'] as const,
   runtimes: ['runtimes'] as const,
   installs: ['install'] as const,
   install: (name: string) => ['install', name] as const,
@@ -154,6 +156,12 @@ export const pendingQuery = (id: number) =>
   queryOptions({
     queryKey: keys.pending(id),
     queryFn: () => api.get<Pending>(`/api/tickets/${id}/pending`),
+  })
+
+export const followUpsQuery = (id: number) =>
+  queryOptions({
+    queryKey: keys.followUps(id),
+    queryFn: () => api.get<FollowUps>(`/api/tickets/${id}/follow-ups`),
   })
 
 const TICKET_EVENTS_PER_PAGE = 200
@@ -459,6 +467,34 @@ export function useGuide(id: number) {
   return useMutation({
     mutationFn: (text: string) => api.post<Ticket>(`/api/tickets/${id}/guide`, { text }),
     onSuccess: (ticket) => refreshTicket(client, ticket),
+  })
+}
+
+export type FollowUpAction = 'issue' | 'fix' | 'dismiss'
+
+/** Decide what becomes of a note in an approval; an issue needs a `title`. */
+export function useFollowUp(id: number) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      note,
+      action,
+      title,
+    }: {
+      note: number
+      action: FollowUpAction
+      title?: string
+    }) =>
+      api.post<FollowUps>(
+        `/api/tickets/${id}/follow-ups/${note}/${action}`,
+        action === 'issue' ? { title } : undefined,
+      ),
+    onSuccess: (all) => {
+      client.setQueryData(keys.followUps(id), all)
+      void client.invalidateQueries({ queryKey: keys.ticket(id) })
+    },
+    // Somebody else may have decided first: show what they chose.
+    onError: () => client.invalidateQueries({ queryKey: keys.followUps(id) }),
   })
 }
 

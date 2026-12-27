@@ -1,7 +1,7 @@
 //! Paging, searching and counting tickets, for the web page.
 
-use super::{Event, Listed, Store, decode};
-use crate::ticket::{BuildData, Kind, Origin, State, Ticket};
+use super::{Event, Listed, Store, decode, terminal_states};
+use crate::ticket::{BuildData, Decided, Kind, Origin, State, Ticket};
 use anyhow::Result;
 use rusqlite::{params_from_iter, types::Value as Sql};
 use serde::Serialize;
@@ -31,6 +31,8 @@ pub struct TicketQuery {
     pub q: Option<String>,
     /// Only tickets whose workflow run has a request open for a person.
     pub waiting: bool,
+    /// Only tickets whose reviewers decided this (`Ticket::review_decision`).
+    pub decision: Option<Decided>,
     pub sort: SortBy,
     pub ascending: bool,
 }
@@ -102,7 +104,7 @@ const OPEN_REQUESTS: &str = "SELECT 1 FROM interventions i
     JOIN workflow_runs r ON r.id = i.run_id
     WHERE r.ticket_id = tickets.id AND i.status = 'open'";
 
-/// The clauses of the origin and goal filters, on the ticket's JSON.
+/// The clauses of the origin, goal and decision filters, on the ticket's JSON.
 fn facets(query: &TicketQuery, clauses: &mut Vec<String>, args: &mut Vec<Sql>) {
     if let Some(origin) = &query.origin {
         let p = bind(args, Sql::Text(origin.clone()));
@@ -114,6 +116,18 @@ fn facets(query: &TicketQuery, clauses: &mut Vec<String>, args: &mut Vec<Sql>) {
         let p = bind(args, Sql::Text(goal.clone()));
         clauses.push(format!(
             "coalesce(json_extract(data, '$.data.goal'), 'implement') = {p}"
+        ));
+    }
+    if let Some(decision) = query.decision {
+        // As in `Ticket::review_decision`; one that waits is not stored.
+        let p = bind(args, Sql::Text(decision.as_str().into()));
+        let terminal = terminal_states();
+        clauses.push(format!(
+            "coalesce(json_extract(data, '$.decision.verdict'), 'waiting') = {p}
+             AND json_extract(data, '$.pr_number') IS NOT NULL
+             AND coalesce(json_extract(data, '$.data.goal'), 'implement')
+                 IN ('implement', 'backport')
+             AND state NOT IN ({terminal})"
         ));
     }
 }

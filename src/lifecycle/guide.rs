@@ -165,7 +165,7 @@ impl Job<'_> {
             }
         };
         Box::pin(self.prepare_input(Some(&pr))).await?;
-        let feedback = self.svc.forge.feedback(&repo, &pr).await?;
+        let feedback = self.svc.forge.feedback(&repo, &pr).await?.feedback;
         // Failed checks are not written for the agent.
         let feedback: Vec<Feedback> = feedback
             .into_iter()

@@ -10,6 +10,7 @@ import type {
   CostSummary,
   CronJob,
   CronLog,
+  FollowUps,
   Runtime,
   Runtimes,
   Info,
@@ -271,6 +272,8 @@ const info: Info = {
   wanaku: { ui_port: 8080, ui_url: null },
 }
 
+const waitingForReview: Ticket['review_decision'] = { verdict: 'waiting', outdated: false }
+
 function ticket(
   id: number,
   state: TicketState,
@@ -321,6 +324,8 @@ function ticket(
     waits_for_limit: null,
     waits_after_error: null,
     waits_for_slot: null,
+    // Not the daemon's whole rule, but what it gives for these tickets.
+    review_decision: extra.pr_number && state !== 'DONE' ? waitingForReview : null,
     ...extra,
   }
 }
@@ -357,6 +362,8 @@ const tickets: Ticket[] = [
   ticket(2, 'AWAITING_REVIEW', 'Retry failed webhook deliveries', 40, {
     pr_number: 210,
     pr_url: `https://github.com/${REPO}/pull/210`,
+    // Its approval came with notes: see `followUps`.
+    review_decision: { verdict: 'approved', outdated: true },
     complete: true,
     self_reviewed: true,
   }),
@@ -387,6 +394,7 @@ const tickets: Ticket[] = [
   ticket(7, 'ADDRESSING_REVIEW', 'Read `SnapshotBuffer` without copying', 5, {
     pr_number: 212,
     pr_url: `https://github.com/${REPO}/pull/212`,
+    review_decision: { verdict: 'changes_requested', outdated: false },
     review: {
       feedback: [
         {
@@ -536,6 +544,70 @@ const eventList: TicketEvent[] = [
 const events: TicketEvents = { events: eventList, has_more: false }
 
 const pending: Pending = { guidance: [], check_skips: [] }
+
+const noFollowUps: FollowUps = { follow_ups: [], issues_in: REPO, can_fix: false }
+
+/** The notes in the approval of ticket 2: one to decide about, and two decided. */
+const followUps: FollowUps = {
+  follow_ups: [
+    {
+      id: 1,
+      at: at(38),
+      feedback: {
+        id: 'review-31',
+        kind: 'review',
+        author: 'sam',
+        body: 'Looks good! The retry delays could be a **setting** one day.',
+        path: null,
+        line: null,
+        url: `https://github.com/${REPO}/pull/210#pullrequestreview-31`,
+      },
+      status: 'open',
+      issue: null,
+      issue_url: null,
+      title: 'Looks good! The retry delays could be a **setting** one day.',
+      round_over: false,
+    },
+    {
+      id: 2,
+      at: at(38),
+      feedback: {
+        id: 'line-32',
+        kind: 'line_comment',
+        author: 'sam',
+        body: 'This name could say that it is a queue.',
+        path: 'src/webhooks.rs',
+        line: 18,
+        url: `https://github.com/${REPO}/pull/210#discussion_r32`,
+      },
+      status: 'fix',
+      issue: null,
+      issue_url: null,
+      title: 'This name could say that it is a queue.',
+      round_over: true,
+    },
+    {
+      id: 3,
+      at: at(38),
+      feedback: {
+        id: 'line-33',
+        kind: 'line_comment',
+        author: 'sam',
+        body: 'We may want the same for e-mail.',
+        path: 'src/webhooks.rs',
+        line: 60,
+        url: `https://github.com/${REPO}/pull/210#discussion_r33`,
+      },
+      status: 'issue',
+      issue: `${REPO}#231`,
+      issue_url: `https://github.com/${REPO}/issues/231`,
+      title: 'We may want the same for e-mail.',
+      round_over: false,
+    },
+  ],
+  issues_in: REPO,
+  can_fix: true,
+}
 
 const costs: TicketCostView = {
   summary: {
@@ -1659,6 +1731,7 @@ export const ANSWERS: Record<string, Answer> = {
     tickets.flatMap((t) => [
       [`/api/tickets/${t.id}`, t],
       [`/api/tickets/${t.id}/pending`, pending],
+      [`/api/tickets/${t.id}/follow-ups`, t.id === 2 ? followUps : noFollowUps],
       [
         `/api/tickets/${t.id}/events`,
         (url: URL) => {

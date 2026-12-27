@@ -34,6 +34,28 @@ async fn commit_as(wt: &Path, name: &str, file: &str, message: &str) -> String {
     run(wt, &["rev-parse", "HEAD"]).await.trim().to_owned()
 }
 
+/// Make the commits of the branch again, committed by `name` whoever the
+/// environment of the tests says: the same committer would make the same ids
+/// within a second.
+async fn rebase_as(wt: &Path, name: &str) {
+    let by = who(name);
+    let env = [
+        ("GIT_COMMITTER_NAME".to_owned(), by.name),
+        ("GIT_COMMITTER_EMAIL".to_owned(), by.email),
+    ];
+    let spec = Spec {
+        program: "git".into(),
+        args: ["rebase", "-q", "--force-rebase", BASE]
+            .map(str::to_owned)
+            .to_vec(),
+        env: BTreeMap::from(env),
+        cwd: wt.to_path_buf(),
+        timeout: GIT_TIMEOUT,
+        ..Spec::default()
+    };
+    process::capture_spec(&spec).await.unwrap();
+}
+
 /// `author: subject, co-authors` of each commit on the branch, oldest first.
 async fn log(wt: &Path) -> Vec<String> {
     let trailers = "%(trailers:key=Co-authored-by,valueonly,separator=%x2C )";
@@ -87,9 +109,7 @@ async fn pushed_commits_stay_as_they_are() {
     assert!(ws.contains(&wt, &theirs).await.unwrap());
 
     let pushed = run(&wt, &["rev-parse", "HEAD"]).await.trim().to_owned();
-    let copy = "git -c user.name=x -c user.email=x@example.com rebase -q --force-rebase";
-    let copy: Vec<&str> = copy.split(' ').skip(1).chain([BASE]).collect();
-    run(&wt, &copy).await;
+    rebase_as(&wt, "X").await;
     assert!(
         !ws.contains(&wt, &theirs).await.unwrap(),
         "a rewritten copy"

@@ -15,6 +15,7 @@ mod agents;
 mod config;
 pub mod costs;
 mod cron;
+mod follow_ups;
 mod mcp;
 mod migrate;
 mod notices;
@@ -27,6 +28,7 @@ pub use costs::{
     CostBreakdown, CostSummary, ProfileBreakdown, RecordCost, SessionCost, SessionTotals,
 };
 pub use cron::{CronJob, CronJobSpec, CronLog, CronLogSummary};
+pub use follow_ups::{FollowUp, FollowUpStatus};
 pub use notifications::{Notification, NotificationFilter};
 pub use page::{ProjectEvent, SortBy, TicketQuery};
 pub use workflows::{Finish, RunQuery};

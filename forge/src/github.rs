@@ -3,9 +3,9 @@
 use super::{
     Build, BuildResult, CiRun, CiStatus, FailedJob, Feedback, FeedbackKind, Forge, ForkError,
     Identity, Issue, IssueComment, LineNote, Merged, NewPullRequest, NewReview, NotAnIssue,
-    OldLines, Pull, PullCommit, PullRequest, Reaction, RefKind, Repository, ResolvedRef, Rights,
-    Selector, Submitted, Target, TicketSource, Verdict, body_closes, body_dependencies,
-    pr_addresses,
+    OldLines, OpenedIssue, Pull, PullCommit, PullRequest, Reaction, Received, RefKind, Repository,
+    ResolvedRef, ReviewState, Rights, Selector, Submitted, Target, TicketSource, Verdict,
+    body_closes, body_dependencies, pr_addresses,
 };
 use crate::IssueRef;
 use amaru_support::lock;
@@ -264,6 +264,8 @@ fn feedback(id: String, kind: FeedbackKind, raw: &Value) -> Feedback {
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
+        review: None,
+        url: raw["html_url"].as_str().map(str::to_owned),
     }
 }
 
@@ -286,7 +288,40 @@ fn line_feedback(thread_id: Option<&str>, resolved: bool, c: &Value) -> Feedback
         thread_resolved: resolved,
         on_pr: None,
         ci_run: None,
+        review: Some(review_state(&c["pullRequestReview"]["state"])),
+        url: c["url"].as_str().map(str::to_owned),
     }
+}
+
+fn review_state(state: &Value) -> ReviewState {
+    match state.as_str() {
+        Some("APPROVED") => ReviewState::Approved,
+        Some("CHANGES_REQUESTED") => ReviewState::ChangesRequested,
+        Some("DISMISSED") => ReviewState::Dismissed,
+        _ => ReviewState::Commented,
+    }
+}
+
+/// What a review in this state says of the pull request. A dismissed one says
+/// nothing any more.
+const fn verdict(state: ReviewState) -> Verdict {
+    match state {
+        ReviewState::Approved => Verdict::Approve,
+        ReviewState::ChangesRequested => Verdict::RequestChanges,
+        ReviewState::Commented | ReviewState::Dismissed => Verdict::Comment,
+    }
+}
+
+/// The reviews that carry feedback: a body, or "changes requested".
+fn review_feedback(reviews: &[Value]) -> Vec<Feedback> {
+    reviews
+        .iter()
+        .filter(|r| r["state"] == "CHANGES_REQUESTED" || !text(&r["body"]).trim().is_empty())
+        .map(|r| Feedback {
+            review: Some(review_state(&r["state"])),
+            ..feedback(format!("review-{}", r["id"]), FeedbackKind::Review, r)
+        })
+        .collect()
 }
 
 /// Where the line comment `c` was written, when GitHub says that its lines
@@ -329,13 +364,14 @@ const THREAD_COMMENTS_QUERY: &str = "query($thread: ID!, $after: String) \
     { node(id: $thread) { ... on PullRequestReviewThread \
     { comments(first: 100, after: $after) { ...page } } } }";
 
-/// What both queries read of a page of comments. `state` and `__typename` let
+/// What both queries read of a page of comments. The state of its review says
+/// whether a comment came with an approval; `state` and `__typename` let
 /// the daemon skip the viewer's unsubmitted comments and restore a bot's
 /// `[bot]` suffix.
 const COMMENTS_PAGE: &str = " fragment page on PullRequestReviewCommentConnection \
     { pageInfo { hasNextPage endCursor } \
     nodes { databaseId id body path line originalLine originalStartLine originalCommit { oid } \
-    state author { __typename login } } }";
+    url pullRequestReview { state } state author { __typename login } } }";
 
 /// Where the page after `connection`, a page of a GraphQL list, starts, or
 /// `None` when it is the last one.
@@ -508,6 +544,18 @@ impl GitHub {
     pub const fn with_pull_requests(mut self) -> Self {
         self.pull_requests = true;
         self
+    }
+
+    /// Open an issue: its number and web page.
+    async fn post_issue(&self, repo: &str, title: &str, body: &str) -> Result<(u64, String)> {
+        let request = Request::post(format!("repos/{repo}/issues"))
+            .field("title", title)
+            .field("body", body);
+        let made = self.send(request).await?;
+        let number = made["number"].as_u64();
+        let number =
+            number.with_context(|| format!("GitHub gave no number for the new issue in {repo}"))?;
+        Ok((number, text(&made["html_url"])))
     }
 
     /// A repository, or `None` when GitHub says it does not exist.
@@ -763,6 +811,14 @@ impl TicketSource for GitHub {
         Ok(())
     }
 
+    async fn create_issue(&self, repo: &str, title: &str, body: &str) -> Result<OpenedIssue> {
+        let (number, url) = self.post_issue(repo, title, body).await?;
+        Ok(OpenedIssue {
+            name: format!("{repo}#{number}"),
+            url,
+        })
+    }
+
     async fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<()> {
         let path = format!("repos/{repo}/issues/{number}/labels");
         self.send(Request::post(path).field("labels", vec![label]))
@@ -892,9 +948,10 @@ impl Forge for GitHub {
         Ok(pr)
     }
 
-    async fn feedback(&self, repo: &str, pr: &PullRequest) -> Result<Vec<Feedback>> {
+    async fn feedback(&self, repo: &str, pr: &PullRequest) -> Result<Received> {
         let n = pr.number;
-        let mut found = self.reviews(repo, n).await?;
+        let reviews = self.review_list(repo, n).await?;
+        let mut found = review_feedback(&reviews);
         found.extend(self.review_threads_cached(repo, pr).await?);
         for c in self
             .every(
@@ -910,7 +967,10 @@ impl Forge for GitHub {
             ));
         }
         found.extend(self.failed_checks(repo, &pr.head_sha).await?);
-        Ok(found)
+        Ok(Received {
+            feedback: found,
+            reviews: reviews.iter().map(submitted).collect(),
+        })
     }
 
     async fn ci_run(&self, repo: &str, run: u64) -> Result<CiRun> {
@@ -980,13 +1040,7 @@ impl Forge for GitHub {
         if let Some(number) = open.and_then(|i| i["number"].as_u64()) {
             return Ok(number);
         }
-        let request = Request::post(format!("repos/{repo}/issues"))
-            .field("title", title)
-            .field("body", body);
-        let made = self.send(request).await?;
-        made["number"]
-            .as_u64()
-            .with_context(|| format!("GitHub gave no number for the new issue in {repo}"))
+        Ok(self.post_issue(repo, title, body).await?.0)
     }
 
     async fn close_issue(&self, repo: &str, number: u64) -> Result<()> {
@@ -1205,14 +1259,12 @@ fn line_comment(note: &LineNote) -> Value {
 }
 
 fn submitted(raw: &Value) -> Submitted {
+    let state = review_state(&raw["state"]);
     Submitted {
         author: text(&raw["user"]["login"]),
         body: text(&raw["body"]),
-        verdict: match raw["state"].as_str() {
-            Some("APPROVED") => Verdict::Approve,
-            Some("CHANGES_REQUESTED") => Verdict::RequestChanges,
-            _ => Verdict::Comment,
-        },
+        verdict: verdict(state),
+        dismissed: state == ReviewState::Dismissed,
         commit: text(&raw["commit_id"]),
     }
 }
@@ -1300,6 +1352,10 @@ impl GitHub {
             return Ok(threads);
         }
         let threads = self.review_threads(repo, pr.number).await?;
+        if !pr.open {
+            // Read once more at its end, and never again: nothing to keep.
+            return Ok(threads);
+        }
         lock(&self.threads).insert(
             key,
             ThreadGate {
@@ -1316,16 +1372,6 @@ impl GitHub {
     async fn review_list(&self, repo: &str, pr: u64) -> Result<Vec<Value>> {
         let list = Request::get(format!("repos/{repo}/pulls/{pr}/reviews"));
         self.every(list, |page| page).await
-    }
-
-    /// Reviews that carry feedback: a body, or "changes requested".
-    async fn reviews(&self, repo: &str, pr: u64) -> Result<Vec<Feedback>> {
-        let reviews = self.review_list(repo, pr).await?;
-        Ok(reviews
-            .iter()
-            .filter(|r| r["state"] == "CHANGES_REQUESTED" || !text(&r["body"]).trim().is_empty())
-            .map(|r| feedback(format!("review-{}", r["id"]), FeedbackKind::Review, r))
-            .collect())
     }
 
     /// Line-comment threads, read through GraphQL so one round trip gives both
@@ -1464,6 +1510,8 @@ fn check_feedback(sha: &str, r: &Value) -> Feedback {
         thread_resolved: false,
         on_pr: None,
         ci_run: None,
+        review: None,
+        url: r["html_url"].as_str().map(str::to_owned),
     }
 }
 

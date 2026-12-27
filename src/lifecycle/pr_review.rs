@@ -565,7 +565,7 @@ impl Job<'_> {
             .await?;
         let repo = self.ticket.repo.clone();
         let pr = self.svc.forge.pr(&repo, pull.number).await?;
-        let mut feedback = self.svc.forge.feedback(&repo, &pr).await?;
+        let mut feedback = self.svc.forge.feedback(&repo, &pr).await?.feedback;
         feedback.retain(|f| f.kind != FeedbackKind::FailedCheck);
         let what = |f: &Feedback| format!("{:?} `{}` by {}", f.kind, f.id, f.author);
         let feedback =
@@ -761,7 +761,7 @@ impl Job<'_> {
             return Ok(None);
         }
         let pr: PullRequest = forge.pr(repo, number).await?;
-        let there = forge.feedback(repo, &pr).await?;
+        let there = forge.feedback(repo, &pr).await?.feedback;
         let commented = there
             .iter()
             .any(|f| f.kind == FeedbackKind::Comment && mine(&f.author, &f.body));
