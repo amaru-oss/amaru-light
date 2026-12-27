@@ -14,7 +14,7 @@ use sqlx::{
 use std::{fs::OpenOptions, io, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 static SQLITE: Migrator = sqlx::migrate!("migrations/sqlite");
 static POSTGRES: Migrator = sqlx::migrate!("migrations/postgres");
@@ -103,6 +103,18 @@ impl Database {
         }
     }
 }
+
+/// Do the same with the pool of either database. For SQLite, `read` or `write`
+/// says which one.
+macro_rules! with_pool {
+    ($database:expr, $side:ident, $pool:ident => $body:expr) => {
+        match $database {
+            $crate::store::Database::Sqlite { $side: $pool, .. } => $body,
+            $crate::store::Database::Postgres($pool) => $body,
+        }
+    };
+}
+pub(super) use with_pool;
 
 /// Make `file` for its owner only, when it is not there. SQLite gives the
 /// files next to it the same rights.

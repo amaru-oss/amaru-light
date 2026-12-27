@@ -10,7 +10,7 @@ use std::{
 /// The domain, compiled here without the rest of the crate: a `crate::store`,
 /// `crate::adapters` or `super::super::api` in it names nothing, and this
 /// test does not compile.
-#[expect(dead_code, reason = "it only has to compile")]
+#[allow(dead_code, unused_imports, reason = "it only has to compile")]
 #[path = "../src/domain/mod.rs"]
 mod domain;
 

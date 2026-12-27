@@ -31,9 +31,15 @@ impl Program {
     /// Start it with the settings that are in `folder` already, and with
     /// PostgreSQL at `address`.
     fn start_again(folder: &Path, address: &str) -> Self {
+        Self::command(folder, address, &[])
+    }
+
+    fn command(folder: &Path, address: &str, command: &[&str]) -> Self {
         // A relative path, as a person gives it.
         let mut child = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
             .args(["--config", "runtime.yaml"])
+            .args(command)
+            .env_remove("AMARU_RUNTIME_KEY_FILE")
             .env("AMARU_RUNTIME_DATABASE_URL", address)
             .current_dir(folder)
             .stderr(Stdio::piped())
@@ -213,7 +219,7 @@ async fn the_database_stays_for_the_next_start() {
         let mut program = Program::start(dir.path(), SETTINGS);
         let started = program.entry("started").await;
         assert_eq!(started["database"], "sqlite");
-        assert_eq!(started["schemaVersion"], 1);
+        assert_eq!(started["schemaVersion"], 2);
         program.signal(Signal::SIGTERM);
         assert_eq!(program.code().await, Some(0));
         assert!(dir.path().join("state/runtime.db").exists());
@@ -263,4 +269,35 @@ async fn a_database_that_does_not_open_is_named_without_its_password() {
     assert!(failed.contains("PostgreSQL at 127.0.0.1"), "{failed}");
     assert!(!failed.contains("hush"), "{failed}");
     assert_eq!(program.code().await, Some(1));
+}
+
+#[tokio::test]
+async fn the_commands_for_secrets_need_a_stopped_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("state/secret.key");
+    let mut running = Program::start(dir.path(), SETTINGS);
+    running.entry("started").await;
+    let first = std::fs::read_to_string(&key).unwrap();
+    let change = ["secrets", "change-key"];
+
+    let mut refused = Program::command(dir.path(), "", &change);
+    let failed = refused.entry("failed").await.to_string();
+    assert!(failed.contains("another amaru-runtime"), "{failed}");
+    assert_eq!(std::fs::read_to_string(&key).unwrap(), first);
+
+    running.signal(Signal::SIGTERM);
+    assert_eq!(running.code().await, Some(0));
+    let mut changed = Program::command(dir.path(), "", &change);
+    changed.entry("key_changed").await;
+    assert_eq!(changed.code().await, Some(0));
+    assert_ne!(std::fs::read_to_string(&key).unwrap(), first);
+
+    // Without --yes nothing is deleted.
+    let mut careless = Program::command(dir.path(), "", &["secrets", "forget-all"]);
+    assert_eq!(careless.code().await, Some(2));
+    let sure = ["secrets", "forget-all", "--yes"];
+    let mut forgotten = Program::command(dir.path(), "", &sure);
+    assert_eq!(forgotten.entry("secrets_deleted").await["count"], 0);
+    assert_eq!(forgotten.code().await, Some(0));
+    Program::start(dir.path(), SETTINGS).entry("started").await;
 }
