@@ -207,6 +207,16 @@ pub struct Advance {
     pub suspend: bool,
 }
 
+impl Advance {
+    /// The step that ended waits for a person, whatever edges it has.
+    pub fn suspended() -> Self {
+        Self {
+            suspend: true,
+            ..Self::default()
+        }
+    }
+}
+
 /// A step created by this advance, before the store gives it an id.
 const NEW: i64 = 0;
 

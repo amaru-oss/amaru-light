@@ -256,7 +256,11 @@ impl Job<'_> {
             }
         }
         match held {
-            Some((item, rejection)) if kept.is_empty() => Err(self.hold(item, rejection)?),
+            // Work on the branch goes through the checks and is pushed first:
+            // the next poll finds the item again.
+            Some((item, rejection)) if kept.is_empty() && !self.ticket.recheck.is_due() => {
+                Err(self.hold(item, rejection)?)
+            }
             _ => Ok(kept),
         }
     }
