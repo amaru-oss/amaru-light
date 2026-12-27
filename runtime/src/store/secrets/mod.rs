@@ -130,7 +130,7 @@ impl Secrets {
 
     /// `keys` are those in the file, the new one first.
     async fn finish_change(&self, keys: &[Key]) -> Result<()> {
-        seal_again(&self.database, keys).await?;
+        Box::pin(seal_again(&self.database, keys)).await?;
         self.file.replace(&keys[..1])
     }
 
