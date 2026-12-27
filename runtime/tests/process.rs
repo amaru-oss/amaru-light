@@ -35,11 +35,17 @@ impl Program {
     }
 
     fn command(folder: &Path, address: &str, command: &[&str]) -> Self {
+        Self::with_key(folder, address, command, "")
+    }
+
+    /// Start it with the key of the secrets in the file `key`; empty for the
+    /// default.
+    fn with_key(folder: &Path, address: &str, command: &[&str], key: &str) -> Self {
         // A relative path, as a person gives it.
         let mut child = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
             .args(["--config", "runtime.yaml"])
             .args(command)
-            .env_remove("AMARU_RUNTIME_KEY_FILE")
+            .env("AMARU_RUNTIME_KEY_FILE", key)
             .env("AMARU_RUNTIME_DATABASE_URL", address)
             .current_dir(folder)
             .stderr(Stdio::piped())
@@ -300,4 +306,15 @@ async fn the_commands_for_secrets_need_a_stopped_runtime() {
     assert_eq!(forgotten.entry("secrets_deleted").await["count"], 0);
     assert_eq!(forgotten.code().await, Some(0));
     Program::start(dir.path(), SETTINGS).entry("started").await;
+}
+
+#[tokio::test]
+async fn the_key_can_be_outside_the_state_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("runtime.yaml"), SETTINGS).unwrap();
+    std::fs::create_dir(dir.path().join("keys")).unwrap();
+    let mut program = Program::with_key(dir.path(), "", &[], "keys/runtime.key");
+    program.entry("started").await;
+    assert!(dir.path().join("keys/runtime.key").exists());
+    assert!(!dir.path().join("state/secret.key").exists());
 }
