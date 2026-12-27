@@ -165,6 +165,8 @@ async fn a_log_that_nobody_reads_does_not_cut_the_stop_short() {
     assert_eq!(ended.unwrap().code(), Some(0));
 }
 
+/// Linux only: macOS refuses to make a folder whose name is not UTF-8.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_state_folder_can_have_any_name() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
