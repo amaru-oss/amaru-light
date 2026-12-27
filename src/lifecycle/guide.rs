@@ -93,11 +93,14 @@ impl Job<'_> {
     /// guidance that arrives during the turn interrupts it, this one does not.
     pub(super) fn deliver(&self, guidance: &[Guidance]) -> Result<()> {
         let ids: Vec<i64> = guidance.iter().map(|g| g.id).collect();
-        self.svc.store.deliver_guidance(&ids)?;
-        self.event(
-            "GUIDANCE_DELIVERED",
-            &json!({ "ids": ids, "state": self.ticket.state }),
-        )
+        // Together: the event is what gives the guidance back after a restart.
+        self.svc.store.together(|| {
+            self.svc.store.deliver_guidance(&ids)?;
+            self.event(
+                "GUIDANCE_DELIVERED",
+                &json!({ "ids": ids, "state": self.ticket.state }),
+            )
+        })
     }
 
     /// Append pending guidance to the first prompt of a ticket.

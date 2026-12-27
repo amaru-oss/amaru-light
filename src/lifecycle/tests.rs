@@ -6857,3 +6857,21 @@ async fn guidance_outlasts_a_session_that_does_not_resume_after_a_restart() {
     assert!(lost.unwrap().is_some());
     assert_eq!(guided(&fake).last(), Some(&true));
 }
+
+/// The turn runs out of time, and the one that resumes it fails: the agent did
+/// nothing in both.
+#[tokio::test]
+async fn a_first_turn_that_ran_out_of_time_is_tried_again_with_its_guidance() {
+    let fake = Fake::with_project("", "step_timeout: 2s\n").await;
+    std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/crashes"), "\n").unwrap();
+    let ticket = claim_guided(&fake).await;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    job.drive().await.unwrap_err();
+    let ticket = job.into_ticket();
+    assert_eq!(ticket.session_id, None);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(guided(&fake), [true, false, true]);
+    assert!(fake.prompts()[2].contains("You are working on issue"));
+}
