@@ -293,9 +293,20 @@ impl Job<'_> {
         }
     }
 
-    /// The ticket state a step starts in (`shown::step_state`).
+    /// The ticket state a step starts in (`shown::step_state`). A self review
+    /// with nothing to do leaves the ticket in the state of the work before it:
+    /// the job neither gives its slot away there nor waits for one.
     fn step_state(&self, node: &Node) -> Result<State> {
-        shown::step_state(self.svc, &self.ticket, node)
+        let state = shown::step_state(self.svc, &self.ticket, node)?;
+        let working = matches!(
+            self.ticket.state,
+            State::Implementing | State::Checking | State::AddressingReview
+        );
+        let passes = working
+            && state == State::SelfReview
+            && !shown::self_reviews(self.svc, &self.ticket)
+            && self.pending_guidance()?.is_empty();
+        Ok(if passes { self.ticket.state } else { state })
     }
 
     /// The ticket state a step stopped in: its own, or the checks when those

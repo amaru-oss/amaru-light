@@ -505,10 +505,10 @@ pub fn blocked(reason: impl Into<String>) -> anyhow::Error {
     Blocked(reason.into()).into()
 }
 
-/// Whether a ticket in a given state should give its worker slot to a
+/// Whether a ticket, at the step it is at now, should give its worker slot to a
 /// waiting job that outranks it: asked at each state change of a job that
 /// holds a slot.
-pub type Outranked = Arc<dyn Fn(State) -> bool + Send + Sync>;
+pub type Outranked = Arc<dyn Fn(&Ticket) -> bool + Send + Sync>;
 
 /// One ticket being moved through its states.
 pub struct Job<'a> {
@@ -585,7 +585,7 @@ impl<'a> Job<'a> {
             && self
                 .outranked
                 .as_ref()
-                .is_some_and(|outranked| outranked(self.ticket.state))
+                .is_some_and(|outranked| outranked(&self.ticket))
     }
 
     pub fn into_ticket(self) -> Ticket {

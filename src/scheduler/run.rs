@@ -2,7 +2,7 @@
 
 use super::{
     OFFLINE_GROWTH, Scheduler, lock, log, log_err,
-    slots::{SlotGuard, Take, Waiting, step_rank},
+    slots::{SlotGuard, Take, Waiting, ticket_rank},
 };
 use crate::{
     changes::Notice,
@@ -84,7 +84,7 @@ impl Scheduler {
         let worker = self.uses_worker(ticket);
         let bonus = if worker { self.stack_bonus(ticket) } else { 0 };
         let take = worker.then(|| {
-            let rank = step_rank(ticket.state) + bonus;
+            let rank = ticket_rank(ticket) + bonus;
             self.slots.acquire(ticket.id, ticket.state, rank)
         });
         Seat {
@@ -101,8 +101,8 @@ impl Scheduler {
     fn outranked(&self, bonus: u32, yielded: &Arc<AtomicBool>) -> Outranked {
         let slots = Arc::clone(&self.slots);
         let yielded = Arc::clone(yielded);
-        Arc::new(move |state| {
-            let outranked = slots.outranked(step_rank(state) + bonus);
+        Arc::new(move |ticket| {
+            let outranked = slots.outranked(ticket_rank(ticket) + bonus);
             if outranked {
                 yielded.store(true, Ordering::SeqCst);
             }

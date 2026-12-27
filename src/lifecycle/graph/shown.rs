@@ -57,6 +57,12 @@ pub(super) fn step_state(svc: &Services, ticket: &Ticket, node: &Node) -> Result
     Ok(if rechecks { State::Checking } else { own })
 }
 
+/// Whether a self review step takes a turn for the ticket as it is.
+pub(super) fn self_reviews(svc: &Services, ticket: &Ticket) -> bool {
+    let project = svc.settings.project(&ticket.repo);
+    !ticket.self_reviewed && project.is_none_or(|p| p.review.self_review.is_on())
+}
+
 /// Whether the ticket is where no step has started: queued, waiting for
 /// another issue, being prepared, or blocked there. Its run, if it has one,
 /// says nothing about that.
@@ -225,7 +231,7 @@ fn acting_agents(
         (SystemAction::Implement | SystemAction::AddressReview, _) => implementer(),
         (SystemAction::Analyze, None) => Ok(vec![svc.ticket_agent(project, ticket)?]),
         (SystemAction::RunChecks, _) if ticket.fixing_checks() => implementer(),
-        (SystemAction::SelfReview, _) if !ticket.recheck.is_due() && !ticket.self_reviewed => {
+        (SystemAction::SelfReview, _) if !ticket.recheck.is_due() && self_reviews(svc, ticket) => {
             Ok(vec![svc.phase_agent(project, ticket, Phase::Review)?])
         }
         _ => Ok(Vec::new()),

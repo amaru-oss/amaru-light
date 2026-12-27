@@ -58,7 +58,7 @@ impl Job<'_> {
     pub(super) async fn system_step(&mut self, t: &Task<'_>, spec: &SystemStep) -> Result<Exec> {
         let step = spec.action;
         let action = shown::acting(&self.ticket, step);
-        if takes_guidance(action) && !self.rechecks_without_slot(action) {
+        if takes_guidance(action) && !self.goes_without_slot(action) {
             // The step's own work follows whatever the guidance changed.
             Box::pin(self.guide("")).await?;
         }
@@ -102,12 +102,11 @@ impl Job<'_> {
         })
     }
 
-    /// A self review or publish step that came back to run remote checks holds no
-    /// worker slot. Guidance that came meanwhile stops the job, and `step_state`
-    /// then asks for a slot for the turn.
-    fn rechecks_without_slot(&self, action: SystemAction) -> bool {
-        self.ticket.recheck.is_due()
-            && self.worker == Some(false)
+    /// A self review or publish step that follows or came back to run remote
+    /// checks holds no worker slot. Guidance that came meanwhile waits:
+    /// `step_state` of this or the next step then asks for a slot for the turn.
+    fn goes_without_slot(&self, action: SystemAction) -> bool {
+        self.worker == Some(false)
             && matches!(action, SystemAction::SelfReview | SystemAction::Publish)
     }
 
