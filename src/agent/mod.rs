@@ -110,6 +110,11 @@ impl TurnResult {
         self.tools > 0 || self.output_tokens.is_some_and(|n| n > 0)
     }
 
+    /// Whether the agent acted on its prompt, as far as the CLI tells.
+    pub fn took_up_prompt(&self) -> bool {
+        self.succeeded() || self.worked()
+    }
+
     /// The usage limit that ended the turn, if one did.
     pub fn limited(&self) -> Option<&Limit> {
         let ended = !self.succeeded() && self.exit != Some(Exit::Cancelled);

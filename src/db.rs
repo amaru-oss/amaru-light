@@ -1379,6 +1379,29 @@ impl Store {
             .is_some_and(|e| e.kind != "AGENT_TURN" || e.payload["cut_off"] == true))
     }
 
+    /// The guidance given to a turn that has no end on record, or none in which
+    /// the agent did anything: the daemon stopped in the middle of it. A round of
+    /// a pull request review keeps its guidance itself (`REVIEW_DIRECTED`). An
+    /// `AGENT_TURN` without `worked` is older than that field, and counts as one
+    /// that took the guidance up.
+    pub fn interrupted_guidance(&self, ticket: i64) -> Result<Vec<i64>> {
+        let rows = self.event_rows(
+            "SELECT id, at, kind, payload, run_id, step_id FROM events
+             WHERE ticket_id = ?1
+               AND (kind IN ('GUIDANCE_DELIVERED', 'GUIDANCE_TAKEN_BACK',
+                             'GUIDANCE_EXPIRED', 'REVIEW_DIRECTED')
+                    OR (kind = 'AGENT_TURN'
+                        AND coalesce(json_extract(payload, '$.worked'), 1) = 1))
+             ORDER BY id DESC LIMIT 1",
+            params![ticket],
+        )?;
+        let last = parse_events(rows)?.pop();
+        let given = last.filter(|e| e.kind == "GUIDANCE_DELIVERED");
+        let ids = given.and_then(|e| e.payload["ids"].as_array().cloned());
+        let ids = ids.unwrap_or_default();
+        Ok(ids.iter().filter_map(serde_json::Value::as_i64).collect())
+    }
+
     /// Every event of `kind` of a ticket, oldest first.
     pub fn events_of_kind(&self, ticket: i64, kind: &str) -> Result<Vec<Event>> {
         let rows = self.event_rows(

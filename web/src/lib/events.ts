@@ -182,7 +182,7 @@ export function describe(e: TicketEvent): EventView {
         { detail: str(p.message) || undefined },
       )
     case 'GUIDANCE_TAKEN_BACK':
-      return v('quiet', 'The guidance waits for the next turn: the agent did not get to read it')
+      return v('quiet', 'The guidance waits for the next turn: the agent may not have acted on it')
     case 'CHECKS_SKIPPED':
       return v('quiet', 'Skipped the checks, as the operator asked')
     case 'REVIEW_STALLED': {

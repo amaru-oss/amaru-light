@@ -55,6 +55,12 @@ if [ -f "$dir/hang-on" ] && printf '%s' "$prompt" | grep -qF -- "$(cat "$dir/han
   sleep 30
 fi
 while [ -f "$dir/hold" ]; do sleep 0.1; done
+# As many turns as `crashes` has lines end before the agent does anything.
+if [ -s "$dir/crashes" ]; then
+  sed -i 1d "$dir/crashes"
+  echo '{"type":"system","subtype":"init","session_id":"sess-crashed"}'
+  echo '{"type":"result","is_error":true,"result":"API unreachable","session_id":"sess-crashed"}'; exit 1
+fi
 if [ -f "$dir/lose-session" ]; then case "$*" in *"--resume "*)
   rm "$dir/lose-session"; echo "No conversation found with session ID" >&2; exit 1 ;; esac; fi
 # Out of usage on the default sign-in: `limit-for` holds the seconds the limit

@@ -3126,6 +3126,39 @@ async fn resumes_the_session_of_a_turn_that_a_crash_cut_off() {
     check_invariants(&world);
 }
 
+/// The daemon dies before the agent does anything with a person's guidance:
+/// the next turn has it again.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn gives_guidance_again_that_a_crash_cut_off() {
+    let mut world = World::new(&DEFAULT).await;
+    world.scenario(&json!({ "turns": [
+        { "when": "implement" },
+        { "when": "guidance", "stall": 20 },
+        { "when": "guidance", "files": { "small.txt": "small\n" } },
+    ] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let path = format!("/api/tickets/{}/guide", ticket["id"]);
+    let (status, answer) = call(&world, "POST", &path, &json!({ "text": "Keep it small" })).await;
+    assert_eq!(status, 200, "{answer}");
+    world
+        .until("the guidance turn runs", |w| w.turns().len() == 2)
+        .await;
+    world.kill().await;
+
+    world.start();
+    world
+        .until("the guidance is given again", |w| w.turns().len() == 3)
+        .await;
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(kinds(&world), ["implement", "guidance", "guidance"]);
+    for turn in &world.turns()[1..] {
+        assert!(turn["prompt"].to_string().contains("Keep it small"));
+    }
+    check_invariants(&world);
+}
+
 /// A socket that is bound but does not listen: it refuses connections and keeps
 /// its port, so that no other scenario can take it. Port 0 picks a free one.
 fn hold(port: u16) -> tokio::net::TcpSocket {

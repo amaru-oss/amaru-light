@@ -825,6 +825,7 @@ impl<'a> Job<'a> {
         if let Some(pr) = ended_pull(self.svc, &self.ticket).await? {
             return Box::pin(self.end_with(&pr)).await;
         }
+        self.regain_guidance()?;
         let mut at = self.ticket.state;
         while self.ticket.state.needs_slot() {
             if self.hands_back(&mut at) {
