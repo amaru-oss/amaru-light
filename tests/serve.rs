@@ -5164,6 +5164,25 @@ async fn a_review_the_guard_rejects_waits_for_a_person() {
     check_invariants(&world);
 }
 
+/// A ticket stopped on a request for changes still shows it when the reviewer
+/// looks again and approves.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_blocked_ticket_shows_that_its_pull_request_was_approved() {
+    let mut world = guarded().await;
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let text = "Say how an attack on the parser fails";
+    review_with_a_line(&world, pr, ("me", "CHANGES_REQUESTED"), text).await;
+    let blocked = world.wait_for(number, "BLOCKED").await;
+    assert_eq!(blocked["review_decision"]["verdict"], "changes_requested");
+    review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
+    let approved = shows(&world, number, "approved").await;
+    assert_eq!(approved["state"], "BLOCKED");
+    assert_eq!(kinds(&world), ["implement"]);
+    check_invariants(&world);
+}
+
 /// Send `body` to the daemon's API as the page does; the status and the
 /// parsed answer.
 async fn call(world: &World, method: &str, path: &str, body: &Value) -> (u16, Value) {

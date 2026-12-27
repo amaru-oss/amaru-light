@@ -55,7 +55,7 @@ use std::{
 };
 use tokio::sync::Notify;
 
-pub use approval::keep_last_notes;
+pub use approval::{keep_last_notes, refresh_decision};
 pub use branch::delete_owed;
 pub(crate) use build::{describe as describe_build, poll as poll_build};
 #[cfg(test)]

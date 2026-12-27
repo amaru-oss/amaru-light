@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     changes::Notice,
-    forge::{Feedback, FeedbackKind},
+    forge::{Feedback, FeedbackKind, Verdict},
     lifecycle::BLOCKED_LABEL,
     notify::Kind as Told,
     testing::{Fake, told},
@@ -1643,6 +1643,36 @@ async fn the_same_feedback_twice_blocks_the_ticket() {
         events.iter().any(|e| e.kind == "REVIEW_STALLED"),
         "a REVIEW_STALLED event should be emitted"
     );
+}
+
+/// A reviewer looks again and approves while the ticket is blocked: it says so,
+/// and stays blocked.
+#[tokio::test]
+async fn a_blocked_ticket_shows_what_the_reviewers_decide_meanwhile() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    let review = |verdict| crate::forge::Submitted {
+        author: "me".into(),
+        body: String::new(),
+        verdict,
+        dismissed: false,
+        commit: "abc".into(),
+    };
+    let submit = |verdict| fake.forge.state().submitted.push(review(verdict));
+    submit(Verdict::RequestChanges);
+    leave_feedback_open(&fake, open(&fake, 1).unwrap());
+    settle(&scheduler).await;
+    let shown = || {
+        let ticket = open(&fake, 1).unwrap();
+        let decision = ticket.review_decision().unwrap().to_string();
+        (ticket.state, decision)
+    };
+    assert_eq!(shown(), (State::Blocked, "changes requested".to_owned()));
+    submit(Verdict::Approve);
+    settle(&scheduler).await;
+    assert_eq!(shown(), (State::Blocked, "approved".to_owned()));
 }
 
 /// Guidance on a ticket waiting for review clears the addressing guard, so a

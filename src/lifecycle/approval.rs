@@ -68,6 +68,35 @@ pub(super) fn note_decision(
         .save_with_event(ticket, None, "REVIEW_DECISION", &payload)
 }
 
+/// Read again what the reviewers of a blocked ticket's pull request decided: no
+/// poll handles its feedback, and a person who decides whether to unblock or merge
+/// has to see an approval. Only a note is lost when it fails. Two calls to GitHub
+/// for each poll of a blocked ticket with an open pull request, which cost no rate
+/// limit while nothing changed.
+pub async fn refresh_decision(svc: &Services, ticket: &mut Ticket) {
+    crate::scheduler::log_err(
+        Box::pin(read_decision(svc, ticket)).await,
+        &format!("{}: cannot read its reviews", ticket.reference()),
+    );
+}
+
+async fn read_decision(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+    let project = svc.settings.project(&ticket.repo);
+    let number = ticket
+        .pr_number
+        .filter(|_| ticket.review_decision().is_some());
+    let (Some(project), Some(number)) = (project, number) else {
+        return Ok(());
+    };
+    let pr = svc.forge.pr(&ticket.repo, number).await?;
+    if !pr.open {
+        return Ok(());
+    }
+    let reviews = svc.forge.submitted_reviews(&ticket.repo, number).await?;
+    let decision = decided(&project.review.reviewers, &reviews, &pr.head_sha);
+    note_decision(svc, ticket, decision)
+}
+
 /// Keep the notes of approvals as possible follow-ups of the ticket.
 pub(super) fn keep_notes(svc: &Services, ticket: &Ticket, notes: &[Feedback]) -> Result<()> {
     if notes.is_empty() {

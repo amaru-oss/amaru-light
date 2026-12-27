@@ -7,8 +7,8 @@ use crate::{
     lifecycle::{
         BLOCKED_LABEL, ReviewEnd, Services, drop_integration, drop_unused_integration, end_review,
         end_with_pull, ended_pull, finish, go_on, keep_last_notes, label_blocked, poll_build,
-        poll_review, resume_run, stack_conflict_holds, try_label, unblock, unblocked_event,
-        waiting_for, waits_on_page,
+        poll_review, refresh_decision, resume_run, stack_conflict_holds, try_label, unblock,
+        unblocked_event, waiting_for, waits_on_page,
     },
     settings::Retention,
     ticket::{Kind, State, Ticket},
@@ -178,15 +178,18 @@ impl Scheduler {
             .is_none_or(|skipped| skipped.id < blocked.id || skipped.payload["offline"] == true))
     }
 
-    /// Label a blocked ticket whose label was cut short: without the label on
-    /// record, a person who takes it off would not let the ticket go on. Whether
-    /// the item got it before is not known, so one taken off since comes back.
+    /// Keep the review decision of a blocked ticket up to date, and its worktree as
+    /// long as the project says. Before that, label it when its label was cut
+    /// short: without the label on record, a person who takes it off would not let
+    /// the ticket go on. Whether the item got it before is not known, so one taken
+    /// off since comes back.
     async fn stays_blocked(&self, mut ticket: Ticket) -> Result<()> {
         let svc = self.svc();
         if self.label_cut_short(&ticket)? && !label_blocked(&svc, &mut ticket).await? {
             // A person let it go on meanwhile.
             return Ok(());
         }
+        refresh_decision(&svc, &mut ticket).await;
         self.clean_up(ticket).await
     }
 
