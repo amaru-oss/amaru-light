@@ -805,6 +805,7 @@ impl Job<'_> {
         let name = self.issue_name();
         match self.ticket.backport_to() {
             Some(onto) => format!("the backport of pull request {name} to `{onto}`"),
+            None if self.ticket.number_is_pr() => format!("pull request {name}"),
             None => format!("issue {name}"),
         }
     }

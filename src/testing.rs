@@ -147,7 +147,7 @@ case "$prompt" in
     echo '{"status":"done","summary":"Analyzed"}' > .amaru/result.json ;;
   *"You are writing tests"*) echo tested >> tests.txt; c add tests.txt; c commit -qm tests
     echo '{"status":"done","summary":"Added the tests","complete":true}' > .amaru/result.json ;;
-  *"Continue your work on issue"*) echo more >> feature.txt; c add feature.txt; c commit -qm more
+  *"Continue your work on "*) echo more >> feature.txt; c add feature.txt; c commit -qm more
     echo '{"status":"done","summary":"Finished","complete":true}' > .amaru/result.json ;;
   *"You are working on issue"*) d=$(which_diff)
     if [ -n "$d" ]; then files=$(diff_change "$d")

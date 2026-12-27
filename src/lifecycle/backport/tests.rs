@@ -2,7 +2,7 @@ use crate::{
     actions::{Claimed, backport, guide},
     lifecycle::BLOCKED_LABEL,
     testing::{Fake, Merge},
-    ticket::{Goal, State, Ticket},
+    ticket::{Goal, Kind, State, Ticket},
 };
 
 const PULL: u64 = 300;
@@ -308,4 +308,31 @@ async fn picking_again_adds_nothing() {
     let again = job.cherry_pick().await.unwrap();
     assert!(matches!(again, super::Backported::Clean), "{again:?}");
     assert_eq!(on_branch(&ticket, &["rev-parse", "HEAD"]).await, head);
+}
+
+/// Prompts say what the ticket works on, so that no agent looks a pull request
+/// up as an issue.
+#[tokio::test]
+async fn prompts_name_what_the_ticket_works_on() {
+    let fake = Fake::new("").await;
+    let names = [
+        (Kind::GitHub, "issue #7"),
+        (Kind::PullRequest, "pull request #7"),
+        (
+            Kind::Backport("3.x".into()),
+            "the backport of pull request #7 to `3.x`",
+        ),
+    ];
+    for (kind, name) in names {
+        let ticket = Ticket {
+            repo: "me/app".into(),
+            number: 7,
+            kind,
+            ..Ticket::default()
+        };
+        let job = crate::lifecycle::Job::new(&fake.svc, ticket, None).unwrap();
+        let vars = job.issue_vars();
+        let work = vars.iter().find(|(key, _)| key == "work").unwrap();
+        assert_eq!(work.1, name);
+    }
 }
