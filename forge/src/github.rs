@@ -932,7 +932,7 @@ impl Forge for GitHub {
                 .field("branch", branch)
                 .field("event", event)
                 .field("exclude_pull_requests", "true")
-                .field("per_page", "20");
+                .field("per_page", "100");
             let page = self.get(request).await?;
             runs.extend(items(&page["workflow_runs"]).iter().filter_map(to_build));
         }
@@ -940,6 +940,11 @@ impl Forge for GitHub {
         let mut seen = HashSet::new();
         runs.retain(|b| seen.insert(b.workflow));
         Ok(runs)
+    }
+
+    async fn build(&self, repo: &str, run: u64) -> Result<Option<Build>> {
+        let path = format!("repos/{repo}/actions/runs/{run}");
+        Ok(to_build(&self.get(Request::get(path)).await?))
     }
 
     async fn failed_jobs(&self, repo: &str, run: u64, limit: usize) -> Result<Vec<FailedJob>> {
@@ -966,12 +971,12 @@ impl Forge for GitHub {
         Ok(failed)
     }
 
-    async fn open_issue(&self, repo: &str, title: &str, body: &str) -> Result<u64> {
+    async fn open_issue(&self, repo: &str, (title, body): (&str, &str), mark: &str) -> Result<u64> {
         let login = self.login().await?;
         let mine = self.list_issues(repo, "creator", &login).await?;
-        let open = mine
-            .iter()
-            .find(|i| i.get("pull_request").is_none() && i["title"] == title);
+        let marked = |i: &&Value| i["body"].as_str().is_some_and(|b| b.contains(mark));
+        let mut issues = mine.iter().filter(|i| i.get("pull_request").is_none());
+        let open = issues.find(marked);
         if let Some(number) = open.and_then(|i| i["number"].as_u64()) {
             return Ok(number);
         }

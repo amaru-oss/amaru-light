@@ -69,14 +69,16 @@ async fn follow(svc: &Services, project: &ProjectSettings, build: Build) -> Resu
     let (repo, workflow) = (&project.repo, build.workflow);
     let mut all = svc.store.broken_builds(repo)?;
     let mut known = all.remove(&workflow).unwrap_or_default();
+    // An older run is the newest one that counts once those after it were
+    // cancelled or deleted: it says nothing about what is known since.
+    if build.id < known.covered {
+        return Ok(());
+    }
     let ticket = match known.ticket {
         Some(id) => svc.store.get(id)?,
         None => None,
     };
-    let last = match &ticket {
-        Some(ticket) => last(svc, ticket).await?,
-        None => Last::Settled,
-    };
+    let last = last(svc, ticket.as_ref()).await?;
     match (last, build.result) {
         // It may be the build of the merge that is about to close the issue.
         (Last::Open, BuildResult::Open) => return Ok(()),
@@ -95,7 +97,10 @@ async fn follow(svc: &Services, project: &ProjectSettings, build: Build) -> Resu
     save(svc, repo, workflow, known)
 }
 
-async fn last(svc: &Services, ticket: &Ticket) -> Result<Last> {
+async fn last(svc: &Services, ticket: Option<&Ticket>) -> Result<Last> {
+    let Some(ticket) = ticket else {
+        return Ok(Last::Settled);
+    };
     if !ticket.state.is_terminal() {
         return Ok(Last::Open);
     }

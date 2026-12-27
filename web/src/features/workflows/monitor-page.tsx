@@ -241,10 +241,10 @@ export function MonitorPage({
       <PageHeader
         title={
           <>
-            Run #{run.id} · <IssueTitle title={run.title || `#${run.number}`} />
+            Run #{run.id} · <IssueTitle title={run.title || run.reference} />
           </>
         }
-        documentTitle={`Run #${run.id} · ${plainTitle(run.title) || `#${run.number}`}`}
+        documentTitle={`Run #${run.id} · ${plainTitle(run.title) || run.reference}`}
         crumbs={crumbs}
         description={
           <span className="flex flex-wrap items-center gap-x-1">
@@ -257,7 +257,7 @@ export function MonitorPage({
               {run.workflow_name} v{run.version}
             </Link>
             <span title={stamp(run.started_at)}>
-              (pinned) · {run.repo}#{run.number} · started {hm(run.started_at)} ·{' '}
+              (pinned) · {run.reference} · started {hm(run.started_at)} ·{' '}
               {elapsed(run.started_at, run.finished_at)}
             </span>
           </span>

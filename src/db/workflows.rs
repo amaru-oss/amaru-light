@@ -637,10 +637,12 @@ const RUN: &str = "SELECT r.id, r.ticket_id, t.repo, t.number, json_extract(t.da
        r.workflow_id, w.name, r.version, r.status, r.error, r.started_at, r.updated_at,
        r.finished_at,
        (SELECT s.node_id FROM step_runs s WHERE s.run_id = r.id ORDER BY s.id DESC LIMIT 1),
-       EXISTS (SELECT 1 FROM interventions i WHERE i.run_id = r.id AND i.status = 'open')
+       EXISTS (SELECT 1 FROM interventions i WHERE i.run_id = r.id AND i.status = 'open'),
+       json_extract(t.data, '$.kind'), json_extract(t.data, '$.key'),
+       json_extract(t.data, '$.data.build.issue')
   FROM workflow_runs r JOIN tickets t ON t.id = r.ticket_id JOIN workflows w ON w.id = r.workflow_id";
 
-type RunRow = (Run, String);
+type RunRow = (Run, String, super::page::ItemRow);
 
 fn run_row(r: &Row<'_>) -> rusqlite::Result<RunRow> {
     Ok((
@@ -649,6 +651,7 @@ fn run_row(r: &Row<'_>) -> rusqlite::Result<RunRow> {
             ticket_id: r.get(1)?,
             repo: r.get(2)?,
             number: r.get(3)?,
+            reference: String::new(),
             title: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
             workflow_id: r.get(5)?,
             workflow_name: r.get(6)?,
@@ -662,11 +665,13 @@ fn run_row(r: &Row<'_>) -> rusqlite::Result<RunRow> {
             waiting: r.get(14)?,
         },
         r.get(8)?,
+        (r.get(15)?, r.get(16)?, r.get(17)?),
     ))
 }
 
-fn run_of((mut run, status): RunRow) -> Result<Run> {
+fn run_of((mut run, status, item): RunRow) -> Result<Run> {
     run.status = from_name(&status)?;
+    run.reference = super::page::reference(&run.repo, run.number, item);
     Ok(run)
 }
 

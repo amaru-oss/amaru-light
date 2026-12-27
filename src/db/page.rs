@@ -1,7 +1,7 @@
 //! Paging, searching and counting tickets, for the web page.
 
 use super::{Event, Listed, Store, decode};
-use crate::ticket::State;
+use crate::ticket::{BuildData, Kind, Origin, State, Ticket};
 use anyhow::Result;
 use rusqlite::{params_from_iter, types::Value as Sql};
 use serde::Serialize;
@@ -43,6 +43,27 @@ pub struct ProjectEvent {
     pub ticket_id: i64,
     pub reference: String,
     pub title: String,
+}
+
+/// The kind of a ticket, its Jira key, and the issue that reports its build.
+pub(super) type ItemRow = (Option<String>, Option<String>, Option<u64>);
+
+/// What `Ticket::reference` says of a ticket of which only this was read.
+pub(super) fn reference(repo: &str, number: u64, (kind, key, issue): ItemRow) -> String {
+    let title = String::new();
+    let mut ticket = Ticket::new(0, repo.to_owned(), number, title, Origin::Manual);
+    // Tickets from before kinds have none, and a later version may have others.
+    ticket.kind = kind.and_then(|k| k.try_into().ok()).unwrap_or_default();
+    ticket.key = key;
+    if ticket.kind == Kind::Build
+        && let Some(data) = ticket.impl_data_mut()
+    {
+        data.build = Some(Box::new(BuildData {
+            issue,
+            ..BuildData::default()
+        }));
+    }
+    ticket.reference()
 }
 
 /// Binds `value` and returns its placeholder.
@@ -194,8 +215,8 @@ type EventRow = (
     String,
     i64,
     String,
-    i64,
-    Option<String>,
+    u64,
+    ItemRow,
     String,
 );
 
@@ -208,7 +229,9 @@ impl Store {
         limit: i64,
     ) -> Result<Vec<ProjectEvent>> {
         let sql = "SELECT e.id, e.at, e.kind, e.payload, t.id, t.repo, t.number,
+                          json_extract(t.data, '$.kind'),
                           json_extract(t.data, '$.key'),
+                          json_extract(t.data, '$.data.build.issue'),
                           coalesce(json_extract(t.data, '$.title'), '')
                    FROM events e JOIN tickets t ON t.id = e.ticket_id
                    WHERE t.repo = ?1 COLLATE NOCASE AND (?2 IS NULL OR e.id < ?2)
@@ -224,8 +247,8 @@ impl Store {
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
+                    (r.get(7)?, r.get(8)?, r.get(9)?),
+                    r.get(10)?,
                 ))
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -235,7 +258,7 @@ impl Store {
 }
 
 fn project_event(row: EventRow) -> Result<ProjectEvent> {
-    let (id, at, kind, payload, ticket_id, repo, number, key, title) = row;
+    let (id, at, kind, payload, ticket_id, repo, number, item, title) = row;
     Ok(ProjectEvent {
         event: Event {
             id,
@@ -246,7 +269,7 @@ fn project_event(row: EventRow) -> Result<ProjectEvent> {
             step_id: None,
         },
         ticket_id,
-        reference: key.unwrap_or_else(|| format!("{repo}#{number}")),
+        reference: reference(&repo, number, item),
         title,
     })
 }

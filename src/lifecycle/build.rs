@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     db::NewBuild,
-    forge::{Build, BuildResult, FailedJob},
+    forge::{Build, BuildResult, FailedJob, is_not_found},
     process::tail,
     settings::ProjectSettings,
     ticket::{BuildData, State, Ticket},
@@ -44,6 +44,7 @@ pub(crate) async fn describe(svc: &Services, project: &ProjectSettings, build: B
             url: build.url,
             issue: None,
             passed: false,
+            moved: false,
         },
     }
 }
@@ -65,17 +66,15 @@ async fn read(svc: &Services, project: &ProjectSettings, build: &Build) -> Strin
 /// jobs get a second try, as those of a pull request do. A newer run of the same
 /// CI workflow decides as well. The ticket takes the logs of the last failure.
 ///
-/// One request, two when it starts the jobs.
+/// Three requests, one more when it starts the jobs or when the run is not among
+/// the newest any more.
 async fn second_try(
     svc: &Services,
     project: &ProjectSettings,
     ticket: &mut Ticket,
 ) -> Result<Option<bool>> {
-    let workflow = ticket.build().context("no build to try again")?.workflow;
-    let builds = svc.forge.builds(&ticket.repo, &project.base_branch).await?;
-    // Gone from the list, as when somebody deleted the CI workflow or its run:
-    // whoever works on it sees what is left.
-    let Some(build) = builds.into_iter().find(|b| b.workflow == workflow) else {
+    // Deleted, or its second try cancelled: it failed, and the ticket has why.
+    let Some(build) = decisive(svc, project, ticket).await? else {
         return Ok(Some(false));
     };
     match build.result {
@@ -95,10 +94,32 @@ async fn second_try(
     }
     ticket.body = read(svc, project, &build).await;
     if let Some(about) = ticket.build_mut() {
+        about.moved |= about.commit != build.commit;
         about.commit = build.commit;
         about.url = build.url;
     }
     Ok(Some(false))
+}
+
+/// The run that decides about `ticket`: the newest of its CI workflow, never one
+/// from before its own. A busy branch pushes its own off the list of the newest
+/// ones, so that is asked for by its id.
+async fn decisive(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &Ticket,
+) -> Result<Option<Build>> {
+    let (repo, own) = (&ticket.repo, ticket.number);
+    let workflow = ticket.build().context("no build to try again")?.workflow;
+    let builds = svc.forge.builds(repo, &project.base_branch).await?;
+    let newest = builds.into_iter().find(|b| b.workflow == workflow);
+    if let Some(build) = newest.filter(|b| b.id >= own) {
+        return Ok(Some(build));
+    }
+    match svc.forge.build(repo, own).await {
+        Err(e) if is_not_found(&e) => Ok(None),
+        found => found,
+    }
 }
 
 /// Whether the failed jobs of `build` are still to run a second time. Starts
@@ -159,7 +180,7 @@ impl Job<'_> {
         let number = match (build.issue, why) {
             (Some(known), None) => known,
             (Some(known), Some(why)) => {
-                self.svc.comment(&self.ticket, &unfixed(why)).await?;
+                self.say_unfixed(known, why).await?;
                 known
             }
             (None, _) => self.open_issue(why).await?,
@@ -170,17 +191,36 @@ impl Job<'_> {
         Ok(number)
     }
 
+    /// Say on the issue why the build is not fixed, once for each step: one that
+    /// a restart runs again has said it, in a comment or in the issue it opened.
+    async fn say_unfixed(&self, issue: u64, why: &str) -> Result<()> {
+        let step = self.step.map(|(_, step)| step);
+        let said = self
+            .svc
+            .store
+            .events_of_kind(self.ticket.id, "BUILD_REPORTED")?;
+        if step.is_some() && said.iter().any(|e| e.step_id == step) {
+            return Ok(());
+        }
+        self.svc.comment(&self.ticket, &unfixed(why)).await?;
+        self.event("BUILD_REPORTED", &json!({ "issue": issue }))
+    }
+
     async fn open_issue(&mut self, why: Option<&str>) -> Result<u64> {
         let end = why.map_or_else(|| WANTED.to_owned(), unfixed);
         let (repo, title) = (&self.ticket.repo, &self.ticket.title);
-        let text = format!("{}\n{end}\n", self.ticket.body);
-        let number = self.svc.forge.open_issue(repo, title, &text).await?;
+        let mark = mark(self.ticket.build().map_or(0, |b| b.workflow));
+        let text = format!("{}\n{end}\n\n{mark}\n", self.ticket.body);
+        let issue = (title.as_str(), text.as_str());
+        let number = self.svc.forge.open_issue(repo, issue, &mark).await?;
+        // Before the ticket names the issue: a restart between the two finds it
+        // again by its mark, and says nothing twice.
+        self.event("BUILD_REPORTED", &json!({ "issue": number }))?;
         if let Some(build) = self.ticket.build_mut() {
             build.issue = Some(number);
         }
         // Before its labels, which bring it to the intake: the intake leaves it to this ticket.
         self.save()?;
-        self.event("BUILD_REPORTED", &json!({ "issue": number }))?;
         self.log(&format!("opened #{number} about the build"));
         Ok(number)
     }
@@ -195,6 +235,12 @@ impl Job<'_> {
             try_label(self.svc, &mut self.ticket, label).await;
         }
     }
+}
+
+/// What tells the issue about one CI workflow from that of another with the same
+/// name.
+fn mark(workflow: u64) -> String {
+    format!("<!-- amaru broken build of workflow {workflow} -->")
 }
 
 fn unfixed(why: &str) -> String {
@@ -271,6 +317,29 @@ mod tests {
         assert_eq!(excerpt(log), expected);
         assert_eq!(excerpt("no error here\n"), "no error here");
         assert!(excerpt(&"é".repeat(LOG_BYTES)).len() <= LOG_BYTES);
+    }
+
+    /// A restart runs the step again, with the ticket as it was last saved.
+    #[tokio::test]
+    async fn a_step_says_only_once_why_a_build_is_not_fixed() {
+        let fake = crate::testing::Fake::new("").await;
+        let new = NewBuild {
+            repo: "me/app".into(),
+            run: 7,
+            title: "It fails".into(),
+            body: "log".into(),
+            build: BuildData::default(),
+        };
+        let ticket = fake.svc.store.claim_build(new).unwrap().unwrap();
+        let id = ticket.id;
+        for (step, comments) in [(1, 0), (1, 0), (2, 1), (2, 1)] {
+            let ticket = fake.svc.store.get(id).unwrap().unwrap();
+            let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+            job.step = Some((1, step));
+            job.report_build(Some("no GPU"), &[]).await.unwrap();
+            assert_eq!(fake.forge.state().comments.len(), comments);
+        }
+        assert_eq!(fake.forge.state().issues_opened.len(), 1);
     }
 
     #[test]

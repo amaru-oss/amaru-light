@@ -237,6 +237,78 @@ async fn an_account_that_cannot_run_jobs_again_goes_on_without() {
     assert!(fake.forge.state().reruns.is_empty(), "nor does it ask");
 }
 
+/// Once a second try is cancelled, the newest run that counts is an older one.
+#[tokio::test]
+async fn an_older_run_says_nothing_about_a_failure() {
+    let (fake, scheduler) = watching().await;
+    newest(&fake, build(10, 1, BuildResult::Failed));
+    settle(&scheduler).await;
+    assert_eq!(state(&fake), State::Waiting);
+    fake.forge.state().own_builds.insert(10, None);
+    newest(&fake, build(9, 1, BuildResult::Passed));
+    let flag = fake.dir.path().join("agent/report-blocked");
+    std::fs::write(flag, "").unwrap();
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    let number = opened(&fake)[0];
+    assert_eq!(state(&fake), State::Done);
+    settle(&scheduler).await;
+    assert!(fake.forge.lookup(number).open, "run 9 is from before");
+}
+
+/// Newer runs of other CI workflows push the ticket's own off the list.
+#[tokio::test]
+async fn a_run_off_the_list_still_decides() {
+    let (fake, scheduler) = watching().await;
+    newest(&fake, build(1, 1, BuildResult::Failed));
+    settle(&scheduler).await;
+    fake.forge.state().builds.clear();
+    let own = |result| (1, Some(build(1, 2, result)));
+    fake.forge.state().own_builds = [own(BuildResult::Open)].into();
+    settle(&scheduler).await;
+    assert_eq!(state(&fake), State::Waiting);
+    fake.forge.state().own_builds = [own(BuildResult::Passed)].into();
+    settle(&scheduler).await;
+    assert_eq!(state(&fake), State::Done);
+    assert!(fake.prompts().is_empty());
+}
+
+#[tokio::test]
+async fn the_agent_gets_the_commit_that_its_logs_are_about() {
+    let (fake, scheduler) = watching().await;
+    newest(&fake, build(1, 1, BuildResult::Failed));
+    settle(&scheduler).await;
+    assert_eq!(state(&fake), State::Waiting);
+    fake.upstream_commit("broken.txt", "broken").await;
+    let next = Build {
+        commit: "def456".into(),
+        ..build(2, 1, BuildResult::Failed)
+    };
+    newest(&fake, next);
+    settle(&scheduler).await;
+    assert_eq!(state(&fake), State::AwaitingReview);
+    let id = tickets(&fake)[0].id;
+    let first = |kind| fake.svc.store.events_of_kind(id, kind).unwrap()[0].id;
+    assert!(first("BRANCH_REBASED") < first("AGENT_PROMPT"));
+}
+
+/// The number of the ticket is that of the CI run, and names no issue.
+#[tokio::test]
+async fn a_run_goes_by_the_issue_that_reports_its_build() {
+    let (fake, scheduler) = watching().await;
+    assign(&fake, builtin::REPORT_AND_FIX_BUILD_ID);
+    newest(&fake, build(1, 2, BuildResult::Failed));
+    settle(&scheduler).await;
+    let number = opened(&fake)[0];
+    let ticket = tickets(&fake).remove(0);
+    let run = fake.svc.store.runs(&crate::db::RunQuery {
+        ticket: Some(ticket.id),
+        limit: 1,
+        ..Default::default()
+    });
+    assert_eq!(run.unwrap().0[0].reference, format!("me/app#{number}"));
+}
+
 /// Cancelling keeps Amaru off the workflow until it passes once.
 #[tokio::test]
 async fn a_cancelled_ticket_is_not_claimed_again() {
