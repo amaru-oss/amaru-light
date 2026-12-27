@@ -308,10 +308,26 @@ fn asks(
 }
 
 fn signed_out(ticket: &Ticket, agent: &str, detail: Option<&str>) -> Draft {
-    let title = format!("Agent {agent} is not signed in");
+    Draft {
+        ticket: Some(ticket.id),
+        repo: Some(ticket.repo.clone()),
+        ..agent_signed_out(agent, detail)
+    }
+}
+
+/// The notification of an agent that is signed out, whether or not a turn of a
+/// ticket found it.
+pub fn agent_signed_out(agent: &str, detail: Option<&str>) -> Draft {
     Draft {
         subject: sign_in(agent),
-        ..about(ticket, Kind::SignIn, title, detail)
+        kind: Kind::SignIn,
+        title: format!("Agent {agent} is not signed in"),
+        description: detail.map(cut).filter(|d| !d.is_empty()),
+        ticket: None,
+        run: None,
+        cron_job: None,
+        repo: None,
+        minor: false,
     }
 }
 

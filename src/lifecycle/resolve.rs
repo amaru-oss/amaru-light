@@ -9,7 +9,7 @@ use crate::{
     agents::{AgentKey, DEFAULT_ACCOUNT_PREFIX, Profile, Role, account_dir},
     login::without_emails,
     settings::{AgentSettings, ProjectSettings},
-    ticket::SessionPin,
+    ticket::{SessionPin, Ticket},
 };
 use anyhow::{Context, Result, bail};
 
@@ -122,6 +122,27 @@ impl Services {
                 resolved.profile.as_ref().and_then(|p| p.reasoning_effort);
         }
         Ok(resolved)
+    }
+
+    /// What the session of `ticket` runs with, when it is one of `agent` and uses
+    /// another login than the agent has now.
+    pub fn other_login(&self, agent: &str, ticket: &Ticket) -> Result<Option<Resolved>> {
+        let own = ticket.session_id.is_some() && ticket.session_agent.as_deref() == Some(agent);
+        let Some(pin) = ticket.session_pin.as_deref().filter(|_| own) else {
+            return Ok(None);
+        };
+        let session = self.resolve_pinned(agent, Some(pin))?;
+        let now = self.resolve(agent)?.login();
+        Ok(Some(session).filter(|s| s.login() != now))
+    }
+
+    /// `detail` of a login that is signed out, with the account of `session`: the
+    /// agent itself can be signed in ([`Self::other_login`]).
+    pub fn session_detail(&self, session: &Resolved, detail: &str) -> Result<String> {
+        let account = without_emails(&self.account_name(&session.account)?);
+        Ok(format!(
+            "the ticket's session uses the account {account}: {detail}"
+        ))
     }
 
     fn pinned_settings(&self, pin: &SessionPin) -> Result<AgentSettings> {

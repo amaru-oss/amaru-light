@@ -438,12 +438,12 @@ async fn sign_ins_report_only_changes() {
         cloud_fingerprint: None,
     };
     assert!(sign_ins.ready("codex"));
-    assert!(!sign_ins.record("codex", found(true)));
-    assert!(sign_ins.record("codex", found(false)));
-    assert!(!sign_ins.record("codex", found(false)));
+    assert!(!sign_ins.record("codex", "default:codex", found(true)));
+    assert!(sign_ins.record("codex", "default:codex", found(false)));
+    assert!(!sign_ins.record("codex", "default:codex", found(false)));
     assert!(!sign_ins.ready("codex"));
-    assert!(sign_ins.record("codex", found(true)));
-    assert!(sign_ins.record("claude", found(false)));
+    assert!(sign_ins.record("codex", "default:codex", found(true)));
+    assert!(sign_ins.record("claude", "default:claude", found(false)));
     assert_eq!(sign_ins.all().len(), 2);
 }
 
@@ -467,11 +467,11 @@ async fn a_rejected_agent_stays_not_ready_until_the_credentials_change() {
     // A readiness check whose cheap presence probe is happy, with the same
     // credential material, must not flip it back to ready: no change reported,
     // and it is still not ready. This is the scheduler re-check after the run.
-    assert!(!sign_ins.record("claude", ready("fp1")));
+    assert!(!sign_ins.record("claude", "default:claude", ready("fp1")));
     assert!(!sign_ins.ready("claude"));
     assert_eq!(sign_ins.all()["claude"].detail, "credentials rejected");
     // New credential material is evidence of recovery: ready again, reported.
-    assert!(sign_ins.record("claude", ready("fp2")));
+    assert!(sign_ins.record("claude", "default:claude", ready("fp2")));
     assert!(sign_ins.ready("claude"));
 }
 
@@ -501,6 +501,24 @@ fn a_rejection_holds_for_every_agent_on_the_login() {
     assert!(!sign_ins.rejected_unseen("default:claude"));
 }
 
+#[test]
+fn a_check_of_another_login_leaves_a_rejection() {
+    let sign_ins = SignIns::default();
+    let found = |fingerprint: &str| Readiness {
+        ready: true,
+        detail: "signed in".to_owned(),
+        checked_at: String::new(),
+        cloud_fingerprint: Some(fingerprint.to_owned()),
+    };
+    let print = Some("fp1".to_owned());
+    sign_ins.reject("profile:claude", "work", "rejected".to_owned(), print);
+    // The profile moved to another account, with the same credentials file.
+    assert!(sign_ins.record("profile:claude", "home", found("fp1")));
+    assert!(sign_ins.ready("profile:claude"));
+    let kept = sign_ins.rejection("work", &found("fp1"));
+    assert_eq!(kept.as_deref(), Some("rejected"));
+}
+
 #[tokio::test]
 async fn a_failing_status_clears_a_rejection() {
     let sign_ins = SignIns::default();
@@ -515,6 +533,7 @@ async fn a_failing_status_clears_a_rejection() {
     // fingerprint is believed.
     assert!(!sign_ins.record(
         "claude",
+        "default:claude",
         Readiness {
             ready: false,
             detail: "not signed in".to_owned(),
@@ -524,6 +543,7 @@ async fn a_failing_status_clears_a_rejection() {
     ));
     assert!(sign_ins.record(
         "claude",
+        "default:claude",
         Readiness {
             ready: true,
             detail: "signed in".to_owned(),

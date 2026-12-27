@@ -2254,6 +2254,28 @@ async fn a_rejected_cloud_credential_waits_for_a_sign_in() {
     check_invariants(&world);
 }
 
+/// The project's agent signs out while no ticket has work for it: a person learns
+/// why nothing is claimed.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_agent_that_signs_out_between_turns_gets_one_alert() {
+    let mut world = World::new(&DEFAULT).await;
+    world.start();
+    looked_for_issues(&world).await;
+    let out = world.root().join("agent/signed-out");
+    std::fs::write(&out, "").unwrap();
+    let alert = notified(&world, &[("sign_in", true)]).await.remove(0);
+    assert!(alert["ticket_id"].is_null(), "{alert}");
+    // The daemon looks for no issues meanwhile: give it a few polls.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let after = notified(&world, &[("sign_in", true)]).await.remove(0);
+    assert_eq!((&after["id"], &after["count"]), (&alert["id"], &json!(1)));
+    std::fs::remove_file(out).unwrap();
+    notified(&world, &[("sign_in", false)]).await;
+    assert!(world.turns().is_empty());
+    check_invariants(&world);
+}
+
 /// An agent that only a workflow step names is signed out: its alert waits until
 /// it is signed in again, though no project or ticket has it as its agent.
 #[tokio::test]
