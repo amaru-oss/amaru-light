@@ -126,11 +126,15 @@ impl Job<'_> {
     /// or when babysitting needs a push access the daemon lacks, the ticket
     /// stops and asks.
     async fn try_adopt_existing(&mut self, number: u64) -> Result<Option<State>> {
-        let Some(pr) = self.any_pr_for_issue(number).await? else {
-            return Ok(None);
+        let (pr, mode) = match self.chosen_pr().await? {
+            Some((pr, mode)) => (pr, Some(mode)),
+            None => match self.any_pr_for_issue(number).await? {
+                Some(pr) => (pr, self.mode_for_any()),
+                None => return Ok(None),
+            },
         };
         let reference = self.ticket.reference();
-        let Some(mode) = self.ticket.impl_data().and_then(|d| d.adopt_mode) else {
+        let Some(mode) = mode else {
             return Err(self.ask_for_mode(
                 &pr,
                 // Says what happens, not what to do: see `block_comment`.
@@ -148,6 +152,27 @@ impl Job<'_> {
             crate::ticket::AdoptMode::Babysit => self.babysit_target(&pr).await?,
         };
         self.adopt_existing_pr(pr, mode, push_to).await.map(Some)
+    }
+
+    /// The pull request a person chose a mode for, and that mode, while it is
+    /// open. Another one may address the issue by now, and come first.
+    async fn chosen_pr(&self) -> Result<Option<(PullRequest, crate::ticket::AdoptMode)>> {
+        let chosen = self
+            .ticket
+            .impl_data()
+            .and_then(|d| Some((d.mode_for?, d.adopt_mode?)));
+        let Some((number, mode)) = chosen else {
+            return Ok(None);
+        };
+        let pr = self.svc.forge.pr(&self.ticket.repo, number).await?;
+        Ok(pr.open.then_some((pr, mode)))
+    }
+
+    /// The mode for whichever pull request addresses the issue: one that a
+    /// person gave with the claim, not one chosen for a certain pull request.
+    fn mode_for_any(&self) -> Option<crate::ticket::AdoptMode> {
+        let d = self.ticket.impl_data()?;
+        d.adopt_mode.filter(|_| d.mode_for.is_none())
     }
 
     /// Where babysitting `pr` pushes, or a stop that asks a person again
@@ -177,6 +202,7 @@ impl Job<'_> {
         match self.ticket.impl_data_mut_or_err() {
             Ok(d) => {
                 d.adopt_mode = None;
+                d.mode_for = None;
                 d.awaiting_mode = Some(pr.number);
                 blocked(reason)
             }
@@ -225,6 +251,7 @@ impl Job<'_> {
         self.ticket.origin = Origin::Adopted;
         let d = self.ticket.impl_data_mut_or_err()?;
         d.adopt_mode = Some(mode);
+        d.mode_for = None;
         d.awaiting_mode = None;
         self.ticket.pr_number = Some(pr.number);
         let branch = format!("{}adopt-{}", self.project.branch_prefix, pr.number);
@@ -241,8 +268,9 @@ impl Job<'_> {
                 self.ticket.impl_data_mut_or_err()?.supersedes = Some(pr.number);
                 // `prs_for_issue` keeps only pull requests that address the
                 // issue the way its kind is referenced (a closing keyword, a
-                // Jira key in the title, `Tests for`), so the work taken over
-                // claims to complete it, until an agent turn reports otherwise.
+                // Jira key in the title, `Tests for`), and a person chose the mode
+                // for one of those, so the work taken over claims to complete it,
+                // until an agent turn reports otherwise.
                 self.ticket.complete = true;
             }
         }

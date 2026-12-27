@@ -348,7 +348,7 @@ async fn claimed_again(
     }
     let d = ticket.impl_data_mut_or_err()?;
     d.adopt_mode = Some(mode);
-    d.awaiting_mode = None;
+    d.mode_for = d.awaiting_mode.take();
     let ticket = reopen(svc, ticket, "claim").await?;
     Ok(Claimed::Queued(Box::new(ticket)))
 }

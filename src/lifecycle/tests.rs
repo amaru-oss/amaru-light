@@ -891,6 +891,51 @@ async fn existing_pr_blocks_without_mode_then_adopts_with_it() {
     assert!(body.contains("Supersedes #50."), "{body}");
 }
 
+/// A ticket for issue 1 that asked about pull request 50 and got babysit as the
+/// answer. Pull request 51 addresses the issue too since, and comes first.
+async fn answered_for_50(fake: &Fake) -> Ticket {
+    for number in [50, 51] {
+        fake.create_pr_ref(number).await;
+    }
+    pr_50_for_issue_1(fake);
+    let asked = drive(fake, fake.claim(1).await).await;
+    assert_eq!(asked.awaiting_mode(), Some(50));
+    fake.forge.state().external_prs.clear();
+    fake.forge.add_external_pr(1, jira_pr(51, "me/app"));
+    pr_50_for_issue_1(fake);
+    let chosen = claim_with(fake, Some(crate::ticket::AdoptMode::Babysit)).await;
+    let crate::actions::Claimed::Queued(ticket) = chosen else {
+        unreachable!("choosing a mode lets the ticket go on")
+    };
+    *ticket
+}
+
+#[tokio::test]
+async fn a_chosen_mode_is_for_the_pull_request_the_ticket_asked_about() {
+    let fake = Fake::new("").await;
+    let ticket = answered_for_50(&fake).await;
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.origin, Origin::Adopted, "{:?}", ticket.reason);
+    assert_eq!(ticket.pr_number, Some(50));
+}
+
+/// The one it asked about is closed: the answer does not go to the other one.
+#[tokio::test]
+async fn a_chosen_mode_is_asked_again_for_another_pull_request() {
+    let fake = Fake::new("").await;
+    let ticket = answered_for_50(&fake).await;
+    for pr in &mut fake.forge.state().external_prs {
+        pr.pr.open = pr.pr.number != 50;
+    }
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.awaiting_mode(), Some(51));
+    assert_eq!(ticket.impl_data().unwrap().adopt_mode, None);
+    assert_ne!(ticket.origin, Origin::Adopted);
+    let reason = ticket.reason.unwrap();
+    assert!(reason.contains("PR #51 addresses this issue"), "{reason}");
+}
+
 /// The pull request it asked about is closed: the ticket works on the issue,
 /// and a later block does not ask for a mode.
 #[tokio::test]
