@@ -27,20 +27,37 @@ const DRAIN_LIMIT: Duration = Duration::from_secs(8);
 /// Run until a signal says to stop, then finish what is running.
 pub async fn run(settings: &Settings) -> Result<()> {
     // First, so that a signal during the start is not lost.
-    let signals = StopSignals::listen()?;
+    let mut signals = StopSignals::listen()?;
     // Held until everything below has ended.
     let folder = StateFolder::open(&settings.state_dir)?;
     // Before anything can ask for work: a schema this program does not know
-    // ends the start.
-    let database = match &settings.database {
-        Chosen::Sqlite => Database::sqlite(&folder).await?,
-        Chosen::Postgres(address) => Database::postgres(address).await?,
+    // ends the start. A stop does not wait for it: giving up is safe, as each
+    // migration runs in a transaction.
+    let database = tokio::select! {
+        opened = open(settings, &folder) => opened?,
+        signal = signals.next() => {
+            log::write(Level::Info, "stopping", &[("signal", signal.into())]);
+            log::write(Level::Info, "stopped", &[]);
+            return Ok(());
+        }
     };
     let result = serve_until_stopped(settings, &folder, &database, signals).await;
     database.close().await;
     result?;
     log::write(Level::Info, "stopped", &[]);
     Ok(())
+}
+
+/// Open the database, and say which one when that fails.
+async fn open(settings: &Settings, folder: &StateFolder) -> Result<Database> {
+    match &settings.database {
+        Chosen::Sqlite => Database::sqlite(folder)
+            .await
+            .with_context(|| format!("cannot open the database in {}", folder.path().display())),
+        Chosen::Postgres(address) => Box::pin(Database::postgres(address))
+            .await
+            .with_context(|| format!("cannot open the database, {address:?}")),
+    }
 }
 
 async fn serve_until_stopped(

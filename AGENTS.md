@@ -49,6 +49,10 @@ make itest        # amaru serve end to end against simhub: tests/serve.rs
 make web-check    # cd web && npm ci && npm run typecheck && npm run lint && npm run unused && npm run format:check && npm test && npm run build
 ```
 
+When you change the store or the migrations of `runtime/`, run
+`make test-postgres` too: it needs a PostgreSQL server at
+`AMARU_TEST_POSTGRES`, and `make check` skips its tests.
+
 When you only change Rust code, `make check` and `make itest` are enough.
 When you only change files in `web/`, `make web-check` is enough. Run all
 three if you change both.

@@ -8,7 +8,10 @@ pub enum StoreError {
     /// Another connection held the database for too long.
     Busy(sqlx::Error),
     DiskFull(sqlx::Error),
-    /// A newer amaru-runtime changed the schema.
+    /// The server did not answer, or all connections stayed in use.
+    NoConnection,
+    /// A newer amaru-runtime changed the schema. `found` is the first migration
+    /// that this program does not know: there can be later ones.
     NewerSchema {
         found: i64,
         known: i64,
@@ -21,6 +24,9 @@ pub enum StoreError {
 
 impl From<sqlx::Error> for StoreError {
     fn from(error: sqlx::Error) -> Self {
+        if matches!(error, sqlx::Error::PoolTimedOut) {
+            return Self::NoConnection;
+        }
         let code = error.as_database_error().and_then(DatabaseError::code);
         // SQLite gives extended codes: the low byte is the kind of error.
         // PostgreSQL's codes have five characters.
@@ -61,10 +67,12 @@ impl fmt::Display for StoreError {
         match self {
             Self::Busy(e) => write!(f, "the database is busy, another program uses it: {e}"),
             Self::DiskFull(e) => write!(f, "the disk of the database is full: {e}"),
+            Self::NoConnection => write!(f, "got no connection to the database in time"),
             Self::NewerSchema { found, known } => write!(
                 f,
-                "a newer amaru-runtime changed the database (its schema is {found}, this program \
-                 knows {known}); start that version, or restore the backup made before the upgrade"
+                "a newer amaru-runtime changed the database (its schema is {found} or later, this \
+                 program knows {known}); start the newest version that used it, or restore the \
+                 backup made before the upgrade"
             ),
             Self::ChangedMigration(version) => write!(
                 f,

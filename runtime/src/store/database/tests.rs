@@ -38,8 +38,8 @@ impl Place {
     async fn postgres(name: &str) -> Self {
         let url = std::env::var("AMARU_TEST_POSTGRES").expect("AMARU_TEST_POSTGRES");
         let server: PgConnectOptions = url.parse().unwrap();
-        let pool = PgPoolOptions::new().connect_with(server.clone()).await;
-        let pool = pool.unwrap();
+        let pool = Box::pin(PgPoolOptions::new().connect_with(server.clone()));
+        let pool = pool.await.unwrap();
         let name = format!("amaru_test_{name}");
         for sql in [
             format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
@@ -56,7 +56,7 @@ impl Place {
                 Database::sqlite_with(&dir.path().join(FILE), &with(&SQLITE, more)).await
             }
             Self::Postgres(options) => {
-                Database::postgres_with(options, &with(&POSTGRES, more)).await
+                Box::pin(Database::postgres_with(options, &with(&POSTGRES, more))).await
             }
         }
     }

@@ -67,17 +67,15 @@ impl Database {
     /// Open the PostgreSQL database at `address`, which has to exist. An
     /// advisory lock lets one process at a time migrate it.
     pub async fn postgres(address: &DatabaseAddress) -> Result<Self, StoreError> {
-        Self::postgres_with(address.options(), &POSTGRES).await
+        Box::pin(Self::postgres_with(address.options(), &POSTGRES)).await
     }
 
     async fn postgres_with(
         options: &PgConnectOptions,
         migrations: &Migrator,
     ) -> Result<Self, StoreError> {
-        let pool = PgPoolOptions::new()
-            .acquire_timeout(PATIENCE)
-            .connect_with(options.clone())
-            .await?;
+        let pool = PgPoolOptions::new().acquire_timeout(PATIENCE);
+        let pool = Box::pin(pool.connect_with(options.clone())).await?;
         let migrated = migrations.run(&pool).await;
         migrated.map_err(|e| StoreError::migrating(e, latest(migrations)))?;
         Ok(Self::Postgres(pool))

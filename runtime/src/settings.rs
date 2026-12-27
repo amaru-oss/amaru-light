@@ -140,7 +140,9 @@ impl Settings {
             listen: file
                 .listen
                 .unwrap_or_else(|| (Ipv4Addr::LOCALHOST, PORT).into()),
-            database: file.database.at(env::var(DATABASE_URL_ENV).ok())?,
+            database: file.database.at(env::var(DATABASE_URL_ENV)
+                .ok()
+                .filter(|url| !url.is_empty()))?,
             engine: file.engine,
         })
     }
