@@ -5,7 +5,10 @@ import {
   defaultEffort,
   isSpan,
   newProject,
+  noAttribution,
   noPrReview,
+  person,
+  personText,
   settingsProblem,
   sourceOf,
   withPhaseAgent,
@@ -110,6 +113,28 @@ describe('project settings', () => {
     // A project without the section has the defaults.
     expect(changedSections(p, { ...p, plan: 'off', effort: defaultEffort })).toEqual([])
     expect(changedSections(p, { ...p, plan: 'on' })).toEqual(['effort'])
+  })
+
+  it('reads and writes who the commits are by', () => {
+    const ann = { name: 'Ann B.', email: 'ann@example.com' }
+    expect(person('Ann B. <ann@example.com>')).toEqual(ann)
+    expect(personText(ann)).toBe('Ann B. <ann@example.com>')
+    // Half typed, it stays as it is.
+    for (const text of ['octocat', 'Ann ', 'Ann <ann@']) expect(personText(person(text))).toBe(text)
+    const by = (author: string | null, ...co_authors: string[]) => ({
+      ...base(),
+      attribution: {
+        author: author === null ? null : person(author),
+        co_authors: co_authors.map(person),
+      },
+    })
+    expect(settingsProblem(by('octocat', 'renovate[bot]', personText(ann)))).toBeNull()
+    expect(settingsProblem(by('Ann B.'))).toMatch(/not a GitHub login/)
+    expect(settingsProblem(by(null, 'Ann <ann>'))).toMatch(/not a GitHub login/)
+    expect(settingsProblem(by(null, 'ann', 'Ann'))).toMatch(/once/)
+    expect(cleaned(by(' ')).attribution).toEqual(noAttribution)
+    expect(changedSections(base(), by(null))).toEqual([])
+    expect(changedSections(base(), by('octocat'))).toEqual(['attribution'])
   })
 
   it('names the sections that changed', () => {

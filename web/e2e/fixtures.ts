@@ -127,6 +127,7 @@ const project: Project = {
       rerequest: true,
     },
     workspace: { keep_blocked: '7d' },
+    attribution: { author: 'octocat', co_authors: [] },
     pr_review: {
       enabled: true,
       labels: ['needs-review'],

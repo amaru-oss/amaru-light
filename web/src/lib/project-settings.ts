@@ -1,8 +1,10 @@
 import type {
+  AttributionSettings,
   EffortLevel,
   EffortPhase,
   EffortSettings,
   JiraSettings,
+  Person,
   PrReviewSettings,
   ProjectSettings,
   ReviewFooters,
@@ -81,6 +83,35 @@ export const reviewFooters: { key: keyof ReviewFooters; label: string; hint: str
   { key: 'request_changes', label: 'Footer when it requests changes', hint: needsVerdict },
   { key: 'comment', label: 'Footer when it only comments', hint: footerHint },
 ]
+
+/** What a project without `attribution` settings has: its commits are by the bot. */
+export const noAttribution: AttributionSettings = { author: null, co_authors: [] }
+
+/** `login`, or `Name <email>` as Git writes it. */
+export const personText = (p: Person): string =>
+  typeof p === 'string' ? p : `${p.name} <${p.email}>`
+
+/** Reads what `personText` writes; what is no name with an address stays as typed. */
+export function person(text: string): Person {
+  const [, name, email] = /^([^<>]+) <([^<>\s]+)>$/.exec(text) ?? []
+  return name && email ? { name, email } : text
+}
+
+/** Why the commits cannot be by these people, or null. */
+function attributionProblem(p: ProjectSettings): string | null {
+  const { author, co_authors } = p.attribution ?? noAttribution
+  const people = [...(author === null ? [] : [author]), ...co_authors]
+  const wrong = people.find((who) =>
+    typeof who === 'string'
+      ? !/^[\w-]+(\[bot\])?$/.test(who)
+      : !/[\p{L}\p{N}]/u.test(who.name) || !/^[^@]+@./.test(who.email),
+  )
+  if (wrong !== undefined)
+    return `“${personText(wrong)}” is not a GitHub login or Name <email@example.com>.`
+  const names = co_authors.map((c) => (typeof c === 'string' ? c : c.email).toLowerCase())
+  if (new Set(names).size < names.length) return 'Name each co-author once.'
+  return null
+}
 
 /** What a project without `effort` settings has. */
 export const defaultEffort: EffortSettings = {
@@ -172,6 +203,8 @@ export function settingsProblem(p: ProjectSettings): string | null {
     return 'Choose the agent that reviews.'
   const effort = effortProblem(p)
   if (effort) return effort
+  const attribution = attributionProblem(p)
+  if (attribution) return attribution
   for (const span of [p.step_timeout, p.idle_timeout])
     if (!isSpan(span)) return `“${span}” is not a duration such as 30m or 2h.`
   for (const c of p.checks) {
@@ -182,6 +215,14 @@ export function settingsProblem(p: ProjectSettings): string | null {
 }
 
 const none = (s: string | null) => (s?.trim() ? s.trim() : null)
+
+const trimmed = (who: Person): Person =>
+  typeof who === 'string' ? who.trim() : { name: who.name.trim(), email: who.email }
+
+const cleanedAttribution = (a: AttributionSettings): AttributionSettings => ({
+  author: a.author === null || trimmed(a.author) === '' ? null : trimmed(a.author),
+  co_authors: a.co_authors.map(trimmed),
+})
 
 /** The project with empty optional text turned into null, ready to send. */
 export function cleaned(p: ProjectSettings): ProjectSettings {
@@ -209,12 +250,14 @@ export function cleaned(p: ProjectSettings): ProjectSettings {
       ...p.review,
       reviewer_agent: p.review.self === 'other_agent' ? p.review.reviewer_agent : null,
     },
+    ...(p.attribution ? { attribution: cleanedAttribution(p.attribution) } : {}),
   }
 }
 
 /** The sections of the settings page, in order. */
 export const SECTIONS = [
   'repository',
+  'attribution',
   'source',
   'intake',
   'agent',
@@ -229,6 +272,7 @@ export type SectionKey = (typeof SECTIONS)[number]
 
 const PICK: Record<SectionKey, (p: ProjectSettings) => unknown> = {
   repository: (p) => [p.base_branch, p.branch_prefix, p.fork, p.delete_merged_branches],
+  attribution: (p) => [p.attribution?.author ?? null, (p.attribution ?? noAttribution).co_authors],
   source: (p) => [p.jira, p.tickets_from, p.tickets_work ?? 'tests'],
   intake: (p) => p.intake,
   agent: (p) => [p.agent, p.step_timeout, p.idle_timeout],

@@ -15,6 +15,7 @@ import {
   MessageSquare,
   Trash2,
   TriangleAlert,
+  UserPen,
 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Confirm } from '@/components/app/confirm-button'
@@ -41,6 +42,7 @@ import { Section } from './section'
 import {
   AccountsFields,
   AgentFields,
+  AttributionFields,
   ChecksFields,
   IntakeFields,
   PrReviewFields,
@@ -65,6 +67,13 @@ const AREAS: {
     title: 'Repository',
     icon: GitBranch,
     description: () => 'Where branches go and pull requests open.',
+  },
+  {
+    key: 'attribution',
+    title: 'Commit authors',
+    icon: UserPen,
+    description: () =>
+      'Who new commits are by. The bot still makes them, and shows as their committer.',
   },
   {
     key: 'source',
@@ -144,6 +153,8 @@ function fields(
   switch (area) {
     case 'repository':
       return <RepositoryFields {...props} fixedRepo />
+    case 'attribution':
+      return <AttributionFields {...props} />
     case 'source':
       return <SourceFields {...props} />
     case 'intake':
