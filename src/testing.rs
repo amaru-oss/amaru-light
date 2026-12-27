@@ -47,6 +47,13 @@ if [ -f "$dir/stall" ]; then
   echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
   sleep 30
 fi
+# Runs a tool, and is signed out then.
+if [ -f "$dir/sign-out-midway" ]; then
+  rm "$dir/sign-out-midway"; touch "$dir/signed-out"
+  echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}}]}}'
+  echo "Not logged in" >&2; exit 1
+fi
 # Runs a tool and then hangs, on the prompt that has `hang-on`: once.
 if [ -f "$dir/hang-on" ] && printf '%s' "$prompt" | grep -qF -- "$(cat "$dir/hang-on")"; then
   rm "$dir/hang-on"

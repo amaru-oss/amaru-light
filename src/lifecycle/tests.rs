@@ -6875,3 +6875,17 @@ async fn a_first_turn_that_ran_out_of_time_is_tried_again_with_its_guidance() {
     assert_eq!(guided(&fake), [true, false, true]);
     assert!(fake.prompts()[2].contains("You are working on issue"));
 }
+
+/// The resumed turn worked before its agent was signed out: its session stays.
+#[tokio::test]
+async fn a_session_with_work_stays_when_its_agent_is_signed_out() {
+    let fake = Fake::with_project("", "step_timeout: 2s\n").await;
+    for file in ["stall", "sign-out-midway"] {
+        std::fs::write(fake.dir.path().join("agent").join(file), "").unwrap();
+    }
+    let ticket = claim_guided(&fake).await;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    job.drive().await.unwrap_err();
+    let ticket = job.into_ticket();
+    assert_eq!(ticket.session_id.as_deref(), Some("sess-1"));
+}
