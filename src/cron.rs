@@ -13,7 +13,11 @@ use crate::{
     worktree::UPSTREAM_REMOTE,
 };
 use anyhow::Result;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::watch;
 
 /// How often the engine checks which jobs are due.
@@ -163,7 +167,7 @@ async fn run_job(svc: &Services, job: &CronJob) -> Result<()> {
 }
 
 /// Run a shell command and capture its output.
-async fn run_shell(job: &CronJob, cwd: &PathBuf) -> Output {
+async fn run_shell(job: &CronJob, cwd: &Path) -> Output {
     let command = job_config_str(job, "command");
     if command.is_empty() {
         return fail("no command configured");
@@ -248,20 +252,14 @@ async fn exec_agent(
     job: &CronJob,
     (agent, mcp, resolved): CronAgent,
     prompt: &str,
-    cwd: &PathBuf,
+    cwd: &Path,
 ) -> Output {
     let turn = Turn {
         prompt,
         mcp: mcp.as_ref(),
         ..Turn::default()
     };
-    let place = Workplace {
-        cwd,
-        timeout: job_timeout(job),
-        idle: None,
-        cancel: None,
-        without: Vec::new(),
-    };
+    let place = Workplace::new(cwd, job_timeout(job));
     let mut text = String::new();
     let result = agent
         .run(&turn, place, &mut |event| {
@@ -299,7 +297,7 @@ fn finish_agent(result: Result<crate::agent::TurnResult>, mut text: String) -> O
 }
 
 /// Run an agent session with a prompt against a project.
-async fn run_session(svc: &Services, job: &CronJob, cwd: &PathBuf) -> Output {
+async fn run_session(svc: &Services, job: &CronJob, cwd: &Path) -> Output {
     let prompt = job_config_str(job, "prompt");
     if prompt.is_empty() {
         return fail("no prompt configured");

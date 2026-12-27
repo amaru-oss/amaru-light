@@ -11,6 +11,10 @@ use anyhow::{Context, Result};
 use serde_json::json;
 use std::collections::BTreeSet;
 
+/// For the agent of a project with co-authors: they are named in its commits
+/// after the turn (`name_co_authors`), and a new message is a new id.
+const NEW_IDS: &str = "\nAmaru adds co-author lines to your new commits after this turn, which changes their ids: give no commit id in a reply.\n";
+
 /// What a pull request's open feedback asks of the daemon.
 #[derive(Default)]
 struct Pending {
@@ -897,7 +901,7 @@ impl Job<'_> {
     fn review_prompt(&self, pr: &PullRequest, feedback: &[Feedback]) -> Result<String> {
         let base = self.base_ref()?;
         let branch = self.ticket.branch.clone().unwrap_or_default();
-        Ok(self.svc.prompts.render(
+        let mut prompt = self.svc.prompts.render(
             "address_review",
             &[
                 ("pr_url", &pr.url),
@@ -908,7 +912,11 @@ impl Job<'_> {
                 ("base", &base),
                 ("branch", &branch),
             ],
-        ))
+        );
+        if !self.project.attribution.co_authors.is_empty() {
+            prompt.push_str(NEW_IDS);
+        }
+        Ok(prompt)
     }
 
     /// Fetch the latest base, so that the agent can rebase onto it, and

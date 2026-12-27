@@ -72,6 +72,7 @@ const PROJECT: &Columns = &[
     ("plan", Kind::Text),
     ("effort", Kind::Json),
     ("pr_review", Kind::Json),
+    ("attribution", Kind::Json),
 ];
 
 /// A setting as its column holds it.

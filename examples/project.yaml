@@ -5,6 +5,15 @@ base_branch: main
 # fork: my-bot/my-project   # push to a fork and open pull requests upstream
 branch_prefix: amaru/
 delete_merged_branches: true  # delete the pushed branch once its pull request merges
+# Who new commits are by. The bot still makes them, and is their committer. A
+# GitHub login stands for its public name and its noreply address there; for
+# another address give a name and an email. Without author, commits are by whom
+# the machine's Git settings say.
+# attribution:
+#   author: octocat
+#   co_authors:                 # a Co-authored-by line for each, in every new commit
+#     - hubot
+#     - {name: Ann Example, email: ann@example.com}
 # tickets_from: my-user/my-issues  # take tickets from the issues and pull requests of another repository
 # tickets_work: tests              # with tickets_from: write their tests here (tests) or implement them here (implement)
 

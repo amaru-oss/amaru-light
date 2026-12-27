@@ -2,7 +2,17 @@ use super::*;
 
 const ID: [&str; 4] = ["-c", "user.name=test", "-c", "user.email=test@example.com"];
 
-async fn run(cwd: &Path, args: &[&str]) -> String {
+/// A commit whose author is that of the machine's Git.
+const fn by_git(message: &str) -> NewCommit<'_> {
+    NewCommit {
+        message,
+        author: None,
+    }
+}
+const FIX: NewCommit<'_> = by_git("fix");
+const OUT: NewCommit<'_> = by_git("out");
+
+pub(super) async fn run(cwd: &Path, args: &[&str]) -> String {
     git(cwd, args).await.unwrap()
 }
 
@@ -31,13 +41,13 @@ async fn remotes(root: &Path) -> String {
     format!("file://{}/remotes/", root.display())
 }
 
-struct Fixture {
-    dir: tempfile::TempDir,
-    ws: Workspace,
-    target: Target,
+pub(super) struct Fixture {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) ws: Workspace,
+    pub(super) target: Target,
 }
 
-async fn fixture() -> Fixture {
+pub(super) async fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let base = remotes(dir.path()).await;
     let ws = Workspace::new(&dir.path().join("state")).with_url_base(&base);
@@ -99,7 +109,7 @@ async fn stacks_reuses_and_removes_worktrees() {
         .await
         .unwrap();
     std::fs::write(wt.join("fix.txt"), "fixed\n").unwrap();
-    ws.commit_leftovers(&wt, "fix", |_| true).await.unwrap();
+    ws.commit_leftovers(&wt, FIX, |_| true).await.unwrap();
     let stacked = ws
         .create(&target, "amaru/2-next", "amaru/1-fix")
         .await
@@ -246,7 +256,7 @@ async fn puts_back_remotes_the_agent_changed() {
     assert_remotes(dir.path(), &wt, "bot/app").await;
     // The push checks the remotes too, so a change right before it is undone.
     std::fs::write(wt.join("fix.txt"), "fixed\n").unwrap();
-    ws.commit_leftovers(&wt, "fix", |_| true).await.unwrap();
+    ws.commit_leftovers(&wt, FIX, |_| true).await.unwrap();
     run(&wt, &["remote", "set-url", "--push", "origin", elsewhere]).await;
     ws.push(&wt, &target, "amaru/1-fix").await.unwrap();
     let remotes = dir.path().join("remotes");
@@ -331,7 +341,10 @@ async fn pushed_branch() -> (Fixture, PathBuf, String) {
         .unwrap();
     assert_eq!(fx.ws.pushed(&wt, branch).await.unwrap(), None);
     std::fs::write(wt.join("fix.txt"), "one\n").unwrap();
-    fx.ws.commit_leftovers(&wt, "one", |_| true).await.unwrap();
+    fx.ws
+        .commit_leftovers(&wt, by_git("one"), |_| true)
+        .await
+        .unwrap();
     fx.ws.push(&wt, &fx.target, branch).await.unwrap();
     let first = fx.ws.pushed(&wt, branch).await.unwrap().unwrap();
     (fx, wt, first)
@@ -402,7 +415,9 @@ async fn a_subject_that_starts_with_an_issue_number_survives_a_conflict() {
     .await;
     std::fs::write(wt.join("fix.txt"), "theirs\n").unwrap();
     let subject = "#342: read the attribute";
-    ws.commit_leftovers(&wt, subject, |_| true).await.unwrap();
+    ws.commit_leftovers(&wt, by_git(subject), |_| true)
+        .await
+        .unwrap();
     assert!(git(&wt, &["rebase", "amaru/1-fix"]).await.is_err());
     std::fs::write(wt.join("fix.txt"), "both\n").unwrap();
     run(&wt, &["add", "fix.txt"]).await;
@@ -416,7 +431,9 @@ async fn counts_merge_commits_on_the_branch() {
     let (Fixture { dir: _dir, ws, .. }, wt, _) = pushed_branch().await;
     run(&wt, &["checkout", "--quiet", "-b", "side", "HEAD~1"]).await;
     std::fs::write(wt.join("other.txt"), "x\n").unwrap();
-    ws.commit_leftovers(&wt, "other", |_| true).await.unwrap();
+    ws.commit_leftovers(&wt, by_git("other"), |_| true)
+        .await
+        .unwrap();
     run(&wt, &["checkout", "--quiet", "amaru/1-fix"]).await;
     assert_eq!(ws.merges(&wt, "upstream/main").await.unwrap(), 0);
     let merge = ["merge", "--quiet", "--no-edit", "side"];
@@ -425,7 +442,10 @@ async fn counts_merge_commits_on_the_branch() {
 }
 
 async fn commit_everything(ws: &Workspace, wt: &Path, message: &str) -> bool {
-    let leftovers = ws.commit_leftovers(wt, message, |_| true).await.unwrap();
+    let leftovers = ws
+        .commit_leftovers(wt, by_git(message), |_| true)
+        .await
+        .unwrap();
     leftovers.committed
 }
 
@@ -462,7 +482,7 @@ async fn commits_only_the_new_files_of_the_change() {
     std::fs::write(wt.join("build.log"), "noise\n").unwrap();
     std::fs::write(wt.join("README"), "changed by a tool\n").unwrap();
     let only_fix = |f: &str| f == "fix.txt";
-    let leftovers = ws.commit_leftovers(&wt, "fix", only_fix).await.unwrap();
+    let leftovers = ws.commit_leftovers(&wt, FIX, only_fix).await.unwrap();
     assert!(leftovers.committed);
     assert_eq!(leftovers.left, ["build.log"]);
     assert_eq!(ws.untracked(&wt).await.unwrap(), ["build.log"]);
@@ -483,7 +503,7 @@ async fn leaves_files_out_of_the_branch() {
     commit_everything(&ws, &wt, "fix").await;
     let leave = async |file: &str| {
         let files = [file.to_owned()];
-        ws.leave_out(&wt, "upstream/main", &files, "out")
+        ws.leave_out(&wt, "upstream/main", &files, OUT)
             .await
             .unwrap()
     };
@@ -918,7 +938,7 @@ async fn leaves_out_only_the_file_named_like_a_pattern() {
     }
     commit_everything(&ws, &wt, "feature").await;
     let files = ["*.txt".to_owned()];
-    ws.leave_out(&wt, "upstream/main", &files, "out")
+    ws.leave_out(&wt, "upstream/main", &files, OUT)
         .await
         .unwrap();
     assert!(wt.join("feature.txt").exists() && !wt.join("*.txt").exists());
@@ -934,7 +954,7 @@ async fn leaves_out_only_the_file_named_like_a_pattern() {
         std::fs::write(wt.join(name), "changed\n").unwrap();
     }
     commit_everything(&ws, &wt, "change both").await;
-    ws.leave_out(&wt, "base", &files, "out").await.unwrap();
+    ws.leave_out(&wt, "base", &files, OUT).await.unwrap();
     assert_eq!(ws.changed(&wt, "base").await.unwrap(), ["feature.txt"]);
     let feature = std::fs::read_to_string(wt.join("feature.txt")).unwrap();
     assert_eq!(feature, "changed\n");

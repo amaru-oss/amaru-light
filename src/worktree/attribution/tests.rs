@@ -1,0 +1,131 @@
+use super::*;
+use crate::worktree::tests::{fixture, run};
+use std::path::PathBuf;
+
+const BASE: &str = "upstream/main";
+
+fn who(name: &str) -> Identity {
+    Identity {
+        name: name.into(),
+        email: format!("{}@example.com", name.to_lowercase()),
+    }
+}
+
+/// A worktree on a branch of its own.
+async fn worktree() -> (tempfile::TempDir, Workspace, PathBuf) {
+    let fx = fixture().await;
+    let created = fx.ws.create(&fx.target, "amaru/1-fix", BASE).await;
+    (fx.dir, fx.ws, created.unwrap())
+}
+
+/// Commit a change to `file` as `name`; the commit's id.
+async fn commit_as(wt: &Path, name: &str, file: &str, message: &str) -> String {
+    std::fs::write(wt.join(file), message).unwrap();
+    run(wt, &["add", file]).await;
+    let author = who(name);
+    let new = NewCommit {
+        message,
+        author: Some(&author),
+    };
+    commit(wt, new).await.unwrap();
+    run(wt, &["rev-parse", "HEAD"]).await.trim().to_owned()
+}
+
+/// `author: subject, co-authors` of each commit on the branch, oldest first.
+async fn log(wt: &Path) -> Vec<String> {
+    let trailers = "%(trailers:key=Co-authored-by,valueonly,separator=%x2C )";
+    let format = format!("--format=%an: %s, {trailers}");
+    let range = format!("{BASE}..HEAD");
+    let out = run(wt, &["log", "--reverse", "--topo-order", &format, &range]).await;
+    out.lines().map(str::to_owned).collect()
+}
+
+#[tokio::test]
+async fn new_commits_get_each_co_author_once() {
+    let (_dir, ws, wt) = worktree().await;
+    commit_as(&wt, "Ann", "a", "One\n\nWhy.\n\nFixes: #1").await;
+    let claude =
+        "Two\n\nCo-Authored-By: Claude <c@example.com>\nco-authored-by: B <BOB@example.com>";
+    commit_as(&wt, "Bot", "b", claude).await;
+    let files = run(&wt, &["rev-parse", "HEAD^{tree}"]).await;
+    let dates = ["log", "--format=%an %ae %ad", "--date=raw"];
+    let before = run(&wt, &dates).await;
+    let people = [who("Bob"), who("Ann")];
+    assert!(ws.add_co_authors(&wt, BASE, &[], &people).await.unwrap());
+    let expected = [
+        // Not herself: she is the author.
+        "Ann: One, Bob <bob@example.com>",
+        "Bot: Two, Claude <c@example.com>, B <BOB@example.com>, Ann <ann@example.com>",
+    ];
+    assert_eq!(log(&wt).await, expected);
+    let first = run(&wt, &["log", "-1", "--format=%B", "HEAD^"]).await;
+    let body = "One\n\nWhy.\n\nFixes: #1\nCo-authored-by: Bob <bob@example.com>";
+    assert_eq!(first.trim_end(), body);
+    assert_eq!(run(&wt, &["rev-parse", "HEAD^{tree}"]).await, files);
+    assert_eq!(run(&wt, &dates).await, before, "authors and dates stay");
+    assert_eq!(run(&wt, &["status", "--porcelain"]).await, "");
+    let branch = run(&wt, &["symbolic-ref", "--short", "HEAD"]).await;
+    assert_eq!(branch.trim(), "amaru/1-fix", "still on its branch");
+    let again = ws.add_co_authors(&wt, BASE, &[], &people).await.unwrap();
+    assert!(!again, "nothing is left to add");
+}
+
+/// What a collaborator pushed keeps its id, and after a rebase its message.
+#[tokio::test]
+async fn pushed_commits_stay_as_they_are() {
+    let (_dir, ws, wt) = worktree().await;
+    let theirs = commit_as(&wt, "Ann", "a", "Theirs").await;
+    commit_as(&wt, "Bot", "b", "Ours").await;
+    let known = [theirs.clone(), "refs/remotes/origin/gone".to_owned()];
+    let people = [who("Bob")];
+    assert!(ws.add_co_authors(&wt, BASE, &known, &people).await.unwrap());
+    let expected = ["Ann: Theirs, ", "Bot: Ours, Bob <bob@example.com>"];
+    assert_eq!(log(&wt).await, expected);
+    assert!(ws.contains(&wt, &theirs).await.unwrap());
+
+    let pushed = run(&wt, &["rev-parse", "HEAD"]).await.trim().to_owned();
+    let copy = "git -c user.name=x -c user.email=x@example.com rebase -q --force-rebase";
+    let copy: Vec<&str> = copy.split(' ').skip(1).chain([BASE]).collect();
+    run(&wt, &copy).await;
+    assert!(
+        !ws.contains(&wt, &theirs).await.unwrap(),
+        "a rewritten copy"
+    );
+    let known = [pushed];
+    let changed = ws.add_co_authors(&wt, BASE, &known, &people).await.unwrap();
+    assert!(!changed);
+    assert_eq!(log(&wt).await, expected);
+}
+
+/// The agent amends a commit that went out and drops the line.
+#[tokio::test]
+async fn a_dropped_line_comes_back() {
+    let (_dir, ws, wt) = worktree().await;
+    let people = [who("Bob")];
+    commit_as(&wt, "Bot", "b", "Ours").await;
+    ws.add_co_authors(&wt, BASE, &[], &people).await.unwrap();
+    let known = [run(&wt, &["rev-parse", "HEAD"]).await.trim().to_owned()];
+    run(&wt, &["commit", "--quiet", "--amend", "-m", "Better"]).await;
+    assert!(ws.add_co_authors(&wt, BASE, &known, &people).await.unwrap());
+    assert_eq!(log(&wt).await, ["Bot: Better, Bob <bob@example.com>"]);
+}
+
+/// A merge keeps both its parents, and what it brought in stays.
+#[tokio::test]
+async fn a_merge_keeps_what_it_brought_in() {
+    let (_dir, ws, wt) = worktree().await;
+    commit_as(&wt, "Bot", "b", "Ours").await;
+    run(&wt, &["checkout", "--quiet", "-b", "side", BASE]).await;
+    let side = commit_as(&wt, "Ann", "a", "Side").await;
+    run(&wt, &["checkout", "--quiet", "amaru/1-fix"]).await;
+    run(&wt, &["merge", "--quiet", "--no-edit", "side"]).await;
+    let people = [who("Bob")];
+    assert!(ws.add_co_authors(&wt, BASE, &[], &people).await.unwrap());
+    assert!(ws.contains(&wt, &side).await.unwrap());
+    let log = log(&wt).await;
+    assert!(
+        log.contains(&"Bot: Ours, Bob <bob@example.com>".to_owned()),
+        "{log:?}"
+    );
+    assert_eq!(ws.merges(&wt, BASE).await.unwrap(), 1);
+}

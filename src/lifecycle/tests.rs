@@ -6536,3 +6536,72 @@ async fn a_stacked_takeover_leaves_the_original_where_it_is() {
     assert!(forge.retargets.is_empty(), "{:?}", forge.retargets);
     assert_eq!(forge.prs.last().unwrap().base, "main");
 }
+
+const ATTRIBUTION: &str =
+    "attribution: {author: octocat, co_authors: [{name: Ann, email: ann@example.com}]}\n";
+
+/// `author: subject, co-authors` of the commits `branch` has on top of main.
+async fn credits(fake: &Fake, branch: &str) -> Vec<String> {
+    let format = "--format=%ae: %s, %(trailers:key=Co-authored-by,valueonly,separator=%x2C)";
+    let range = format!("main..{branch}");
+    let args = ["log", "--reverse", format, &range];
+    let log = fake.upstream_git(&args).await.unwrap();
+    log.lines().map(str::to_owned).collect()
+}
+
+#[tokio::test]
+async fn commits_carry_the_projects_author_and_co_authors() {
+    let fake = Fake::with_project("", ATTRIBUTION).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let ours = "7+octocat@users.noreply.github.com: feature, Ann <ann@example.com>";
+    let branch = ticket.branch.clone().unwrap();
+    assert_eq!(credits(&fake, &branch).await, [ours]);
+    // The agent rebases onto a base that conflicts, and Amaru pushes over.
+    fake.upstream_commit("feature.txt", "theirs\n").await;
+    fake.forge.add_feedback(rebase_review());
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(pushed_onto_main(&fake, &branch).await);
+    assert_eq!(credits(&fake, &branch).await, [ours]);
+    let round = fake.prompts().last().unwrap().clone();
+    assert!(round.contains("give no commit id in a reply"), "{round}");
+}
+
+/// Also what the contributor pushes while Amaru works, taken in by the agent.
+#[tokio::test]
+async fn a_contributors_commits_keep_their_author_and_message() {
+    let fake = Fake::with_project("", ATTRIBUTION).await;
+    let ticket = Box::pin(babysit_review_turn(&fake)).await;
+    contributor_commit(&fake, "pr-100", "feature.txt", "theirs\n").await;
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert!(caught_up_by_agent(&fake));
+    let (ours, theirs): (Vec<_>, Vec<_>) = credits(&fake, "pr-100")
+        .await
+        .into_iter()
+        .partition(|line| line.contains("octocat"));
+    assert!(
+        !ours.is_empty() && !theirs.is_empty(),
+        "{ours:?} {theirs:?}"
+    );
+    assert!(
+        ours.iter().all(|c| c.ends_with(", Ann <ann@example.com>")),
+        "{ours:?}"
+    );
+    assert!(theirs.iter().all(|c| c.ends_with(", ")), "{theirs:?}");
+}
+
+#[tokio::test]
+async fn an_account_that_does_not_exist_blocks_before_any_turn() {
+    let fake = Fake::with_project("", "attribution: {co_authors: [nobody]}\n").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.unwrap();
+    assert!(
+        reason.contains("`nobody`, which does not exist"),
+        "{reason}"
+    );
+    assert_eq!(fake.prompts().len(), 0);
+}

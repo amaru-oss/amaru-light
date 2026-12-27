@@ -356,6 +356,11 @@ fn keeps_a_read_failure_that_still_repeats() {
     assert_eq!(told(&store), []);
 }
 
+/// Undo the migrations since version 16.
+const BACK_TO_16: &str = "DROP TABLE notifications;
+    ALTER TABLE projects DROP COLUMN attribution;
+    PRAGMA user_version = 16;";
+
 /// A database from before notifications: one alert for each ticket that waits
 /// now, none for what happened.
 #[test]
@@ -372,12 +377,7 @@ fn the_first_start_alerts_about_what_waits_now() {
         go(&store, &mut ticket, State::Blocked, Some("old"));
         go(&store, &mut ticket, state, Some("now"));
     }
-    store
-        .with(|c| {
-            c.execute_batch("DROP TABLE notifications; PRAGMA user_version = 16;")?;
-            Ok(())
-        })
-        .unwrap();
+    store.with(|c| Ok(c.execute_batch(BACK_TO_16)?)).unwrap();
     drop(store);
     let store = reopened(&dir);
     let expected = [(Kind::Blocked, 1, true), (Kind::Review, 1, true)];

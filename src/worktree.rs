@@ -13,7 +13,9 @@ use std::{
     time::Duration,
 };
 
+mod attribution;
 mod shown;
+pub use attribution::{NewCommit, author_env};
 pub use shown::Shown;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -521,7 +523,7 @@ impl Workspace {
     pub async fn commit_leftovers(
         &self,
         worktree: &Path,
-        message: &str,
+        commit: NewCommit<'_>,
         belongs: impl Fn(&str) -> bool,
     ) -> Result<Leftovers> {
         git(worktree, &["add", "--update"]).await?;
@@ -537,7 +539,7 @@ impl Workspace {
             .await
             .is_err();
         if staged {
-            git(worktree, &["commit", "--quiet", "-m", message]).await?;
+            attribution::commit(worktree, commit).await?;
         }
         Ok(Leftovers {
             committed: staged,
@@ -581,7 +583,7 @@ impl Workspace {
         worktree: &Path,
         base_ref: &str,
         files: &[String],
-        message: &str,
+        commit: NewCommit<'_>,
     ) -> Result<bool> {
         let fork = git(worktree, &["merge-base", base_ref, "HEAD"]).await?;
         for file in files {
@@ -591,7 +593,7 @@ impl Workspace {
             .await
             .is_err();
         if staged {
-            git(worktree, &["commit", "--quiet", "-m", message]).await?;
+            attribution::commit(worktree, commit).await?;
         }
         Ok(staged)
     }

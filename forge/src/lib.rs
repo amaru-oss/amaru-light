@@ -527,6 +527,13 @@ pub struct Repository {
     pub url: String,
 }
 
+/// Someone as a commit names them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub name: String,
+    pub email: String,
+}
+
 /// What the authenticated user may do with a repository it can see.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rights {
@@ -579,6 +586,10 @@ pub trait Forge: Send + Sync {
     /// The login the forge acts as.
     async fn login(&self) -> Result<String> {
         anyhow::bail!("this forge cannot tell which account it acts as")
+    }
+    /// How commits name the account `login`; `None` when there is none.
+    async fn identity(&self, login: &str) -> Result<Option<Identity>> {
+        anyhow::bail!("this forge cannot look up the account {login}")
     }
     /// Make sure the target's fork exists and is a fork of its upstream
     /// repository, creating it when it is missing. Does nothing without a

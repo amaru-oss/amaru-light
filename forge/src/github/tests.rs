@@ -1236,3 +1236,31 @@ fn an_outdated_comment_says_where_it_was() {
     raw["originalLine"] = Value::Null;
     assert_eq!(place(&raw), "`a.rs`");
 }
+
+/// `ann` has a public name, `app[bot]` none; nobody else exists.
+const USERS: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/calls.log"
+case "$*" in
+  (*users/ann*) printf '%s\n' '{"login":"Ann","id":12,"name":"Ann <B>\nCo-authored-by: x"}' ;;
+  (*users/app%5Bbot%5D*) echo '{"login":"app[bot]","id":13,"name":null}' ;;
+  (*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+esac
+"#;
+
+#[tokio::test]
+async fn an_account_is_named_by_its_public_name_and_its_noreply_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted(dir.path(), USERS);
+    let ann = gh.identity("ann").await.unwrap().unwrap();
+    // The name is one line, whatever it holds.
+    assert_eq!(ann.name, "Ann BCo-authored-by: x");
+    assert_eq!(ann.email, "12+Ann@users.noreply.github.com");
+    assert_eq!(gh.identity("ANN").await.unwrap(), Some(ann));
+    let calls = std::fs::read_to_string(dir.path().join("calls.log")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "asked once: {calls}");
+    assert_eq!(gh.identity("nobody").await.unwrap(), None);
+    let gh = gh.with_web("https://git.example.com:8443".into());
+    let app = gh.identity("app[bot]").await.unwrap().unwrap();
+    assert_eq!(app.name, "app[bot]");
+    assert_eq!(app.email, "13+app[bot]@users.noreply.git.example.com");
+}

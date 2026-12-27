@@ -302,6 +302,7 @@ async fn dispatch(hub: &Hub, req: &Req) -> Result<Option<Answer>> {
     let post = req.method == Method::POST;
     let answer = match segs.as_slice() {
         ["user"] if get => (StatusCode::OK, json!({ "login": req.login })),
+        ["users", login] if get => user(hub, login),
         ["graphql"] if post => graphql(hub, req),
         ["search", "issues"] if get => search(hub, req),
         // Newer `gh` releases look for event subscriptions; there are none.
@@ -319,6 +320,23 @@ async fn dispatch(hub: &Hub, req: &Req) -> Result<Option<Answer>> {
         _ => return Ok(None),
     };
     Ok(Some(answer))
+}
+
+/// An account simhub knows; its id is made from the login.
+fn user(hub: &Hub, login: &str) -> Answer {
+    let state = hub.lock();
+    let known = state
+        .tokens
+        .values()
+        .find(|l| l.eq_ignore_ascii_case(login));
+    known.map_or_else(not_found, |login| {
+        let id: u64 = login.bytes().map(u64::from).sum();
+        let name = format!("The {login}");
+        (
+            StatusCode::OK,
+            json!({ "login": login, "id": id, "name": name }),
+        )
+    })
 }
 
 /// Routes under `/repos/{owner}/{name}`.
