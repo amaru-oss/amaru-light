@@ -619,6 +619,12 @@ impl Job<'_> {
             let prompt = self.svc.prompts.render("timeout", &[("timeout", &limit)]);
             result =
                 Box::pin(self.run_agent(agent, &prompt, Some(&session), Session::Ticket)).await?;
+            // Before the sign-in check, which can fail a turn that did work.
+            if result.took_up_prompt()
+                && let Some(session) = &result.session_id
+            {
+                self.keep_session(agent, session)?;
+            }
             self.signed_in(agent, &result).await?;
         }
         Ok(result)
