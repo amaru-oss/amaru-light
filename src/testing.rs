@@ -5,10 +5,10 @@ use crate::{
     changes::{Notice, Reader},
     db::Store,
     forge::{
-        CiRun, CiStatus, Feedback, Forge, ForkError, Identity, Issue, IssueComment, NewPullRequest,
-        NewReview, NotAnIssue, Pull, PullRequest, Reaction, RefKind, Refused, Repository,
-        ResolvedRef, Rights, Selector, Submitted, Target, TicketSource, Verdict, body_closes,
-        pr_addresses,
+        CiRun, CiStatus, Feedback, Forge, ForkError, Identity, Issue, IssueComment,
+        Merged as MergedAs, NewPullRequest, NewReview, NotAnIssue, Pull, PullCommit, PullRequest,
+        Reaction, RefKind, Refused, Repository, ResolvedRef, Rights, Selector, Submitted, Target,
+        TicketSource, Verdict, body_closes, pr_addresses,
     },
     lifecycle::Services,
     process,
@@ -112,6 +112,16 @@ case "$prompt" in
     next=$(ls "$dir"/plan-* 2>/dev/null | sort | head -n 1)
     if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
     else echo '{"contract":2,"outcome":"completed","summary":"Planned","plan":"Scope: do the work. Files: src/x.rs. Tests: a unit test. Open questions: none.","files":[]}' > .amaru/result.json; fi ;;
+  *"took it back, because it conflicts"*) if [ -f "$dir/block" ]; then cp "$dir/block" .amaru/result.json; else
+      cp .amaru/context/*.md "$dir/"
+      cmd=$(printf '%s' "$prompt" | sed -n 's/.*Amaru ran `git \([^`]*\)`.*/\1/p' | head -n1)
+      c $cmd >/dev/null 2>&1; n=0
+      while [ -e "$(c rev-parse --git-path CHERRY_PICK_HEAD)" ] && [ $n -lt 20 ]; do
+        for f in $(c diff --name-only --diff-filter=U); do echo adapted > "$f"; c add "$f"; done
+        GIT_EDITOR=true c cherry-pick --continue >/dev/null 2>&1; n=$((n+1))
+      done
+      echo '{"contract":2,"outcome":"completed","summary":"Adapted the parser"}' > .amaru/result.json
+    fi ;;
   *'"contract": 2'*) d=$(which_diff)
     if [ -n "$d" ]; then files=$(diff_change "$d")
       echo "{\"contract\":2,\"outcome\":\"completed\",\"summary\":\"Made the change\",\"files\":$files}" > .amaru/result.json
@@ -398,6 +408,8 @@ pub struct ForgeState {
     /// When set, `add_label` waits for a permit before it answers, so a
     /// test can act while a job blocks a ticket.
     pub label_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// The commits of `pulls`, by pull request, oldest first.
+    pub pull_commits: Vec<(u64, PullCommit)>,
     /// Calls to `add_label` waiting at the gate, or past it.
     pub label_waits: usize,
 }
@@ -864,6 +876,15 @@ impl Forge for FakeForge {
         let state = self.state();
         Ok(state.pulls.iter().filter(|p| p.open).cloned().collect())
     }
+    async fn closed_pulls(&self, _: &str) -> Result<Vec<Pull>> {
+        let state = self.state();
+        Ok(state.pulls.iter().filter(|p| !p.open).cloned().collect())
+    }
+    async fn pull_commits(&self, _: &str, number: u64) -> Result<Vec<PullCommit>> {
+        let state = self.state();
+        let found = state.pull_commits.iter().filter(|(n, _)| *n == number);
+        Ok(found.map(|(_, commit)| commit.clone()).collect())
+    }
     async fn pull(&self, _: &str, number: u64) -> Result<Pull> {
         let state = self.state();
         let found = state.pulls.iter().find(|p| p.number == number);
@@ -1080,6 +1101,14 @@ pub struct Fake {
     pub dir: tempfile::TempDir,
     pub forge: Arc<FakeForge>,
     pub svc: Arc<Services>,
+}
+
+/// The ways GitHub merges a pull request.
+#[derive(Clone, Copy, Debug)]
+pub enum Merge {
+    Commit,
+    Squash,
+    Rebase,
 }
 
 async fn git(cwd: &Path, args: &[&str]) {
@@ -1574,6 +1603,63 @@ impl Fake {
             .unwrap();
         self.update_pull(number, |p| p.head_sha.clone_from(&head));
         head
+    }
+
+    /// Keep the commits of pull request `number` as the forge lists them.
+    async fn record_commits(&self, number: u64, head: &str) {
+        let range = format!("main..{head}");
+        let log = ["log", "--reverse", "--format=%H %ae %aI", &range];
+        let log = self.upstream_git(&log).await.unwrap();
+        for line in log.lines() {
+            let mut parts = line.split(' ').map(str::to_owned);
+            let mut part = || parts.next().unwrap();
+            let commit = PullCommit {
+                sha: part(),
+                author_email: part(),
+                authored_at: part(),
+            };
+            self.forge.state().pull_commits.push((number, commit));
+        }
+    }
+
+    async fn rebase_onto_main(&self, bare: &Path, number: u64, head: &str) -> String {
+        let work = self.dir.path().join(format!("rebase-{number}"));
+        let (from, to) = (bare.to_string_lossy(), work.to_string_lossy());
+        git(bare, &["clone", "-q", &from, &to]).await;
+        git(&work, &["fetch", "-q", "origin", head]).await;
+        let id = [
+            "-c",
+            "user.name=GitHub",
+            "-c",
+            "user.email=noreply@github.com",
+        ];
+        let pick = ["cherry-pick", "main..FETCH_HEAD"];
+        git(&work, &[&id[..], &pick].concat()).await;
+        git(&work, &["push", "-q", "origin", "main"]).await;
+        git_out(&work, &["rev-parse", "HEAD"]).await
+    }
+
+    /// Merge an open pull request the way that `how` says, as a person does on
+    /// GitHub, with these labels on it.
+    pub async fn merge_pull(&self, number: u64, how: Merge, labels: &[&str]) {
+        let head = format!("refs/pull/{number}/head");
+        self.record_commits(number, &head).await;
+        let bare = self.dir.path().join("remotes/me/app.git");
+        let main = "refs/heads/main";
+        let commit = match how {
+            Merge::Commit => land_commit(&bare, main, &head, number, false).await,
+            Merge::Squash => land_commit(&bare, main, &head, number, true).await,
+            Merge::Rebase => self.rebase_onto_main(&bare, number, &head).await,
+        };
+        git(&bare, &["update-ref", main, &commit]).await;
+        self.update_pull(number, |p| {
+            p.open = false;
+            p.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+            p.merged = Some(MergedAs {
+                at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                commit,
+            });
+        });
     }
 
     pub fn update_pull(&self, number: u64, change: impl FnOnce(&mut Pull)) {

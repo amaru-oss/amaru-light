@@ -144,7 +144,7 @@ impl Services {
         let Some(project) = self.settings.project(&ticket.repo) else {
             return false;
         };
-        let pull = ticket.number_is_pr() || ticket.pr_number.is_some();
+        let pull = ticket.on_pull() || ticket.pr_number.is_some();
         !project.review.reviewers.is_empty()
             && ticket.goal() != Goal::Review
             && (pull || project.provider().reads_answers())

@@ -1,5 +1,6 @@
 import type {
   AttributionSettings,
+  BackportSettings,
   EffortLevel,
   EffortPhase,
   EffortSettings,
@@ -72,6 +73,9 @@ export const noPrReview: PrReviewSettings = {
   access: 'read_only',
   footers: { approve: '', request_changes: '', comment: '' },
 }
+
+/** What a project without `backport` settings has: it takes none. */
+export const noBackport: BackportSettings = { enabled: false, label_prefix: 'backport/' }
 
 const footerHint =
   'The last line of the review. {{author}} is who opened the pull request. Empty: none.'
@@ -266,6 +270,7 @@ export const SECTIONS = [
   'review',
   'effort',
   'pr_review',
+  'backport',
   'workspace',
 ] as const
 export type SectionKey = (typeof SECTIONS)[number]
@@ -284,6 +289,7 @@ const PICK: Record<SectionKey, (p: ProjectSettings) => unknown> = {
     return [p.plan ?? 'off', e.default, e.max, e.triage, e.escalate, e.risk_paths, e.agents]
   },
   pr_review: (p) => p.pr_review ?? noPrReview,
+  backport: (p) => p.backport ?? noBackport,
   workspace: (p) => p.workspace,
 }
 

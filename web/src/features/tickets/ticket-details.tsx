@@ -26,6 +26,7 @@ const GOAL: Record<Goal, string> = {
   implement: 'Implement',
   analyze: 'Analyze and comment',
   review: 'Review the pull request',
+  backport: 'Backport the pull request',
 }
 
 const ORIGIN = {

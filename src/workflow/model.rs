@@ -91,6 +91,13 @@ impl Graph {
         self.does_only(SystemAction::Review, REVIEW_ACTIONS)
     }
 
+    /// Whether the workflow puts a merged pull request on another branch. Only
+    /// such a workflow runs on the tickets that backport, and only on them.
+    pub fn backports(&self) -> bool {
+        let picks = |n: &Node| n.kind.action() == Some(SystemAction::CherryPick);
+        self.nodes.iter().any(picks)
+    }
+
     /// Whether a step does `work`, and no step does anything but `allowed`.
     fn does_only(&self, work: SystemAction, allowed: &[SystemAction]) -> bool {
         let does = |n: &Node| n.kind.action() == Some(work);
@@ -103,6 +110,17 @@ pub(super) const REVIEW_ACTIONS: &[SystemAction] = &[
     SystemAction::Review,
     SystemAction::PostReview,
     SystemAction::AwaitReview,
+];
+
+/// What a workflow that backports pull requests may do, besides its agent steps:
+/// the others work on an issue.
+pub(super) const BACKPORT_ACTIONS: &[SystemAction] = &[
+    SystemAction::CherryPick,
+    SystemAction::RunChecks,
+    SystemAction::SelfReview,
+    SystemAction::Publish,
+    SystemAction::AwaitReview,
+    SystemAction::AddressReview,
 ];
 
 impl NodeKind {
@@ -311,6 +329,11 @@ pub enum SystemAction {
     /// Outputs `verdict`, `round` and `more`: whether a new push gets another
     /// round.
     PostReview,
+    /// Put the change of the merged pull request that the ticket backports on its
+    /// branch. Outputs `result`: `clean`, `nothing` when the branch has the change
+    /// already, or `conflicts` with the branch as it was; and then the `command`
+    /// that picks the change and the files in `conflicts`.
+    CherryPick,
 }
 
 impl SystemAction {
@@ -321,11 +344,13 @@ impl SystemAction {
             Self::RunChecks => &["passed"],
             Self::AwaitReview => &["result"],
             Self::PostReview => &["verdict", "round", "more"],
+            Self::CherryPick => &["result", "command", "conflicts"],
             _ => &[],
         }
     }
 
-    /// Actions that touch the pull request: never on a parallel branch.
+    /// Actions that touch the pull request, or start the branch: never on a
+    /// parallel branch of the workflow.
     pub const fn is_exclusive(self) -> bool {
         matches!(
             self,
@@ -334,6 +359,7 @@ impl SystemAction {
                 | Self::AddressReview
                 | Self::Review
                 | Self::PostReview
+                | Self::CherryPick
         )
     }
 }

@@ -27,6 +27,8 @@ body=$(case "$*" in
   (*"search/issues"*"99 in:body"*) echo '{"items":[]}' ;;
   (*"pulls/40/reviews"*) echo '{"id":4}' ;;
   (*"pulls/40") echo '{"number":40,"title":"Add it","body":null,"state":"closed","draft":false,"user":null,"labels":[],"base":{"ref":"main"},"head":{"sha":"fee"},"created_at":"2026-01-03T00:00:00Z"}' ;;
+  (*"pulls -f state=closed -f sort=updated -f direction=desc"*) echo '[{"number":42,"title":"Fix","state":"closed","labels":[{"name":"backport/3.x"}],"base":{"ref":"main"},"head":{"sha":"dad"},"merged_at":"2026-01-04T00:00:00Z","merge_commit_sha":"beef"},{"number":43,"title":"No","state":"closed","labels":[],"base":{"ref":"main"},"head":{"sha":"bad"},"merged_at":null,"merge_commit_sha":"f00"}]' ;;
+  (*"pulls/42/commits"*) echo '[{"sha":"dad","commit":{"author":{"name":"Ann","email":"ann@example.com","date":"2026-01-03T00:00:00Z"}}}]' ;;
   (*"pulls -f state=open"*) echo '[{"number":41,"title":"Parse","body":"It parses","state":"open","draft":true,"user":{"login":"ann"},"labels":[{"name":"needs-review"}],"base":{"ref":"dev"},"head":{"sha":"cab"},"created_at":"2026-01-02T00:00:00Z","requested_reviewers":[{"login":"bob"}],"requested_teams":[{"slug":"core"}]}]' ;;
   (*"pulls/30") echo '{"number":30,"html_url":"u","state":"open","review_comments":2,"head":{"sha":"abc"}}' ;;
   (*"pulls/31") echo '{"number":31,"html_url":"u31","state":"open","head":{"sha":"def"}}' ;;
@@ -1041,11 +1043,32 @@ async fn reads_the_pull_requests_people_open() {
         head_sha: "cab".into(),
         created_at: "2026-01-02T00:00:00Z".into(),
         requested_reviewers: vec!["bob".into()],
+        merged: None,
     };
     assert_eq!(open, [expected]);
     // One without a description, whose author deleted their account.
     let closed = gh.pull("me/app", 40).await.unwrap();
     assert!(!closed.open && closed.body.is_empty() && closed.author.is_empty());
+}
+
+#[tokio::test]
+async fn reads_what_merged_and_the_commits_it_had() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = fake(dir.path());
+    let closed = gh.closed_pulls("me/app").await.unwrap();
+    let merged = Merged {
+        at: "2026-01-04T00:00:00Z".into(),
+        commit: "beef".into(),
+    };
+    assert_eq!((closed[0].number, &closed[0].merged), (42, &Some(merged)));
+    // GitHub names a commit here too, one that never landed.
+    assert_eq!((closed[1].number, &closed[1].merged), (43, &None));
+    let commit = PullCommit {
+        sha: "dad".into(),
+        author_email: "ann@example.com".into(),
+        authored_at: "2026-01-03T00:00:00Z".into(),
+    };
+    assert_eq!(gh.pull_commits("me/app", 42).await.unwrap(), [commit]);
 }
 
 #[tokio::test]

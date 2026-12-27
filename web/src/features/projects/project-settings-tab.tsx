@@ -7,6 +7,7 @@ import {
   Funnel,
   Gauge,
   GitBranch,
+  GitBranchPlus,
   GitPullRequest,
   Inbox,
   KeyRound,
@@ -43,6 +44,7 @@ import {
   AccountsFields,
   AgentFields,
   AttributionFields,
+  BackportFields,
   ChecksFields,
   IntakeFields,
   PrReviewFields,
@@ -127,6 +129,12 @@ const AREAS: {
     description: () => 'Review the pull requests other people open.',
   },
   {
+    key: 'backport',
+    title: 'Backports',
+    icon: GitBranchPlus,
+    description: () => 'Put merged pull requests on maintenance branches too.',
+  },
+  {
     key: 'workspace',
     title: 'Workspace',
     icon: FolderGit2,
@@ -177,6 +185,8 @@ function fields(
       return <EffortFields {...props} options={options} />
     case 'pr_review':
       return <PrReviewFields {...props} options={options} />
+    case 'backport':
+      return <BackportFields {...props} />
     case 'workspace':
       return <WorkspaceFields {...props} />
   }

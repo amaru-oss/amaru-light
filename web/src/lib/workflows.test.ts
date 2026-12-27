@@ -17,6 +17,7 @@ import {
   fromAssignment,
   fromFlow,
   issuesBy,
+  itemOf,
   layout,
   latestSteps,
   leavesGraph,
@@ -33,6 +34,13 @@ import {
   withAction,
   withContract,
 } from './workflows'
+
+const system = (id: string, action: SystemAction): SystemNode => ({
+  id,
+  name: id,
+  kind: 'system',
+  action,
+})
 
 const graph: Graph = {
   start: 'build',
@@ -213,17 +221,18 @@ describe('the assignment', () => {
   it('runs the built-in workflows where the project has no row', () => {
     expect(toAssignment([bug])).toEqual({
       rows: [bug],
-      any: { issue: 'default', pull_request: 'builtin_review' },
+      any: { issue: 'default', pull_request: 'builtin_review', backport: 'builtin_backport' },
     })
     expect(toAssignment([row('pull_request', '', 'audit')]).any).toEqual({
       issue: 'default',
       pull_request: 'audit',
+      backport: 'builtin_backport',
     })
   })
 
   it('saves what differs from the built-in', () => {
     const rows = [{ ...bug, label: ' bug ' }]
-    const any = { issue: 'default', pull_request: 'audit' }
+    const any = { issue: 'default', pull_request: 'audit', backport: 'builtin_backport' }
     expect(fromAssignment({ rows, any })).toEqual([bug, row('pull_request', '', 'audit')])
   })
 
@@ -232,6 +241,18 @@ describe('the assignment', () => {
     expect(moveRow(rows, 0, 1)).toEqual([docs, security, bug])
     expect(moveRow(rows, 2, -1)).toEqual([docs, security, bug])
     expect(moveRow(rows, 1, 1)).toEqual(rows)
+  })
+
+  it('knows what a workflow runs on from its steps', () => {
+    const graph = (...nodes: WorkflowNode[]): Graph => ({ start: 'a', nodes, edges: [] })
+    const pick = system('pick', 'cherry_pick')
+    expect(itemOf(graph(pick, system('checks', 'run_checks')))).toBe('backport')
+    expect(itemOf(graph(system('post', 'post_review')))).toBe('pull_request')
+    expect(itemOf(graph(system('checks', 'run_checks')))).toBe('issue')
+    expect(conditionPaths(graph(pick))).toContain('pick.result')
+    const wrong = quickIssues(graph(pick, system('do', 'implement')))
+    const message = 'A workflow that backports pull requests cannot have this step.'
+    expect(wrong.filter((i) => i.message === message).map((i) => i.node)).toEqual(['do'])
   })
 
   it('says what a workflow runs', () => {
@@ -262,12 +283,6 @@ describe('layout', () => {
 })
 
 describe('a workflow that reviews pull requests', () => {
-  const system = (id: string, action: SystemAction): SystemNode => ({
-    id,
-    name: id,
-    kind: 'system',
-    action,
-  })
   const flow = (...nodes: WorkflowNode[]): Graph => ({
     start: nodes[0]!.id,
     nodes: [...nodes, newNode('terminal', 'done')],

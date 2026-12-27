@@ -3,6 +3,7 @@
 
 mod analyze;
 mod attribution;
+mod backport;
 mod branch;
 pub(crate) mod context;
 mod graph;
@@ -56,7 +57,7 @@ pub use branch::delete_owed;
 #[cfg(test)]
 pub use graph::disagreement;
 pub use graph::{
-    ReviewEnd, Taken, answer, end_review, give_runs, go_on, refuse_other_goal, resume_run,
+    ReviewEnd, Taken, answer, end_review, give_runs, go_on, refuse_other_item, resume_run,
     run_graph, start as start_run, stopped_in, take_stopped, waits_on_page,
 };
 pub use limit::{LimitStop, UsageLimited};
@@ -119,7 +120,7 @@ impl Services {
     /// The tracker that holds what `ticket` works on: where its comments and
     /// labels go.
     pub(crate) fn items(&self, ticket: &Ticket) -> &dyn TicketSource {
-        if ticket.number_is_pr() {
+        if ticket.on_pull() {
             self.pulls.as_ref()
         } else {
             self.source.as_ref()
@@ -1104,8 +1105,12 @@ fn block_comment(
     } else {
         " Or answer here: a comment from one of the project's reviewers resumes it, with the comment as directions for the agent."
     };
+    let backport = ticket
+        .backport_to()
+        .map(|onto| format!(", its backport to `{onto}`"))
+        .unwrap_or_default();
     format!(
-        "{}:\n\n> {reason}\n\n{next}{answer}",
+        "{}{backport}:\n\n> {reason}\n\n{next}{answer}",
         crate::forge::notice::STOPPED
     )
 }

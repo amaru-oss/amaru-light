@@ -80,12 +80,15 @@ pub enum Item {
     /// A pull request to review. One that Amaru adopts is not assigned: it
     /// runs the built-in Adopt workflow.
     PullRequest,
+    /// A merged pull request to put on another branch.
+    Backport,
 }
 
 impl Item {
     pub const fn of(goal: Goal) -> Self {
         match goal {
             Goal::Review => Self::PullRequest,
+            Goal::Backport => Self::Backport,
             Goal::Implement | Goal::Analyze => Self::Issue,
         }
     }
@@ -94,6 +97,8 @@ impl Item {
     pub fn run_by(graph: &Graph) -> Self {
         if graph.only_reviews() {
             Self::PullRequest
+        } else if graph.backports() {
+            Self::Backport
         } else {
             Self::Issue
         }

@@ -24,6 +24,12 @@ impl Scheduler {
         if ticket.origin == crate::ticket::Origin::Adopted || ticket.number_is_pr() {
             return Box::pin(self.maintain_adopted(ticket)).await;
         }
+        if ticket.backport_to().is_some() {
+            // The pull request it repeats is over, has no label of Amaru's and waits
+            // for nothing: there is no news to read there.
+            let nothing = crate::forge::Issue::default();
+            return Box::pin(self.maintain_states(&mut ticket, &nothing)).await;
+        }
         let issue = self.svc().source.issue(&ticket.repo, ticket.number).await?;
         if !issue.open && !self.tests_elsewhere(&ticket) {
             return self.closed(ticket).await;
@@ -145,7 +151,7 @@ impl Scheduler {
     /// ticket source only reads issues.
     async fn still_labelled(&self, ticket: &Ticket, label: &str) -> Result<bool> {
         let svc = self.svc();
-        let labels = if ticket.number_is_pr() {
+        let labels = if ticket.on_pull() {
             svc.forge.pr_labels(&ticket.repo, ticket.number).await?
         } else {
             svc.source.issue(&ticket.repo, ticket.number).await?.labels

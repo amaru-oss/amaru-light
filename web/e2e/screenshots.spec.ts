@@ -29,6 +29,11 @@ const SCREENS: Screen[] = [
       page.getByRole('switch', { name: 'Approve or request changes' }).scrollIntoViewIfNeeded(),
   },
   {
+    name: 'project-settings-backport',
+    path: '/#/projects/acme/widgets/settings',
+    setup: (page) => page.getByRole('textbox', { name: 'Label prefix' }).scrollIntoViewIfNeeded(),
+  },
+  {
     name: 'project-settings-leave',
     path: '/#/projects/acme/widgets/settings',
     setup: leaveUnsavedSettings,

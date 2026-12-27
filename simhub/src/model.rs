@@ -34,6 +34,9 @@ pub struct Pr {
     pub head_ref: String,
     pub base: String,
     pub merged: bool,
+    /// The merge commit, and when it was made.
+    pub merge_commit: String,
+    pub merged_at: String,
     pub reviews: Vec<Comment>,
     pub line_comments: Vec<Comment>,
     /// Logins currently requested to review, as GitHub's `requested_reviewers`.
@@ -268,7 +271,8 @@ pub fn pr_json(repo: &Repo, item: &Item, head_sha: &str, mergeable: Option<bool>
         "user": { "login": item.user },
         "html_url": format!("{BASE}/{}/pull/{}", repo.full_name, item.number),
         "merged": pr.merged,
-        "merged_at": if pr.merged { json!("2026-01-01T00:00:00Z") } else { Value::Null },
+        "merged_at": if pr.merged { json!(pr.merged_at) } else { Value::Null },
+        "merge_commit_sha": if pr.merged { json!(pr.merge_commit) } else { Value::Null },
         "updated_at": if item.updated_at.is_empty() { "2026-01-01T00:00:00Z" } else { &item.updated_at },
         // Every line comment, replies included, as GitHub counts it. The gate
         // on this count catches a reply even when `updated_at` does not move.

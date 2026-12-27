@@ -5,7 +5,7 @@ use crate::{
     db::AgentScope,
     forge::Issue,
     lifecycle::{BLOCKED_LABEL, ReviewEnd, Services, effort_assessed, unblock},
-    settings::{Level, ProjectSettings},
+    settings::{Level, ProjectSettings, is_branch_name},
     ticket::{AdoptMode, Effort, EffortSource, Goal, Kind, Origin, State, Ticket},
 };
 use anyhow::{Context, Result, bail};
@@ -168,10 +168,7 @@ async fn claim_review(svc: &Services, reference: &str, opts: &ClaimOpts<'_>) -> 
 }
 
 async fn open_pull(svc: &Services, repo: &str, number: u64) -> Result<crate::forge::Pull> {
-    let pull = match svc.forge.pull(repo, number).await {
-        Err(e) if crate::forge::is_not_found(&e) => bail!("{repo}#{number} is not a pull request"),
-        found => found?,
-    };
+    let pull = any_pull(svc, repo, number).await?;
     if !pull.open {
         bail!("{repo}#{number} is not an open pull request");
     }
@@ -202,6 +199,84 @@ fn enqueue_review(
     };
     let existing = existing.map(Box::new).context("ticket vanished")?;
     Ok(Claimed::Exists(existing))
+}
+
+/// Queue the backport of a merged pull request to each of `branches`, whether or
+/// not the project takes the ones that labels ask for. Nothing is queued when one
+/// of the branches cannot get it.
+pub async fn backport(
+    svc: &Services,
+    reference: &str,
+    branches: &[String],
+) -> Result<Vec<Claimed>> {
+    let parsed = parse_reference(reference.trim(), &svc.settings.daemon.github_url())
+        .context("expected owner/name#number or the URL of a pull request")?;
+    let project = svc
+        .settings
+        .project(&parsed.repo)
+        .with_context(|| format!("{} is not a configured project", parsed.repo))?;
+    let (repo, number) = (&project.repo, parsed.number);
+    let pull = any_pull(svc, repo, number).await?;
+    if pull.merged.is_none() {
+        bail!("{repo}#{number} is not merged");
+    }
+    let onto = backport_targets(svc, repo, &pull, branches).await?;
+    let claim = |onto| enqueue_backport(svc, repo, &pull, onto);
+    onto.into_iter().map(claim).collect()
+}
+
+/// `branches`, each once, when the pull request can go to every one of them.
+async fn backport_targets<'a>(
+    svc: &Services,
+    repo: &str,
+    pull: &crate::forge::Pull,
+    branches: &'a [String],
+) -> Result<Vec<&'a str>> {
+    let mut onto: Vec<&str> = Vec::new();
+    for branch in branches.iter().map(|b| b.trim()) {
+        if onto.contains(&branch) {
+            continue;
+        }
+        if branch == pull.base_ref {
+            bail!("{repo}#{} merged into '{branch}' itself", pull.number);
+        }
+        if !is_branch_name(branch) || svc.forge.branch_head(repo, branch).await?.is_none() {
+            bail!("{repo} has no branch '{branch}'");
+        }
+        onto.push(branch);
+    }
+    if onto.is_empty() {
+        bail!("name at least one branch to backport to");
+    }
+    Ok(onto)
+}
+
+fn enqueue_backport(
+    svc: &Services,
+    repo: &str,
+    pull: &crate::forge::Pull,
+    onto: &str,
+) -> Result<Claimed> {
+    let new = crate::db::NewBackport {
+        repo,
+        pull,
+        onto,
+        origin: Origin::Manual,
+    };
+    if let Some(ticket) = svc.store.claim_backport(&new)?.map(Box::new) {
+        return wake_on_queued(svc, Ok(Claimed::Queued(ticket)));
+    }
+    let kind = Kind::Backport(onto.to_owned());
+    let existing = svc.store.open_ticket(repo, &kind, pull.number)?;
+    let existing = existing.map(Box::new).context("ticket vanished")?;
+    Ok(Claimed::Exists(existing))
+}
+
+async fn any_pull(svc: &Services, repo: &str, number: u64) -> Result<crate::forge::Pull> {
+    match svc.forge.pull(repo, number).await {
+        Err(e) if crate::forge::is_not_found(&e) => bail!("{repo}#{number} is not a pull request"),
+        found => found,
+    }
 }
 
 /// Claim what nothing claimed yet: the pull request, or the issue.
@@ -947,7 +1022,7 @@ pub async fn publish(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
         bail!("ticket {id} is {}, not blocked", ticket.state);
     }
     match ticket.goal() {
-        Goal::Implement => {}
+        Goal::Implement | Goal::Backport => {}
         Goal::Analyze => bail!("ticket {id} analyzes its issue: it has no branch to publish"),
         Goal::Review => bail!("ticket {id} reviews a pull request: it has no branch to publish"),
     }

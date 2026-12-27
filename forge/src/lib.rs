@@ -138,6 +138,31 @@ pub struct Pull {
     /// The logins asked for a review that they did not give yet. Teams are
     /// left out.
     pub requested_reviewers: Vec<String>,
+    /// How it was merged; none for one that was not.
+    pub merged: Option<Merged>,
+}
+
+/// The merge of a pull request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Merged {
+    /// When, as an RFC 3339 time.
+    pub at: String,
+    /// The commit it put on the base branch: the merge commit, the squashed one,
+    /// or the last of the rebased ones.
+    pub commit: String,
+}
+
+/// The most commits of a pull request that GitHub lists.
+pub const MAX_PULL_COMMITS: usize = 250;
+
+/// A commit of a pull request as its author wrote it. A squash or rebase merge
+/// gives it another id on the base branch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PullCommit {
+    pub sha: String,
+    pub author_email: String,
+    /// When it was written, as an RFC 3339 time.
+    pub authored_at: String,
 }
 
 /// What a review says of the pull request as a whole.
@@ -657,6 +682,15 @@ pub trait Forge: Send + Sync {
     /// The open pull requests of `repo`, drafts included.
     async fn open_pulls(&self, repo: &str) -> Result<Vec<Pull>> {
         anyhow::bail!("this forge cannot list the pull requests of {repo}")
+    }
+    /// The pull requests of `repo` that are over, merged or not, the last changed
+    /// ones first. One request, so only so many of them.
+    async fn closed_pulls(&self, repo: &str) -> Result<Vec<Pull>> {
+        anyhow::bail!("this forge cannot list the closed pull requests of {repo}")
+    }
+    /// The commits of a pull request, at most [`MAX_PULL_COMMITS`].
+    async fn pull_commits(&self, repo: &str, number: u64) -> Result<Vec<PullCommit>> {
+        anyhow::bail!("this forge cannot list the commits of {repo}#{number}")
     }
     /// What people wrote about a pull request, and what it changes.
     async fn pull(&self, repo: &str, number: u64) -> Result<Pull> {

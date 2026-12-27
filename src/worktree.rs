@@ -14,8 +14,10 @@ use std::{
 };
 
 mod attribution;
+mod backport;
 mod shown;
 pub use attribution::{NewCommit, author_env};
+pub use backport::{Change, Picked};
 pub use shown::Shown;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(600);

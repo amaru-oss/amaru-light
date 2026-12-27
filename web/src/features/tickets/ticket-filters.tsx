@@ -146,6 +146,7 @@ export function TicketFilterBar({
             { value: 'implement', label: 'Implement' },
             { value: 'analyze', label: 'Analyze' },
             { value: 'review', label: 'Review' },
+            { value: 'backport', label: 'Backport' },
           ]}
         />
         {active ? (

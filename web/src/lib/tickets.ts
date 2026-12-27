@@ -101,7 +101,7 @@ export function canPublish(
   return (
     t.state === 'BLOCKED' &&
     !t.answer_on_page &&
-    t.goal === 'implement' &&
+    (t.goal === 'implement' || t.goal === 'backport') &&
     t.branch !== null &&
     t.blocked_from !== null &&
     PUBLISHABLE_FROM.includes(t.blocked_from)
@@ -124,6 +124,12 @@ export function canSkipChecks(
   if (project && !project.checks.length) return false
   if (t.state === 'BLOCKED') return t.blocked_from === 'CHECKING'
   return CHECKS_AHEAD.includes(t.state)
+}
+
+/** What a ticket does when it is not the whole work on an issue. The reference of a
+ *  backport says it already. */
+export function goalNote(goal: Ticket['goal']): string {
+  return goal === 'implement' || goal === 'backport' ? '' : goal
 }
 
 /** Unblocking does not answer a workflow approval or required form. */

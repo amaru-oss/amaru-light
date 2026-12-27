@@ -18,6 +18,7 @@ export type SystemAction =
   | 'post_analysis'
   | 'review'
   | 'post_review'
+  | 'cherry_pick'
 export type JoinPolicy = 'all' | 'any'
 export type TerminalResult = 'success' | 'failure' | 'cancelled'
 export type Op = 'eq' | 'ne' | 'gt' | 'lt' | 'in' | 'exists'
@@ -171,8 +172,8 @@ export interface WorkflowDetail {
   mappings: { repo: string; item: Item; label: string }[]
 }
 
-/** What an assignment tells apart: issues, and pull requests to review. */
-export type Item = 'issue' | 'pull_request'
+/** What an assignment tells apart: issues, pull requests to review, and merged ones to backport. */
+export type Item = 'issue' | 'pull_request' | 'backport'
 
 /** Which workflow runs a project's items of one type with a label; '' is any other label. */
 export interface Mapping {

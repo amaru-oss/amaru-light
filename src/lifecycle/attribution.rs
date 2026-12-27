@@ -4,7 +4,6 @@ use super::{Job, blocked};
 use crate::{
     forge::Identity,
     settings::Person,
-    ticket::Goal,
     worktree::{PUSH_REMOTE, author_env},
 };
 use anyhow::Result;
@@ -23,7 +22,7 @@ impl Job<'_> {
     /// for a ticket that commits nothing. Looks the co-authors up too: a wrong
     /// login stops the ticket before the turn, not after it.
     pub(super) async fn author_env(&self) -> Result<BTreeMap<String, String>> {
-        if self.ticket.goal() != Goal::Implement {
+        if !self.ticket.goal().writes_code() {
             return Ok(BTreeMap::new());
         }
         self.co_authors().await?;

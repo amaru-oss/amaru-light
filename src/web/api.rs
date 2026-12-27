@@ -48,6 +48,7 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/projects/agent", post(default_agent))
         .route("/api/resolve", get(resolve))
         .route("/api/prs/{owner}/{name}/{number}/adopt", delete(drop_pr))
+        .route("/api/prs/{owner}/{name}/{number}/backport", post(backport))
 }
 
 /// An error with the HTTP status it maps to.
@@ -805,6 +806,41 @@ async fn drop_pr(
         .await
         .map_err(|e| ApiError::rejected(&e))?;
     Ok(Json(load(&web, ticket.id)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackportBody {
+    /// The branches to put the merged pull request on.
+    target_branches: Vec<String>,
+}
+
+async fn backport(
+    State(web): State<Web>,
+    Path((owner, name, number)): Path<(String, String, u64)>,
+    Json(body): Json<BackportBody>,
+) -> Response {
+    let reference = format!("{owner}/{name}#{number}");
+    let claims = match actions::backport(&web.svc, &reference, &body.target_branches).await {
+        Ok(claims) => claims,
+        Err(e) => return ApiError::rejected(&e).into_response(),
+    };
+    let mut status = StatusCode::OK;
+    let mut backports = Vec::new();
+    for claim in claims {
+        let (outcome, ticket) = match claim {
+            Claimed::Queued(t) => {
+                status = StatusCode::CREATED;
+                ("queued", t)
+            }
+            Claimed::Exists(t) => ("exists", t),
+        };
+        match load(&web, ticket.id) {
+            Ok(view) => backports.push(json!({ "outcome": outcome, "ticket": view })),
+            Err(e) => return e.into_response(),
+        }
+    }
+    (status, Json(json!({ "backports": backports }))).into_response()
 }
 
 async fn default_agent(

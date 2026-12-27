@@ -7,7 +7,9 @@
 
 use super::{Exec, agent::Task, shown};
 use crate::{
-    lifecycle::{Job, StepEnd, analyze::read_analysis, blocked, plan::PlanEnd},
+    lifecycle::{
+        Job, StepEnd, analyze::read_analysis, backport::Backported, blocked, plan::PlanEnd,
+    },
     ticket::{Owed, State},
     workflow::{
         model::SystemAction,
@@ -37,12 +39,13 @@ fn reported(summary: String) -> Exec {
 }
 
 /// Whether guidance takes a turn before the step's own work. The implement step
-/// decides that itself, and reviewers get it in their prompts, as nobody
-/// changes the branch they read.
+/// decides that itself, a cherry-pick starts the branch, and reviewers get it in
+/// their prompts, as nobody changes the branch they read.
 const fn takes_guidance(action: SystemAction) -> bool {
     !matches!(
         action,
         SystemAction::Implement
+            | SystemAction::CherryPick
             | SystemAction::AwaitReview
             | SystemAction::Review
             | SystemAction::PostReview
@@ -81,7 +84,20 @@ impl Job<'_> {
             SystemAction::PostAnalysis => Box::pin(self.post_analysis()).await,
             SystemAction::Review => Box::pin(self.pull_review_step(t)).await,
             SystemAction::PostReview => Box::pin(self.post_review_step()).await,
+            SystemAction::CherryPick => Box::pin(self.cherry_pick_step()).await,
         }
+    }
+
+    async fn cherry_pick_step(&mut self) -> Result<Exec> {
+        Ok(match self.cherry_pick().await? {
+            Backported::Clean => ended(&[("result", json!("clean"))]),
+            Backported::Nothing => ended(&[("result", json!("nothing"))]),
+            Backported::Conflicts { command, files } => ended(&[
+                ("result", json!("conflicts")),
+                ("command", json!(command)),
+                ("conflicts", json!(files.join(", "))),
+            ]),
+        })
     }
 
     async fn pull_review_step(&mut self, t: &Task<'_>) -> Result<Exec> {

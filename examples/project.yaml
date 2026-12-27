@@ -75,6 +75,12 @@ pr_review:
     request_changes: "I have requested changes on this PR @{{author}}. It's your turn now."
     comment: ""
 
+# Put merged pull requests on maintenance branches too, each in a pull request of its
+# own. A label names the branch: with the prefix below, backport/3.x asks for one to 3.x.
+backport:
+  enabled: false           # on: take the pull requests that merge with such a label from now on; off: only when asked with `amaru backport`
+  label_prefix: backport/  # what comes before the branch in the label
+
 workspace:
   keep_blocked: 7d         # e.g. 0, 7d or forever
 

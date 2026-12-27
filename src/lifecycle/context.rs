@@ -41,6 +41,10 @@ impl Job<'_> {
     /// the caller already fetched, or `None` when it has none.
     pub(super) async fn prepare_input(&mut self, pr: Option<&PullRequest>) -> Result<()> {
         let worktree = self.worktree()?;
+        if self.ticket.backport_to().is_some() {
+            Box::pin(self.write_backport_files()).await?;
+            return self.write_context_pr(&ensure_dir(&worktree)?, pr);
+        }
         if self.ticket.number_is_pr() {
             // There is no issue: the agent works from the pull request and
             // its feedback, which the review round or guidance writes.
@@ -247,7 +251,7 @@ impl Job<'_> {
 /// Prepare the context directory with nothing an earlier turn wrote in
 /// it, as a file left out this time must not stay readable; only its
 /// `.gitignore` stays. Return its path.
-fn fresh_dir(worktree: &Path) -> Result<PathBuf> {
+pub(super) fn fresh_dir(worktree: &Path) -> Result<PathBuf> {
     let dir = ensure_dir(worktree)?;
     let entries =
         std::fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))?;
@@ -294,6 +298,11 @@ pub fn manifest(files: &[String]) -> String {
             "pr-diff.md" => "current diff",
             SINCE_FILE => "what changed since the last review",
             "pr-commits.md" => "its commits and changed files",
+            "source-pr.md" => "the merged pull request to backport",
+            "source-diff.md" => "what it changed on the branch it merged into",
+            "branch-differences.md" => {
+                "how the files it changed differed there from the branch to backport to"
+            }
             other if other.starts_with("referenced-issues/") => "referenced issue",
             _ => "",
         };
@@ -438,7 +447,7 @@ const MAX_REVIEW_DIFF_BYTES: usize = 1_000_000;
 
 /// Write `diff`, the start of a diff of `total` bytes, at most `limit` of them,
 /// to `file`. `false` when there is nothing to write.
-fn write_diff(
+pub(super) fn write_diff(
     path: &Path,
     title: &str,
     (diff, total): (&str, usize),

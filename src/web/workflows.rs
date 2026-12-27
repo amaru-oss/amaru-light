@@ -17,7 +17,8 @@ use crate::{
         builtin::default_graph,
         model::Graph,
         records::{
-            Intervention, InterventionKind, Mapping, Run, StepRun, Version, Workflow, WorkflowSpec,
+            Intervention, InterventionKind, Item, Mapping, Run, StepRun, Version, Workflow,
+            WorkflowSpec,
         },
         validate::{Issue, validate},
     },
@@ -452,7 +453,7 @@ async fn start_on_issue(
     }
     if let Some(version) = flow.published {
         let graph = found_version(&web, &flow.id, version)?.graph;
-        lifecycle::refuse_other_goal(&graph, false).map_err(|e| ApiError::rejected(&e))?;
+        lifecycle::refuse_other_item(&graph, Item::Issue).map_err(|e| ApiError::rejected(&e))?;
     }
     let opts = actions::ClaimOpts {
         agent: body.agent.as_deref().filter(|a| !a.is_empty()),
