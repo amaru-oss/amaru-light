@@ -24,6 +24,7 @@ import { secretsQuery } from '@/lib/api/config-queries'
 import { accountsQuery, useAccountStatuses } from '@/lib/api/queries'
 import type {
   AgentOption,
+  AttributionSettings,
   PrReviewSettings,
   ProjectSettings,
   Reaction,
@@ -31,7 +32,15 @@ import type {
   TicketsWork,
 } from '@/lib/api/types'
 import { accountRefusal, identityLine, reviewerOptions, scopeLabel } from '@/lib/agents'
-import { noPrReview, reviewFooters, withSource, type Source } from '@/lib/project-settings'
+import {
+  noAttribution,
+  noPrReview,
+  person,
+  personText,
+  reviewFooters,
+  withSource,
+  type Source,
+} from '@/lib/project-settings'
 import { optionLabel } from '@/lib/agents'
 import { items } from '@/lib/setup'
 
@@ -224,6 +233,44 @@ export function RepositoryFields({
         onChange={(delete_merged_branches) => onChange({ ...p, delete_merged_branches })}
       />
     </div>
+  )
+}
+
+/** Whose names the commits carry. */
+export function AttributionFields({ value: p, onChange, disabled }: FieldsProps) {
+  const attribution = p.attribution ?? noAttribution
+  const set = (patch: Partial<AttributionSettings>) =>
+    onChange({ ...p, attribution: { ...attribution, ...patch } })
+  const { author, co_authors } = attribution
+  return (
+    <Pair>
+      <Field
+        id="settings-author"
+        label="Author"
+        hint="Your GitHub login puts the commits under your name. Empty: the bot."
+      >
+        <Input
+          id="settings-author"
+          value={author === null ? '' : personText(author)}
+          disabled={disabled}
+          placeholder="octocat"
+          autoComplete="off"
+          onChange={(e) => set({ author: e.target.value === '' ? null : person(e.target.value) })}
+        />
+      </Field>
+      <Field
+        id="settings-co-authors"
+        label="Co-authors"
+        hint="Logins, or Name <email>. Comma separated. Each new commit names them."
+      >
+        <ListInput
+          id="settings-co-authors"
+          value={co_authors.map(personText)}
+          disabled={disabled}
+          onChange={(next) => set({ co_authors: next.map(person) })}
+        />
+      </Field>
+    </Pair>
   )
 }
 

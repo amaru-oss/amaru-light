@@ -309,6 +309,16 @@ export interface ReviewFooters {
   comment: string
 }
 
+/** Someone a commit names: a GitHub login, or a name and an address. */
+export type Person = string | { name: string; email: string }
+
+/** Who a project's commits are by (`AttributionSettings`). */
+export interface AttributionSettings {
+  /** Null leaves it to the Git settings of the machine: the bot. */
+  author: Person | null
+  co_authors: Person[]
+}
+
 /** A project's settings, with every default filled in (`ProjectSettings`). */
 export interface ProjectSettings {
   repo: string
@@ -352,6 +362,8 @@ export interface ProjectSettings {
   effort?: EffortSettings
   /** Absent while nothing in it is set. */
   pr_review?: PrReviewSettings
+  /** Absent while nothing in it is set. */
+  attribution?: AttributionSettings
 }
 
 /** A runtime in effect; only the names of its environment variables. */
