@@ -159,7 +159,8 @@ fn update(c: &Connection, old: &Notification, d: &Draft, source: &str, count: i6
     c.execute(
         "UPDATE notifications SET source = ?2, kind = ?3, severity = ?4, title = ?5,
          description = ?6, ticket_id = ?7, run_id = ?8, step_id = ?9, count = ?10,
-         updated_at = ?11, read_at = CASE WHEN ?12 THEN read_at END WHERE id = ?1",
+         updated_at = ?11, read_at = CASE WHEN ?12 THEN read_at END, repo = ?13
+         WHERE id = ?1",
         params![
             old.id,
             source,
@@ -172,7 +173,8 @@ fn update(c: &Connection, old: &Notification, d: &Draft, source: &str, count: i6
             step.flatten(),
             count,
             now(),
-            same
+            same,
+            d.repo
         ],
     )?;
     Ok(())

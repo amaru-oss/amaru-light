@@ -237,19 +237,24 @@ fn a_cron_job_has_one_failure_until_it_succeeds() {
     assert!(told(&store).iter().all(|(.., open)| !open));
 }
 
-/// Two tickets wait for one agent.
+/// Two tickets wait for one agent: the alert names the last one, with its
+/// project.
 #[test]
 fn an_agent_has_one_sign_in_alert() {
     let (_dir, store) = store();
-    let (one, two) = (claim(&store, 1).id, claim(&store, 2).id);
+    let one = claim(&store, 1).id;
+    let two = store.claim("me/other", 2, "Title", Origin::Manual);
+    let two = two.unwrap().unwrap().id;
     let out = json!({"agent": "claude", "detail": "Not logged in"});
     let waits = json!({"agent": "claude", "error": "exit 1"});
     store.event(one, "AGENT_SIGNED_OUT", &out).unwrap();
     store.event(one, "WAITING_FOR_SIGN_IN", &waits).unwrap();
     store.event(two, "AGENT_SIGNED_OUT", &out).unwrap();
     assert_eq!(told(&store), [(Kind::SignIn, 2, true)]);
-    let shown = all(&store)[0].description.clone();
-    assert_eq!(shown.as_deref(), Some("Not logged in"));
+    let shown = all(&store).remove(0);
+    assert_eq!(shown.description.as_deref(), Some("Not logged in"));
+    assert_eq!(shown.ticket_id, Some(two));
+    assert_eq!(shown.repo.as_deref(), Some("me/other"));
     assert_eq!(store.sign_in_alerts().unwrap(), ["claude"]);
     store.resolve_sign_in("claude").unwrap();
     assert_eq!(told(&store), [(Kind::SignIn, 2, false)]);
