@@ -580,8 +580,24 @@ impl Job<'_> {
 
     /// A turn of the ticket's session that ran out of time is resumed, up to
     /// `MAX_TIMEOUT_RESUMES` times: the agent commits what is ready and goes
-    /// on, as an engineer would after an interruption.
-    async fn outlast(&mut self, agent: &str, mut result: TurnResult) -> Result<TurnResult> {
+    /// on, as an engineer would after an interruption. When the agent never did
+    /// anything, guidance in the prompt goes with the next try, and the ticket
+    /// has the session it had before.
+    async fn outlast(&mut self, agent: &str, result: TurnResult) -> Result<TurnResult> {
+        let ticket = &self.ticket;
+        let before = (ticket.session_id.clone(), ticket.session_agent.clone());
+        let pin = ticket.session_pin.clone();
+        let result = Box::pin(self.resume_in_time(agent, result)).await;
+        let took_up = matches!(&result, Ok(r) if r.took_up_prompt());
+        if !took_up && !self.delivered.is_empty() && self.ticket.session_id != before.0 {
+            (self.ticket.session_id, self.ticket.session_agent) = before;
+            self.ticket.session_pin = pin;
+            self.save()?;
+        }
+        result
+    }
+
+    async fn resume_in_time(&mut self, agent: &str, mut result: TurnResult) -> Result<TurnResult> {
         let mut resumes = 0;
         while result.exit == Some(Exit::TimedOut) && resumes < MAX_TIMEOUT_RESUMES {
             let Some(session) = result.session_id.clone() else {
