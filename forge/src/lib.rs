@@ -604,6 +604,8 @@ pub struct IssueComment {
     pub body: String,
     /// When it was made, as an RFC 3339 time.
     pub created_at: String,
+    /// As in [`Feedback::author_is_bot`].
+    pub author_is_bot: bool,
 }
 
 /// The fork of a target cannot be used, and retrying will not change that:

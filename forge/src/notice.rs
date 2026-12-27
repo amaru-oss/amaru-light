@@ -42,6 +42,7 @@ mod tests {
             author: author.into(),
             body: body.into(),
             created_at: String::new(),
+            author_is_bot: true,
         };
         let stopped = format!("{STOPPED}:\n\n> why");
         assert!(is_notice(&by("Bot", &stopped), Some("bot")));

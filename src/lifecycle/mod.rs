@@ -66,6 +66,7 @@ pub use graph::{
 };
 pub use limit::{LimitStop, UsageLimited};
 pub use mcp::McpChoice;
+pub use notice::is_bot_notice;
 pub use pr_review::asked_again;
 pub use resolve::{Resolved, default_account, login_of};
 use review::release;

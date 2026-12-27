@@ -6,9 +6,9 @@ use crate::{
     forge::IssueComment,
     lifecycle::{
         BLOCKED_LABEL, ReviewEnd, Services, drop_integration, drop_unused_integration, end_review,
-        end_with_pull, ended_pull, finish, go_on, keep_last_notes, label_blocked, poll_build,
-        poll_review, refresh_decision, resume_run, stack_conflict_holds, try_label, unblock,
-        unblocked_event, waiting_for, waits_on_page,
+        end_with_pull, ended_pull, finish, go_on, is_bot_notice, keep_last_notes, label_blocked,
+        poll_build, poll_review, refresh_decision, resume_run, stack_conflict_holds, try_label,
+        unblock, unblocked_event, waiting_for, waits_on_page,
     },
     settings::Retention,
     ticket::{Kind, State, Ticket},
@@ -244,8 +244,8 @@ impl Scheduler {
     /// one taken during this block (`Store::comment_cursor`), become
     /// guidance for the agent (`actions::guide_from_comment`, which keeps a ticket whose
     /// workflow waits for an answer on the web page blocked). Comments by
-    /// anyone else, by the bot, and the daemon's own comments (which start
-    /// with "Amaru"), are ignored. True when it took comments.
+    /// anyone else, by the bot, the daemon's own comments (which start with
+    /// "Amaru") and the notices of review bots are ignored. True when it took comments.
     async fn answered(&self, ticket: &Ticket) -> Result<bool> {
         let Some(blocked_at) = ticket.blocked_at.as_deref() else {
             return Ok(false);
@@ -471,10 +471,11 @@ fn cut(text: &str, limit: usize) -> String {
     text[..end].to_owned()
 }
 
-/// The comments by one of `reviewers` not taken yet, leaving out the bot's
-/// and the daemon's own (which start with "Amaru"): those made after the
-/// block (`blocked_at`), or, once some were taken during it, after the
-/// cursor's time or at that time but not among its ids.
+/// The comments by one of `reviewers` not taken yet, leaving out the bot's,
+/// the daemon's own (which start with "Amaru") and the notices of review bots,
+/// which answer nothing: those made after the block (`blocked_at`), or, once
+/// some were taken during it, after the cursor's time or at that time but not
+/// among its ids.
 fn answers(
     comments: Vec<IssueComment>,
     reviewers: &[String],
@@ -488,7 +489,7 @@ fn answers(
         .into_iter()
         .filter(|c| reviewers.iter().any(|r| r.eq_ignore_ascii_case(&c.author)))
         .filter(|c| bot.is_none_or(|b| !b.eq_ignore_ascii_case(&c.author)))
-        .filter(|c| !c.body.trim_start().starts_with("Amaru "))
+        .filter(|c| !c.body.trim_start().starts_with("Amaru ") && !is_bot_notice(c))
         .filter(|c| match c.created_at.parse::<DateTime<Utc>>() {
             Ok(t) => t > at || (t == at && cursor.is_some() && !taken.contains(&c.id)),
             Err(_) => false,

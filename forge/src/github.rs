@@ -193,6 +193,7 @@ fn to_comment(raw: &Value) -> IssueComment {
         author: text(&raw["user"]["login"]),
         body: text(&raw["body"]),
         created_at: text(&raw["created_at"]),
+        author_is_bot: raw["user"]["type"] == "Bot",
     }
 }
 

@@ -1479,6 +1479,7 @@ fn comment(id: &str, author: &str, body: &str) -> crate::forge::IssueComment {
         author: author.into(),
         body: body.into(),
         created_at: "2024-06-01T00:00:00Z".into(),
+        author_is_bot: false,
     }
 }
 
