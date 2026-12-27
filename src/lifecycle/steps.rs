@@ -778,8 +778,10 @@ impl Job<'_> {
     /// Run the review turn at `level`, then address what it found.
     async fn run_review(&mut self, level: Level) -> Result<StepEnd> {
         let reviewer = self.phase_agent(Phase::Review)?;
+        self.know_the_source().await?;
         let mut vars = self.issue_vars();
         vars.push(("level".into(), review_framing(level).to_owned()));
+        vars.push(("compared_with".into(), self.compared_with()));
         let prompt = self.svc.prompts.render("self_review", &as_refs(&vars));
         let review = self.turn(&reviewer, &prompt, Session::Separate).await?;
         self.event("SELF_REVIEW", &serde_json::json!({ "status": format!("{:?}", review.status), "summary": review.summary }))?;

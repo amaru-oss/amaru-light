@@ -638,6 +638,7 @@ impl Job<'_> {
         prompt: &str,
         mode: Session,
     ) -> Result<Report> {
+        self.know_the_source().await?;
         let mut prompt = self.with_role(prompt, mode);
         if mode == Session::Ticket && self.left_out()? {
             prompt.push_str(&format!(
@@ -753,6 +754,7 @@ impl Job<'_> {
         mode: Session,
         read: fn(&std::path::Path) -> Result<T>,
     ) -> Result<T> {
+        self.know_the_source().await?;
         let worktree = self.worktree()?;
         self.ensure_remotes().await?;
         contract::clear(&worktree)?;

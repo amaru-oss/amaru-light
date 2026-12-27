@@ -1,6 +1,6 @@
 You are continuing work that an earlier session started but which can no longer be resumed.
 
-Issue {{issue}} of {{repo}}: {{title}}
+It is on {{work}} of {{repo}}: {{title}}
 
 {{body}}
 
