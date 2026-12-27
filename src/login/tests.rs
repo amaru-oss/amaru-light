@@ -459,6 +459,7 @@ async fn a_rejected_agent_stays_not_ready_until_the_credentials_change() {
     // A turn caught the credentials being rejected mid-run.
     sign_ins.reject(
         "claude",
+        "default:claude",
         "credentials rejected".to_owned(),
         Some("fp1".to_owned()),
     );
@@ -474,11 +475,33 @@ async fn a_rejected_agent_stays_not_ready_until_the_credentials_change() {
     assert!(sign_ins.ready("claude"));
 }
 
+#[test]
+fn a_rejection_holds_for_every_agent_on_the_login() {
+    let sign_ins = SignIns::default();
+    let found = |fingerprint: &str| Readiness {
+        ready: true,
+        detail: "signed in to Vertex AI".to_owned(),
+        checked_at: String::new(),
+        cloud_fingerprint: Some(fingerprint.to_owned()),
+    };
+    let detail = "credentials rejected".to_owned();
+    sign_ins.reject(
+        "profile:claude",
+        "default:claude",
+        detail,
+        Some("fp1".to_owned()),
+    );
+    assert!(sign_ins.rejected("default:claude", &found("fp1")));
+    assert!(!sign_ins.rejected("default:other", &found("fp1")));
+    assert!(!sign_ins.rejected("default:claude", &found("fp2")));
+}
+
 #[tokio::test]
 async fn a_failing_status_clears_a_rejection() {
     let sign_ins = SignIns::default();
     sign_ins.reject(
         "claude",
+        "default:claude",
         "credentials rejected".to_owned(),
         Some("fp1".to_owned()),
     );

@@ -1,10 +1,11 @@
 //! A second opinion: when the ticket's agent runs out of fix rounds on a
 //! failing check, another agent looks at it once before a person is asked.
 
-use super::{Job, StepEnd, blocked, turn::Session, turn::as_refs};
+use super::{Job, Resolved, StepEnd, blocked, turn::Session, turn::as_refs};
 use crate::{
     checks,
     contract::{Report, Status},
+    login,
 };
 use anyhow::Result;
 use serde_json::json;
@@ -17,7 +18,7 @@ impl Job<'_> {
     /// that waits for its limit. An agent whose account may not run on the
     /// project is skipped. None when the ticket had one already, or there is
     /// none.
-    fn second_agent(&self) -> Result<Option<String>> {
+    async fn second_agent(&self) -> Result<Option<String>> {
         if self.ticket.second_opinion.is_some() {
             return Ok(None);
         }
@@ -27,12 +28,12 @@ impl Job<'_> {
         let reviewer = self.project.review.reviewer_agent.iter();
         let mut limited = None;
         for a in reviewer.chain(agents.keys().filter(|name| **name != runtime)) {
-            if *a == own || !self.svc.knows_agent(a)? || !self.svc.sign_ins.ready(a) {
+            if *a == own || !self.svc.knows_agent(a)? {
                 continue;
             }
             let resolved = self.svc.resolve(a)?;
             let refused = self.svc.account_refusal(self.project, &resolved.account)?;
-            if refused.is_some() {
+            if refused.is_some() || !self.signed_in_now(a, &resolved).await {
                 continue;
             }
             if self.svc.limit_on(&resolved)?.is_none() {
@@ -41,6 +42,22 @@ impl Job<'_> {
             limited.get_or_insert_with(|| a.clone());
         }
         Ok(limited)
+    }
+
+    /// Ask the CLI whether `agent` is signed in. The scheduler's last check does
+    /// not tell: it covers only the agents that projects and tickets name, by
+    /// that name, and one that they no longer name is not checked again.
+    async fn signed_in_now(&self, agent: &str, resolved: &Resolved) -> bool {
+        let found = login::readiness(&resolved.settings).await;
+        // The status command does not see that credentials were rejected.
+        let rejected = self.svc.sign_ins.rejected(&resolved.login(), &found);
+        let ready = found.ready && !rejected;
+        if !ready {
+            self.log(&format!(
+                "not asking {agent} for a second opinion: it is not signed in"
+            ));
+        }
+        ready
     }
 
     fn second_opinion_prompt(&self, failure: &checks::Failure) -> String {
@@ -82,7 +99,7 @@ impl Job<'_> {
     /// another agent, or after its turn, the ticket stops.
     pub(super) async fn second_opinion(&mut self, failure: &checks::Failure) -> Result<StepEnd> {
         let max = self.project.max_fix_rounds;
-        let Some(other) = self.second_agent()? else {
+        let Some(other) = self.second_agent().await? else {
             return Err(self.out_of_fixes(failure));
         };
         self.log(&format!(
