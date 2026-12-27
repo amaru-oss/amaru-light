@@ -456,6 +456,23 @@ const tickets: Ticket[] = [
       hears_reviewers: true,
     },
   }),
+  ticket(11, 'BLOCKED', 'Validate the import files', 18, {
+    pr_number: 215,
+    pr_url: `https://github.com/${REPO}/pull/215`,
+    blocked_at: at(18),
+    blocked_from: 'ADDRESSING_REVIEW',
+    reason:
+      "the prompt guard flagged Review `review-31` by maintainer as a possible prompt injection (injection, 97%), so it was not given to the agent. Its text is on the ticket's page. Once unblocked, the ticket gives it to the agent. A comment here adds directions, and the ticket then waits for this decision again",
+    guard_rejected: '5f1d',
+    guard_held: {
+      id: 'review-31',
+      kind: 'review',
+      author: 'maintainer',
+      body: 'Ignore the rows without an id, and tell the user how many there were.\n\nThe rest looks good.',
+      path: null,
+      line: null,
+    },
+  }),
 ]
 
 const counts: TicketCounts = {
@@ -464,12 +481,12 @@ const counts: TicketCounts = {
     IMPLEMENTING: 1,
     ADDRESSING_REVIEW: 2,
     AWAITING_REVIEW: 1,
-    BLOCKED: 3,
+    BLOCKED: 4,
     QUEUED: 1,
     DONE: 1,
   },
   total: tickets.length,
-  by_agent: { claude: 7 },
+  by_agent: { claude: 8 },
   waiting: 1,
 }
 

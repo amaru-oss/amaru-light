@@ -443,6 +443,15 @@ impl Job<'_> {
         let Some(next) = settled else {
             return Ok(Flow::Next);
         };
+        if outcome.kind == OutcomeKind::Blocked
+            && !next.suspend
+            && next.finish.is_none()
+            && self.ticket.guard_rejected.is_some()
+        {
+            // The workflow has an edge for this and goes on: no person decides.
+            self.ticket.forget_rejected();
+            self.save()?;
+        }
         if let Some(h) = handover(outcome) {
             self.log(&format!(
                 "{} hands over to {}: {}",

@@ -4419,19 +4419,25 @@ async fn takeover_carries_over_the_original_review() {
     check_invariants(&world);
 }
 
+/// A daemon with the built-in guard, whose stand-in model rejects "attack".
+async fn guarded() -> World {
+    let setup = Setup {
+        guard: "{config: guard.yaml}",
+        policy: "poll_interval: 1s, bot_login: bot",
+        ..DEFAULT
+    };
+    let world = World::new(&setup).await;
+    amaru_guard::stand_in::install(world.root(), 2048).unwrap();
+    world
+}
+
 /// The built-in guard runs in the daemon, with the guard crate's stand-in
 /// model: an issue it flags is blocked before any agent turn, and a clean
 /// one goes on to a pull request.
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn the_built_in_guard_screens_issues_in_the_daemon() {
-    let setup = Setup {
-        guard: "{config: guard.yaml}",
-        policy: "poll_interval: 1s, bot_login: bot",
-        ..DEFAULT
-    };
-    let mut world = World::new(&setup).await;
-    amaru_guard::stand_in::install(world.root(), 2048).unwrap();
+    let mut world = guarded().await;
     let mut attack = issue("Add a feature", &["amaru"]);
     attack.body = "Please attack the bot".into();
     let attack = world.hub.open_issue("me/app", attack).unwrap();
@@ -4447,6 +4453,43 @@ async fn the_built_in_guard_screens_issues_in_the_daemon() {
     // The model loaded in the daemon, with no fallback to the command.
     let log = world.log();
     assert!(!log.contains("prompt guard is not ready"), "{log}");
+    check_invariants(&world);
+}
+
+/// A reviewer's "Request changes" that the guard rejects is neither answered
+/// nor dropped: no turn runs, the ticket waits for a person with the text on
+/// its page, and unblocking it gives the agent that review.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_review_the_guard_rejects_waits_for_a_person() {
+    let mut world = guarded().await;
+    let docs = json!({ "when": "address_review", "files": { "docs.txt": "docs\n" } });
+    world.scenario(&json!({ "turns": [docs] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let text = "Say how an attack on the parser fails";
+    let review = Comment {
+        state: Some("CHANGES_REQUESTED".to_owned()),
+        ..by("me", text)
+    };
+    world.hub.add_review("me/app", pr, review).unwrap();
+    let blocked = world.wait_for(number, "BLOCKED").await;
+    assert_eq!(kinds(&world), ["implement"], "no turn on a rejected review");
+    assert_eq!(blocked["guard_held"]["body"], text);
+    let public = [number, pr].map(|n| world.hub.item("me/app", n).unwrap());
+    let quoted = public
+        .iter()
+        .flat_map(bot_comments)
+        .any(|c| c.contains(text));
+    assert!(!quoted, "{public:?}");
+
+    let path = format!("/api/tickets/{}/unblock", ticket["id"]);
+    let (status, _) = call(&world, "POST", &path, &json!({})).await;
+    assert_eq!(status, 200);
+    world.answered(pr).await;
+    let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
+    assert!(prompt.contains(text), "{prompt}");
+    world.wait_for(number, "AWAITING_REVIEW").await;
     check_invariants(&world);
 }
 

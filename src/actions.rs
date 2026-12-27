@@ -274,7 +274,7 @@ async fn claimed_again(
     let d = ticket.impl_data_mut_or_err()?;
     d.adopt_mode = Some(mode);
     d.awaiting_mode = None;
-    let ticket = reopen(svc, ticket).await?;
+    let ticket = reopen(svc, ticket, "claim").await?;
     Ok(Claimed::Queued(Box::new(ticket)))
 }
 
@@ -626,10 +626,11 @@ pub fn set_effort(
     Ok(ticket)
 }
 
-/// Let a blocked ticket continue from the step where it stopped.
-pub async fn resume(svc: &Services, id: i64) -> Result<Ticket> {
+/// Let a blocked ticket continue from the step where it stopped, as `by` (the
+/// web page, the command line) asked.
+pub async fn resume(svc: &Services, id: i64, by: &str) -> Result<Ticket> {
     let ticket = resumable(svc, id)?;
-    reopen(svc, ticket).await
+    reopen(svc, ticket, by).await
 }
 
 /// The blocked ticket `id`, when unblocking it lets it go on. Unblocking
@@ -660,16 +661,16 @@ fn refuse_page_wait(svc: &Services, id: i64) -> Result<()> {
     Ok(())
 }
 
-async fn reopen(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
-    save_reopened(svc, &mut ticket)?;
+async fn reopen(svc: &Services, mut ticket: Ticket, by: &str) -> Result<Ticket> {
+    save_reopened(svc, &mut ticket, by)?;
     after_reopening(svc, &ticket).await;
     Ok(ticket)
 }
 
 /// Save a blocked ticket as going on, together with its run.
-fn save_reopened(svc: &Services, ticket: &mut Ticket) -> Result<()> {
+fn save_reopened(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> {
+    let unblocked = crate::lifecycle::unblocked_event(ticket, by);
     unblock(ticket);
-    let unblocked = ("UNBLOCKED", serde_json::json!({}));
     crate::lifecycle::go_on(svc, ticket, unblocked, |t| {
         crate::lifecycle::resume_run(svc, t)
     })
@@ -746,6 +747,7 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
         State::Queued
     };
     ticket.reason = None;
+    ticket.forget_rejected();
     ticket.state = next;
     ticket.fix_rounds = 0;
     // The review wait that owed it is over.
@@ -766,12 +768,35 @@ fn reopen_terminal(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()> 
 /// running agent is stopped and resumed with the guidance; a ticket
 /// waiting for review runs a turn for it and pushes.
 /// The daemon acts on it at its next poll.
+///
+/// Directions given here, by someone who can read the ticket's page, take the
+/// place of a reviewer's feedback that the guard stopped the ticket on.
 pub async fn guide(svc: &Services, id: i64, text: &str, by: &str) -> Result<Ticket> {
-    let (ticket, reopened) = svc.store.together(|| record_guidance(svc, id, text, by))?;
+    let guided = svc.store.together(|| {
+        replace_held(svc, id, by)?;
+        record_guidance(svc, id, text, by)
+    })?;
+    after_guidance(svc, guided).await
+}
+
+/// Like [`guide`], with what a reviewer wrote on the ticket's issue. The
+/// comment may say anything about feedback the guard stopped the ticket on, so
+/// that feedback stays pending and waits for a person again.
+pub(crate) async fn guide_from_comment(
+    svc: &Services,
+    id: i64,
+    text: &str,
+    by: &str,
+) -> Result<Ticket> {
+    let guided = svc.store.together(|| record_guidance(svc, id, text, by))?;
+    after_guidance(svc, guided).await
+}
+
+async fn after_guidance(svc: &Services, (ticket, reopened): (Ticket, bool)) -> Result<Ticket> {
     if reopened {
         after_reopening(svc, &ticket).await;
     } else if ticket.state != State::Blocked {
-        svc.queue_wake(id);
+        svc.queue_wake(ticket.id);
     }
     Ok(ticket)
 }
@@ -816,12 +841,33 @@ fn record_guidance(svc: &Services, id: i64, text: &str, by: &str) -> Result<(Tic
     )?;
     let goes_on = ticket.state == State::Blocked && !on_page;
     if goes_on {
+        // Guidance never lets a reviewer's rejected feedback through.
+        if ticket.guard_held.is_some() {
+            ticket.forget_rejected();
+        }
         // Clears the review guard too.
-        save_reopened(svc, &mut ticket)?;
+        save_reopened(svc, &mut ticket, by)?;
     } else {
         clear_review_guard(svc, &mut ticket)?;
     }
     Ok((ticket, goes_on))
+}
+
+/// Mark the reviewer's feedback that the guard stopped ticket `id` on as
+/// handled: the directions of `by` take its place, and the agent never gets it.
+fn replace_held(svc: &Services, id: i64, by: &str) -> Result<()> {
+    let mut ticket = svc.store.get(id)?.context("no such ticket")?;
+    if ticket.state != State::Blocked {
+        return Ok(());
+    }
+    let Some(held) = ticket.guard_held.take() else {
+        return Ok(());
+    };
+    ticket.forget_rejected();
+    let replaced = serde_json::json!({ "feedback": held.id, "author": held.author, "by": by });
+    ticket.handled_feedback.push(held.id);
+    svc.store
+        .save_with_event(&mut ticket, None, "FEEDBACK_REPLACED", &replaced)
 }
 
 /// Why the ticket was stopped, recorded with the guidance for the agent: a
@@ -882,7 +928,7 @@ fn record_skip(svc: &Services, id: i64, by: &str) -> Result<(Ticket, bool)> {
         &serde_json::json!({ "by": by, "state": ticket.state }),
     )?;
     if blocked_on_checks {
-        save_reopened(svc, &mut ticket)?;
+        save_reopened(svc, &mut ticket, by)?;
     }
     Ok((ticket, blocked_on_checks))
 }
@@ -1022,6 +1068,8 @@ pub async fn retry(svc: &Services, id: i64) -> Result<Ticket> {
             ticket.state = taken_up_in(svc, &ticket).await?;
             ticket.blocked_from = None;
             ticket.reason = None;
+            // What stopped it before does not say what its next stop is about.
+            ticket.forget_rejected();
             // What the cancelled round did not get to is offered again.
             ticket.addressing_feedback.clear();
             // A person asks for another try: the checks run afresh.
@@ -1228,13 +1276,13 @@ mod tests {
                 .is_err()
         );
         assert!(claim(&fake.svc, "me/app", opts(None, None)).await.is_err());
-        assert!(resume(&fake.svc, ticket.id).await.is_err());
+        assert!(resume(&fake.svc, ticket.id, "web").await.is_err());
         let mut blocked = ticket.clone();
         blocked.state = State::Blocked;
         blocked.blocked_from = Some(State::Implementing);
         fake.svc.store.save(&mut blocked).unwrap();
         assert_eq!(
-            resume(&fake.svc, ticket.id).await.unwrap().state,
+            resume(&fake.svc, ticket.id, "web").await.unwrap().state,
             State::Implementing
         );
         assert_eq!(

@@ -22,7 +22,7 @@ import { awaitedMode, isHeld, restText, slotText, stateLabel } from '@/lib/ticke
 import { TicketRunCard } from '@/features/workflows/ticket-run-card'
 import { AdoptPanel } from './adopt-panel'
 import { DescriptionPanel } from './description'
-import { FeedbackPanel } from './feedback-panel'
+import { FeedbackItem, FeedbackPanel } from './feedback-panel'
 import { GuideForm } from './guide-form'
 import { PendingPanel } from './pending-panel'
 import { TicketActions } from './ticket-actions'
@@ -161,7 +161,17 @@ export function TicketPage({ id }: { id: number }) {
           icon={ShieldAlert}
           title="Stopped by the prompt-injection guard"
         >
-          Unblocking lets the text the guard stopped on through for this ticket.
+          {t.guard_held ? (
+            <div className="flex flex-col gap-3">
+              <p>
+                The agent has not seen this feedback. Unblock, or running the step again, gives it
+                to the agent as it is; guidance takes its place.
+              </p>
+              <FeedbackItem f={t.guard_held} />
+            </div>
+          ) : (
+            'Unblocking lets the text the guard stopped on through for this ticket.'
+          )}
         </Callout>
       ) : null}
 

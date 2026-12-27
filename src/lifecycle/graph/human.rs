@@ -245,7 +245,7 @@ fn settle_answer(svc: &Services, id: i64, response: &Value, by: &str) -> Result<
     }
     let next = resolve(svc, &run, &graph, &i, response)?;
     let ticket = svc.store.get(run.ticket_id)?.context("no such ticket")?;
-    let ticket = Box::new(ticket);
+    let mut ticket = Box::new(ticket);
     if let Some(reason) = next.rejection() {
         let comment = response["comment"].as_str().unwrap_or_default();
         let payload = json!({ "by": by, "comment": comment });
@@ -257,6 +257,10 @@ fn settle_answer(svc: &Services, id: i64, response: &Value, by: &str) -> Result<
     }
     // Any other request stays open: when the run has nothing else to do, the
     // ticket stops for it again.
+    if i.kind != InterventionKind::Unblock {
+        // The answer is not about the text the guard stopped the ticket on.
+        ticket.forget_rejected();
+    }
     unblock_answered(svc, ticket, by, |_| let_run(svc, &run))
 }
 
@@ -308,8 +312,9 @@ fn unblock_answered(
     if ticket.state != State::Blocked {
         return Ok(Settled::Running);
     }
+    let unblocked = crate::lifecycle::unblocked_event(&ticket, by);
     unblock(&mut ticket);
-    shown::go_on(svc, &mut ticket, ("UNBLOCKED", json!({ "by": by })), also)?;
+    shown::go_on(svc, &mut ticket, unblocked, also)?;
     Ok(Settled::Unblocked(ticket))
 }
 

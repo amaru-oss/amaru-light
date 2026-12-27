@@ -1,7 +1,7 @@
 //! Untrusted text goes through the prompt injection guard before an agent
 //! reads it. Rejected text never reaches the agent.
 
-use super::{Job, blocked};
+use super::{Job, blocked, review::by_reviewer};
 use crate::{
     forge::{Feedback, FeedbackKind, Issue, notice},
     guard::{Guard, Verdict, fingerprint},
@@ -222,14 +222,20 @@ impl Job<'_> {
         Ok(kept)
     }
 
-    /// Keep the feedback the guard lets through. Each rejected item is
-    /// marked handled, so it is never given to the agent, and gets a reply.
+    /// Keep the feedback the guard lets through. Rejected text never reaches
+    /// the agent. A failed check's is answered and handled. A reviewer's stays
+    /// pending, since the guard may be wrong about a person the project
+    /// listens to: the ticket stops on it once nothing else is left to
+    /// address, and a person decides (`hold`).
     pub(super) async fn screen_feedback(
         &mut self,
         pr: u64,
         feedback: Vec<Feedback>,
     ) -> Result<Vec<Feedback>> {
         let mut kept = Vec::with_capacity(feedback.len());
+        let mut held = None;
+        // Left by a stop that was not saved.
+        self.ticket.forget_rejected();
         for item in feedback {
             // Amaru wrote the text of a conflict itself.
             if item.kind == FeedbackKind::Conflict {
@@ -243,16 +249,44 @@ impl Job<'_> {
                 kept.push(item);
                 continue;
             };
-            self.ticket.handled_feedback.push(item.id.clone());
-            self.save()?;
-            let note = format!(
-                "{}: {}. A maintainer can restate it in a new comment.",
-                notice::REJECTED,
-                rejection.reason
-            );
-            let repo = self.ticket.repo.clone();
-            self.svc.forge.reply(&repo, pr, &item, &note).await?;
+            if by_reviewer(self.project, &item) {
+                held.get_or_insert((item, rejection));
+            } else {
+                self.turn_down(pr, &item, &rejection).await?;
+            }
         }
-        Ok(kept)
+        match held {
+            Some((item, rejection)) if kept.is_empty() => Err(self.hold(item, rejection)?),
+            _ => Ok(kept),
+        }
+    }
+
+    /// Mark a rejected item handled, and say so where it was left.
+    async fn turn_down(&mut self, pr: u64, item: &Feedback, rejection: &Rejection) -> Result<()> {
+        self.ticket.handled_feedback.push(item.id.clone());
+        self.save()?;
+        let note = format!(
+            "{}: {}. A maintainer can restate it in a new comment.",
+            notice::REJECTED,
+            rejection.reason
+        );
+        let repo = self.ticket.repo.clone();
+        self.svc.forge.reply(&repo, pr, item, &note).await
+    }
+
+    /// Keep a reviewer's rejected item on the ticket for a person to read; the
+    /// error that stops the ticket. Its text is not in the reason, which is
+    /// posted in public and given to the agent with later guidance.
+    fn hold(&mut self, item: Feedback, rejection: Rejection) -> Result<anyhow::Error> {
+        self.ticket.review = None;
+        self.ticket.guard_rejected = Some(rejection.fingerprint);
+        self.ticket.guard_held = Some(Box::new(item));
+        self.save()?;
+        Ok(blocked(format!(
+            "{}. Its text is on the ticket's page. Once unblocked, the ticket gives it to the \
+             agent. A comment here adds directions, and the ticket then waits for this \
+             decision again",
+            rejection.reason
+        )))
     }
 }

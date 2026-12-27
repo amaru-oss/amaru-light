@@ -68,6 +68,17 @@ it('shows a rejected approval with its comment', () => {
   expect(describe(event('REJECTED', { by: 'web', comment: '' })).detail).toBeUndefined()
 })
 
+it('says who unblocked a ticket and what that let past the guard', () => {
+  expect(describe(event('UNBLOCKED', { to: 'CHECKING' }))).toMatchObject({ detail: undefined })
+  const let_through = { feedback: 'review-31', author: 'maintainer' }
+  const v = describe(event('UNBLOCKED', { by: 'web', to: 'ADDRESSING_REVIEW', let_through }))
+  expect(v.text).toContain('Unblocked (from the web), continues from')
+  expect(v.detail).toBe('Lets review-31 by maintainer past the guard')
+  expect(describe(event('FEEDBACK_REPLACED', { ...let_through, by: 'web' })).text).toBe(
+    'Guidance takes the place of review-31 by maintainer (from the web)',
+  )
+})
+
 it('describes the guard and sign-in events', () => {
   expect(describe(event('GUARD_REJECTED', { what: 'issue body', why: 'injection' }))).toMatchObject(
     { tone: 'bad', text: 'Stopped by the guard: issue body', detail: 'injection' },

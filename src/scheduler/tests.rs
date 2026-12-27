@@ -2018,7 +2018,7 @@ async fn removing_the_label_of_an_adopted_pull_request_does_not_approve() {
     fake.svc.store.end_run(adopt.id, cancelled, None).unwrap();
     let flow = approval_workflow(&fake);
     let run = crate::lifecycle::start_run(&fake.svc, id, &flow, 1).unwrap();
-    crate::actions::resume(&fake.svc, id).await.unwrap();
+    crate::actions::resume(&fake.svc, id, "web").await.unwrap();
     settle(&scheduler).await;
     let reason = fake.svc.store.get(id).unwrap().unwrap().reason;
     assert!(reason.unwrap_or_default().contains("Approve or reject"));

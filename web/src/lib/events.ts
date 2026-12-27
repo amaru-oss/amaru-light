@@ -42,6 +42,13 @@ function by(p: Record<string, unknown>): string {
   return p.by ? ` (from the ${str(p.by)})` : ''
 }
 
+/** The feedback that unblocking let past the guard. */
+function letThrough(item: unknown): string | undefined {
+  if (typeof item !== 'object' || item === null) return undefined
+  const { feedback, author } = item as Record<string, unknown>
+  return `Lets ${str(feedback)} by ${str(author)} past the guard`
+}
+
 /** What a reviewer wrote, with its comments on lines after the text. */
 function review(p: Record<string, unknown>): string {
   const comments = Array.isArray(p.comments) ? (p.comments as Record<string, unknown>[]) : []
@@ -96,13 +103,20 @@ export function describe(e: TicketEvent): EventView {
     case 'CLAIMED':
       return v('state', `Claimed (${str(p.origin) || '?'})`)
     case 'UNBLOCKED':
-      return v('state', `Unblocked, continues from ${stateLabel(str(p.to))}`)
+      return v('state', `Unblocked${by(p)}, continues from ${stateLabel(str(p.to))}`, {
+        detail: letThrough(p.let_through),
+      })
     case 'CANCELLED':
       return v('bad', 'Cancelled by the operator')
     case 'REJECTED':
       return v('bad', `Approval rejected${by(p)}, the workflow stops`, {
         detail: str(p.comment) || undefined,
       })
+    case 'FEEDBACK_REPLACED':
+      return v(
+        'operator',
+        `Guidance takes the place of ${str(p.feedback)} by ${str(p.author)}${by(p)}`,
+      )
     case 'GUIDANCE':
       return v('operator', `Guidance for the agent${by(p)}`, {
         detail: str(p.text),
