@@ -17,6 +17,9 @@ use std::{
 
 const LENGTH: usize = 32;
 
+/// How the name of a file ends that is not the key file yet.
+const NEXT: &str = ".next";
+
 /// A key for AES-256-GCM.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Key([u8; LENGTH]);
@@ -120,7 +123,11 @@ impl KeyFile {
         let keys: Option<Vec<Key>> = text.lines().map(parse).collect();
         match keys {
             Some(keys) if !keys.is_empty() => Ok(Some(keys)),
-            _ => bail!("the key file {place} is damaged: restore it from its backup"),
+            _ => bail!(
+                "the key file {place} is damaged. Restore it from its backup. If there is none, \
+                 delete the file and run `amaru-runtime secrets forget-all --yes`, which deletes \
+                 the secrets, and set them again"
+            ),
         }
     }
 
@@ -144,14 +151,36 @@ impl KeyFile {
     /// Put `keys` in place of what the file has: all of it or nothing.
     pub fn replace(&self, keys: &[Key]) -> Result<()> {
         let next = self.write_next(keys)?;
-        fs::rename(&next, &self.0)?;
+        if let Err(e) = fs::rename(&next, &self.0) {
+            // It has keys in it. The first error is the one to report.
+            let _ = fs::remove_file(&next);
+            return Err(e).with_context(|| format!("cannot replace {}", self.0.display()));
+        }
+        self.remove_leftovers()?;
         self.sync_folder()
+    }
+
+    /// Remove what a process that was killed in `write_next` left: it can have
+    /// a key that is not used any more.
+    fn remove_leftovers(&self) -> Result<()> {
+        let file = self.0.file_name().context("the key file has no name")?;
+        let start = format!("{}.", file.to_string_lossy());
+        for entry in fs::read_dir(self.folder()?)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let id = name.strip_prefix(&start).and_then(|n| n.strip_suffix(NEXT));
+            if id.is_some_and(|id| id.parse::<u32>().is_ok()) {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     /// Write `keys` to a file next to this one, and to the disk.
     fn write_next(&self, keys: &[Key]) -> Result<PathBuf> {
         let mut name = self.0.clone().into_os_string();
-        name.push(format!(".{}", std::process::id()));
+        name.push(format!(".{}{NEXT}", std::process::id()));
         let next = PathBuf::from(name);
         let write = || {
             // One that a killed process left could have other rights.
@@ -174,9 +203,12 @@ impl KeyFile {
         Ok(next)
     }
 
+    fn folder(&self) -> Result<&Path> {
+        self.0.parent().context("the key file has no folder")
+    }
+
     fn sync_folder(&self) -> Result<()> {
-        let folder = self.0.parent().context("the key file has no folder")?;
-        Ok(File::open(folder)?.sync_all()?)
+        Ok(File::open(self.folder()?)?.sync_all()?)
     }
 }
 

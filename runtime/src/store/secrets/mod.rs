@@ -113,12 +113,26 @@ impl Secrets {
             .transpose()
     }
 
-    /// Seal every secret with a new key and delete the old one.
+    /// Seal every secret with a new key and delete the old one. When one of
+    /// them does not open, this fails before it changes anything: with two keys
+    /// in the file, every start would try to finish the change, and fail too.
     pub async fn change_key(self) -> Result<Self> {
+        self.all_open().await?;
         let keys = self.begin_change()?;
         self.finish_change(&keys).await?;
         let key = keys.first().context("no new key")?.clone();
         Ok(Self { key, ..self })
+    }
+
+    async fn all_open(&self) -> Result<()> {
+        const ALL: &str = "SELECT name, sealed FROM secrets";
+        let all: Vec<(String, Vec<u8>)> = with_pool!(&self.database, read, pool => {
+            sqlx::query_as(ALL).fetch_all(pool).await.map_err(StoreError::from)?
+        });
+        for (name, sealed) in all {
+            self.key.open(&stored_name(&name)?, &sealed)?;
+        }
+        Ok(())
     }
 
     /// From here on the new key is on the disk, next to the old one.
@@ -148,7 +162,7 @@ impl Secrets {
 fn lost(file: &KeyFile, what: &str) -> anyhow::Error {
     anyhow!(
         "the key file {} {what}. Restore it from its backup. If the key is lost, `amaru-runtime \
-         secrets forget-all` deletes the secrets, and you can set them again",
+         secrets forget-all --yes` deletes the secrets, and you can set them again",
         file.path().display()
     )
 }

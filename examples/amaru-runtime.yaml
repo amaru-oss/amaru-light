@@ -19,6 +19,8 @@
 # AMARU_RUNTIME_KEY_FILE names. Keep a copy of that file apart from the copies
 # of the database: without the key nobody can read the secrets again.
 # `amaru-runtime secrets change-key` makes a new key while Runtime is stopped.
+# Copy the file again after that, and keep the old copy for as long as you keep
+# older copies of the database: the new key does not open them.
 
 # The container engine: `podman`, `docker`, or `auto` for the first of the two
 # that is there.

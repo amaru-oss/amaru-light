@@ -211,22 +211,63 @@ async fn a_change_of_the_key_can_stop_after_each_step() {
     assert_ne!(changed.key, new);
 }
 
-/// A record that does not open stops the change before any other is touched.
+/// Two keys in the file would make every start fail on the same record.
 #[tokio::test]
-async fn a_change_that_fails_half_way_keeps_both_keys() {
+async fn a_damaged_record_stops_the_change_before_it_starts() {
     let fixture = Fixture::with_two().await;
     let Database::Sqlite { write, .. } = &fixture.database else {
         unreachable!()
     };
-    let secrets = fixture.open().await.unwrap();
-    let old = secrets.key.clone();
     sqlx::query("UPDATE secrets SET sealed = x'00' WHERE name = 'B'")
         .execute(write)
         .await
         .unwrap();
-    secrets.clone().change_key().await.unwrap_err();
-    assert_eq!(secrets.file.read().unwrap().unwrap().len(), 2);
-    assert_eq!(keys_used(&fixture.database).await.unwrap(), [old.id()]);
+    let secrets = fixture.open().await.unwrap();
+    let error = secrets.change_key().await.unwrap_err().to_string();
+    assert!(error.contains("the secret B was changed"), "{error}");
+
+    // The next start works, and the one secret can be set again.
+    let secrets = fixture.open().await.unwrap();
     let found = secrets.value(&name("A")).await.unwrap();
     assert_eq!(found, Some(value("a")));
+    secrets.set(&name("B"), &value("b")).await.unwrap();
+    secrets.change_key().await.unwrap();
+    fixture.is_whole().await;
+}
+
+#[tokio::test]
+async fn a_damaged_key_file_can_be_given_up() {
+    let fixture = Fixture::with_two().await;
+    fs::write(fixture.file(), "").unwrap();
+    let error = fixture.open().await.unwrap_err().to_string();
+    assert!(error.contains("delete the file and run"), "{error}");
+    fs::remove_file(fixture.file()).unwrap();
+    Secrets::forget_all(&fixture.database).await.unwrap();
+    fixture.open().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_change_leaves_no_other_file_with_a_key() {
+    let fixture = Fixture::with_two().await;
+    let secrets = fixture.open().await.unwrap();
+    let place = |name: &str| fixture.folder.path().join(name);
+    // One that a killed process left, and one that a person made.
+    fs::copy(fixture.file(), place("secret.key.17.next")).unwrap();
+    fs::copy(fixture.file(), place("secret.key.2026")).unwrap();
+    secrets.change_key().await.unwrap();
+    assert!(!place("secret.key.17.next").exists());
+    fs::remove_file(place("secret.key.2026")).unwrap();
+    fixture.is_whole().await;
+}
+
+#[test]
+fn a_file_that_cannot_be_replaced_leaves_no_key_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    // Like a file that is mounted into a container, a folder stays in place.
+    let file = dir.path().join("secret.key");
+    fs::create_dir(&file).unwrap();
+    let error = KeyFile::new(&file).replace(&[Key::random().unwrap()]);
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("cannot replace"), "{error}");
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
 }
