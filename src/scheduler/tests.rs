@@ -1143,6 +1143,23 @@ async fn a_ticket_waits_for_its_dependency_and_then_stacks_on_it() {
     assert_eq!(second.reason, None);
 }
 
+/// Issue 2 names the pull request of issue 1's ticket, not issue 1.
+#[tokio::test]
+async fn a_ticket_stacks_on_the_ticket_of_a_pull_request() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    let first = open(&fake, 1).unwrap();
+    let pull = first.pr_number.unwrap();
+    fake.forge.update_issue(2, |i| i.blocked_by = vec![pull, 1]);
+    settle(&scheduler).await;
+    let second = open(&fake, 2).unwrap();
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert_eq!(second.stacked_on, [1]);
+    assert_eq!(second.base, first.branch);
+}
+
 #[tokio::test]
 async fn waiting_for_dependency_links_to_ticket_when_it_exists() {
     let fake = Fake::new("").await;

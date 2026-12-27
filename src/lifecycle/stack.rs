@@ -11,16 +11,63 @@ use super::{Job, Services, blocked};
 use crate::{
     forge::Target,
     settings::ProjectSettings,
-    ticket::{BranchName, Integration, Origin, StackConflict, Ticket},
+    ticket::{BranchName, Goal, Integration, Kind, Origin, StackConflict, Ticket},
     worktree::Merged,
 };
 use anyhow::Result;
 use serde_json::json;
 
+/// The unfinished ticket of the project that `dependency` names: the one for
+/// that issue, or the one that has that pull request, since GitHub numbers both
+/// together. Not one that only reviews the pull request, or puts a change on a
+/// release branch, and not that of a failed build, whose number is a CI run's.
+pub fn parent_ticket(
+    svc: &Services,
+    project: &ProjectSettings,
+    dependency: u64,
+) -> Result<Option<Ticket>> {
+    let kind = project.provider().kind();
+    let own = svc.store.open_ticket(&project.repo, &kind, dependency)?;
+    if own.is_some() || kind != Kind::GitHub {
+        return Ok(own);
+    }
+    let owner = svc.store.pull_owner(&project.repo, dependency, 0)?;
+    let other = |t: &Ticket| matches!(t.goal(), Goal::Review | Goal::Backport);
+    Ok(owner.filter(|t| t.kind != Kind::Build && !other(t)))
+}
+
+/// Whether `ticket` takes over a pull request, and still has that one: it opens
+/// its own later.
+pub(super) fn is_taking_over(ticket: &Ticket) -> bool {
+    let replaced = ticket.impl_data().and_then(|d| d.supersedes);
+    replaced.is_some() && replaced == ticket.pr_number
+}
+
+/// The branch of `parent` to stack on, once its pull request is open. None for
+/// one onto another branch than the project's base, such as a release branch,
+/// and for a babysat pull request whose branch is not one of the repository that
+/// the project pushes to: its author's fork, or the upstream of a fork project.
+pub(super) fn stack_branch(project: &ProjectSettings, parent: &Ticket) -> Option<String> {
+    let base = parent.base.as_ref();
+    let elsewhere = !parent.is_stacked() && base.is_some_and(|b| *b != project.base_branch);
+    if parent.pr_number.is_none() || is_taking_over(parent) || elsewhere {
+        return None;
+    }
+    let Some(head) = &parent.head_ref else {
+        return parent.branch.clone();
+    };
+    let on_repo = parent
+        .push_to
+        .as_ref()
+        .is_none_or(|r| r.eq_ignore_ascii_case(&project.repo));
+    (on_repo && project.fork.is_none()).then(|| head.clone())
+}
+
 /// The dependencies of `blocked_by` that are tickets of the project with a
-/// pull request to stack on, as their issue number and branch, in order.
-/// Dependencies are looked up with the project's own kind of issue; one whose
-/// pull request is not a ticket only lifts the wait (`waiting_for`).
+/// pull request to stack on, as their ticket's number and branch, in order.
+/// Dependencies are looked up with the project's own kind of issue, or as a
+/// pull request (`parent_ticket`). An issue whose pull request is not a
+/// ticket's only lifts the wait (`waiting_for`).
 pub(super) fn stackable_parents(
     svc: &Services,
     project: &ProjectSettings,
@@ -28,14 +75,15 @@ pub(super) fn stackable_parents(
 ) -> Result<Vec<(u64, String)>> {
     let mut parents: Vec<(u64, String)> = Vec::new();
     for &dependency in blocked_by {
-        if parents.iter().any(|(n, _)| *n == dependency) {
+        let Some(parent) = parent_ticket(svc, project, dependency)? else {
+            continue;
+        };
+        // An issue and its pull request can both be named.
+        if parents.iter().any(|(n, _)| *n == parent.number) {
             continue;
         }
-        let parent =
-            svc.store
-                .open_ticket(&project.repo, &project.provider().kind(), dependency)?;
-        if let Some(branch) = parent.and_then(|p| p.branch.filter(|_| p.pr_number.is_some())) {
-            parents.push((dependency, branch));
+        if let Some(branch) = stack_branch(project, &parent) {
+            parents.push((parent.number, branch));
         }
     }
     Ok(parents)
