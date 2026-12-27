@@ -8,8 +8,8 @@ use crate::{
     api::{self, HealthSource},
     domain::{Health, Phase},
     scheduler::Tasks,
-    settings::Settings,
-    store::StateFolder,
+    settings::{Database as Chosen, Settings},
+    store::{Database, StateFolder},
 };
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -27,9 +27,28 @@ const DRAIN_LIMIT: Duration = Duration::from_secs(8);
 /// Run until a signal says to stop, then finish what is running.
 pub async fn run(settings: &Settings) -> Result<()> {
     // First, so that a signal during the start is not lost.
-    let mut signals = StopSignals::listen()?;
+    let signals = StopSignals::listen()?;
     // Held until everything below has ended.
     let folder = StateFolder::open(&settings.state_dir)?;
+    // Before anything can ask for work: a schema this program does not know
+    // ends the start.
+    let database = match &settings.database {
+        Chosen::Sqlite => Database::sqlite(&folder).await?,
+        Chosen::Postgres(address) => Database::postgres(address).await?,
+    };
+    let result = serve_until_stopped(settings, &folder, &database, signals).await;
+    database.close().await;
+    result?;
+    log::write(Level::Info, "stopped", &[]);
+    Ok(())
+}
+
+async fn serve_until_stopped(
+    settings: &Settings,
+    folder: &StateFolder,
+    database: &Database,
+    mut signals: StopSignals,
+) -> Result<()> {
     let phase = watch::Sender::new(Phase::Starting);
     let mut tasks = Tasks::default();
     let listener = TcpListener::bind(settings.listen)
@@ -38,24 +57,27 @@ pub async fn run(settings: &Settings) -> Result<()> {
     let address = listener.local_addr()?;
     tasks.start(serve(listener, phase.subscribe()));
     phase.send_replace(Phase::Ok);
-    log_start(settings, &folder, address);
+    log_start(settings, folder, address, database.schema_version().await?);
     let signal = tokio::select! {
         signal = signals.next() => signal,
         error = tasks.failed() => return Err(error),
     };
     log::write(Level::Info, "stopping", &[("signal", signal.into())]);
     phase.send_replace(Phase::Stopping);
-    tasks.drain(DRAIN_LIMIT).await?;
-    log::write(Level::Info, "stopped", &[]);
-    Ok(())
+    tasks.drain(DRAIN_LIMIT).await
 }
 
-fn log_start(settings: &Settings, folder: &StateFolder, address: SocketAddr) {
+fn log_start(settings: &Settings, folder: &StateFolder, address: SocketAddr, schema: i64) {
+    let database = match settings.database {
+        Chosen::Sqlite => "sqlite",
+        Chosen::Postgres(_) => "postgres",
+    };
     let fields = [
         ("version", env!("CARGO_PKG_VERSION").into()),
         ("listen", address.to_string().into()),
         ("stateDir", folder.path().display().to_string().into()),
-        ("database", json!(settings.database)),
+        ("database", database.into()),
+        ("schemaVersion", schema.into()),
         ("engine", json!(settings.engine)),
     ];
     log::write(Level::Info, "started", &fields);

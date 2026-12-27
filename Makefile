@@ -4,7 +4,7 @@ IMAGE ?= localhost/amaru-light:latest
 TARGET ?=
 CONFIG ?= amaru.yaml
 
-.PHONY: help web web-dev web-check screenshots attach-screenshots install package image image-check check fmt fmt-check clippy test itest doctor serve status clean
+.PHONY: help web web-dev web-check screenshots attach-screenshots install package image image-check check fmt fmt-check clippy test itest test-postgres doctor serve status clean
 
 help:
 	@echo "Amaru Light"
@@ -18,6 +18,7 @@ help:
 	@echo "  make image-check             build the base image and smoke-test it"
 	@echo "  make check                   format check, lint and test (Rust)"
 	@echo "  make itest                   amaru serve end to end against a stand-in GitHub and agent (needs gh)"
+	@echo "  make test-postgres           store of amaru-runtime on the PostgreSQL server at AMARU_TEST_POSTGRES"
 	@echo "  make web-check               type check, lint, unused code, format check, test and build the page"
 	@echo "  make doctor CONFIG=...       check the tools and credentials"
 	@echo "  make serve CONFIG=...        run the daemon"
@@ -72,6 +73,11 @@ clippy:
 
 test:
 	$(CARGO) test --locked --workspace
+
+## The store of amaru-runtime on PostgreSQL: a server at AMARU_TEST_POSTGRES,
+## whose user may create databases (it makes some named amaru_test_*).
+test-postgres:
+	$(CARGO) test --locked -p amaru-runtime --lib postgres -- --ignored
 
 ## `amaru serve` end to end against simhub and simhub-agent (needs gh and Git 2.38 or later).
 itest:

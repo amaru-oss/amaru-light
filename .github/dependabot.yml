@@ -15,6 +15,10 @@ updates:
     ignore:
       - dependency-name: ort
       - dependency-name: ort-sys
+      # One workspace links one libsqlite3-sys, and sqlx 0.9.1 (runtime/) does
+      # not take the one of rusqlite 0.44. Move them together by hand.
+      - dependency-name: rusqlite
+      - dependency-name: sqlx
     groups:
       cargo:
         update-types: [minor, patch]

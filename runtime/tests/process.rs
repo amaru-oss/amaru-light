@@ -129,6 +129,7 @@ async fn bad_settings_stop_the_start_without_showing_a_password() {
     for (settings, reason) in [
         ("intake: true", "intake"),
         ("database: postgres://me:hush@db/amaru", "sqlite"),
+        ("database: postgres", "AMARU_RUNTIME_DATABASE_URL"),
         ("listen: 127.0.0.1", "listen"),
     ] {
         let mut program = Program::start(dir.path(), settings);
@@ -165,14 +166,49 @@ async fn a_log_that_nobody_reads_does_not_cut_the_stop_short() {
     assert_eq!(ended.unwrap().code(), Some(0));
 }
 
-/// Linux only: macOS refuses to make a folder whose name is not UTF-8.
+/// SQLite cannot open such a path. Linux only: macOS refuses to make a folder
+/// whose name is not UTF-8.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn the_state_folder_can_have_any_name() {
+async fn a_state_folder_that_is_not_utf8_is_refused_with_the_reason() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join(OsStr::from_bytes(b"not-utf8-\xff"));
     std::fs::create_dir(&folder).unwrap();
     let mut program = Program::start(&folder, SETTINGS);
-    program.entry("started").await;
+    let failed = program.entry("failed").await.to_string();
+    assert!(failed.contains("must be valid UTF-8"), "{failed}");
+    assert_eq!(program.code().await, Some(1));
+}
+
+/// The lock of the folder decides, before either opens the database.
+#[tokio::test]
+async fn two_starts_at_once_make_one_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut both = [(); 2].map(|()| Program::start(dir.path(), SETTINGS));
+    let mut events = Vec::new();
+    for program in &mut both {
+        let line = timeout(LIMIT, program.log.next_line()).await.unwrap();
+        let entry: Value = serde_json::from_str(&line.unwrap().unwrap()).unwrap();
+        events.push(entry["event"].as_str().unwrap().to_owned());
+    }
+    events.sort();
+    assert_eq!(events, ["failed", "started"]);
+    drop(both);
+}
+
+#[tokio::test]
+async fn the_database_stays_for_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let mut program = Program::start(dir.path(), SETTINGS);
+        let started = program.entry("started").await;
+        assert_eq!(started["database"], "sqlite");
+        assert_eq!(started["schemaVersion"], 1);
+        program.signal(Signal::SIGTERM);
+        assert_eq!(program.code().await, Some(0));
+        assert!(dir.path().join("state/runtime.db").exists());
+        // Closed in order: nothing is left in the log of SQLite.
+        assert!(!dir.path().join("state/runtime.db-wal").exists());
+    }
 }
