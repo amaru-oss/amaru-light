@@ -749,6 +749,8 @@ fn default_skip_labels() -> Vec<String> {
 #[serde(deny_unknown_fields)]
 pub struct CheckSettings {
     pub name: String,
+    /// What it leaves in the background ends with it: start a service in the
+    /// same check that uses it.
     pub run: String,
     #[serde(default = "default_check_timeout")]
     pub timeout: Span,
