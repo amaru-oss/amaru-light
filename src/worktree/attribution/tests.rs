@@ -1,5 +1,8 @@
 use super::*;
-use crate::worktree::tests::{fixture, run};
+use crate::{
+    testing::write_script,
+    worktree::tests::{fixture, run},
+};
 use std::path::PathBuf;
 
 const BASE: &str = "upstream/main";
@@ -128,4 +131,34 @@ async fn a_merge_keeps_what_it_brought_in() {
         "{log:?}"
     );
     assert_eq!(ws.merges(&wt, BASE).await.unwrap(), 1);
+}
+
+/// Git signs with `gpg.program`, which here signs everything the same way.
+#[tokio::test]
+async fn a_commit_made_again_is_signed_when_git_signs() {
+    let (dir, ws, wt) = worktree().await;
+    let gpg = dir.path().join("gpg");
+    let script = "#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] SIG_CREATED ' >&2\necho '-----BEGIN PGP SIGNATURE-----'\necho '-----END PGP SIGNATURE-----'\n";
+    write_script(&gpg, script);
+    let gpg = gpg.to_str().unwrap();
+    let people = [who("Bob")];
+    let signed = async || {
+        let raw = run(&wt, &["cat-file", "commit", "HEAD"]).await;
+        raw.contains("\ngpgsig ")
+    };
+
+    // Whatever this machine's own settings say.
+    run(&wt, &["config", "gpg.format", "openpgp"]).await;
+    run(&wt, &["config", "gpg.program", gpg]).await;
+    run(&wt, &["config", "commit.gpgSign", "false"]).await;
+    commit_as(&wt, "Bot", "a", "Plain").await;
+    ws.add_co_authors(&wt, BASE, &[], &people).await.unwrap();
+    assert!(!signed().await);
+
+    run(&wt, &["config", "commit.gpgSign", "yes"]).await;
+    commit_as(&wt, "Bot", "b", "Signed").await;
+    assert!(signed().await);
+    assert!(ws.add_co_authors(&wt, BASE, &[], &people).await.unwrap());
+    assert!(signed().await);
+    assert_eq!(log(&wt).await[1], "Bot: Signed, Bob <bob@example.com>");
 }

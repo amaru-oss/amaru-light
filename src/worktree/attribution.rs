@@ -105,8 +105,15 @@ async fn with_co_authors(worktree: &Path, message: String, people: &[&Identity])
     process::capture_spec(&spec).await
 }
 
+/// Whether Git is set to sign commits here, which `commit-tree` ignores.
+async fn signs(worktree: &Path) -> Result<bool> {
+    let args = ["config", "--type=bool", "--default=false", "--get"];
+    let value = git(worktree, &[&args[..], &["commit.gpgSign"]].concat()).await?;
+    Ok(value.trim() == "true")
+}
+
 /// Make `commit` again on `parents`, with a line for each of `people`: the
-/// same files, author and date.
+/// same files, author and date, signed if Git signs commits.
 async fn commit_again(
     worktree: &Path,
     commit: &Commit,
@@ -119,6 +126,9 @@ async fn commit_again(
     let mut args = vec!["commit-tree".to_owned(), format!("{}^{{tree}}", commit.id)];
     for parent in parents {
         args.extend(["-p".to_owned(), parent.clone()]);
+    }
+    if signs(worktree).await? {
+        args.push("-S".to_owned());
     }
     let mut env = author_env(&commit.author);
     env.insert("GIT_AUTHOR_DATE".into(), format!("@{}", commit.date));
