@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Tooltip } from '@/components/ui/tooltip'
+import { NotificationBell } from '@/features/notifications/notification-bell'
 import { ClaimDialog } from '@/features/tickets/claim-dialog'
 import { spanLabel } from '@/lib/settings'
 import { infoQuery, ticketCountsQuery } from '@/lib/api/queries'
@@ -238,6 +239,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </Button>
             <div className="ml-auto flex items-center gap-1">
               <ConnectionIndicator className="mr-2" />
+              <NotificationBell />
               <Button
                 variant="primary"
                 size="sm"

@@ -7,6 +7,7 @@ import { EmptyState, ErrorState } from '@/components/app/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { NotificationBell } from '@/features/notifications/notification-bell'
 import { ProjectContext } from '@/features/projects/project-context'
 import { infoQuery } from '@/lib/api/queries'
 import { workflowQuery, workflowRunsQuery } from '@/lib/api/workflow-queries'
@@ -43,7 +44,7 @@ const tabClass = (active: boolean) =>
 function Tabs({ owner, name, id, tab, runs }: Omit<Props, 'children'> & { runs?: number }) {
   const params = { owner, name, id }
   return (
-    <nav aria-label="Workflow" className="flex items-center">
+    <nav aria-label="Workflow" className="flex items-center max-lg:order-1">
       <Link
         to="/projects/$owner/$name/workflows/$id"
         params={params}
@@ -102,7 +103,8 @@ export function EditorLayout({ owner, name, id, tab, children }: Props) {
 
   return (
     <div className="flex h-dvh flex-col bg-background">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border bg-card px-4">
+      {/* On a narrow screen the tabs and the actions go under the title and the bell. */}
+      <header className="flex min-h-14 shrink-0 items-center gap-x-3 border-b border-border bg-card px-4 max-lg:flex-wrap max-lg:pt-2">
         <Button variant="ghost" size="icon-sm" asChild>
           <Link
             to="/projects/$owner/$name/workflows"
@@ -112,7 +114,7 @@ export function EditorLayout({ owner, name, id, tab, children }: Props) {
             <ArrowLeft />
           </Link>
         </Button>
-        <div className="flex min-w-0 flex-col">
+        <div className="flex min-w-0 flex-col max-lg:flex-1">
           <span className="truncate text-caption text-muted-foreground">
             <span className="font-mono">{repo}</span> · Workflows
           </span>
@@ -121,10 +123,14 @@ export function EditorLayout({ owner, name, id, tab, children }: Props) {
             <Status id={id} />
           </span>
         </div>
-        <div className="flex-1" />
+        <div className="flex-1 max-lg:order-1 max-lg:basis-full" />
         <Tabs owner={owner} name={name} id={id} tab={tab} runs={runs} />
-        <div className="flex-1" />
-        <div ref={setSlot} className="flex items-center gap-2" />
+        <div className="flex-1 max-lg:hidden" />
+        <div
+          ref={setSlot}
+          className="flex items-center gap-2 max-lg:order-1 max-lg:flex-wrap max-lg:not-empty:pb-2"
+        />
+        <NotificationBell />
       </header>
       <main className="flex min-h-0 flex-1 flex-col">
         <ActionsSlot value={slot}>{body}</ActionsSlot>

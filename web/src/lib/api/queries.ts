@@ -4,7 +4,9 @@ import {
   infiniteQueryOptions,
   keepPreviousData,
   queryOptions,
+  mutationOptions,
   useMutation,
+  useMutationState,
   useQueries,
   useQuery,
   useQueryClient,
@@ -13,6 +15,7 @@ import {
 import { api, ApiError } from './client'
 import { liveStatus } from './live'
 import { limiter } from '@/lib/limit'
+import type { Read } from '@/lib/notifications'
 import type {
   Account,
   Claimed,
@@ -30,6 +33,8 @@ import type {
   McpTest,
   LoginStatus,
   LoginView,
+  NotificationFilter,
+  NotificationPage,
   Pending,
   Profile,
   ProfileSpec,
@@ -97,6 +102,10 @@ export const keys = {
   cronJobs: ['cron-jobs'] as const,
   cronLogsAll: ['cron-logs'] as const,
   cronLogs: (id: number) => ['cron-logs', id] as const,
+  notifications: ['notifications'] as const,
+  newestNotifications: ['notifications', 'newest'] as const,
+  notificationList: (filter: NotificationFilter) => ['notifications', 'list', filter] as const,
+  readNotifications: ['notifications', 'read'] as const,
   costsOverviews: ['costs', 'overview'] as const,
   ticketCosts: (id: number) => ['costs', 'ticket', id] as const,
 }
@@ -883,5 +892,56 @@ export function useTriggerCronJob(id: number) {
       client.invalidateQueries({ queryKey: keys.cronJobs })
       client.invalidateQueries({ queryKey: keys.cronLogs(id) })
     },
+  })
+}
+
+// --- Notifications ---
+
+const NOTIFICATIONS_PER_PAGE = 30
+
+/** The newest notifications and the unread count, for the bell on every page. */
+export const newestNotificationsQuery = queryOptions({
+  queryKey: keys.newestNotifications,
+  queryFn: () => api.get<NotificationPage>('/api/notifications?limit=20'),
+})
+
+/** What a filter of the panel shows, newest first; each next page is older. */
+export const notificationsQuery = (filter: NotificationFilter) =>
+  infiniteQueryOptions({
+    queryKey: keys.notificationList(filter),
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({ filter, limit: String(NOTIFICATIONS_PER_PAGE) })
+      if (pageParam !== null) params.set('before', String(pageParam))
+      return api.get<NotificationPage>(`/api/notifications?${params}`)
+    },
+    initialPageParam: null as number | null,
+    getNextPageParam: (last) => last.next_before,
+  })
+
+/**
+ * Mark one or all notifications as read. The page shows them as read while
+ * this is pending ({@link usePendingReads}), so a failure needs no undoing, and
+ * it is pending until the lists have what the daemon stored.
+ */
+export const readNotificationsMutation = (client: QueryClient, onError: (error: Error) => void) =>
+  mutationOptions({
+    mutationKey: keys.readNotifications,
+    mutationFn: (read: Read) =>
+      'id' in read
+        ? api.post<unknown>(`/api/notifications/${read.id}/read`)
+        : api.post<unknown>('/api/notifications/read', { up_to: read.upTo }),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.notifications }),
+    onError,
+  })
+
+export function useReadNotifications(onError: (error: Error) => void) {
+  return useMutation(readNotificationsMutation(useQueryClient(), onError))
+}
+
+/** What is being marked as read right now, to show it as read already. */
+export function usePendingReads(): Read[] {
+  return useMutationState({
+    filters: { mutationKey: keys.readNotifications, status: 'pending' },
+    select: (mutation) => mutation.state.variables as Read,
   })
 }

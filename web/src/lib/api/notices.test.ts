@@ -131,6 +131,13 @@ it('follows the lists, the open step, the jobs and the commands', async () => {
   expect(await after({ kind: 'config', what: 'workflows' })).toEqual(['workflow'])
 })
 
+it('loads the notifications the bell and the open panel show', async () => {
+  show('newest', keys.newestNotifications)
+  show('errors', keys.notificationList('errors'))
+  expect(await after({ kind: 'notifications' })).toEqual(['errors', 'newest'])
+  expect(await after({ kind: 'cron', id: 1 })).toEqual([])
+})
+
 it('asks who is signed in again when an account changed, and only then', async () => {
   show('status', keys.accountStatus('work'))
   expect(await after({ kind: 'config', what: 'accounts' })).toEqual(['status'])

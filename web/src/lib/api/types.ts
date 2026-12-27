@@ -1127,3 +1127,41 @@ export interface WanakuUi {
   ui_port: number
   ui_url: string | null
 }
+
+/** What a notification asks of the user (src/notify.rs). */
+export type Severity = 'action_required' | 'error' | 'success' | 'info'
+
+/** Something the user should know (src/db/notifications.rs). */
+export interface Notification {
+  id: number
+  subject: string
+  source: string
+  /** `review`, `blocked`, `sign_in`…; a newer daemon may send others. */
+  kind: string
+  /** A {@link Severity}; a newer daemon may send others. */
+  severity: string
+  title: string
+  description: string | null
+  ticket_id: number | null
+  run_id: number | null
+  step_id: number | null
+  cron_job_id: number | null
+  repo: string | null
+  /** How many times it happened. */
+  count: number
+  created_at: string
+  updated_at: string
+  read_at: string | null
+  resolved_at: string | null
+}
+
+export type NotificationFilter = 'all' | 'action_required' | 'errors' | 'activity'
+
+export interface NotificationPage {
+  /** Newest first. */
+  notifications: Notification[]
+  /** Asks for older ones; null when there are none. */
+  next_before: number | null
+  /** All that nobody read, whatever the filter. */
+  unread: number
+}

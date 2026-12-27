@@ -15,6 +15,8 @@ import type {
   Runtimes,
   Info,
   LoginStatus,
+  Notification,
+  NotificationPage,
   McpCatalogEntry,
   McpServer,
   Profile,
@@ -1468,6 +1470,110 @@ const cronJobs: CronJob[] = [
   },
 ]
 
+const notification = (
+  id: number,
+  minutesAgo: number,
+  rest: Pick<Notification, 'kind' | 'severity' | 'title'> & Partial<Notification>,
+): Notification => ({
+  id,
+  subject: `made-up:${id}`,
+  source: `event:${id}`,
+  description: null,
+  ticket_id: null,
+  run_id: null,
+  step_id: null,
+  cron_job_id: null,
+  repo: REPO,
+  count: 1,
+  created_at: at(minutesAgo),
+  updated_at: at(minutesAgo),
+  read_at: null,
+  resolved_at: null,
+  ...rest,
+})
+
+/** One of each severity, read and unread, resolved, and about each kind of page. */
+export const notifications: Notification[] = [
+  notification(9, 2, {
+    kind: 'approval',
+    severity: 'action_required',
+    title: 'acme/widgets#42 waits for an approval',
+    description:
+      'Approve the plan: replace the <b>theme</b> switch with a menu that follows the system, keep the saved choice of each user, and move the **dark mode** styles to their own file.',
+    ticket_id: 6,
+    run_id: 7,
+    step_id: 2,
+  }),
+  notification(8, 14, {
+    kind: 'sign_in',
+    severity: 'action_required',
+    title: 'Agent claude-work is not signed in',
+    ticket_id: 1,
+  }),
+  notification(7, 60, {
+    kind: 'cron_failed',
+    severity: 'error',
+    title: 'Cron job nightly-clean failed',
+    description: 'It ended with exit code 1.',
+    cron_job_id: 1,
+    count: 3,
+  }),
+  notification(6, 95, {
+    kind: 'finished',
+    severity: 'success',
+    title: 'acme/widgets#38 is done',
+    description: 'Add a dark mode toggle',
+    ticket_id: 7,
+    read_at: at(90),
+  }),
+  notification(5, 60 * 5, {
+    kind: 'review',
+    severity: 'action_required',
+    title: 'acme/widgets#38 waits for a review',
+    description: 'Add a dark mode toggle',
+    ticket_id: 7,
+    read_at: at(60 * 4),
+    resolved_at: at(95),
+  }),
+  // From a newer daemon: a kind and a severity this page does not know.
+  notification(4, 60 * 26, {
+    kind: 'project_paused',
+    severity: 'notice',
+    title: 'The project is paused',
+    read_at: at(60 * 25),
+  }),
+  // Its project was removed, and it has no ticket: there is nothing to open.
+  notification(3, 60 * 50, {
+    kind: 'project_paused',
+    severity: 'info',
+    title: 'The project is paused',
+    repo: 'acme/retired',
+    read_at: at(60 * 49),
+  }),
+]
+
+const FILTERS: Record<string, (n: Notification) => boolean> = {
+  action_required: (n) => n.severity === 'action_required' && !n.resolved_at,
+  errors: (n) => n.severity === 'error',
+  activity: (n) => n.severity === 'success' || n.severity === 'info',
+}
+
+/** What the daemon answers for `list`, by its filter, cursor and limit. */
+export function notificationPage(list: Notification[], url: URL): NotificationPage {
+  const { searchParams } = url
+  const before = Number(searchParams.get('before') ?? Infinity)
+  const most = Number(searchParams.get('limit') ?? 50)
+  const found = list
+    .filter(FILTERS[searchParams.get('filter') ?? 'all'] ?? (() => true))
+    .filter((n) => n.id < before)
+    .slice(0, most)
+  return {
+    notifications: found,
+    next_before: found.length === most ? (found.at(-1)?.id ?? null) : null,
+    unread: list.filter((n) => !n.read_at).length,
+  }
+}
+
 const cronLogs: CronLog[] = [
   {
     id: 12,
@@ -1683,6 +1789,7 @@ export const ANSWERS: Record<string, Answer> = {
   '/api/workflows/pr-security': securityWorkflow,
   '/api/workflows/report-nightly': reportWorkflow,
   '/api/cron': cronJobs,
+  '/api/notifications': (url: URL) => notificationPage(notifications, url),
   '/api/runtimes': runtimes,
   '/api/setup': {
     needed: false,
