@@ -194,11 +194,7 @@ export function GithubStep({ nav }: { nav: Nav }) {
     setBusy(true)
     try {
       if (token.trim()) await setSecret.mutateAsync({ name: 'GH_TOKEN', value: token })
-      if (view && bot !== null) {
-        const policy: Policy = { ...view.stored, bot_login: bot.trim() }
-        if (!bot.trim()) delete policy.bot_login
-        await savePolicy.mutateAsync(policy)
-      }
+      if (bot !== null) await savePolicy.mutateAsync({ bot_login: bot.trim() || null })
       setToken('')
       await checks.refetch()
       nav.next()
@@ -335,18 +331,15 @@ function policyForm(view: PolicyView): PolicyForm {
 export function PolicyStep({ nav }: { nav: Nav }) {
   const view = useQuery(policyQuery).data
   const save = useSavePolicy()
-  const [form, setForm] = useState<PolicyForm | null>(null)
+  const [edits, setEdits] = useState<Partial<PolicyForm>>({})
   if (!view) return <Skeleton className="h-48" />
-  const value = form ?? policyForm(view)
-  const set = (next: Partial<PolicyForm>) => setForm({ ...value, ...next })
+  const value = { ...policyForm(view), ...edits }
+  const set = (next: Partial<PolicyForm>) => setEdits({ ...edits, ...next })
   const submit = () =>
-    save.mutate(
-      { ...view.stored, ...value },
-      {
-        onSuccess: () => nav.next(),
-        onError: (e) => toast.error('Could not save the policy', errorText(e)),
-      },
-    )
+    save.mutate(edits, {
+      onSuccess: () => nav.next(),
+      onError: (e) => toast.error('Could not save the policy', errorText(e)),
+    })
   return (
     <>
       <div className="flex items-center gap-3 border-b border-border pb-3">

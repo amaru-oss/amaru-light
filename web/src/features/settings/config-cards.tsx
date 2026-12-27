@@ -39,7 +39,7 @@ import {
   useSavePolicy,
 } from '@/lib/api/config-queries'
 import { infoQuery } from '@/lib/api/queries'
-import type { Policy, PolicyView } from '@/lib/api/types'
+import type { Policy, PolicyChanges, PolicyView } from '@/lib/api/types'
 import { relative } from '@/lib/format'
 import { importedText } from '@/lib/settings'
 
@@ -58,13 +58,12 @@ function formOf(view: PolicyView): Form {
   }
 }
 
-/** The form as a policy: an empty bot login means the account gh acts as. */
-function changesOf(form: Form): Policy {
-  const { bot_login, ...rest } = form
-  return bot_login.trim() ? { ...rest, bot_login: bot_login.trim() } : rest
+/** The edits as a change: an empty bot login means the account gh acts as. */
+function changesOf({ bot_login, ...edits }: Partial<Form>): PolicyChanges {
+  return bot_login === undefined ? edits : { ...edits, bot_login: bot_login.trim() || null }
 }
 
-function PolicyFields({ form, set }: { form: Form; set: (f: Form) => void }) {
+function PolicyFields({ form, set }: { form: Form; set: (edit: Partial<Form>) => void }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-4 sm:flex-row">
@@ -72,13 +71,13 @@ function PolicyFields({ form, set }: { form: Form; set: (f: Form) => void }) {
           <Input
             id="p-poll"
             value={form.poll_interval}
-            onChange={(e) => set({ ...form, poll_interval: e.target.value })}
+            onChange={(e) => set({ poll_interval: e.target.value })}
           />
         </Field>
         <Field id="p-parallel" label="Tickets at once" hint="1 to 4.">
           <Select
             value={String(form.max_parallel)}
-            onValueChange={(v) => set({ ...form, max_parallel: Number(v) })}
+            onValueChange={(v) => set({ max_parallel: Number(v) })}
           >
             <SelectTrigger id="p-parallel" aria-label="Tickets at once">
               <SelectValue />
@@ -96,7 +95,7 @@ function PolicyFields({ form, set }: { form: Form; set: (f: Form) => void }) {
         <Input
           id="p-bot"
           value={form.bot_login}
-          onChange={(e) => set({ ...form, bot_login: e.target.value })}
+          onChange={(e) => set({ bot_login: e.target.value })}
         />
       </Field>
       <div className="flex items-center gap-3">
@@ -105,7 +104,7 @@ function PolicyFields({ form, set }: { form: Form; set: (f: Form) => void }) {
           aria-label="Prompt guard"
           className="ml-auto"
           checked={form.guard_enabled}
-          onCheckedChange={(on) => set({ ...form, guard_enabled: on })}
+          onCheckedChange={(on) => set({ guard_enabled: on })}
         />
       </div>
       <Field id="p-inputs" label="Screen">
@@ -113,14 +112,14 @@ function PolicyFields({ form, set }: { form: Form; set: (f: Form) => void }) {
           id="p-inputs"
           value={form.guard_inputs}
           disabled={!form.guard_enabled}
-          onChange={(guard_inputs) => set({ ...form, guard_inputs })}
+          onChange={(guard_inputs) => set({ guard_inputs })}
         />
       </Field>
       <div className="flex flex-col gap-4 sm:flex-row">
         <Field id="p-onerror" label="When the guard fails">
           <Select
             value={form.guard_on_error}
-            onValueChange={(v) => set({ ...form, guard_on_error: v as Form['guard_on_error'] })}
+            onValueChange={(v) => set({ guard_on_error: v as Form['guard_on_error'] })}
           >
             <SelectTrigger id="p-onerror" aria-label="When the guard fails">
               <SelectValue />
@@ -135,7 +134,7 @@ function PolicyFields({ form, set }: { form: Form; set: (f: Form) => void }) {
           <Input
             id="p-gtimeout"
             value={form.guard_timeout}
-            onChange={(e) => set({ ...form, guard_timeout: e.target.value })}
+            onChange={(e) => set({ guard_timeout: e.target.value })}
           />
         </Field>
       </div>
@@ -147,13 +146,14 @@ function PolicyFields({ form, set }: { form: Form; set: (f: Form) => void }) {
 export function PolicyCard() {
   const view = useQuery(policyQuery).data
   const save = useSavePolicy()
-  const [form, setForm] = useState<Form | null>(null)
+  // Only what was edited, so that a save does not undo a change made elsewhere.
+  const [edits, setEdits] = useState<Partial<Form> | null>(null)
   const submit = () => {
-    if (!view || !form) return
-    save.mutate(changesOf(form), {
+    if (!edits) return
+    save.mutate(changesOf(edits), {
       onSuccess: () => {
         toast.success('Policy saved')
-        setForm(null)
+        setEdits(null)
       },
       onError: (e) => toast.error('Could not save the policy', errorText(e)),
     })
@@ -167,10 +167,13 @@ export function PolicyCard() {
       <CardContent className="flex flex-col gap-4">
         {view ? (
           <>
-            <PolicyFields form={form ?? formOf(view)} set={setForm} />
+            <PolicyFields
+              form={{ ...formOf(view), ...edits }}
+              set={(edit) => setEdits({ ...edits, ...edit })}
+            />
             <div className="flex justify-end gap-2">
-              {form ? <Button onClick={() => setForm(null)}>Discard</Button> : null}
-              <Button variant="primary" disabled={!form || save.isPending} onClick={submit}>
+              {edits ? <Button onClick={() => setEdits(null)}>Discard</Button> : null}
+              <Button variant="primary" disabled={!edits || save.isPending} onClick={submit}>
                 {save.isPending ? <LoaderCircle className="animate-spin" /> : <Check />}
                 Save
               </Button>

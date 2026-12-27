@@ -276,6 +276,35 @@ async fn edits_the_policy() {
     assert_eq!(info["max_parallel"], 1);
 }
 
+/// What a change does not name stays as it is, and `null` takes a value out.
+#[tokio::test]
+async fn a_policy_change_keeps_what_it_does_not_name() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let save = async |body: &str| call(&app, put("/api/settings/policy", body)).await;
+    let all = json!({ "bot_login": "amaru-bot", "guard_on_error": "allow", "max_parallel": 1 });
+    let (_, body) = save(&all.to_string()).await;
+    let mut stored = body["stored"].clone();
+    assert_eq!(stored["bot_login"], "amaru-bot");
+
+    let (status, body) = save(r#"{"max_parallel":3}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    stored["max_parallel"] = json!(3);
+    assert_eq!(body["stored"], stored);
+    assert_eq!(body["effective"]["bot_login"], "amaru-bot");
+    assert_eq!(body["effective"]["guard_on_error"], "allow");
+
+    let (status, _) = save(r#"{"max_paralel":2}"#).await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a key it does not know"
+    );
+    let (_, body) = save(r#"{"bot_login":null}"#).await;
+    stored.as_object_mut().unwrap().remove("bot_login");
+    assert_eq!(body["stored"], stored);
+}
+
 #[tokio::test]
 async fn never_returns_secret_values() {
     let fake = Fake::new("").await;

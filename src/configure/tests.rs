@@ -1,5 +1,12 @@
 use super::*;
-use crate::{agents::ProfileSpec, live::Live, settings::Span, testing::Fake, ticket::Origin};
+use crate::{
+    agents::ProfileSpec,
+    live::Live,
+    settings::{Policy, Span},
+    testing::Fake,
+    ticket::Origin,
+};
+use serde_json::json;
 
 fn profile_spec(name: &str) -> ProfileSpec {
     ProfileSpec {
@@ -219,17 +226,20 @@ async fn the_policy_applies_after_a_reload_and_does_not_poll_too_often() {
     let fake = Fake::new("").await;
     let live = Live::new(Services::clone(&fake.svc));
     let svc = live.current();
-    let poll = Policy {
+    let save =
+        |changes: serde_json::Value| save_policy(&svc, changes.as_object().cloned().unwrap());
+    assert!(save(json!({ "poll_interval": "5s" })).is_err());
+    // As a daemon file could have it: it does not stop other changes.
+    let short = Policy {
         poll_interval: Some(Span::secs(5)),
         ..Policy::default()
     };
-    assert!(save_policy(&svc, &poll).is_err());
-    let one = Policy {
-        max_parallel: Some(1),
-        ..Policy::default()
-    };
-    save_policy(&svc, &one).unwrap();
-    assert_eq!(live.reload().unwrap().settings.daemon.max_parallel, 1);
+    svc.store.save_policy(&short).unwrap();
+    save(json!({ "max_parallel": 1, "poll_interval": "5s" })).unwrap();
+    assert!(save(json!({ "poll_interval": "6s" })).is_err());
+    let daemon = &live.reload().unwrap().settings.daemon;
+    assert_eq!(daemon.max_parallel, 1);
+    assert_eq!(daemon.poll_interval, Span::secs(5));
 }
 
 #[tokio::test]
