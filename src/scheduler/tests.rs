@@ -1003,6 +1003,51 @@ async fn an_outage_before_a_second_opinion_does_not_use_it_up() {
     Box::pin(gets_its_second_opinion(&fake, &scheduler)).await;
 }
 
+/// A profile on the runtime `other`, by its key.
+fn other_profile(fake: &Fake) -> String {
+    let spec = crate::agents::ProfileSpec {
+        name: "Other".into(),
+        role: "senior-software-engineer".into(),
+        runtime: "other".into(),
+        ..Default::default()
+    };
+    fake.svc.store.create_profile(&spec).unwrap().key
+}
+
+/// Only the profile is known to be signed out: no project or ticket names its
+/// bare runtime, which is what a second opinion asks.
+#[tokio::test]
+async fn a_signed_out_runtime_gives_no_second_opinion_until_it_signs_in() {
+    let fake = Fake::with_project("test -f second.txt", "max_fix_rounds: 0\n").await;
+    let profile = other_profile(&fake);
+    assert_eq!(profile, "profile:other");
+    let flag = fake.dir.path().join("agent/signed-out-other");
+    std::fs::write(&flag, "").unwrap();
+    // Another ticket waits for the profile, so the polls check it.
+    let waiting = fake.claim(2).await.id;
+    crate::actions::choose_agent(&fake.svc, waiting, &profile, "web").unwrap();
+    let id = fake.claim(1).await.id;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    settle(&scheduler).await;
+    assert!(!fake.svc.sign_ins.ready(&profile));
+    let ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.second_opinion, None);
+    assert_eq!(opinions_asked(&fake), 0);
+    assert!(!kinds(&fake, id).contains(&"SECOND_OPINION".to_owned()));
+
+    // Nothing names the profile any more, so no poll sees it sign in.
+    crate::actions::cancel(&fake.svc, waiting).await.unwrap();
+    std::fs::remove_file(flag).unwrap();
+    let mut ticket = open(&fake, 1).unwrap();
+    fake.unblock(&mut ticket);
+    settle(&scheduler).await;
+    assert!(!fake.svc.sign_ins.ready(&profile), "not checked again");
+    let ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.second_opinion.as_deref(), Some("other"));
+}
+
 /// The agent CLI fails with an error of its own, which names no network.
 #[tokio::test]
 async fn an_outage_during_a_second_opinion_does_not_use_it_up() {

@@ -426,7 +426,7 @@ impl Job<'_> {
             };
             self.svc
                 .sign_ins
-                .reject(agent, detail.clone(), found.cloud_fingerprint);
+                .reject(agent, &login, detail.clone(), found.cloud_fingerprint);
             detail
         } else {
             self.found_signed_out(agent, &login, found)

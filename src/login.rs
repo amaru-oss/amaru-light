@@ -744,6 +744,8 @@ impl SignInState {
 
 #[derive(Clone, Debug)]
 struct Rejection {
+    /// The login (`lifecycle::login_of`) the turn ran with.
+    login: String,
     detail: String,
     fingerprint: Option<String>,
 }
@@ -776,15 +778,17 @@ impl SignIns {
         before.map_or(!ready, |b| b.ready != ready)
     }
 
-    /// Record that a turn's output showed `name`'s cloud credentials were
-    /// rejected, and keep it not-ready until they change. `fingerprint` is the
-    /// credential material at the time, so [`record`](Self::record) can tell a
-    /// later refresh from the same rejected credential.
-    pub fn reject(&self, name: &str, detail: String, fingerprint: Option<String>) {
+    /// Record that a turn's output showed the cloud credentials of `name`, which
+    /// runs on `login`, were rejected, and keep it not-ready until they change.
+    /// `fingerprint` is the credential material at the time, so
+    /// [`record`](Self::record) can tell a later refresh from the same rejected
+    /// credential.
+    pub fn reject(&self, name: &str, login: &str, detail: String, fingerprint: Option<String>) {
         let mut state = self.state();
         state.rejected.insert(
             name.to_owned(),
             Rejection {
+                login: login.to_owned(),
                 detail: detail.clone(),
                 fingerprint: fingerprint.clone(),
             },
@@ -803,6 +807,15 @@ impl SignIns {
     /// Whether `name` can take work. An agent not checked yet can.
     pub fn ready(&self, name: &str) -> bool {
         self.state().by_agent.get(name).is_none_or(|r| r.ready)
+    }
+
+    /// Whether a turn of any agent on `login` had its credentials rejected, and
+    /// `found`, a check made now, still sees the same ones.
+    pub fn rejected(&self, login: &str, found: &Readiness) -> bool {
+        self.state()
+            .rejected
+            .values()
+            .any(|r| r.login == login && r.fingerprint == found.cloud_fingerprint)
     }
 
     /// What the page shows of `name`, apart from when it was checked.

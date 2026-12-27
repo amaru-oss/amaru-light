@@ -1625,6 +1625,40 @@ async fn fixes_a_failing_check_in_the_same_session() {
     check_invariants(&world);
 }
 
+/// No project or ticket names the other runtime, so the polls do not check it:
+/// while it is signed out it is not asked for a second opinion, and once it is
+/// signed in it is, without a restart.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_signed_out_runtime_gives_no_second_opinion() {
+    let setup = Setup {
+        check: "test -f fixed.txt",
+        project: "max_fix_rounds: 0\n",
+        extra_agents: "  second: {driver: codex, command: \"{bin}\"}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let out = world.root().join("agent/signed-out-codex");
+    std::fs::write(&out, "").unwrap();
+    let fix = json!({ "when": "second_opinion", "files": { "fixed.txt": "fixed\n" } });
+    world.scenario(&json!({ "turns": [fix] }));
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.start();
+    let blocked = world.wait_for(number, "BLOCKED").await;
+    assert_eq!(kinds(&world), ["implement"]);
+
+    std::fs::remove_file(out).unwrap();
+    let path = format!("/api/tickets/{}/unblock", blocked["id"]);
+    let (status, answer) = call(&world, "POST", &path, &json!({})).await;
+    assert_eq!(status, 200, "{answer}");
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(kinds(&world), ["implement", "second_opinion"]);
+    assert_eq!(world.turns()[1]["driver"], "codex");
+    opened_from_the_fork(&world, number, &ticket).await;
+    check_invariants(&world);
+}
+
 /// The turn resumed the session `sess-1`.
 fn resumes_sess_1(turn: &Value) -> bool {
     let args: Vec<&str> = turn["args"]
