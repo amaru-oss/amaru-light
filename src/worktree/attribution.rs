@@ -78,7 +78,14 @@ impl Commit {
 
 /// The commits `revs` select, parents first.
 async fn commits(worktree: &Path, revs: &[String]) -> Result<Vec<Commit>> {
-    let mut args = vec!["log", "--reverse", "--topo-order", "--date=raw", FORMAT];
+    let mut args = vec![
+        "log",
+        "--no-show-signature",
+        "--reverse",
+        "--topo-order",
+        "--date=raw",
+        FORMAT,
+    ];
     args.extend(revs.iter().map(String::as_str));
     args.push("--");
     let out = git(worktree, &args).await?;
@@ -105,6 +112,13 @@ async fn with_co_authors(worktree: &Path, message: String, people: &[&Identity])
     process::capture_spec(&spec).await
 }
 
+/// The message of the commit `id`.
+async fn message(worktree: &Path, id: &str) -> Result<String> {
+    let args = ["show", "-s", "--no-show-signature", "--format=%B", id];
+    let message = git(worktree, &args).await?;
+    Ok(format!("{}\n", message.trim_end()))
+}
+
 /// Whether Git is set to sign commits here, which `commit-tree` ignores.
 async fn signs(worktree: &Path) -> Result<bool> {
     let args = ["config", "--type=bool", "--default=false", "--get"];
@@ -120,8 +134,7 @@ async fn commit_again(
     parents: &[String],
     people: &[&Identity],
 ) -> Result<String> {
-    let message = git(worktree, &["show", "-s", "--format=%B", &commit.id]).await?;
-    let message = format!("{}\n", message.trim_end());
+    let message = message(worktree, &commit.id).await?;
     let message = with_co_authors(worktree, message, people).await?;
     let mut args = vec!["commit-tree".to_owned(), format!("{}^{{tree}}", commit.id)];
     for parent in parents {

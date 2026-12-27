@@ -138,7 +138,7 @@ async fn a_merge_keeps_what_it_brought_in() {
 async fn a_commit_made_again_is_signed_when_git_signs() {
     let (dir, ws, wt) = worktree().await;
     let gpg = dir.path().join("gpg");
-    let script = "#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] SIG_CREATED ' >&2\necho '-----BEGIN PGP SIGNATURE-----'\necho '-----END PGP SIGNATURE-----'\n";
+    let script = "#!/bin/sh\ncat >/dev/null\necho 'gpg: Signature made now' >&2\necho '[GNUPG:] SIG_CREATED ' >&2\necho '-----BEGIN PGP SIGNATURE-----'\necho '-----END PGP SIGNATURE-----'\n";
     write_script(&gpg, script);
     let gpg = gpg.to_str().unwrap();
     let people = [who("Bob")];
@@ -156,9 +156,13 @@ async fn a_commit_made_again_is_signed_when_git_signs() {
     assert!(!signed().await);
 
     run(&wt, &["config", "commit.gpgSign", "yes"]).await;
+    // Prints the check of a signature before each commit, unless told not to.
+    run(&wt, &["config", "log.showSignature", "true"]).await;
     commit_as(&wt, "Bot", "b", "Signed").await;
     assert!(signed().await);
     assert!(ws.add_co_authors(&wt, BASE, &[], &people).await.unwrap());
     assert!(signed().await);
-    assert_eq!(log(&wt).await[1], "Bot: Signed, Bob <bob@example.com>");
+    let raw = run(&wt, &["cat-file", "commit", "HEAD"]).await;
+    let message = "\n\nSigned\n\nCo-authored-by: Bob <bob@example.com>\n";
+    assert!(raw.ends_with(message), "{raw}");
 }
