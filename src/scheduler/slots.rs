@@ -3,12 +3,13 @@
 //! A job that needs a worker slot and finds none free waits in a queue.
 //! When a slot frees, it goes to the waiting job with the highest rank: the
 //! step its ticket was in when it was dispatched ([`step_rank`]), one more
-//! for a stack parent, and one more for each [`AGEING`] it has waited, so
-//! that a steady flow of review rounds does not starve new tickets. Ties go
-//! by arrival.
+//! for a stack parent. Work that is not at its checks yet gains one for each
+//! [`AGEING`] it has waited, up to the rank of the checks: an old ticket goes
+//! before the younger ones, never before one at its checks or further. Ties go to
+//! the ticket nearer done, then by arrival.
 
 use super::lock;
-use crate::ticket::State;
+use crate::ticket::{State, Ticket};
 use serde::Serialize;
 use std::{
     cmp::Reverse,
@@ -21,8 +22,12 @@ use tokio::{
     time::Instant,
 };
 
-/// A waiting job gains one rank for each of these it waits.
+/// A waiting job gains one rank for each of these it waits, up to [`AGED`].
 pub(super) const AGEING: Duration = Duration::from_secs(20 * 60);
+
+/// The highest rank that waiting gives. Tickets of a long backlog all get old;
+/// without a limit they would keep nearly finished work waiting for hours.
+const AGED: u32 = step_rank(State::Checking);
 
 /// How close a ticket in `state` is to done: a higher rank gets a free slot
 /// first. Nearly finished work, often awaited by a person, goes before
@@ -38,6 +43,16 @@ pub(super) const fn step_rank(state: State) -> u32 {
         State::Preparing => 2,
         State::Queued => 1,
         _ => 0,
+    }
+}
+
+/// The rank of the step `ticket` is at. Checks that run again because the
+/// branch changed since (`Ticket::recheck`) rank as a publish, which is the step
+/// that mostly owes them: a ticket on its way to the push keeps its place.
+pub(super) const fn ticket_rank(ticket: &Ticket) -> u32 {
+    match ticket.state {
+        State::Checking if ticket.recheck.is_due() => step_rank(State::Publishing),
+        state => step_rank(state),
     }
 }
 
@@ -79,10 +94,13 @@ struct Waiter {
 }
 
 impl Waiter {
-    /// The rank now, ageing included.
-    fn rank_at(&self, now: Instant) -> (u64, Reverse<u64>) {
-        let aged = now.saturating_duration_since(self.since).as_secs() / AGEING.as_secs();
-        (u64::from(self.rank) + aged, Reverse(self.seq))
+    /// The rank now, ageing included, and what decides between equal ones.
+    /// Many reach the limit: the one nearest done goes first among them.
+    fn rank_at(&self, now: Instant) -> (u64, u32, Reverse<u64>) {
+        let own = u64::from(self.rank);
+        let waited = now.saturating_duration_since(self.since).as_secs() / AGEING.as_secs();
+        let aged = (own + waited).min(u64::from(AGED));
+        (own.max(aged), self.rank, Reverse(self.seq))
     }
 }
 
@@ -299,7 +317,7 @@ impl Slots {
     }
 
     /// Ask for a slot for ticket `id`, dispatched in `state`, at `rank`
-    /// (see [`step_rank`]).
+    /// (see [`ticket_rank`]).
     pub(super) fn acquire(self: &Arc<Self>, id: i64, state: State, rank: u32) -> Take {
         let mut inner = lock(&self.inner);
         inner.seq += 1;
@@ -503,18 +521,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_long_wait_overtakes_a_fresh_review_round() {
+    async fn a_long_wait_never_overtakes_nearly_finished_work() {
         let slots = Arc::new(Slots::new(1));
         let held = now(&slots, 99);
         let (_, old) = wait(&slots, 1, State::Queued, step_rank(State::Queued));
-        slots.age(1, AGEING * 7);
-        let (waiting, review) = wait(&slots, 2, State::AddressingReview, 7);
-        // 1 + 7 for the wait beats 7.
-        assert_eq!(waiting.position, 2);
+        slots.age(1, AGEING * 30);
+        let (_, fresh) = wait(&slots, 2, State::Implementing, 4);
+        let (waiting, review) = wait(&slots, 3, State::SelfReview, 6);
+        assert_eq!(waiting.position, 1);
         drop(held);
-        drop(old.granted().await.unwrap());
         drop(review.granted().await.unwrap());
-        assert_eq!(slots.granted(), [99, 1, 2]);
+        // It does go before younger work that is not that far.
+        drop(old.granted().await.unwrap());
+        drop(fresh.granted().await.unwrap());
+        assert_eq!(slots.granted(), [99, 3, 1, 2]);
+    }
+
+    #[tokio::test]
+    async fn the_oldest_tickets_go_by_their_step_and_then_by_arrival() {
+        let slots = Arc::new(Slots::new(1));
+        let held = now(&slots, 99);
+        let (_, queued) = wait(&slots, 1, State::Queued, 1);
+        let (_, planning) = wait(&slots, 2, State::Planning, 3);
+        let (_, parent) = wait(&slots, 3, State::Queued, 2);
+        let (_, second) = wait(&slots, 4, State::Queued, 1);
+        let (_, checking) = wait(&slots, 5, State::Checking, 5);
+        for id in 1..=5 {
+            slots.age(id, AGEING * 9);
+        }
+        drop(held);
+        for pending in [checking, planning, parent, queued, second] {
+            drop(pending.granted().await.unwrap());
+        }
+        assert_eq!(slots.granted(), [99, 5, 2, 3, 1, 4]);
     }
 
     #[tokio::test]
@@ -618,12 +657,12 @@ mod tests {
         let (_, old) = wait(&slots, 1, State::Implementing, 4);
         slots.age(1, 5 * AGEING);
         assert!(!slots.outranked(step_rank(State::Checking)));
-        // It still gets the next free slot before a younger ticket's checks.
+        // Nor does it get the next free slot before a younger ticket's checks.
         let (_, young) = wait(&slots, 2, State::Checking, 5);
         drop(held);
-        old.granted().await;
         young.granted().await;
-        assert_eq!(slots.granted(), [99, 1, 2]);
+        old.granted().await;
+        assert_eq!(slots.granted(), [99, 2, 1]);
     }
 
     #[tokio::test]

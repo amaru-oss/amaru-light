@@ -186,6 +186,25 @@ async fn a_limit_stops_every_ticket_on_the_login_and_no_other() {
     assert_eq!(states(&fake), all);
 }
 
+/// With self review off its step takes no turn, so that it and the publish
+/// after it go on while the agent has no usage left.
+#[tokio::test]
+async fn a_self_review_that_is_off_waits_for_no_limit() {
+    let fake = Fake::new("").await;
+    let mut job = crate::lifecycle::Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    job.stop_at("self_review").await;
+    drop(job);
+    let hit = crate::agent::Limit {
+        message: "You hit your limit".into(),
+        resets_at: None,
+    };
+    let resolved = fake.svc.resolve("claude").unwrap();
+    fake.svc.record_limit(&resolved, &hit).unwrap();
+    assert_eq!(waits_for(&fake, 1), None);
+    settle(&scheduler(&fake, Intake::Manual)).await;
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+}
+
 /// An account can be named after its email: the page shows that, while
 /// events, errors and the log do not.
 #[tokio::test]

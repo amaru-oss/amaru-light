@@ -1028,6 +1028,40 @@ async fn a_review_round_gets_the_slot_before_a_new_ticket() {
     check_invariants(&world);
 }
 
+/// With self review off, a ticket whose checks passed goes right on to its pull
+/// request on the one worker slot, although a review round waits for it.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_finished_ticket_keeps_the_slot_up_to_its_pull_request() {
+    let setup = Setup {
+        policy: "poll_interval: 1s, bot_login: bot, guard_enabled: false, max_parallel: 1",
+        check: "test -f feature.txt && (test ! -f gate.txt || until test -f $(cat gate.txt); do sleep 0.1; done)",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let gate = world.root().join("go");
+    let gated = json!({ "feature.txt": "done\n", "gate.txt": gate.display().to_string() });
+    world.scenario(&json!({ "turns": [
+        { "when": "implement", "files": { "feature.txt": "done\n" } },
+        { "when": "implement", "files": gated },
+        { "when": "address_review", "files": { "docs.txt": "docs\n" } },
+    ] }));
+    let (a, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, a, &ticket).await;
+
+    let c = world.hub.open_issue("me/app", issue("Add C", &["amaru"]));
+    let c = c.unwrap();
+    world.wait_for(c, "CHECKING").await;
+    let before = slot_waits(&world, a);
+    review(&world, pr);
+    waits_for_slot(&world, a, before).await;
+    std::fs::write(&gate, "").unwrap();
+    world.answered(pr).await;
+    world.wait_for(c, "AWAITING_REVIEW").await;
+    assert_eq!(slot_waits(&world, c), 0, "{}", world.log());
+    check_invariants(&world);
+}
+
 /// Cancelling a ticket stops its agent in the middle of a turn: the one worker
 /// slot goes to the next ticket, although the agent would never have ended.
 #[tokio::test]

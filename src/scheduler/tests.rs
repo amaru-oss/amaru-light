@@ -2150,6 +2150,65 @@ async fn a_freed_slot_goes_to_the_ticket_nearest_done() {
     assert_eq!(order[..4], [holder, publishing, implementing, queued]);
 }
 
+/// Ticket 1 at its checks, on the only slot, until `go` exists; a review round
+/// of ticket 2 waits for that slot.
+async fn checking_before_a_review_round(fake: &Fake, scheduler: &Arc<Scheduler>) -> [i64; 2] {
+    let first = fake.claim(1).await.id;
+    scheduler.dispatch().unwrap();
+    let checking = || open(fake, 1).is_some_and(|t| t.state == State::Checking);
+    eventually(checking).await;
+    assert!(checking());
+    [
+        first,
+        queue(fake, scheduler, 2, State::AddressingReview).await,
+    ]
+}
+
+/// A self review that is off is no step to give the slot away at: the ticket
+/// goes from its checks right to its pull request.
+#[tokio::test]
+async fn a_self_review_that_is_off_keeps_the_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let go = dir.path().join("go");
+    let check = format!("while [ ! -f {} ]; do sleep 0.1; done", go.display());
+    let (fake, scheduler) = one_slot(&check, "").await;
+    let [first, second] = checking_before_a_review_round(&fake, &scheduler).await;
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(granted(&scheduler, 2).await[..2], [first, second]);
+    let ticket = open(&fake, 1).unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let events = fake.svc.store.events(first, 0).unwrap();
+    assert!(events.iter().all(|e| e.payload["to"] != "SELF_REVIEW"));
+}
+
+/// The checks a publish step owes keep its place: they go before a review
+/// round and before a ticket that waited for hours.
+#[tokio::test]
+async fn a_publish_that_goes_back_to_the_checks_keeps_its_place() {
+    let (fake, scheduler) = one_slot("", "").await;
+    let mut job = crate::lifecycle::Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    job.stop_at("publish").await;
+    let mut publishing = job.into_ticket();
+    publishing.recheck = crate::ticket::Owed::Due;
+    let (holder, slot) = hold_slot(&fake, &scheduler, 9).await;
+    let round = queue(&fake, &scheduler, 2, State::AddressingReview).await;
+    let old = queue(&fake, &scheduler, 3, State::Implementing).await;
+    scheduler.slots.age(old, slots::AGEING * 9);
+    fake.svc.store.save(&mut publishing).unwrap();
+    scheduler.dispatch().unwrap();
+    eventually(|| scheduler.slots.waiting() == 3).await;
+    drop(slot);
+    let order = granted(&scheduler, 3).await;
+    assert_eq!(order[..3], [holder, publishing.id, round]);
+    let events = fake.svc.store.events(publishing.id, 0).unwrap();
+    let moves = events.iter().filter(|e| e.kind == "STATE");
+    let moves: Vec<_> = moves.map(|e| e.payload["to"].clone()).collect();
+    assert!(
+        moves.ends_with(&["CHECKING".into(), "AWAITING_REVIEW".into()]),
+        "{moves:?}"
+    );
+}
+
 /// What the page gets from `path`.
 pub(super) async fn api(fake: &Fake, path: &str) -> serde_json::Value {
     use tower::ServiceExt as _;
