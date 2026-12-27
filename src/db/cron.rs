@@ -199,12 +199,12 @@ impl Store {
             .context("cron job not found after update")
     }
 
-    /// Delete a cron job and all its logs.
+    /// Delete a cron job and all its logs, and resolve its alert.
     pub fn delete_cron_job(&self, id: i64) -> Result<()> {
-        self.with(|c| {
+        self.write(|c| {
             c.execute("DELETE FROM cron_logs WHERE job_id = ?1", [id])?;
             c.execute("DELETE FROM cron_jobs WHERE id = ?1", [id])?;
-            Ok(())
+            super::notifications::resolve(c, &crate::notify::cron_failed(id))
         })
     }
 
@@ -219,7 +219,7 @@ impl Store {
         })
     }
 
-    /// Record how a job run ended.
+    /// Record how a job run ended, once, and what that means for the job's alert.
     pub fn cron_log_finish(
         &self,
         id: i64,
@@ -227,13 +227,20 @@ impl Store {
         stdout: &str,
         stderr: &str,
     ) -> Result<()> {
-        self.with(|c| {
-            c.execute(
+        self.write(|c| {
+            let finished = c.execute(
                 "UPDATE cron_logs SET finished_at = ?1, exit_code = ?2, stdout = ?3, stderr = ?4
-                 WHERE id = ?5",
+                 WHERE id = ?5 AND finished_at IS NULL",
                 params![now(), exit_code, stdout, stderr, id],
             )?;
-            Ok(())
+            if finished == 0 {
+                return Ok(());
+            }
+            let sql = "SELECT job_id FROM cron_logs WHERE id = ?1";
+            let job: i64 = c.query_row(sql, [id], |r| r.get(0))?;
+            read_job(c, job)?.map_or(Ok(()), |job| {
+                super::notifications::cron_finished(c, id, &job, exit_code)
+            })
         })
     }
 

@@ -232,9 +232,10 @@ fn is_status(args: &[String]) -> bool {
     )
 }
 
-/// Signed in unless the folder holds `signed-out`.
+/// Signed in unless the folder holds `signed-out`, or `signed-out-<driver>`.
 fn signed_in(dir: &Path, driver: Driver, args: &[String]) -> Result<()> {
-    if dir.join("signed-out").exists() {
+    let own = format!("signed-out-{}", driver.name());
+    if dir.join("signed-out").exists() || dir.join(own).exists() {
         let pair: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
         if matches!(pair.as_slice(), ["auth", "list"]) {
             // Match the real OpenCode CLI: no credentials still exits 0.

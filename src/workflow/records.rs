@@ -219,3 +219,54 @@ pub struct Intervention {
     pub created_at: String,
     pub responded_at: Option<String>,
 }
+
+impl Intervention {
+    /// Why the run waits for a person: the ticket's reason when it is blocked
+    /// for this request, which the issue comment says.
+    pub fn reason(&self) -> String {
+        let text = |key: &str| {
+            self.request[key]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        match self.kind {
+            InterventionKind::Approval => format!(
+                "the workflow waits for an approval: {} Approve or reject it on the web page: \
+                 guidance, comments and unblocking do not answer it.",
+                sentence(&text("prompt"))
+            ),
+            InterventionKind::Input if self.has_required() => format!(
+                "the workflow waits for input: {} Fill in the form on the web page: guidance, \
+                 comments and unblocking do not answer it.",
+                sentence(&text("prompt"))
+            ),
+            InterventionKind::Input => format!("the workflow waits for input: {}", text("prompt")),
+            InterventionKind::Question => {
+                let questions: Vec<&str> = self.request["questions"]
+                    .as_array()
+                    .map(|q| q.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                format!("waiting for an answer: {}", questions.join(" "))
+            }
+            InterventionKind::Unblock => text("reason"),
+        }
+    }
+
+    /// Whether its form has a field that must be filled in.
+    pub fn has_required(&self) -> bool {
+        self.request["fields"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|f| f["required"].as_bool() == Some(true)))
+    }
+}
+
+/// `text` ending as a sentence does, for another one to follow.
+fn sentence(text: &str) -> String {
+    if text.ends_with(['.', '?', '!']) {
+        text.to_owned()
+    } else {
+        format!("{text}.")
+    }
+}

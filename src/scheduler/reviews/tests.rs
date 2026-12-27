@@ -1,9 +1,10 @@
-use super::super::tests::{review_feedback, scheduler, settle};
+use super::super::tests::{notified, review_feedback, scheduler, settle};
 use super::*;
 use crate::{
     actions::{ClaimOpts, Claimed, claim, guide, resume, retry},
     forge::{Feedback, NewReview, Submitted, Verdict},
     lifecycle::BLOCKED_LABEL,
+    notify::Kind as Told,
     testing::Fake,
     ticket::{Goal, State, Ticket},
 };
@@ -197,6 +198,28 @@ async fn each_push_gets_a_round_until_none_is_left() {
     fake.push_pull(300, "parser.txt", "three").await;
     settle(&scheduler).await;
     assert_eq!(reviews(&fake).len(), 2, "both rounds are used");
+}
+
+/// With its review posted, the ticket waits for the author to push: that asks
+/// nothing of the person who runs Amaru, also not after a restart.
+#[tokio::test]
+async fn a_reviewed_pull_request_asks_nobody_for_a_review() {
+    let (fake, scheduler) = reviewing(", max_rounds: 3").await;
+    for round in ["one", "two"] {
+        fake.push_pull(300, "parser.txt", round).await;
+        settle(&scheduler).await;
+        settle(&scheduler).await;
+        assert_eq!(latest(&fake).state, State::AwaitingReview);
+        assert_eq!(notified(&fake), [], "round {round}");
+    }
+    let again = crate::db::Store::open(&fake.svc.settings.state_dir().join("amaru.db")).unwrap();
+    let filter = crate::db::NotificationFilter::All;
+    assert_eq!(again.notifications(filter, None, 10).unwrap(), []);
+    fake.push_pull(300, "parser.txt", "three").await;
+    settle(&scheduler).await;
+    settle(&scheduler).await;
+    assert_eq!(reviews(&fake).len(), 3);
+    assert_eq!(notified(&fake), [(Told::Finished, true)]);
 }
 
 /// A project whose bot is `amaru-bot`, which also submits the reviews, so that
