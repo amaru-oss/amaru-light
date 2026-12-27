@@ -14,6 +14,20 @@ it('reads state changes', () => {
   expect(v.text).toBe('queued → preparing')
 })
 
+it('says what the reviewers decided and what became of their notes', () => {
+  const said = (kind: string, payload: Record<string, unknown>) =>
+    describe(event(kind, payload)).text
+  expect(said('REVIEW_DECISION', { to: 'approved', outdated: false })).toBe('Review: approved')
+  expect(said('REVIEW_DECISION', { to: 'approved', outdated: true })).toBe(
+    'Review: approved, for an older commit',
+  )
+  expect(said('FOLLOW_UP', { to: 'issue', issue: 'me/app#9', by: 'web' })).toBe(
+    'Opened me/app#9 for a note in an approval, from the web',
+  )
+  expect(said('FOLLOW_UP', { to: 'fix', by: 'web' })).toContain('Asked to fix')
+  expect(said('FOLLOW_UP', { to: 'dismissed', by: 'web' })).toContain('Dismissed')
+})
+
 it('says what ended the rest after an error', () => {
   expect(describe(event('REST_ENDED', { by: 'review' })).text).toBe('New review: trying again now')
 })

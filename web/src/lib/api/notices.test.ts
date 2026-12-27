@@ -61,6 +61,7 @@ function ticketPage() {
   show('ticket', keys.ticket(4))
   show('events', keys.events(4), () => Promise.resolve({ events: [{ id: 10 }], has_more: false }))
   show('pending', keys.pending(4))
+  show('follow-ups', keys.followUps(4))
   show('costs', keys.ticketCosts(4))
   show('runs', wfKeys.ticketRuns(4))
   show('run', wfKeys.run(7))
@@ -70,7 +71,12 @@ function ticketPage() {
 
 it('loads only what a notice is about', async () => {
   ticketPage()
-  expect(await after({ kind: 'ticket', id: 4 })).toEqual(['counts', 'pending', 'ticket'])
+  expect(await after({ kind: 'ticket', id: 4 })).toEqual([
+    'counts',
+    'follow-ups',
+    'pending',
+    'ticket',
+  ])
   expect(await after({ kind: 'events', ticket: 4, last: 11 })).toEqual(['events'])
   expect(await after({ kind: 'run', id: 7, ticket: 4 })).toEqual(['run', 'runs', 'ticket'])
   expect(await after({ kind: 'step', run: 7, step: 3, ticket: 4 })).toEqual(['run', 'runs'])
@@ -78,6 +84,7 @@ it('loads only what a notice is about', async () => {
   expect(await after({ kind: 'config', what: 'projects' })).toEqual([
     'counts',
     'events',
+    'follow-ups',
     'info',
     'pending',
     'ticket',
@@ -241,7 +248,17 @@ it('a working agent reloads the activity and the open step at most every 2 s', a
 it('a resync loads all that is shown once, but not what runs tools', async () => {
   ticketPage()
   show('checks', configKeys.checks, undefined, { onDemand: true })
-  const all = ['costs', 'counts', 'events', 'info', 'pending', 'run', 'runs', 'ticket']
+  const all = [
+    'costs',
+    'counts',
+    'events',
+    'follow-ups',
+    'info',
+    'pending',
+    'run',
+    'runs',
+    'ticket',
+  ]
   expect(await after({ kind: 'resync' }, { kind: 'ticket', id: 4 })).toEqual(all)
   show('runtimes', keys.runtimes)
   show('status', keys.accountStatus('work'))

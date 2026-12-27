@@ -15,6 +15,13 @@ const SCREENS: Screen[] = [
   // Blocked until a person chooses babysit or takeover.
   { name: 'ticket-awaiting-mode', path: '/#/tickets/9' },
   { name: 'ticket-feedback', path: '/#/tickets/7', setup: findCutFeedback },
+  // Approved at an older commit, with notes a person decides about.
+  { name: 'ticket-approved', path: '/#/tickets/2' },
+  {
+    name: 'ticket-follow-up-issue',
+    path: '/#/tickets/2',
+    setup: (page) => page.getByRole('button', { name: 'Create issue' }).click(),
+  },
   { name: 'ticket-waiting-for-slot', path: '/#/tickets/8' },
   { name: 'ticket-resting-after-errors', path: '/#/tickets/10' },
   { name: 'ticket-held-review', path: '/#/tickets/11' },

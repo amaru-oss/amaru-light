@@ -77,6 +77,7 @@ export function staleAfter(notice: Notice): Stale[] {
       return [
         only(keys.ticket(notice.id)),
         only(keys.pending(notice.id)),
+        only(keys.followUps(notice.id)),
         under(keys.ticketPages),
         under(keys.ticketCountsAll),
         // Whether a worktree is still needed depends on its ticket.

@@ -10,13 +10,22 @@ import {
 } from '@/components/ui/select'
 import { GROUP_STYLE } from '@/components/app/state-badge'
 import type { Info } from '@/lib/api/types'
-import type { TicketFilters } from '@/lib/tickets'
+import { DECISION, type TicketFilters } from '@/lib/tickets'
 import { cn } from '@/lib/utils'
 
 const ALL = '__all'
 
 /** The filters, apart from the page and the order. */
-export const FILTER_KEYS = ['q', 'group', 'repo', 'agent', 'origin', 'goal', 'waiting'] as const
+export const FILTER_KEYS = [
+  'q',
+  'group',
+  'decision',
+  'repo',
+  'agent',
+  'origin',
+  'goal',
+  'waiting',
+] as const
 
 function FacetSelect({
   label,
@@ -111,6 +120,12 @@ export function TicketFilterBar({
               label: GROUP_STYLE[g].name,
             })),
           ]}
+        />
+        <FacetSelect
+          label="Review decision"
+          value={filters.decision}
+          onChange={(v) => set('decision', v as TicketFilters['decision'])}
+          options={Object.entries(DECISION).map(([value, label]) => ({ value, label }))}
         />
         {repos.length > 1 && !fixedRepo ? (
           <FacetSelect

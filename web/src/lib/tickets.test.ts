@@ -64,6 +64,7 @@ function ticket(over: Partial<Ticket> = {}): Ticket {
     waits_for_limit: null,
     waits_after_error: null,
     waits_for_slot: null,
+    review_decision: null,
     ...over,
   }
 }
@@ -233,6 +234,12 @@ group('ticket pages', () => {
     expect(ticketSearch({ waiting: 'yes' }).waiting).toBeUndefined()
     expect(new URLSearchParams(ticketParams({ waiting: true })).get('waiting')).toBe('true')
     expect(new URLSearchParams(ticketParams({})).has('waiting')).toBe(false)
+  })
+  it('keeps the review decision in the address and asks the daemon for it', () => {
+    expect(ticketSearch({ decision: 'approved' }).decision).toBe('approved')
+    expect(ticketSearch({ decision: 'nope' }).decision).toBeUndefined()
+    const params = new URLSearchParams(ticketParams({ decision: 'changes_requested' }))
+    expect(params.get('decision')).toBe('changes_requested')
   })
   it('says which rows a page shows', () => {
     expect(rangeText(2, 25, 112)).toBe('Showing 26–50 of 112')
