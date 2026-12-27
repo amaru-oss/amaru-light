@@ -63,6 +63,7 @@ function ticketPage() {
   show('events', keys.events(4), () => Promise.resolve({ events: [{ id: 10 }], has_more: false }))
   show('pending', keys.pending(4))
   show('follow-ups', keys.followUps(4))
+  show('plan', keys.plan(4))
   show('costs', keys.ticketCosts(4))
   show('runs', wfKeys.ticketRuns(4))
   show('run', wfKeys.run(7))
@@ -76,6 +77,7 @@ it('loads only what a notice is about', async () => {
     'counts',
     'follow-ups',
     'pending',
+    'plan',
     'ticket',
   ])
   expect(await after({ kind: 'events', ticket: 4, last: 11 })).toEqual(['events'])
@@ -88,6 +90,7 @@ it('loads only what a notice is about', async () => {
     'follow-ups',
     'info',
     'pending',
+    'plan',
     'ticket',
   ])
 })
@@ -272,6 +275,7 @@ it('a resync loads all that is shown once, but not what runs tools', async () =>
     'follow-ups',
     'info',
     'pending',
+    'plan',
     'run',
     'runs',
     'ticket',

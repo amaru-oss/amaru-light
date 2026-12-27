@@ -43,7 +43,7 @@ use crate::{
     prompts::Prompts,
     scheduler::Slots,
     settings::{Level, ProjectSettings, SelfReview, Settings},
-    ticket::{ForgeItem, Goal, State, Ticket},
+    ticket::{EffortSource, ForgeItem, Goal, State, Ticket},
     workflow::{model::SystemAction, records::Intervention},
     worktree::Workspace,
 };
@@ -71,6 +71,7 @@ use item::{add_label_on, remove_label_on};
 pub use limit::{LimitStop, UsageLimited};
 pub use mcp::McpChoice;
 pub use notice::is_bot_notice;
+pub use plan::PLAN_FILE;
 pub use pr_review::asked_again;
 pub use resolve::{Resolved, default_account, login_of};
 use review::release;
@@ -808,7 +809,9 @@ impl<'a> Job<'a> {
 
     /// Someone else saved the ticket while the job held it. Only an operator
     /// changes a ticket a job holds: they cancelled it, and maybe retried it
-    /// since, or answered what it had just stopped for. Their state stands, but the job's copy keeps what the job did
+    /// since, or answered what it had just stopped for, or set its effort on
+    /// the page while it was preparing or planning. Their state stands, and a
+    /// person's effort stands too, but the job's copy keeps what the job did
     /// that the stored one lacks, such as a pull request it opened or an
     /// agent session. The job then ends; the scheduler starts it again if
     /// the ticket still needs work.
@@ -827,6 +830,16 @@ impl<'a> Job<'a> {
         self.ticket.reason = stored.reason;
         self.ticket.blocked_from = stored.blocked_from;
         self.ticket.blocked_at = stored.blocked_at;
+        // A person may have set the effort on the page (set_effort) while the
+        // job held the ticket; keep their choice over the job's older copy, so
+        // the level and plan they chose are not lost when the job saves.
+        if stored
+            .effort
+            .as_ref()
+            .is_some_and(|e| e.source == EffortSource::User)
+        {
+            self.ticket.effort = stored.effort;
+        }
         self.save()
     }
 

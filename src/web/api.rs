@@ -37,6 +37,7 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/tickets/{id}", get(ticket))
         .route("/api/tickets/{id}/events", get(events))
         .route("/api/tickets/{id}/pending", get(pending))
+        .route("/api/tickets/{id}/plan", get(plan))
         .route("/api/tickets/{id}/unblock", post(unblock))
         .route("/api/tickets/{id}/guide", post(guide))
         .route("/api/tickets/{id}/skip-checks", post(skip_checks))
@@ -459,6 +460,36 @@ async fn pending(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<Pendi
     }))
 }
 
+/// The plan the plan phase wrote for the ticket, read from its worktree. It
+/// lives outside the branch, so it is here only while the worktree still is.
+async fn plan(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<Value> {
+    let ticket = web
+        .svc
+        .store
+        .get(id)?
+        .ok_or_else(|| ApiError::not_found(id))?;
+    // A cancelled ticket keeps its `worktree` field after the sweep deleted the
+    // directory; a gone worktree is "no plan", like a missing file, not an error.
+    let text = match ticket.worktree.as_ref().filter(|w| w.exists()) {
+        // A plan the branch tracks (or under a directory linked elsewhere) is
+        // someone else's file on an adopted or reviewed pull request, not the
+        // plan Amaru wrote, like `attempt_details` in escalate.rs.
+        Some(w) if crate::worktree::tracks(w, crate::lifecycle::PLAN_FILE).await? => None,
+        // tokio::fs so the read never blocks a worker thread.
+        Some(w) => match tokio::fs::read_to_string(w.join(crate::lifecycle::PLAN_FILE)).await {
+            Ok(plan) => Some(plan).filter(|p| !p.trim().is_empty()),
+            // No plan written yet, or a recreated worktree lost it: the normal
+            // "no plan" case, like Job::read_plan.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // A real read error (permissions, invalid UTF-8) is not "no plan":
+            // surface it instead of hiding it behind an empty plan.
+            Err(e) => return Err(anyhow::Error::new(e).context("cannot read the plan").into()),
+        },
+        None => None,
+    };
+    Ok(Json(json!({ "plan": text })))
+}
+
 #[derive(Debug, Deserialize)]
 struct ClaimBody {
     issue: String,
@@ -579,12 +610,24 @@ async fn choose_agent(
     Ok(Json(load(&web, id)?))
 }
 
+/// An optional field that can also be set to `null`: an absent field
+/// deserializes to `None`, an explicit `null` to `Some(None)`.
+fn double_option<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Deserialize::deserialize(de).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 struct EffortBody {
     #[serde(default)]
     level: Option<Level>,
-    #[serde(default)]
-    plan: Option<bool>,
+    /// Absent: keep the plan choice. `null`: clear it back to automatic.
+    /// `true`/`false`: plan, or skip the plan.
+    #[serde(default, deserialize_with = "double_option")]
+    plan: Option<Option<bool>>,
 }
 
 /// Set a ticket's effort while it is still queued, waiting, preparing or

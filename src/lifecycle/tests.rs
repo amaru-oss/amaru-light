@@ -7122,6 +7122,17 @@ fn has_effort_event(fake: &Fake, ticket: &Ticket, source: &str) -> bool {
         .any(|e| e.kind == "EFFORT_ASSESSED" && e.payload["source"] == source)
 }
 
+/// The payload of the `EFFORT_ASSESSED` event for the given phase, if recorded.
+fn effort_event(fake: &Fake, ticket: &Ticket, phase: &str) -> Option<serde_json::Value> {
+    fake.svc
+        .store
+        .events(ticket.id, 0)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.kind == "EFFORT_ASSESSED" && e.payload["phase"] == phase)
+        .map(|e| e.payload)
+}
+
 /// How many times the ticket entered `PLANNING`.
 fn planning_transitions(fake: &Fake, ticket: &Ticket) -> usize {
     fake.svc
@@ -7247,6 +7258,120 @@ async fn a_persons_effort_and_plan_skip_triage() {
         ticket.effort.as_ref().unwrap().source,
         crate::ticket::EffortSource::User
     );
+}
+
+#[tokio::test]
+async fn a_persons_level_still_triages_the_plan() {
+    use crate::actions::{self, ClaimOpts, Claimed};
+    use crate::settings::Level;
+    let fake = Fake::with_project("", ADAPTIVE).await;
+    // The person sets the level but leaves the plan on automatic (plan: None).
+    let opts = ClaimOpts {
+        analyze: false,
+        review: false,
+        agent: None,
+        adopt_mode: None,
+        effort: Some(Level::Max),
+        plan: None,
+        workflow: None,
+    };
+    let Claimed::Queued(ticket) = actions::claim(&fake.svc, "me/app#7", opts).await.unwrap() else {
+        unreachable!("a new issue is queued");
+    };
+    let ticket = drive(&fake, *ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    // Triage still runs to decide the plan, but leaves the person's level and
+    // source alone, and the plan it asked for runs.
+    assert!(any_prompt(&fake, "You are triaging"));
+    assert!(any_prompt(&fake, "Write an implementation plan"));
+    let effort = ticket.effort.as_ref().unwrap();
+    assert_eq!(effort.source, crate::ticket::EffortSource::User);
+    assert_eq!(effort.level, Level::Max);
+    // The plan is no longer undecided: triage set it.
+    assert!(effort.plan_needed.is_some());
+}
+
+/// Triage that runs only to decide the plan (a person's level, plan on
+/// automatic) must not misreport the level: no false ceiling, the level the
+/// ticket runs at, and triage's own reasons — not the stored "set at the claim".
+#[tokio::test]
+async fn a_persons_triaged_plan_is_reported_as_theirs() {
+    use crate::actions::{self, ClaimOpts, Claimed};
+    use crate::settings::Level;
+    // The project caps effort at `balanced`; the person sets `max` above it.
+    let capped = "plan: adaptive\neffort:\n  triage: claude\n  max: balanced\n";
+    let fake = Fake::with_project("", capped).await;
+    fake.triage_results(&[
+        r#"{"contract":2,"outcome":"completed","summary":"t","level":"max","plan_needed":true,"reasons":["touches many parts"],"files":[]}"#,
+    ]);
+    let opts = ClaimOpts {
+        effort: Some(Level::Max),
+        ..Default::default()
+    };
+    let Claimed::Queued(ticket) = actions::claim(&fake.svc, "me/app#7", opts).await.unwrap() else {
+        unreachable!("a new issue is queued");
+    };
+    let ticket = drive(&fake, *ticket).await;
+    assert_eq!(ticket.effort.as_ref().unwrap().level, Level::Max);
+    let event = effort_event(&fake, &ticket, "plan").unwrap();
+    assert_eq!(event["level"], "max");
+    assert_eq!(event["source"], "user");
+    assert_eq!(event["ceiling_applied"], false);
+    assert_eq!(event["reasons"][0], "touches many parts");
+}
+
+#[tokio::test]
+async fn an_effort_set_while_a_job_plans_survives_the_jobs_save() {
+    use crate::settings::Level;
+    let fake = Fake::with_project("", ADAPTIVE).await;
+    let ticket = fake.claim(1).await;
+    let id = ticket.id;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    let operator = async {
+        // While the job holds the ticket in the plan phase, a person raises the
+        // level on the page. The job's next save then conflicts and gives way,
+        // which must keep the person's choice rather than the job's older copy.
+        until("planning", || stored_state(&fake, id) == State::Planning).await;
+        crate::actions::set_effort(&fake.svc, id, Some(Level::Max), None).unwrap();
+    };
+    let (driven, ()) = tokio::join!(Box::pin(job.drive()), operator);
+    driven.unwrap();
+    // The person's choice survived the job's save and is what the ticket carries.
+    let stored = fake.svc.store.get(id).unwrap().unwrap();
+    let effort = stored.effort.as_ref().unwrap();
+    assert_eq!(effort.source, crate::ticket::EffortSource::User);
+    assert_eq!(effort.level, Level::Max);
+}
+
+#[tokio::test]
+async fn skipping_the_plan_while_the_planner_runs_drops_the_plan() {
+    let fake = Fake::with_project("", ADAPTIVE).await;
+    let ticket = fake.claim(1).await;
+    let id = ticket.id;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    let operator = async {
+        // The planner is running; the person turns the plan off on the page. The
+        // job's next save then conflicts and gives way, keeping the choice, with
+        // the plan the planner wrote left behind on disk.
+        until("the planner running", || {
+            any_prompt(&fake, "Write an implementation plan")
+        })
+        .await;
+        crate::actions::set_effort(&fake.svc, id, None, Some(Some(false))).unwrap();
+    };
+    let (driven, ()) = tokio::join!(Box::pin(job.drive()), operator);
+    driven.unwrap();
+    // Drive the ticket to completion on a fresh job.
+    let ticket = drive(&fake, fake.svc.store.get(id).unwrap().unwrap()).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(ticket.effort.as_ref().unwrap().plan_needed, Some(false));
+    // A plan was written to disk, but no prompt follows it: the person skipped it.
+    assert!(
+        !file(&ticket.worktree.clone().unwrap(), ".amaru/plan.md")
+            .trim()
+            .is_empty()
+    );
+    assert!(!any_prompt(&fake, "## The plan"));
 }
 
 #[tokio::test]

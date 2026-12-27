@@ -64,23 +64,22 @@ impl Job<'_> {
         Ok(PlanEnd::Planned)
     }
 
-    /// Whether a triage turn should judge the ticket's effort: the level was
-    /// not set by a person, and the project leaves the level or the plan to
-    /// the ticket.
+    /// Whether a triage turn should judge the ticket's effort: the project
+    /// leaves the level or the plan to the ticket. A person's level is final,
+    /// but triage still decides a plan they left on automatic.
     fn triage_needed(&self) -> bool {
-        // A person's level is final: no triage.
-        if self
-            .ticket
-            .effort
-            .as_ref()
-            .is_some_and(|e| e.source == EffortSource::User)
-        {
-            return false;
-        }
+        let effort = self.ticket.effort.as_ref();
         let project = self.project;
         let adaptive_plan = project.plan == Adaptive::Adaptive;
+        // A person's level is final, so no triage to pick one. But when they
+        // left the plan on automatic (`plan_needed` is `None`) on an adaptive
+        // project, triage still runs to decide the plan: `raise_effort` leaves
+        // a person's level alone, so it only sets the plan.
+        if effort.is_some_and(|e| e.source == EffortSource::User) {
+            return adaptive_plan && effort.and_then(|e| e.plan_needed).is_none();
+        }
         let adaptive_review =
-            project.review.self_review == SelfReview::Adaptive && self.ticket.effort.is_none();
+            project.review.self_review == SelfReview::Adaptive && effort.is_none();
         // Several levels only warrant triage when an agent can judge them;
         // the adaptive modes require a triage agent at validation.
         let many = self.many_levels() && project.effort.triage.is_some();
@@ -143,37 +142,57 @@ impl Job<'_> {
     fn apply_triage(&mut self, report: &StepReport) -> Result<()> {
         let judged = report.level.unwrap_or(self.project.effort.default);
         let level = judged.min(self.project.effort.max);
-        let ceiling = level != judged;
-        let mut reasons = report.reasons.clone();
-        if reasons.is_empty() && !report.summary.trim().is_empty() {
-            reasons.push(report.summary.trim().to_owned());
-        }
+        let reasons = Self::triage_reasons(report);
+        // A person's level is final: `raise_effort` leaves it, its source and
+        // its reasons alone, and triage only decides the plan. Report what triage
+        // did — no ceiling, the level the ticket runs at, triage's own reasons —
+        // so the event and the log do not misreport a person's level.
+        let by_user = self
+            .ticket
+            .effort
+            .as_ref()
+            .is_some_and(|e| e.source == EffortSource::User);
         self.ticket
-            .raise_effort(level, EffortSource::Triage, false, reasons);
+            .raise_effort(level, EffortSource::Triage, false, reasons.clone());
         let plan_needed = report.plan_needed.unwrap_or(false);
         if let Some(effort) = self.ticket.effort.as_mut() {
             effort.plan_needed = Some(plan_needed);
         }
         self.save()?;
-        let effort = self.ticket.effort.clone().unwrap_or_default();
+        let ran_at = self.ticket.effort_level(self.project);
+        let mut effort = self.ticket.effort.clone().unwrap_or_default();
+        let ceiling = if by_user {
+            effort.reasons = reasons;
+            false
+        } else {
+            level != judged
+        };
         self.event(
             "EFFORT_ASSESSED",
             &super::effort_assessed("plan", &effort, ceiling),
         )?;
-        self.log(&format!(
-            "triaged at {level} effort, plan {}",
-            if plan_needed { "needed" } else { "not needed" }
-        ));
+        let plan = if plan_needed { "needed" } else { "not needed" };
+        self.log(&format!("triaged at {ran_at} effort, plan {plan}"));
         Ok(())
     }
 
-    /// Triage could not judge the ticket: use the project's default effort,
-    /// record why, and explain on the issue why going on is safe.
+    /// Triage's own reasons, or its summary when it gave none.
+    fn triage_reasons(report: &StepReport) -> Vec<String> {
+        let mut reasons = report.reasons.clone();
+        if reasons.is_empty() && !report.summary.trim().is_empty() {
+            reasons.push(report.summary.trim().to_owned());
+        }
+        reasons
+    }
+
+    /// Triage could not judge the ticket: fall back to the project's default
+    /// effort (a person's level stands), record why, and explain on the issue
+    /// why going on is safe.
     async fn triage_fallback(&mut self, reason: &str) -> Result<()> {
-        let level = self.project.effort.default.min(self.project.effort.max);
+        let default = self.project.effort.default.min(self.project.effort.max);
         let reasons = vec![format!("triage failed: {reason}")];
         self.ticket
-            .raise_effort(level, EffortSource::Default, false, reasons);
+            .raise_effort(default, EffortSource::Default, false, reasons);
         if let Some(effort) = self.ticket.effort.as_mut()
             && effort.plan_needed.is_none()
         {
@@ -184,12 +203,18 @@ impl Job<'_> {
         let mut payload = super::effort_assessed("plan", &effort, false);
         payload["triage_failed"] = json!(true);
         self.event("EFFORT_ASSESSED", &payload)?;
-        self.log(&format!(
-            "triage failed ({reason}); using the default effort {level}"
-        ));
+        // `raise_effort` leaves a person's level alone, so report the level the
+        // ticket actually runs at, not the default it would otherwise use.
+        let level = self.ticket.effort_level(self.project);
+        let which = if effort.source == EffortSource::User {
+            "the level a person set"
+        } else {
+            "the default effort"
+        };
+        self.log(&format!("triage failed ({reason}); using {which} {level}"));
         let body = format!(
-            "Amaru could not triage the effort for this issue ({reason}). It is going on at the \
-             default effort ({level}), which is safe: the work still runs through the project's \
+            "Amaru could not triage the effort for this issue ({reason}). It is going on at \
+             {which} ({level}), which is safe: the work still runs through the project's \
              checks and review."
         );
         super::comment_on(self.svc, &self.ticket, &body).await
@@ -240,6 +265,20 @@ impl Job<'_> {
     /// normal case (no plan was written, or a recreated worktree lost it, so the
     /// turn goes on without one); any other read error is logged, not hidden.
     pub(super) fn read_plan(&self) -> String {
+        // A person who turned the plan off for this ticket (`plan_needed` is
+        // `Some(false)`) means it, unless the project always plans (`on`):
+        // ignore any file a finished plan step left — which happens when the
+        // choice lands while the planner runs — so the implement prompt, the
+        // workflow step agents and the handover note all match the page.
+        if self.project.plan != Adaptive::On
+            && self
+                .ticket
+                .effort
+                .as_ref()
+                .is_some_and(|e| e.plan_needed == Some(false))
+        {
+            return String::new();
+        }
         let Ok(worktree) = self.worktree() else {
             return String::new();
         };

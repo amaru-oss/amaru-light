@@ -86,6 +86,9 @@ export function staleAfter(notice: Notice): Stale[] {
         only(keys.ticket(notice.id)),
         only(keys.pending(notice.id)),
         only(keys.followUps(notice.id)),
+        // The plan is saved outside the ticket; the ticket is saved again when
+        // it leaves planning, so this notice follows a freshly written plan.
+        only(keys.plan(notice.id)),
         under(keys.ticketPages),
         under(keys.ticketCountsAll),
         // Whether a worktree is still needed depends on its ticket.
