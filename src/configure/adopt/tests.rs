@@ -1,6 +1,9 @@
 use super::*;
-use crate::{agents::ResourceKind, settings::AgentSettings, settings::DriverKind};
-use std::path::Path;
+use crate::{
+    agents::ResourceKind, lifecycle::Services, settings::AgentSettings, settings::DriverKind,
+    testing::Fake,
+};
+use std::{path::Path, sync::Arc};
 
 const DAEMON: &str = "poll_interval: 30s\nmax_parallel: 3\nguard: {on_error: allow}\nagents:\n  \
     claude: {driver: claude, command: claude, instructions: rules.md}\n  \
@@ -37,6 +40,16 @@ impl Install {
         let mut file = Settings::load(Path::new(&self.path())).unwrap();
         adopt(&self.store, &mut file).unwrap();
         file.compose(&self.store.stored().unwrap())
+    }
+
+    /// The services of a daemon on this database, with `settings`.
+    fn services(&self, fake: &Fake, settings: Settings) -> Services {
+        let store = Store::open(&self.dir.path().join("data/amaru.db")).unwrap();
+        Services {
+            store: Arc::new(store),
+            settings: Arc::new(settings),
+            ..Services::clone(&fake.svc)
+        }
     }
 }
 
@@ -237,4 +250,43 @@ fn an_entry_that_cannot_be_taken_does_not_stop_the_others() {
     // Once mended, it is taken.
     install.write(DAEMON, PROJECT);
     assert_eq!(install.start().projects.len(), 1);
+}
+
+/// The file did not limit the names of runtimes.
+#[tokio::test]
+async fn a_runtime_whose_name_is_no_longer_allowed_can_be_changed_and_renamed() {
+    let install = Install::new();
+    let named = |text: &str| {
+        text.replace("claude: {", "claude.max: {")
+            .replace("agent: claude\n", "agent: claude.max\n")
+    };
+    install.write(&named(DAEMON), &named(PROJECT));
+    let settings = install.start();
+    let problems = &settings.sources.problems;
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let advice = "agents.claude.max: rename this runtime on the web page: ";
+    assert!(problems[0].starts_with(advice), "{problems:?}");
+    // It was taken, and works.
+    let mut runtime = settings.agent("claude.max").unwrap().clone();
+    let agent = settings.project("me/demo").unwrap().agent.clone();
+    let runs_on = || install.store.runtime_of(&agent).unwrap().unwrap();
+    assert_eq!(runs_on(), "claude.max");
+
+    let fake = Fake::new("").await;
+    let svc = install.services(&fake, settings);
+    runtime.args = vec!["--verbose".into()];
+    crate::configure::save_runtime(&svc, "claude.max", &runtime, false).unwrap();
+    let stored = install.store.runtimes().unwrap();
+    assert_eq!(stored["claude.max"].args, ["--verbose"]);
+    // A new runtime still may not have such a name.
+    assert!(crate::configure::save_runtime(&svc, "claude.pro", &runtime, true).is_err());
+
+    // The advice works, and is not given again.
+    crate::configure::rename_runtime(&svc, "claude.max", "claude-max").unwrap();
+    assert_eq!(runs_on(), "claude-max");
+    let problems = install.start().sources.problems;
+    assert!(
+        !problems.iter().any(|p| p.contains("rename")),
+        "{problems:?}"
+    );
 }

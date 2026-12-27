@@ -7,7 +7,10 @@
 //! database wins: an entry the file declares differently is reported, and one
 //! deleted on the web page does not come back.
 
-use super::transfer::{RuntimeEntry, same_project};
+use super::{
+    transfer::{RuntimeEntry, same_project},
+    valid_runtime_name,
+};
 use crate::{
     db::{Adopted, Store},
     scheduler::log,
@@ -30,9 +33,9 @@ enum Outcome {
 type Said = Vec<(String, Result<Outcome>)>;
 
 /// Store what `file` declares and the database did not take yet. What it
-/// replaces, has differently or cannot take is added to the problems the page
-/// shows; what it cannot take is no longer among the declared entries, which a
-/// person is told to remove from the file.
+/// replaces, has differently or cannot take, and each runtime to rename, is
+/// added to the problems the page shows; what it cannot take is no longer among
+/// the declared entries, which a person is told to remove from the file.
 pub fn adopt(store: &Store, file: &mut Settings) -> Result<()> {
     if file.declared.is_empty() {
         return Ok(());
@@ -55,9 +58,28 @@ pub fn adopt(store: &Store, file: &mut Settings) -> Result<()> {
         };
         file.sources.problems.push(format!("{what}: {problem}"));
     }
+    let to_rename = runtimes_to_rename(store, &file.declared)?;
+    file.sources.problems.extend(to_rename);
     let failed = |name: &String| said.iter().any(|(what, o)| what == name && o.is_err());
     file.sources.declared.retain(|name| !failed(name));
     Ok(())
+}
+
+/// What to say of the declared runtimes that are stored under a name a new one
+/// may not have: the file did not limit names. They work and can be changed, but
+/// another host refuses an export that holds one.
+fn runtimes_to_rename(store: &Store, declared: &Declared) -> Result<Vec<String>> {
+    let stored = store.runtimes()?;
+    let names = declared.runtimes.keys();
+    Ok(names
+        .filter(|name| stored.contains_key(*name))
+        .filter_map(|name| {
+            let why = valid_runtime_name(name).err()?;
+            Some(format!(
+                "agents.{name}: rename this runtime on the web page: {why}"
+            ))
+        })
+        .collect())
 }
 
 /// Take each entry on its own: one that cannot be taken leaves the others.

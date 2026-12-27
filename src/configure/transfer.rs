@@ -495,8 +495,11 @@ fn apply_runtime(store: &Store, name: &str, entry: &RuntimeEntry, out: &mut Appl
     {
         return Ok(());
     }
-    valid_runtime_name(name)?;
     let what = format!("runtime {name}");
+    // As on the page: only a new runtime has its name checked.
+    if stored.is_none() {
+        valid_runtime_name(name).with_context(|| what.clone())?;
+    }
     let missing = entry
         .save(store, name, stored.as_ref())
         .with_context(|| what.clone())?;
