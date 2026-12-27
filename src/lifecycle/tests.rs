@@ -2682,6 +2682,18 @@ async fn asks_another_agent_before_giving_up_on_a_check() {
     );
 }
 
+/// Nothing shows whether someone signed in again since the rejection.
+#[tokio::test]
+async fn a_rejected_runtime_is_asked_for_a_second_opinion_when_there_is_no_other() {
+    let fake = Fake::new("test -f second.txt").await;
+    let login = fake.svc.resolve("other").unwrap().login();
+    let sign_ins = &fake.svc.sign_ins;
+    sign_ins.reject("other", &login, "invalid_grant".into(), None);
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.second_opinion.as_deref(), Some("other"));
+}
+
 #[tokio::test]
 async fn a_second_opinion_skips_an_agent_the_project_refuses() {
     let fake = Fake::new("test -f second.txt").await;
