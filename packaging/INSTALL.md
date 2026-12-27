@@ -51,6 +51,11 @@ in place of a copy set on the web page, which the earlier version ignored. The
 daemon names them in a warning, and the next release refuses them: remove
 them from the file.
 
+A project that named a runtime now uses a profile of it. Its agents get the
+role's text and the MCP servers set up in Amaru. On Claude Code these replace
+the servers of the CLI's own configuration, which its agents had until now: add
+the ones you need on the web page.
+
 An earlier version does not start on a database that this one has opened. To
 have a way back, stop the daemon and copy `amaru.db`, with `amaru.db-wal` if
 it is there, before the first start of this version.

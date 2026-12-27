@@ -88,6 +88,10 @@ the daemon needs to start. One of an earlier version may still declare
 runtimes, projects and policy keys: they move into the database at the first
 start, and the next release refuses them. An earlier version does not start on
 a database that this one has opened: copy `amaru.db` before you upgrade.
+A project that named a runtime now uses a profile of it. Its agents get the
+role's text and the MCP servers set up in Amaru. On Claude Code these replace
+the servers of the CLI's own configuration, which its agents had until now: add
+the ones you need on the web page.
 `AMARU_CONFIG`, `AMARU_STATE_DIR`
 and `AMARU_LISTEN` set the file, the state directory and the address.
 `AMARU_GITHUB_HOST` (or `github_host`) points the daemon at a GitHub

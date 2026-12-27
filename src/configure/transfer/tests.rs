@@ -193,6 +193,27 @@ async fn an_apply_keeps_all_or_nothing_and_deletes_nothing() {
     assert!(document(dir, "runtime: {}\n").is_err());
 }
 
+/// A runtime that a daemon file named before names were limited can be changed
+/// where it is; a host without it refuses the name, and says which.
+#[tokio::test]
+async fn only_a_new_runtime_has_its_name_checked() {
+    let fake = furnished().await;
+    let store = &fake.svc.store;
+    let runtime = store.runtimes().unwrap().remove("claude").unwrap();
+    store.save_runtime("claude.max", &runtime).unwrap();
+    let text = "runtimes: {claude.max: {driver: claude, command: c, args: [--verbose]}}\n";
+    let documents = [document(fake.dir.path(), text).unwrap()];
+    apply(&fake.svc, &documents, false).unwrap();
+    assert_eq!(store.runtimes().unwrap()["claude.max"].args, ["--verbose"]);
+    let (_dir, other) = empty(&fake).await;
+    let error = apply(&other, &documents, false).unwrap_err();
+    let error = format!("{error:#}");
+    assert!(
+        error.contains("runtime claude.max: a runtime name is"),
+        "{error}"
+    );
+}
+
 /// A daemon file of an earlier release applies as it is, with the values of
 /// its variables; so does its project file.
 #[tokio::test]

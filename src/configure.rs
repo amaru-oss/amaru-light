@@ -157,14 +157,17 @@ fn valid_runtime_name(name: &str) -> Result<()> {
 }
 
 /// Create or change a runtime. `create` refuses a name that is taken;
-/// otherwise the runtime must exist.
+/// otherwise the runtime must exist, and it keeps its name: a daemon file could
+/// give it one that a new runtime may not have.
 pub fn save_runtime(
     svc: &Services,
     name: &str,
     runtime: &AgentSettings,
     create: bool,
 ) -> Result<()> {
-    valid_runtime_name(name)?;
+    if create {
+        valid_runtime_name(name)?;
+    }
     let exists = svc.store.runtimes()?.contains_key(name);
     if create && exists {
         bail!(InUse(format!("a runtime named {name} exists")));
