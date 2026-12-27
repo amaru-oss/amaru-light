@@ -478,22 +478,25 @@ async fn a_rejected_agent_stays_not_ready_until_the_credentials_change() {
 #[test]
 fn a_rejection_holds_for_every_agent_on_the_login() {
     let sign_ins = SignIns::default();
-    let found = |fingerprint: &str| Readiness {
+    let found = |fingerprint: Option<&str>| Readiness {
         ready: true,
-        detail: "signed in to Vertex AI".to_owned(),
+        detail: "signed in".to_owned(),
         checked_at: String::new(),
-        cloud_fingerprint: Some(fingerprint.to_owned()),
+        cloud_fingerprint: fingerprint.map(str::to_owned),
     };
     let detail = "credentials rejected".to_owned();
     sign_ins.reject(
         "profile:claude",
         "default:claude",
-        detail,
+        detail.clone(),
         Some("fp1".to_owned()),
     );
-    assert!(sign_ins.rejected("default:claude", &found("fp1")));
-    assert!(!sign_ins.rejected("default:other", &found("fp1")));
-    assert!(!sign_ins.rejected("default:claude", &found("fp2")));
+    assert!(sign_ins.rejected("default:claude", &found(Some("fp1"))));
+    assert!(!sign_ins.rejected("default:other", &found(Some("fp1"))));
+    assert!(!sign_ins.rejected("default:claude", &found(Some("fp2"))));
+    // Not on a cloud back end: a new sign-in would not show, so it does not hold.
+    sign_ins.reject("profile:codex", "default:codex", detail, None);
+    assert!(!sign_ins.rejected("default:codex", &found(None)));
 }
 
 #[tokio::test]

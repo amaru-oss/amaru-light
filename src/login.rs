@@ -810,12 +810,15 @@ impl SignIns {
     }
 
     /// Whether a turn of any agent on `login` had its credentials rejected, and
-    /// `found`, a check made now, still sees the same ones.
+    /// `found`, a check made now, still sees the same ones. Never without a
+    /// fingerprint: nothing would show that someone signed in again.
     pub fn rejected(&self, login: &str, found: &Readiness) -> bool {
-        self.state()
-            .rejected
-            .values()
-            .any(|r| r.login == login && r.fingerprint == found.cloud_fingerprint)
+        found.cloud_fingerprint.is_some()
+            && self
+                .state()
+                .rejected
+                .values()
+                .any(|r| r.login == login && r.fingerprint == found.cloud_fingerprint)
     }
 
     /// What the page shows of `name`, apart from when it was checked.
