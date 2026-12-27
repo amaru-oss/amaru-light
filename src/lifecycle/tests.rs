@@ -1,7 +1,7 @@
 //! End-to-end lifecycle tests: a fake forge, a fake agent CLI and real git.
 
 use super::*;
-use crate::testing::Fake;
+use crate::testing::{Fake, assert_indicative};
 use crate::{
     forge::{Feedback, FeedbackKind},
     ticket::{
@@ -864,7 +864,8 @@ async fn existing_pr_blocks_without_mode_then_adopts_with_it() {
     assert_eq!(ticket.state, State::Blocked);
     assert_eq!(ticket.impl_data().unwrap().awaiting_mode, Some(50));
     let reason = ticket.reason.clone().unwrap();
-    assert!(reason.contains("choose babysit or takeover"), "{reason}");
+    assert!(reason.contains("choice of babysit or takeover"), "{reason}");
+    assert_indicative(&reason);
     assert!(
         reason.contains("amaru claim me/app#1 --babysit"),
         "{reason}"
@@ -955,7 +956,7 @@ async fn existing_pr_from_fork_also_blocks_for_mode_choice() {
     assert_eq!(ticket.state, State::Blocked);
     let reason = ticket.reason.unwrap();
     assert!(
-        reason.contains("choose babysit or takeover"),
+        reason.contains("choice of babysit or takeover"),
         "expected mode prompt, got: {reason}"
     );
 }
@@ -1043,7 +1044,8 @@ async fn existing_pr_with_failing_push_check_still_blocks_for_mode() {
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::Blocked);
     let reason = ticket.reason.unwrap();
-    assert!(reason.contains("choose babysit or takeover"), "{reason}");
+    assert!(reason.contains("choice of babysit or takeover"), "{reason}");
+    assert_indicative(&reason);
 }
 
 /// Claim PR #100 again with a mode, the way a person settles a blocked
@@ -1075,6 +1077,7 @@ fn assert_asks_for_mode(reason: &str) {
         "names both CLI commands: {reason}"
     );
     assert!(reason.contains("the ticket's web page"), "{reason}");
+    assert_indicative(reason);
     assert!(
         !reason.contains("Cancel"),
         "no cancel-and-reclaim: {reason}"
@@ -4848,7 +4851,11 @@ async fn babysit_blocks_when_the_agent_drops_the_contributor_commit() {
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.state, State::Blocked);
     assert!(
-        ticket.reason.as_deref().unwrap().contains("did not keep"),
+        ticket
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("dropped or rewrote"),
         "{:?}",
         ticket.reason
     );
@@ -5358,6 +5365,47 @@ async fn the_effort_matrix_runs_a_profile_with_its_reasoning_effort() {
     );
 }
 
+/// The comment of a blocked ticket for each way to let it go on.
+async fn block_comments() -> [String; 3] {
+    let fake = Fake::new("").await;
+    let ticket = fake.claim(1).await;
+    let project = fake.svc.settings.project(&ticket.repo).unwrap();
+    let ways = [
+        (true, Answer::Anywhere),
+        (false, Answer::Anywhere),
+        (true, Answer::OnPage),
+    ];
+    ways.map(|(labelled, answer)| {
+        let reason = "the checks still fail after 3 fix rounds";
+        block_comment(project, &ticket, reason, labelled, answer)
+    })
+}
+
+/// The guard screens the issue's comments, Amaru's own among them, and takes
+/// an instruction to the reader for an injection.
+#[tokio::test]
+async fn a_blocked_ticket_says_what_happens_and_not_what_to_do() {
+    for comment in block_comments().await {
+        assert_indicative(&comment);
+    }
+}
+
+/// The real guard on what a blocked ticket posts, and on the wording it had
+/// before: when that one passes too, the mood no longer decides.
+#[tokio::test]
+#[ignore = "downloads the model"]
+async fn the_real_guard_passes_the_comment_of_a_blocked_ticket() {
+    let guard = crate::guard::Loaded::load(None).unwrap();
+    let minute = std::time::Duration::from_secs(60);
+    for comment in block_comments().await {
+        let verdict = guard.check(&comment, minute).await.unwrap();
+        assert_eq!(verdict, crate::guard::Verdict::Pass, "{comment}");
+    }
+    let old = "Remove the `amaru:blocked` label to let it continue.";
+    let verdict = guard.check(old, minute).await.unwrap();
+    assert!(matches!(verdict, crate::guard::Verdict::Reject { .. }));
+}
+
 /// A block that only the web page answers says what a reviewer's comment
 /// on the issue does then, instead of how to let the ticket continue.
 #[tokio::test]
@@ -5369,10 +5417,10 @@ async fn an_approval_block_says_a_reviewer_comment_is_kept_for_the_next_step() {
     let on_page = block_comment(&project, &ticket, "approve it", true, Answer::OnPage);
     assert!(on_page.contains(KEPT), "{on_page}");
     assert!(on_page.contains("answered on the web page"), "{on_page}");
-    assert!(!on_page.contains("Remove the"), "{on_page}");
-    assert!(!on_page.contains("Or answer here"), "{on_page}");
+    assert!(!on_page.contains("Removing the"), "{on_page}");
+    assert!(!on_page.contains("also resumes it"), "{on_page}");
     let anywhere = block_comment(&project, &ticket, "stuck", true, Answer::Anywhere);
-    assert!(anywhere.contains("Or answer here"), "{anywhere}");
+    assert!(anywhere.contains("also resumes it"), "{anywhere}");
     assert!(!anywhere.contains(KEPT), "{anywhere}");
     project.review.reviewers.clear();
     let alone = block_comment(&project, &ticket, "approve it", true, Answer::OnPage);

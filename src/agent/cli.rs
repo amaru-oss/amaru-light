@@ -166,6 +166,15 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_says_what_happens_and_not_what_to_do() {
+        for driver in DriverKind::ALL {
+            for refusal in driver.cli().read_only.unwrap_or_default() {
+                crate::testing::assert_indicative(refusal.advice);
+            }
+        }
+    }
+
+    #[test]
     fn says_which_drivers_take_an_effort_or_an_endpoint() {
         let with = |has: fn(&Cli) -> bool| -> Vec<&str> {
             let clis = DriverKind::ALL.iter().map(|d| d.cli());

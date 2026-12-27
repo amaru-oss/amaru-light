@@ -115,9 +115,11 @@ impl Job<'_> {
         let Some(mode) = self.ticket.impl_data().and_then(|d| d.adopt_mode) else {
             return Err(self.ask_for_mode(
                 &pr,
+                // Says what happens, not what to do: see `block_comment`.
                 format!(
-                    "PR #{n} addresses this issue — choose babysit or takeover on the web \
-                     page, or with `amaru claim {reference} --babysit` / `--takeover`. \
+                    "PR #{n} addresses this issue, and Amaru waits for the choice of babysit or \
+                     takeover: on the web page, or with `amaru claim {reference} --babysit` / \
+                     `--takeover`. \
                      Babysit pushes to its branch; takeover continues it in a new pull request",
                     n = pr.number,
                 ),
@@ -136,10 +138,11 @@ impl Job<'_> {
         if let Some(push_to) = crate::actions::push_target(self.svc, self.project, pr).await? {
             return Ok(push_to);
         }
+        // Says what happens, not what to do: see `block_comment`.
         let reason = format!(
-            "cannot babysit PR #{n}: the daemon cannot push to {repo}. Choose takeover with \
-             `amaru claim {reference} --takeover`, or give it write access there and choose \
-             babysit again",
+            "cannot babysit PR #{n}: the daemon cannot push to {repo}. Takeover, with \
+             `amaru claim {reference} --takeover`, needs no access to it. Babysit works once \
+             the daemon has write access there and babysit is chosen again",
             n = pr.number,
             repo = pr.head_repo,
             reference = self.ticket.reference(),
@@ -178,8 +181,9 @@ impl Job<'_> {
         let saved = store.save_with(&mut self.ticket, None, |t| {
             match store.pull_owner(&t.repo, pr.number, t.id)? {
                 Some(other) if other.goal() == Goal::Review => Err(blocked(format!(
-                    "ticket {} reviews PR #{}: cancel that review, or wait until it is over, \
-                     then unblock this ticket",
+                    // Says what happens, not what to do: see `block_comment`.
+                    "ticket {} reviews PR #{}: this ticket can go on, once unblocked, after \
+                     that review is over or cancelled",
                     other.id, pr.number
                 ))),
                 _ => Ok(()),
@@ -274,9 +278,10 @@ impl Job<'_> {
         let d = self.ticket.impl_data_mut_or_err()?;
         d.awaiting_mode = d.supersedes.or(pr_number);
         let reference = self.ticket.reference();
+        // Says what happens, not what to do: see `block_comment`.
         Err(blocked(format!(
             "{reference} was adopted before Amaru asked how to adopt a pull request, so it has \
-             no mode. Claim it again to choose one: on the ticket's web page, or with \
+             no mode. Claiming it again sets one: on the ticket's web page, or with \
              `amaru claim {reference} --babysit` or `amaru claim {reference} --takeover`."
         )))
     }
@@ -1127,10 +1132,12 @@ impl Job<'_> {
         {
             return Ok(None);
         }
+        // Says what happens, not what to do: see `block_comment`.
         Ok(Some(blocked(format!(
-            "Amaru can no longer push to {repo}, the branch of PR #{pr_number}. Give it write \
-             access there again and unblock this ticket, or cancel it and claim the pull \
-             request with `--takeover`",
+            "Amaru can no longer push to {repo}, the branch of PR #{pr_number}. This ticket can \
+             go on, once unblocked, when Amaru has write access there again. The other way is a \
+             takeover, which needs no such access: it starts when this ticket is cancelled and \
+             the pull request is claimed with `--takeover`",
             repo = pr.head_repo,
         ))))
     }

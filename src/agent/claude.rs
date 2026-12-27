@@ -40,7 +40,7 @@ pub(super) const CLI: Cli = Cli {
     endpoint: false,
     read_only: Some(&[Refusal {
         says: "unknown option '--restricted'",
-        advice: "this version of Claude Code has no restricted mode; update it on the Agents page",
+        advice: "this version of Claude Code has no restricted mode, and an update on the Agents page adds it",
     }]),
     cloud: &["CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_BEDROCK"],
     driver: || Box::new(Claude),

@@ -43,6 +43,8 @@ pub struct Refusal {
     /// under review can have a say in.
     pub says: &'static str,
     /// What an operator can do about it.
+    /// Posted on the pull request: in the indicative, see `block_comment` in
+    /// `src/lifecycle/mod.rs`.
     pub advice: &'static str,
 }
 

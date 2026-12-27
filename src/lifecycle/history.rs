@@ -727,7 +727,7 @@ impl Job<'_> {
         {
             return Err(blocked(format!(
                 "the catch-up rebase did not keep the commits pushed to `{branch}`: the agent \
-                 must take them in, never drop or rewrite them"
+                 dropped or rewrote some of them"
             )));
         }
         self.finish_take_in(tip).await
@@ -840,8 +840,9 @@ impl Job<'_> {
         let fork = self.fork_point_for(&worktree, base).await?;
         let merges = self.merges(fork.as_deref()).await?;
         if merges > 0 {
+            // Says what is the case, not what to do: see `block_comment`.
             return Err(blocked(format!(
-                "the branch has {merges} merge commit(s): rebase it onto {base} instead of merging"
+                "the branch still has {merges} merge commit(s): it needs a rebase onto {base}, not a merge"
             )));
         }
         Ok(())

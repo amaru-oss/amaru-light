@@ -316,7 +316,7 @@ async fn refuses_a_repository_that_is_not_a_fork_of_upstream() {
     for (fork, says) in [
         ("bot/other", "is a fork of else/app"),
         ("bot/plain", "is not a fork"),
-        ("bot/taken", "set `fork: bot/app`"),
+        ("bot/taken", "works with `fork: bot/app`"),
     ] {
         let error = gh.ensure_fork(&forked(fork)).await.unwrap_err();
         assert!(error.is::<ForkError>(), "{fork}: {error:#}");

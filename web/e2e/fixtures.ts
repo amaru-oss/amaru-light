@@ -376,7 +376,7 @@ const tickets: Ticket[] = [
   // and guidance waits for the answer.
   ticket(6, 'BLOCKED', 'Ship the new onboarding flow', 30, {
     reason:
-      'the workflow waits for an approval: Ship it? Approve or reject it on the web page: guidance, comments and unblocking do not answer it.',
+      'the workflow waits for an approval: Ship it? It is approved or rejected on the web page: guidance, comments and unblocking do not answer it.',
     blocked_from: 'IMPLEMENTING',
     blocked_at: at(30),
     answer_on_page: true,
@@ -440,7 +440,7 @@ const tickets: Ticket[] = [
   }),
   // It found a pull request on its issue: babysit or takeover, not Unblock.
   ticket(9, 'BLOCKED', 'Speed up the full-text search', 15, {
-    reason: `PR #253 addresses this issue — choose babysit or takeover on the web page, or with \`amaru claim ${REPO}#109 --babysit\` / \`--takeover\`. Babysit pushes to its branch; takeover continues it in a new pull request`,
+    reason: `PR #253 addresses this issue, and Amaru waits for the choice of babysit or takeover: on the web page, or with \`amaru claim ${REPO}#109 --babysit\` / \`--takeover\`. Babysit pushes to its branch; takeover continues it in a new pull request`,
     blocked_from: 'PREPARING',
     blocked_at: at(15),
     branch: null,

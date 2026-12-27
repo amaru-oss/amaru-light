@@ -10,8 +10,9 @@ use crate::{
 use anyhow::{Context, Result};
 use std::path::Path;
 
-/// The end of every refusal: the way to review as before.
-const OR_FULL: &str = "or set pr_review.access to full, which gives the reviewers all the rights of a coding agent while they read code nobody has checked yet";
+/// The end of every refusal: the way to review as before. It says what happens,
+/// not what to do, and so does what comes before it: see `block_comment`.
+const OR_FULL: &str = "or once pr_review.access is set to full, which gives the reviewers all the rights of a coding agent while they read code nobody has checked yet";
 
 impl Job<'_> {
     /// Whether this ticket's turns are read-only.
@@ -35,7 +36,7 @@ impl Job<'_> {
             return Ok(());
         }
         Err(blocked(format!(
-            "{} cannot review with read-only rights: Amaru knows no way to limit the CLI `{}`. Choose a reviewer on another runtime, {OR_FULL}",
+            "{} cannot review with read-only rights: Amaru knows no way to limit the CLI `{}`. The review can run once the reviewer is on another runtime, {OR_FULL}",
             self.reviewer_name(agent)?,
             cli.name
         )))
@@ -60,7 +61,7 @@ impl Job<'_> {
         let refusals = driver.cli().read_only.unwrap_or_default();
         match refused(refusals, result) {
             Some(advice) => Err(blocked(format!(
-                "the reviewer could not start with read-only rights: {advice}. Then unblock this ticket, {OR_FULL}"
+                "the reviewer could not start with read-only rights: {advice}. The review can run, with this ticket unblocked, once that is settled, {OR_FULL}"
             ))),
             None => Ok(()),
         }
@@ -71,7 +72,7 @@ impl Job<'_> {
     pub(super) fn no_result_hint(&self) -> String {
         match self.is_read_only() {
             true => format!(
-                ". It ran with read-only rights, which an old version of its CLI may not know how to grant: update the CLI, {OR_FULL}"
+                ". It ran with read-only rights, which an old version of its CLI may not know how to grant. The review can run once the CLI is updated, {OR_FULL}"
             ),
             false => String::new(),
         }
