@@ -75,6 +75,9 @@ impl<T: Document + DeserializeOwned> FromRequest<Arc<Api>> for Body<T> {
 
 /// Of everything that the caller asks for. The order of the fields and the
 /// space between them do not count.
+///
+/// It is kept for good and has no key, so it lets someone with a copy of the
+/// database test guesses: a body with a secret must not become a command.
 fn digest_of(path: &str, body: &Value) -> Result<[u8; 32], Failure> {
     let failed = |e| Refusal::Failed(Box::new(e));
     let body = signature::canonical(body).map_err(failed)?;

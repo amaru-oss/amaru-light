@@ -57,6 +57,10 @@ impl From<StoreError> for Refusal {
 impl Database {
     /// Begin `command`. When another request with the same key is being done,
     /// this waits for its end.
+    ///
+    /// Until `finish`, make every change through `Work::change`. Another write
+    /// waits for this one in SQLite, which has one writer, and in PostgreSQL it
+    /// stays when the command is undone.
     pub async fn begin(&self, command: Command) -> Result<Begun, Refusal> {
         // Boxed, or every caller gets a large future.
         let mut change = Box::pin(self.change()).await?;

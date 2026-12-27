@@ -95,11 +95,13 @@ async fn serve_until_stopped(
 ) -> Result<()> {
     let phase = watch::Sender::new(Phase::Starting);
     let mut tasks = Tasks::default();
+    // Before it says that it started, as it cannot answer without them.
+    let schemas = Schemas::new()?;
     let listener = TcpListener::bind(settings.listen)
         .await
         .with_context(|| format!("cannot listen on {}", settings.listen))?;
     let address = listener.local_addr()?;
-    tasks.start(serve(listener, phase.subscribe()));
+    tasks.start(serve(listener, schemas, phase.subscribe()));
     phase.send_replace(Phase::Ok);
     log_start(settings, folder, address, database.schema_version().await?);
     let signal = tokio::select! {
@@ -128,9 +130,13 @@ fn log_start(settings: &Settings, folder: &StateFolder, address: SocketAddr, sch
 }
 
 /// Serve the API until the process stops, and then the requests it has.
-async fn serve(listener: TcpListener, phase: watch::Receiver<Phase>) -> Result<()> {
+async fn serve(
+    listener: TcpListener,
+    schemas: Schemas,
+    phase: watch::Receiver<Phase>,
+) -> Result<()> {
     let app = api::router(Api {
-        schemas: Schemas::new()?,
+        schemas,
         health: health_of(phase.clone()),
         report: Arc::new(|operation, error| {
             let fields = [("operation", operation.into()), ("error", error.into())];
