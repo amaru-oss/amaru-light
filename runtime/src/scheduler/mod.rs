@@ -27,13 +27,15 @@ impl Tasks {
     }
 
     /// Wait until every task has finished what it had, at most for `limit`;
-    /// the ones left are ended. They have been told to stop before.
+    /// the ones left are ended. They have been told to stop before. The error
+    /// is that of the first one that failed.
     pub async fn drain(mut self, limit: Duration) -> Result<()> {
         let all = async {
+            let mut result = Ok(());
             while let Some(ended) = self.running.join_next().await {
-                ended.context("a task crashed")??;
+                result = result.and(ended.context("a task crashed").flatten());
             }
-            Ok(())
+            result
         };
         if let Ok(drained) = timeout(limit, all).await {
             return drained;
@@ -66,6 +68,22 @@ mod tests {
             Ok(())
         });
         tasks.drain(Duration::from_secs(30)).await.unwrap();
+        assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn drain_lets_a_task_finish_when_another_fails() {
+        let done = Arc::new(AtomicBool::new(false));
+        let mut tasks = Tasks::default();
+        let finished = Arc::clone(&done);
+        tasks.start(async { bail!("disk full") });
+        tasks.start(async move {
+            sleep(Duration::from_millis(50)).await;
+            finished.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let error = tasks.drain(Duration::from_secs(30)).await.unwrap_err();
+        assert_eq!(error.to_string(), "disk full");
         assert!(done.load(Ordering::SeqCst));
     }
 
