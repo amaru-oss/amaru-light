@@ -456,6 +456,56 @@ async fn takes_a_labelled_issue_to_a_merged_pull_request() {
     check_invariants(&world);
 }
 
+/// One round of the whole feature: the pull request that Amaru opened for an
+/// issue merges with a label, and goes to that branch too.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn backports_a_merged_pull_request_to_the_branch_its_label_names() {
+    let setup = Setup {
+        project: "backport: {enabled: true}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let upstream = world.hub.repo_path("me/app");
+    for branch in ["3.x", "4.x"] {
+        git(&upstream, &["branch", branch, "main"]).await;
+    }
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let label = "backport/3.x";
+    world.hub.add_label("me/app", pr, label).unwrap();
+    world.hub.merge("me/app", pr).await.unwrap();
+    world.wait_for(number, "DONE").await;
+
+    let backport = world.wait_for(pr, "AWAITING_REVIEW").await;
+    let opened = backport["pr_number"].as_u64().unwrap();
+    let item = world.hub.item("me/app", opened).unwrap();
+    assert_eq!(item.pr.as_ref().unwrap().base, "3.x", "{item:#?}");
+    assert!(item.title.starts_with("[3.x] "), "{item:#?}");
+    assert_eq!(kinds(&world), ["implement"], "a clean pick needs no agent");
+    world.hub.merge("me/app", opened).await.unwrap();
+    world.wait_for(pr, "DONE").await;
+    let picked = git(&upstream, &["show", "3.x:feature.txt"]).await;
+    assert_eq!(picked, "done");
+
+    asks_for_another_branch(&world, pr).await;
+    assert_eq!(world.tickets().await.len(), 3);
+    check_invariants(&world);
+}
+
+/// A person asks for a backport to `4.x`, which no label names.
+async fn asks_for_another_branch(world: &World, pr: u64) {
+    let path = format!("/api/prs/me/app/{pr}/backport");
+    let wrong = json!({ "target_branches": ["5.x"] });
+    assert_eq!(api(world, "POST", &path, &wrong).await, 422);
+    let body = json!({ "target_branches": ["4.x"] });
+    assert_eq!(api(world, "POST", &path, &body).await, 201);
+    let second = world.wait_for(pr, "AWAITING_REVIEW").await;
+    let opened = second["pr_number"].as_u64().unwrap();
+    let item = world.hub.item("me/app", opened).unwrap();
+    assert_eq!(item.pr.unwrap().base, "4.x");
+}
+
 /// Wait until the notifications are these, by kind and whether each still
 /// waits, oldest first, and return them. No page is connected.
 async fn notified(world: &World, expected: &[(&str, bool)]) -> Vec<Value> {

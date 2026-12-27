@@ -2,8 +2,8 @@
 //! stops a version from being published.
 
 use super::model::{
-    AgentStep, EdgeOn, Field, FieldType, Graph, Node, NodeKind, REVIEW_ACTIONS, SystemAction,
-    SystemStep, says_nothing,
+    AgentStep, BACKPORT_ACTIONS, EdgeOn, Field, FieldType, Graph, Node, NodeKind, REVIEW_ACTIONS,
+    SystemAction, SystemStep, says_nothing,
 };
 use cel::common::ast::{EntryExpr, Expr, IdedEntryExpr, IdedExpr, LiteralValue};
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,7 @@ pub fn validate(graph: &Graph, agent_known: &dyn Fn(&str) -> bool) -> Vec<Issue>
     issues.extend(forks(graph));
     issues.extend(conditions(graph));
     issues.extend(reviews(graph));
+    issues.extend(backports(graph));
     issues.extend(cel_node_ids(graph));
     issues
 }
@@ -464,6 +465,23 @@ fn reviews(graph: &Graph) -> Vec<Issue> {
         .filter(|n| unreviewed.contains(n.id.as_str()))
         .map(|n| Issue::node(&n.id, "Put a review step on every way to this one."));
     other.chain(early).collect()
+}
+
+/// A workflow that backports a pull request has no issue to work on.
+fn backports(graph: &Graph) -> Vec<Issue> {
+    if !graph.backports() {
+        return Vec::new();
+    }
+    let other = graph.nodes.iter().filter(|n| {
+        let action = n.kind.action();
+        action.is_some_and(|a| !BACKPORT_ACTIONS.contains(&a))
+    });
+    other
+        .map(|n| {
+            let message = "A workflow that backports pull requests cannot have this step.";
+            Issue::node(&n.id, message)
+        })
+        .collect()
 }
 
 /// The steps that a run can come to with nothing reviewed since it started, or

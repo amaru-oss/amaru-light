@@ -6,6 +6,7 @@ import {
   isSpan,
   newProject,
   noAttribution,
+  noBackport,
   noPrReview,
   person,
   personText,
@@ -152,6 +153,9 @@ describe('project settings', () => {
     expect(changedSections(p, { ...p, pr_review: noPrReview })).toEqual([])
     const reviews = { ...p, pr_review: { ...noPrReview, enabled: true } }
     expect(changedSections(p, reviews)).toEqual(['pr_review'])
+    const backport = { ...noBackport, enabled: true }
+    expect(changedSections(p, { ...p, backport: noBackport })).toEqual([])
+    expect(changedSections(p, { ...p, backport })).toEqual(['backport'])
     const kept = { ...p, delete_merged_branches: false }
     expect(changedSections(p, kept)).toEqual(['repository'])
   })

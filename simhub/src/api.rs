@@ -412,6 +412,7 @@ async fn pulls(
             Some(value) => (StatusCode::OK, value),
             None => not_found(),
         },
+        ([_, "commits"], Some(n)) if get => commits(hub, req, repo, n).await?,
         ([_, "reviews"], Some(n)) if get => reviews(hub, req, repo, n, |p| (&p.reviews, "PRR")),
         ([_, "reviews"], Some(n)) if post => submit_review(hub, req, repo, n).await?,
         ([_, "comments"], Some(n)) if get => {
@@ -422,6 +423,30 @@ async fn pulls(
         ([_, "requested_reviewers"], Some(n)) if post => request_review(hub, req, repo, n),
         _ => return Ok(None),
     }))
+}
+
+/// The commits of a pull request, oldest first, as they were before it merged.
+async fn commits(hub: &Hub, req: &Req, repo: &str, number: u64) -> Result<Answer> {
+    let item = hub.lock().repo(repo).and_then(|r| r.item(number).cloned());
+    let Some(pr) = item.and_then(|i| i.pr) else {
+        return Ok(not_found());
+    };
+    let base = hub.path(repo);
+    let since = if pr.merged {
+        format!("{}^1", pr.merge_commit)
+    } else {
+        git::fetch_head(&base, &hub.path(&pr.head_repo), &pr.head_ref, number).await?;
+        format!("refs/heads/{}", pr.base)
+    };
+    let range = format!("{since}..refs/pull/{number}/head");
+    let log = ["log", "--reverse", "--format=%H%x09%ae%x09%aI", &range];
+    let log = git::git(&base, &log).await?;
+    let listed = log.lines().filter_map(|line| {
+        let mut parts = line.split('\t');
+        let (sha, email, date) = (parts.next()?, parts.next()?, parts.next()?);
+        Some(json!({ "sha": sha, "commit": { "author": { "email": email, "date": date } } }))
+    });
+    Ok((StatusCode::OK, Value::Array(req.page(listed.collect()))))
 }
 
 /// The reviewers currently requested on a pull request.
@@ -864,9 +889,13 @@ async fn list_pulls(hub: &Hub, req: &Req, repo: &str) -> Result<Answer> {
     let wanted = req.query.get("state").map_or("open", String::as_str);
     let head = req.query.get("head").map(|h| split_head(repo, h));
     let numbers = pull_numbers(&hub.lock(), repo, wanted, head.as_ref());
-    let mut listed = Vec::new();
+    let mut listed: Vec<Value> = Vec::new();
     for number in numbers {
         listed.extend(pull(hub, repo, number).await?);
+    }
+    if req.query.get("sort").is_some_and(|s| s == "updated") {
+        // Last changed first: all that is asked for.
+        listed.sort_by(|a, b| b["updated_at"].as_str().cmp(&a["updated_at"].as_str()));
     }
     Ok((StatusCode::OK, Value::Array(req.page(listed))))
 }
@@ -1367,6 +1396,20 @@ fn may_resolve(state: &State, login: &str, thread_id: &str) -> bool {
     false
 }
 
+/// Close the issues that the body of a merged pull request closes.
+fn close_issues(state: &mut State, repo: &str, body: &str) {
+    for (other, closed) in closes(body) {
+        let in_repo = other.as_deref().unwrap_or(repo);
+        let issue = state
+            .repo_mut(in_repo)
+            .and_then(|r| r.item_mut(closed))
+            .filter(|i| i.pr.is_none());
+        if let Some(issue) = issue {
+            issue.open = false;
+        }
+    }
+}
+
 /// Merge a pull request into its base and close the issues its body closes.
 pub async fn merge(hub: &Hub, repo: &str, number: u64) -> Result<()> {
     let item = hub.lock().repo(repo).and_then(|r| r.item(number).cloned());
@@ -1377,24 +1420,17 @@ pub async fn merge(hub: &Hub, repo: &str, number: u64) -> Result<()> {
     let head_repo = hub.path(&pr.head_repo);
     let head = git::fetch_head(&base, &head_repo, &pr.head_ref, number).await?;
     let message = format!("Merge pull request #{number}");
-    git::merge(&base, &pr.base, &head, &message).await?;
+    let commit = git::merge(&base, &pr.base, &head, &message).await?;
     let mut state = hub.lock();
-    for (other, closed) in closes(&item.body) {
-        let in_repo = other.as_deref().unwrap_or(repo);
-        let issue = state
-            .repo_mut(in_repo)
-            .and_then(|r| r.item_mut(closed))
-            .filter(|i| i.pr.is_none());
-        if let Some(issue) = issue {
-            issue.open = false;
-        }
-    }
+    close_issues(&mut state, repo, &item.body);
     let r = state.repo_mut(repo).context("no such repository")?;
     let merged = r.item_mut(number).context("no such pull request")?;
     merged.open = false;
     merged.touch();
     if let Some(pr) = merged.pr.as_mut() {
         pr.merged = true;
+        pr.merge_commit = commit;
+        pr.merged_at = model::now();
     }
     Ok(())
 }

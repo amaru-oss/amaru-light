@@ -73,6 +73,7 @@ const PROJECT: &Columns = &[
     ("effort", Kind::Json),
     ("pr_review", Kind::Json),
     ("attribution", Kind::Json),
+    ("backport", Kind::Json),
 ];
 
 /// A setting as its column holds it.
@@ -196,6 +197,11 @@ fn remove(
 /// Where the time since when a repository reviews pull requests is kept.
 fn reviews_since_key(repo: &str) -> String {
     format!("reviews_since:{}", repo.to_lowercase())
+}
+
+/// Where the time since when a repository takes backports is kept.
+fn backports_since_key(repo: &str) -> String {
+    format!("backports_since:{}", repo.to_lowercase())
 }
 
 /// Where the usage limit of a login is kept.
@@ -622,6 +628,16 @@ impl Store {
 
     pub fn set_reviews_since(&self, repo: &str, since: Option<&str>) -> Result<()> {
         self.set_setting(&reviews_since_key(repo), &since)
+    }
+
+    /// Since when `repo` takes the merged pull requests with a backport label:
+    /// those that merged before are not taken. `None` when it does not.
+    pub fn backports_since(&self, repo: &str) -> Result<Option<String>> {
+        self.setting(&backports_since_key(repo))
+    }
+
+    pub fn set_backports_since(&self, repo: &str, since: Option<&str>) -> Result<()> {
+        self.set_setting(&backports_since_key(repo), &since)
     }
 
     /// The usage limit recorded for `login`, also when it is over.

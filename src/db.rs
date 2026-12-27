@@ -209,6 +209,16 @@ pub struct NewReviewTicket<'a> {
     pub origin: Origin,
 }
 
+/// A merged pull request to put on another branch ([`Store::claim_backport`]).
+#[derive(Clone, Debug)]
+pub struct NewBackport<'a> {
+    pub repo: &'a str,
+    pub pull: &'a crate::forge::Pull,
+    /// The branch to put it on.
+    pub onto: &'a str,
+    pub origin: Origin,
+}
+
 /// The fields needed to adopt a pull request as a ticket.
 pub struct AdoptPr {
     pub repo: String,
@@ -624,6 +634,29 @@ impl Store {
             "origin": new.origin, "goal": Goal::Review.as_str(), "pr": pull.number,
         });
         Ok(self.insert(&mut ticket, &claimed)?.then_some(ticket))
+    }
+
+    /// Queue the backport of a merged pull request to a branch, unless an
+    /// unfinished ticket does that already.
+    pub fn claim_backport(&self, new: &NewBackport) -> Result<Option<Ticket>> {
+        let (repo, pull) = (new.repo.to_owned(), new.pull);
+        let mut ticket = Ticket::new(0, repo, pull.number, pull.title.clone(), new.origin);
+        ticket.kind = Kind::Backport(new.onto.to_owned());
+        ticket.data = crate::ticket::TicketData::Backport;
+        ticket.base = Some(new.onto.to_owned());
+        let claimed = serde_json::json!({
+            "origin": new.origin, "goal": Goal::Backport.as_str(), "onto": new.onto,
+        });
+        Ok(self.insert(&mut ticket, &claimed)?.then_some(ticket))
+    }
+
+    /// Whether the item ever had a ticket, finished or not.
+    pub fn had_ticket(&self, repo: &str, kind: &Kind, number: u64) -> Result<bool> {
+        self.with(|c| {
+            let sql = "SELECT EXISTS (SELECT 1 FROM tickets
+                       WHERE repo = ?1 COLLATE NOCASE AND kind = ?2 AND number = ?3)";
+            Ok(c.query_row(sql, params![repo, kind.name(), number], |r| r.get(0))?)
+        })
     }
 
     /// Queue an issue of the given kind and goal, keeping its Jira key, unless

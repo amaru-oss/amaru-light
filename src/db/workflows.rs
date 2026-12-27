@@ -175,7 +175,7 @@ fn seed_one(c: &Connection, s: &Seed, at: &str) -> Result<()> {
 }
 
 /// The built-in workflows of this build.
-fn seeds() -> [Seed; 4] {
+fn seeds() -> [Seed; 5] {
     [
         Seed {
             id: builtin::DEFAULT_ID,
@@ -201,7 +201,17 @@ fn seeds() -> [Seed; 4] {
             description: builtin::REVIEW_DESCRIPTION,
             graph: builtin::review_graph(),
         },
+        backport_seed(),
     ]
+}
+
+fn backport_seed() -> Seed {
+    Seed {
+        id: builtin::BACKPORT_ID,
+        name: builtin::BACKPORT_NAME,
+        description: builtin::BACKPORT_DESCRIPTION,
+        graph: builtin::backport_graph(),
+    }
 }
 
 // Definitions and versions.
@@ -601,6 +611,7 @@ fn taken_by(row: &Mapping) -> String {
     let items = match row.item {
         Item::Issue => "issues",
         Item::PullRequest => "pull requests",
+        Item::Backport => "backports",
     };
     if row.label.is_empty() {
         format!("{items} with any other label")
@@ -612,8 +623,9 @@ fn taken_by(row: &Mapping) -> String {
 /// Why a workflow cannot run on an item.
 const fn unsuited(item: Item) -> &'static str {
     match item {
-        Item::Issue => "reviews pull requests, and does not run on an issue",
+        Item::Issue => "reviews or backports pull requests, and does not run on an issue",
         Item::PullRequest => "does not only review, and cannot run on a pull request to review",
+        Item::Backport => "has no cherry-pick step, and cannot run on a backport",
     }
 }
 
@@ -622,9 +634,10 @@ const fn unsuited(item: Item) -> &'static str {
 /// analysis ticket.
 fn fits(goal: Goal, graph: &Graph) -> bool {
     match goal {
-        Goal::Implement => !graph.only_reviews(),
+        Goal::Implement => Item::run_by(graph) == Item::Issue,
         Goal::Analyze => graph.only_analyzes(),
         Goal::Review => graph.only_reviews(),
+        Goal::Backport => graph.backports(),
     }
 }
 

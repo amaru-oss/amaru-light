@@ -128,6 +128,9 @@ pub enum Goal {
     Analyze,
     /// Review the pull request it is, and post the review there.
     Review,
+    /// Put the change of the merged pull request it is on another branch too, and
+    /// open a pull request there.
+    Backport,
 }
 
 impl Goal {
@@ -138,7 +141,14 @@ impl Goal {
             Self::Implement => "implement",
             Self::Analyze => "analyze",
             Self::Review => "review",
+            Self::Backport => "backport",
         }
+    }
+
+    /// Whether the ticket has a branch of its own and an agent that answers for
+    /// the code on it.
+    pub const fn writes_code(self) -> bool {
+        matches!(self, Self::Implement | Self::Backport)
     }
 }
 
@@ -159,6 +169,12 @@ pub enum Subject {
     Issue(IssueRef),
     /// A pull request of the ticket's repository.
     PullRequest(u64),
+    /// A merged pull request of the ticket's repository, and the branch to put it
+    /// on.
+    Backport {
+        number: u64,
+        onto: String,
+    },
 }
 
 impl Subject {
@@ -169,6 +185,7 @@ impl Subject {
             Self::Issue(IssueRef::GitHub(n)) | Self::PullRequest(n) => format!("{repo}#{n}"),
             Self::Issue(IssueRef::Jira(key)) => key.clone(),
             Self::Issue(IssueRef::External { repo, number }) => format!("{repo}#{number}"),
+            Self::Backport { number, onto } => format!("{repo}#{number} (backport to {onto})"),
         }
     }
 
@@ -176,7 +193,9 @@ impl Subject {
     /// repository: `#42`, the Jira key, or `owner/name#42`.
     pub fn short(&self) -> String {
         match self {
-            Self::Issue(IssueRef::GitHub(n)) | Self::PullRequest(n) => format!("#{n}"),
+            Self::Issue(IssueRef::GitHub(n))
+            | Self::PullRequest(n)
+            | Self::Backport { number: n, .. } => format!("#{n}"),
             Self::Issue(IssueRef::Jira(key)) => key.clone(),
             Self::Issue(IssueRef::External { repo, number }) => format!("{repo}#{number}"),
         }
@@ -193,7 +212,9 @@ impl Subject {
     ) -> Option<String> {
         Some(match self {
             Self::Issue(IssueRef::GitHub(n)) => format!("{web}/{repo}/issues/{n}"),
-            Self::PullRequest(n) => format!("{web}/{repo}/pull/{n}"),
+            Self::PullRequest(n) | Self::Backport { number: n, .. } => {
+                format!("{web}/{repo}/pull/{n}")
+            }
             Self::Issue(IssueRef::Jira(key)) => provider?.page(key)?,
             Self::Issue(IssueRef::External { repo, number }) => {
                 format!("{web}/{repo}/issues/{number}")
@@ -202,12 +223,13 @@ impl Subject {
     }
 
     /// How a pull request body links it: [`Subject::short`], as a Markdown
-    /// link for Jira, whose keys GitHub does not link.
+    /// link for Jira, whose keys GitHub does not link. A backport says to where.
     pub fn markdown(&self, provider: Option<&dyn IssueProvider>) -> String {
         match self {
             Self::Issue(IssueRef::Jira(key)) => provider
                 .and_then(|p| p.page(key))
                 .map_or_else(|| key.clone(), |page| format!("[{key}]({page})")),
+            Self::Backport { number, onto } => format!("#{number} to `{onto}`"),
             _ => self.short(),
         }
     }
@@ -221,8 +243,12 @@ impl Subject {
     }
 
     /// The title of its pull request, from its own `title`: a Jira issue's
-    /// starts with its key, as projects such as Apache Camel require.
+    /// starts with its key, as projects such as Apache Camel require, and that of
+    /// a backport with the branch, which tells it from the pull request it repeats.
     pub fn pr_title(&self, title: &str) -> String {
+        if let Self::Backport { onto, .. } = self {
+            return format!("[{onto}] {title}");
+        }
         match self.jira_key() {
             Some(key) if !title.starts_with(key) => format!("{key}: {title}"),
             _ => title.to_owned(),
@@ -262,6 +288,7 @@ impl Subject {
             (Self::Issue(IssueRef::External { .. }), _) if tests => "Tests for",
             (Self::Issue(IssueRef::GitHub(_) | IssueRef::External { .. }), true) => "Closes",
             (Self::Issue(IssueRef::Jira(_)), true) => "Fixes",
+            (Self::Backport { .. }, _) => "Backport of",
             _ => "Part of",
         }
     }
@@ -369,14 +396,16 @@ pub struct BranchToDelete {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "goal", rename_all = "snake_case")]
 pub enum TicketData {
-    Implement(ImplementationData),
+    /// Boxed: a ticket on the stack, or in a future, pays for its size.
+    Implement(Box<ImplementationData>),
     Analyze,
     Review,
+    Backport,
 }
 
 impl Default for TicketData {
     fn default() -> Self {
-        Self::Implement(ImplementationData::default())
+        Self::Implement(Box::default())
     }
 }
 
@@ -763,7 +792,7 @@ impl Ticket {
     }
 
     /// The implementation payload, when this is an implementation ticket.
-    pub const fn impl_data(&self) -> Option<&ImplementationData> {
+    pub fn impl_data(&self) -> Option<&ImplementationData> {
         match &self.data {
             TicketData::Implement(d) => Some(d),
             _ => None,
@@ -772,7 +801,7 @@ impl Ticket {
 
     /// The implementation payload to change, when this is an implementation
     /// ticket.
-    pub const fn impl_data_mut(&mut self) -> Option<&mut ImplementationData> {
+    pub fn impl_data_mut(&mut self) -> Option<&mut ImplementationData> {
         match &mut self.data {
             TicketData::Implement(d) => Some(d),
             _ => None,
@@ -802,11 +831,12 @@ impl Ticket {
             TicketData::Implement(_) => Goal::Implement,
             TicketData::Analyze => Goal::Analyze,
             TicketData::Review => Goal::Review,
+            TicketData::Backport => Goal::Backport,
         }
     }
 
     /// Turn the ticket into an analysis.
-    pub const fn set_analyze(&mut self) {
+    pub fn set_analyze(&mut self) {
         self.data = TicketData::Analyze;
     }
 
@@ -825,6 +855,21 @@ impl Ticket {
     /// was adopted by its number, rather than an issue.
     pub fn number_is_pr(&self) -> bool {
         self.kind == Kind::PullRequest
+    }
+
+    /// Whether what the ticket works on, and is talked about on, is a pull
+    /// request rather than an issue. The ticket follows that pull request only
+    /// when [`Self::number_is_pr`] says so: a backport opens another one.
+    pub const fn on_pull(&self) -> bool {
+        matches!(self.kind, Kind::PullRequest | Kind::Backport(_))
+    }
+
+    /// The branch that the ticket puts a merged pull request on.
+    pub fn backport_to(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Backport(branch) => Some(branch),
+            _ => None,
+        }
     }
 
     /// The git ref the ticket branch starts from and is compared with. A
@@ -899,15 +944,19 @@ impl Ticket {
 
     /// What the ticket works on.
     pub fn subject(&self) -> Subject {
-        if self.kind == Kind::PullRequest {
-            return Subject::PullRequest(self.number);
+        match &self.kind {
+            Kind::PullRequest => Subject::PullRequest(self.number),
+            Kind::Backport(onto) => Subject::Backport {
+                number: self.number,
+                onto: onto.clone(),
+            },
+            // A Jira issue has a key: without one, the number is a GitHub issue's.
+            _ => Subject::Issue(self.issue().unwrap_or(IssueRef::GitHub(self.number))),
         }
-        // A Jira issue has a key: without one, the number is a GitHub issue's.
-        Subject::Issue(self.issue().unwrap_or(IssueRef::GitHub(self.number)))
     }
 
-    /// The issue the ticket works on. `None` for a pull request, and for a
-    /// Jira ticket without the key that names its issue.
+    /// The issue the ticket works on. `None` for a pull request or its backport,
+    /// and for a Jira ticket without the key that names its issue.
     pub fn issue(&self) -> Option<IssueRef> {
         match &self.kind {
             Kind::GitHub => Some(IssueRef::GitHub(self.number)),
@@ -916,7 +965,7 @@ impl Ticket {
                 repo: repo.clone(),
                 number: self.number,
             }),
-            Kind::PullRequest => None,
+            Kind::PullRequest | Kind::Backport(_) => None,
         }
     }
 
@@ -1264,11 +1313,11 @@ mod tests {
 
     #[test]
     fn ticket_data_round_trips() {
-        let implement = TicketData::Implement(ImplementationData {
+        let implement = TicketData::Implement(Box::new(ImplementationData {
             adopt_mode: Some(AdoptMode::Babysit),
             supersedes: Some(7),
             ..ImplementationData::default()
-        });
+        }));
         let json = serde_json::to_value(&implement).unwrap();
         assert_eq!(json["goal"], "implement");
         assert_eq!(json["supersedes"], 7);
@@ -1287,10 +1336,7 @@ mod tests {
         assert_eq!(json, serde_json::json!({ "goal": "review" }));
         assert_eq!(serde_json::from_value::<TicketData>(json).unwrap(), review);
 
-        assert_eq!(
-            TicketData::default(),
-            TicketData::Implement(ImplementationData::default())
-        );
+        assert_eq!(TicketData::default(), TicketData::Implement(Box::default()));
     }
 
     /// `Goal::as_str` names the goal the way the ticket JSON does.

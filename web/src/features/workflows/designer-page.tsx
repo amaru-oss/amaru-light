@@ -23,7 +23,7 @@ import {
   workflowQuery,
 } from '@/lib/api/workflow-queries'
 import type { Item, Workflow, WorkflowVersion } from '@/lib/api/workflow-types'
-import { leavesGraph, reviews } from '@/lib/workflows'
+import { itemOf, leavesGraph } from '@/lib/workflows'
 import { Designer } from './designer'
 import { EditorActions } from './editor-layout'
 import { UseWorkflowDialog } from './use-workflow-dialog'
@@ -162,7 +162,7 @@ export function DesignerPage({
     if (!draft) return
     try {
       await publish.mutateAsync(draft.version)
-      setOffered(reviews(graph) ? 'pull_request' : 'issue')
+      setOffered(itemOf(graph))
       toast.success(`Published v${draft.version}`, 'New runs use it; running ones keep theirs.')
     } catch (error) {
       toast.error('Not published', errorText(error))

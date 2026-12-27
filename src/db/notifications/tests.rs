@@ -359,6 +359,7 @@ fn keeps_a_read_failure_that_still_repeats() {
 /// Undo the migrations since version 16.
 const BACK_TO_16: &str = "DROP TABLE notifications;
     ALTER TABLE projects DROP COLUMN attribution;
+    ALTER TABLE projects DROP COLUMN backport;
     PRAGMA user_version = 16;";
 
 /// A database from before notifications: one alert for each ticket that waits

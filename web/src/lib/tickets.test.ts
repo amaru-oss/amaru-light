@@ -161,6 +161,7 @@ group('canPublish', () => {
   it('never publishes an analysis', () => {
     expect(canPublish(ticket({ ...blocked, goal: 'analyze' }))).toBe(false)
     expect(canPublish(ticket({ ...blocked, goal: 'review' }))).toBe(false)
+    expect(canPublish(ticket({ ...blocked, goal: 'backport' }))).toBe(true)
   })
   it('needs a blocked ticket stopped while working', () => {
     expect(canPublish(ticket({ ...blocked, blocked_from: 'PREPARING' }))).toBe(false)

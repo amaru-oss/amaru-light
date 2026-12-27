@@ -102,9 +102,14 @@ impl Services {
         }
     }
 
-    /// Whether the account is known not to be allowed to label what `ticket`
-    /// works on.
+    /// Whether not to label what `ticket` works on: the account is known not to be
+    /// allowed to, or several tickets may work on it. The backports of a pull
+    /// request to several branches do, and a label would not say which it is about:
+    /// taking the blocked one off for one would let the others go on.
     pub(crate) async fn cannot_label(&self, ticket: &Ticket) -> bool {
+        if ticket.backport_to().is_some() {
+            return true;
+        }
         match self.label_repo(ticket) {
             Some(repo) => self.below_triage(&repo).await,
             None => false,
@@ -122,7 +127,7 @@ impl Services {
     /// pull request, the one its tracker reads for an issue. `None` for an
     /// issue that is not on GitHub.
     fn label_repo(&self, ticket: &Ticket) -> Option<String> {
-        if ticket.number_is_pr() {
+        if ticket.on_pull() {
             return Some(ticket.repo.clone());
         }
         match self.settings.project(&ticket.repo) {

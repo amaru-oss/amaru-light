@@ -21,7 +21,7 @@ import {
 } from '@/components/ui/table'
 import type { Ticket } from '@/lib/api/types'
 import { firstLine, relative, stamp } from '@/lib/format'
-import { isHeld, limitText, restText, slotText, type SortKey } from '@/lib/tickets'
+import { goalNote, isHeld, limitText, restText, slotText, type SortKey } from '@/lib/tickets'
 import { cn } from '@/lib/utils'
 import { TicketLink } from './ticket-link'
 
@@ -58,7 +58,7 @@ const columns = column.columns([
         <span className="truncate font-mono text-caption text-muted-foreground">
           {t.reference}
           {t.agent ? ` · ${t.agent}` : ''}
-          {t.goal === 'implement' ? '' : ` · ${t.goal}`}
+          {goalNote(t.goal) ? ` · ${t.goal}` : ''}
         </span>
         <StateBadge state={t.state} waits={isHeld(t)} className="mt-1 w-fit sm:hidden" />
         {t.state === 'BLOCKED' && t.reason ? (

@@ -253,6 +253,7 @@ impl Scheduler {
         log_err(self.lift_limits(), "cannot update the usage limits");
         self.claim_new().await?;
         self.claim_reviews().await?;
+        self.claim_backports().await?;
         for ticket in self.svc().store.unfinished()? {
             let (id, rested) = (ticket.id, self.rested(&ticket));
             if let Err(e) = Box::pin(self.maintain(ticket)).await {
@@ -326,6 +327,7 @@ impl Scheduler {
     }
 }
 
+mod backports;
 mod intake;
 mod limits;
 mod maintain;

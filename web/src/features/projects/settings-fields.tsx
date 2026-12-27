@@ -25,6 +25,7 @@ import { accountsQuery, useAccountStatuses } from '@/lib/api/queries'
 import type {
   AgentOption,
   AttributionSettings,
+  BackportSettings,
   PrReviewSettings,
   ProjectSettings,
   Reaction,
@@ -37,6 +38,7 @@ import {
   noPrReview,
   person,
   personText,
+  noBackport,
   reviewFooters,
   withSource,
   type Source,
@@ -952,6 +954,37 @@ function ReviewerList({
         />
       </div>
     </Field>
+  )
+}
+
+/** The backports of merged pull requests to other branches (`backport`). */
+export function BackportFields({ value: p, onChange, disabled }: FieldsProps) {
+  const b = p.backport ?? noBackport
+  const set = (patch: Partial<BackportSettings>) => onChange({ ...p, backport: { ...b, ...patch } })
+  return (
+    <div className="flex flex-col gap-4">
+      <SwitchRow
+        id="settings-backport"
+        label="Backport merged pull requests"
+        hint="Take each pull request that merges from now on with a label that names a branch, and open one with the same change there. The Workflows tab says which workflow does it."
+        checked={b.enabled}
+        disabled={disabled}
+        onChange={(enabled) => set({ enabled })}
+      />
+      <Field
+        id="settings-backport-prefix"
+        label="Label prefix"
+        hint={`What comes after it is the branch: ${b.label_prefix || 'backport/'}3.x asks for a backport to 3.x.`}
+      >
+        <Input
+          id="settings-backport-prefix"
+          value={b.label_prefix}
+          disabled={disabled}
+          autoComplete="off"
+          onChange={(e) => set({ label_prefix: e.target.value })}
+        />
+      </Field>
+    </div>
   )
 }
 

@@ -18,10 +18,14 @@ pub enum Kind {
     External(String),
     /// A pull request of the project's repository, adopted.
     PullRequest,
+    /// A merged pull request of the project's repository, to put on this branch
+    /// too. The branch is part of the kind, so that each has a ticket of its own.
+    Backport(String),
 }
 
 impl Kind {
-    /// How the store names it: `github`, `jira`, `pull_request`, or
+    /// How the store names it: `github`, `jira`, `pull_request`,
+    /// `backport:<branch>`, whose case counts as it does in Git, or
     /// `external:owner/name` in lower case, so that the issues of another
     /// `tickets_from` repository are other items.
     pub fn name(&self) -> String {
@@ -30,14 +34,16 @@ impl Kind {
             Self::Jira => "jira".into(),
             Self::External(repo) => format!("external:{}", repo.to_lowercase()),
             Self::PullRequest => "pull_request".into(),
+            Self::Backport(branch) => format!("backport:{branch}"),
         }
     }
 
     /// Whether the item stays open after the ticket's pull request merges,
     /// so that only a finished ticket tells it was done: the pull request
-    /// closes only a GitHub issue of its own repository.
+    /// closes only a GitHub issue of its own repository. The pull request that is
+    /// backported stays merged.
     pub const fn stays_open(&self) -> bool {
-        matches!(self, Self::Jira | Self::External(_))
+        matches!(self, Self::Jira | Self::External(_) | Self::Backport(_))
     }
 }
 
@@ -55,8 +61,11 @@ impl TryFrom<String> for Kind {
             "github" => Ok(Self::GitHub),
             "jira" => Ok(Self::Jira),
             "pull_request" => Ok(Self::PullRequest),
-            _ => match name.strip_prefix("external:") {
-                Some(repo) if !repo.is_empty() => Ok(Self::External(repo.to_owned())),
+            _ => match name.split_once(':') {
+                Some(("external", repo)) if !repo.is_empty() => Ok(Self::External(repo.to_owned())),
+                Some(("backport", branch)) if !branch.is_empty() => {
+                    Ok(Self::Backport(branch.to_owned()))
+                }
                 _ => Err(format!("unknown ticket kind {name:?}")),
             },
         }

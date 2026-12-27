@@ -2,9 +2,9 @@
 
 use super::{
     CiRun, CiStatus, Feedback, FeedbackKind, Forge, ForkError, Identity, Issue, IssueComment,
-    LineNote, NewPullRequest, NewReview, NotAnIssue, OldLines, Pull, PullRequest, Reaction,
-    RefKind, Repository, ResolvedRef, Rights, Selector, Submitted, Target, TicketSource, Verdict,
-    body_closes, body_dependencies, pr_addresses,
+    LineNote, Merged, NewPullRequest, NewReview, NotAnIssue, OldLines, Pull, PullCommit,
+    PullRequest, Reaction, RefKind, Repository, ResolvedRef, Rights, Selector, Submitted, Target,
+    TicketSource, Verdict, body_closes, body_dependencies, pr_addresses,
 };
 use crate::IssueRef;
 use amaru_support::lock;
@@ -240,6 +240,10 @@ fn to_pull(raw: &Value) -> Result<Pull> {
         head_sha: text(&raw["head"]["sha"]),
         created_at: text(&raw["created_at"]),
         requested_reviewers: requested_reviewers(raw),
+        merged: raw["merged_at"].as_str().map(|at| Merged {
+            at: at.to_owned(),
+            commit: text(&raw["merge_commit_sha"]),
+        }),
     })
 }
 
@@ -1051,6 +1055,29 @@ impl Forge for GitHub {
         let request = Request::get(format!("repos/{repo}/pulls")).field("state", "open");
         let found = self.every(request, |page| page).await?;
         found.iter().map(to_pull).collect()
+    }
+
+    async fn closed_pulls(&self, repo: &str) -> Result<Vec<Pull>> {
+        let request = Request::get(format!("repos/{repo}/pulls"))
+            .field("state", "closed")
+            .field("sort", "updated")
+            .field("direction", "desc")
+            .field("per_page", PAGE.to_string());
+        items(&self.get(request).await?)
+            .iter()
+            .map(to_pull)
+            .collect()
+    }
+
+    async fn pull_commits(&self, repo: &str, number: u64) -> Result<Vec<PullCommit>> {
+        let request = Request::get(format!("repos/{repo}/pulls/{number}/commits"));
+        let found = self.every(request, |page| page).await?;
+        let commit = |raw: &Value| PullCommit {
+            sha: text(&raw["sha"]),
+            author_email: text(&raw["commit"]["author"]["email"]),
+            authored_at: text(&raw["commit"]["author"]["date"]),
+        };
+        Ok(found.iter().map(commit).collect())
     }
 
     async fn pull(&self, repo: &str, number: u64) -> Result<Pull> {

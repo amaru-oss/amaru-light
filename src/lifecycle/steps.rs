@@ -21,10 +21,11 @@ impl Job<'_> {
         if self.ticket.origin == Origin::Adopted {
             return self.prepare_adopted().await;
         }
-        if self.ticket.goal() == Goal::Review {
-            return self.prepare_review().await;
+        match self.ticket.goal() {
+            Goal::Review => self.prepare_review().await,
+            Goal::Backport => self.prepare_backport().await,
+            Goal::Implement | Goal::Analyze => self.prepare_issue().await,
         }
-        self.prepare_issue().await
     }
 
     async fn prepare_issue(&mut self) -> Result<State> {
@@ -343,14 +344,14 @@ impl Job<'_> {
     /// opened again starts its workflow anew. One whose issue was labelled for
     /// analysis after its run ended does not go on with a workflow that changes
     /// code.
-    fn start_mapped(&self, labels: &[String]) -> Result<()> {
+    pub(super) fn start_mapped(&self, labels: &[String]) -> Result<()> {
         if let Some(last) = self.last_run()? {
             if last.status == RunStatus::Succeeded {
                 self.start_run(&last.workflow_id)?;
                 return Ok(());
             }
             let goes_on = last.status.is_active()
-                || self.ticket.goal() == Goal::Implement
+                || self.ticket.goal().writes_code()
                 || super::run_graph(self.svc, &last)?.only_analyzes();
             if goes_on {
                 return Ok(());
@@ -367,6 +368,7 @@ impl Job<'_> {
             Goal::Implement => builtin::DEFAULT_ID,
             Goal::Analyze => builtin::ANALYSIS_ID,
             Goal::Review => builtin::REVIEW_ID,
+            Goal::Backport => builtin::BACKPORT_ID,
         };
         self.start_run(mapped.as_ref().map_or(built_in, |(id, _)| id))?;
         Ok(())
@@ -410,7 +412,8 @@ impl Job<'_> {
         let target = self.target();
         self.ensure_fork().await?;
         self.log(&format!("syncing {}", target.upstream));
-        self.svc.workspace.sync(&target).await?;
+        let mirror = self.svc.workspace.sync(&target).await?;
+        self.require_target_branch(&mirror).await?;
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
         self.fetch_foreign_base().await?;
         self.ensure_stacked_base(&target).await?;
@@ -532,7 +535,7 @@ impl Job<'_> {
         Err(self.nothing_to_propose("the agent finished without committing any change"))
     }
 
-    async fn has_commits(&self) -> Result<bool> {
+    pub(super) async fn has_commits(&self) -> Result<bool> {
         let worktree = self.worktree()?;
         let base = self.base_ref()?;
         Ok(self.svc.workspace.ahead(&worktree, &base).await? > 0)
@@ -1108,7 +1111,11 @@ impl Job<'_> {
         self.ticket.checks_skipped_by = None;
         self.ticket.flaky_checks.clear();
         if !known {
-            let note = format!("Amaru opened {} for this issue.", pr.url);
+            let why = match self.ticket.backport_to() {
+                Some(onto) => format!("to backport this to `{onto}`"),
+                None => "for this issue".into(),
+            };
+            let note = format!("Amaru opened {} {why}.", pr.url);
             self.svc.comment(&self.ticket, &note).await?;
         }
         self.wake_dependents();
@@ -1219,9 +1226,11 @@ impl Job<'_> {
         // stacked fork ticket targets the base branch and says so. Otherwise
         // it targets its parent's branch, or its integration branch, so that
         // its diff shows only its own commits. One that takes over a pull
-        // request targets the same branch as that one, which is upstream.
-        let keeps_base =
-            t.origin == Origin::Adopted || (t.is_stacked() && self.project.fork.is_none());
+        // request targets the same branch as that one, which is upstream, and a
+        // backport the branch it is for.
+        let keeps_base = t.origin == Origin::Adopted
+            || t.goal() == Goal::Backport
+            || (t.is_stacked() && self.project.fork.is_none());
         let base = if keeps_base { t.base.clone() } else { None };
         let worktree = self.worktree()?;
         let (log, _) = self

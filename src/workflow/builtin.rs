@@ -3,8 +3,8 @@
 
 use super::{
     model::{
-        Edge, EdgeOn, Graph, Node, NodeKind, Position, SystemAction, SystemStep, TerminalResult,
-        TerminalStep,
+        AgentStep, Contract, Edge, EdgeOn, Graph, Node, NodeKind, Position, SystemAction,
+        SystemStep, TerminalResult, TerminalStep,
     },
     predicate::{Op, Predicate, Test},
 };
@@ -46,8 +46,12 @@ fn edge(from: &str, to: &str, when: Option<Predicate>) -> Edge {
 }
 
 fn review_is(value: &str) -> Option<Predicate> {
+    is("await_review.result", value)
+}
+
+fn is(path: &str, value: &str) -> Option<Predicate> {
     Some(Predicate::Test(Test {
-        path: "await_review.result".into(),
+        path: path.into(),
         op: Op::Eq,
         value: json!(value),
     }))
@@ -284,6 +288,113 @@ fn review_place(id: &str) -> Position {
     };
     Position { x, y }
 }
+
+/// Not a slug, for the reason [`ANALYSIS_ID`] is not one.
+pub const BACKPORT_ID: &str = "builtin_backport";
+pub const BACKPORT_NAME: &str = "Backport";
+pub const BACKPORT_DESCRIPTION: &str = "Cherry-pick a merged pull request onto a maintenance branch, have an agent adapt it when it conflicts, and open a pull request there.";
+
+/// The built-in Backport workflow. A change that applies goes straight to the
+/// checks; one that conflicts first goes to an agent, and to a self review.
+pub fn backport_graph() -> Graph {
+    Graph {
+        start: "cherry_pick".into(),
+        nodes: backport_nodes(),
+        edges: backport_edges(),
+    }
+}
+
+fn backport_nodes() -> Vec<Node> {
+    use SystemAction::{AddressReview, AwaitReview, CherryPick, Publish, RunChecks, SelfReview};
+
+    let end = |result| NodeKind::Terminal(TerminalStep { result });
+    let nodes = [
+        ("cherry_pick", "Cherry-pick", system(CherryPick, None)),
+        ("picked", "Applies?", NodeKind::Condition),
+        ("adapt", "Adapt", adapt()),
+        ("self_review", "Self review", system(SelfReview, None)),
+        ("run_checks", "Run checks", system(RunChecks, None)),
+        ("publish", "Publish", system(Publish, None)),
+        ("await_review", "Await review", system(AwaitReview, None)),
+        ("review_result", "Review result", NodeKind::Condition),
+        (
+            "address_review",
+            "Address review",
+            system(AddressReview, Some(50)),
+        ),
+        ("merged", "Merged", end(TerminalResult::Success)),
+        ("closed", "Closed", end(TerminalResult::Cancelled)),
+        ("nothing", "Nothing to do", end(TerminalResult::Success)),
+    ];
+    let placed = |(id, name, kind)| Node {
+        position: backport_place(id),
+        ..node(id, name, kind)
+    };
+    nodes.into_iter().map(placed).collect()
+}
+
+fn backport_edges() -> Vec<Edge> {
+    vec![
+        edge("cherry_pick", "picked", None),
+        edge("picked", "adapt", is("cherry_pick.result", "conflicts")),
+        edge("picked", "nothing", is("cherry_pick.result", "nothing")),
+        edge("picked", "run_checks", None),
+        edge("adapt", "self_review", None),
+        edge("self_review", "run_checks", None),
+        edge("run_checks", "publish", None),
+        edge("publish", "await_review", None),
+        edge("await_review", "review_result", None),
+        edge("review_result", "address_review", review_is("changes")),
+        edge("review_result", "closed", review_is("closed")),
+        edge("review_result", "merged", None),
+        edge("address_review", "run_checks", None),
+    ]
+}
+
+/// The step for an agent that picks a change which conflicts.
+fn adapt() -> NodeKind {
+    let texts = |list: &[&str]| list.iter().map(|t| (*t).to_owned()).collect();
+    NodeKind::Agent(Box::new(AgentStep {
+        contract: Contract {
+            objective: "Put the change of the merged pull request on this branch, so that it does here what it does on the branch it merged into.".into(),
+            context: "Amaru ran `{{cherry_pick.command}}` and took it back, because it conflicts in: {{cherry_pick.conflicts}}. The branch is as it was before.".into(),
+            scope: "Only that change, adapted where this branch differs. Bring no other commit of the other branch, unless the change cannot work without it.".into(),
+            constraints: texts(&[
+                "Run that command again and resolve its conflicts, one commit at a time. Leave out a commit that changes nothing here.",
+                "Keep the commits as they are picked: their authors, their messages and the line that says where each comes from.",
+            ]),
+            criteria: texts(&[
+                "Every commit is picked or left out, no cherry-pick is under way, and no conflict marker is left.",
+                "The project builds, and the tests that the change touches pass.",
+                "The summary says what you had to adapt, and why.",
+            ]),
+            stop: texts(&[
+                "This branch does not have what the change is about, so that there is nothing to backport.",
+            ]),
+            ..Contract::default()
+        },
+        ..AgentStep::default()
+    }))
+}
+
+fn backport_place(id: &str) -> Position {
+    let (x, y) = match id {
+        "cherry_pick" => (0.0, 0.0),
+        "picked" => (300.0, 0.0),
+        "adapt" => (600.0, -130.0),
+        "self_review" => (900.0, -130.0),
+        "nothing" => (600.0, 130.0),
+        "run_checks" => (1200.0, 0.0),
+        "publish" => (1500.0, 0.0),
+        "await_review" => (1800.0, 0.0),
+        "review_result" => (2100.0, 0.0),
+        "merged" => (2400.0, -130.0),
+        "closed" => (2400.0, 0.0),
+        _ => (2400.0, 130.0),
+    };
+    Position { x, y }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,6 +434,14 @@ mod tests {
         assert!(!review_graph().only_analyzes());
         assert!(review_graph().only_reviews());
         assert!(!default_graph().only_reviews());
+    }
+
+    #[test]
+    fn the_backport_workflow_is_valid() {
+        let graph = backport_graph();
+        assert_eq!(validate(&graph, &|_| true), vec![]);
+        assert!(graph.backports() && !graph.only_reviews() && !graph.only_analyzes());
+        assert!(!default_graph().backports());
     }
 
     #[test]

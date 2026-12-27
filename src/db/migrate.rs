@@ -40,6 +40,7 @@ const MIGRATIONS: &[Step] = &[
     Step::References,
     Step::Sql(NOTIFICATIONS),
     Step::Sql(ATTRIBUTION),
+    Step::Sql(BACKPORT),
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -384,6 +385,9 @@ CREATE INDEX notifications_unread ON notifications (id) WHERE read_at IS NULL;
 
 /// Who a project's commits are by, as JSON.
 const ATTRIBUTION: &str = "ALTER TABLE projects ADD COLUMN attribution TEXT;";
+
+/// How a project backports merged pull requests.
+const BACKPORT: &str = "ALTER TABLE projects ADD COLUMN backport TEXT;";
 
 /// Bring the schema up to date.
 pub fn migrate(conn: &Connection) -> Result<()> {

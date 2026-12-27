@@ -81,6 +81,15 @@ enum Command {
         #[arg(long, conflicts_with = "plan")]
         no_plan: bool,
     },
+    /// Put a merged pull request on other branches too: one ticket, and one pull
+    /// request, for each.
+    Backport {
+        /// `owner/name#number`, or the URL of the pull request.
+        pull_request: String,
+        /// The branches to put it on.
+        #[arg(required = true)]
+        branches: Vec<String>,
+    },
     /// Work through the open issues of a milestone, then stop.
     Drain {
         repo: String,
@@ -233,6 +242,10 @@ async fn operate(svc: &Services, command: Command) -> Result<()> {
         } => guide(svc, ticket, &message, file.as_deref()).await,
         Command::SkipChecks { ticket } => skip_checks(svc, ticket).await,
         Command::Publish { ticket } => publish(svc, ticket).await,
+        Command::Backport {
+            pull_request,
+            branches,
+        } => backport(svc, &pull_request, &branches).await,
         Command::Agent { ticket, agent } => switch_agent(svc, ticket, &agent),
         Command::DefaultAgent { repo, agent } => default_agent(svc, &repo, agent.as_deref()),
         Command::Cancel { ticket } => cancel(svc, ticket).await,
@@ -444,7 +457,22 @@ async fn claim(
     opts: actions::ClaimOpts<'_>,
 ) -> Result<()> {
     let svc = live.current();
-    match actions::claim(&svc, reference, opts).await? {
+    print_claim(&actions::claim(&svc, reference, opts).await?);
+    if now {
+        return run(live, Intake::Manual, false).await;
+    }
+    Ok(())
+}
+
+async fn backport(svc: &Services, pull_request: &str, branches: &[String]) -> Result<()> {
+    for claim in actions::backport(svc, pull_request, branches).await? {
+        print_claim(&claim);
+    }
+    Ok(())
+}
+
+fn print_claim(claim: &Claimed) {
+    match claim {
         Claimed::Queued(t) => println!("queued {} as ticket {}", t.reference(), t.id),
         Claimed::Exists(t) => println!(
             "{} already has an unfinished ticket: {} ({})",
@@ -453,10 +481,6 @@ async fn claim(
             t.state
         ),
     }
-    if now {
-        return run(live, Intake::Manual, false).await;
-    }
-    Ok(())
 }
 
 fn switch_agent(svc: &Services, ticket: i64, agent: &str) -> Result<()> {

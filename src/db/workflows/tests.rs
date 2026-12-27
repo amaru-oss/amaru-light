@@ -25,7 +25,7 @@ fn spec(name: &str) -> WorkflowSpec {
 fn seeds_the_builtin_workflows_once() {
     let (dir, store) = store();
     let all = store.workflows(None).unwrap();
-    assert_eq!(all.len(), 4);
+    assert_eq!(all.len(), 5);
     assert!(all.iter().all(|w| w.builtin));
     let default = all.iter().find(|w| w.id == builtin::DEFAULT_ID).unwrap();
     assert_eq!(default.published, Some(1));
@@ -36,9 +36,11 @@ fn seeds_the_builtin_workflows_once() {
     assert_eq!(analysis.published, Some(1));
     let review = all.iter().find(|w| w.id == builtin::REVIEW_ID).unwrap();
     assert_eq!(review.published, Some(1));
+    let backport = all.iter().find(|w| w.id == builtin::BACKPORT_ID).unwrap();
+    assert_eq!(backport.published, Some(1));
     drop(store);
     let again = Store::open(&dir.path().join("state/amaru.db")).unwrap();
-    assert_eq!(again.workflows(None).unwrap().len(), 4);
+    assert_eq!(again.workflows(None).unwrap().len(), 5);
     assert!(again.archive_workflow(builtin::DEFAULT_ID).is_err());
     assert!(again.archive_workflow(builtin::ADOPT_ID).is_err());
     assert!(again.archive_workflow(builtin::ANALYSIS_ID).is_err());
@@ -141,7 +143,10 @@ fn lists_a_projects_own_and_shared_workflows() {
         .into_iter()
         .map(|w| w.name)
         .collect();
-    assert_eq!(names, ["Adopt", "Analysis", "Default", "Review", "Mine"]);
+    assert_eq!(
+        names,
+        ["Adopt", "Analysis", "Backport", "Default", "Review", "Mine"]
+    );
 }
 
 fn project(intake: &str) -> ProjectSettings {
@@ -209,6 +214,9 @@ fn refuses_a_row_that_could_not_run() {
     assert!(refused(&[row(Item::PullRequest, "a", default)]).contains("does not only review"));
     let review = row(Item::Issue, "a", builtin::REVIEW_ID);
     assert!(refused(&[review]).contains("does not run on an issue"));
+    let backport = row(Item::Issue, "a", builtin::BACKPORT_ID);
+    assert!(refused(&[backport]).contains("does not run on an issue"));
+    assert!(refused(&[row(Item::Backport, "a", default)]).contains("no cherry-pick step"));
     let adopt = row(Item::Issue, "a", builtin::ADOPT_ID);
     assert!(refused(&[adopt]).contains("is not assigned"));
     let twice = [

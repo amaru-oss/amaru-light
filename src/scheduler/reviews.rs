@@ -30,17 +30,24 @@ fn since(svc: &Services, project: &ProjectSettings) -> Result<Option<String>> {
 
 /// To the second, as GitHub writes when a pull request was opened: one opened
 /// later in this second must not read as older.
-fn now() -> String {
+pub(super) fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// Whether `at`, a time as GitHub writes it, is before `since`. One that does
 /// not read as a time is not.
-fn before(at: &str, since: &str) -> bool {
+pub(super) fn before(at: &str, since: &str) -> bool {
     let read = |t| chrono::DateTime::parse_from_rfc3339(t).ok();
     read(at)
         .zip(read(since))
         .is_some_and(|(at, since)| at < since)
+}
+
+/// Whether one of `labels` keeps the project from claiming anything.
+pub(super) fn skipped(project: &ProjectSettings, labels: &[String]) -> bool {
+    let skip = &project.intake.skip_labels;
+    let skips = |l: &String| skip.iter().any(|s| s.eq_ignore_ascii_case(l));
+    labels.iter().any(skips)
 }
 
 /// Whether the project's settings ask for a review of `pull` as it is now.
@@ -51,14 +58,10 @@ fn asks_for_review(
     since: Option<&str>,
 ) -> bool {
     let bot = svc.settings.daemon.bot_login.as_deref();
-    let skipped = |l: &String| {
-        let skip = &project.intake.skip_labels;
-        skip.iter().any(|s| s.eq_ignore_ascii_case(l))
-    };
     pull.open
         && !pull.draft
         && !bot.is_some_and(|b| pull.author.eq_ignore_ascii_case(b))
-        && !pull.labels.iter().any(skipped)
+        && !skipped(project, &pull.labels)
         && project
             .pr_review
             .wants(&pull.labels, &pull.requested_reviewers)

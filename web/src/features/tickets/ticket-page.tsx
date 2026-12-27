@@ -18,7 +18,7 @@ import { Callout, EmptyState, ErrorState, PageHeader } from '@/components/app/pa
 import { StateBadge } from '@/components/app/state-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { relative, stamp } from '@/lib/format'
-import { awaitedMode, isHeld, restText, slotText, stateLabel } from '@/lib/tickets'
+import { awaitedMode, goalNote, isHeld, restText, slotText, stateLabel } from '@/lib/tickets'
 import { TicketRunCard } from '@/features/workflows/ticket-run-card'
 import { AdoptPanel } from './adopt-panel'
 import { DescriptionPanel } from './description'
@@ -98,7 +98,7 @@ export function TicketPage({ id }: { id: number }) {
             {t.waits_for_slot ? (
               <span className="text-label">{slotText(t.waits_for_slot)}</span>
             ) : null}
-            {t.goal === 'implement' ? null : <span className="text-label">{t.goal} only</span>}
+            {goalNote(t.goal) ? <span className="text-label">{t.goal} only</span> : null}
             <span className="text-label" title={stamp(t.updated_at)}>
               updated {relative(t.updated_at)}
             </span>

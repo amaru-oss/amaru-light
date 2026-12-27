@@ -19,7 +19,7 @@ export const TICKET_STATES = [
 ] as const
 
 export type TicketState = (typeof TICKET_STATES)[number]
-export type Goal = 'implement' | 'analyze' | 'review'
+export type Goal = 'implement' | 'analyze' | 'review' | 'backport'
 export type Origin = 'manual' | 'milestone' | 'autonomous' | 'adopted'
 export type AdoptMode = 'babysit' | 'takeover'
 export type RefKind = 'issue' | 'pull_request'
@@ -120,8 +120,13 @@ export interface ReviewData {
   goal: 'review'
 }
 
+/** A `Goal::Backport` ticket carries no extra fields. */
+export interface BackportData {
+  goal: 'backport'
+}
+
 /** The goal-specific payload, as `TicketData` in src/ticket.rs. */
-export type TicketData = ImplementationData | AnalyzeData | ReviewData
+export type TicketData = ImplementationData | AnalyzeData | ReviewData | BackportData
 
 /** A ticket with links, as `TicketView` in src/web/api.rs. */
 export interface Ticket {
@@ -304,6 +309,13 @@ export interface PrReviewSettings {
   footers: ReviewFooters
 }
 
+/** Which merged pull requests go to other branches too, as `BackportSettings`. */
+export interface BackportSettings {
+  enabled: boolean
+  /** What comes before the branch in a label, such as `backport/`. */
+  label_prefix: string
+}
+
 /** What a review ends with, by its verdict; empty adds nothing. */
 export interface ReviewFooters {
   approve: string
@@ -366,6 +378,8 @@ export interface ProjectSettings {
   pr_review?: PrReviewSettings
   /** Absent while nothing in it is set. */
   attribution?: AttributionSettings
+  /** Absent while nothing in it is set. */
+  backport?: BackportSettings
 }
 
 /** A runtime in effect; only the names of its environment variables. */

@@ -29,9 +29,10 @@ export const DEFAULT_WORKFLOW = 'default'
 const BUILT_IN: Record<Item, string> = {
   issue: DEFAULT_WORKFLOW,
   pull_request: 'builtin_review',
+  backport: 'builtin_backport',
 }
 
-export const ITEMS: readonly Item[] = ['issue', 'pull_request']
+export const ITEMS: readonly Item[] = ['issue', 'pull_request', 'backport']
 
 /** A project's assignment as the page edits it. */
 export interface Assignment {
@@ -46,7 +47,11 @@ export function toAssignment(mappings: Mapping[]): Assignment {
     mappings.find((m) => m.item === item && !m.label)?.workflow_id ?? BUILT_IN[item]
   return {
     rows: mappings.filter((m) => m.label),
-    any: { issue: any('issue'), pull_request: any('pull_request') },
+    any: {
+      issue: any('issue'),
+      pull_request: any('pull_request'),
+      backport: any('backport'),
+    },
   }
 }
 
@@ -72,15 +77,24 @@ export function moveRow<T extends Mapping>(rows: T[], index: number, by: -1 | 1)
   return rows.map((r, i) => (i === index ? b : i === other ? a : r))
 }
 
+const ANY_TEXT: Record<Item, string> = {
+  issue: 'any issue',
+  pull_request: 'any pull request',
+  backport: 'any backport',
+}
+const ITEM_TEXT: Record<Item, string> = { issue: 'issue', pull_request: 'PR', backport: 'backport' }
+
 /** What a workflow runs in a project: `label: bug`, or `any issue` for the rest of a type. */
 export function assignedTo(id: string, mappings: Mapping[]): { text: string; any: boolean }[] {
   const { rows, any } = toAssignment(mappings)
-  const anyText: Record<Item, string> = { issue: 'any issue', pull_request: 'any pull request' }
   return [
-    ...ITEMS.filter((item) => any[item] === id).map((item) => ({ text: anyText[item], any: true })),
+    ...ITEMS.filter((item) => any[item] === id).map((item) => ({
+      text: ANY_TEXT[item],
+      any: true,
+    })),
     ...rows
       .filter((r) => r.workflow_id === id)
-      .map((r) => ({ text: `${r.item === 'issue' ? 'issue' : 'PR'}: ${r.label}`, any: false })),
+      .map((r) => ({ text: `${ITEM_TEXT[r.item]}: ${r.label}`, any: false })),
   ]
 }
 
@@ -131,6 +145,7 @@ export const SYSTEM_LABEL: Record<SystemAction, string> = {
   post_analysis: 'Post analysis',
   review: 'Review pull request',
   post_review: 'Post review',
+  cherry_pick: 'Cherry-pick pull request',
 }
 
 /** What a workflow that reviews pull requests may do. */
@@ -141,6 +156,26 @@ export const reviews = (graph: Graph) =>
   graph.nodes.some(
     (n) => n.kind === 'system' && (n.action === 'review' || n.action === 'post_review'),
   )
+
+/** What a workflow that backports pull requests may do, besides its agent steps. */
+const BACKPORT_ACTIONS: readonly SystemAction[] = [
+  'cherry_pick',
+  'run_checks',
+  'self_review',
+  'publish',
+  'await_review',
+  'address_review',
+]
+
+/** Whether the workflow puts a merged pull request on another branch. */
+export const backports = (graph: Graph) =>
+  graph.nodes.some((n) => n.kind === 'system' && n.action === 'cherry_pick')
+
+/** What the workflow runs on, as the server tells it from its steps. */
+export function itemOf(graph: Graph): Item {
+  if (reviews(graph)) return 'pull_request'
+  return backports(graph) ? 'backport' : 'issue'
+}
 
 const reviewKeepsTo = (n: WorkflowNode) =>
   n.kind === 'system' ? REVIEW_ACTIONS.includes(n.action) : n.kind !== 'agent'
@@ -415,9 +450,12 @@ export function quickIssues(graph: Graph): Issue[] {
     return [{ node: null, edge: null, message: 'The workflow has no steps.' }]
   const seen = new Set<string>()
   const reviewing = reviews(graph)
+  const backporting = backports(graph)
   for (const n of graph.nodes) {
     if (reviewing && !reviewKeepsTo(n))
       node(n.id, 'A workflow that reviews pull requests cannot have this step.')
+    if (backporting && n.kind === 'system' && !BACKPORT_ACTIONS.includes(n.action))
+      node(n.id, 'A workflow that backports pull requests cannot have this step.')
     if (!ID.test(n.id)) node(n.id, 'A step id uses letters, digits, - and _.')
     else if (seen.has(n.id)) node(n.id, `Two steps have the id ${n.id}.`)
     seen.add(n.id)
@@ -488,6 +526,7 @@ export function conditionPaths(graph: Pick<Graph, 'nodes'>): string[] {
     }
     if (n.kind === 'system' && n.action === 'run_checks') paths.push(`${n.id}.passed`)
     if (n.kind === 'system' && n.action === 'await_review') paths.push(`${n.id}.result`)
+    if (n.kind === 'system' && n.action === 'cherry_pick') paths.push(`${n.id}.result`)
     if (n.kind === 'system' && n.action === 'post_review')
       paths.push(`${n.id}.verdict`, `${n.id}.round`, `${n.id}.more`)
   }

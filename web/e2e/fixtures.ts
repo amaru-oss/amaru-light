@@ -142,6 +142,7 @@ const project: Project = {
         comment: '',
       },
     },
+    backport: { enabled: true, label_prefix: 'backport/' },
   },
   access: {
     checked_at: '2026-12-01T11:40:00Z',
@@ -653,6 +654,20 @@ const workflows: Workflow[] = [
     archived: false,
     published: 1,
     item: 'pull_request',
+    draft: null,
+    created_at: at(60 * 24 * 30),
+    updated_at: at(60 * 24 * 30),
+  },
+  {
+    id: 'builtin_backport',
+    repo: '',
+    name: 'Backport',
+    description:
+      'Cherry-pick a merged pull request onto a maintenance branch, have an agent adapt it when it conflicts, and open a pull request there.',
+    builtin: true,
+    archived: false,
+    published: 1,
+    item: 'backport',
     draft: null,
     created_at: at(60 * 24 * 30),
     updated_at: at(60 * 24 * 30),
@@ -1220,7 +1235,7 @@ export type Answer = unknown | ((url: URL) => unknown)
 
 // The "Review then ship" workflow open in the designer: the run's graph as its draft.
 const workflowDetail: WorkflowDetail = {
-  workflow: workflows[3]!,
+  workflow: workflows.find((w) => w.id === 'review-then-ship')!,
   versions: [3, 4].map((version) => ({
     workflow_id: 'review-then-ship',
     version,

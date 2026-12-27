@@ -4,10 +4,7 @@
 //! checks) is challenged in the same session before the ticket stops.
 
 use super::{Job, blocked, turn::Session};
-use crate::{
-    contract::{Blocker, Report, Status},
-    ticket::Goal,
-};
+use crate::contract::{Blocker, Report, Status};
 use anyhow::Result;
 use serde_json::json;
 
@@ -152,7 +149,7 @@ impl Job<'_> {
     /// daemon can handle back to the agent, up to `MAX_CHALLENGES` times.
     /// Returns the last report and how many times it was challenged.
     pub(super) async fn settle(&mut self, mut report: Report) -> Result<(Report, u32)> {
-        if self.ticket.goal() != Goal::Implement {
+        if !self.ticket.goal().writes_code() {
             return Ok((report, 0));
         }
         let mut challenges = 0;

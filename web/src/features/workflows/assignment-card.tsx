@@ -16,17 +16,25 @@ import { useProject } from '@/features/projects/project-context'
 import { useSetMappings } from '@/lib/api/workflow-queries'
 import type { Item, Mapping, Workflow } from '@/lib/api/workflow-types'
 import type { Project } from '@/lib/api/types'
+import { noBackport } from '@/lib/project-settings'
 import { ITEMS, type Assignment, fromAssignment, moveRow, toAssignment } from '@/lib/workflows'
 import { WorkflowSelect } from './workflow-select'
 
 const TITLE: Record<Item, string> = {
   issue: 'Issues',
   pull_request: 'Pull requests to review',
+  backport: 'Pull requests to backport',
 }
 
 /** What the intake takes by itself, which the assignment does not change. */
 function intakeOf(project: Project, item: Item): string {
   if (item === 'issue') return 'The intake settings say which ones come in.'
+  if (item === 'backport') {
+    const { enabled, label_prefix } = project.settings.backport ?? noBackport
+    return enabled
+      ? `The project settings take the merged ones labelled ${label_prefix}<branch>.`
+      : 'Automatic backports are off: only those you ask Amaru for.'
+  }
   const review = project.settings.pr_review
   if (!review?.enabled) return 'Automatic review is off: only those you ask Amaru to review.'
   const by = [
@@ -192,7 +200,7 @@ function ItemSection({
   )
 }
 
-/** Which workflow runs the project's issues and pull requests to review. */
+/** Which workflow runs the project's issues, and its pull requests to review or backport. */
 export function AssignmentCard({
   workflows,
   mappings,
@@ -230,7 +238,7 @@ export function AssignmentCard({
           Which workflow runs what comes in. The first row whose label an item has decides.
         </CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-col gap-6 lg:flex-row lg:gap-8">
+      <CardContent className="grid gap-6 lg:grid-cols-2 lg:gap-8">
         <datalist id="assignment-labels">
           {[...new Set([...project.labels, ...(project.settings.pr_review?.labels ?? [])])].map(
             (l) => (

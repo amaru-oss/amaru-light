@@ -785,7 +785,7 @@ impl Job<'_> {
     /// what it owns and decides, and what Amaru does for it. Analysis and
     /// independent reviews are not the ticket's engineer, and get none.
     fn with_role(&self, prompt: &str, mode: Session) -> String {
-        if mode != Session::Ticket || self.ticket.goal() != Goal::Implement {
+        if mode != Session::Ticket || !self.ticket.goal().writes_code() {
             return prompt.to_owned();
         }
         let role = self.svc.prompts.text("role", &as_refs(&self.issue_vars()));
@@ -796,6 +796,15 @@ impl Job<'_> {
     /// another repository, for prompts.
     pub(super) fn issue_name(&self) -> String {
         self.ticket.subject().short()
+    }
+
+    /// What the ticket works on with what that is, for prompts: `issue #42`.
+    fn work_name(&self) -> String {
+        let name = self.issue_name();
+        match self.ticket.backport_to() {
+            Some(onto) => format!("the backport of pull request {name} to `{onto}`"),
+            None => format!("issue {name}"),
+        }
     }
 
     /// The other repository whose issue or pull request the ticket writes
@@ -824,8 +833,14 @@ impl Job<'_> {
 
     /// What the agent must know when the ticket's item is in another
     /// repository: that it writes the tests for it, or that it implements
-    /// it here. Empty for the project's own items.
+    /// it here. For a backport, what that is. Empty for the project's own issues.
     fn elsewhere(&self) -> String {
+        if let Some(onto) = self.ticket.backport_to() {
+            return format!(
+                "\n\n{} is a merged pull request, and your work is its backport to `{onto}`: the same change on that branch, adapted only where the branch differs. Amaru opens the pull request against `{onto}`.",
+                self.issue_name()
+            );
+        }
         let (repo, issue) = (&self.ticket.repo, self.issue_name());
         match (self.ticket.subject().external_repo(), self.tested_repo()) {
             (_, Some(from)) => format!(
@@ -853,6 +868,7 @@ impl Job<'_> {
             ("elsewhere".into(), self.elsewhere()),
             ("number".into(), t.number.to_string()),
             ("issue".into(), self.issue_name()),
+            ("work".into(), self.work_name()),
             ("latest".into(), latest),
             ("context_manifest".into(), context_manifest),
             ("conventions".into(), conventions),

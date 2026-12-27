@@ -45,7 +45,7 @@ pub(super) fn action(graph: &Graph, id: &str) -> Option<SystemAction> {
 /// or publish step that owes a check run shows the checks meanwhile.
 fn shows(action: SystemAction, state: State, rechecks: bool) -> bool {
     let checks_first = matches!(action, SystemAction::SelfReview | SystemAction::Publish);
-    action != SystemAction::Implement
+    !matches!(action, SystemAction::Implement | SystemAction::CherryPick)
         && (mirror(action) == state || (rechecks && checks_first && state == State::Checking))
 }
 
@@ -176,7 +176,8 @@ fn stopped_at<'g>(graph: &'g Graph, steps: &[StepRun]) -> Option<&'g Node> {
         | SystemAction::Analyze
         | SystemAction::PostAnalysis
         | SystemAction::Review
-        | SystemAction::PostReview => None,
+        | SystemAction::PostReview
+        | SystemAction::CherryPick => None,
         _ => graph.node(&stopped.node),
     }
 }

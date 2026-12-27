@@ -22,7 +22,7 @@ use crate::{
     workflow::{
         model::{Graph, Node, NodeKind, SystemAction},
         plan::{self, Advance, Handover, Outcome, OutcomeKind, RunStatus, Step, StepStatus},
-        records::{Intervention, Run, StepRun},
+        records::{Intervention, Item, Run, StepRun},
     },
 };
 use anyhow::{Context, Result};
@@ -60,7 +60,7 @@ enum Flow {
 const fn mirror(action: SystemAction) -> State {
     match action {
         SystemAction::Plan => State::Planning,
-        SystemAction::Implement => State::Implementing,
+        SystemAction::Implement | SystemAction::CherryPick => State::Implementing,
         SystemAction::Analyze | SystemAction::Review => State::Analyzing,
         SystemAction::RunChecks => State::Checking,
         SystemAction::SelfReview => State::SelfReview,
@@ -103,7 +103,7 @@ fn start_at(
         .with_context(|| format!("{workflow} has no published version {version}"))?
         .graph;
     let of = svc.store.get(ticket)?.context("no such ticket")?;
-    refuse_other_goal(&graph, of.goal() == Goal::Review)?;
+    refuse_other_item(&graph, Item::of(of.goal()))?;
     let picked = at(&graph);
     let first = picked.as_ref().unwrap_or(&graph.start);
     let run = svc.store.together(|| {
@@ -146,19 +146,26 @@ fn start_newest(
     Ok(started)
 }
 
-/// Refuse a workflow that reviews pull requests on any other ticket, and any
-/// other workflow on a ticket that `reviews`: it would change a branch that is
-/// not Amaru's.
-pub fn refuse_other_goal(graph: &Graph, reviews: bool) -> Result<()> {
-    match (reviews, graph.only_reviews()) {
-        (true, false) => Err(blocked(
-            "the ticket reviews a pull request, and this workflow does something else",
-        )),
-        (false, true) => Err(blocked(
-            "this workflow reviews pull requests, and the ticket is not there to review one",
-        )),
-        _ => Ok(()),
+/// Refuse a workflow that is not for what the ticket works on. One that reviews
+/// pull requests changes no code, any other would change a branch that is not
+/// Amaru's, and one that backports needs a merged pull request.
+pub fn refuse_other_item(graph: &Graph, item: Item) -> Result<()> {
+    let runs_on = Item::run_by(graph);
+    if runs_on == item {
+        return Ok(());
     }
+    Err(blocked(match (item, runs_on) {
+        (Item::PullRequest, _) => {
+            "the ticket reviews a pull request, and this workflow does something else"
+        }
+        (Item::Backport, _) => {
+            "the ticket backports a pull request, and this workflow does something else"
+        }
+        (_, Item::Backport) => {
+            "this workflow backports pull requests, and the ticket is not there to backport one"
+        }
+        _ => "this workflow reviews pull requests, and the ticket is not there to review one",
+    }))
 }
 
 /// The steps of a run as the planner sees them.
