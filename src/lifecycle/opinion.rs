@@ -44,20 +44,22 @@ impl Job<'_> {
         Ok(limited)
     }
 
-    /// Ask the CLI whether `agent` is signed in. The scheduler's last check does
-    /// not tell: it covers only the agents that projects and tickets name, by
-    /// that name, and one that they no longer name is not checked again.
+    /// Ask the CLI whether `agent` is signed in, and log why not. The
+    /// scheduler's last check does not tell: it covers only the agents that
+    /// projects and tickets name, by that name, and one that they no longer
+    /// name is not checked again.
     async fn signed_in_now(&self, agent: &str, resolved: &Resolved) -> bool {
         let found = login::readiness(&resolved.settings).await;
-        // The status command does not see that credentials were rejected.
-        let rejected = self.svc.sign_ins.rejected(&resolved.login(), &found);
-        let ready = found.ready && !rejected;
-        if !ready {
-            self.log(&format!(
-                "not asking {agent} for a second opinion: it is not signed in"
-            ));
-        }
-        ready
+        let why = if !found.ready {
+            found.detail.lines().next().unwrap_or_default()
+        } else if self.svc.sign_ins.rejected(&resolved.login(), &found) {
+            // The status command does not see it.
+            "its credentials were rejected"
+        } else {
+            return true;
+        };
+        self.log(&format!("not asking {agent} for a second opinion: {why}"));
+        false
     }
 
     fn second_opinion_prompt(&self, failure: &checks::Failure) -> String {

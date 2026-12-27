@@ -1647,6 +1647,8 @@ async fn a_signed_out_runtime_gives_no_second_opinion() {
     world.start();
     let blocked = world.wait_for(number, "BLOCKED").await;
     assert_eq!(kinds(&world), ["implement"]);
+    let skipped = "not asking second for a second opinion: Not logged in";
+    assert!(world.log().contains(skipped), "{}", world.log());
 
     std::fs::remove_file(out).unwrap();
     let path = format!("/api/tickets/{}/unblock", blocked["id"]);
