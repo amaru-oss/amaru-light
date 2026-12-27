@@ -14,6 +14,7 @@ import {
   withPhaseAgent,
   withSource,
 } from './project-settings'
+import { lines } from './setup'
 
 const base = () => ({ ...newProject('claude'), repo: 'acme/web-app' })
 
@@ -133,6 +134,11 @@ describe('project settings', () => {
     expect(settingsProblem(by(null, 'Ann <ann>'))).toMatch(/not a GitHub login/)
     expect(settingsProblem(by(null, 'ann', 'Ann'))).toMatch(/once/)
     expect(cleaned(by(' ')).attribution).toEqual(noAttribution)
+    // Pasted with a space after it.
+    expect(cleaned(by(`${personText(ann)} `)).attribution?.author).toEqual(ann)
+    // A name may hold a comma.
+    const doe = { name: 'Doe, Ann', email: 'ann@example.com' }
+    expect(lines(`octocat\n${personText(doe)}\n`).map(person)).toEqual(['octocat', doe])
     expect(changedSections(base(), by(null))).toEqual([])
     expect(changedSections(base(), by('octocat'))).toEqual(['attribution'])
   })

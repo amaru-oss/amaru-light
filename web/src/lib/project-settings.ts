@@ -217,7 +217,7 @@ export function settingsProblem(p: ProjectSettings): string | null {
 const none = (s: string | null) => (s?.trim() ? s.trim() : null)
 
 const trimmed = (who: Person): Person =>
-  typeof who === 'string' ? who.trim() : { name: who.name.trim(), email: who.email }
+  typeof who === 'string' ? person(who.trim()) : { name: who.name.trim(), email: who.email }
 
 const cleanedAttribution = (a: AttributionSettings): AttributionSettings => ({
   author: a.author === null || trimmed(a.author) === '' ? null : trimmed(a.author),
