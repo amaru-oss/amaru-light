@@ -32,11 +32,13 @@ const WANTED: &str = "A fix changes the cause, and does not skip or weaken what 
 /// The ticket for a failed build of `project`.
 pub(crate) async fn describe(svc: &Services, project: &ProjectSettings, build: Build) -> NewBuild {
     let branch = &project.base_branch;
+    let jobs = svc.forge.failed_jobs(&project.repo, build.id, JOBS).await;
+    let jobs = jobs.unwrap_or_else(|e| no_logs(project, &build, &e));
     NewBuild {
         repo: project.repo.clone(),
         run: build.id,
         title: format!("The {} workflow fails on {branch}", build.name),
-        body: read(svc, project, &build).await,
+        body: body(&build, branch, &jobs),
         build: BuildData {
             workflow: build.workflow,
             name: build.name,
@@ -49,17 +51,11 @@ pub(crate) async fn describe(svc: &Services, project: &ProjectSettings, build: B
     }
 }
 
-/// What is known of a failed build, with the logs of its failed jobs. Without
-/// them when they cannot be read: the link still leads there.
-async fn read(svc: &Services, project: &ProjectSettings, build: &Build) -> String {
-    let repo = &project.repo;
-    let jobs = svc.forge.failed_jobs(repo, build.id, JOBS).await;
-    let jobs = jobs.unwrap_or_else(|e| {
-        let name = &build.name;
-        crate::scheduler::log(&format!("{repo}: cannot read the logs of {name}: {e:#}"));
-        Vec::new()
-    });
-    body(build, &project.base_branch, &jobs)
+/// A ticket goes on without logs that cannot be read: its link still leads there.
+fn no_logs(project: &ProjectSettings, build: &Build, e: &anyhow::Error) -> Vec<FailedJob> {
+    let (repo, name) = (&project.repo, &build.name);
+    crate::scheduler::log(&format!("{repo}: cannot read the logs of {name}: {e:#}"));
+    Vec::new()
 }
 
 /// Whether the build of `ticket` passes after all, once that is known: its failed
@@ -92,13 +88,29 @@ async fn second_try(
         }
         BuildResult::Failed => {}
     }
-    ticket.body = read(svc, project, &build).await;
+    renew(svc, project, ticket, build).await?;
+    Ok(Some(false))
+}
+
+/// Give `ticket` the commit and the logs of its last failure. An error that may
+/// pass leaves it those it has: the next poll asks again.
+async fn renew(
+    svc: &Services,
+    project: &ProjectSettings,
+    ticket: &mut Ticket,
+    build: Build,
+) -> Result<()> {
+    let jobs = match svc.forge.failed_jobs(&ticket.repo, build.id, JOBS).await {
+        Err(e) if refused(&e) => no_logs(project, &build, &e),
+        read => read?,
+    };
+    ticket.body = body(&build, &project.base_branch, &jobs);
     if let Some(about) = ticket.build_mut() {
         about.moved |= about.commit != build.commit;
         about.commit = build.commit;
         about.url = build.url;
     }
-    Ok(Some(false))
+    Ok(())
 }
 
 /// The run that decides about `ticket`: the newest of its CI workflow, never one

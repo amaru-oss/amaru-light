@@ -256,6 +256,42 @@ async fn an_older_run_says_nothing_about_a_failure() {
     assert!(fake.forge.lookup(number).open, "run 9 is from before");
 }
 
+/// The run that passed may be cancelled when it runs again, or deleted.
+#[tokio::test]
+async fn a_failure_from_before_a_pass_gets_no_ticket() {
+    let (fake, scheduler) = watching().await;
+    newest(&fake, build(4, 1, BuildResult::Passed));
+    settle(&scheduler).await;
+    newest(&fake, build(3, 1, BuildResult::Failed));
+    settle(&scheduler).await;
+    assert!(tickets(&fake).is_empty());
+    newest(&fake, build(4, 2, BuildResult::Failed));
+    settle(&scheduler).await;
+    assert_eq!(tickets(&fake).len(), 1, "run 4 fails when started again");
+}
+
+#[tokio::test]
+async fn an_outage_leaves_the_ticket_its_logs() {
+    let (fake, scheduler) = watching().await;
+    fake.forge.state().failed_jobs = vec![FailedJob {
+        name: "test".into(),
+        url: "the job".into(),
+        log: "##[error]the disk is full".into(),
+    }];
+    newest(&fake, build(1, 1, BuildResult::Failed));
+    settle(&scheduler).await;
+    assert_eq!(state(&fake), State::Waiting);
+    fake.forge.state().logs_outage = Some("502 Bad Gateway");
+    newest(&fake, build(1, 2, BuildResult::Failed));
+    settle(&scheduler).await;
+    assert_eq!(state(&fake), State::Waiting);
+    assert!(tickets(&fake)[0].body.contains("the disk is full"));
+    fake.forge.state().logs_outage = None;
+    settle(&scheduler).await;
+    assert_ne!(state(&fake), State::Waiting);
+    assert!(tickets(&fake)[0].body.contains("the disk is full"));
+}
+
 /// Newer runs of other CI workflows push the ticket's own off the list.
 #[tokio::test]
 async fn a_run_off_the_list_still_decides() {
