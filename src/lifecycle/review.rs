@@ -2,9 +2,9 @@
 
 use super::{Job, Phase, ReviewEnd, Services, StepEnd, approval, blocked, turn::Session};
 use crate::{
-    db::Note,
+    db::{FollowUpStatus, Note},
     forge::{Feedback, FeedbackKind, PullRequest, Received, Target},
-    settings::ProjectSettings,
+    settings::{GuardInput, ProjectSettings},
     ticket::{Goal, Owed, ReviewDecision, ReviewRound, State, Ticket},
 };
 use anyhow::{Context, Result};
@@ -23,6 +23,9 @@ pub(super) struct Pending {
     /// What reviewers wrote in a review that asks for nothing, as an approval:
     /// nobody asks the agent to act on it.
     pub(super) notes: Vec<Feedback>,
+    /// The notes that are follow-ups of the ticket already, which nobody asks the
+    /// agent to fix, with what became of each.
+    follow_ups: Vec<(Feedback, FollowUpStatus)>,
     /// Reviews and line comments left out only because their author is not
     /// in `review.reviewers`. PR comments are not in it: on a public
     /// repository, passers-by would flood the ticket's events.
@@ -310,10 +313,11 @@ pub(super) async fn pending(
     all.extend(conflict(ticket, &project.base_branch, pr));
     all.extend(carried_over(svc, ticket, pr).await?);
     let follow_ups = svc.store.follow_ups(ticket.id)?;
-    let asked = approval::asked_to_fix(ticket, follow_ups, &mut all);
+    let known = approval::take_known(ticket, follow_ups, &mut all);
     let bot = svc.settings.daemon.bot_login.as_deref();
     let mut pending = sort(project, bot, ticket, all);
-    pending.actionable.extend(asked);
+    pending.actionable.extend(known.asked);
+    pending.follow_ups = known.others;
     pending.decision = approval::decided(&project.review.reviewers, &reviews, &pr.head_sha);
     if bot.is_none() {
         // Without `bot_login`, the daemon's own replies are only known by the
@@ -736,6 +740,7 @@ async fn handle_feedback(
         ignored,
         notices,
         decision,
+        ..
     } = pending(svc, project, &ticket, pr).await?;
     skip_notices(svc, &mut ticket, notices)?;
     report_ignored(svc, &ticket, &ignored)?;
@@ -896,7 +901,7 @@ impl Job<'_> {
             .pr_number
             .context("ticket has no pull request")?;
         let pr = self.svc.forge.pr(&self.ticket.repo, number).await?;
-        let feedback = Box::pin(self.screened_feedback(&pr)).await?;
+        let (feedback, notes) = Box::pin(self.screened_feedback(&pr)).await?;
         if feedback.is_empty() {
             self.ticket.review = None;
             // The feedback disappeared between the poll and here: clear the
@@ -905,7 +910,7 @@ impl Job<'_> {
             self.save()?;
             return Ok(StepEnd::NoFeedback);
         }
-        let prompt = self.start_round(&pr, feedback).await?;
+        let prompt = self.start_round(&pr, feedback, &notes).await?;
         let agent = self.phase_agent(Phase::Implement)?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         // Before anything else takes in more commits: it knows of these.
@@ -930,7 +935,12 @@ impl Job<'_> {
     /// counts once the agent went through it (`count_round`): a turn that
     /// failed, stalled or hit a usage limit is the same round when it runs
     /// again.
-    async fn start_round(&mut self, pr: &PullRequest, feedback: Vec<Feedback>) -> Result<String> {
+    async fn start_round(
+        &mut self,
+        pr: &PullRequest,
+        feedback: Vec<Feedback>,
+        notes: &[Feedback],
+    ) -> Result<String> {
         self.refresh().await?;
         // `refresh` may have taken in commits someone else pushed to the
         // branch: tell the agent so it works on top of them. Cleared once its
@@ -940,7 +950,7 @@ impl Job<'_> {
         self.write_review_context(&feedback).await?;
         self.acknowledge(&feedback).await?;
         self.require_round_left(&feedback)?;
-        let prompt = self.review_prompt(pr, &feedback)?;
+        let prompt = self.review_prompt(pr, &feedback, notes)?;
         self.ticket.review = Some(Box::new(ReviewRound {
             feedback,
             replies: Vec::new(),
@@ -978,17 +988,21 @@ impl Job<'_> {
         Ok(())
     }
 
-    fn review_prompt(&self, pr: &PullRequest, feedback: &[Feedback]) -> Result<String> {
+    fn review_prompt(
+        &self,
+        pr: &PullRequest,
+        feedback: &[Feedback],
+        notes: &[Feedback],
+    ) -> Result<String> {
         let base = self.base_ref()?;
+        let items = describe(feedback, &self.ticket.unanswered_feedback);
+        let notes = approval::describe_notes(feedback, notes);
         let branch = self.ticket.branch.clone().unwrap_or_default();
         let mut prompt = self.svc.prompts.render(
             "address_review",
             &[
                 ("pr_url", &pr.url),
-                (
-                    "feedback",
-                    &describe(feedback, &self.ticket.unanswered_feedback),
-                ),
+                ("feedback", &format!("{items}{notes}")),
                 ("base", &base),
                 ("branch", &branch),
             ],
@@ -1024,16 +1038,26 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// The new feedback that the guard lets through. The notes in approvals are
-    /// kept here too: this round's push may dismiss an approval that no poll saw.
-    async fn screened_feedback(&mut self, pr: &PullRequest) -> Result<Vec<Feedback>> {
+    /// The new feedback that the guard lets through, and the notes it may refer
+    /// to. The notes in approvals are kept here too: this round's push may dismiss
+    /// an approval that no poll saw.
+    async fn screened_feedback(
+        &mut self,
+        pr: &PullRequest,
+    ) -> Result<(Vec<Feedback>, Vec<Feedback>)> {
         let Pending {
             actionable: feedback,
             notes,
+            follow_ups: mut others,
             ..
         } = pending(self.svc, self.project, &self.ticket, pr).await?;
         approval::keep_notes(self.svc, &self.ticket, &notes)?;
-        self.screen_feedback(pr.number, feedback).await
+        others.extend(notes.into_iter().map(|n| (n, FollowUpStatus::Open)));
+        let feedback = self.screen_feedback(pr.number, feedback).await?;
+        let notes = approval::referred_to(&feedback, others);
+        let what = |n: &Feedback| format!("{:?} `{}` by {}", n.kind, n.id, n.author);
+        let notes = self.keep_passed(GuardInput::Review, notes, what, |n| &n.body);
+        Ok((feedback, Box::pin(notes).await?))
     }
 
     /// React to feedback that arrived after the poll, and remember it.

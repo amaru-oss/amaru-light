@@ -2633,9 +2633,44 @@ async fn a_request_for_changes_after_an_approval_gets_a_round() {
     world.answered(pr).await;
     assert_eq!(kinds(&world), ["implement", "address_review"]);
     let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
-    assert!(prompt.contains("Wait, on a line"), "{prompt}");
-    assert!(!prompt.contains("Nice"), "{prompt}");
+    // The notes of the approval only explain what is asked for.
+    let (items, notes) = prompt.split_once("Reviewers also left").expect(&prompt);
+    assert!(items.contains("Wait, on a line"), "{prompt}");
+    assert!(!items.contains("Nice"), "{prompt}");
+    assert!(notes.contains("Nice, on a line"), "{prompt}");
     world.wait_for(number, "AWAITING_REVIEW").await;
+    check_invariants(&world);
+}
+
+/// A reviewer approves, and later answers their own note with "please fix this
+/// one": the agent reads the note too, and only the reply is answered.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_reply_to_a_note_of_an_approval_gets_a_round_with_the_note() {
+    let mut world = World::new(&DEFAULT).await;
+    world.scenario(&json!({ "turns": [docs_turn()] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = ticket["pr_number"].as_u64().unwrap();
+    review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
+    shows(&world, number, "approved").await;
+    let comments = world.hub.item("me/app", pr).unwrap().pr.unwrap();
+    let on_line = comments.line_comments[0].id;
+    let reply = Comment {
+        path: Some("feature.txt".to_owned()),
+        line: Some(1),
+        in_reply_to: Some(on_line),
+        ..by("me", "Please fix this one here")
+    };
+    let reply = world.hub.add_line_comment("me/app", pr, reply).unwrap();
+    world.answered(pr).await;
+    assert_eq!(kinds(&world), ["implement", "address_review"]);
+    let prompt = world.turns()[1]["prompt"].as_str().unwrap().to_owned();
+    let thread = format!("; `line-{reply}` replies to this thread:\n  Nice, on a line");
+    assert!(prompt.contains(&thread), "{prompt}");
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    let (_, told) = follow_ups(&world, &ticket["id"]).await;
+    let open = [("Nice", "open"), ("Nice, on a line", "open")];
+    assert_eq!(told, pairs(&open));
     check_invariants(&world);
 }
 
