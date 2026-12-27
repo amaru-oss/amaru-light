@@ -54,7 +54,7 @@ fn log_start(settings: &Settings, folder: &StateFolder, address: SocketAddr) {
     let fields = [
         ("version", env!("CARGO_PKG_VERSION").into()),
         ("listen", address.to_string().into()),
-        ("stateDir", json!(folder.path())),
+        ("stateDir", folder.path().display().to_string().into()),
         ("database", json!(settings.database)),
         ("engine", json!(settings.engine)),
     ];

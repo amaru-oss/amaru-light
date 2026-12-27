@@ -151,3 +151,26 @@ async fn a_port_in_use_is_named() {
     assert!(failed.contains(&address), "{failed}");
     assert_eq!(program.code().await, Some(1));
 }
+
+/// Ctrl-C on `amaru-runtime 2>&1 | jq .` ends the reader of the log too.
+#[tokio::test]
+async fn a_log_that_nobody_reads_does_not_cut_the_stop_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::start(dir.path(), SETTINGS);
+    program.entry("started").await;
+    drop(program.log);
+    let pid = i32::try_from(program.child.id().unwrap()).unwrap();
+    kill(Pid::from_raw(pid), Signal::SIGTERM).unwrap();
+    let ended = timeout(LIMIT, program.child.wait()).await.unwrap();
+    assert_eq!(ended.unwrap().code(), Some(0));
+}
+
+#[tokio::test]
+async fn the_state_folder_can_have_any_name() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join(OsStr::from_bytes(b"not-utf8-\xff"));
+    std::fs::create_dir(&folder).unwrap();
+    let mut program = Program::start(&folder, SETTINGS);
+    program.entry("started").await;
+}

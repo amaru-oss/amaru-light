@@ -4,6 +4,7 @@
 //! whole value that may hold one, such as the settings.
 
 use serde_json::{Map, Value};
+use std::io::Write as _;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Level {
@@ -13,7 +14,9 @@ pub enum Level {
 
 /// Write one entry.
 pub fn write(level: Level, event: &str, fields: &[(&str, Value)]) {
-    eprintln!("{}", line(level, event, fields));
+    // Nowhere is left to report a log that cannot be written, and `eprintln!`
+    // would panic: a reader that is gone must not cut the drain short.
+    let _ = writeln!(std::io::stderr(), "{}", line(level, event, fields));
 }
 
 fn line(level: Level, event: &str, fields: &[(&str, Value)]) -> Value {
