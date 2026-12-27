@@ -39,6 +39,7 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(ASSIGNMENT),
     Step::References,
     Step::Sql(NOTIFICATIONS),
+    Step::Sql(ATTRIBUTION),
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -380,6 +381,9 @@ CREATE UNIQUE INDEX notifications_unresolved ON notifications (subject)
 CREATE INDEX notifications_subject ON notifications (subject, id);
 CREATE INDEX notifications_unread ON notifications (id) WHERE read_at IS NULL;
 ";
+
+/// Who a project's commits are by, as JSON.
+const ATTRIBUTION: &str = "ALTER TABLE projects ADD COLUMN attribution TEXT;";
 
 /// Bring the schema up to date.
 pub fn migrate(conn: &Connection) -> Result<()> {

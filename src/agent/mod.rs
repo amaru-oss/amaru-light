@@ -179,6 +179,22 @@ pub struct Workplace<'a> {
     pub cancel: Option<Cancel>,
     /// Environment variables the agent does not get, whoever sets them.
     pub without: Vec<String>,
+    /// Environment variables over the runtime's own.
+    pub env: BTreeMap<String, String>,
+}
+
+impl<'a> Workplace<'a> {
+    /// A turn in `cwd` with only a time limit.
+    pub const fn new(cwd: &'a Path, timeout: Duration) -> Self {
+        Self {
+            cwd,
+            timeout,
+            idle: None,
+            cancel: None,
+            without: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
 }
 
 impl Agent {
@@ -204,6 +220,7 @@ impl Agent {
         for (name, value) in given.chain(read_only.unwrap_or_default()) {
             put(&mut env, config, name, value);
         }
+        env.extend(place.env.clone());
         let spec = Spec {
             program: self.settings.command.clone(),
             args: self.driver.args(turn, &self.settings),
@@ -444,13 +461,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let agent = fake_claude(dir.path());
         let mut events = Vec::new();
-        let place = Workplace {
-            cwd: dir.path(),
-            timeout: Duration::from_secs(10),
-            idle: None,
-            cancel: None,
-            without: Vec::new(),
-        };
+        let place = Workplace::new(dir.path(), Duration::from_secs(10));
         let turn = Turn {
             prompt: "do it",
             session: Some("s-1"),
@@ -494,13 +505,7 @@ mod tests {
             mcp: Some(&servers),
             read_only: None,
         };
-        let place = Workplace {
-            cwd: dir.path(),
-            timeout: Duration::from_secs(1),
-            idle: None,
-            cancel: None,
-            without: Vec::new(),
-        };
+        let place = Workplace::new(dir.path(), Duration::from_secs(1));
         Agent::new(settings).spec(&turn, &place).0.env
     }
 
@@ -571,13 +576,7 @@ mod tests {
             mcp: Some(&set),
             read_only: None,
         };
-        let place = Workplace {
-            cwd: dir,
-            timeout: Duration::from_secs(10),
-            idle: None,
-            cancel: None,
-            without: Vec::new(),
-        };
+        let place = Workplace::new(dir, Duration::from_secs(10));
         Agent::new(settings).run(&turn, place, &mut |_| {}).await
     }
 

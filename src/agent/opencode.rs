@@ -457,13 +457,7 @@ mod tests {
             mcp: None,
             read_only: Some(&read_only),
         };
-        let place = super::super::Workplace {
-            cwd: dir.path(),
-            timeout: std::time::Duration::from_secs(1),
-            idle: None,
-            cancel: None,
-            without: Vec::new(),
-        };
+        let place = super::super::Workplace::new(dir.path(), std::time::Duration::from_secs(1));
         let (spec, _) = super::super::Agent::new(settings).spec(&turn, &place);
         assert!(!spec.args.contains(&"--auto".into()), "{:?}", spec.args);
         assert!(spec.args.ends_with(&["--agent".into(), REVIEWER.into()]));

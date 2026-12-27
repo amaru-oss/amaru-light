@@ -376,7 +376,8 @@ async fn act(kind: &str, turn: &Value, prompt: &str) -> Result<()> {
     Ok(())
 }
 
-/// Who the scenario's commands commit as, whatever Git config they find.
+/// Who the scenario's commands commit as, whatever Git config they find, unless
+/// the daemon says who.
 const IDENTITY: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "agent"),
     ("GIT_AUTHOR_EMAIL", "agent@example.com"),
@@ -390,7 +391,11 @@ async fn run_commands(turn: &Value) -> Result<()> {
     for command in commands.filter_map(Value::as_str) {
         let status = Command::new("sh")
             .args(["-c", command])
-            .envs(IDENTITY)
+            .envs(
+                IDENTITY
+                    .into_iter()
+                    .filter(|(name, _)| std::env::var_os(name).is_none()),
+            )
             .status()
             .await?;
         if !status.success() {

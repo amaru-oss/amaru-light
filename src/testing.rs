@@ -5,7 +5,7 @@ use crate::{
     changes::{Notice, Reader},
     db::Store,
     forge::{
-        CiRun, CiStatus, Feedback, Forge, ForkError, Issue, IssueComment, NewPullRequest,
+        CiRun, CiStatus, Feedback, Forge, ForkError, Identity, Issue, IssueComment, NewPullRequest,
         NewReview, NotAnIssue, Pull, PullRequest, Reaction, RefKind, Refused, Repository,
         ResolvedRef, Rights, Selector, Submitted, Target, TicketSource, Verdict, body_closes,
         pr_addresses,
@@ -800,6 +800,14 @@ impl Forge for FakeForge {
         state.connected()?;
         state.in_time("login")?;
         state.login.clone().context("no login set")
+    }
+    /// GitHub gives the account `login` the id 7; `nobody` does not exist.
+    async fn identity(&self, login: &str) -> Result<Option<Identity>> {
+        self.state().connected()?;
+        Ok((login != "nobody").then(|| Identity {
+            name: format!("The {login}"),
+            email: format!("7+{login}@users.noreply.github.com"),
+        }))
     }
     async fn find_pr(&self, _: &Target, branch: &str) -> Result<Option<PullRequest>> {
         let index = self.state().prs.iter().position(|p| p.branch == branch);

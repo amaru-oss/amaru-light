@@ -5,12 +5,14 @@
 //! through the same types (see [`Stored`]). All of them reject unknown keys,
 //! so a typo is an error instead of a silent default.
 
+mod attribution;
 mod declared;
 mod pr_review;
 mod stored;
 
 pub use amaru_forge::jira::JiraSettings;
 pub use amaru_support::process::DEFAULT_GITHUB_HOST;
+pub use attribution::{AttributionSettings, Person};
 pub use declared::{Declared, is_daemon_file};
 pub use pr_review::{PrReviewSettings, ReviewAccess, ReviewFooters, Rounds};
 pub use stored::{Policy, Sources, Stored};
@@ -1108,6 +1110,9 @@ pub struct ProjectSettings {
     /// Review the pull requests that others open on the project.
     #[serde(default, skip_serializing_if = "PrReviewSettings::is_default")]
     pub pr_review: PrReviewSettings,
+    /// Who the project's commits are by.
+    #[serde(default, skip_serializing_if = "AttributionSettings::is_default")]
+    pub attribution: Box<AttributionSettings>,
 }
 
 fn effort_is_default(effort: &EffortSettings) -> bool {
@@ -1508,6 +1513,8 @@ fn validate_project_itself(project: &ProjectSettings) -> Result<()> {
     let repo = &project.repo;
     validate_repos(project)?;
     project.pr_review.validate().with_context(|| repo.clone())?;
+    let attribution = project.attribution.validate();
+    attribution.with_context(|| repo.clone())?;
     if project.agent.is_empty() {
         bail!("{repo}: choose the project's agent");
     }

@@ -1,9 +1,9 @@
 //! GitHub through its API, as the bot. [`GitHubApi`] carries the calls.
 
 use super::{
-    CiRun, CiStatus, Feedback, FeedbackKind, Forge, ForkError, Issue, IssueComment, LineNote,
-    NewPullRequest, NewReview, NotAnIssue, OldLines, Pull, PullRequest, Reaction, RefKind,
-    Repository, ResolvedRef, Rights, Selector, Submitted, Target, TicketSource, Verdict,
+    CiRun, CiStatus, Feedback, FeedbackKind, Forge, ForkError, Identity, Issue, IssueComment,
+    LineNote, NewPullRequest, NewReview, NotAnIssue, OldLines, Pull, PullRequest, Reaction,
+    RefKind, Repository, ResolvedRef, Rights, Selector, Submitted, Target, TicketSource, Verdict,
     body_closes, body_dependencies, pr_addresses,
 };
 use crate::IssueRef;
@@ -61,6 +61,9 @@ pub struct GitHub {
     threads: Arc<Mutex<ThreadGates>>,
     /// Each is logged once, and not at every poll of the issue that names it.
     dead: Arc<Mutex<DeadReferences>>,
+    /// The accounts looked up so far, by login in lowercase: a turn that names
+    /// them in its commits then costs no call. Kept until the daemon restarts.
+    people: Arc<Mutex<HashMap<String, Identity>>>,
 }
 
 /// The dependencies that do not exist, as `(repo, issue, dependency)`.
@@ -410,6 +413,29 @@ fn check_fork(repo: &Value, fork: &str, upstream: &str) -> Result<()> {
     .into())
 }
 
+/// How commits name an account of the instance at `web`: its public name, or
+/// its login without one, and the address GitHub links to it.
+fn to_identity(user: &Value, web: &str) -> Result<Identity> {
+    let login = text(&user["login"]);
+    let id = user["id"].as_u64().context("GitHub gave no account id")?;
+    anyhow::ensure!(!login.is_empty(), "GitHub gave no login");
+    let host = web.split_once("://").map_or(web, |(_, host)| host);
+    let host = host.split(':').next().unwrap_or(host);
+    // A person writes the name: keep it to what fits in one line of a commit.
+    let mut name = text(&user["name"]);
+    name.retain(|c| !c.is_control() && !matches!(c, '<' | '>'));
+    let name = name.trim();
+    let named = name.chars().any(char::is_alphanumeric);
+    Ok(Identity {
+        name: if named {
+            name.to_owned()
+        } else {
+            login.clone()
+        },
+        email: format!("{id}+{login}@users.noreply.{host}"),
+    })
+}
+
 /// Percent-encode a path segment.
 fn encode(segment: &str) -> String {
     segment
@@ -451,6 +477,7 @@ impl GitHub {
             cache: Arc::default(),
             threads: Arc::default(),
             dead: Arc::default(),
+            people: Arc::default(),
         }
     }
 
@@ -793,6 +820,22 @@ impl Forge for GitHub {
         let login = text(&me["login"]);
         anyhow::ensure!(!login.is_empty(), "GitHub gave no login");
         Ok(login)
+    }
+
+    async fn identity(&self, login: &str) -> Result<Option<Identity>> {
+        let key = login.to_lowercase();
+        if let Some(known) = lock(&self.people).get(&key) {
+            return Ok(Some(known.clone()));
+        }
+        let request = Request::get(format!("users/{}", encode(login)));
+        let user = match self.send(request).await {
+            Ok(user) => user,
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let found = to_identity(&user, &self.web)?;
+        lock(&self.people).insert(key, found.clone());
+        Ok(Some(found))
     }
 
     async fn ensure_fork(&self, target: &Target) -> Result<()> {

@@ -63,6 +63,7 @@ workspace: {keep_blocked: 3d}
 plan: 'on'
 effort: {default: max, agents: {plan: {max: claude}}}
 pr_review: {agents: [claude]}
+attribution: {author: octocat, co_authors: [{name: Ann, email: ann@example.com}]}
 ";
 
 /// Every setting has its column: none is lost or changed on the way.

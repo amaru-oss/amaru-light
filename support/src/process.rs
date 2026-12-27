@@ -488,16 +488,22 @@ pub async fn capture(
         timeout,
         ..Spec::default()
     };
+    capture_spec(&spec).await
+}
+
+/// As [`capture`], for a process that also needs an environment or input.
+pub async fn capture_spec(spec: &Spec) -> Result<String> {
     let mut text = String::new();
-    let output = run(&spec, None, &mut |line| {
+    let output = run(spec, None, &mut |line| {
         text.push_str(line);
         text.push('\n');
     })
     .await?;
     if !output.success() {
         anyhow::bail!(
-            "{program} {} failed ({:?}): {}",
-            args.join(" "),
+            "{} {} failed ({:?}): {}",
+            spec.program,
+            spec.args.join(" "),
             output.exit,
             output.stderr.trim()
         );

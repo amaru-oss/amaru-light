@@ -118,15 +118,21 @@ impl Job<'_> {
         }
     }
 
-    /// Where a turn of this ticket runs, and what it goes without.
-    fn place<'a>(&self, cwd: &'a std::path::Path, without: Vec<String>) -> Workplace<'a> {
-        Workplace {
+    /// Where a turn of this ticket runs, what it goes without, and who its
+    /// commits are by.
+    async fn place<'a>(
+        &self,
+        cwd: &'a std::path::Path,
+        without: Vec<String>,
+    ) -> Result<Workplace<'a>> {
+        Ok(Workplace {
             cwd,
             timeout: self.timeout.unwrap_or(self.project.step_timeout.0),
             idle: Some(self.project.idle_timeout.0).filter(|d| !d.is_zero()),
             cancel: self.cancel.clone(),
             without,
-        }
+            env: self.author_env().await?,
+        })
     }
 
     /// Run one turn of the CLI. A login without usage left fails it with
@@ -179,7 +185,7 @@ impl Job<'_> {
         let without = self.withheld();
         let mcp = self.mcp_servers(agent_name, agent, session, &without)?;
         let cwd = self.worktree()?;
-        let place = self.place(&cwd, without);
+        let place = self.place(&cwd, without).await?;
         let read_only = self.read_only(&cwd);
         let how = session.map_or_else(|| "new session".to_owned(), |s| format!("session {s}"));
         self.log(&format!("{agent_name} turn started ({how})"));

@@ -2493,6 +2493,64 @@ async fn rebases_a_pull_request_that_conflicts_with_main() {
     check_invariants(&world);
 }
 
+const BY_ME: Setup = Setup {
+    project: "attribution: {author: me, co_authors: [{name: Ann, email: ann@example.com}]}\n",
+    ..DEFAULT
+};
+
+/// The agent commits docs, then rebases onto a main that conflicts.
+fn adds_docs_and_rebases() -> Value {
+    json!({ "when": "address_review", "files": { "docs.txt": "docs\n" }, "run": [
+        "git add docs.txt && git commit -qm 'Add the docs'",
+        "! git rebase upstream/main",
+        "echo both > feature.txt && git add feature.txt",
+        "GIT_EDITOR=true git rebase --continue",
+    ] })
+}
+
+/// The commits of `range` on the bot's fork: the agent's by `me` with Ann as
+/// co-author, someone else's as they pushed it, none committed by `me`.
+async fn credited(world: &World, range: &str) {
+    let fork = world.hub.repo_path("bot/app");
+    let format = "--format=%an <%ae> %s [%(trailers:key=Co-authored-by,valueonly,separator=%x2C)]";
+    let log = git(&fork, &["log", "--reverse", format, range]).await;
+    let me = "The me <210+me@users.noreply.github.localhost>";
+    let ann = "[Ann <ann@example.com>]";
+    let expected = [
+        format!("{me} simhub-agent: implement {ann}"),
+        "someone <someone@example.com> A change by someone []".to_owned(),
+        format!("{me} Add the docs {ann}"),
+    ];
+    assert_eq!(log.lines().collect::<Vec<_>>(), expected);
+    let committers = git(&fork, &["log", "--format=%cn", range]).await;
+    assert!(!committers.contains("The me"), "{committers}");
+}
+
+/// The project's commits are by `me`, with a co-author, from the first push to
+/// a rebase with a conflict; what someone else pushed to the branch stays theirs.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn commits_carry_the_projects_author_and_co_authors() {
+    let mut world = World::new(&BY_ME).await;
+    let rebase = adds_docs_and_rebases();
+    world.scenario(&json!({ "turns": [rebase] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let branch = ticket["branch"].as_str().unwrap();
+    let theirs = [("notes.txt", "notes\n")];
+    world.hub.push("bot/app", branch, &theirs).await.unwrap();
+    let files = [("feature.txt", "theirs\n")];
+    let main = world.hub.push("me/app", "main", &files).await.unwrap();
+    world.answered(pr).await;
+
+    credited(&world, &format!("{main}..{branch}")).await;
+    let lookups = world.hub.requests();
+    let lookups = lookups.iter().filter(|r| *r == "GET /users/me").count();
+    assert_eq!(lookups, 1, "asked once");
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    check_invariants(&world);
+}
+
 /// How many address_review rounds the agent has run.
 fn rounds(world: &World) -> usize {
     kinds(world)

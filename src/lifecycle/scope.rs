@@ -6,7 +6,7 @@
 //! that, Amaru takes out itself.
 
 use super::{Job, turn::Session};
-use crate::contract::Report;
+use crate::{contract::Report, worktree::NewCommit};
 use anyhow::Result;
 use serde_json::json;
 
@@ -66,10 +66,15 @@ impl Job<'_> {
     pub(super) async fn commit_leftovers(&self, message: &str) -> Result<()> {
         let worktree = self.worktree()?;
         let files = &self.ticket.scope.files;
+        let author = self.commit_author().await?;
+        let commit = NewCommit {
+            message,
+            author: author.as_ref(),
+        };
         let leftovers = self
             .svc
             .workspace
-            .commit_leftovers(&worktree, message, |f| listed(f, files))
+            .commit_leftovers(&worktree, commit, |f| listed(f, files))
             .await?;
         if !leftovers.left.is_empty() {
             self.log(&format!(
@@ -77,7 +82,7 @@ impl Job<'_> {
                 leftovers.left.join(", ")
             ));
         }
-        Ok(())
+        self.name_co_authors().await
     }
 
     /// Make sure the branch carries only the change before it is pushed.
@@ -177,9 +182,14 @@ impl Job<'_> {
                 files.join(", ")
             ));
             self.event("FILES_LEFT_OUT", &json!({ "files": files }))?;
-            let message = "Leave out files unrelated to the change";
+            let author = self.commit_author().await?;
+            let commit = NewCommit {
+                message: "Leave out files unrelated to the change",
+                author: author.as_ref(),
+            };
             let ws = &self.svc.workspace;
-            ws.leave_out(&worktree, &base, files, message).await?;
+            ws.leave_out(&worktree, &base, files, commit).await?;
+            self.name_co_authors().await?;
         }
         self.set_aside(unlisted.committed.into_iter().chain(unlisted.untracked));
         self.save()
