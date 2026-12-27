@@ -1,7 +1,8 @@
 //! The notices Amaru posts about its own work: how each begins, so that Amaru
-//! knows them again. They say what the ticket already records, and one that
-//! tells a person how to resume a ticket reads like a prompt injection. So
-//! they are neither screened nor given to an agent.
+//! knows them again. They say what the ticket already records, and may
+//! quote text the guard stopped, or, when an older version posted them, tell a
+//! person how to resume a ticket, which reads like a prompt injection. So they
+//! are neither screened nor given to an agent.
 
 use crate::IssueComment;
 

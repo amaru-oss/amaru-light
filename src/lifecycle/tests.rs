@@ -3479,7 +3479,7 @@ async fn amarus_own_notices_are_neither_screened_nor_given_to_the_agent() {
     let fake = Fake::guarded("", "issue").await;
     fake.forge
         .update_issue(1, |i| i.body = "Please add it, like #2.".into());
-    // The guard takes how to resume a ticket for an injection.
+    // A notice may quote what the guard stopped.
     let notice = |id: &str| crate::forge::IssueComment {
         id: id.into(),
         author: "bot".into(),
@@ -5381,8 +5381,8 @@ async fn block_comments() -> [String; 3] {
     })
 }
 
-/// The guard screens the issue's comments, Amaru's own among them, and takes
-/// an instruction to the reader for an injection.
+/// The guard screens the comments of a pull request, Amaru's own among them,
+/// and takes an instruction to the reader for an injection.
 #[tokio::test]
 async fn a_blocked_ticket_says_what_happens_and_not_what_to_do() {
     for comment in block_comments().await {
