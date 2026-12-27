@@ -2789,9 +2789,11 @@ async fn an_approval_of_an_adopted_pull_request_starts_no_round() {
     let turns = kinds(&world);
     review_with_a_line(&world, pr, ("me", "APPROVED"), "Nice").await;
     shows(&world, pr, "approved").await;
+    // A poll that read the pull request before the review came can miss the line
+    // comment, and the next one reads it.
+    polled_twice(&world, pr).await;
     let (_, told) = follow_ups(&world, &ticket["id"]).await;
     assert_eq!(told.len(), 2);
-    polled_twice(&world, pr).await;
     assert_eq!(kinds(&world), turns);
     check_invariants(&world);
 }
@@ -2856,6 +2858,9 @@ async fn a_bots_notice_resumes_no_blocked_ticket() {
         let hub = &world.hub;
         hub.add_comment("me/app", number, "coderabbitai[bot]", text)
     };
+    // GitHub's times are to the second: post the notice in a later one than
+    // the block, or it is ignored as older than it.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     say(marker).unwrap();
     // Longer than a few polls.
     tokio::time::sleep(Duration::from_secs(4)).await;
