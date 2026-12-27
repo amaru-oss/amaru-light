@@ -15,7 +15,8 @@ use crate::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-/// How long a notification is kept once it was read or resolved.
+/// How long a notification is kept once it was resolved, or read and not
+/// updated since.
 pub const RETENTION_DAYS: i64 = 30;
 
 /// Longest description kept, in characters: the page of the ticket has it all.

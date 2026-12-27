@@ -6,9 +6,10 @@
 //! ([`settle_written`]), so no way out of a state can leave an alert behind.
 //!
 //! What is read belongs to the daemon, not to a person: there is one API token
-//! and no user accounts, so everyone who uses the page shares it. What was read
-//! or resolved is deleted after [`notify::RETENTION_DAYS`] by the cron engine's
-//! tick, never an alert that still waits, and never the events.
+//! and no user accounts, so everyone who uses the page shares it. What was
+//! resolved, or read and not updated since, is deleted after
+//! [`notify::RETENTION_DAYS`] by the cron engine's tick, never an alert that
+//! still waits, and never the events.
 
 use super::{
     CronJob, Note, Store, decode, notices, now,
@@ -420,12 +421,14 @@ impl Store {
         self.with(|c| resolve(c, &notify::sign_in(agent)))
     }
 
-    /// Delete the notifications read or resolved before `before` (an RFC 3339
-    /// timestamp), never an alert that still waits. Returns how many.
+    /// Delete the notifications resolved before `before` (an RFC 3339
+    /// timestamp), or read and not updated since, never an alert that still
+    /// waits. Returns how many.
     pub fn prune_notifications(&self, before: &str) -> Result<usize> {
         self.with(|c| {
             Ok(c.execute(
-                "DELETE FROM notifications WHERE (read_at < ?1 OR resolved_at < ?1)
+                "DELETE FROM notifications WHERE (resolved_at < ?1
+                 OR (read_at < ?1 AND updated_at < ?1))
                  AND (severity <> 'action_required' OR resolved_at IS NOT NULL)",
                 [before],
             )?)

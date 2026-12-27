@@ -319,6 +319,43 @@ fn deletes_what_was_read_or_resolved_and_no_open_alert() {
     assert_eq!(store.events(tickets[1].id, 0).unwrap(), events);
 }
 
+/// A failure that was read long ago and still repeats is kept; one that was
+/// read and not updated since is deleted.
+#[test]
+fn keeps_a_read_failure_that_still_repeats() {
+    let (_dir, store) = store();
+    let id = job(&store);
+    run_job(&store, id, 1);
+    store.read_notifications(i64::MAX).unwrap();
+    // Read long ago: the first failure is a month old.
+    store
+        .with(|c| {
+            c.execute(
+                "UPDATE notifications SET read_at = '2000-01-01T00:00:00Z'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    // It repeated just now: updated_at is recent, read_at is old.
+    run_job(&store, id, 1);
+    let cutoff = "2020-01-01T00:00:00Z";
+    assert_eq!(store.prune_notifications(cutoff).unwrap(), 0);
+    assert_eq!(told(&store), [(Kind::CronFailed, 2, true)]);
+    // Read, and not updated since either: deleted.
+    store
+        .with(|c| {
+            c.execute(
+                "UPDATE notifications SET updated_at = '2000-01-01T00:00:00Z'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.prune_notifications(cutoff).unwrap(), 1);
+    assert_eq!(told(&store), []);
+}
+
 /// A database from before notifications: one alert for each ticket that waits
 /// now, none for what happened.
 #[test]
