@@ -265,6 +265,11 @@ impl Driver for Claude {
         super::mcp::claude(&set.launches, set.exclusive)
     }
 
+    /// Its rate limit and task notices; a new turn starts with `init`.
+    fn chats(&self) -> bool {
+        true
+    }
+
     fn parse(&self, line: &str, result: &mut TurnResult) -> Vec<AgentEvent> {
         let Some(message) = serde_json::from_str::<Value>(line).ok() else {
             return Vec::new();

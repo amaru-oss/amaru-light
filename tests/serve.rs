@@ -1055,6 +1055,23 @@ async fn a_cancelled_ticket_stops_its_agent_and_frees_the_slot() {
     check_invariants(&world);
 }
 
+/// The agent reports, and a task it left in the background keeps its CLI open:
+/// the ticket goes on, long before the time a silent agent gets.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_finished_turn_does_not_wait_for_what_the_agent_left_running() {
+    let mut world = World::new(&DEFAULT).await;
+    let feature = json!({ "feature.txt": "done\n" });
+    world.scenario(&json!({ "turns": [
+        { "when": "implement", "files": feature, "linger": 600 },
+    ] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(ticket["session_id"], "sess-1");
+    assert_eq!(kinds(&world), ["implement"], "one turn was enough");
+    check_invariants(&world);
+}
+
 /// With one worker slot taken, a blocked ticket whose label a person removes
 /// waits for the slot, and nothing asks that person again meanwhile.
 #[tokio::test]

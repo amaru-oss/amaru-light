@@ -129,6 +129,7 @@ impl Job<'_> {
             cwd,
             timeout: self.timeout.unwrap_or(self.project.step_timeout.0),
             idle: Some(self.project.idle_timeout.0).filter(|d| !d.is_zero()),
+            report: Some(contract::RESULT_FILE),
             cancel: self.cancel.clone(),
             without,
             env: self.author_env().await?,

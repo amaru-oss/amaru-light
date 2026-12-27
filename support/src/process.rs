@@ -11,14 +11,14 @@ use std::{
     process::Stdio,
     sync::{
         PoisonError, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdout, Command},
-    sync::watch,
+    sync::{Notify, watch},
 };
 
 /// Environment variables set on the web page (secrets), given to every
@@ -123,6 +123,24 @@ const STDERR_TAIL: usize = 32_000;
 /// that left the process group (with `setsid`, for example) can keep the
 /// pipes open for as long as it lives; the run must not wait for it.
 const DRAIN: Duration = Duration::from_secs(2);
+
+/// How long a process may stay after its last word ([`Line::Last`]).
+const LINGER: Duration = Duration::from_secs(10);
+
+/// What a line of a process says about how far it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// It works.
+    Progress,
+    /// It is still there, and no further: `Spec::idle` goes on counting.
+    Waiting,
+    /// It prints something that says neither. It is not silent.
+    Noise,
+    /// It is done, and only has to exit. Something it started may keep it from
+    /// that, so it is stopped after [`LINGER`] and counts as ended well. A
+    /// line that shows progress or waiting takes this back: it goes on.
+    Last,
+}
 
 /// What to run.
 #[derive(Clone, Debug, Default)]
@@ -260,6 +278,20 @@ pub fn kill_group(child: &Child) {
     }
 }
 
+/// End a process that stays open: ask its group first, so that it can stop what
+/// it started in another group, and kill what is left of the group soon after.
+async fn end_group(child: &mut Child) {
+    use nix::sys::signal::{Signal, killpg};
+    let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) else {
+        return;
+    };
+    let group = nix::unistd::Pid::from_raw(pid);
+    // The group may already be gone; there is nothing to do then.
+    let _ = killpg(group, Signal::SIGTERM);
+    let _ = tokio::time::timeout(DRAIN, child.wait()).await;
+    let _ = killpg(group, Signal::SIGKILL);
+}
+
 /// Start the process. A script that was just written can still be open for
 /// writing in a child forked meanwhile by another thread (until that child
 /// execs), and `exec` then fails with "Text file busy"; that passes, so it is
@@ -341,6 +373,58 @@ fn start_io(child: &mut Child, input: String) -> Result<IoTasks> {
     Ok((stdout, feeder, errors))
 }
 
+/// When a process last showed progress, and whether it said it is done.
+struct Pace {
+    start: Instant,
+    /// When the latest line that counts arrived, in milliseconds after `start`.
+    last: AtomicU64,
+    done: AtomicBool,
+    /// When it said so, like `last`.
+    done_at: AtomicU64,
+    said_done: Notify,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            last: AtomicU64::new(0),
+            done: AtomicBool::new(false),
+            done_at: AtomicU64::new(0),
+            said_done: Notify::new(),
+        }
+    }
+
+    fn saw(&self, line: Line) {
+        let now = millis_since(self.start);
+        if line != Line::Waiting {
+            self.last.store(now, Ordering::Relaxed);
+        }
+        if line != Line::Noise {
+            self.done.store(line == Line::Last, Ordering::Relaxed);
+        }
+        if line == Line::Last {
+            self.done_at.store(now, Ordering::Relaxed);
+            self.said_done.notify_one();
+        }
+    }
+
+    /// Resolve once the process stayed [`LINGER`] after its last word.
+    async fn lingered(&self) {
+        loop {
+            while self.done.load(Ordering::Relaxed) {
+                let since = Duration::from_millis(self.done_at.load(Ordering::Relaxed));
+                let stayed = (self.start + since).elapsed();
+                if stayed >= LINGER {
+                    return;
+                }
+                tokio::time::sleep(LINGER - stayed).await;
+            }
+            self.said_done.notified().await;
+        }
+    }
+}
+
 /// Resolve once nothing was printed for `idle`; never without a limit.
 /// `last` is when the latest line arrived, in milliseconds after `start`.
 async fn silent(idle: Option<Duration>, start: Instant, last: &AtomicU64) {
@@ -368,18 +452,18 @@ pub async fn run(
 ) -> Result<Output> {
     run_watched(spec, cancel, &mut |line| {
         on_line(line);
-        true
+        Line::Progress
     })
     .await
 }
 
-/// Like [`run`], but `on_line` tells whether a line shows progress. Only those
-/// count for `Spec::idle`: a CLI that keeps printing that it is reconnecting
-/// is still stuck.
+/// Like [`run`], but `on_line` tells what a line shows. Every line but a
+/// [`Line::Waiting`] one counts for `Spec::idle`: a CLI that keeps printing
+/// that it is reconnecting is still stuck.
 pub async fn run_watched(
     spec: &Spec,
     cancel: Option<Cancel>,
-    on_line: &mut (dyn FnMut(&str) -> bool + Send),
+    on_line: &mut (dyn FnMut(&str) -> Line + Send),
 ) -> Result<Output> {
     let mut child = spawn(spec).await?;
     let (stdout, feeder, mut errors) =
@@ -387,10 +471,9 @@ pub async fn run_watched(
     let ended = Box::pin(watch_child(&mut child, stdout, spec, cancel, on_line)).await;
     kill_group(&child);
     feeder.abort();
-    if !exited(&ended) {
-        // Reap the killed process so it does not linger as a zombie.
-        let _ = tokio::time::timeout(DRAIN, child.wait()).await;
-    }
+    // Reap a killed process so that it does not stay as a zombie; one that
+    // exited is reaped already, and this returns at once.
+    let _ = tokio::time::timeout(DRAIN, child.wait()).await;
     let stderr = match tokio::time::timeout(DRAIN, &mut errors).await {
         Ok(text) => text.unwrap_or_default(),
         Err(_) => {
@@ -411,22 +494,17 @@ fn millis_since(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Pass on stdout until the process exits, times out, falls silent or is
-/// cancelled.
+/// Pass on stdout until the process exits, times out, falls silent, stays after
+/// its last word or is cancelled.
 async fn watch_child(
     child: &mut Child,
     stdout: ChildStdout,
     spec: &Spec,
     cancel: Option<Cancel>,
-    on_line: &mut (dyn FnMut(&str) -> bool + Send),
+    on_line: &mut (dyn FnMut(&str) -> Line + Send),
 ) -> Result<Exit> {
-    let start = Instant::now();
-    let last = AtomicU64::new(0);
-    let mut seen = |line: &str| {
-        if on_line(line) {
-            last.store(millis_since(start), Ordering::Relaxed);
-        }
-    };
+    let pace = Pace::new();
+    let mut seen = |line: &str| pace.saw(on_line(line));
     let mut pumping = Box::pin(pump(stdout, spec.lossy, &mut seen));
     let mut deadline = Box::pin(tokio::time::sleep(spec.timeout));
     let mut closed = false;
@@ -438,7 +516,12 @@ async fn watch_child(
             },
             status = child.wait() => break Ok(status?.code().map_or(Exit::Signal, Exit::Code)),
             () = &mut deadline => break Ok(Exit::TimedOut),
-            () = silent(spec.idle, start, &last) => break Ok(Exit::Stalled),
+            () = silent(spec.idle, pace.start, &pace.last) => break Ok(Exit::Stalled),
+            // It said that it is done: what it left running does not count.
+            () = pace.lingered() => {
+                end_group(child).await;
+                return Ok(Exit::Code(0));
+            }
             () = cancelled(cancel.clone()) => break Ok(Exit::Cancelled),
         }
     };
@@ -694,8 +777,52 @@ mod tests {
             idle: Some(Duration::from_millis(300)),
             ..sh("while true; do echo retrying; sleep 0.05; done", 20_000)
         };
-        let out = run_watched(&retrying, None, &mut |_| false).await.unwrap();
+        let out = run_watched(&retrying, None, &mut |_| Line::Waiting)
+            .await
+            .unwrap();
         assert_eq!(out.exit, Exit::Stalled);
+    }
+
+    fn done(line: &str) -> Line {
+        match line {
+            "done" => Line::Last,
+            "noise" => Line::Noise,
+            _ => Line::Progress,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_process_that_said_it_is_done_does_not_stay() {
+        let staying = sh("echo done; while sleep 1; do echo noise; done", 50_000);
+        let started = Instant::now();
+        let out = run_watched(&staying, None, &mut done).await.unwrap();
+        assert!(out.success());
+        assert!(started.elapsed() >= LINGER);
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    /// It can stop what it started in a group of its own.
+    #[tokio::test]
+    async fn a_process_that_stays_is_asked_to_end_before_it_is_killed() {
+        let script = "trap 'echo asked >&2; exit 0' TERM; echo done; while :; do sleep 0.2; done";
+        let out = run_watched(&sh(script, 50_000), None, &mut done).await;
+        let out = out.unwrap();
+        assert!(out.success());
+        assert!(out.stderr.contains("asked"), "{}", out.stderr);
+    }
+
+    #[tokio::test]
+    async fn a_process_that_goes_on_after_its_last_word_is_let_go_on() {
+        let seconds = LINGER.as_secs() + 1;
+        let again = format!("echo done; echo more; sleep {seconds}; echo end; exit 3");
+        let mut lines = Vec::new();
+        let mut seen = |line: &str| {
+            lines.push(line.to_owned());
+            done(line)
+        };
+        let out = run_watched(&sh(&again, 50_000), None, &mut seen).await;
+        assert_eq!(out.unwrap().exit, Exit::Code(3));
+        assert_eq!(lines, ["done", "more", "end"]);
     }
 
     #[test]
