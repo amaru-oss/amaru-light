@@ -762,6 +762,104 @@ async fn stacks_on_an_unmerged_dependency() {
     assert_eq!(forge.prs[1].base, "amaru/1-add-a-feature");
 }
 
+/// Nobody's ticket has pull request 50.
+#[tokio::test]
+async fn waits_for_the_merge_of_a_pull_request_it_depends_on() {
+    let fake = Fake::new("").await;
+    fake.forge.add_external_pr(9, jira_pr(50, "alice/app"));
+    fake.forge.set_blocked_by(2, vec![50]);
+    let ticket = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(ticket.state, State::Waiting);
+    let reason = ticket.reason.unwrap();
+    assert_eq!(
+        reason,
+        "waiting for the pull request me/app#50, which this issue depends on, to be merged"
+    );
+}
+
+#[tokio::test]
+async fn stacks_only_on_a_branch_where_the_project_pushes() {
+    let fake = Fake::new("").await;
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let branch = |t: &Ticket| super::stack::stack_branch(project, t);
+    let mut parent = fake.claim(1).await;
+    parent.branch = Some("amaru/adopt-50".into());
+    assert_eq!(branch(&parent), None);
+    parent.pr_number = Some(50);
+    assert_eq!(branch(&parent).as_deref(), Some("amaru/adopt-50"));
+    // Babysat: the work is on the pull request's own branch.
+    parent.head_ref = Some("fix".into());
+    assert_eq!(branch(&parent).as_deref(), Some("fix"));
+    parent.push_to = Some("alice/app".into());
+    assert_eq!(branch(&parent), None);
+    // A takeover has the pull request it replaces until it opens its own.
+    (parent.head_ref, parent.push_to) = (None, None);
+    parent.impl_data_mut_or_err().unwrap().supersedes = Some(50);
+    assert_eq!(branch(&parent), None);
+    // Its own, onto a release branch and then onto the project's base.
+    parent.pr_number = Some(60);
+    parent.base = Some("release-1.x".into());
+    assert_eq!(branch(&parent), None);
+    parent.base = Some("main".into());
+    assert_eq!(branch(&parent), parent.branch);
+}
+
+/// Issue 1 has a ticket with a pull request that cannot be stacked on: issue 2,
+/// which depends on the issue, does not start from main without that work.
+#[tokio::test]
+async fn waits_for_a_ticket_whose_branch_cannot_be_stacked_on() {
+    let fake = Fake::new("").await;
+    fake.forge.add_external_pr(1, jira_pr(50, "alice/app"));
+    fake.forge.set_blocked_by(2, vec![1]);
+    let mut parent = fake.claim(1).await;
+    (parent.branch, parent.pr_number) = (Some("amaru/adopt-50".into()), Some(50));
+    // Babysat on its author's fork.
+    (parent.head_ref, parent.push_to) = (Some("fix".into()), Some("alice/app".into()));
+    fake.svc.store.save(&mut parent).unwrap();
+    let ticket = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(ticket.state, State::Waiting);
+    let link = |name: &str| format!("[{name}](#/tickets/{})", parent.id);
+    let expected = format!(
+        "waiting for the pull request {}, which this issue depends on, to be merged",
+        link("me/app#50")
+    );
+    assert_eq!(ticket.reason, Some(expected));
+    // Taken over: it still opens its own.
+    let mut taken = parent.clone();
+    (taken.head_ref, taken.push_to) = (None, None);
+    taken.impl_data_mut_or_err().unwrap().supersedes = Some(50);
+    fake.svc.store.save(&mut taken).unwrap();
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let reason = super::steps::waiting_for(&fake.svc, project, &[1]).await;
+    let expected = format!(
+        "waiting for {}, which this issue depends on, to have a pull request",
+        link("me/app#1")
+    );
+    assert_eq!(reason.unwrap(), Some(expected));
+}
+
+/// A backport's branch has the code of a release branch: the ticket waits for its
+/// merge, as for a pull request that no ticket has.
+#[tokio::test]
+async fn does_not_stack_on_a_backport() {
+    let fake = Fake::new("").await;
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let mut other = fake.claim(1).await;
+    other.pr_number = Some(60);
+    fake.svc.store.save(&mut other).unwrap();
+    let parent = || super::stack::parent_ticket(&fake.svc, project, 60).unwrap();
+    assert!(parent().is_some());
+    let mut backport = other.clone();
+    backport.data = crate::ticket::TicketData::Backport;
+    fake.svc.store.save(&mut backport).unwrap();
+    assert!(parent().is_none());
+    let mut build = other;
+    build.version = backport.version;
+    build.kind = crate::ticket::Kind::Build;
+    fake.svc.store.save(&mut build).unwrap();
+    assert!(parent().is_none());
+}
+
 #[tokio::test]
 async fn a_dependency_with_an_external_pr_does_not_block() {
     let fake = Fake::new("").await;

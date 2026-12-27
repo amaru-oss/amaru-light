@@ -1370,6 +1370,36 @@ async fn keeps_a_merged_branch_until_its_stacked_ticket_retargets() {
     only_the_child_is_left(&world, second).await;
 }
 
+/// Issues that depend on a pull request: on one of a ticket's the work is
+/// stacked at once, and for one of somebody else's it waits until the merge.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_issue_that_depends_on_a_pull_request() {
+    let mut world = World::new(&DEFAULT).await;
+    let second_turn = json!({ "when": "implement", "files": { "second.txt": "two\n" } });
+    let third_turn = json!({ "when": "implement", "files": { "third.txt": "three\n" } });
+    world.scenario(&json!({ "turns": [{ "when": "implement" }, second_turn, third_turn] }));
+    let (_, parent) = world.issue_to_pull_request().await;
+    let depends_on = |pull: u64| Item {
+        body: format!("Depends on #{pull}"),
+        ..issue("Add more", &["amaru"])
+    };
+    let own = depends_on(parent["pr_number"].as_u64().unwrap());
+    let stacked = world.hub.open_issue("me/app", own).unwrap();
+    let child = world.wait_for(stacked, "AWAITING_REVIEW").await;
+    assert_eq!(child["base"], parent["branch"], "{child:#}");
+
+    let theirs = alice_opens_a_pull_request(&world, None).await;
+    let waits = world.hub.open_issue("me/app", depends_on(theirs)).unwrap();
+    let waiting = world.wait_for(waits, "WAITING").await;
+    let reason = waiting["reason"].as_str().unwrap();
+    assert!(reason.contains(&format!("the pull request me/app#{theirs}")));
+    world.hub.merge("me/app", theirs).await.unwrap();
+    let ticket = world.wait_for(waits, "AWAITING_REVIEW").await;
+    assert_eq!(ticket["base"], "main", "{ticket:#}");
+    check_invariants(&world);
+}
+
 /// The parent merges and main moves on during the child's turn, in which the
 /// agent puts its branch on main by itself. The files main gained are not taken
 /// for the agent's: nobody asks about them, and none is taken out.

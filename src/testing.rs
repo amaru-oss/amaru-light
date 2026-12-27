@@ -651,6 +651,9 @@ impl FakeForge {
                 "other-user".into(),
                 state.pr_states[i].ending == Ending::Open,
             ),
+            None if state.external_prs.iter().any(|e| e.pr.number == number) => {
+                (RefKind::PullRequest, "Theirs".into(), "alice".into(), true)
+            }
             None => {
                 let issue = state.issues.iter().find(|i| i.number == number);
                 let (t, o) = issue

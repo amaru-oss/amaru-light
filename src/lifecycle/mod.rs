@@ -72,9 +72,10 @@ pub use resolve::{Resolved, default_account, login_of};
 use review::release;
 pub use review::{end_with_pull, ended_pull, finish, new_reviews, poll_review};
 pub use stack::{
-    delete_owed_integrations, drop_integration, drop_unused_integration, stack_conflict_holds,
+    delete_owed_integrations, drop_integration, drop_unused_integration, parent_ticket,
+    stack_conflict_holds,
 };
-pub use steps::waiting_for;
+pub use steps::{is_pull, waiting_for};
 
 /// Marks an issue the daemon is working on.
 pub const WORKING_LABEL: &str = "amaru:working";

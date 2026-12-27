@@ -3,25 +3,24 @@
 use super::{Intake, Scheduler, has_label, log, rank};
 use crate::{
     forge::{Issue, Selector, is_not_found},
-    lifecycle::{BLOCKED_LABEL, Services, WORKING_LABEL, try_unlabel},
+    lifecycle::{BLOCKED_LABEL, Services, WORKING_LABEL, is_pull, parent_ticket, try_unlabel},
     settings::ProjectSettings,
     ticket::{Goal, Kind, Origin, Ticket},
     workflow::records::Item,
 };
 use anyhow::Result;
 
-/// Whether `dependency` has an open pull request: either through a ticket
-/// in the store, or through an external PR on the forge.
+/// Whether `dependency` has an open pull request, through a ticket in the store
+/// or an external PR on the forge, or is one: its ticket then says what it
+/// waits for.
 async fn dependency_has_pr(
     svc: &Services,
     project: &ProjectSettings,
     dependency: u64,
 ) -> Result<bool> {
     let repo = &project.repo;
-    let parent = svc
-        .store
-        .open_ticket(repo, &project.provider().kind(), dependency)?;
-    if parent.is_some_and(|p| p.pr_number.is_some()) {
+    let parent = parent_ticket(svc, project, dependency)?;
+    if parent.is_some_and(|p| p.pr_number.is_some()) || is_pull(svc, project, dependency).await? {
         return Ok(true);
     }
     let external = svc
