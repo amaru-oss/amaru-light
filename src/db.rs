@@ -372,7 +372,7 @@ fn update_ticket_row(c: &Connection, ticket: &Ticket, data: &str) -> Result<usiz
     ) {
         Ok(changed) => Ok(changed),
         Err(rusqlite::Error::SqliteFailure(e, _))
-            if e.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+            if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
         {
             Err(anyhow!(
                 "{} already has another unfinished ticket",
@@ -561,7 +561,7 @@ impl Store {
             match inserted {
                 Ok(_) => {}
                 Err(rusqlite::Error::SqliteFailure(e, _))
-                    if e.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+                    if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
                 {
                     return Ok(false);
                 }

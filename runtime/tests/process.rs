@@ -25,9 +25,16 @@ impl Program {
     /// Start it with `settings` in a file in `folder`.
     fn start(folder: &Path, settings: &str) -> Self {
         std::fs::write(folder.join("runtime.yaml"), settings).unwrap();
+        Self::start_again(folder, "")
+    }
+
+    /// Start it with the settings that are in `folder` already, and with
+    /// PostgreSQL at `address`.
+    fn start_again(folder: &Path, address: &str) -> Self {
         // A relative path, as a person gives it.
         let mut child = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
             .args(["--config", "runtime.yaml"])
+            .env("AMARU_RUNTIME_DATABASE_URL", address)
             .current_dir(folder)
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -129,6 +136,7 @@ async fn bad_settings_stop_the_start_without_showing_a_password() {
     for (settings, reason) in [
         ("intake: true", "intake"),
         ("database: postgres://me:hush@db/amaru", "sqlite"),
+        ("database: postgres", "AMARU_RUNTIME_DATABASE_URL"),
         ("listen: 127.0.0.1", "listen"),
     ] {
         let mut program = Program::start(dir.path(), settings);
@@ -165,14 +173,94 @@ async fn a_log_that_nobody_reads_does_not_cut_the_stop_short() {
     assert_eq!(ended.unwrap().code(), Some(0));
 }
 
-/// Linux only: macOS refuses to make a folder whose name is not UTF-8.
+/// SQLite cannot open such a path. Linux only: macOS refuses to make a folder
+/// whose name is not UTF-8.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn the_state_folder_can_have_any_name() {
+async fn a_state_folder_that_is_not_utf8_is_refused_with_the_reason() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join(OsStr::from_bytes(b"not-utf8-\xff"));
     std::fs::create_dir(&folder).unwrap();
     let mut program = Program::start(&folder, SETTINGS);
-    program.entry("started").await;
+    let failed = program.entry("failed").await.to_string();
+    assert!(failed.contains("must be valid UTF-8"), "{failed}");
+    assert_eq!(program.code().await, Some(1));
+}
+
+/// The lock of the folder decides, before either opens the database.
+#[tokio::test]
+async fn two_starts_at_once_make_one_database() {
+    let dir = tempfile::tempdir().unwrap();
+    // Written once: a second write could empty the file while the first reads.
+    std::fs::write(dir.path().join("runtime.yaml"), SETTINGS).unwrap();
+    let mut both = [(); 2].map(|()| Program::start_again(dir.path(), ""));
+    let mut events = Vec::new();
+    for program in &mut both {
+        let line = timeout(LIMIT, program.log.next_line()).await.unwrap();
+        let entry: Value = serde_json::from_str(&line.unwrap().unwrap()).unwrap();
+        events.push(entry["event"].as_str().unwrap().to_owned());
+    }
+    events.sort();
+    assert_eq!(events, ["failed", "started"]);
+    drop(both);
+}
+
+#[tokio::test]
+async fn the_database_stays_for_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let mut program = Program::start(dir.path(), SETTINGS);
+        let started = program.entry("started").await;
+        assert_eq!(started["database"], "sqlite");
+        assert_eq!(started["schemaVersion"], 1);
+        program.signal(Signal::SIGTERM);
+        assert_eq!(program.code().await, Some(0));
+        assert!(dir.path().join("state/runtime.db").exists());
+        // Closed in order: nothing is left in the log of SQLite.
+        assert!(!dir.path().join("state/runtime.db-wal").exists());
+    }
+}
+
+/// While another program holds the database, the start waits for it. A signal
+/// ends that wait.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_the_database() {
+    use sqlx::{Connection, Executor, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let file = SqliteConnectOptions::new()
+        .filename(state.join("runtime.db"))
+        .create_if_missing(true);
+    let mut other = SqliteConnection::connect_with(&file).await.unwrap();
+    other.execute("BEGIN EXCLUSIVE").await.unwrap();
+
+    let mut program = Program::start(dir.path(), SETTINGS);
+    // It listens for signals before it takes the lock of the folder.
+    timeout(LIMIT, async {
+        while !state.join("lock").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    program.signal(Signal::SIGTERM);
+    // Not `failed`, which comes when the wait for the database is over.
+    program.entry("stopping").await;
+    program.entry("stopped").await;
+    assert_eq!(program.code().await, Some(0));
+}
+
+#[tokio::test]
+async fn a_database_that_does_not_open_is_named_without_its_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = "state_dir: state\nlisten: 127.0.0.1:0\ndatabase: postgres\n";
+    std::fs::write(dir.path().join("runtime.yaml"), settings).unwrap();
+    // Nothing listens on this port.
+    let mut program = Program::start_again(dir.path(), "postgres://me:hush@127.0.0.1:1/x");
+    let failed = program.entry("failed").await.to_string();
+    assert!(failed.contains("PostgreSQL at 127.0.0.1"), "{failed}");
+    assert!(!failed.contains("hush"), "{failed}");
+    assert_eq!(program.code().await, Some(1));
 }

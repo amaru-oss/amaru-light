@@ -1,0 +1,121 @@
+//! The database of Runtime: SQLite in the state folder, or PostgreSQL.
+//!
+//! Each has its own migrations in `runtime/migrations`, compiled into the
+//! program. An applied migration never changes: a correction is a new one.
+
+use super::{StateFolder, StoreError};
+use crate::settings::DatabaseAddress;
+use sqlx::{
+    Pool, Postgres, Sqlite,
+    migrate::Migrator,
+    postgres::{PgConnectOptions, PgPoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+};
+use std::{fs::OpenOptions, io, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
+
+#[cfg(test)]
+mod tests;
+
+static SQLITE: Migrator = sqlx::migrate!("migrations/sqlite");
+static POSTGRES: Migrator = sqlx::migrate!("migrations/postgres");
+
+/// The database file in the state folder.
+const FILE: &str = "runtime.db";
+/// How long to wait for a lock or a connection.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The database, with its schema up to date.
+#[derive(Clone, Debug)]
+pub enum Database {
+    Sqlite {
+        /// One connection, as SQLite has one writer at a time: writers wait
+        /// here, not for a lock.
+        write: Pool<Sqlite>,
+        read: Pool<Sqlite>,
+    },
+    Postgres(Pool<Postgres>),
+}
+
+impl Database {
+    /// Open the SQLite database in `folder`, and make it when it is not
+    /// there. The lock that `folder` holds is what lets one process migrate
+    /// it: SQLx takes no lock of its own for SQLite.
+    pub async fn sqlite(folder: &StateFolder) -> Result<Self, StoreError> {
+        Self::sqlite_with(&folder.path().join(FILE), &SQLITE).await
+    }
+
+    async fn sqlite_with(file: &Path, migrations: &Migrator) -> Result<Self, StoreError> {
+        make_private(file).map_err(sqlx::Error::Io)?;
+        let options = SqliteConnectOptions::new()
+            .filename(file)
+            .journal_mode(SqliteJournalMode::Wal)
+            // A change is on the disk before its effect starts, also when
+            // the power goes.
+            .synchronous(SqliteSynchronous::Full)
+            .foreign_keys(true)
+            .busy_timeout(PATIENCE);
+        let write = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await?;
+        let migrated = migrations.run(&write).await;
+        migrated.map_err(|e| StoreError::migrating(e, latest(migrations)))?;
+        let read = SqlitePoolOptions::new().connect_lazy_with(options.read_only(true));
+        Ok(Self::Sqlite { write, read })
+    }
+
+    /// Open the PostgreSQL database at `address`, which has to exist. An
+    /// advisory lock lets one process at a time migrate it.
+    pub async fn postgres(address: &DatabaseAddress) -> Result<Self, StoreError> {
+        Box::pin(Self::postgres_with(address.options(), &POSTGRES)).await
+    }
+
+    async fn postgres_with(
+        options: &PgConnectOptions,
+        migrations: &Migrator,
+    ) -> Result<Self, StoreError> {
+        let pool = PgPoolOptions::new().acquire_timeout(PATIENCE);
+        let pool = Box::pin(pool.connect_with(options.clone())).await?;
+        let migrated = migrations.run(&pool).await;
+        migrated.map_err(|e| StoreError::migrating(e, latest(migrations)))?;
+        Ok(Self::Postgres(pool))
+    }
+
+    /// The number of the last migration that was applied.
+    pub async fn schema_version(&self) -> Result<i64, StoreError> {
+        const LAST: &str = "SELECT coalesce(max(version), 0) FROM _sqlx_migrations";
+        let version = match self {
+            Self::Sqlite { read, .. } => sqlx::query_scalar(LAST).fetch_one(read).await,
+            Self::Postgres(pool) => sqlx::query_scalar(LAST).fetch_one(pool).await,
+        };
+        Ok(version?)
+    }
+
+    /// Close every connection. SQLite then folds its log into the file.
+    pub async fn close(&self) {
+        match self {
+            Self::Sqlite { write, read } => {
+                // The writer last: only it can fold the log.
+                read.close().await;
+                write.close().await;
+            }
+            Self::Postgres(pool) => pool.close().await,
+        }
+    }
+}
+
+/// Make `file` for its owner only, when it is not there. SQLite gives the
+/// files next to it the same rights.
+fn make_private(file: &Path) -> io::Result<()> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(file)
+        .map(drop)
+}
+
+fn latest(migrations: &Migrator) -> i64 {
+    migrations.iter().map(|m| m.version).max().unwrap_or(0)
+}

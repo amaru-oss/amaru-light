@@ -8,8 +8,8 @@ use crate::{
     api::{self, HealthSource},
     domain::{Health, Phase},
     scheduler::Tasks,
-    settings::Settings,
-    store::StateFolder,
+    settings::{Database as Chosen, Settings},
+    store::{Database, StateFolder},
 };
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -30,6 +30,42 @@ pub async fn run(settings: &Settings) -> Result<()> {
     let mut signals = StopSignals::listen()?;
     // Held until everything below has ended.
     let folder = StateFolder::open(&settings.state_dir)?;
+    // Before anything can ask for work: a schema this program does not know
+    // ends the start. A stop does not wait for it: giving up is safe, as each
+    // migration runs in a transaction.
+    let database = tokio::select! {
+        opened = open(settings, &folder) => opened?,
+        signal = signals.next() => {
+            log::write(Level::Info, "stopping", &[("signal", signal.into())]);
+            log::write(Level::Info, "stopped", &[]);
+            return Ok(());
+        }
+    };
+    let result = serve_until_stopped(settings, &folder, &database, signals).await;
+    database.close().await;
+    result?;
+    log::write(Level::Info, "stopped", &[]);
+    Ok(())
+}
+
+/// Open the database, and say which one when that fails.
+async fn open(settings: &Settings, folder: &StateFolder) -> Result<Database> {
+    match &settings.database {
+        Chosen::Sqlite => Database::sqlite(folder)
+            .await
+            .with_context(|| format!("cannot open the database in {}", folder.path().display())),
+        Chosen::Postgres(address) => Box::pin(Database::postgres(address))
+            .await
+            .with_context(|| format!("cannot open the database, {address:?}")),
+    }
+}
+
+async fn serve_until_stopped(
+    settings: &Settings,
+    folder: &StateFolder,
+    database: &Database,
+    mut signals: StopSignals,
+) -> Result<()> {
     let phase = watch::Sender::new(Phase::Starting);
     let mut tasks = Tasks::default();
     let listener = TcpListener::bind(settings.listen)
@@ -38,24 +74,27 @@ pub async fn run(settings: &Settings) -> Result<()> {
     let address = listener.local_addr()?;
     tasks.start(serve(listener, phase.subscribe()));
     phase.send_replace(Phase::Ok);
-    log_start(settings, &folder, address);
+    log_start(settings, folder, address, database.schema_version().await?);
     let signal = tokio::select! {
         signal = signals.next() => signal,
         error = tasks.failed() => return Err(error),
     };
     log::write(Level::Info, "stopping", &[("signal", signal.into())]);
     phase.send_replace(Phase::Stopping);
-    tasks.drain(DRAIN_LIMIT).await?;
-    log::write(Level::Info, "stopped", &[]);
-    Ok(())
+    tasks.drain(DRAIN_LIMIT).await
 }
 
-fn log_start(settings: &Settings, folder: &StateFolder, address: SocketAddr) {
+fn log_start(settings: &Settings, folder: &StateFolder, address: SocketAddr, schema: i64) {
+    let database = match settings.database {
+        Chosen::Sqlite => "sqlite",
+        Chosen::Postgres(_) => "postgres",
+    };
     let fields = [
         ("version", env!("CARGO_PKG_VERSION").into()),
         ("listen", address.to_string().into()),
         ("stateDir", folder.path().display().to_string().into()),
-        ("database", json!(settings.database)),
+        ("database", database.into()),
+        ("schemaVersion", schema.into()),
         ("engine", json!(settings.engine)),
     ];
     log::write(Level::Info, "started", &fields);

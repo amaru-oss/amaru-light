@@ -10,7 +10,8 @@
 # Address and port of the API. Only this machine can connect to the default.
 #listen: 127.0.0.1:8775
 
-# Where the records are kept: `sqlite`, a file in the state folder.
+# Where the records are kept: `sqlite`, a file in the state folder, or
+# `postgres`, a database at the address in AMARU_RUNTIME_DATABASE_URL.
 #database: sqlite
 
 # The container engine: `podman`, `docker`, or `auto` for the first of the two

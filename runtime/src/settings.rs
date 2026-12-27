@@ -1,10 +1,11 @@
 //! The settings file: only what is needed to start. Everything else will be
 //! a record in the store.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use sqlx::postgres::PgConnectOptions;
 use std::{
-    env,
+    env, fmt,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf, absolute},
 };
@@ -19,26 +20,75 @@ const PORT: u16 = 8775;
 struct SettingsFile {
     state_dir: Option<PathBuf>,
     listen: Option<SocketAddr>,
-    database: Database,
+    database: DatabaseKind,
     engine: Engine,
 }
 
+/// The environment variable with the address of the PostgreSQL database. It is
+/// not in the file, as it can hold a password.
+pub const DATABASE_URL_ENV: &str = "AMARU_RUNTIME_DATABASE_URL";
+
 /// Where the records are kept.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug)]
 pub enum Database {
     /// A file in the state folder.
-    #[default]
     Sqlite,
+    Postgres(DatabaseAddress),
 }
 
-impl<'de> Deserialize<'de> for Database {
+/// Where a PostgreSQL database is, and how to sign in there.
+#[derive(Clone)]
+pub struct DatabaseAddress(Box<PgConnectOptions>);
+
+impl DatabaseAddress {
+    pub fn options(&self) -> &PgConnectOptions {
+        &self.0
+    }
+}
+
+impl fmt::Debug for DatabaseAddress {
+    /// Without the password.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PostgreSQL at {}", self.0.get_host())
+    }
+}
+
+/// The setting `database`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DatabaseKind {
+    #[default]
+    Sqlite,
+    Postgres,
+}
+
+impl DatabaseKind {
+    /// The database, at `url` when it is PostgreSQL.
+    fn at(self, url: Option<String>) -> Result<Database> {
+        match (self, url) {
+            (Self::Sqlite, _) => Ok(Database::Sqlite),
+            (Self::Postgres, None) => {
+                bail!("database is `postgres`: set {DATABASE_URL_ENV} to its address")
+            }
+            (Self::Postgres, Some(url)) => match url.parse::<PgConnectOptions>() {
+                Ok(options) => Ok(Database::Postgres(DatabaseAddress(Box::new(options)))),
+                // Without the reason, which can repeat a part of the address.
+                Err(_) => bail!("{DATABASE_URL_ENV} is not like postgres://user@host/name"),
+            },
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DatabaseKind {
     /// By hand, as the usual error repeats the value: the address of a
     /// database can hold its password.
     fn deserialize<D: Deserializer<'de>>(value: D) -> Result<Self, D::Error> {
         match serde_yaml::Value::deserialize(value)?.as_str() {
             Some("sqlite") => Ok(Self::Sqlite),
-            _ => Err(D::Error::custom("database can only be `sqlite` for now")),
+            Some("postgres") => Ok(Self::Postgres),
+            _ => Err(D::Error::custom(format!(
+                "database is `sqlite` or `postgres`; the address of PostgreSQL goes in \
+                 {DATABASE_URL_ENV}"
+            ))),
         }
     }
 }
@@ -55,7 +105,7 @@ pub enum Engine {
 }
 
 /// The settings, with the defaults filled in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Settings {
     /// Always absolute.
     pub state_dir: PathBuf,
@@ -90,7 +140,9 @@ impl Settings {
             listen: file
                 .listen
                 .unwrap_or_else(|| (Ipv4Addr::LOCALHOST, PORT).into()),
-            database: file.database,
+            database: file.database.at(env::var(DATABASE_URL_ENV)
+                .ok()
+                .filter(|url| !url.is_empty()))?,
             engine: file.engine,
         })
     }
@@ -130,7 +182,8 @@ mod tests {
         let file = parse(&settings.join("\n")).unwrap();
         let read = Settings::from_file(file, Path::new("/")).unwrap();
         assert_eq!(read.listen, SocketAddr::from((Ipv4Addr::LOCALHOST, PORT)));
-        assert_eq!((read.database, read.engine), Default::default());
+        assert!(matches!(read.database, Database::Sqlite));
+        assert_eq!(read.engine, Engine::default());
     }
 
     #[test]
@@ -146,6 +199,17 @@ mod tests {
         let error = parse("database: postgres://me:hush@db/amaru").unwrap_err();
         assert!(!format!("{error:#} {error:?}").contains("hush"), "{error}");
         assert!(error.to_string().contains("sqlite"), "{error}");
+    }
+
+    #[test]
+    fn postgres_needs_an_address_and_never_shows_its_password() {
+        let kind = parse("database: postgres").unwrap().database;
+        let missing = kind.at(None).unwrap_err().to_string();
+        assert!(missing.contains(DATABASE_URL_ENV), "{missing}");
+        let bad = kind.at(Some("postgres://me:hush@db:port/x".into()));
+        assert!(!format!("{:?}", bad.unwrap_err()).contains("hush"));
+        let good = kind.at(Some("postgres://me:hush@db/x".into())).unwrap();
+        assert_eq!(format!("{good:?}"), "Postgres(PostgreSQL at db)");
     }
 
     #[test]
