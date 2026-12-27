@@ -286,10 +286,16 @@ impl Job<'_> {
         self.ticket.guard_rejected = Some(rejection.fingerprint);
         self.ticket.guard_held = Some(Box::new(item));
         self.save()?;
+        // A tracker whose comments nobody reads must not be told to use them.
+        let comment = match self.project.provider().reads_answers() {
+            true => {
+                " A comment here adds directions, and the ticket then waits for this decision again."
+            }
+            false => "",
+        };
         Ok(blocked(format!(
             "{}. Its text is on the ticket's page. Once unblocked, the ticket gives it to the \
-             agent. A comment here adds directions, and the ticket then waits for this \
-             decision again",
+             agent.{comment}",
             rejection.reason
         )))
     }
