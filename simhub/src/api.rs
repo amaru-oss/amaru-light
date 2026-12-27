@@ -440,6 +440,7 @@ async fn commits(hub: &Hub, req: &Req, repo: &str, number: u64) -> Result<Answer
     let since = if pr.merged {
         format!("{}^1", pr.merge_commit)
     } else {
+        let _refs = hub.refs.lock().await;
         git::fetch_head(&base, &hub.path(&pr.head_repo), &pr.head_ref, number).await?;
         format!("refs/heads/{}", pr.base)
     };
@@ -833,7 +834,7 @@ async fn dismiss_stale(hub: &Hub, repo: &str, number: u64) -> Result<()> {
 
 /// A pull request as the pulls API shows it, with its head and
 /// mergeability read from Git.
-async fn pull(hub: &Hub, repo: &str, number: u64) -> Result<Option<Value>> {
+pub async fn pull(hub: &Hub, repo: &str, number: u64) -> Result<Option<Value>> {
     let found = {
         let state = hub.lock();
         state
@@ -859,12 +860,19 @@ async fn pull(hub: &Hub, repo: &str, number: u64) -> Result<Option<Value>> {
     }
     let mut mergeable = None;
     if item.open && !sha.is_empty() {
-        let base = hub.path(&repo.full_name);
-        let fetched = git::fetch_head(&base, &head, &pr.head_ref, number).await?;
-        let base_ref = format!("refs/heads/{}", pr.base);
-        mergeable = Some(git::merge_tree(&base, &base_ref, &fetched).await?.is_some());
+        mergeable = Some(Box::pin(merges(hub, &repo.full_name, &pr, number)).await?);
     }
     Ok(Some(model::pr_json(&repo, &item, &sha, mergeable)))
+}
+
+/// Whether the head of `pr`, fetched into `repo`, merges without a conflict.
+async fn merges(hub: &Hub, repo: &str, pr: &Pr, number: u64) -> Result<bool> {
+    let base = hub.path(repo);
+    let head = hub.path(&pr.head_repo);
+    let _refs = hub.refs.lock().await;
+    let fetched = git::fetch_head(&base, &head, &pr.head_ref, number).await?;
+    let base_ref = format!("refs/heads/{}", pr.base);
+    Ok(git::merge_tree(&base, &base_ref, &fetched).await?.is_some())
 }
 
 /// A branch's reference, as `GET /repos/{repo}/git/ref/heads/{branch}`, or 404
@@ -894,11 +902,13 @@ async fn delete_branch(hub: &Hub, req: &Req, repo: &str, branch: &str) -> Result
         ));
     }
     let path = hub.path(repo);
+    let refs = hub.refs.lock().await;
     if git::head_sha(&path, branch).await?.is_empty() {
         return Ok(invalid("Reference does not exist"));
     }
     let name = format!("refs/heads/{branch}");
     git::git(&path, &["update-ref", "-d", &name]).await?;
+    drop(refs);
     // Like GitHub, the open pull requests based on a deleted branch close.
     let mut state = hub.lock();
     if let Some(r) = state.repo_mut(repo) {
@@ -1563,9 +1573,11 @@ pub async fn merge(hub: &Hub, repo: &str, number: u64) -> Result<()> {
     anyhow::ensure!(item.open, "pull request #{number} is closed");
     let base = hub.path(repo);
     let head_repo = hub.path(&pr.head_repo);
+    let refs = hub.refs.lock().await;
     let head = git::fetch_head(&base, &head_repo, &pr.head_ref, number).await?;
     let message = format!("Merge pull request #{number}");
     let commit = git::merge(&base, &pr.base, &head, &message).await?;
+    drop(refs);
     let mut state = hub.lock();
     close_issues(&mut state, repo, &item.body);
     let r = state.repo_mut(repo).context("no such repository")?;
