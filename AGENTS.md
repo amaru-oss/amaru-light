@@ -104,8 +104,9 @@ cd web && npm run format      # fix web formatting (Prettier)
   `CODEX_HOME` first so the tests cannot touch the session's agent settings.
 - A ticket's `number` is not always a GitHub issue number. In Jira
   projects it is the number part of the key, in `tickets_from` projects it
-  is an issue in another repository, and in a ticket that adopted a pull
-  request it is the pull request (an issue ticket that took over an
+  is an issue in another repository, in a ticket about a failed build it is
+  the CI run (`Ticket::item()` is the issue that reports it, if there is
+  one), and in a ticket that adopted a pull request it is the pull request (an issue ticket that took over an
   existing pull request keeps the issue's number). `Ticket::kind` says
   which, and `Ticket::subject()` names and links it: ask them instead of
   `key`, `project.jira` or `tickets_from` (`Origin::Adopted` only says the
@@ -128,8 +129,9 @@ cd web && npm run format      # fix web formatting (Prettier)
   failure with `forge::is_not_found`, not by searching the error's text.
 - A change to the lifecycle must work on every path that reaches the same
   code. Check each of these and say in the pull request which ones apply:
-  - the built-in workflows (Default, Adopt, Analysis, Review, Backport) and a workflow
-    of the project's own (`src/lifecycle/graph/`);
+  - the built-in workflows (Default, Adopt, Analysis, Review, Backport, and
+    the three for failed builds) and a workflow of the project's own
+    (`src/lifecycle/graph/`);
   - Jira, `tickets_from` and adopted tickets, not only GitHub issues;
   - tickets in a terminal state (`State::is_terminal`): DONE
     normally means the pull request merged, so never push to its branch

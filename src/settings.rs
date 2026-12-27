@@ -453,7 +453,8 @@ impl Default for DaemonSettings {
 #[serde(rename_all = "snake_case")]
 pub enum GuardInput {
     /// The issue title, body and comments, and the issues it references; for
-    /// Jira, the description and comments.
+    /// Jira, the description and comments; for a failed build of the base
+    /// branch, the logs of its failed jobs.
     Issue,
     /// Each review, review comment and failed CI check of the pull request,
     /// the title of a pull request that was adopted, and the message of a
@@ -718,6 +719,12 @@ pub struct IntakeSettings {
     /// unless the project assigns the label to another workflow.
     #[serde(default)]
     pub analyze_label: Option<String>,
+    /// Watch the builds of the base branch: one that fails gets a ticket, and
+    /// the workflow the project assigns to broken builds (the built-in Fix build
+    /// by default) decides on its second try, its issue and its fix. Only for a
+    /// project that works on its own repository's issues.
+    #[serde(default)]
+    pub broken_builds: bool,
 }
 
 impl Default for IntakeSettings {
@@ -728,6 +735,7 @@ impl Default for IntakeSettings {
             skip_labels: default_skip_labels(),
             priority_labels: Vec::new(),
             analyze_label: None,
+            broken_builds: false,
         }
     }
 }
@@ -1335,6 +1343,11 @@ fn validate_repos(project: &ProjectSettings) -> Result<()> {
     }
     if project.tickets_from.is_none() && project.tickets_work != TicketsWork::default() {
         bail!("{repo}: tickets_work needs tickets_from");
+    }
+    if project.intake.broken_builds && project.provider().elsewhere().is_some() {
+        bail!(
+            "{repo}: intake.broken_builds reports builds as issues of the project's repository, so it does not go with jira or tickets_from"
+        );
     }
     Ok(())
 }
@@ -1972,6 +1985,25 @@ mod tests {
         assert!(load(DAEMON, own).is_err());
         assert!(load(DAEMON, &format!("{tests}tickets_work: review\n")).is_err());
         assert!(load(DAEMON, &tests.replace("org/lib\n", "org/lib-tests\n")).is_err());
+    }
+
+    #[test]
+    fn watches_the_builds_only_of_a_project_with_its_own_issues() {
+        let own = "repo: me/app\nagent: claude\nintake: {labels: [a], broken_builds: true}\n";
+        assert!(load(DAEMON, own).unwrap().projects[0].intake.broken_builds);
+        let quiet = own.replace(", broken_builds: true", "");
+        assert!(
+            !load(DAEMON, &quiet).unwrap().projects[0]
+                .intake
+                .broken_builds
+        );
+        for elsewhere in [
+            "tickets_from: org/lib\n",
+            "jira: {url: 'https://jira.example.org/', project: APP}\n",
+        ] {
+            let error = load(DAEMON, &format!("{own}{elsewhere}")).unwrap_err();
+            assert!(format!("{error:#}").contains("intake.broken_builds"));
+        }
     }
 
     /// Each project asks the provider of the tracker its settings name.

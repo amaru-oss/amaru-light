@@ -91,7 +91,9 @@ const KINDS: &[(&str, &str)] = &[
     ("You are analyzing issue", "analyze"),
     ("You are writing tests", "tests"),
     ("Continue your work on issue", "continue"),
+    ("Continue your work on failed CI run", "continue"),
     ("You are working on issue", "implement"),
+    ("You are working on failed CI run", "implement"),
     ("project check", "fix_checks"),
     // Before "Rebase": a conflict in the feedback asks for a rebase too.
     ("received this feedback", "address_review"),

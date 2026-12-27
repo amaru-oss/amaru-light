@@ -1166,6 +1166,85 @@ async fn reads_a_ci_run_and_starts_its_failed_jobs_again() {
     );
 }
 
+/// A `gh` with builds of `main`: the newest push run of workflow 1 was
+/// cancelled, and its nightly is newer than its last push.
+const BUILDS: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/calls.log"
+case "$*" in *jobs/3/logs) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;; esac
+body=$(case "$*" in
+  (*event=push*) echo '{"workflow_runs":[
+    {"id":14,"workflow_id":1,"name":"CI","status":"completed","conclusion":"cancelled","run_attempt":1},
+    {"id":11,"workflow_id":1,"name":"CI","status":"completed","conclusion":"success","run_attempt":1},
+    {"id":13,"workflow_id":2,"name":"Image","status":"in_progress","conclusion":null,"run_attempt":1}]}' ;;
+  (*event=schedule*) echo '{"workflow_runs":[{"id":12,"workflow_id":1,"name":"CI","status":"completed",
+    "conclusion":"failure","run_attempt":2,"head_sha":"abc","html_url":"u","created_at":"2026-01-01T00:00:00Z"}]}' ;;
+  (*event=*) echo '{"workflow_runs":[]}' ;;
+  (*runs/12/jobs*) echo '{"jobs":[{"id":1,"name":"lint","conclusion":"success"},
+    {"id":2,"name":"test","conclusion":"failure","html_url":"j2"},
+    {"id":3,"name":"old","conclusion":"failure","html_url":"j3"},
+    {"id":4,"name":"more","conclusion":"failure","html_url":"j4"}]}' ;;
+  (*jobs/2/logs) printf '{not json\nerror: x' ;;
+  (user | *" user") echo '{"login":"bot"}' ;;
+  (*creator=bot*) echo '[{"number":5,"title":"It fails","state":"open","pull_request":{}},
+    {"number":6,"title":"It fails","state":"open"}]' ;;
+  (*"-X POST repos/me/app/issues"*) echo '{"number":9}' ;;
+  (*) echo '{}' ;;
+esac)
+case "$*" in
+  *--include*) printf 'HTTP/2.0 200 OK\r\nETag: "etag"\r\n\r\n%s\n' "$body" ;;
+  *) printf '%s\n' "$body" ;;
+esac
+"#;
+
+#[tokio::test]
+async fn finds_the_newest_build_of_each_workflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = scripted(dir.path(), BUILDS);
+    let builds = github.builds("me/app", "main").await.unwrap();
+    let found: Vec<_> = builds
+        .iter()
+        .map(|b| (b.id, b.workflow, b.result))
+        .collect();
+    let expected = [(13, 2, BuildResult::Open), (12, 1, BuildResult::Failed)];
+    assert_eq!(found, expected, "a cancelled run says nothing");
+    assert_eq!(builds[1].run.attempt, 2);
+    let calls = calls(dir.path());
+    assert_eq!(calls.lines().count(), 3);
+    assert!(calls.lines().all(|c| c.contains("branch=main")), "{calls}");
+}
+
+#[tokio::test]
+async fn reads_the_logs_of_failed_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = scripted(dir.path(), BUILDS);
+    let jobs = github.failed_jobs("me/app", 12, 2).await.unwrap();
+    let job = |name: &str, url: &str, log: &str| FailedJob {
+        name: name.into(),
+        url: url.into(),
+        log: log.into(),
+    };
+    let expected = [
+        job("test", "j2", "{not json\nerror: x\n"),
+        job("old", "j3", ""),
+    ];
+    assert_eq!(jobs, expected, "a log that is gone is empty");
+}
+
+#[tokio::test]
+async fn opens_an_issue_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = scripted(dir.path(), BUILDS);
+    let open = github.open_issue("me/app", "It fails", "why");
+    assert_eq!(open.await.unwrap(), 6, "an earlier call opened it");
+    let open = github.open_issue("me/app", "Another", "why");
+    assert_eq!(open.await.unwrap(), 9);
+    github.close_issue("me/app", 9).await.unwrap();
+    let calls = calls(dir.path());
+    assert_eq!(calls.matches("-X POST").count(), 1, "{calls}");
+    let last = calls.lines().last().unwrap();
+    assert_eq!(last, "api -X PATCH repos/me/app/issues/9 -f state=closed");
+}
+
 /// A fake `gh` with a pull request whose review was requested several times.
 const REVIEW_REQUESTS: &str = r#"#!/bin/sh
 echo "$*" >> "$(dirname "$0")/calls.log"

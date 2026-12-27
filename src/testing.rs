@@ -5,10 +5,10 @@ use crate::{
     changes::{Notice, Reader},
     db::Store,
     forge::{
-        CiRun, CiStatus, Feedback, Forge, ForkError, Identity, Issue, IssueComment,
-        Merged as MergedAs, NewPullRequest, NewReview, NotAnIssue, Pull, PullCommit, PullRequest,
-        Reaction, RefKind, Refused, Repository, ResolvedRef, Rights, Selector, Submitted, Target,
-        TicketSource, Verdict, body_closes, pr_addresses,
+        Build, BuildResult, CiRun, CiStatus, FailedJob, Feedback, Forge, ForkError, Identity,
+        Issue, IssueComment, Merged as MergedAs, NewPullRequest, NewReview, NotAnIssue, Pull,
+        PullCommit, PullRequest, Reaction, RefKind, Refused, Repository, ResolvedRef, Rights,
+        Selector, Submitted, Target, TicketSource, Verdict, body_closes, pr_addresses,
     },
     lifecycle::Services,
     process,
@@ -149,7 +149,7 @@ case "$prompt" in
     echo '{"status":"done","summary":"Added the tests","complete":true}' > .amaru/result.json ;;
   *"Continue your work on "*) echo more >> feature.txt; c add feature.txt; c commit -qm more
     echo '{"status":"done","summary":"Finished","complete":true}' > .amaru/result.json ;;
-  *"You are working on issue"*) d=$(which_diff)
+  *"You are working on issue"*|*"You are working on failed CI run"*) d=$(which_diff)
     if [ -n "$d" ]; then files=$(diff_change "$d")
       echo "{\"status\":\"done\",\"summary\":\"Made the change\",\"complete\":true,\"files\":$files}" > .amaru/result.json
     else
@@ -299,6 +299,15 @@ pub struct ForgeState {
     pub reactions: Vec<String>,
     /// The CI runs `ci_run` knows, by id.
     pub ci_runs: std::collections::BTreeMap<u64, CiRun>,
+    /// The newest run of each workflow on the base branch. Their status is
+    /// here and not in `ci_runs`.
+    pub builds: Vec<Build>,
+    /// Calls to `builds`.
+    pub build_reads: usize,
+    /// What `failed_jobs` gives for any run.
+    pub failed_jobs: Vec<FailedJob>,
+    /// Issues opened by the daemon, by number.
+    pub issues_opened: Vec<u64>,
     /// The CI runs whose failed jobs were started again, in order.
     pub reruns: Vec<u64>,
     /// The error a re-run is refused with, as GitHub's 403 for a token
@@ -766,6 +775,14 @@ impl ForgeState {
     }
 }
 
+/// `run` after somebody started its failed jobs again.
+const fn again(run: CiRun) -> CiRun {
+    CiRun {
+        status: CiStatus::Running,
+        attempt: run.attempt + 1,
+    }
+}
+
 #[async_trait]
 impl Forge for FakeForge {
     async fn repo_access(&self, repo: &str) -> Result<Option<Rights>> {
@@ -953,12 +970,50 @@ impl Forge for FakeForge {
             }
             .into());
         }
+        if let Some(build) = state.builds.iter_mut().find(|b| b.id == run) {
+            anyhow::ensure!(build.result != BuildResult::Open, "already running");
+            build.result = BuildResult::Open;
+            build.run = again(build.run);
+            state.reruns.push(run);
+            return Ok(());
+        }
         let known = state.ci_runs.get_mut(&run).context("no such run")?;
         anyhow::ensure!(known.status == CiStatus::Completed, "already running");
-        known.status = CiStatus::Running;
-        known.attempt += 1;
+        *known = again(*known);
         state.reruns.push(run);
         state.feedback.retain(|f| f.ci_run != Some(run));
+        Ok(())
+    }
+    async fn builds(&self, _: &str, _: &str) -> Result<Vec<Build>> {
+        let mut state = self.state();
+        state.build_reads += 1;
+        Ok(state.builds.clone())
+    }
+    async fn failed_jobs(&self, _: &str, _: u64, limit: usize) -> Result<Vec<FailedJob>> {
+        let state = self.state();
+        Ok(state.failed_jobs.iter().take(limit).cloned().collect())
+    }
+    async fn open_issue(&self, _: &str, title: &str, body: &str) -> Result<u64> {
+        let mut state = self.state();
+        let same = state.issues.iter().find(|i| i.open && i.title == title);
+        if let Some(issue) = same {
+            return Ok(issue.number);
+        }
+        let number = 50 + state.issues_opened.len() as u64;
+        state.issues_opened.push(number);
+        state.issues.push(Issue {
+            number,
+            title: title.into(),
+            body: body.into(),
+            open: true,
+            ..Issue::default()
+        });
+        // Without a label, the intake does not list it.
+        state.unlisted.push(number);
+        Ok(number)
+    }
+    async fn close_issue(&self, _: &str, number: u64) -> Result<()> {
+        self.update_issue(number, |i| i.open = false);
         Ok(())
     }
     async fn reply(&self, _: &str, _: u64, to: &Feedback, body: &str) -> Result<()> {

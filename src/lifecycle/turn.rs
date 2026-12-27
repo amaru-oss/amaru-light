@@ -801,16 +801,6 @@ impl Job<'_> {
         self.ticket.subject().short()
     }
 
-    /// What the ticket works on with what that is, for prompts: `issue #42`.
-    fn work_name(&self) -> String {
-        let name = self.issue_name();
-        match self.ticket.backport_to() {
-            Some(onto) => format!("the backport of pull request {name} to `{onto}`"),
-            None if self.ticket.number_is_pr() => format!("pull request {name}"),
-            None => format!("issue {name}"),
-        }
-    }
-
     /// The other repository whose issue or pull request the ticket writes
     /// tests for: set when the ticket comes from the project's
     /// `tickets_from` and the project tests its tickets.
@@ -837,8 +827,12 @@ impl Job<'_> {
 
     /// What the agent must know when the ticket's item is in another
     /// repository: that it writes the tests for it, or that it implements
-    /// it here. For a backport, what that is. Empty for the project's own issues.
+    /// it here. What a backport is, or what a failed build asks for, for a ticket
+    /// about one. Empty for the project's own issues.
     fn elsewhere(&self) -> String {
+        if self.ticket.kind == crate::ticket::Kind::Build {
+            return format!("\n\n{}", super::build::TASK);
+        }
         if let Some(onto) = self.ticket.backport_to() {
             return format!(
                 "\n\n{} is a merged pull request, and your work is its backport to `{onto}`: the same change on that branch, adapted only where the branch differs. Amaru opens the pull request against `{onto}`.",
@@ -872,7 +866,7 @@ impl Job<'_> {
             ("elsewhere".into(), self.elsewhere()),
             ("number".into(), t.number.to_string()),
             ("issue".into(), self.issue_name()),
-            ("work".into(), self.work_name()),
+            ("work".into(), subject.noun()),
             ("latest".into(), latest),
             ("context_manifest".into(), context_manifest),
             ("conventions".into(), conventions),

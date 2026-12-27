@@ -74,6 +74,7 @@ pub fn validate(graph: &Graph, agent_known: &dyn Fn(&str) -> bool) -> Vec<Issue>
     issues.extend(conditions(graph));
     issues.extend(reviews(graph));
     issues.extend(backports(graph));
+    issues.extend(builds(graph));
     issues.extend(cel_node_ids(graph));
     issues
 }
@@ -154,6 +155,12 @@ fn system_fields(s: &SystemStep, agent_known: &dyn Fn(&str) -> bool) -> Vec<Stri
     let mut out = Vec::new();
     if s.action != SystemAction::Implement && !says_nothing(&s.contract) {
         out.push("Only an implement step has a scope, constraints and criteria.".to_owned());
+    }
+    if s.action != SystemAction::ReportBuild && !s.labels.is_empty() {
+        out.push("Only a report build step has labels.".into());
+    }
+    if s.labels.iter().any(|l| l.trim().is_empty()) {
+        out.push("A label needs a name.".into());
     }
     if s.agent.is_empty() {
         return out;
@@ -482,6 +489,18 @@ fn backports(graph: &Graph) -> Vec<Issue> {
             Issue::node(&n.id, message)
         })
         .collect()
+}
+
+/// A workflow for failed builds has no issue to analyze.
+fn builds(graph: &Graph) -> Vec<Issue> {
+    if !graph.runs_on_builds() {
+        return Vec::new();
+    }
+    let analyzes = [SystemAction::Analyze, SystemAction::PostAnalysis];
+    let does = |n: &&Node| n.kind.action().is_some_and(|a| analyzes.contains(&a));
+    let message = "A workflow for failed builds cannot have this step.";
+    let nodes = graph.nodes.iter().filter(does);
+    nodes.map(|n| Issue::node(&n.id, message)).collect()
 }
 
 /// The steps that a run can come to with nothing reviewed since it started, or

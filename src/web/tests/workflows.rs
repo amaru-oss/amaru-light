@@ -82,6 +82,9 @@ async fn checks_graphs_and_keeps_the_built_in_workflow() {
             "builtin_analysis",
             "builtin_backport",
             "default",
+            "builtin_fix_build",
+            "builtin_report_and_fix_build",
+            "builtin_report_build",
             "builtin_review",
             "review-flow"
         ]

@@ -25,7 +25,7 @@ mod model;
 mod wanaku;
 
 pub use jira::JiraIssue;
-pub use model::{ActionsRun, CheckRun, Comment, Fault, Item, Pr};
+pub use model::{ActionsRun, BranchBuild, CheckRun, Comment, Fault, Item, Pr};
 
 use anyhow::{Context, Result, bail};
 use model::{Repo, State};
@@ -378,6 +378,7 @@ impl Simhub {
             sha: sha.to_owned(),
             completed: false,
             attempt: 1,
+            build: None,
         });
         known.completed = true;
         r.checks.entry(sha.to_owned()).or_default().push(CheckRun {
@@ -388,6 +389,41 @@ impl Simhub {
             run: Some(id),
         });
         Ok(id)
+    }
+
+    /// A push to `main` of `repo` ran `workflow`, which ended as `conclusion`
+    /// after it printed `log`. Gives back the id of the run.
+    pub fn build(&self, repo: &str, workflow: &str, conclusion: &str, log: &str) -> Result<u64> {
+        let mut state = self.hub.lock();
+        let id = state.next_id();
+        let r = state.repo_mut(repo).context("no such repository")?;
+        let build = BranchBuild {
+            workflow: workflow.to_owned(),
+            branch: "main".to_owned(),
+            event: "push".to_owned(),
+            conclusion: conclusion.to_owned(),
+            log: log.to_owned(),
+            created_at: model::now(),
+        };
+        let run = ActionsRun {
+            sha: format!("{id:040x}"),
+            completed: true,
+            attempt: 1,
+            build: Some(build),
+        };
+        r.runs.insert(id, run);
+        Ok(id)
+    }
+
+    /// End the attempt a build is at.
+    pub fn end_build(&self, repo: &str, id: u64, conclusion: &str) -> Result<()> {
+        let mut state = self.hub.lock();
+        let run = state.repo_mut(repo).and_then(|r| r.runs.get_mut(&id));
+        let run = run.context("no such run")?;
+        run.completed = true;
+        let build = run.build.as_mut().context("not a build")?;
+        conclusion.clone_into(&mut build.conclusion);
+        Ok(())
     }
 
     /// Which attempt a GitHub Actions run is at.

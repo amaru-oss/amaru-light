@@ -174,44 +174,33 @@ fn seed_one(c: &Connection, s: &Seed, at: &str) -> Result<()> {
     Ok(())
 }
 
-/// The built-in workflows of this build.
-fn seeds() -> [Seed; 5] {
-    [
-        Seed {
-            id: builtin::DEFAULT_ID,
-            name: builtin::DEFAULT_NAME,
-            description: builtin::DEFAULT_DESCRIPTION,
-            graph: builtin::default_graph(),
-        },
-        Seed {
-            id: builtin::ADOPT_ID,
-            name: builtin::ADOPT_NAME,
-            description: builtin::ADOPT_DESCRIPTION,
-            graph: builtin::adopt_graph(),
-        },
-        Seed {
-            id: builtin::ANALYSIS_ID,
-            name: builtin::ANALYSIS_NAME,
-            description: builtin::ANALYSIS_DESCRIPTION,
-            graph: builtin::analysis_graph(),
-        },
-        Seed {
-            id: builtin::REVIEW_ID,
-            name: builtin::REVIEW_NAME,
-            description: builtin::REVIEW_DESCRIPTION,
-            graph: builtin::review_graph(),
-        },
-        backport_seed(),
-    ]
+const fn seed(
+    (id, name, description): (&'static str, &'static str, &'static str),
+    graph: Graph,
+) -> Seed {
+    Seed {
+        id,
+        name,
+        description,
+        graph,
+    }
 }
 
-fn backport_seed() -> Seed {
-    Seed {
-        id: builtin::BACKPORT_ID,
-        name: builtin::BACKPORT_NAME,
-        description: builtin::BACKPORT_DESCRIPTION,
-        graph: builtin::backport_graph(),
-    }
+/// The built-in workflows of this build.
+fn seeds() -> [Seed; 8] {
+    use builtin::{
+        ADOPT, ANALYSIS, BACKPORT, DEFAULT, FIX_BUILD, REPORT_AND_FIX_BUILD, REPORT_BUILD, REVIEW,
+    };
+    [
+        seed(DEFAULT, builtin::default_graph()),
+        seed(ADOPT, builtin::adopt_graph()),
+        seed(ANALYSIS, builtin::analysis_graph()),
+        seed(REVIEW, builtin::review_graph()),
+        seed(BACKPORT, builtin::backport_graph()),
+        seed(FIX_BUILD, builtin::fix_build_graph()),
+        seed(REPORT_BUILD, builtin::report_build_graph()),
+        seed(REPORT_AND_FIX_BUILD, builtin::report_and_fix_build_graph()),
+    ]
 }
 
 // Definitions and versions.
@@ -566,20 +555,20 @@ impl Store {
         Ok(())
     }
 
-    /// The workflow that the project assigns to an item with these labels, with
+    /// The workflow that the project assigns to an `item` with these labels, with
     /// its newest published graph: that of the first row that takes it. A ticket
     /// claimed for analysis passes over those that do more than analyze. `None`
     /// means the built-in one for that goal.
     pub fn workflow_for(
         &self,
         project: &ProjectSettings,
-        labels: &[String],
+        (item, labels): (Item, &[String]),
         goal: Goal,
     ) -> Result<Option<(String, Graph)>> {
-        let item = Item::of(goal);
         for row in self.mappings(project)? {
             if row.matches(item, labels)
                 && let Some(graph) = self.published_graph(&row.workflow_id)?
+                && Item::run_by(&graph) == item
                 && fits(goal, &graph)
             {
                 return Ok(Some((row.workflow_id, graph)));
@@ -612,6 +601,8 @@ fn taken_by(row: &Mapping) -> String {
         Item::Issue => "issues",
         Item::PullRequest => "pull requests",
         Item::Backport => "backports",
+        Item::BrokenBuild if row.label.is_empty() => return "any other broken build".into(),
+        Item::BrokenBuild => return format!("broken builds of {}", row.label),
     };
     if row.label.is_empty() {
         format!("{items} with any other label")
@@ -623,18 +614,19 @@ fn taken_by(row: &Mapping) -> String {
 /// Why a workflow cannot run on an item.
 const fn unsuited(item: Item) -> &'static str {
     match item {
-        Item::Issue => "reviews or backports pull requests, and does not run on an issue",
+        Item::Issue => "is for pull requests or broken builds, and does not run on an issue",
+        Item::BrokenBuild => "does not retry or report a build, and cannot run on a broken one",
         Item::PullRequest => "does not only review, and cannot run on a pull request to review",
         Item::Backport => "has no cherry-pick step, and cannot run on a backport",
     }
 }
 
-/// Whether a ticket with this goal may run the workflow. An issue that is not
+/// Whether a ticket with this goal may run the workflow that suits its item. An issue that is not
 /// claimed for analysis may still take one that only analyzes, which makes it an
 /// analysis ticket.
 fn fits(goal: Goal, graph: &Graph) -> bool {
     match goal {
-        Goal::Implement => Item::run_by(graph) == Item::Issue,
+        Goal::Implement => true,
         Goal::Analyze => graph.only_analyzes(),
         Goal::Review => graph.only_reviews(),
         Goal::Backport => graph.backports(),

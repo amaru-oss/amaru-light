@@ -2072,7 +2072,11 @@ async fn publish_exec(fake: &Fake, job: &mut Job<'_>) -> Exec {
         node,
         step: &step,
     };
-    Box::pin(job.system_step(&task, SystemAction::Publish))
+    let spec = match &node.kind {
+        NodeKind::System(spec) => Some(spec),
+        _ => None,
+    };
+    Box::pin(job.system_step(&task, spec.unwrap()))
         .await
         .unwrap()
 }

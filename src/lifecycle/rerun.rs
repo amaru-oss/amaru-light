@@ -21,7 +21,7 @@ const START_WITHIN: Duration = Duration::minutes(10);
 
 /// What came of asking for the second attempt of a run, and when.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Asked {
+pub(super) enum Asked {
     Taken(DateTime<Utc>),
     /// The first request that failed for a reason that may pass.
     Failed(DateTime<Utc>),
@@ -29,7 +29,7 @@ enum Asked {
 
 /// What to do about one failed run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Next {
+pub(super) enum Next {
     /// The agent should look at it.
     Fix,
     /// Its result is not final yet.
@@ -38,7 +38,7 @@ enum Next {
 }
 
 /// `asked` is what the daemon did about the second attempt so far.
-fn next(run: CiRun, asked: Option<Asked>, now: DateTime<Utc>) -> Next {
+pub(super) fn next(run: CiRun, asked: Option<Asked>, now: DateTime<Utc>) -> Next {
     let recent = |at| now - at < START_WITHIN;
     match (run.status, run.attempt, asked) {
         (CiStatus::Running, ..) => Next::Wait,
@@ -112,7 +112,12 @@ async fn second_try(
 /// Ask for the second attempt of `run` and record what came of it. A request
 /// that failed for a reason that may pass is an error, and the next poll makes
 /// it again.
-async fn start_again(svc: &Services, ticket: &Ticket, commit: &str, run: u64) -> Result<()> {
+pub(super) async fn start_again(
+    svc: &Services,
+    ticket: &Ticket,
+    commit: &str,
+    run: u64,
+) -> Result<()> {
     match svc.forge.rerun_failed_jobs(&ticket.repo, run).await {
         Ok(()) => {}
         // An earlier request came through and its answer did not, or a person
@@ -135,7 +140,7 @@ async fn start_again(svc: &Services, ticket: &Ticket, commit: &str, run: u64) ->
 }
 
 /// What the daemon did about the second attempt of `run` so far.
-fn asked(svc: &Services, ticket: &Ticket, run: u64) -> Result<Option<Asked>> {
+pub(super) fn asked(svc: &Services, ticket: &Ticket, run: u64) -> Result<Option<Asked>> {
     if let Some(at) = first_event(svc, ticket, "CI_RERUN", run)? {
         return Ok(Some(Asked::Taken(at)));
     }
@@ -167,7 +172,7 @@ fn already_running(e: &anyhow::Error) -> bool {
 /// Whether the forge will not repeat the run however often it is asked: the
 /// token lacks the permission, or the run is too old or gone. A rate limit,
 /// which GitHub also answers with 403, passes.
-fn refused(e: &anyhow::Error) -> bool {
+pub(super) fn refused(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Refused>().is_some_and(|r| {
         matches!(r.status, 403 | 404 | 410 | 422)
             && !r.message.to_lowercase().contains("rate limit")
@@ -175,7 +180,7 @@ fn refused(e: &anyhow::Error) -> bool {
 }
 
 /// Say once per ticket that failed CI goes to the agent without a second try.
-fn report_skipped(svc: &Services, ticket: &Ticket, why: &str) -> Result<()> {
+pub(super) fn report_skipped(svc: &Services, ticket: &Ticket, why: &str) -> Result<()> {
     let said = svc.store.events_of_kind(ticket.id, "CI_RERUN_SKIPPED")?;
     if !said.is_empty() {
         return Ok(());

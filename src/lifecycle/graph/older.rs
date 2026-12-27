@@ -5,9 +5,9 @@ use super::{entry::action, human, mirror, plan_steps, run_graph, shown, start_ne
 use crate::{
     db::{Finish, RunQuery},
     lifecycle::Services,
-    ticket::{Goal, Origin, State, Ticket},
+    ticket::{Goal, Kind, Origin, State, Ticket},
     workflow::{
-        builtin::{ADOPT_ID, ANALYSIS_ID, BACKPORT_ID, DEFAULT_ID, REVIEW_ID},
+        builtin::{ADOPT_ID, ANALYSIS_ID, BACKPORT_ID, DEFAULT_ID, FIX_BUILD_ID, REVIEW_ID},
         model::{Graph, SystemAction},
         plan::{Outcome, OutcomeKind, Step, StepStatus, eligible},
         records::Run,
@@ -52,6 +52,7 @@ fn give_missing(svc: &Services, id: i64) -> Result<()> {
 /// to the ticket's state: the steps before that are done.
 pub(super) fn give_run(svc: &Services, ticket: &Ticket) -> Result<Run> {
     let workflow = match (ticket.origin, ticket.goal()) {
+        _ if ticket.kind == Kind::Build => FIX_BUILD_ID,
         (Origin::Adopted, _) => ADOPT_ID,
         (_, Goal::Analyze) => ANALYSIS_ID,
         (_, Goal::Review) => REVIEW_ID,

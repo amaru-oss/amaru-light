@@ -47,7 +47,8 @@ CEL string, evaluated, not arbitrary code); the one edge without `when` or
 `cel` is the default.
 
 System actions (`SystemAction`): `implement`, `analyze`, `run_checks`, `self_review`,
-`publish`, `await_review`, `address_review`, `post_analysis`. `implement` and
+`publish`, `await_review`, `address_review`, `post_analysis`, `review`, `post_review`,
+`retry_build`, `report_build`. `implement` and
 `analyze` are agent turns (`NodeKind::is_agent_turn`) with the built-in prompts. `publish`,
 `await_review` and `address_review` touch the pull request and may never sit
 on a parallel branch (`is_exclusive`). What a system action reports to

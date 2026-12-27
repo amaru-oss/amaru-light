@@ -324,6 +324,42 @@ pub struct CiRun {
     pub attempt: u64,
 }
 
+/// How the build a CI run makes stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildResult {
+    /// Not over, or waiting for a person.
+    Open,
+    Passed,
+    Failed,
+}
+
+/// The newest CI run of one workflow on a branch, for the branch itself and not
+/// for a pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Build {
+    /// The id of the workflow, which stays when somebody renames it.
+    pub workflow: u64,
+    /// The workflow's name, such as `Nightly`.
+    pub name: String,
+    /// The id of the run; a later run has a higher one.
+    pub id: u64,
+    pub run: CiRun,
+    pub result: BuildResult,
+    pub commit: String,
+    pub url: String,
+    /// When the run started first, as an RFC 3339 time.
+    pub created_at: String,
+}
+
+/// A failed job of a CI run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedJob {
+    pub name: String,
+    pub url: String,
+    /// What it printed, as the forge keeps it.
+    pub log: String,
+}
+
 /// The emoji the daemon puts on feedback it picks up.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -633,6 +669,26 @@ pub trait Forge: Send + Sync {
     /// Run the failed jobs of a completed CI run again.
     async fn rerun_failed_jobs(&self, repo: &str, run: u64) -> Result<()> {
         anyhow::bail!("this forge cannot repeat CI run {run} of {repo}")
+    }
+    /// The newest run of each workflow that builds `branch` of `repo`, passing
+    /// over those that were cancelled or skipped.
+    async fn builds(&self, repo: &str, branch: &str) -> Result<Vec<Build>> {
+        anyhow::bail!("this forge cannot list the CI runs of {repo} on {branch}")
+    }
+    /// The first `limit` failed jobs of the latest attempt of a CI run, with
+    /// their logs. One request more for each.
+    async fn failed_jobs(&self, repo: &str, run: u64, _limit: usize) -> Result<Vec<FailedJob>> {
+        anyhow::bail!("this forge cannot read the jobs of CI run {run} of {repo}")
+    }
+    /// Open an issue in `repo` and give back its number. When this account has
+    /// an open one with the same title it is that one: an earlier call may have
+    /// come through without its answer.
+    async fn open_issue(&self, repo: &str, title: &str, _body: &str) -> Result<u64> {
+        anyhow::bail!("this forge cannot open the issue '{title}' in {repo}")
+    }
+    /// Close an issue of `repo` as completed.
+    async fn close_issue(&self, repo: &str, number: u64) -> Result<()> {
+        anyhow::bail!("this forge cannot close {repo}#{number}")
     }
     /// Answer feedback: in its thread for line comments, otherwise on the PR.
     async fn reply(&self, repo: &str, pr: u64, to: &Feedback, body: &str) -> Result<()>;

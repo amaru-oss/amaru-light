@@ -130,6 +130,10 @@ fn respond(
     if req.method != Method::GET || status != StatusCode::OK {
         return json_response((status, value));
     }
+    // The log of a job, which is no JSON and has no ETag.
+    if let Value::String(text) = value {
+        return text.into_response();
+    }
     let etag = etag_of(&value);
     let matched = headers
         .get("if-none-match")
@@ -350,6 +354,8 @@ async fn repos(hub: &Hub, req: &Req, repo: &str, rest: &[&str]) -> Result<Option
         (["forks"], _) if req.method == Method::POST => fork(hub, req, repo).await?,
         (["milestones"], _) if get => (StatusCode::OK, json!([])),
         (["commits", sha, "check-runs"], _) if get => check_runs(hub, req, repo, sha),
+        (["actions", "runs"], _) if get => list_runs(hub, req, repo),
+        (["actions", "jobs", id, "logs"], _) if get => job_log(hub, repo, id),
         (["actions", "runs", id, call @ ..], _) => {
             return Ok(actions_run(hub, req, repo, id, call));
         }
@@ -374,6 +380,8 @@ fn issues(hub: &Hub, req: &Req, repo: &str, rest: &[&str], number: Option<u64>) 
     let post = req.method == Method::POST;
     Some(match (rest, number) {
         ([], _) if get => list_issues(hub, req, repo),
+        ([], _) if post => create_issue(hub, req, repo),
+        ([_], Some(n)) if req.method == Method::PATCH => close_issue(hub, req, repo, n),
         ([_], Some(n)) if get => with_item(hub, repo, n, |r, i| {
             (StatusCode::OK, model::issue_json(r, i))
         }),
@@ -609,6 +617,7 @@ fn list_issues(hub: &Hub, req: &Req, repo: &str) -> Answer {
         .map(|l| l.split(',').collect())
         .unwrap_or_default();
     let assignee = req.query.get("assignee");
+    let creator = req.query.get("creator");
     with_repo(hub, repo, |_, r| {
         let listed: Vec<Value> = r
             .items
@@ -617,10 +626,54 @@ fn list_issues(hub: &Hub, req: &Req, repo: &str) -> Answer {
             .filter(|i| wanted_state == "all" || (wanted_state == "open") == i.open)
             .filter(|i| labels.iter().all(|l| i.labels.iter().any(|have| have == l)))
             .filter(|i| assignee.is_none_or(|a| i.assignees.contains(a)))
+            .filter(|i| creator.is_none_or(|c| i.user.eq_ignore_ascii_case(c)))
             .map(|i| model::issue_json(r, i))
             .collect();
         (StatusCode::OK, Value::Array(req.page(listed)))
     })
+}
+
+/// Open an issue. GitHub lets everybody, and drops the labels of a login
+/// without triage rights; the daemon sends none.
+fn create_issue(hub: &Hub, req: &Req, repo: &str) -> Answer {
+    let mut state = hub.lock();
+    let Some(r) = state.repo_mut(repo) else {
+        return not_found();
+    };
+    let item = Item {
+        number: r.next_number(),
+        title: req.field("title"),
+        body: req.field("body"),
+        user: req.login.clone(),
+        open: true,
+        ..Item::default()
+    };
+    r.items.push(item.clone());
+    (StatusCode::CREATED, model::issue_json(r, &item))
+}
+
+/// Close an issue: its author may, and who has triage rights.
+fn close_issue(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
+    let mut state = hub.lock();
+    let may = may_triage(&state, req, repo);
+    let Some(item) = state.repo_mut(repo).and_then(|r| r.item_mut(number)) else {
+        return not_found();
+    };
+    if !may && !item.user.eq_ignore_ascii_case(&req.login) {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "Must have admin rights to Repository.",
+        );
+    }
+    if req.field("state") != "closed" || item.pr.is_some() {
+        return invalid("simhub only closes issues");
+    }
+    item.open = false;
+    item.touch();
+    (
+        StatusCode::OK,
+        json!({ "number": number, "state": "closed" }),
+    )
 }
 
 fn list_comments(hub: &Hub, req: &Req, repo: &str, number: u64) -> Answer {
@@ -1050,6 +1103,7 @@ fn answer_to(original: Comment, req: &Req, id: u64) -> Comment {
 fn actions_run(hub: &Hub, req: &Req, repo: &str, id: &str, call: &[&str]) -> Option<Answer> {
     match call {
         [] if req.method == Method::GET => Some(run_status(hub, repo, id)),
+        ["jobs"] if req.method == Method::GET => Some(run_jobs(hub, repo, id)),
         ["rerun-failed-jobs"] if req.method == Method::POST => {
             Some(rerun_failed_jobs(hub, req, repo, id))
         }
@@ -1070,6 +1124,61 @@ fn run_status(hub: &Hub, repo: &str, id: &str) -> Answer {
                               "run_attempt": run.attempt });
             (StatusCode::OK, run)
         })
+    })
+}
+
+/// The builds of a branch, newest first, as the query filters them.
+fn list_runs(hub: &Hub, req: &Req, repo: &str) -> Answer {
+    let wanted = |key: &str, value: &str| req.query.get(key).is_none_or(|v| v == value);
+    with_repo(hub, repo, |_, r| {
+        let listed = r.runs.iter().rev().filter_map(|(id, run)| {
+            let build = run.build.as_ref()?;
+            if !wanted("branch", &build.branch) || !wanted("event", &build.event) {
+                return None;
+            }
+            // The same id for the same workflow.
+            let workflow: u64 = build.workflow.bytes().map(u64::from).sum();
+            let (status, conclusion) = if run.completed {
+                ("completed", json!(build.conclusion))
+            } else {
+                ("in_progress", Value::Null)
+            };
+            Some(json!({
+                "id": id, "workflow_id": workflow, "name": build.workflow,
+                "head_branch": build.branch, "head_sha": run.sha, "event": build.event,
+                "status": status, "conclusion": conclusion, "run_attempt": run.attempt,
+                "created_at": build.created_at,
+                "html_url": format!("{}/{}/actions/runs/{id}", model::BASE, r.full_name),
+            }))
+        });
+        let listed = req.page(listed.collect());
+        (
+            StatusCode::OK,
+            json!({ "total_count": listed.len(), "workflow_runs": listed }),
+        )
+    })
+}
+
+/// The jobs of a build: one, with the id of its run.
+fn run_jobs(hub: &Hub, repo: &str, id: &str) -> Answer {
+    with_repo(hub, repo, |_, r| {
+        let run = id.parse().ok().and_then(|id: u64| r.runs.get(&id));
+        run.and_then(|run| run.build.as_ref())
+            .map_or_else(not_found, |build| {
+                let url = format!("{}/{}/actions/runs/{id}/job/{id}", model::BASE, r.full_name);
+                let job = json!({ "id": id.parse::<u64>().unwrap_or_default(), "name": build.workflow,
+                                  "conclusion": build.conclusion, "html_url": url });
+                (StatusCode::OK, json!({ "total_count": 1, "jobs": [job] }))
+            })
+    })
+}
+
+/// The log of a job, which [`respond`] sends as plain text.
+fn job_log(hub: &Hub, repo: &str, id: &str) -> Answer {
+    with_repo(hub, repo, |_, r| {
+        let run = id.parse().ok().and_then(|id: u64| r.runs.get(&id));
+        run.and_then(|run| run.build.as_ref())
+            .map_or_else(not_found, |b| (StatusCode::OK, json!(b.log)))
     })
 }
 

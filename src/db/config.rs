@@ -204,6 +204,26 @@ fn backports_since_key(repo: &str) -> String {
     format!("backports_since:{}", repo.to_lowercase())
 }
 
+/// What the daemon did about the failed builds of one workflow of a project.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BrokenBuild {
+    /// The last ticket about it, until the workflow passes again.
+    #[serde(default)]
+    pub ticket: Option<i64>,
+    /// The newest run that ended while that ticket, or the issue it opened, was
+    /// open: neither it nor an older one gets another ticket.
+    #[serde(default)]
+    pub covered: u64,
+}
+
+/// [`BrokenBuild`]s by the id of their workflow.
+pub type BrokenBuilds = std::collections::BTreeMap<u64, BrokenBuild>;
+
+/// Where the [`BrokenBuilds`] of a repository are kept.
+fn broken_builds_key(repo: &str) -> String {
+    format!("broken_builds:{}", repo.to_lowercase())
+}
+
 /// Where the usage limit of a login is kept.
 const USAGE_LIMIT: &str = "usage_limit:";
 
@@ -638,6 +658,14 @@ impl Store {
 
     pub fn set_backports_since(&self, repo: &str, since: Option<&str>) -> Result<()> {
         self.set_setting(&backports_since_key(repo), &since)
+    }
+
+    pub fn broken_builds(&self, repo: &str) -> Result<BrokenBuilds> {
+        self.setting(&broken_builds_key(repo))
+    }
+
+    pub fn save_broken_builds(&self, repo: &str, builds: &BrokenBuilds) -> Result<()> {
+        self.set_setting(&broken_builds_key(repo), builds)
     }
 
     /// The usage limit recorded for `login`, also when it is over.

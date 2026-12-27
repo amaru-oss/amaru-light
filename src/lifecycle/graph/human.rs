@@ -2,7 +2,7 @@
 //! steps that stopped with no edge for their outcome. Also where a run
 //! learns what happened to its pull request.
 
-use super::{follow, run_graph, shown, waiting_reviews};
+use super::{follow, run_graph, shown, waiting_retries, waiting_reviews};
 use crate::{
     db::{Conflict, Finish},
     lifecycle::{Answer, BLOCKED_LABEL, Services, unblock},
@@ -452,6 +452,21 @@ fn retry(svc: &Services, run: &Run, step: &StepRun) -> Result<Advance> {
     };
     svc.store.finish_step(run.id, &finish, &next)?;
     Ok(next)
+}
+
+/// End the wait for the second try of a failed build. For the save of the
+/// ticket ([`crate::db::Store::save_with`]).
+pub fn end_retry(svc: &Services, ticket: &Ticket, passed: bool) -> Result<()> {
+    let Some(run) = svc.store.active_run(ticket.id)? else {
+        return Ok(());
+    };
+    let graph = run_graph(svc, &run)?;
+    let mut outcome = Outcome::of(OutcomeKind::Completed);
+    outcome.outputs.insert("passed".into(), json!(passed));
+    for step in waiting_retries(&graph, &svc.store.steps(run.id)?) {
+        settle_waiting(svc, &run, &graph, step, &outcome)?;
+    }
+    Ok(())
 }
 
 /// How the wait for a pull request's review ended.

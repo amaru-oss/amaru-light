@@ -55,10 +55,13 @@ impl Job<'_> {
             self.context_files.clear();
             return self.write_context_pr(&dir, pr);
         }
-        let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
-        let issue = self.svc.source.issue(&repo, number).await?;
+        let repo = self.ticket.repo.clone();
+        let issue = self.svc.issue_of(&self.ticket).await?;
         Box::pin(self.screen_issue(&issue)).await?;
-        let comments = self.svc.source.all_comments(&repo, number).await?;
+        let comments = match self.ticket.item() {
+            Some(number) => self.svc.source.all_comments(&repo, number).await?,
+            None => Vec::new(),
+        };
         let comments = Box::pin(self.keep_passed_comments("the issue", comments)).await?;
         let refs = find_references(&issue.body, &comments, issue.number);
         let referenced = Box::pin(self.referenced(&repo, &refs)).await?;

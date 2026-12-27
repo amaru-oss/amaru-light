@@ -6,6 +6,7 @@ use crate::{
     lifecycle::{BLOCKED_LABEL, Services, WORKING_LABEL, try_unlabel},
     settings::ProjectSettings,
     ticket::{Goal, Kind, Origin, Ticket},
+    workflow::records::Item,
 };
 use anyhow::Result;
 
@@ -37,7 +38,7 @@ fn skip_by_label_or_history(
     issue: &Issue,
     store: &crate::db::Store,
 ) -> Result<bool> {
-    let assigned = store.workflow_for(project, &issue.labels, Goal::Implement)?;
+    let assigned = store.workflow_for(project, (Item::Issue, &issue.labels), Goal::Implement)?;
     let label = project.intake.analyze_label.as_deref();
     let analyzed = label.is_some_and(|l| has_label(issue, l))
         && assigned.as_ref().is_some_and(|(_, g)| g.only_analyzes());
@@ -127,6 +128,9 @@ impl Scheduler {
             if !self.can_work(project) {
                 continue;
             }
+            if matches!(self.intake, Intake::Autonomous) {
+                Box::pin(super::builds::claim(&svc, project)).await;
+            }
             let found = match &self.intake {
                 Intake::Autonomous => self.autonomous(project).await,
                 Intake::Milestone { repo, milestone }
@@ -174,6 +178,7 @@ impl Scheduler {
         Ok(())
     }
 
+    /// The issues the project's intake selects.
     async fn autonomous(&self, project: &ProjectSettings) -> Result<Vec<Issue>> {
         let mut labels = project.intake.labels.clone();
         labels.extend(project.intake.analyze_label.clone());
@@ -248,7 +253,9 @@ impl Scheduler {
         {
             return Ok(false);
         }
-        if skip_by_label_or_history(project, issue, &svc.store)? {
+        if skip_by_label_or_history(project, issue, &svc.store)?
+            || super::builds::reports(&svc, &project.repo, issue.number)?
+        {
             return Ok(false);
         }
         for dependency in &issue.blocked_by {
