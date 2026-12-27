@@ -891,9 +891,9 @@ async fn existing_pr_blocks_without_mode_then_adopts_with_it() {
     assert!(body.contains("Supersedes #50."), "{body}");
 }
 
-/// A ticket for issue 1 that asked about pull request 50 and got babysit as the
+/// A ticket for issue 1 that asked about pull request 50 and got `mode` as the
 /// answer. Pull request 51 addresses the issue too since, and comes first.
-async fn answered_for_50(fake: &Fake) -> Ticket {
+async fn answered_for_50(fake: &Fake, mode: crate::ticket::AdoptMode) -> Ticket {
     for number in [50, 51] {
         fake.create_pr_ref(number).await;
     }
@@ -903,7 +903,7 @@ async fn answered_for_50(fake: &Fake) -> Ticket {
     fake.forge.state().external_prs.clear();
     fake.forge.add_external_pr(1, jira_pr(51, "me/app"));
     pr_50_for_issue_1(fake);
-    let chosen = claim_with(fake, Some(crate::ticket::AdoptMode::Babysit)).await;
+    let chosen = claim_with(fake, Some(mode)).await;
     let crate::actions::Claimed::Queued(ticket) = chosen else {
         unreachable!("choosing a mode lets the ticket go on")
     };
@@ -913,17 +913,41 @@ async fn answered_for_50(fake: &Fake) -> Ticket {
 #[tokio::test]
 async fn a_chosen_mode_is_for_the_pull_request_the_ticket_asked_about() {
     let fake = Fake::new("").await;
-    let ticket = answered_for_50(&fake).await;
+    let ticket = answered_for_50(&fake, crate::ticket::AdoptMode::Babysit).await;
     let ticket = drive(&fake, ticket).await;
     assert_eq!(ticket.origin, Origin::Adopted, "{:?}", ticket.reason);
     assert_eq!(ticket.pr_number, Some(50));
+}
+
+/// Its author split a part of the issue off after the ticket asked: taking the
+/// pull request over does not close the issue.
+#[tokio::test]
+async fn a_takeover_closes_only_an_issue_its_pull_request_still_closes() {
+    let fake = Fake::new("").await;
+    let ticket = answered_for_50(&fake, crate::ticket::AdoptMode::Takeover).await;
+    fake.forge.state().external_prs[1].body = "Part of #1".into();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.impl_data().unwrap().supersedes, Some(50));
+    let body = fake.forge.state().prs.last().unwrap().body.clone();
+    assert!(body.starts_with("Part of #1"), "{body}");
+}
+
+/// GitHub hides the pull request of an account that it closed.
+#[tokio::test]
+async fn a_chosen_pull_request_that_is_gone_counts_as_closed() {
+    let fake = Fake::new("").await;
+    let ticket = answered_for_50(&fake, crate::ticket::AdoptMode::Babysit).await;
+    fake.forge.state().external_prs.pop();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.awaiting_mode(), Some(51), "{:?}", ticket.reason);
 }
 
 /// The one it asked about is closed: the answer does not go to the other one.
 #[tokio::test]
 async fn a_chosen_mode_is_asked_again_for_another_pull_request() {
     let fake = Fake::new("").await;
-    let ticket = answered_for_50(&fake).await;
+    let ticket = answered_for_50(&fake, crate::ticket::AdoptMode::Babysit).await;
     for pr in &mut fake.forge.state().external_prs {
         pr.pr.open = pr.pr.number != 50;
     }

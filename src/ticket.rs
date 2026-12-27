@@ -468,7 +468,9 @@ pub struct ImplementationData {
     /// The pull request that `awaiting_mode` named when a person chose
     /// `adopt_mode`: the choice holds for no other one. None when the mode came
     /// with the claim, before the ticket asked: that one is for whichever pull
-    /// request addresses the issue. Also none once the ticket adopted it.
+    /// request addresses the issue. Cleared when the ticket adopts it. It stays
+    /// when that one is closed and the ticket does the work itself, so that a
+    /// later try asks about any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_for: Option<u64>,
     /// The pull request a takeover continues, which its own pull request

@@ -343,12 +343,14 @@ async fn claimed_again(
     // not re-run `try_adopt_existing`, so set here what the mode needs. An
     // issue ticket that found an open pull request re-runs that step, which
     // sets the fields itself, so leave it alone.
-    if ticket.origin == Origin::Adopted {
+    let adopted = ticket.origin == Origin::Adopted;
+    if adopted {
         settle_adopt_mode(svc, &mut ticket, mode).await?;
     }
     let d = ticket.impl_data_mut_or_err()?;
     d.adopt_mode = Some(mode);
-    d.mode_for = d.awaiting_mode.take();
+    // One that is adopted already has its pull request.
+    d.mode_for = d.awaiting_mode.take().filter(|_| !adopted);
     let ticket = reopen(svc, ticket, "claim").await?;
     Ok(Claimed::Queued(Box::new(ticket)))
 }
