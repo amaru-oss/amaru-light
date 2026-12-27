@@ -322,6 +322,7 @@ impl Job<'_> {
             "AGENT_TURN",
             &json!({ "exit": format!("{:?}", result.exit), "error": result.is_error,
                      "session": result.session_id, "resumed": session,
+                     "worked": result.took_up_prompt(),
                      "cut_off": cut_off && result.limited().is_some() && !result.worked(),
                      "cost_usd": own.cost_usd,
                      "session_cost_usd": own.session.and_then(|s| s.cost_usd),
@@ -522,7 +523,7 @@ impl Job<'_> {
     ) -> Result<()> {
         self.event(
             "AGENT_TURN",
-            &json!({ "exit": "None", "error": format!("{error:#}"),
+            &json!({ "exit": "None", "error": format!("{error:#}"), "worked": false,
                      "resumed": session, "cut_off": cut_off }),
         )
     }
@@ -546,7 +547,11 @@ impl Job<'_> {
         if mode == Session::Ticket
             && let Some(session) = &result.session_id
         {
-            self.keep_session(agent, session)?;
+            // One that failed before the agent did anything leaves the ticket as
+            // it was: the guidance in its prompt goes with the next try.
+            if result.took_up_prompt() || self.delivered.is_empty() {
+                self.keep_session(agent, session)?;
+            }
         }
         self.judge(&result)?;
         Ok(result)
@@ -584,7 +589,11 @@ impl Job<'_> {
             };
             resumes += 1;
             // The resumed turn may hit a usage limit before it does anything.
-            self.keep_session(agent, &session)?;
+            if result.took_up_prompt() {
+                self.keep_session(agent, &session)?;
+            } else {
+                self.adopt_session(agent, &session)?;
+            }
             let limit = self.project.step_timeout.to_string();
             self.log(&format!("the agent ran out of time ({limit}): resuming it"));
             self.event(

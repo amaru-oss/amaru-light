@@ -259,8 +259,16 @@ impl Job<'_> {
         self.take_back_guidance()
     }
 
+    /// Guidance that a turn had in its prompt when the daemon stopped waits for
+    /// the next turn: nobody knows whether the agent got to it. Also when the
+    /// session of that turn is kept, as it may not resume.
+    pub(super) fn regain_guidance(&mut self) -> Result<()> {
+        self.delivered = self.svc.store.interrupted_guidance(self.ticket.id)?;
+        self.take_back_guidance()
+    }
+
     /// Guidance in the prompt of a turn that failed without a session that has
-    /// it waits for the next turn.
+    /// it, or before the agent did anything, waits for the next turn.
     pub(super) fn take_back_guidance(&mut self) -> Result<()> {
         let ids = std::mem::take(&mut self.delivered);
         if ids.is_empty() {

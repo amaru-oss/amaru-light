@@ -613,6 +613,25 @@ async fn guidance_outlives_a_reviewer_that_fails() {
     assert_eq!(told, [false, false, true, true, true]);
 }
 
+/// The round has the guidance already: it is not taken back as well.
+#[tokio::test]
+async fn guidance_reaches_a_reviewer_once_after_a_crash() {
+    let (fake, scheduler) = reviewing(", max_rounds: 3").await;
+    fake.push_pull(300, "parser.txt", "new").await;
+    settle(&scheduler).await;
+    let ticket = latest(&fake);
+    guide(&fake.svc, ticket.id, "Look at the licence", "me")
+        .await
+        .unwrap();
+    std::fs::write(fake.dir.path().join("agent/crashes"), "\n").unwrap();
+    settle(&scheduler).await;
+    assert_eq!(fake.prompts().len(), 2);
+    let mut job = crate::lifecycle::Job::new(&fake.svc, latest(&fake), None).unwrap();
+    job.drive().await.unwrap();
+    let prompt = fake.prompts().pop().unwrap();
+    assert_eq!(prompt.matches("Look at the licence").count(), 1, "{prompt}");
+}
+
 #[tokio::test]
 async fn a_pull_request_under_review_is_not_adopted() {
     let (fake, scheduler) = reviewing(", max_rounds: unlimited").await;

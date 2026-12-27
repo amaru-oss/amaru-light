@@ -2425,15 +2425,14 @@ async fn resumes_an_agent_that_ran_out_of_time() {
 async fn cut_off(fake: &Fake, on: &str) -> Ticket {
     std::fs::write(fake.dir.path().join("agent/hang-on"), on).unwrap();
     let ticket = fake.claim(1).await;
+    dropped_at(fake, ticket, "AGENT_TOOL").await
+}
+
+/// Drive `ticket` to its first event of `kind`, and drop the job there.
+async fn dropped_at(fake: &Fake, ticket: Ticket, kind: &str) -> Ticket {
     let id = ticket.id;
     let tool_runs = async {
-        while fake
-            .svc
-            .store
-            .last_event(id, "AGENT_TOOL")
-            .unwrap()
-            .is_none()
-        {
+        while fake.svc.store.last_event(id, kind).unwrap().is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     };
@@ -6775,4 +6774,86 @@ async fn an_account_that_does_not_exist_blocks_before_any_turn() {
     );
     assert_indicative(&reason);
     assert_eq!(fake.prompts().len(), 0);
+}
+
+/// The prompts that carry the guidance of the tests below.
+fn guided(fake: &Fake) -> Vec<bool> {
+    let prompts = fake.prompts();
+    prompts
+        .iter()
+        .map(|p| p.contains("Keep it small"))
+        .collect()
+}
+
+async fn claim_guided(fake: &Fake) -> Ticket {
+    let ticket = fake.claim(1).await;
+    crate::actions::guide(&fake.svc, ticket.id, "Keep it small", "web")
+        .await
+        .unwrap();
+    fake.svc.store.get(ticket.id).unwrap().unwrap()
+}
+
+/// The first failure takes the session for lost, and the new one fails as well.
+#[tokio::test]
+async fn guidance_is_given_again_until_the_agent_acts_on_it() {
+    let fake = Fake::new("").await;
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    job.stop_at("run_checks").await;
+    let id = job.into_ticket().id;
+    crate::actions::guide(&fake.svc, id, "Keep it small", "web")
+        .await
+        .unwrap();
+    std::fs::write(fake.dir.path().join("agent/crashes"), "\n\n").unwrap();
+    let ticket = fake.svc.store.get(id).unwrap().unwrap();
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    job.drive().await.unwrap_err();
+    let ticket = drive(&fake, job.into_ticket()).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(guided(&fake), [false, true, true, true]);
+    assert!(fake.svc.store.pending_guidance(id).unwrap().is_empty());
+}
+
+/// The next try is a first turn again: it has the issue, and the guidance.
+#[tokio::test]
+async fn a_first_turn_that_failed_is_tried_again_with_its_guidance() {
+    let fake = Fake::new("").await;
+    std::fs::write(fake.dir.path().join("agent/crashes"), "\n").unwrap();
+    let ticket = claim_guided(&fake).await;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    job.drive().await.unwrap_err();
+    let ticket = drive(&fake, job.into_ticket()).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(guided(&fake), [true, true]);
+    assert!(fake.prompts()[1].contains("You are working on issue"));
+}
+
+/// Without a tool call no session is kept.
+#[tokio::test]
+async fn guidance_outlasts_a_restart_before_the_agent_worked() {
+    let fake = Fake::new("").await;
+    std::fs::write(fake.dir.path().join("agent/stall"), "").unwrap();
+    let ticket = claim_guided(&fake).await;
+    let ticket = dropped_at(&fake, ticket, "AGENT_SESSION").await;
+    assert_eq!(ticket.session_id, None);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(guided(&fake), [true, true]);
+    // A turn that ended is not one that a restart cut off.
+    let ids = fake.svc.store.interrupted_guidance(ticket.id).unwrap();
+    assert!(ids.is_empty());
+}
+
+#[tokio::test]
+async fn guidance_outlasts_a_session_that_does_not_resume_after_a_restart() {
+    let fake = Fake::new("").await;
+    std::fs::write(fake.dir.path().join("agent/hang-on"), "").unwrap();
+    let ticket = claim_guided(&fake).await;
+    let ticket = dropped_at(&fake, ticket, "AGENT_TOOL").await;
+    assert_eq!(ticket.session_id.as_deref(), Some("sess-hung"));
+    std::fs::write(fake.dir.path().join("agent/lose-session"), "").unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let lost = fake.svc.store.last_event(ticket.id, "SESSION_LOST");
+    assert!(lost.unwrap().is_some());
+    assert_eq!(guided(&fake).last(), Some(&true));
 }

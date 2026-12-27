@@ -499,8 +499,10 @@ impl Job<'_> {
             return Ok(());
         }
         self.svc.store.together(|| {
-            self.event(DIRECTED, &json!({ "text": texts.join(BETWEEN) }))?;
-            self.deliver(&guidance)
+            // In this order: the round has the guidance from here on, whatever
+            // becomes of a turn (`Store::interrupted_guidance`).
+            self.deliver(&guidance)?;
+            self.event(DIRECTED, &json!({ "text": texts.join(BETWEEN) }))
         })
     }
 
