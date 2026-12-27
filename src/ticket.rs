@@ -825,6 +825,13 @@ pub struct ReviewRound {
 }
 
 impl Ticket {
+    /// Take from the ticket the pull request a person closed, with the review
+    /// round on it: the next one gets no replies to it.
+    pub fn leave_pull(&mut self) {
+        self.pr_number = None;
+        self.review = None;
+    }
+
     /// Forget the text the guard stopped the ticket on, without letting it
     /// through: a later stop is not about it, and it is screened again.
     pub fn forget_rejected(&mut self) {
