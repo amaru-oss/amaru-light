@@ -58,10 +58,7 @@ fn sort(
         })
         .partition(|f| match f.kind {
             FeedbackKind::FailedCheck | FeedbackKind::Conflict => true,
-            _ => review
-                .reviewers
-                .iter()
-                .any(|r| r.eq_ignore_ascii_case(&f.author)),
+            _ => by_reviewer(project, f),
         });
     let ignored = others
         .into_iter()
@@ -74,6 +71,19 @@ fn sort(
     };
     pending.take(listed);
     pending
+}
+
+/// Whether one of the project's reviewers wrote `item`, and not a check or
+/// Amaru itself.
+pub(super) fn by_reviewer(project: &ProjectSettings, item: &Feedback) -> bool {
+    !matches!(
+        item.kind,
+        FeedbackKind::FailedCheck | FeedbackKind::Conflict
+    ) && project
+        .review
+        .reviewers
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(&item.author))
 }
 
 impl Pending {

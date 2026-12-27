@@ -155,6 +155,8 @@ export interface Ticket {
   self_reviewed: boolean
   labels: string[]
   guard_rejected: string | null
+  /** The reviewer's feedback the guard stopped the ticket on. */
+  guard_held?: Feedback | null
   guard_allowed: string[]
   review: ReviewRound | null
   checks_skipped_by: string | null

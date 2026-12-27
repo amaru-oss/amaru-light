@@ -87,7 +87,7 @@ async fn an_approval_beside_an_error_is_told_again_after_it() {
     assert_eq!(told(&fake), [(Kind::Blocked, 1, true)]);
     assert_eq!(all(&fake)[0].description, ticket.reason);
     std::fs::remove_file(&fail).unwrap();
-    let ticket = actions::resume(&fake.svc, ticket.id).await.unwrap();
+    let ticket = actions::resume(&fake.svc, ticket.id, "web").await.unwrap();
     let expected = [(Kind::Blocked, 1, false), (Kind::Approval, 1, true)];
     assert_eq!(told(&fake), expected);
     fake.drive(ticket).await;

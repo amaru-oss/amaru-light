@@ -17,6 +17,7 @@ const SCREENS: Screen[] = [
   { name: 'ticket-feedback', path: '/#/tickets/7', setup: findCutFeedback },
   { name: 'ticket-waiting-for-slot', path: '/#/tickets/8' },
   { name: 'ticket-resting-after-errors', path: '/#/tickets/10' },
+  { name: 'ticket-held-review', path: '/#/tickets/11' },
   { name: 'projects', path: '/#/projects' },
   { name: 'project', path: '/#/projects/acme/widgets' },
   { name: 'workflows', path: '/#/projects/acme/widgets/workflows' },

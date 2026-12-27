@@ -51,10 +51,11 @@ function Body({ text }: { text: string }) {
   )
 }
 
-function Item({ f, replied }: { f: Feedback; replied: boolean }) {
+/** One piece of feedback: what it is, who wrote it, where, and its text. */
+export function FeedbackItem({ f, replied = false }: { f: Feedback; replied?: boolean }) {
   const { label, icon: Icon } = KIND[f.kind] ?? KIND.comment
   return (
-    <li className="flex flex-col gap-2 p-4">
+    <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2 text-label">
         <Badge
           tone={f.kind === 'failed_check' || f.kind === 'conflict' ? 'destructive' : 'neutral'}
@@ -72,7 +73,7 @@ function Item({ f, replied }: { f: Feedback; replied: boolean }) {
         {replied ? <Badge tone="success">replied</Badge> : null}
       </div>
       {f.body ? <Body text={f.body} /> : null}
-    </li>
+    </div>
   )
 }
 
@@ -89,7 +90,9 @@ export function FeedbackPanel({ ticket }: { ticket: Ticket }) {
       <Card>
         <ul className="divide-y divide-border">
           {feedback.map((f) => (
-            <Item key={f.id} f={f} replied={replied.has(f.id)} />
+            <li key={f.id} className="p-4">
+              <FeedbackItem f={f} replied={replied.has(f.id)} />
+            </li>
           ))}
         </ul>
       </Card>

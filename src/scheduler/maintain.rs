@@ -7,7 +7,7 @@ use crate::{
     lifecycle::{
         BLOCKED_LABEL, ReviewEnd, Services, drop_integration, drop_unused_integration, end_review,
         finish, go_on, label_blocked, poll_review, resume_run, stack_conflict_holds, try_label,
-        unblock, waiting_for, waits_on_page,
+        unblock, unblocked_event, waiting_for, waits_on_page,
     },
     settings::Retention,
     ticket::{State, Ticket},
@@ -103,9 +103,9 @@ impl Scheduler {
             ));
             return Ok(());
         }
+        let unblocked = unblocked_event(&ticket, "label");
         unblock(&mut ticket);
         log(&format!("{} unblocked", ticket.reference()));
-        let unblocked = ("UNBLOCKED", serde_json::json!({ "by": "label" }));
         go_on(&svc, &mut ticket, unblocked, |t| resume_run(&svc, t))
     }
 
@@ -188,7 +188,7 @@ impl Scheduler {
     /// Resume a blocked ticket that one of the project's reviewers answered
     /// on its issue: their comments since it stopped, or since the newest
     /// one taken during this block (`Store::comment_cursor`), become
-    /// guidance for the agent (`actions::guide`, which keeps a ticket whose
+    /// guidance for the agent (`actions::guide_from_comment`, which keeps a ticket whose
     /// workflow waits for an answer on the web page blocked). Comments by
     /// anyone else, by the bot, and the daemon's own comments (which start
     /// with "Amaru"), are ignored. True when it took comments.
@@ -207,7 +207,7 @@ impl Scheduler {
         let Some((by, text)) = guidance_of(&replies) else {
             return Ok(false);
         };
-        let guided = crate::actions::guide(&self.svc(), ticket.id, &text, &by).await?;
+        let guided = crate::actions::guide_from_comment(&self.svc(), ticket.id, &text, &by).await?;
         log(&format!("{}: guidance from {by}", ticket.reference()));
         // The cursor moves only after the guidance is kept: if writing it
         // fails, the next poll takes the same comments again, which is

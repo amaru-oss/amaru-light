@@ -417,7 +417,7 @@ async fn a_blocked_reviewer_stops_the_review_and_the_others_do_not_repeat() {
         let state = fake.forge.state();
         assert_eq!(state.labels, [(300, BLOCKED_LABEL.to_owned())]);
     }
-    resume(&fake.svc, ticket.id).await.unwrap();
+    resume(&fake.svc, ticket.id, "web").await.unwrap();
     settle(&scheduler).await;
     assert_eq!(reviews(&fake).len(), 1);
     let turns = fake.turns();
@@ -541,7 +541,7 @@ async fn a_review_that_holds_a_secret_is_not_posted() {
     assert_eq!(held.unwrap().payload["secret"], "JIRA_TOKEN");
     assert_eq!(reviews(&fake), []);
     // The reviewer runs again, and what it wrote before is not used.
-    resume(&fake.svc, ticket.id).await.unwrap();
+    resume(&fake.svc, ticket.id, "web").await.unwrap();
     settle(&scheduler).await;
     let posted = reviews(&fake);
     assert_eq!(posted.len(), 1);
@@ -602,7 +602,7 @@ async fn guidance_outlives_a_reviewer_that_fails() {
         .unwrap();
     settle(&scheduler).await;
     assert_eq!(latest(&fake).state, State::Blocked);
-    resume(&fake.svc, ticket.id).await.unwrap();
+    resume(&fake.svc, ticket.id, "web").await.unwrap();
     settle(&scheduler).await;
     assert_eq!(reviews(&fake).len(), 1);
     let prompts = fake.prompts();
@@ -738,7 +738,7 @@ async fn only_the_reviewers_of_the_round_decide() {
     let ticket = latest(&fake);
     assert_eq!(ticket.state, State::Blocked);
     crate::actions::choose_agent(&fake.svc, ticket.id, "other", "me").unwrap();
-    resume(&fake.svc, ticket.id).await.unwrap();
+    resume(&fake.svc, ticket.id, "web").await.unwrap();
     settle(&scheduler).await;
     let posted = reviews(&fake);
     assert_eq!(posted.len(), 1);
@@ -805,7 +805,7 @@ async fn an_issue_waits_to_adopt_a_pull_request_under_review() {
     assert!(reason.contains("reviews PR #300"), "{reason}");
     assert_eq!(blocked.pr_number, None);
     crate::actions::cancel(&fake.svc, review.id).await.unwrap();
-    let ticket = resume(&fake.svc, blocked.id).await.unwrap();
+    let ticket = resume(&fake.svc, blocked.id, "web").await.unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.origin, Origin::Adopted, "{:?}", ticket.reason);
 }

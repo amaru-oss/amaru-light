@@ -1177,6 +1177,16 @@ fn note_label_skipped(svc: &Services, ticket: &Ticket, label: &str, error: &anyh
     );
 }
 
+/// The event of `ticket`, still blocked, that `by` lets go on: with the
+/// reviewer's feedback this lets past the guard, if it stopped on one.
+pub(crate) fn unblocked_event(ticket: &Ticket, by: &str) -> (&'static str, serde_json::Value) {
+    let mut payload = json!({ "by": by });
+    if let Some(held) = &ticket.guard_held {
+        payload["let_through"] = json!({ "feedback": held.id, "author": held.author });
+    }
+    ("UNBLOCKED", payload)
+}
+
 /// Resume a blocked ticket where it stopped, with fresh fix budgets.
 pub fn unblock(ticket: &mut Ticket) {
     ticket.state = ticket.blocked_from.take().unwrap_or(State::Queued);
@@ -1197,6 +1207,7 @@ pub fn unblock(ticket: &mut Ticket) {
     // Checks run afresh: the person may have fixed what made them fail.
     ticket.checks = None;
     // A human looked at the ticket: the text the guard stopped may pass.
+    ticket.guard_held = None;
     if let Some(fingerprint) = ticket.guard_rejected.take()
         && !ticket.guard_allowed.contains(&fingerprint)
     {

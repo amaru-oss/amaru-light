@@ -410,7 +410,7 @@ async fn start_on_ticket(
     }
     let run = start(&web, id, &body.workflow)?;
     if ticket.state == crate::ticket::State::Blocked {
-        actions::resume(&web.svc, id)
+        actions::resume(&web.svc, id, "web")
             .await
             .map_err(|e| ApiError::rejected(&e))?;
     }

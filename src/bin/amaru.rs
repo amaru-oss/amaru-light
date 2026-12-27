@@ -493,7 +493,7 @@ fn status(svc: &Services, ticket: Option<i64>) -> Result<()> {
 }
 
 async fn resume(svc: &Services, id: i64) -> Result<()> {
-    let ticket = actions::resume(svc, id).await?;
+    let ticket = actions::resume(svc, id, "command line").await?;
     println!("ticket {id} continues from {}", ticket.state);
     Ok(())
 }

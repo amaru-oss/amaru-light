@@ -485,7 +485,7 @@ async fn claim(State(web): State<Web>, Json(body): Json<ClaimBody>) -> Response 
 #[allow(clippy::large_stack_frames)]
 async fn unblock(State(web): State<Web>, Path(id): Path<i64>) -> ApiResult<TicketView> {
     load(&web, id)?;
-    actions::resume(&web.svc, id)
+    actions::resume(&web.svc, id, "web")
         .await
         .map_err(|e| ApiError::rejected(&e))?;
     Ok(Json(load(&web, id)?))

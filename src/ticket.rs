@@ -625,6 +625,11 @@ pub struct Ticket {
     /// who unblocks the ticket lets that text through.
     #[serde(default)]
     pub guard_rejected: Option<String>,
+    /// The reviewer's feedback the guard stopped the ticket on, for a person to
+    /// read and decide: unblocking the ticket gives it to the agent, guidance
+    /// takes its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_held: Option<Box<crate::forge::Feedback>>,
     /// Fingerprints of texts a human let through after the guard stopped them.
     #[serde(default)]
     pub guard_allowed: Vec<String>,
@@ -744,6 +749,13 @@ pub struct ReviewRound {
 }
 
 impl Ticket {
+    /// Forget the text the guard stopped the ticket on, without letting it
+    /// through: a later stop is not about it, and it is screened again.
+    pub fn forget_rejected(&mut self) {
+        self.guard_rejected = None;
+        self.guard_held = None;
+    }
+
     /// Whether a check failed on the branch's commit and the agent has not
     /// finished a turn to fix it yet.
     pub fn fixing_checks(&self) -> bool {

@@ -308,7 +308,7 @@ async fn unblocking_settles_the_request_before_a_job_takes_the_ticket() {
         if guided {
             actions::guide(&fake.svc, id, "Use v2", "me").await.unwrap();
         } else {
-            actions::resume(&fake.svc, id).await.unwrap();
+            actions::resume(&fake.svc, id, "web").await.unwrap();
         }
         let run = last_run(&fake, &ticket);
         assert_eq!((run.status, run.waiting), (RunStatus::Running, false));
@@ -347,7 +347,7 @@ async fn what_a_person_asked_for_is_kept_only_with_the_unblock() {
     assert_eq!(left(ticket.id), (0, before));
 
     mend(&fake);
-    let ticket = actions::resume(&fake.svc, ticket.id).await.unwrap();
+    let ticket = actions::resume(&fake.svc, ticket.id, "web").await.unwrap();
     let ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Blocked, "the checks ran again");
     assert_eq!(ticket.blocked_from, Some(State::Checking));
