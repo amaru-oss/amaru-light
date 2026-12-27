@@ -1,49 +1,76 @@
-//! The HTTP API, `openapi/runtime.yaml` of the contracts. It serves
-//! `GET /v1/health` only.
+//! The HTTP API, `openapi/runtime.yaml` of the contracts.
+//!
+//! `operations` is the table of what is served, and `tests` compares it with
+//! the contract. A request reaches its handler checked: `Body` against its
+//! schema, `Page` and `Revision` against the limits of the contract.
 
-use crate::domain::{Health, Phase};
-use axum::{Json, Router, extract::State, routing::get};
-use chrono::{DateTime, Utc};
-use serde::Serialize;
+mod answer;
+mod operations;
+mod request;
+
+use crate::domain::Health;
+use amaru_contracts::Schemas;
+use axum::{
+    Router,
+    extract::{Request, State},
+    middleware::{self, Next},
+    response::Response,
+};
+use operations::Operation;
 use std::sync::Arc;
+
+pub use answer::{Failure, stored};
+pub use request::{Body, Page, Revision};
 
 /// Asks for the health of this moment.
 pub type HealthSource = Arc<dyn Fn() -> Health + Send + Sync>;
 
-pub fn router(health: HealthSource) -> Router {
-    Router::new()
-        .route("/v1/health", get(get_health))
-        .with_state(health)
+/// Gets the errors that a caller is not told: the operation, and what happened.
+pub type Reporter = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// What the operations need.
+pub struct Api {
+    pub schemas: Schemas,
+    pub health: HealthSource,
+    pub report: Reporter,
 }
 
-/// `schemas/runtime/Health.json`.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct HealthAnswer {
-    status: Status,
-    runtime_version: &'static str,
-    started_at: DateTime<Utc>,
-    uptime_seconds: u64,
+pub fn router(api: Api) -> Router {
+    serve(Arc::new(api), operations::all())
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Status {
-    Ok,
-    Starting,
-    Stopping,
+fn serve(api: Arc<Api>, operations: Vec<Operation>) -> Router {
+    let routes = operations.into_iter().fold(Router::new(), |all, o| {
+        let state = (Arc::clone(&api), o.id);
+        let handler = o
+            .handler
+            .layer(middleware::from_fn_with_state(state, report));
+        all.route(&format!("/v1{}", o.path), handler)
+    });
+    routes
+        .fallback(nothing)
+        .method_not_allowed_fallback(nothing)
+        .with_state(api)
 }
 
-async fn get_health(State(health): State<HealthSource>) -> Json<HealthAnswer> {
-    let now = health();
-    Json(HealthAnswer {
-        status: match now.phase {
-            Phase::Starting => Status::Starting,
-            Phase::Ok => Status::Ok,
-            Phase::Stopping => Status::Stopping,
-        },
-        runtime_version: env!("CARGO_PKG_VERSION"),
-        started_at: now.started_at,
-        uptime_seconds: now.uptime.as_secs(),
-    })
+/// The answer where there is no operation.
+async fn nothing(request: Request) -> Failure {
+    let (method, path) = (request.method(), request.uri().path());
+    Failure::NotFound(format!("this Amaru Runtime does not serve {method} {path}"))
 }
+
+/// Report what went wrong inside: the answer says only that something did.
+async fn report(
+    State((api, operation)): State<(Arc<Api>, &'static str)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let answer = next.run(request).await;
+    if let Some(cause) = answer.extensions().get::<answer::Cause>() {
+        (api.report)(operation, &cause.0);
+    }
+    answer
+}
+
+#[cfg(test)]
+mod tests;

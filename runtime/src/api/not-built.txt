@@ -1,0 +1,51 @@
+# The operations of openapi/runtime.yaml that Runtime does not serve yet, by
+# the issue that builds them. A test compares this list, and what is served,
+# with the contract.
+
+# R1, setup and diagnostics: #528
+getRuntimeInfo getDiagnostics getSetup completeSetup
+
+# R1, secrets: #522
+listSecrets setSecret deleteSecret
+
+# R1, projects and policy: #525
+getPolicy updatePolicy
+listProjects createProject getProject updateProject deleteProject checkProjectAccess
+
+# R1, workflows: #526
+getWorkflowMappings setWorkflowMappings
+listWorkflows createWorkflow getWorkflow updateWorkflow deleteWorkflow
+listWorkflowVersions getWorkflowVersion saveWorkflowDraft publishWorkflowVersion
+validateWorkflowGraph
+
+# R1, agents: #527
+listAgentDrivers createAgentDriver getAgentDriver updateAgentDriver deleteAgentDriver
+installAgentDriver uninstallAgentDriver
+listAccounts createAccount getAccount updateAccount deleteAccount signInAccount signOutAccount
+getOperation sendOperationInput cancelOperation
+listRoles createRole getRole updateRole deleteRole
+listProfiles createProfile getProfile updateProfile deleteProfile
+listResources createResource getResource updateResource deleteResource listResourceVersions
+
+# R2, work
+resolveReference
+listTickets claimTicket getTicket updateTicket listTicketFeedback guideTicket unblockTicket
+retryTicket cancelTicket publishTicket skipTicketChecks
+listExecutions startExecution getExecution getExecutionWorkflow cancelExecution
+listStepAttempts retryStep
+listInterventions answerIntervention
+listEvents streamEvents
+listSchedules createSchedule getSchedule updateSchedule deleteSchedule runSchedule listScheduleRuns
+getUsage
+
+# R3, MCP servers, workspaces and hosts
+listMcpServers createMcpServer getMcpServer updateMcpServer deleteMcpServer testMcpServer
+listWorkspaces cleanWorkspaces
+listHosts getHost
+
+# H1, remote hosts
+createHostEnrollment suspendHost resumeHost revokeHost openHostSession
+
+# H2, artifacts
+openArtifactTransfer getArtifactTransfer abandonArtifactTransfer putArtifactChunk
+completeArtifactTransfer readArtifact

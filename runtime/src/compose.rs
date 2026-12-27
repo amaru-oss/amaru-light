@@ -5,12 +5,13 @@ use crate::{
         log::{self, Level},
         signals::StopSignals,
     },
-    api::{self, HealthSource},
+    api::{self, Api, HealthSource},
     domain::{Health, Phase},
     scheduler::Tasks,
     settings::{Database as Chosen, Settings},
     store::{Database, Secrets, StateFolder},
 };
+use amaru_contracts::Schemas;
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::{
@@ -128,7 +129,14 @@ fn log_start(settings: &Settings, folder: &StateFolder, address: SocketAddr, sch
 
 /// Serve the API until the process stops, and then the requests it has.
 async fn serve(listener: TcpListener, phase: watch::Receiver<Phase>) -> Result<()> {
-    let app = api::router(health_of(phase.clone()));
+    let app = api::router(Api {
+        schemas: Schemas::new()?,
+        health: health_of(phase.clone()),
+        report: Arc::new(|operation, error| {
+            let fields = [("operation", operation.into()), ("error", error.into())];
+            log::write(Level::Error, "request_failed", &fields);
+        }),
+    });
     axum::serve(listener, app)
         .with_graceful_shutdown(stopping(phase))
         .await

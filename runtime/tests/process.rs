@@ -113,7 +113,10 @@ async fn starts_reports_its_health_and_stops() {
         assert!(health["uptimeSeconds"].is_u64());
         let started_at = health["startedAt"].as_str().unwrap();
         chrono::DateTime::parse_from_rfc3339(started_at).unwrap();
-        assert!(get(address, "/v1/info").await.0.contains("404"));
+        let (status, body) = get(address, "/v1/info").await;
+        assert_eq!(status, "HTTP/1.1 404 Not Found");
+        let error: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(error["error"]["code"], "not_found");
 
         program.signal(signal);
         assert_eq!(program.entry("stopping").await["signal"], signal.as_str());
@@ -225,7 +228,7 @@ async fn the_database_stays_for_the_next_start() {
         let mut program = Program::start(dir.path(), SETTINGS);
         let started = program.entry("started").await;
         assert_eq!(started["database"], "sqlite");
-        assert_eq!(started["schemaVersion"], 2);
+        assert_eq!(started["schemaVersion"], 3);
         program.signal(Signal::SIGTERM);
         assert_eq!(program.code().await, Some(0));
         assert!(dir.path().join("state/runtime.db").exists());

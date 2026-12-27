@@ -195,7 +195,7 @@ async fn a_busy_database_and_a_full_disk_are_named() {
 
 /// The folder in which `a_migration_without_an_end` works.
 const ENDLESS: &str = "AMARU_TEST_ENDLESS_MIGRATION";
-const ADDED: (i64, &str) = (3, "CREATE TABLE numbers (x INTEGER)");
+const ADDED: &str = "CREATE TABLE numbers (x INTEGER)";
 
 /// Not a test: the process that the next test kills.
 #[tokio::test]
@@ -207,7 +207,8 @@ async fn a_migration_without_an_end() {
     let endless = "CREATE TABLE numbers (x INTEGER); INSERT INTO numbers WITH RECURSIVE \
         n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
     let file = PathBuf::from(folder).join(FILE);
-    let _ = Database::sqlite_with(&file, &with(&SQLITE, &[(3, endless)])).await;
+    let next = latest(&SQLITE) + 1;
+    let _ = Database::sqlite_with(&file, &with(&SQLITE, &[(next, endless)])).await;
 }
 
 #[tokio::test]
@@ -235,9 +236,10 @@ async fn a_kill_during_a_migration_leaves_the_old_schema() {
     child.kill().await.unwrap();
 
     let db = place.open(&[]).await.unwrap();
-    assert_eq!(db.schema_version().await.unwrap(), 2);
+    assert_eq!(db.schema_version().await.unwrap(), latest(&SQLITE));
     db.close().await;
     // Its table is not there either: the migration can be applied.
-    let db = place.open(&[ADDED]).await.unwrap();
-    assert_eq!(db.schema_version().await.unwrap(), 3);
+    let next = latest(&SQLITE) + 1;
+    let db = place.open(&[(next, ADDED)]).await.unwrap();
+    assert_eq!(db.schema_version().await.unwrap(), next);
 }
