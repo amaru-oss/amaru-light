@@ -1,13 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { Ban, CircleCheck, GitFork, Globe, Lock, Plus, Ticket, Trash2 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useState, type ChangeEvent, type ReactNode } from 'react'
 import { GitHubMark } from '@/components/app/app-shell'
 import { Callout, errorText } from '@/components/app/page'
 import { ChoiceTile } from '@/components/app/stepper'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Input } from '@/components/ui/input'
+import { Input, Textarea } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -42,7 +42,7 @@ import {
   type Source,
 } from '@/lib/project-settings'
 import { optionLabel } from '@/lib/agents'
-import { items } from '@/lib/setup'
+import { items, lines } from '@/lib/setup'
 
 export interface FieldsProps {
   value: ProjectSettings
@@ -55,32 +55,38 @@ export function Pair({ children }: { children: ReactNode }) {
   return <div className="flex flex-col gap-4 sm:flex-row">{children}</div>
 }
 
-/** A comma separated list; keeps what is typed until it parses the same. */
+/** A comma separated list, or one with a line for each item; keeps what is typed until it parses the same. */
 export function ListInput({
   id,
   value,
   onChange,
   disabled,
   placeholder,
+  perLine = false,
 }: {
   id: string
   value: string[]
   onChange: (next: string[]) => void
   disabled?: boolean
   placeholder?: string
+  /** For items that may hold a comma. */
+  perLine?: boolean
 }) {
-  const [text, setText] = useState(value.join(', '))
-  const shown = items(text).join(',') === value.join(',') ? text : value.join(', ')
+  const read = perLine ? lines : items
+  const joined = value.join(perLine ? '\n' : ', ')
+  const [text, setText] = useState(joined)
+  const shown = read(text).join('\n') === value.join('\n') ? text : joined
+  const Box = perLine ? Textarea : Input
   return (
-    <Input
+    <Box
       id={id}
       value={shown}
       disabled={disabled}
       placeholder={placeholder}
       autoComplete="off"
-      onChange={(e) => {
+      onChange={(e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
         setText(e.target.value)
-        onChange(items(e.target.value))
+        onChange(read(e.target.value))
       }}
     />
   )
@@ -261,10 +267,11 @@ export function AttributionFields({ value: p, onChange, disabled }: FieldsProps)
       <Field
         id="settings-co-authors"
         label="Co-authors"
-        hint="Logins, or Name <email>. Comma separated. Each new commit names them."
+        hint="One login or Name <email> per line. Each new commit names them."
       >
         <ListInput
           id="settings-co-authors"
+          perLine
           value={co_authors.map(personText)}
           disabled={disabled}
           onChange={(next) => set({ co_authors: next.map(person) })}
