@@ -40,6 +40,9 @@ use std::{
 struct Hub {
     remotes: PathBuf,
     state: Mutex<State>,
+    /// Held while simhub changes a ref of a repository: Git refuses one of two
+    /// updates of a ref at the same time.
+    refs: tokio::sync::Mutex<()>,
 }
 
 impl Hub {
@@ -78,6 +81,7 @@ impl Simhub {
         let hub = Arc::new(Hub {
             remotes,
             state: Mutex::default(),
+            refs: tokio::sync::Mutex::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -261,7 +265,9 @@ impl Simhub {
             .remotes
             .join(format!(".push-{}", repo.replace('/', "-")));
         let bare = self.hub.path(repo);
+        let refs = self.hub.refs.lock().await;
         let pushed = git::push_files(&work, &bare, branch, files, "A change by someone").await?;
+        drop(refs);
         self.hub.lock().outdate(repo, branch, files);
         Ok(pushed)
     }
@@ -290,7 +296,9 @@ impl Simhub {
             .join(format!(".pull-{}", head_repo.replace('/', "-")));
         let bare = self.hub.path(head_repo);
         let message = format!("{}: {}", pull.user, pull.title);
+        let refs = self.hub.refs.lock().await;
         git::push_new_branch(&work, &bare, head_ref, files, &message).await?;
+        drop(refs);
         self.propose(repo, head, "main", pull)
     }
 
@@ -543,5 +551,54 @@ impl Simhub {
             bail!("simhub has no route for: {unknown:?}");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Read pull request `number` eight times at once: each read fetches its
+    /// head. Gives back the head each one shows.
+    async fn heads_read_at_once(hub: &Simhub, number: u64) -> Vec<String> {
+        let read = || {
+            let hub = Arc::clone(&hub.hub);
+            tokio::spawn(async move { api::pull(&hub, "me/app", number).await })
+        };
+        let mut heads = Vec::new();
+        for shown in (0..8).map(|_| read()).collect::<Vec<_>>() {
+            let shown = shown.await.unwrap().unwrap().unwrap();
+            heads.push(shown["head"]["sha"].as_str().unwrap().to_owned());
+        }
+        heads
+    }
+
+    #[tokio::test]
+    async fn updates_of_one_pull_request_at_once_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Simhub::start(dir.path()).await.unwrap();
+        hub.create_repo("me/app", &[("README", "hi\n")])
+            .await
+            .unwrap();
+        let pull = Item {
+            title: "Add one".into(),
+            user: "me".into(),
+            ..Item::default()
+        };
+        let head = ("me/app", "one");
+        let number = hub
+            .open_pull("me/app", head, pull, &[("one", "0\n")])
+            .await
+            .unwrap();
+        for round in 1..=5 {
+            // The ref has to move: Git writes nothing when it is up to date.
+            let text = format!("{round}\n");
+            let pushed = hub.push("me/app", "one", &[("one", &text)]).await.unwrap();
+            let heads = heads_read_at_once(&hub, number).await;
+            assert!(heads.iter().all(|h| *h == pushed), "{heads:?}");
+            let base = hub.repo_path("me/app");
+            assert_eq!(git::pull_head(&base, number).await.unwrap(), pushed);
+        }
     }
 }
