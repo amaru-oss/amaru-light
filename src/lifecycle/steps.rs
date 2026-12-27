@@ -15,7 +15,7 @@ use crate::{
     contract::Status,
     forge::{NewPullRequest, PullRequest, RefKind, Target, notice},
     lifecycle::risk::RiskAssessment,
-    settings::{GuardInput, Level, SelfReview},
+    settings::{CheckSettings, GuardInput, Level, SelfReview, span_text},
     ticket::{Effort, EffortSource, Goal, Kind, Origin, Owed, ReviewEffort, State, Subject, slug},
 };
 use anyhow::{Context, Result};
@@ -740,6 +740,7 @@ impl Job<'_> {
 
     /// A check failed: run it again in case it is flaky; when it fails again,
     /// record the failure and count the fix round, then give it to the agent.
+    /// A check that times out twice stops the ticket, with no fix round.
     async fn checks_failed(
         &mut self,
         mut progress: Box<Progress>,
@@ -773,28 +774,51 @@ impl Job<'_> {
 
     /// Run a failed local check again, with the checks after it, before
     /// spending a fix round on it: one that passes the second time is flaky,
-    /// not broken, and the pull request says so. Checks that run remotely
-    /// are not run twice. The failure that stands, if any.
+    /// not broken, and the pull request says so. One that timed out first is
+    /// only slow, as with a cold build cache. The failure that stands, if any.
     async fn rerun(&mut self, failure: checks::Failure) -> Result<Option<checks::Failure>> {
+        let (name, slow) = (failure.name.clone(), failure.timed_out());
+        let again = self.run_from(failure).await?;
+        if again.is_some() {
+            return Ok(again);
+        }
+        self.ticket.checks_skipped_by = None;
+        if slow {
+            self.log(&format!("`{name}` passed the second time"));
+            return Ok(None);
+        }
+        self.log(&format!("`{name}` passed the second time: flaky"));
+        self.event("CHECK_FLAKY", &serde_json::json!({ "check": name }))?;
+        if !self.ticket.flaky_checks.contains(&name) {
+            self.ticket.flaky_checks.push(name);
+        }
+        Ok(None)
+    }
+
+    /// Run the checks again from the one that failed; the failure that stands,
+    /// if any. Checks that run remotely are not run twice, unless they timed
+    /// out. A check that times out twice stops the ticket.
+    async fn run_from(&self, mut failure: checks::Failure) -> Result<Option<checks::Failure>> {
         let checks = &self.project.checks;
-        let Some(at) = checks.iter().position(|c| c.name == failure.name) else {
-            return Ok(Some(failure));
-        };
-        if checks[at].remote {
-            return Ok(Some(failure));
-        }
-        self.log(&format!("running `{}` again", failure.name));
         let worktree = self.worktree()?;
-        let again = checks::run(&checks[at..], &worktree, self.cancel.clone()).await?;
-        if again.is_none() {
-            self.log(&format!("`{}` passed the second time: flaky", failure.name));
-            self.event("CHECK_FLAKY", &serde_json::json!({ "check": failure.name }))?;
-            if !self.ticket.flaky_checks.contains(&failure.name) {
-                self.ticket.flaky_checks.push(failure.name);
+        loop {
+            let Some(at) = checks.iter().position(|c| c.name == failure.name) else {
+                return Ok(Some(failure));
+            };
+            if checks[at].remote && !failure.timed_out() {
+                return Ok(Some(failure));
             }
-            self.ticket.checks_skipped_by = None;
+            self.log(&format!("running `{}` again", failure.name));
+            let again = checks::run(&checks[at..], &worktree, self.cancel.clone()).await?;
+            let Some(next) = again.as_ref().filter(|f| f.timed_out()) else {
+                return Ok(again);
+            };
+            if failure.timed_out() && failure.name == next.name {
+                return Err(out_of_time(&checks[at]));
+            }
+            // Its first timeout, after another failure: it gets its second run.
+            failure = next.clone();
         }
-        Ok(again)
     }
 
     /// Resume the session to fix a failing check, whose fix round is
@@ -1450,6 +1474,17 @@ impl Job<'_> {
             .collect();
         checks.join("\n")
     }
+}
+
+/// The stop for a check that timed out twice. Without its output, which nobody
+/// screened: the reason can reach the agent's next prompt.
+fn out_of_time(check: &CheckSettings) -> anyhow::Error {
+    blocked(format!(
+        "the check `{}` (`{}`) timed out twice: it did not finish within its limit of {}. Raise its timeout or make it faster, then unblock the ticket",
+        check.name,
+        check.run,
+        span_text(check.timeout.0)
+    ))
 }
 
 /// What the review assessment picked: the level it aims for, who chose it, the

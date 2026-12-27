@@ -18,6 +18,14 @@ pub struct Failure {
     pub output: String,
 }
 
+impl Failure {
+    /// Whether the check ran into its limit, which says nothing about the
+    /// change: it is never given to the agent as a failure to fix.
+    pub fn timed_out(&self) -> bool {
+        self.exit == format!("{:?}", Exit::TimedOut)
+    }
+}
+
 /// How far the checks of one commit got. The ticket keeps it, so a review
 /// round that ends without a commit does not run them again, and a daemon
 /// restarted in the middle of them goes on where they were: the checks that passed on the commit do not run again, and a
@@ -67,12 +75,14 @@ impl Progress {
         }
     }
 
-    /// The failure the agent was fixing, when it is still one of `checks`.
+    /// The failure the agent was fixing, when it is still one of `checks`. An
+    /// older version also recorded timeouts here: those checks run again.
     pub fn unfixed(&self, checks: &[CheckSettings]) -> Option<&Failure> {
         self.failure.as_ref().filter(|f| {
-            checks
-                .iter()
-                .any(|c| c.name == f.name && c.run == f.command)
+            !f.timed_out()
+                && checks
+                    .iter()
+                    .any(|c| c.name == f.name && c.run == f.command)
         })
     }
 }
@@ -136,6 +146,23 @@ mod tests {
         let failure = run_one(&tests, dir.path(), None).await.unwrap().unwrap();
         assert_eq!(failure.name, "tests");
         assert_eq!(failure.output, "2 failed\n");
+        assert!(!failure.timed_out());
+    }
+
+    #[tokio::test]
+    async fn tells_a_timeout_from_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = CheckSettings {
+            timeout: Span::secs(1),
+            ..check("slow", "echo building; sleep 30")
+        };
+        let failure = run_one(&slow, dir.path(), None).await.unwrap().unwrap();
+        assert!(failure.timed_out(), "{failure:?}");
+        assert_eq!(failure.output, "building\n");
+        // One recorded by an older version is not the agent's to fix.
+        let mut progress = Progress::new("abc");
+        progress.failure = Some(failure);
+        assert!(progress.unfixed(&[slow]).is_none());
     }
 
     #[test]

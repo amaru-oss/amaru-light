@@ -2769,6 +2769,90 @@ async fn reruns_a_check_before_fixing_it_and_calls_it_flaky() {
     );
 }
 
+/// A project whose `native` check takes at most a second, after a check that
+/// passes; both log their runs to `log`.
+async fn slow_check(log: &Path, native: &str) -> Fake {
+    let checks = format!(
+        "checks:\n  - {{name: build, run: \"echo build >> {0}\"}}\n  - {{name: native, run: \"echo native >> {0}; {native}\", timeout: 1s}}\n",
+        log.display()
+    );
+    Fake::with_project("", &checks).await
+}
+
+#[tokio::test]
+async fn a_check_that_times_out_twice_stops_the_ticket_without_a_fix_round() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let ready = runs.path().join("ready");
+    let native = format!("test -f {} || sleep 30", ready.display());
+    let fake = slow_check(&log, &native).await;
+    let mut ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.clone().unwrap();
+    assert!(reason.contains("`native`"), "{reason}");
+    assert!(reason.contains("limit of 1s"), "{reason}");
+    assert_eq!(ticket.fix_rounds, 0);
+    assert_eq!(ticket.second_opinion, None);
+    assert_eq!(fake.turns().len(), 1, "no agent was asked to fix it");
+    let ran = || std::fs::read_to_string(&log).unwrap();
+    assert_eq!(ran(), "build\nnative\nnative\n");
+
+    // Unblocked, the checks run afresh.
+    std::fs::write(&ready, "").unwrap();
+    fake.unblock(&mut ticket);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ran(), "build\nnative\nnative\nbuild\nnative\n");
+    assert_eq!(fake.turns().len(), 1);
+}
+
+#[tokio::test]
+async fn a_check_that_times_out_once_and_then_passes_goes_on() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let native = format!("test $(grep -c native {}) -gt 1 || sleep 30", log.display());
+    let fake = slow_check(&log, &native).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.fix_rounds, 0);
+    assert_eq!(fake.turns().len(), 1);
+    assert!(!has_event(&fake, &ticket, "CHECK_FLAKY"));
+    let body = fake.forge.state().prs[0].body.clone();
+    assert!(!body.contains("flaky"), "{body}");
+}
+
+/// The first run fails, and the second one times out: that is one timeout.
+#[tokio::test]
+async fn a_timeout_after_a_failure_gets_its_second_run() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let native = format!(
+        "case $(grep -c native {}) in 1) false;; 2) sleep 30;; esac",
+        log.display()
+    );
+    let fake = slow_check(&log, &native).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.fix_rounds, 0);
+    let ran = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(ran, "build\nnative\nnative\nnative\n");
+}
+
+#[tokio::test]
+async fn a_remote_check_that_times_out_runs_once_more() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let checks = format!(
+        "checks:\n  - {{name: ci, run: \"echo ci >> {}; sleep 30\", timeout: 1s, remote: true}}\n",
+        log.display()
+    );
+    let fake = Fake::with_project("", &checks).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(ticket.fix_rounds, 0);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "ci\nci\n");
+}
+
 #[tokio::test]
 async fn asks_another_agent_before_giving_up_on_a_check() {
     let fake = Fake::new("test -f second.txt").await;
