@@ -1747,6 +1747,7 @@ async fn a_held_review_offers_a_comment_only_where_it_is_read() {
         let ticket = poll_review(&fake.svc, ticket).await.unwrap();
         let reason = drive(&fake, ticket).await.reason.unwrap();
         assert!(reason.contains("Once unblocked"), "{reason}");
+        assert_indicative(&reason);
         assert_eq!(reason.contains("A comment here"), offered, "{reason}");
     }
 }
@@ -6772,5 +6773,6 @@ async fn an_account_that_does_not_exist_blocks_before_any_turn() {
         reason.contains("`nobody`, which does not exist"),
         "{reason}"
     );
+    assert_indicative(&reason);
     assert_eq!(fake.prompts().len(), 0);
 }

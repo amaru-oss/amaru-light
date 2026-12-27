@@ -53,7 +53,7 @@ impl Job<'_> {
         let found = self.svc.forge.identity(login).await?;
         found.ok_or_else(|| {
             blocked(format!(
-                "the project's `attribution` names the GitHub account `{login}`, which does not exist: correct it in the project's settings and unblock this ticket"
+                "the project's `attribution` names the GitHub account `{login}`, which does not exist. The ticket can go on once the project's settings name another one and it is unblocked"
             ))
         })
     }
