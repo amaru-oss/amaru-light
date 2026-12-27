@@ -992,7 +992,8 @@ export interface RuntimeSpec {
   driver: Driver
   command?: string
   args?: string[]
-  env?: Record<string, string>
+  /** On a change, only the variables to set, or to remove with `null`. */
+  env?: Record<string, string | null>
   setup?: string[][]
   /** Left out keeps the stored one; `null` removes it. */
   endpoint?: Endpoint | null

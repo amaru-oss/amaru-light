@@ -56,10 +56,11 @@ pub struct RuntimeSpec {
     /// Extra arguments the CLI gets on every turn.
     #[serde(default)]
     pub args: Vec<String>,
-    /// Left out on a change: the stored variables stay. The page never
-    /// sees their values, so it cannot send them back.
+    /// The variables to change: a value sets one, `null` removes it, and the
+    /// stored ones it does not name stay. The page never sees their values,
+    /// so it cannot send them back.
     #[serde(default)]
-    pub env: Option<BTreeMap<String, String>>,
+    pub env: BTreeMap<String, Option<String>>,
     /// Left out on a change: the stored steps stay.
     #[serde(default)]
     pub setup: Option<Vec<Vec<String>>>,
@@ -86,7 +87,8 @@ where
 impl RuntimeSpec {
     /// The runtime, with blank items left out. What the page left out is as in
     /// `stored`, the runtime it changes; the commands only while the driver is
-    /// the same, as another CLI has others.
+    /// the same, as another CLI has others. Lists that are there replace the
+    /// stored ones; `env` changes only the variables it names.
     pub fn over(self, stored: Option<&AgentSettings>) -> AgentSettings {
         let command = match self.command.trim() {
             "" => self.driver.cli().name.to_owned(),
@@ -95,12 +97,12 @@ impl RuntimeSpec {
         let mut runtime = kept(self.driver, stored);
         runtime.command = command;
         runtime.args = non_blank(self.args);
-        if let Some(env) = self.env {
-            runtime.env = env
-                .into_iter()
-                .map(|(k, v)| (k.trim().to_owned(), v))
-                .filter(|(k, _)| !k.is_empty())
-                .collect();
+        for (name, value) in self.env {
+            match (name.trim(), value) {
+                ("", _) => {}
+                (name, Some(value)) => drop(runtime.env.insert(name.to_owned(), value)),
+                (name, None) => drop(runtime.env.remove(name)),
+            }
         }
         if let Some(setup) = self.setup {
             runtime.setup = setup

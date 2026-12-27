@@ -26,7 +26,7 @@ fn spec(driver: DriverKind) -> RuntimeSpec {
         driver,
         command: String::new(),
         args: vec![" --full-auto ".into(), " ".into()],
-        env: None,
+        env: BTreeMap::new(),
         setup: Some(vec![vec![" ".into()]]),
         endpoint: None,
         instructions: None,
@@ -63,8 +63,8 @@ fn a_change_without_env_or_setup_keeps_the_stored_ones() {
     assert_eq!(runtime.env, stored.env);
     assert_eq!(runtime.setup, stored.setup);
     let mut cleared = spec(DriverKind::Claude);
-    cleared.env = Some(BTreeMap::new());
-    assert!(cleared.over(Some(&stored)).env.is_empty());
+    cleared.setup = Some(Vec::new());
+    assert!(cleared.over(Some(&stored)).setup.is_empty());
 }
 
 #[test]

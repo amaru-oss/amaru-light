@@ -12,7 +12,7 @@ use super::{
 use crate::{
     access::AccessReport,
     configure::{self, RuntimeSpec},
-    settings::{ProjectSettings, span_text},
+    settings::{AgentSettings, ProjectSettings, span_text},
 };
 use axum::{
     Json, Router,
@@ -79,7 +79,7 @@ pub(super) async fn create_runtime(
         driver: body.driver,
         command: body.command,
         args: body.args,
-        env: Some(body.env),
+        env: body.env.into_iter().map(|(k, v)| (k, Some(v))).collect(),
         setup: Some(body.setup),
         endpoint: Some(body.endpoint),
         instructions: Some(body.instructions),
@@ -88,7 +88,14 @@ pub(super) async fn create_runtime(
     configure::save_runtime(&web.svc, &name, &runtime, true).map_err(|e| ApiError::rejected(&e))?;
     let web = applied(web)?;
     prepare(&web, &name);
-    Ok(Json(json!({ "name": name, "runtime": runtime })))
+    Ok(Json(saved_runtime(&name, runtime)))
+}
+
+/// What a save answers: the runtime, with the names of its variables only.
+fn saved_runtime(name: &str, mut runtime: AgentSettings) -> Value {
+    let env = std::mem::take(&mut runtime.env);
+    let env_names: Vec<String> = env.into_keys().collect();
+    json!({ "name": name, "runtime": runtime, "env_names": env_names })
 }
 
 pub(super) async fn update_runtime(
@@ -96,13 +103,18 @@ pub(super) async fn update_runtime(
     Path(name): Path<String>,
     Json(spec): Json<RuntimeSpec>,
 ) -> ApiResult<Value> {
-    let stored = web.svc.store.runtimes()?.remove(&name);
-    let runtime = spec.over(stored.as_ref());
-    configure::save_runtime(&web.svc, &name, &runtime, false)
-        .map_err(|e| ApiError::rejected(&e))?;
+    let store = &web.svc.store;
+    // Together, so that another change made meanwhile is not lost.
+    let saved = store.together(|| {
+        let stored = store.runtimes()?.remove(&name);
+        let runtime = spec.over(stored.as_ref());
+        configure::save_runtime(&web.svc, &name, &runtime, false)?;
+        Ok(runtime)
+    });
+    let runtime = saved.map_err(|e| ApiError::rejected(&e))?;
     let web = applied(web)?;
     prepare(&web, &name);
-    Ok(Json(json!({ "name": name, "runtime": runtime })))
+    Ok(Json(saved_runtime(&name, runtime)))
 }
 
 #[derive(Deserialize)]

@@ -1642,8 +1642,8 @@ const runtimes: Runtimes = {
       path: '/home/amaru/.local/bin/opencode',
       config: {
         args: ['--auto'],
-        env_names: [],
-        setup: [],
+        env_names: ['HTTPS_PROXY', 'OPENCODE_LOG'],
+        setup: [['plugin', 'install', 'reviewer@acme']],
         instructions: null,
         endpoint: {
           url: 'http://llm.lab.example:8000/v1',

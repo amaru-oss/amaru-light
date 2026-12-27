@@ -36,6 +36,35 @@ async fn adds_a_runtime_and_a_project_that_apply_at_once() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// The page changes one variable at a time and never gets a value, not even in
+/// the answer to its own change.
+#[tokio::test]
+async fn changes_one_variable_of_a_runtime_and_keeps_the_others() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let env = json!({"BASE_URL": "https://proxy", "TOKEN": "hush-hush", "OLD": "1"});
+    let runtime = json!({"name": "codex", "driver": "codex", "env": env});
+    let (status, body) = call(&app, post("/api/runtimes", &runtime.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["env_names"], json!(["BASE_URL", "OLD", "TOKEN"]));
+    assert!(!body.to_string().contains("hush-hush"), "{body}");
+
+    let env = json!({" BASE_URL ": "https://other", "OLD": null, "NEW": "2", " ": "3"});
+    let change = json!({"driver": "codex", "env": env});
+    let (status, body) = call(&app, put("/api/runtimes/codex", &change.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["env_names"], json!(["BASE_URL", "NEW", "TOKEN"]));
+    assert!(!body.to_string().contains("hush-hush"), "{body}");
+    let stored = fake.svc.store.runtimes().unwrap().remove("codex").unwrap();
+    let pairs: Vec<(&str, &str)> = stored.env.iter().map(|(k, v)| (&**k, &**v)).collect();
+    let expected = [
+        ("BASE_URL", "https://other"),
+        ("NEW", "2"),
+        ("TOKEN", "hush-hush"),
+    ];
+    assert_eq!(pairs, expected);
+}
+
 #[tokio::test]
 async fn changes_a_runtimes_arguments_and_keeps_its_environment() {
     let fake = Fake::new("").await;

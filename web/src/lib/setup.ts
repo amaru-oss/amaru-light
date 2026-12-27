@@ -72,6 +72,34 @@ export function lines(text: string): string[] {
     .filter(Boolean)
 }
 
+/** A setup step as one line, with quotes around an argument that needs them. */
+export function stepLine(step: string[]): string {
+  return step
+    .map((arg) => (/^[^\s"'\\]+$/.test(arg) ? arg : `"${arg.replace(/["\\]/g, '\\$&')}"`))
+    .join(' ')
+}
+
+/** One setup step per line, split at spaces outside of quotes. */
+export function stepsOf(text: string): { steps: string[][]; error: string | null } {
+  const steps: string[][] = []
+  for (const line of lines(text)) {
+    if (!/^(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*'|\s)+$/.test(line)) {
+      return { steps, error: `"${line}" has a quote without its pair` }
+    }
+    const words = line.match(/(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g) ?? []
+    steps.push(words.map(unquoted))
+  }
+  return { steps, error: null }
+}
+
+function unquoted(word: string): string {
+  return word.replace(
+    /"((?:[^"\\]|\\.)*)"|'([^']*)'|\\(.)/g,
+    (_, double?: string, single?: string, escaped?: string) =>
+      double !== undefined ? double.replace(/\\(["\\])/g, '$1') : (single ?? escaped ?? ''),
+  )
+}
+
 /** `NAME=value` lines; a line without `=` is an error naming it. */
 export function envOf(text: string): { env: Record<string, string>; error: string | null } {
   const env: Record<string, string> = {}

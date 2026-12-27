@@ -16,6 +16,8 @@ import {
   runtimeOf,
   stepDone,
   stepFails,
+  stepLine,
+  stepsOf,
 } from './setup'
 
 const check = (id: string, status: SetupCheck['status']): SetupCheck => ({
@@ -68,6 +70,22 @@ describe('setup forms', () => {
     expect(projectProblem({ ...form, repo: 'acme' })).toMatch(/owner\/name/)
     expect(projectProblem({ ...form, labels: '', assignee: '' })).toMatch(/label or an assignee/)
     expect(projectProblem({ ...form, labels: '', assignee: 'bot' })).toBeNull()
+  })
+
+  it('writes and reads setup steps, one per line', () => {
+    const steps = [
+      ['plugin', 'install', 'name@marketplace'],
+      ['config', 'set', 'two words', 'say "hi"', 'C:\\x y', "it's", ''],
+    ]
+    const text = steps.map(stepLine).join('\n')
+    expect(text.split('\n')[0]).toBe('plugin install name@marketplace')
+    expect(stepsOf(text)).toEqual({ steps, error: null })
+    const quoted = ` a  'b c'\n\nd="e f" x\\ y `
+    expect(stepsOf(quoted).steps).toEqual([
+      ['a', 'b c'],
+      ['d=e f', 'x y'],
+    ])
+    expect(stepsOf('a "b').error).toMatch(/quote/)
   })
 
   it('reads NAME=value lines', () => {

@@ -13,7 +13,9 @@ import type { Runtime } from '@/lib/api/types'
 import { diagnosisTitle } from '@/lib/agents'
 import { RuntimeArgs } from './runtime-args'
 import { RuntimeEndpoint } from './runtime-endpoint'
+import { RuntimeEnvironment } from './runtime-environment'
 import { RuntimeInstructions } from './runtime-instructions'
+import { RuntimeSetup } from './runtime-setup'
 import { Session } from './session'
 
 function StatusBadge({ runtime, running }: { runtime: Runtime; running: boolean }) {
@@ -154,6 +156,8 @@ export function RuntimeCard({ runtime: r, children }: { runtime: Runtime; childr
         </div>
       </div>
       {children ? null : <RuntimeArgs runtime={r} />}
+      {children ? null : <RuntimeEnvironment runtime={r} />}
+      {children ? null : <RuntimeSetup runtime={r} />}
       {children ? null : <RuntimeInstructions runtime={r} />}
       {children ? null : <RuntimeEndpoint runtime={r} />}
       {!r.installed && r.install_notice ? (
