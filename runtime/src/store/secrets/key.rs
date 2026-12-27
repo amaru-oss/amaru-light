@@ -148,8 +148,15 @@ impl KeyFile {
         keys.into_iter().next().context("the key file is empty")
     }
 
-    /// Put `keys` in place of what the file has: all of it or nothing.
+    /// Put `keys` in place of what the file has: all of it or nothing. Of a
+    /// symbolic link, the file it points to is replaced and not the link.
     pub fn replace(&self, keys: &[Key]) -> Result<()> {
+        let file = fs::canonicalize(&self.0);
+        let file = file.with_context(|| format!("cannot find {}", self.0.display()))?;
+        Self(file).replace_file(keys)
+    }
+
+    fn replace_file(&self, keys: &[Key]) -> Result<()> {
         let next = self.write_next(keys)?;
         if let Err(e) = fs::rename(&next, &self.0) {
             // It has keys in it. The first error is the one to report.

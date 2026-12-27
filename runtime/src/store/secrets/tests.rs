@@ -271,3 +271,20 @@ fn a_file_that_cannot_be_replaced_leaves_no_key_behind() {
     assert!(error.contains("cannot replace"), "{error}");
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
 }
+
+#[tokio::test]
+async fn a_change_follows_a_link_to_the_key() {
+    let fixture = Fixture::with_two().await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let real = elsewhere.path().join("runtime.key");
+    fs::copy(fixture.file(), &real).unwrap();
+    fs::remove_file(fixture.file()).unwrap();
+    std::os::unix::fs::symlink(&real, fixture.file()).unwrap();
+    let old = fs::read_to_string(&real).unwrap();
+    let secrets = fixture.open().await.unwrap();
+    secrets.change_key().await.unwrap();
+    assert!(fixture.file().is_symlink());
+    assert_ne!(fs::read_to_string(&real).unwrap(), old);
+    assert_eq!(elsewhere.path().read_dir().unwrap().count(), 1);
+    fixture.is_whole().await;
+}
