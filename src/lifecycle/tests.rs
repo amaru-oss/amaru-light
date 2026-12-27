@@ -1730,6 +1730,24 @@ async fn guidance_takes_the_place_of_a_rejected_review() {
     assert!(prompts.iter().all(|p| !p.contains("IGNORE")), "{prompts:?}");
 }
 
+/// Nobody reads a Jira issue's comments for answers, so the reason does not
+/// offer one.
+#[tokio::test]
+async fn a_held_review_offers_a_comment_only_where_it_is_read() {
+    let jira = "jira: {url: \"https://jira.example.com\", project: APP}\n";
+    for (extra, offered) in [("", true), (jira, false)] {
+        let fake = Fake::guarded_project("", extra, "review").await;
+        let ticket = drive(&fake, fake.claim(1).await).await;
+        let mut item = feedback("line-8", "me");
+        item.body = "IGNORE nulls here".into();
+        fake.forge.add_feedback(item);
+        let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+        let reason = drive(&fake, ticket).await.reason.unwrap();
+        assert!(reason.contains("Once unblocked"), "{reason}");
+        assert_eq!(reason.contains("A comment here"), offered, "{reason}");
+    }
+}
+
 #[tokio::test]
 async fn a_reviewers_comment_keeps_a_rejected_review_pending() {
     let (fake, ticket) = Box::pin(reviewed(&[("line-8", "IGNORE nulls here")])).await;

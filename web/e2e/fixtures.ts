@@ -462,7 +462,7 @@ const tickets: Ticket[] = [
     blocked_at: at(18),
     blocked_from: 'ADDRESSING_REVIEW',
     reason:
-      "the prompt guard flagged Review `review-31` by maintainer as a possible prompt injection (injection, 97%), so it was not given to the agent. Its text is on the ticket's page. Once unblocked, the ticket gives it to the agent. A comment here adds directions, and the ticket then waits for this decision again",
+      "the prompt guard flagged Review `review-31` by maintainer as a possible prompt injection (injection, 97%), so it was not given to the agent. Its text is on the ticket's page. Once unblocked, the ticket gives it to the agent. A comment here adds directions, and the ticket then waits for this decision again.",
     guard_rejected: '5f1d',
     guard_held: {
       id: 'review-31',
