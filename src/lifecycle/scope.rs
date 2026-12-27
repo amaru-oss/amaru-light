@@ -111,7 +111,7 @@ impl Job<'_> {
         let worktree = self.worktree()?;
         let t = &self.ticket;
         let ws = &self.svc.workspace;
-        let committed = ws.changed(&worktree, &self.base_ref()?).await?;
+        let committed = ws.changed(&worktree, &self.own_base().await?).await?;
         let untracked = ws.untracked(&worktree).await?;
         Ok(Unlisted {
             committed: committed
@@ -135,7 +135,7 @@ impl Job<'_> {
         ));
         let what = json!({ "committed": committed, "untracked": untracked });
         self.event("SCOPE_CHECK", &what)?;
-        let prompt = self.scope_prompt(unlisted)?;
+        let prompt = self.scope_prompt(unlisted, &self.own_base().await?)?;
         let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
         // Only an answer counts: a turn that failed, as at a usage limit, says
         // nothing about the files.
@@ -152,11 +152,10 @@ impl Job<'_> {
         self.save()
     }
 
-    fn scope_prompt(&self, unlisted: &Unlisted) -> Result<String> {
-        let base = self.base_ref()?;
+    fn scope_prompt(&self, unlisted: &Unlisted, base: &str) -> Result<String> {
         let branch = self.ticket.branch.clone().unwrap_or_default();
         let vars = [
-            ("base", base.as_str()),
+            ("base", base),
             ("branch", branch.as_str()),
             ("committed", &bullets(&unlisted.committed)),
             ("untracked", &bullets(&unlisted.untracked)),
@@ -170,7 +169,7 @@ impl Job<'_> {
     /// agent that lists none of the branch's files does not report them.
     async fn leave_out(&mut self, unlisted: Unlisted) -> Result<()> {
         let worktree = self.worktree()?;
-        let base = self.base_ref()?;
+        let base = self.own_base().await?;
         let files = &unlisted.committed;
         let changed = self.svc.workspace.changed(&worktree, &base).await?;
         if !files.is_empty() && changed.len() == files.len() {

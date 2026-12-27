@@ -488,6 +488,7 @@ impl Job<'_> {
         };
         self.ticket.worktree = Some(path);
         Box::pin(self.settle_on_base()).await?;
+        self.remember_parent_tip().await?;
         Ok(if self.ticket.goal() == Goal::Analyze {
             State::Analyzing
         } else {

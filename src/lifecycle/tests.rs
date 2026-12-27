@@ -4359,12 +4359,33 @@ async fn stacked_ticket_rebases_onto_base_after_squash_merge() {
 /// A second ticket stacked on the first, stopped at `node`, and the first one's
 /// branch squash-merged. `main` gained a file since.
 async fn parent_merged_at(fake: &Fake, node: &str) -> Ticket {
+    Box::pin(parent_merged(fake, node, false)).await
+}
+
+/// Put the branch `parent` on a newer main, and fetch it as a poll of `child` does.
+async fn rebase_parent(fake: &Fake, parent: &str, child: &Ticket) {
+    let work = author_clone(fake, parent).await;
+    run_git(&work, &["rebase", "--quiet", "origin/main"]).await;
+    run_git(&work, &["push", "--quiet", "--force", "origin", parent]).await;
+    let fetched = format!("+refs/heads/{parent}:refs/remotes/origin/{parent}");
+    let worktree = child.worktree.as_deref().unwrap();
+    run_git(worktree, &["fetch", "--quiet", "origin", &fetched]).await;
+}
+
+/// The same; `rebased` puts the parent's branch on a newer main and pushes it
+/// before the merge, and a poll fetches it.
+async fn parent_merged(fake: &Fake, node: &str, rebased: bool) -> Ticket {
     let first = drive(fake, fake.claim(1).await).await;
     let parent = first.branch.clone().unwrap();
     contributor_commit(fake, &parent, "below.txt", "of the parent\n").await;
     fake.forge.set_blocked_by(2, vec![1]);
     let second = stop_at(fake, fake.claim(2).await, node).await;
     assert_eq!(second.stacked_on, [1]);
+    if rebased {
+        fake.upstream_commit("sooner.txt", "before the merge\n")
+            .await;
+        rebase_parent(fake, &parent, &second).await;
+    }
     fake.forge.squash_merge_at(0).await;
     let first = poll_review(&fake.svc, first).await.unwrap();
     assert_eq!(first.state, State::Done);
@@ -4414,6 +4435,119 @@ async fn leaves_a_parent_that_merged_before_the_publish() {
     let ticket = Box::pin(parent_merged_at(&fake, "publish")).await;
     let ticket = drive(&fake, ticket).await;
     assert_left_the_parent(&fake, &ticket).await;
+}
+
+/// The ticket's branch still has the parent's commits from before its rebase.
+#[tokio::test]
+async fn leaves_a_parent_that_was_rebased_before_its_merge() {
+    let fake = Fake::new("").await;
+    let ticket = Box::pin(parent_merged(&fake, "publish", true)).await;
+    let ticket = drive(&fake, ticket).await;
+    assert_left_the_parent(&fake, &ticket).await;
+    let branch = ticket.branch.as_deref().unwrap();
+    let below = shown(&fake, &format!("{branch}:below.txt")).await;
+    assert_eq!(below, "of the parent\n");
+}
+
+/// The same with a conflict: until the agent rebased the branch, the parent's
+/// old files are not taken out of it.
+#[tokio::test]
+async fn a_conflict_keeps_the_files_of_a_rebased_parent() {
+    let fake = Fake::new("").await;
+    let mut ticket = Box::pin(parent_merged(&fake, "publish", true)).await;
+    conflicting(&fake, &ticket, &["clash.txt"]).await;
+    ticket.scope.turns = u32::MAX;
+    let mut job = Job::new(&fake.svc, ticket, None).unwrap();
+    job.leave_merged_parents().await.unwrap();
+    assert_eq!(job.ticket.stacked_on, [1], "it conflicts");
+    job.keep_to_the_change().await.unwrap();
+    let ticket = job.into_ticket();
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let left = events.iter().find(|e| e.kind == "FILES_LEFT_OUT").unwrap();
+    assert_eq!(left.payload["files"], serde_json::json!(["clash.txt"]));
+    assert!(ticket.worktree.unwrap().join("below.txt").exists());
+}
+
+/// The parent changed its last commit and goes on: the ticket follows without
+/// the commit as it was.
+#[tokio::test]
+async fn follows_a_parent_that_rewrote_its_commits() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    let parent = first.branch.unwrap();
+    contributor_commit(&fake, &parent, "below.txt", "first try\n").await;
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = stop_at(&fake, fake.claim(2).await, "publish").await;
+    let work = author_clone(&fake, &parent).await;
+    std::fs::write(work.join("below.txt"), "second try\n").unwrap();
+    run_git(
+        &work,
+        &["commit", "--quiet", "--all", "--amend", "-m", "again"],
+    )
+    .await;
+    run_git(&work, &["push", "--quiet", "--force", "origin", &parent]).await;
+    let second = drive(&fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert_eq!(second.rebase_turns, 0, "nothing of its own conflicts");
+    let branch = second.branch.as_deref().unwrap();
+    assert_eq!(commits_on(&fake, &parent, branch).await, 1);
+    let below = shown(&fake, &format!("{branch}:below.txt")).await;
+    assert_eq!(below, "second try\n");
+}
+
+/// The parent dropped its last commit, so its branch is at one that the ticket
+/// has too: the dropped commit goes from the ticket as well.
+#[tokio::test]
+async fn follows_a_parent_that_dropped_a_commit() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    let parent = first.branch.unwrap();
+    contributor_commit(&fake, &parent, "below.txt", "dropped\n").await;
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = stop_at(&fake, fake.claim(2).await, "publish").await;
+    let work = author_clone(&fake, &parent).await;
+    run_git(&work, &["reset", "--quiet", "--hard", "HEAD~1"]).await;
+    run_git(&work, &["push", "--quiet", "--force", "origin", &parent]).await;
+    let second = drive(&fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    let branch = second.branch.as_deref().unwrap();
+    assert_eq!(commits_on(&fake, &parent, branch).await, 1);
+    let worktree = second.worktree.unwrap();
+    assert!(!worktree.join("below.txt").exists(), "it is still there");
+}
+
+/// The same amend, with a merge commit on the ticket's branch: the rebase that
+/// takes the merge out leaves the parent's old commit out too.
+#[tokio::test]
+async fn leaves_the_old_parent_out_with_a_merge_commit() {
+    let fake = Fake::new("").await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    let parent = first.branch.unwrap();
+    contributor_commit(&fake, &parent, "below.txt", "first try\n").await;
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = stop_at(&fake, fake.claim(2).await, "publish").await;
+    let work = author_clone(&fake, &parent).await;
+    std::fs::write(work.join("below.txt"), "second try\n").unwrap();
+    let amend = ["commit", "--quiet", "--all", "--amend", "-m", "again"];
+    run_git(&work, &amend).await;
+    run_git(&work, &["push", "--quiet", "--force", "origin", &parent]).await;
+    fake.upstream_commit("later.txt", "of main\n").await;
+    fake.svc.workspace.fetch_upstream("me/app").await.unwrap();
+    let worktree = second.worktree.clone().unwrap();
+    let who = [
+        "-c",
+        "user.name=Agent",
+        "-c",
+        "user.email=agent@example.com",
+    ];
+    let merge = ["merge", "--quiet", "--no-edit", "upstream/main"];
+    run_git(&worktree, &[&who[..], &merge[..]].concat()).await;
+    let second = drive(&fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert_eq!(second.rebase_turns, 0, "nothing of its own conflicts");
+    let branch = second.branch.as_deref().unwrap();
+    let below = shown(&fake, &format!("{branch}:below.txt")).await;
+    assert_eq!(below, "second try\n");
 }
 
 /// Commit `files` to the ticket's branch, one of which conflicts with main.
@@ -4836,6 +4970,8 @@ async fn author_clone(fake: &Fake, branch: &str) -> std::path::PathBuf {
     let work = root.join("contributor");
     if !work.exists() {
         run_git(root, &["clone", "--quiet", &bare, &work.to_string_lossy()]).await;
+        run_git(&work, &["config", "user.name", "Contributor"]).await;
+        run_git(&work, &["config", "user.email", "contributor@example.com"]).await;
     }
     run_git(&work, &["fetch", "--quiet", "origin"]).await;
     let start = format!("origin/{branch}");
