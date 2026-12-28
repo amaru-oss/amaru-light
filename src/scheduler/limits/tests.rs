@@ -121,6 +121,32 @@ async fn a_restart_waits_for_the_reset_too() {
     Box::pin(a_round_waits_for_the_reset(true)).await;
 }
 
+/// The reset falls inside a poll, while it reads the ticket's issue: the poll
+/// that starts the ticket forgets the limit too.
+#[tokio::test]
+async fn a_reset_inside_a_poll_ends_the_limit_as_the_ticket_starts() {
+    let fake = Fake::new("").await;
+    fake.claim(1).await;
+    fake.limit(3, "");
+    let scheduler = scheduler(&fake, Intake::Manual);
+    settle(&scheduler).await;
+    let limit = the_limit(&fake);
+    assert_eq!(waits_for(&fake, 1), Some(limit.clone()));
+
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    fake.forge.state().issue_gate = Some(Arc::clone(&gate));
+    let reset = async {
+        while fake.forge.state().issue_waits == 0 || limit.holds() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        fake.forge.state().issue_gate = None;
+        gate.add_permits(1);
+    };
+    tokio::join!(settle(&scheduler), reset);
+    assert_eq!(states(&fake), [(1, State::AwaitingReview)]);
+    assert!(fake.svc.store.usage_limits().unwrap().is_empty());
+}
+
 /// A profile signed in with an account of its own.
 fn work_profile(fake: &Fake) -> String {
     use crate::agents::{AccountSpec, ProfileSpec, SignInMethod};
