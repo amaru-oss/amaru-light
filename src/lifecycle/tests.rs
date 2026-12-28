@@ -7072,6 +7072,38 @@ async fn a_takeover_does_not_inherit_the_decision_about_the_original() {
     assert_eq!(verdict(&ticket), Some(Decided::Waiting));
 }
 
+/// Another round on the same pull request says nothing new about it: what its
+/// reviewers decided stays, without a poll that reads it again.
+#[tokio::test]
+async fn publishing_again_to_the_same_pull_request_keeps_the_decision() {
+    use crate::{
+        forge::{Submitted, Verdict},
+        ticket::Decided,
+    };
+    let verdict = |t: &Ticket| t.review_decision().map(|d| d.verdict);
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, claim_takeover(&fake).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let own = ticket.pr_number;
+    fake.forge.state().submitted.push(Submitted {
+        author: "me".into(),
+        body: String::new(),
+        verdict: Verdict::Approve,
+        dismissed: false,
+        commit: "older".into(),
+    });
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(verdict(&ticket), Some(Decided::Approved));
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.pr_number, own);
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let pushes = events.iter().filter(|e| e.kind == "BRANCH_PUSHED");
+    assert_eq!(pushes.count(), 2, "the round published again");
+    assert_eq!(verdict(&ticket), Some(Decided::Approved));
+}
+
 /// A person moves the parent to another base and merges it before Amaru looks
 /// again: the child goes where the parent really went.
 #[tokio::test]
