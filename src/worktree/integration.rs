@@ -1,6 +1,8 @@
 //! The integration branch of a ticket stacked on several parents: the
 //! project's base with each parent's branch merged in, built in the shared
-//! clone without a worktree and force-pushed. It is always rebuilt from
+//! clone and force-pushed. Parents that merge cleanly are merged without a
+//! worktree; a clash between two of them is merged in a temporary worktree,
+//! where Git can replay a resolution it remembers or the agent resolves it. It is always rebuilt from
 //! scratch: parents are rebased and squash-merged, so merging into the old
 //! one would replay their old commits.
 
@@ -256,7 +258,7 @@ impl Workspace {
         let dest = dir.to_string_lossy().into_owned();
         git(&mirror, &["worktree", "prune"]).await?;
         let args = ["worktree", "add", "--quiet", "--detach", &dest, onto];
-        git(&mirror, &args).await?;
+        git(&mirror, &[&super::NO_HOOKS, &args[..]].concat()).await?;
         super::exclude_amaru(&mirror).await
     }
 

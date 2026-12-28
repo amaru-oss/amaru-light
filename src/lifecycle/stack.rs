@@ -362,8 +362,9 @@ impl Job<'_> {
             return Ok(Some(commit));
         }
         // Before the turn, and outside the handling of its stops below: a
-        // refusal (an account this project may not use, remotes that cannot
-        // be set) blocks the ticket as any turn's does; it is no conflict.
+        // refusal (an account this project may not use, an `attribution`
+        // login that does not exist, remotes that cannot be set) blocks the
+        // ticket as any turn's does; it is no conflict.
         let agent = self.agent()?;
         Box::pin(self.can_turn_in(dir, &agent)).await?;
         // Boxed as `dyn`: the turn's future nests deep under the job's, and
@@ -376,7 +377,7 @@ impl Job<'_> {
             // no result, leaves the merge unresolved instead of blocking the
             // ticket: the conflict is recorded as when the agent stops early,
             // and a published ticket stays in review. A refusal before the
-            // agent ran was checked above. Other errors (a cancel, a
+            // agent ran (account, attribution, remotes) was checked above. Other errors (a cancel, a
             // signed-out agent, a crash the scheduler retries) go on up.
             let Some(why) = e.downcast_ref::<super::Blocked>() else {
                 return Err(e);

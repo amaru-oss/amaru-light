@@ -6495,6 +6495,23 @@ async fn a_refused_account_blocks_the_merge_of_the_parents_for_what_it_is() {
     assert!(!merge_dir(&fake, &third).exists());
 }
 
+/// A co-author's GitHub account gone since the parents were made stops the
+/// ticket for that reason, before the merge turn: it is no conflict.
+#[tokio::test]
+async fn a_wrong_attribution_blocks_the_merge_of_the_parents_for_what_it_is() {
+    let fake = Fake::with_project("", "attribution: {co_authors: [ghost]}\n").await;
+    let (_, third) = Box::pin(clashing_parents_and_a_child(&fake)).await;
+    fake.forge.state().gone_logins = vec!["ghost".into()];
+    let third = drive(&fake, third).await;
+    assert_eq!(third.state, State::Blocked, "{:?}", third.reason);
+    let reason = third.reason.clone().unwrap_or_default();
+    assert!(reason.contains("`ghost`, which does not exist"), "{reason}");
+    assert_eq!(merge_turns(&fake), 0);
+    assert!(!has_event(&fake, &third, "MERGE_TURN_FAILED"));
+    assert!(third.stack_conflict.is_none());
+    assert!(!merge_dir(&fake, &third).exists());
+}
+
 #[tokio::test]
 async fn the_agent_merges_conflicting_parents_once_and_git_remembers() {
     let fake = Fake::new("").await;

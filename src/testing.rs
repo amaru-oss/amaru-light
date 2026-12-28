@@ -412,6 +412,8 @@ pub struct ForgeState {
     pub login: Option<String>,
     /// Calls to `login`.
     pub login_calls: usize,
+    /// GitHub accounts that no longer exist, besides `nobody`.
+    pub gone_logins: Vec<String>,
     /// When set, `repo_access` waits for a permit before it answers, so a
     /// test can hold one access check while another runs.
     pub access_gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -913,10 +915,13 @@ impl Forge for FakeForge {
         state.in_time("login")?;
         state.login.clone().context("no login set")
     }
-    /// GitHub gives the account `login` the id 7; `nobody` does not exist.
+    /// GitHub gives the account `login` the id 7; `nobody` and the
+    /// `gone_logins` do not exist.
     async fn identity(&self, login: &str) -> Result<Option<Identity>> {
-        self.state().connected()?;
-        Ok((login != "nobody").then(|| Identity {
+        let state = self.state();
+        state.connected()?;
+        let gone = login == "nobody" || state.gone_logins.iter().any(|l| l == login);
+        Ok((!gone).then(|| Identity {
             name: format!("The {login}"),
             email: format!("7+{login}@users.noreply.github.com"),
         }))

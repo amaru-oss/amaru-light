@@ -741,11 +741,14 @@ impl Job<'_> {
     }
 
     /// Refuse a turn in `dir` before the agent starts, for the reasons any
-    /// turn would: an account this project may not use, or remotes that
+    /// turn would: an account this project may not use, an `attribution`
+    /// that names a GitHub account that does not exist, or remotes that
     /// cannot be set there. A caller that takes a turn that stopped for work
     /// left undone runs this first, so that a refusal is not taken for one.
     pub(super) async fn can_turn_in(&mut self, dir: &std::path::Path, agent: &str) -> Result<()> {
         self.allowed(agent, None)?;
+        // GitHub is asked once for each login while the daemon runs.
+        self.author_env().await?;
         let saved = self.turn_dir.replace(dir.to_path_buf());
         let ready = self.ensure_remotes().await;
         self.turn_dir = saved;

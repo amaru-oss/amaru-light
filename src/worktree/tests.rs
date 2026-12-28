@@ -1098,7 +1098,8 @@ async fn resolved_merges_carry_no_comment_lines() {
     assert_eq!(message(&f.ws, &replayed).await.trim(), expected);
 }
 
-/// The replay commits the merge even when the clone's commit hooks fail.
+/// The replay makes its worktree and commits the merge even when the
+/// clone's hooks fail.
 #[tokio::test]
 async fn a_resolution_is_replayed_at_the_next_build() {
     let f = fixture().await;
@@ -1136,7 +1137,12 @@ fn failing_hooks(mirror: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let hooks = mirror.join(".git/hooks");
     std::fs::create_dir_all(&hooks).unwrap();
-    for hook in ["pre-commit", "pre-merge-commit", "commit-msg"] {
+    for hook in [
+        "post-checkout",
+        "pre-commit",
+        "pre-merge-commit",
+        "commit-msg",
+    ] {
         let path = hooks.join(hook);
         std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
