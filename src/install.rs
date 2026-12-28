@@ -8,10 +8,11 @@
 //! the CLI lands in the home directory, on the container's home volume.
 
 use crate::{
-    login::{self, Login, LoginView, Logins, Then},
+    login::{self, LoginView, Logins, Then},
     settings::AgentSettings,
     setup,
 };
+use amaru_support::terminal::Terminal;
 use anyhow::{Result, bail};
 use std::{
     ffi::OsString,
@@ -44,12 +45,12 @@ pub fn start(
         cmd.env("NPM_CONFIG_PREFIX", prefix);
     }
     let then = set_up_after(instructions, name, agent);
-    Ok(installs.run_then(name, &mut cmd, Some(then))?.view())
+    Ok(installs.run_then(name, &mut cmd, Some(then))?.view().into())
 }
 
 fn set_up_after(instructions: Option<String>, name: &str, agent: &AgentSettings) -> Then {
     let (name, agent) = (name.to_owned(), agent.clone());
-    Box::new(move |login: Arc<Login>| {
+    Box::new(move |login: Arc<Terminal>| {
         Box::pin(async move {
             if instructions.is_none() && agent.setup.is_empty() {
                 return String::new();
@@ -141,7 +142,7 @@ pub fn uninstall(installs: &Logins, name: &str, agent: &AgentSettings) -> Result
     if let Some(prefix) = npm_prefix(agent) {
         cmd.env("NPM_CONFIG_PREFIX", prefix);
     }
-    Ok(installs.run(name, &mut cmd)?.view())
+    Ok(installs.run(name, &mut cmd)?.view().into())
 }
 
 /// What went wrong with an install, and what to do about it.

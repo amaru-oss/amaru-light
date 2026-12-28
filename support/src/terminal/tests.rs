@@ -1,0 +1,96 @@
+use super::*;
+
+fn shell(script: &str) -> Command {
+    program(
+        "sh",
+        &["-c".to_owned(), script.to_owned()],
+        &BTreeMap::new(),
+    )
+}
+
+async fn ended(terminal: &Terminal) -> View {
+    let end = async {
+        while terminal.view().end.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), end).await;
+    assert!(ended.is_ok(), "it did not end: {:?}", terminal.view());
+    terminal.view()
+}
+
+async fn end_of(script: &str) -> End {
+    let terminal = Terminal::start(&mut shell(script), None, None).unwrap();
+    ended(&terminal).await.end.unwrap().0
+}
+
+#[tokio::test]
+async fn says_how_a_command_ended() {
+    assert_eq!(end_of("exit 0").await, End::Finished);
+    assert_eq!(end_of("exit 3").await, End::Code(3));
+    assert_eq!(end_of("kill -9 $$").await, End::Signal);
+}
+
+#[tokio::test]
+async fn takes_a_line_and_then_stops() {
+    let mut command = shell("read code; echo got $code; sleep 60");
+    let terminal = Terminal::start(command.stdin(Stdio::piped()), None, None).unwrap();
+    terminal.input("abc\r\n").await.unwrap();
+    while !terminal.view().output.contains("got abc") {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(terminal.view().end, None);
+    terminal.stop();
+    assert_eq!(ended(&terminal).await.end.unwrap().0, End::Stopped);
+    assert!(terminal.input("late").await.is_err());
+}
+
+#[tokio::test]
+async fn a_secret_is_masked_and_ends_the_input() {
+    let mut command = shell("cat; echo done");
+    let terminal = Terminal::start(command.stdin(Stdio::piped()), None, None).unwrap();
+    terminal.secret(" key-1 ").await.unwrap();
+    assert_eq!(ended(&terminal).await.output, "[key hidden]\ndone\n");
+}
+
+/// What comes after a command runs only when it went well, and before its end
+/// is told.
+#[tokio::test]
+async fn more_work_follows_only_a_command_that_went_well() {
+    let run = async |script| {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let news = Arc::clone(&told);
+        let tell: Tell = Box::new(move |one| crate::lock(&news).push(one));
+        let then: Then = Box::new(|terminal| {
+            Box::pin(async move {
+                terminal.append(b"more\n");
+                "and more".to_owned()
+            })
+        });
+        let terminal = Terminal::start(&mut shell(script), Some(then), Some(tell)).unwrap();
+        let view = ended(&terminal).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let last = crate::lock(&told).last().copied();
+        assert_eq!(last, Some(News::Ended));
+        (view.output, view.end.unwrap())
+    };
+    let done = (End::Finished, "and more".to_owned());
+    assert_eq!(run("exit 0").await, ("more\n".to_owned(), done));
+    let failed = (End::Code(1), String::new());
+    assert_eq!(run("exit 1").await, (String::new(), failed));
+}
+
+#[tokio::test]
+async fn keeps_the_end_of_a_long_output() {
+    let script = "head -c 100000 /dev/zero | tr '\\0' x; echo; echo last";
+    let terminal = Terminal::start(&mut shell(script), None, None).unwrap();
+    let output = ended(&terminal).await.output;
+    assert!(output.len() <= MAX_OUTPUT, "{}", output.len());
+    assert!(output.ends_with("x\nlast\n"));
+}
+
+#[test]
+fn cleans_terminal_output() {
+    let raw = "\u{1b}[1;32mOpen\u{1b}[0m \u{1b}]8;;https://x\u{7}link\u{1b}]8;;\u{1b}\\ now\r\nspin\rdone";
+    assert_eq!(clean(raw), "Open link now\nspin\ndone");
+}
