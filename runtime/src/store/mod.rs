@@ -1,6 +1,6 @@
 //! What Runtime keeps between two starts: the folder it lives in and its
 //! database, with the secrets sealed in it, the commands it did,
-//! the projects and the policy, and who may act for the operator.
+//! the projects, the policy and the workflows, and who may act for the operator.
 
 mod commands;
 mod database;
@@ -10,6 +10,7 @@ mod operators;
 mod projects;
 mod random;
 mod secrets;
+mod workflows;
 
 pub use commands::{Begun, Change, Work};
 pub use database::Database;

@@ -8,7 +8,7 @@ use crate::workflow::{
     builtin,
     model::Graph,
     plan::RunStatus,
-    records::{Item, Run},
+    records::{Run, item_of},
 };
 use crate::{
     checks::{self, Progress},
@@ -394,7 +394,7 @@ impl Job<'_> {
     /// The workflow the project assigns to these labels, if one fits the ticket.
     fn mapped(&self, labels: &[String]) -> Result<Option<(String, Graph)>> {
         let store = &self.svc.store;
-        let item = Item::of(&self.ticket);
+        let item = item_of(&self.ticket);
         store.workflow_for(self.project, (item, labels), self.ticket.goal())
     }
 

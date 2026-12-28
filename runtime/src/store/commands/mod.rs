@@ -77,7 +77,8 @@ impl Database {
         Ok(Begun::Again(answer))
     }
 
-    async fn change(&self) -> Result<Change, StoreError> {
+    /// Begin a transaction for a change that is no command.
+    pub(super) async fn change(&self) -> Result<Change, StoreError> {
         Ok(match self {
             Self::Sqlite { write, .. } => Change::Sqlite(write.begin().await?),
             Self::Postgres(pool) => Change::Postgres(pool.begin().await?),
@@ -99,12 +100,18 @@ impl Work {
             set.bind(&self.command.key).execute(connection).await.map(drop)
         })
         .map_err(StoreError::from)?;
-        match self.change {
-            Change::Sqlite(transaction) => transaction.commit().await,
-            Change::Postgres(transaction) => transaction.commit().await,
-        }
-        .map_err(StoreError::from)?;
+        self.change.commit().await?;
         Ok(answer)
+    }
+}
+
+impl Change {
+    pub(super) async fn commit(self) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(transaction) => transaction.commit().await?,
+            Self::Postgres(transaction) => transaction.commit().await?,
+        }
+        Ok(())
     }
 }
 

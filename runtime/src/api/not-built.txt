@@ -8,12 +8,6 @@ getRuntimeInfo getDiagnostics getSetup completeSetup
 # R1, what a project can reach: #525
 checkProjectAccess
 
-# R1, workflows: #526
-getWorkflowMappings setWorkflowMappings
-listWorkflows createWorkflow getWorkflow updateWorkflow deleteWorkflow
-listWorkflowVersions getWorkflowVersion saveWorkflowDraft publishWorkflowVersion
-validateWorkflowGraph
-
 # R1, agents: #527
 listAgentDrivers createAgentDriver getAgentDriver updateAgentDriver deleteAgentDriver
 installAgentDriver uninstallAgentDriver

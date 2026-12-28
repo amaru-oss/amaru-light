@@ -1,5 +1,7 @@
 //! Workflows, versions, runs and interventions as the store keeps them.
 
+pub use amaru_workflow::model::Item;
+
 use super::{
     model::Graph,
     plan::{Outcome, RunStatus, Step, StepStatus},
@@ -74,43 +76,13 @@ pub struct Version {
     pub published_at: Option<String>,
 }
 
-/// What the intake hands over, as the assignment tells items apart.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Item {
-    /// An issue to work on, whatever tracker holds it.
-    Issue,
-    /// A pull request to review. One that Amaru adopts is not assigned: it
-    /// runs the built-in Adopt workflow.
-    PullRequest,
-    /// A merged pull request to put on another branch.
-    Backport,
-    /// A failed build of the base branch. Its rows go by the name of the CI
-    /// workflow instead of a label.
-    BrokenBuild,
-}
-
-impl Item {
-    pub fn of(ticket: &Ticket) -> Self {
-        match ticket.goal() {
-            _ if ticket.kind == Kind::Build => Self::BrokenBuild,
-            Goal::Review => Self::PullRequest,
-            Goal::Backport => Self::Backport,
-            Goal::Implement | Goal::Analyze => Self::Issue,
-        }
-    }
-
-    /// What a workflow runs on.
-    pub fn run_by(graph: &Graph) -> Self {
-        if graph.runs_on_builds() {
-            Self::BrokenBuild
-        } else if graph.only_reviews() {
-            Self::PullRequest
-        } else if graph.backports() {
-            Self::Backport
-        } else {
-            Self::Issue
-        }
+/// The item that a ticket is about.
+pub fn item_of(ticket: &Ticket) -> Item {
+    match ticket.goal() {
+        _ if ticket.kind == Kind::Build => Item::BrokenBuild,
+        Goal::Review => Item::PullRequest,
+        Goal::Backport => Item::Backport,
+        Goal::Implement | Goal::Analyze => Item::Issue,
     }
 }
 
@@ -287,26 +259,5 @@ fn sentence(text: &str) -> String {
         text.to_owned()
     } else {
         format!("{text}.")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::workflow::builtin;
-
-    #[test]
-    fn each_built_in_workflow_runs_on_its_items() {
-        for (graph, item) in [
-            (builtin::default_graph(), Item::Issue),
-            (builtin::analysis_graph(), Item::Issue),
-            (builtin::review_graph(), Item::PullRequest),
-            (builtin::backport_graph(), Item::Backport),
-            (builtin::fix_build_graph(), Item::BrokenBuild),
-            (builtin::report_build_graph(), Item::BrokenBuild),
-            (builtin::report_and_fix_build_graph(), Item::BrokenBuild),
-        ] {
-            assert_eq!(Item::run_by(&graph), item);
-        }
     }
 }

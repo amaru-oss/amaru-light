@@ -14,8 +14,9 @@ mod projects;
 mod request;
 mod secrets;
 mod settings;
+mod workflows;
 
-use crate::domain::{Health, KeepsSecrets, Operators, Projects};
+use crate::domain::{Health, KeepsSecrets, Operators, Projects, Workflows};
 use amaru_contracts::Schemas;
 use axum::{
     Router,
@@ -47,6 +48,7 @@ pub struct Api {
     pub operators: Arc<dyn Operators>,
     pub secrets: Arc<dyn KeepsSecrets>,
     pub projects: Arc<dyn Projects>,
+    pub workflows: Arc<dyn Workflows>,
     /// The names that Runtime is reached by, besides `localhost` and addresses.
     pub names: Vec<String>,
     pub tries: Tries,

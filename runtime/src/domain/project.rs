@@ -1,6 +1,6 @@
 //! Projects and the policy of this Runtime: records with a revision.
 
-use super::{Answer, Command};
+use super::{Answer, Command, Render};
 use chrono::{DateTime, Utc};
 
 /// A project and how it is worked on.
@@ -24,9 +24,6 @@ pub struct Policy {
     pub values: String,
 }
 
-/// Makes the answer for a new project.
-pub type Render<'a> = &'a (dyn Fn(Project) -> Result<String, super::Refusal> + Send + Sync);
-
 /// Keeps projects and the policy.
 pub trait Projects: Send + Sync {
     /// Up to `limit` projects after the one with the id `after`, the oldest
@@ -40,7 +37,7 @@ pub trait Projects: Send + Sync {
         command: Command,
         repository: &'a str,
         settings: &'a str,
-        answer: Render<'a>,
+        answer: Render<'a, Project>,
     ) -> Answer<'a, String>;
     /// Change the project that is at the revision `expected`.
     fn update<'a>(&'a self, id: &'a str, expected: i64, settings: &'a str) -> Answer<'a, Project>;

@@ -3,10 +3,12 @@
 mod projects;
 mod secrets;
 mod sign_in;
+mod workflows;
 
 use super::*;
 use crate::{
     domain::{Phase, Refusal, same_revision},
+    graph,
     store::{Access, Begun, Database, Secrets, SignInCode, StateFolder},
 };
 use amaru_contracts::types::{RuntimeCompleteSetup, RuntimeSetup};
@@ -73,6 +75,7 @@ fn api(access: &Access, database: &Database, secrets: Secrets) -> (Arc<Api>, Rep
         operators: Arc::new(access.clone()),
         secrets: Arc::new(secrets),
         projects: Arc::new(database.clone()),
+        workflows: Arc::new(database.clone()),
         names: vec!["amaru.example.org".into()],
         tries: Tries::default(),
         changes: Changes::default(),
@@ -423,6 +426,8 @@ impl Fixture {
         let access = Access::new(database.clone(), code.clone());
         let key = folder.path().join("secret.key");
         let secrets = Secrets::open(&database, &key).await.unwrap();
+        let built_in = graph::built_in().unwrap();
+        Box::pin(database.bring_built_in(&built_in)).await.unwrap();
         let (api, reports) = api(&access, &database, secrets);
         let changes = api.changes.clone();
         let bare = serve(api, operations(&database));

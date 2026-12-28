@@ -26,7 +26,7 @@ async fn makes_one_for_a_repository(db: &Database) -> String {
     assert_eq!(create(db, "a", "acme/app").await.unwrap(), first);
     for taken in ["acme/app", "Acme/App"] {
         let again = create(db, "b", taken).await;
-        assert!(matches!(again, Err(Refusal::Exists(_))), "{taken}");
+        assert!(matches!(again, Err(Refusal::Conflict(_))), "{taken}");
     }
     // The refused command left its key free.
     let second = create(db, "b", "acme/other").await.unwrap();
