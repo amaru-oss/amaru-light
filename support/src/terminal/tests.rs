@@ -91,6 +91,24 @@ async fn every_secret_is_masked() {
     assert_eq!(output, format!("{hidden} {hidden}\nshort\n{hidden}\n"));
 }
 
+/// The stop comes while the output is still open, which a process that the
+/// command left behind holds. Several times, as the order could be a chance.
+#[tokio::test]
+async fn a_late_stop_does_not_lose_work_that_is_done_at_once() {
+    let run = async || {
+        let then: Then = Box::new(|_| Box::pin(async { "recorded".to_owned() }));
+        let terminal = Terminal::start(&mut shell("sleep 1 & exit 0"), Some(then), None).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(terminal.view().end, None);
+        terminal.stop();
+        ended(&terminal).await.end
+    };
+    let done = Some((End::Finished, "recorded".to_owned()));
+    let ends = tokio::join!(run(), run(), run(), run(), run(), run(), run(), run());
+    let ends: [_; 8] = ends.into();
+    assert_eq!(ends, std::array::from_fn(|_| done.clone()));
+}
+
 /// What comes after a command runs only when it went well, and before its end
 /// is told.
 #[tokio::test]
