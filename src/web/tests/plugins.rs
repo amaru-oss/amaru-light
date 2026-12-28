@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// A daemon whose process for plugins says `said` about every file.
-async fn daemon(said: &str) -> (Fake, Router) {
+pub(super) async fn daemon(said: &str) -> (Fake, Router) {
     let fake = Fake::new("").await;
     let script = format!("#!/bin/sh\nread -r order\necho '{said}'\n");
     write_script(&fake.svc.plugin_host, &script);

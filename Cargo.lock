@@ -89,6 +89,7 @@ dependencies = [
  "amaru-support",
  "anyhow",
  "async-trait",
+ "base64 0.23.1",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -3666,6 +3667,7 @@ version = "0.2.0-dev"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.23.1",
  "serde_json",
  "tempfile",
  "tokio",

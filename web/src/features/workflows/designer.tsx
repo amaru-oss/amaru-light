@@ -9,9 +9,11 @@ import {
   type EdgeChangeset,
   type NodeChangeset,
 } from '@xyflow/react'
-import { CircleAlert, CircleCheck } from 'lucide-react'
+import { CircleAlert, CircleCheck, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
+import { pluginsQuery } from '@/lib/api/plugin-queries'
+import type { PluginVersion } from '@/lib/api/plugin-types'
 import { infoQuery } from '@/lib/api/queries'
 import { validateQuery } from '@/lib/api/workflow-queries'
 import type {
@@ -35,12 +37,13 @@ import {
   type FlowEdge,
   type StepNode,
 } from '@/lib/workflows'
+import { newPluginNode, versionToUse } from '@/lib/plugins'
 import { EdgeDrawer } from './edge-drawer'
 import { NodeDrawer } from './node-drawer'
 import { KIND_ICON } from './step-node'
 import { WorkflowCanvas, styleEdges } from './workflow-canvas'
 
-/** The steps to add. A plugin step comes with a workflow made through the API. */
+/** The steps to add, besides the installed plugins. */
 type Added = Exclude<NodeKind, 'plugin'>
 const PALETTE: Added[] = ['agent', 'human', 'system', 'condition', 'fork', 'join', 'terminal']
 
@@ -66,29 +69,68 @@ function useIssues(graph: Graph): Issue[] {
     : quickIssues(graph)
 }
 
-function Palette({ onAdd }: { onAdd: (kind: Added) => void }) {
+/** The installed plugins a person can add as a step, by name. */
+function usePluginSteps(): { plugins: PluginVersion[]; failed: boolean } {
+  const { data = [], isLoadingError } = useQuery(pluginsQuery)
+  const plugins = data
+    .filter((p) => p.enabled)
+    .flatMap((p) => versionToUse(p) ?? [])
+    .toSorted((a, b) => a.manifest.name.localeCompare(b.manifest.name))
+  return { plugins, failed: isLoadingError }
+}
+
+function PaletteButton({
+  icon: Icon,
+  label,
+  onClick,
+}: {
+  icon: LucideIcon
+  label: string
+  onClick: () => void
+}) {
+  return (
+    <Button size="sm" variant="ghost" className="max-w-56 justify-start" onClick={onClick}>
+      <Icon />
+      <span className="truncate">{label}</span>
+    </Button>
+  )
+}
+
+function Palette({ onAdd }: { onAdd: (what: Added | PluginVersion) => void }) {
+  const { plugins, failed } = usePluginSteps()
   return (
     <div
-      className="flex flex-col gap-1 rounded-lg border border-border bg-card p-1.5 shadow-sm"
+      className="flex max-h-[calc(100dvh-14rem)] flex-col gap-1 overflow-y-auto rounded-lg border border-border bg-card p-1.5 shadow-sm"
       role="toolbar"
       aria-label="Add a step"
       aria-orientation="vertical"
     >
-      {PALETTE.map((kind) => {
-        const Icon = KIND_ICON[kind]
-        return (
-          <Button
-            key={kind}
-            size="sm"
-            variant="ghost"
-            className="justify-start"
-            onClick={() => onAdd(kind)}
-          >
-            <Icon />
-            {KIND_LABEL[kind]}
-          </Button>
-        )
-      })}
+      {PALETTE.map((kind) => (
+        <PaletteButton
+          key={kind}
+          icon={KIND_ICON[kind]}
+          label={KIND_LABEL[kind]}
+          onClick={() => onAdd(kind)}
+        />
+      ))}
+      {plugins.length || failed ? (
+        <p className="mt-1 border-t border-border px-3 pt-2 pb-1 text-caption font-semibold tracking-wide text-muted-foreground uppercase">
+          Plugins
+        </p>
+      ) : null}
+      {failed ? (
+        <p role="alert" className="max-w-40 px-3 pb-1 text-label font-normal text-destructive">
+          Could not load them.
+        </p>
+      ) : null}
+      {plugins.map((v) => (
+        <PaletteButton
+          key={v.manifest.id}
+          icon={KIND_ICON.plugin}
+          label={v.manifest.name}
+          onClick={() => onAdd(v)}
+        />
+      ))}
     </div>
   )
 }
@@ -209,23 +251,25 @@ function Editor({ version, readOnly, selected, onSelect, onDirty, renderActions 
     setEdgeId(edge.id)
   }
 
-  const add = (kind: Added) => {
+  const add = (what: Added | PluginVersion) => {
     const rect = box.current?.getBoundingClientRect()
     const at = screenToFlowPosition({
       x: (rect?.left ?? 0) + (rect?.width ?? 0) / 2 - 112,
       y: (rect?.top ?? 0) + (rect?.height ?? 0) / 2 - 30,
     })
     const id = freshId(
-      kind,
+      typeof what === 'string' ? what : what.manifest.id,
       nodes.map((n) => n.id),
     )
-    const node = newNode(kind, id, { x: Math.round(at.x), y: Math.round(at.y) })
+    const position = { x: Math.round(at.x), y: Math.round(at.y) }
+    const node =
+      typeof what === 'string' ? newNode(what, id, position) : newPluginNode(what, id, position)
     setNodes((list) => [
       ...list,
       {
         id,
         type: 'step',
-        position: node.position!,
+        position,
         data: { node, start: false, issues: [], state: 'idle', monitor: false },
       },
     ])

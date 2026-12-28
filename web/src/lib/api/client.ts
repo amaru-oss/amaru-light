@@ -81,7 +81,7 @@ async function answerTo(
 ): Promise<Response> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (method !== 'GET') {
-    headers['Content-Type'] = 'application/json'
+    headers['Content-Type'] = body instanceof Blob ? 'application/octet-stream' : 'application/json'
     // The daemon refuses changes without it (see src/web/mod.rs).
     headers['X-Amaru-Action'] = '1'
   }
@@ -91,7 +91,12 @@ async function answerTo(
       path,
       method === 'GET'
         ? { method, headers, signal }
-        : { method, headers, signal, body: JSON.stringify(body ?? {}) },
+        : {
+            method,
+            headers,
+            signal,
+            body: body instanceof Blob ? body : JSON.stringify(body ?? {}),
+          },
     )
   } catch (error) {
     // Cancelled by the caller: the daemon did not go away.
@@ -128,6 +133,8 @@ export const api = {
   /** An answer that is not JSON. */
   text: async (path: string) => (await answerTo('GET', path)).text(),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
+  /** Send a file as it is. */
+  upload: <T>(path: string, file: File) => request<T>('POST', path, file),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
   delete: <T>(path: string) => request<T>('DELETE', path),

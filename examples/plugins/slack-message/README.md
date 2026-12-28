@@ -26,51 +26,38 @@ npm run build    # dist/slack-message-1.0.0.wasm
 
 ## Install it
 
-```sh
-curl -H 'x-amaru-action: install' --data-binary @dist/slack-message-1.0.0.wasm \
-  http://127.0.0.1:8765/api/plugins
-```
+On Amaru's web page, open **Plugins** and choose **Install from file**. Amaru
+shows what the plugin asks for. Approve the address it may call, and say which
+of Amaru's secrets its `SLACK_TOKEN` is, or type a new one.
 
-The answer has the version with its `digest`. Then approve the address it may
-call, and say which of Amaru's secrets its `SLACK_TOKEN` is:
-
-```sh
-curl -X PUT -H 'x-amaru-action: approve' -H 'content-type: application/json' \
-  -d '{"hosts": {"slack": "https://slack.com"}, "secrets": {"SLACK_TOKEN": "SLACK_TOKEN"}}' \
-  http://127.0.0.1:8765/api/plugins/slack-message/versions/1.0.0/approval
-```
-
-Add `-H "Authorization: Bearer $AMARU_WEB_TOKEN"` when the web page asks for a
-token.
+A script can do the same with `POST /api/plugins` and
+`PUT /api/plugins/slack-message/versions/1.0.0/approval`.
 
 ## Use it in a workflow
 
-The step in the workflow's graph names the version and the digest. A setting
-may read the ticket (`{{ticket.title}}`) and the outputs of earlier steps
-(`{{plan.plan}}`), and later steps may read `{{tell.message}}`:
+In the workflow designer, choose **Slack message** in the list of steps. A setting may
+read the ticket (`{{ticket.title}}`) and the outputs of earlier steps
+(`{{plan.plan}}`), and later steps may read this step's output, such as
+`{{tell.message}}` for a step with the id `tell`.
 
-```json
-{
-  "id": "tell",
-  "name": "Tell the team",
-  "kind": "plugin",
-  "plugin": "slack-message",
-  "version": "1.0.0",
-  "digest": "sha256:...",
-  "config": { "channel": "#dev", "text": "Working on {{ticket.title}}" },
-  "outputs": [
-    {
-      "name": "message",
-      "type": "text",
-      "description": "The id of the message",
-      "required": true
-    }
-  ],
-  "timeout_seconds": 60
-}
-```
+A published workflow keeps the version of the plugin it was made with.
 
-`outputs` are the ones of the manifest.
+## Share it in a marketplace
+
+A marketplace is a GitHub repository with a file `index.json` in its root, on
+the default branch. The index lists the plugins of the repository: where each
+file is, its digest and its manifest. Amaru reads it as data and never runs
+anything from it.
+
+1. Copy `dist/slack-message-1.0.0.wasm` to the repository, for example to
+   `slack-message/slack-message-1.0.0.wasm`. Keep one version of each plugin.
+2. Copy [`marketplace.mjs`](../marketplace.mjs) to its root and run
+   `node marketplace.mjs` there. It writes `index.json` from the plugin files.
+3. Commit the plugin and the index together, and push them.
+
+Then add the repository under **Plugins**, **Marketplaces**. Amaru reads it with
+its own GitHub account, so a private repository works when that account can see
+it.
 
 ## What a plugin can do
 

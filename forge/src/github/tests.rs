@@ -1441,3 +1441,32 @@ async fn an_account_is_named_by_its_public_name_and_its_noreply_address() {
     assert_eq!(app.name, "app[bot]");
     assert_eq!(app.email, "13+app[bot]@users.noreply.git.example.com");
 }
+
+/// `list.json` comes with its content, `big file.wasm` without it as GitHub
+/// does over 1 MB, and `docs` is a folder.
+const FILES: &str = r#"#!/bin/sh
+case "$*" in
+  (*contents/list.json) printf "%s\n" '{"type":"file","size":4,"encoding":"base64","content":"eyJh\nIg==\n","sha":"a1"}' ;;
+  (*contents/dist/big%20file.wasm) printf "%s\n" '{"type":"file","size":3,"encoding":"none","content":"","sha":"b2"}' ;;
+  (*git/blobs/b2) printf "%s\n" '{"size":3,"encoding":"base64","content":"AP8B\n"}' ;;
+  (*contents/docs) printf "%s\n" '[{"type":"file","name":"a.md"}]' ;;
+  (*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+esac
+"#;
+
+#[tokio::test]
+async fn reads_a_file_of_any_size_up_to_the_most_it_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted(dir.path(), FILES);
+    let file = async |path: &str, max| gh.file("acme/plugins", path, max).await;
+    assert_eq!(
+        file("list.json", 4).await.unwrap().unwrap(),
+        [0x7b, 0x22, 0x61, 0x22]
+    );
+    let big = file("dist/big file.wasm", 3).await.unwrap().unwrap();
+    assert_eq!(big, [0, 255, 1]);
+    let error = file("list.json", 3).await.unwrap_err();
+    assert!(error.to_string().contains("is larger than"), "{error:#}");
+    assert_eq!(file("docs", 9).await.unwrap(), None);
+    assert_eq!(file("nothing", 9).await.unwrap(), None);
+}

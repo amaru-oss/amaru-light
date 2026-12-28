@@ -1340,6 +1340,44 @@ async fn a_ticket_stacks_on_the_ticket_of_a_pull_request() {
     assert_eq!(second.base, first.branch);
 }
 
+/// The wait for a merge ends with it, although the Jira issue stays open; and an
+/// issue that shows up only then is claimed.
+#[tokio::test]
+async fn a_merge_ends_the_wait_for_an_issue_that_stays_open() {
+    let fake = Fake::jira().await;
+    let ticket = |number| {
+        let kind = Kind::Jira;
+        fake.svc.store.open_ticket("me/app", &kind, number).unwrap()
+    };
+    let manual = scheduler(&fake, Intake::Manual);
+    fake.claim(1).await;
+    settle(&manual).await;
+    // On its author's fork, where nothing can be stacked on it.
+    let mut first = ticket(1).unwrap();
+    first.head_ref.clone_from(&first.branch);
+    first.push_to = Some("alice/app".into());
+    fake.svc.store.save(&mut first).unwrap();
+    fake.forge.update_issue(2, |i| i.blocked_by = vec![1]);
+    fake.claim(2).await;
+    settle(&manual).await;
+    let waiting = ticket(2).unwrap();
+    assert_eq!(waiting.state, State::Waiting);
+    let reason = waiting.reason.unwrap();
+    assert!(reason.ends_with("to be merged"), "{reason}");
+
+    fake.forge.merge().await;
+    for _ in 0..3 {
+        settle(&manual).await;
+    }
+    let second = ticket(2).unwrap();
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert_eq!(second.base.as_deref(), Some("main"));
+
+    fake.forge.update_issue(3, |i| i.blocked_by = vec![1]);
+    settle(&scheduler(&fake, Intake::Autonomous)).await;
+    assert_eq!(ticket(3).unwrap().state, State::AwaitingReview);
+}
+
 #[tokio::test]
 async fn waiting_for_dependency_links_to_ticket_when_it_exists() {
     let fake = Fake::new("").await;

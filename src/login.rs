@@ -130,12 +130,14 @@ impl Logins {
 
     /// Start signing `name` in, stopping a sign-in already running for it.
     /// With `key`, run the API-key sign-in instead: the key goes to stdin,
-    /// which is then closed. The key is never kept or shown.
-    pub async fn start(
+    /// which is then closed. The key is never kept or shown. `then` runs once
+    /// the sign-in has finished well, as in `run_then`.
+    pub(crate) async fn start(
         &self,
         name: &str,
         agent: &AgentSettings,
         key: Option<&str>,
+        then: Option<Then>,
     ) -> Result<LoginView> {
         let args = match key {
             Some(_) => agent.key_login_args(),
@@ -149,7 +151,7 @@ impl Logins {
             };
             bail!("signing in {how}from the page is turned off for agent {name}");
         }
-        let login = self.run(name, command(agent, &args).stdin(Stdio::piped()))?;
+        let login = self.run_then(name, command(agent, &args).stdin(Stdio::piped()), then)?;
         if let Some(key) = key {
             login.secret(key).await?;
         }
@@ -363,7 +365,7 @@ fn cloud_backend(agent: &AgentSettings) -> Option<Cloud> {
 /// for a runtime that is not switched to a cloud back end. It hashes the
 /// relevant environment values and the size and modified time of the backing
 /// files; it never records the values themselves.
-fn cloud_fingerprint(agent: &AgentSettings) -> Option<String> {
+pub(crate) fn cloud_fingerprint(agent: &AgentSettings) -> Option<String> {
     let material = match cloud_backend(agent)? {
         Cloud::Vertex => vertex_material(agent),
         Cloud::Bedrock => bedrock_material(agent),
@@ -645,7 +647,8 @@ struct SignInState {
     by_agent: BTreeMap<String, Readiness>,
     /// Agents whose credentials a turn caught being rejected while the status
     /// command still reported them signed in. Kept not-ready across readiness
-    /// checks until the credential material changes, so a cheap presence check
+    /// checks until the credential material changes or the login is known to
+    /// work again ([`SignIns::signed_in_again`], [`SignIns::accepted`]), so a cheap presence check
     /// cannot flip them back to ready before the operator has signed in again.
     rejected: BTreeMap<String, Rejection>,
     /// The last answer of each login (`lifecycle::login_of`), with the number
@@ -684,7 +687,9 @@ impl SignIns {
     /// are present but rejected, so an unchanged fingerprint is no evidence of
     /// recovery. A changed fingerprint (a fresh sign-in), or a status command
     /// that now reports not-ready itself, clears the rejection. A check of another
-    /// `login` than the rejected one says nothing about it.
+    /// `login` than the rejected one says nothing about it. Without a
+    /// fingerprint nothing here shows a fresh sign-in: that takes
+    /// [`signed_in_again`](Self::signed_in_again) or [`accepted`](Self::accepted).
     pub fn record(&self, name: &str, login: &str, mut found: Readiness) -> bool {
         let mut state = self.state();
         if let Some(rejection) = state.rejected.get(name).filter(|r| r.login == login) {
@@ -726,6 +731,22 @@ impl SignIns {
         );
     }
 
+    /// Someone signed in to `login` on the page: forget that credentials were
+    /// rejected there, for every agent on it. The next check of each agent then
+    /// tells whether it can take work.
+    pub fn signed_in_again(&self, login: &str) {
+        self.state().rejected.retain(|_, r| r.login != login);
+    }
+
+    /// A turn on `login` succeeded with the credentials of `fingerprint`: forget
+    /// that these were rejected, for every agent on it. Runtimes that share a
+    /// login can use different cloud credentials, which the turn says nothing
+    /// about.
+    pub fn accepted(&self, login: &str, fingerprint: Option<&str>) {
+        let other = |r: &Rejection| r.login != login || r.fingerprint.as_deref() != fingerprint;
+        self.state().rejected.retain(|_, r| other(r));
+    }
+
     /// Whether `name` can take work. An agent not checked yet can.
     pub fn ready(&self, name: &str) -> bool {
         self.state().by_agent.get(name).is_none_or(|r| r.ready)
@@ -733,7 +754,7 @@ impl SignIns {
 
     /// Whether a turn of any agent on `login` had its credentials rejected, and
     /// `found`, a check made now, still sees the same ones. Never without a
-    /// fingerprint: nothing would show that someone signed in again.
+    /// fingerprint: nothing would show that someone signed in again in a terminal.
     pub fn rejected(&self, login: &str, found: &Readiness) -> bool {
         self.rejection(login, found).is_some()
     }
@@ -749,7 +770,8 @@ impl SignIns {
     }
 
     /// Whether a turn of any agent on `login` had its credentials rejected without
-    /// a fingerprint of them: they may be good again, but nothing shows it.
+    /// a fingerprint of them, and nothing has shown since that they are good
+    /// again ([`Self::signed_in_again`], [`Self::accepted`]).
     pub fn rejected_unseen(&self, login: &str) -> bool {
         let state = self.state();
         let mut rejected = state.rejected.values();

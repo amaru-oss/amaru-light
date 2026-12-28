@@ -16,6 +16,7 @@ mod config;
 pub mod costs;
 mod cron;
 mod follow_ups;
+mod marketplaces;
 mod mcp;
 mod migrate;
 mod notices;
@@ -923,6 +924,25 @@ impl Store {
         })
     }
 
+    /// The latest ticket for the item that is DONE with a pull request, which a
+    /// workflow of the project's own can leave open. An unsettled ticket matches
+    /// any kind, as in [`Store::open_ticket`].
+    pub fn done_with_pr(&self, repo: &str, kind: &Kind, number: u64) -> Result<Option<Ticket>> {
+        let row: Option<(String, i64)> = self.with(|c| {
+            Ok(c.query_row(
+                "SELECT data, version FROM tickets WHERE repo = ?1 COLLATE NOCASE
+                 AND (kind = ?2 OR kind IS NULL) AND number = ?3 AND state = ?4
+                 AND json_extract(data, '$.pr_number') IS NOT NULL
+                 ORDER BY id DESC LIMIT 1",
+                params![repo, kind.name(), number, State::Done.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })?;
+        row.map(|(data, version)| decode(&data, version))
+            .transpose()
+    }
+
     /// Whether a ticket for the item ran `workflow` to its end and is done
     /// without a pull request.
     pub fn ended_without_pr(
@@ -966,6 +986,22 @@ impl Store {
             let read = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
             let args = params![repo, branch, push_repo];
             Ok(c.query_row(&sql, args, read).optional()?)
+        })?;
+        row.map(|(data, version)| decode(&data, version))
+            .transpose()
+    }
+
+    /// The latest ticket `number` with `branch`, which another ticket is stacked
+    /// on, in whatever state: the branch holds the same code once it ended.
+    pub fn stack_parent(&self, repo: &str, number: u64, branch: &str) -> Result<Option<Ticket>> {
+        let sql = format!(
+            "SELECT data, version FROM tickets WHERE repo = ?1 COLLATE NOCASE
+             AND {HAS_BRANCH} AND number = ?3 ORDER BY id DESC LIMIT 1"
+        );
+        let row: Option<(String, i64)> = self.with(|c| {
+            let read = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+            Ok(c.query_row(&sql, params![repo, branch, number], read)
+                .optional()?)
         })?;
         row.map(|(data, version)| decode(&data, version))
             .transpose()

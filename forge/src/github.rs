@@ -11,6 +11,7 @@ use crate::IssueRef;
 use amaru_support::lock;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -492,6 +493,15 @@ fn encode(segment: &str) -> String {
         .collect()
 }
 
+/// The bytes of a file GitHub gives as base64, in lines.
+fn decoded(file: &Value) -> Result<Vec<u8>> {
+    let mut content = text(&file["content"]);
+    content.retain(|c| !c.is_ascii_whitespace());
+    STANDARD
+        .decode(content)
+        .context("GitHub answered with a file that is no base64")
+}
+
 /// Read the JSON GitHub answered `request` with.
 fn parse(request: &Request, body: &str) -> Result<Value> {
     serde_json::from_str(body)
@@ -882,6 +892,28 @@ impl Forge for GitHub {
         let login = text(&me["login"]);
         anyhow::ensure!(!login.is_empty(), "GitHub gave no login");
         Ok(login)
+    }
+
+    async fn file(&self, repo: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>> {
+        let segments: Vec<String> = path.split('/').map(encode).collect();
+        let request = Request::get(format!("repos/{repo}/contents/{}", segments.join("/")));
+        let found = match self.send(request).await {
+            Ok(found) => found,
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if found["type"] != "file" {
+            return Ok(None);
+        }
+        if found["size"].as_u64().is_none_or(|size| size > max) {
+            bail!("{path} of {repo} is larger than {} KB", max >> 10);
+        }
+        // GitHub leaves the content of a file over 1 MB out.
+        if found["encoding"] == "base64" {
+            return decoded(&found).map(Some);
+        }
+        let blob = format!("repos/{repo}/git/blobs/{}", text(&found["sha"]));
+        decoded(&self.send(Request::get(blob)).await?).map(Some)
     }
 
     async fn identity(&self, login: &str) -> Result<Option<Identity>> {

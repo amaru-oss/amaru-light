@@ -13,6 +13,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -215,26 +216,9 @@ fn basic(headers: &HeaderMap) -> Option<(String, String)> {
         .to_str()
         .ok()?
         .strip_prefix("Basic ")?;
-    let decoded = String::from_utf8(base64(encoded.trim())?).ok()?;
+    let decoded = String::from_utf8(STANDARD.decode(encoded.trim()).ok()?).ok()?;
     let (user, password) = decoded.split_once(':')?;
     Some((user.to_owned(), password.to_owned()))
-}
-
-/// Decode standard base64, as Basic auth uses; `None` when it is not.
-fn base64(text: &str) -> Option<Vec<u8>> {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::new();
-    let (mut bits, mut count) = (0u32, 0u32);
-    for byte in text.trim_end_matches('=').bytes() {
-        let value = ALPHABET.iter().position(|&c| c == byte)?;
-        bits = (bits << 6) | u32::try_from(value).ok()?;
-        count += 6;
-        if count >= 8 {
-            count -= 8;
-            out.push(u8::try_from((bits >> count) & 0xff).ok()?);
-        }
-    }
-    Some(out)
 }
 
 /// The login of the token in `Authorization`, when simhub knows it.
@@ -364,6 +348,7 @@ async fn repos(hub: &Hub, req: &Req, repo: &str, rest: &[&str]) -> Result<Option
         }
         (["issues", ..], _) => return Ok(issues(hub, req, repo, &rest[1..], number)),
         (["pulls", ..], _) => return pulls(hub, req, repo, &rest[1..], number).await,
+        (["contents", ..] | ["git", "blobs", _], _) if get => file(hub, repo, rest),
         (["git", "ref", "heads", branch @ ..], _) if get && !branch.is_empty() => {
             branch_ref(hub, repo, &branch.join("/")).await?
         }
@@ -876,6 +861,58 @@ async fn merges(hub: &Hub, repo: &str, pr: &Pr, number: u64) -> Result<bool> {
     let fetched = git::fetch_head(&base, &head, &pr.head_ref, number).await?;
     let base_ref = format!("refs/heads/{}", pr.base);
     Ok(git::merge_tree(&base, &base_ref, &fetched).await?.is_some())
+}
+
+/// A file by its path or by its `sha`.
+fn file(hub: &Hub, repo: &str, rest: &[&str]) -> Answer {
+    match rest {
+        ["git", "blobs", sha] => blob(hub, sha),
+        [_, path @ ..] => contents(hub, repo, &path.join("/")),
+        [] => not_found(),
+    }
+}
+
+/// A file on the default branch, as `GET /repos/{repo}/contents/{path}`. Like
+/// GitHub, leaves the content of one over 1 MB out: [`blob`] has it.
+fn contents(hub: &Hub, repo: &str, path: &str) -> Answer {
+    let state = hub.lock();
+    let key = (repo.to_lowercase(), path.to_owned());
+    let Some(file) = state.files.get(&key) else {
+        return not_found();
+    };
+    let (encoding, content) = if file.len() > 1024 * 1024 {
+        ("none", String::new())
+    } else {
+        ("base64", in_lines(file))
+    };
+    let sha = format!("{}-{path}", key.0).replace('/', "-");
+    let found = json!({ "type": "file", "size": file.len(), "sha": sha,
+                        "encoding": encoding, "content": content });
+    (StatusCode::OK, found)
+}
+
+/// A file by the `sha` that [`contents`] gave it.
+fn blob(hub: &Hub, sha: &str) -> Answer {
+    let state = hub.lock();
+    let mut files = state.files.iter();
+    let named = |(repo, path): &(String, String)| format!("{repo}-{path}").replace('/', "-");
+    files
+        .find(|(key, _)| named(key) == sha)
+        .map_or_else(not_found, |(_, file)| {
+            let blob =
+                json!({ "size": file.len(), "encoding": "base64", "content": in_lines(file) });
+            (StatusCode::OK, blob)
+        })
+}
+
+/// Base64 in lines of 60 characters, as GitHub gives it.
+fn in_lines(file: &[u8]) -> String {
+    let mut out = String::new();
+    for part in file.chunks(45) {
+        out.push_str(&STANDARD.encode(part));
+        out.push('\n');
+    }
+    out
 }
 
 /// A branch's reference, as `GET /repos/{repo}/git/ref/heads/{branch}`, or 404
@@ -1602,9 +1639,6 @@ mod tests {
 
     #[test]
     fn reads_basic_auth() {
-        assert_eq!(base64("Ym90OnMzY3JldA=="), Some(b"bot:s3cret".to_vec()));
-        assert_eq!(base64("YQ"), Some(b"a".to_vec()));
-        assert!(base64("not base64!").is_none());
         let with = |value: &'static str| {
             let mut headers = HeaderMap::new();
             headers.insert("authorization", HeaderValue::from_static(value));

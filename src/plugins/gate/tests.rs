@@ -25,6 +25,7 @@ fn gate<'a>(http: &'a dyn HttpClient, token: Option<&str>) -> Gate<'a> {
     let version = PluginVersion {
         version: "1.0.0".into(),
         digest: String::new(),
+        source: String::new(),
         size: 0,
         manifest: serde_json::from_value(plugin_manifest("1.0.0")).unwrap(),
         approval: None,

@@ -32,7 +32,7 @@ import { useDeleteForward, useRefreshForward, wanakuQuery } from '@/lib/api/wana
 import { cn } from '@/lib/utils'
 import { offered } from '@/lib/wanaku'
 import { ForwardDialog } from './forward-dialog'
-import { SearchField } from './search-field'
+import { SearchField } from '@/components/app/search-field'
 
 function Actions({ forward: f, onEdit }: { forward: WanakuForward; onEdit: () => void }) {
   const [deleting, setDeleting] = useState(false)

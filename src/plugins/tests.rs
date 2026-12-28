@@ -6,6 +6,7 @@ fn version(approval: Option<Approval>) -> PluginVersion {
     PluginVersion {
         version: "1.0.0".into(),
         digest: "sha256:1".into(),
+        source: String::new(),
         size: 1,
         manifest: serde_json::from_value(plugin_manifest("1.0.0")).unwrap(),
         approval,

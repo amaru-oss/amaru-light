@@ -122,6 +122,24 @@ const SCREENS: Screen[] = [
     path: '/#/agents/roles/software-architect?tab=profiles',
     setup: chooseAccount,
   },
+  { name: 'plugins', path: '/#/plugins' },
+  { name: 'plugins-browse', path: '/#/plugins?tab=browse' },
+  { name: 'plugins-marketplaces', path: '/#/plugins?tab=marketplaces' },
+  {
+    name: 'plugin-install',
+    path: '/#/plugins?tab=browse',
+    setup: async (page) => {
+      await page.getByRole('button', { name: 'Install Post to chat' }).click()
+      await page.getByRole('textbox', { name: 'CHAT_TOKEN' }).fill('made-up-value')
+    },
+  },
+  { name: 'plugin-marketplace-add', path: '/#/plugins', setup: previewMarketplace },
+  {
+    name: 'workflow-plugin-step',
+    path: '/#/projects/acme/widgets/workflows/ship-and-tell',
+    setup: openPluginStep,
+  },
+  { name: 'run-plugin-step', path: '/#/tickets/1/runs/8?node=preview' },
   { name: 'mcp-servers', path: '/#/mcp' },
   { name: 'mcp-tools', path: '/#/mcp/tools' },
   {
@@ -299,6 +317,21 @@ async function openNotifications(page: Page) {
 async function openImplementStep(page: Page) {
   await page.locator('.react-flow__node[data-id="fix"]').click()
   await page.getByRole('textbox', { name: 'Scope' }).waitFor()
+}
+
+/** Look at a repository before it is added as a marketplace. */
+async function previewMarketplace(page: Page) {
+  await page.getByRole('button', { name: 'Add marketplace' }).click()
+  await page.getByRole('textbox', { name: 'GitHub repository' }).fill('acme/amaru-plugins')
+  await page.getByRole('button', { name: 'Read its index' }).click()
+  await page.getByText('Found an index with 2 plugins').waitFor()
+}
+
+/** Open the drawer of a plugin step, with the settings the plugin declares. */
+async function openPluginStep(page: Page) {
+  // On a phone, the list of steps to add covers this one.
+  await page.locator('.react-flow__node[data-id="preview"]').dispatchEvent('click')
+  await page.getByRole('combobox', { name: 'environment' }).waitFor()
 }
 
 /** Open the drawer of a review step that names its reviewer. */

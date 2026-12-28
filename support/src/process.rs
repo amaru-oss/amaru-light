@@ -311,6 +311,16 @@ impl Group {
     }
 }
 
+/// Kills a process group when it is dropped, also when that is because nobody
+/// waits for the run any more: `kill_on_drop` ends only the child itself.
+struct KillOnDrop(Group);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        self.0.signal(Signal::SIGKILL);
+    }
+}
+
 /// Kill a child that still runs, and all of its process group.
 pub fn kill_group(child: &Child) {
     Group::of(child).signal(Signal::SIGKILL);
@@ -558,12 +568,12 @@ pub async fn run_watched(
     on_line: &mut (dyn FnMut(&str) -> Line + Send),
 ) -> Result<Output> {
     let mut child = spawn(spec).await?;
-    let group = Group::of(&child);
+    let group = KillOnDrop(Group::of(&child));
     let (stdout, feeder, mut errors) =
         start_io(&mut child, spec.stdin.clone().unwrap_or_default())?;
     let ended = Box::pin(watch_child(&mut child, stdout, spec, cancel, on_line)).await;
     // Also when it exited by itself: what it left in the background ends here.
-    group.signal(Signal::SIGKILL);
+    drop(group);
     feeder.abort();
     // Reap a killed process so that it does not stay as a zombie; one that
     // exited is reaped already, and this returns at once.
@@ -939,6 +949,22 @@ mod tests {
         let out = run_watched(&sh(&again, 50_000), None, &mut seen).await;
         assert_eq!(out.unwrap().exit, Exit::Code(3));
         assert_eq!(lines, ["done", "more", "end"]);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_nobody_waits_for_ends_with_its_descendants() {
+        let folder = tempfile::tempdir().unwrap();
+        let late = folder.path().join("late");
+        let script = format!("(sleep 1; touch '{}') & echo begun; wait", late.display());
+        let begun = tokio::sync::Notify::new();
+        let spec = sh(&script, 50_000);
+        let mut line = |_: &str| begun.notify_one();
+        tokio::select! {
+            out = run(&spec, None, &mut line) => unreachable!("{out:?}"),
+            () = begun.notified() => {}
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!late.exists(), "what it started went on");
     }
 
     #[test]
