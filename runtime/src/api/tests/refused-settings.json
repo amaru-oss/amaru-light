@@ -15,6 +15,7 @@
   {"problem": "condition@/settings/attribution", "settings": {"attribution": {"coAuthors": [{"name": "Ann", "email": "ann@example.org"}, {"name": "Ann <b>", "email": "b@example.org"}]}}},
   {"problem": "condition@/settings/attribution", "settings": {"attribution": {"author": {"name": "...", "email": "b@example.org"}}}},
   {"problem": "condition@/settings/attribution", "settings": {"attribution": {"author": {"name": " Ann", "email": "b@example.org"}}}},
+  {"problem": "condition@/settings/attribution", "settings": {"attribution": {"author": {"name": "Ann", "email": "ann\u0007@example.org"}}}},
   {"problem": "uniqueItems@/settings/attribution/coAuthors", "settings": {"attribution": {"coAuthors": [{"login": "ann"}, {"login": "Ann"}]}}},
   {"problem": "uniqueItems@/settings/attribution/coAuthors", "settings": {"attribution": {"coAuthors": [{"name": "Ann", "email": "ann@example.org"}, {"name": "A. B.", "email": "Ann@example.org"}]}}},
   {"problem": "condition@/settings/pullRequestReview/footers", "settings": {"pullRequestReview": {"footers": {"comment": "{{author}} {{number}}"}}}},

@@ -166,7 +166,12 @@ fn is_person(person: &Value) -> bool {
     }
     let name = person["name"].as_str().unwrap_or_default();
     let breaks = |c: char| c.is_control() || matches!(c, '<' | '>');
-    name.trim() == name && name.chars().any(char::is_alphanumeric) && !name.contains(breaks)
+    // The contract refuses the rest of what an address cannot have.
+    let email = person["email"].as_str().unwrap_or_default();
+    !email.contains(char::is_control)
+        && name.trim() == name
+        && name.chars().any(char::is_alphanumeric)
+        && !name.contains(breaks)
 }
 
 fn has_blank(list: &Value) -> bool {
@@ -207,8 +212,14 @@ pub fn check_project(api: &Api, repository: &str, given: &impl Serialize) -> Res
     }
 }
 
-/// Refuse an input that nothing screens: it would look like protection.
+/// Refuse a login with a space, and an input that nothing screens: it would
+/// look like protection.
 pub fn check_policy(policy: &Value) -> Result<(), Failure> {
+    let login = policy["botLogin"].as_str().unwrap_or_default();
+    if login.contains(char::is_whitespace) {
+        let message = "botLogin is a GitHub login, without spaces".to_owned();
+        return Err(invalid(message, "pattern@/policy/botLogin"));
+    }
     let inputs = policy["guard"]["inputs"].as_array().into_iter().flatten();
     let mut inputs = inputs.filter_map(Value::as_str);
     if inputs.all(|input| INPUTS.contains(&input)) {

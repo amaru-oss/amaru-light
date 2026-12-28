@@ -156,6 +156,16 @@ async fn a_change_of_the_policy_keeps_the_other_defaults() {
     assert_eq!(late.2["error"]["details"]["currentRevision"], 2);
 }
 
+#[tokio::test]
+async fn a_bot_login_with_a_space_is_refused() {
+    let fixture = Fixture::new();
+    let router = fixture.real().await.router;
+    let spaced = policy(1, &json!({ "botLogin": "amaru bot" }));
+    is_invalid(&router, spaced, "pattern@/policy/botLogin").await;
+    let login = policy(1, &json!({ "botLogin": "amaru-bot" }));
+    assert_eq!(send(&router, login).await.0, StatusCode::OK);
+}
+
 /// Taken as it is, it would turn the guard off for what it means.
 #[tokio::test]
 async fn an_input_that_the_guard_does_not_know_is_refused() {
