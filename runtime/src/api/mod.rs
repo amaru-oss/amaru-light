@@ -28,7 +28,7 @@ use std::sync::Arc;
 pub use answer::{Failure, stored};
 pub use auth::Tries;
 pub use changes::Changes;
-pub use request::{Body, Page, Revision};
+pub use request::{Body, Id, Page, Revision};
 
 /// Asks for the health of this moment.
 pub type HealthSource = Arc<dyn Fn() -> Health + Send + Sync>;
@@ -84,13 +84,14 @@ async fn report(
     request: Request,
     next: Next,
 ) -> Response {
-    let answer = next.run(request).await;
-    tell(&api, operation, &answer);
+    let mut answer = next.run(request).await;
+    tell(&api, operation, &mut answer);
     answer
 }
 
-fn tell(api: &Api, operation: &str, answer: &Response) {
-    if let Some(cause) = answer.extensions().get::<answer::Cause>() {
+/// Report the cause of `answer`, once: it is taken out.
+fn tell(api: &Api, operation: &str, answer: &mut Response) {
+    if let Some(cause) = answer.extensions_mut().remove::<answer::Cause>() {
         (api.report)(operation, &cause.0);
     }
 }

@@ -1,7 +1,7 @@
 //! Signing in with a code, and the tokens for scripts.
 
 use super::{
-    Api, Body, Failure, Page,
+    Api, Body, Failure, Id, Page,
     gate::{self, COOKIE},
     request::invalid,
 };
@@ -12,9 +12,9 @@ use amaru_contracts::types::{
 };
 use axum::{
     Extension, Json,
-    extract::{Path, State},
+    extract::State,
     http::{HeaderMap, HeaderName, StatusCode, header},
-    response::{AppendHeaders, IntoResponse},
+    response::{AppendHeaders, IntoResponse, Response},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::{
@@ -77,21 +77,32 @@ pub async fn sign_in(
     State(api): State<Arc<Api>>,
     headers: HeaderMap,
     body: Body<RuntimeSignIn>,
-) -> Result<impl IntoResponse, Failure> {
+) -> Result<Response, Failure> {
     api.tries.begin(Instant::now())?;
-    // A caller that hangs up does not use up the code without a session.
-    let operators = Arc::clone(&api.operators);
-    let sign_in = async move { operators.sign_in(&body.value.code).await };
+    // A caller that hangs up does not use up the code without a session, and
+    // the log has why there is none.
+    let own = Arc::clone(&api);
+    let sign_in = async move {
+        let new = new_session(&own, &headers, &body.value.code).await;
+        let mut answer = new.into_response();
+        super::tell(&own, "signIn", &mut answer);
+        answer
+    };
     let done = api.changes.run(sign_in).await;
-    let new = done.map_err(|e| Refusal::Failed(Box::new(e)))??;
+    done.map_err(|e| Refusal::Failed(Box::new(e)).into())
+}
+
+async fn new_session(
+    api: &Api,
+    headers: &HeaderMap,
+    code: &str,
+) -> Result<impl IntoResponse + use<>, Failure> {
+    let new = api.operators.sign_in(code).await?;
     let New { value, of } = new.ok_or(Failure::Unauthorized)?;
     api.tries.forget();
     let life = (of.until - Utc::now()).num_seconds();
-    Ok((
-        StatusCode::CREATED,
-        set_cookie(&value, life, &headers),
-        session(&of),
-    ))
+    let cookie = set_cookie(&value, life, headers);
+    Ok((StatusCode::CREATED, cookie, session(&of)))
 }
 
 /// Only for a browser: a token has no session.
@@ -167,13 +178,8 @@ pub async fn create_token(
     ))
 }
 
-pub async fn revoke_token(
-    State(api): State<Arc<Api>>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, Failure> {
-    // Another id cannot be there, and PostgreSQL refuses a NUL.
-    let possible = id.chars().all(|c| c.is_ascii_hexdigit());
-    if possible && api.operators.revoke(&id).await? {
+pub async fn revoke_token(State(api): State<Arc<Api>>, Id(id): Id) -> Result<StatusCode, Failure> {
+    if api.operators.revoke(&id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(Refusal::NotFound.into())

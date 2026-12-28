@@ -23,6 +23,7 @@ use std::{
     sync::{LazyLock, Mutex},
     time::Duration,
 };
+use tokio::sync::Notify;
 use tower::ServiceExt as _;
 
 /// To check the answers. Compiling them for each would take minutes.
@@ -324,9 +325,19 @@ async fn delete(Revision(expected): Revision) -> Result<Json<Value>, Failure> {
     Ok(Json(json!({})))
 }
 
-async fn slow() -> StatusCode {
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    StatusCode::NO_CONTENT
+/// The signals of a change that fails when it is told to.
+#[derive(Default)]
+struct Slow {
+    started: Notify,
+    end: Notify,
+}
+
+impl Slow {
+    async fn run(self: Arc<Self>) -> Failure {
+        self.started.notify_one();
+        self.end.notified().await;
+        Refusal::Failed("it was too slow".into()).into()
+    }
 }
 
 async fn fail(Path(secret): Path<String>) -> Failure {
@@ -334,8 +345,9 @@ async fn fail(Path(secret): Path<String>) -> Failure {
 }
 
 /// Operations that are not in the table, to try what each gets.
-fn examples(database: &Database, done: &Arc<Mutex<u32>>) -> Vec<Operation> {
-    let (database, done) = (database.clone(), Arc::clone(done));
+fn examples(database: &Database, fixture: &Fixture) -> Vec<Operation> {
+    let (database, done) = (database.clone(), Arc::clone(&fixture.done));
+    let slow = Arc::clone(&fixture.slow);
     let complete = move |body| completed(database, done, body);
     let of = |id, path, handler| Operation {
         id,
@@ -348,7 +360,8 @@ fn examples(database: &Database, done: &Arc<Mutex<u32>>) -> Vec<Operation> {
         of("completeOne", "/complete/{id}", post(complete)),
         of("list", "/list", get(list)),
         of("delete", "/delete", axum::routing::delete(delete)),
-        of("slow", "/slow", post(slow)),
+        of("record", "/record/{id}", get(async |Id(id)| Json(id))),
+        of("slow", "/slow", post(move || slow.run())),
         of("fail", "/fail/{secret}", get(fail)),
     ]
 }
@@ -364,6 +377,7 @@ async fn is_invalid(router: &Router, request: Request, problem: &str) {
 struct Fixture {
     folder: tempfile::TempDir,
     done: Arc<Mutex<u32>>,
+    slow: Arc<Slow>,
 }
 
 /// A started API.
@@ -386,12 +400,13 @@ impl Fixture {
         Self {
             folder,
             done: Arc::default(),
+            slow: Arc::default(),
         }
     }
 
     /// Start the example operations with what the last start left.
     async fn start(&self) -> Started {
-        self.with(|database| examples(database, &self.done)).await
+        self.with(|database| examples(database, self)).await
     }
 
     /// Start the operations of the contract.
@@ -570,6 +585,20 @@ async fn an_old_revision_is_a_conflict() {
     }
 }
 
+/// The database is not asked: PostgreSQL would fail on the first.
+#[tokio::test]
+async fn an_id_that_no_record_can_have_is_not_found() {
+    let fixture = Fixture::new();
+    let router = fixture.start().await.router;
+    let get = |id| request(&Method::GET, &format!("/v1/record/{id}"), "");
+    for id in ["%00", "%FF", "g"] {
+        let (status, answer) = send(&router, get(id)).await;
+        let expected = (StatusCode::NOT_FOUND, "not_found");
+        assert_eq!((status, code(&answer)), expected, "{id}");
+    }
+    assert_eq!(send(&router, get("0af")).await.1, "0af");
+}
+
 #[tokio::test]
 async fn a_failure_inside_is_reported_and_not_told() {
     let fixture = Fixture::new();
@@ -585,16 +614,25 @@ async fn a_failure_inside_is_reported_and_not_told() {
     assert_eq!(*reports.lock().unwrap(), ["fail: the disk has no room"]);
 }
 
-/// The stop waits for it before the database closes.
+/// The stop waits for it before the database closes, and the log has why it
+/// failed.
 #[tokio::test]
 async fn a_change_goes_on_when_its_caller_hangs_up() {
     let fixture = Fixture::new();
     let started = fixture.start().await;
-    let asked = send(&started.router, request(&Method::POST, "/v1/slow", ""));
-    let gone = tokio::time::timeout(Duration::from_millis(20), asked).await;
-    assert!(gone.is_err(), "the caller did not hang up in time");
+    let slow = Arc::clone(&fixture.slow);
+    let asked = request(&Method::POST, "/v1/slow", "");
+    tokio::select! {
+        _ = send(&started.router, asked) => panic!("it ended without its signal"),
+        () = slow.started.notified() => {}
+    }
     assert_eq!(started.access.records().await.len(), 1, "only the sign-in");
-    started.changes.finish().await;
+    let mut finish = std::pin::pin!(started.changes.finish());
+    let early = tokio::time::timeout(Duration::ZERO, &mut finish).await;
+    assert!(early.is_err(), "nothing waits for it");
+    slow.end.notify_one();
+    finish.await;
     let last = started.access.records().await.pop().unwrap();
-    assert_eq!((last.1.as_str(), last.3), ("slow", 204));
+    assert_eq!((last.1.as_str(), last.3), ("slow", 500));
+    assert_eq!(*started.reports.lock().unwrap(), ["slow: it was too slow"]);
 }

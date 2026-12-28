@@ -5,7 +5,7 @@ use crate::domain::{Refusal, SecretInfo, SecretName, SecretValue};
 use amaru_contracts::types::{RuntimeSecret, RuntimeSecretList, RuntimeSetSecret};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, State, rejection::PathRejection},
     http::StatusCode,
 };
 use std::sync::Arc;
@@ -19,8 +19,12 @@ fn shown(secret: &SecretInfo) -> RuntimeSecret {
     }
 }
 
-fn name(name: &str) -> Result<SecretName, Failure> {
-    SecretName::new(name).ok_or_else(|| {
+/// The name in the path, which can also be no text at all.
+type Named = Result<Path<String>, PathRejection>;
+
+fn name(path: Named) -> Result<SecretName, Failure> {
+    let name = path.ok().and_then(|Path(name)| SecretName::new(&name));
+    name.ok_or_else(|| {
         let message = "the name of a secret is that of an environment variable";
         invalid(message, "secretName")
     })
@@ -36,21 +40,18 @@ pub async fn list(State(api): State<Arc<Api>>) -> Result<Json<RuntimeSecretList>
 
 pub async fn set(
     State(api): State<Arc<Api>>,
-    Path(id): Path<String>,
+    path: Named,
     body: Body<RuntimeSetSecret>,
 ) -> Result<Json<RuntimeSecret>, Failure> {
-    let name = name(&id)?;
+    let name = name(path)?;
     let value = SecretValue::new(body.value.value);
     let value =
         value.ok_or_else(|| invalid("the value is empty or too long", "maxLength@/value"))?;
     Ok(Json(shown(&api.secrets.set(&name, &value).await?)))
 }
 
-pub async fn delete(
-    State(api): State<Arc<Api>>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, Failure> {
-    if api.secrets.delete(&name(&id)?).await? {
+pub async fn delete(State(api): State<Arc<Api>>, path: Named) -> Result<StatusCode, Failure> {
+    if api.secrets.delete(&name(path)?).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(Refusal::NotFound.into())

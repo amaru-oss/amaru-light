@@ -181,16 +181,6 @@ async fn a_token_works_until_it_is_revoked() {
     assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
 }
 
-/// PostgreSQL would fail on it.
-#[tokio::test]
-async fn an_id_that_no_token_can_have_is_not_found() {
-    let fixture = Fixture::new();
-    let router = fixture.real().await.router;
-    let odd = request(&Method::DELETE, &format!("{TOKENS}/%00"), "");
-    let odd = ask(&router, "revokeOperatorToken", odd).await;
-    assert_eq!(odd.0, StatusCode::NOT_FOUND);
-}
-
 #[tokio::test]
 async fn a_token_cannot_end_before_it_starts() {
     let fixture = Fixture::new();
@@ -286,6 +276,29 @@ async fn wrong_codes_stop_the_sign_in() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(super::code(&answer), "rate_limited");
     assert!(code.take(&right).unwrap(), "the code was not used up");
+}
+
+/// Also when nobody gets the answer that it failed.
+#[tokio::test]
+async fn a_code_that_gave_no_session_is_reported_once() {
+    let fixture = Fixture::new();
+    let started = fixture.real().await;
+    let failed = "signIn: the database failed: attempted to acquire a connection on a closed pool";
+    started.database.close().await;
+    let code = || started.code.create().unwrap().0;
+    let (status, _, _) = ask(&started.bare, "signIn", sign_in(&code())).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(*started.reports.lock().unwrap(), [failed]);
+
+    // Asked for once, which starts the change, and then hung up.
+    let asked = sign_in(&code());
+    tokio::select! {
+        biased;
+        _ = send(&started.bare, asked) => panic!("it was answered at once"),
+        () = std::future::ready(()) => {}
+    }
+    started.changes.finish().await;
+    assert_eq!(*started.reports.lock().unwrap(), [failed, failed]);
 }
 
 #[tokio::test]

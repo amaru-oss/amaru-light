@@ -5,7 +5,7 @@ use crate::domain::{Caller, Command, Refusal};
 use amaru_contracts::{Document, Error, Problems, signature};
 use axum::{
     body::to_bytes,
-    extract::{FromRequest, FromRequestParts, Query, Request},
+    extract::{FromRequest, FromRequestParts, Path, Query, Request},
     http::{HeaderMap, header::CONTENT_TYPE, request::Parts},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -157,6 +157,22 @@ impl<S: Sync> FromRequestParts<S> for Page {
         });
         let after = after.transpose()?;
         Ok(Self { after, limit })
+    }
+}
+
+/// The id of a record in the path. Runtime makes them of hexadecimal digits, so
+/// it has no record with another one. PostgreSQL would fail on a NUL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Id(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for Id {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Failure> {
+        let id = Path::<String>::from_request_parts(parts, state).await.ok();
+        let id = id.filter(|Path(id)| id.chars().all(|c| c.is_ascii_hexdigit()));
+        id.map(|Path(id)| Self(id))
+            .ok_or_else(|| Refusal::NotFound.into())
     }
 }
 

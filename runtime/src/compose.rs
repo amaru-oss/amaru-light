@@ -207,3 +207,6 @@ fn health_of(phase: watch::Receiver<Phase>) -> HealthSource {
 async fn stopping(mut phase: watch::Receiver<Phase>) {
     let _ = phase.wait_for(|now| *now == Phase::Stopping).await;
 }
+
+#[cfg(test)]
+mod tests;

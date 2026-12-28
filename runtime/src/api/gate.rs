@@ -69,10 +69,11 @@ pub async fn guard(
     if reads {
         return Ok(next.run(request).await);
     }
-    // Recorded in the same task, so that no change is without its record.
+    // Recorded and reported in the same task, as the caller can be gone by then.
     let changes = api.changes.clone();
     let done = changes.run(async move {
-        let answer = next.run(request).await;
+        let mut answer = next.run(request).await;
+        super::tell(&api, operation, &mut answer);
         let status = answer.status().as_u16();
         let record = Record {
             caller: name,
@@ -135,8 +136,8 @@ fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 /// The answer to a path without an operation: a stranger learns nothing.
 pub async fn nothing(State(api): State<Arc<Api>>, request: Request) -> Response {
     if let Err(refused) = authenticate(&api, request.method(), request.headers()).await {
-        let answer = refused.into_response();
-        super::tell(&api, "authenticate", &answer);
+        let mut answer = refused.into_response();
+        super::tell(&api, "authenticate", &mut answer);
         return answer;
     }
     let (method, path) = (request.method(), request.uri().path());
