@@ -535,10 +535,16 @@ async fn an_install_does_not_run_after_a_kill_and_a_start() {
     program.code().await;
     // Runtime could not end it.
     kill(pid, Signal::SIGKILL).unwrap();
+    // It was also about to delete an account with its sign-in.
+    let accounts = dir.path().join("state/accounts");
+    let left = accounts.join("01ARYZ6S41TSV4RRFFQ69G5FAV");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.with_extension("deleted"), "").unwrap();
 
     let mut program = Program::start_again(dir.path(), "");
     assert_eq!(program.entry("operations_cut_off").await["count"], 1);
     let started = program.entry("started").await;
+    assert_eq!(std::fs::read_dir(accounts).unwrap().count(), 0);
     session.address = started["listen"].as_str().unwrap().into();
     session.is_cut_off(&operation).await;
 }

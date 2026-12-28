@@ -3,7 +3,7 @@
 use crate::{
     adapters::{
         log::{self, Level},
-        programs::{FindSecret, Programs, cut_off, has_command},
+        programs::{FindSecret, Folders, Programs, cut_off, has_command},
         signals::StopSignals,
     },
     api::{self, Api, Changes, HealthSource, Tries},
@@ -66,7 +66,17 @@ async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<(Datab
     if left > 0 {
         log::write(Level::Info, "operations_cut_off", &[("count", left.into())]);
     }
+    let marked = folders_of(folder).forget_marked(&database).await?;
+    for problem in marked {
+        // The next start tries again.
+        log_failure("deleteAccount", &problem);
+    }
     Ok((database, secrets))
+}
+
+/// Where the agent CLIs keep the sign-ins of the accounts.
+fn folders_of(folder: &StateFolder) -> Folders {
+    Folders::new(folder.path().join("accounts"))
 }
 
 fn cause(refusal: Refusal) -> anyhow::Error {
@@ -159,9 +169,8 @@ fn programs_of(folder: &StateFolder, database: &Database, secrets: Secrets) -> P
             found.map_err(|e| Refusal::Failed(e.into()))
         })
     });
-    let accounts = folder.path().join("accounts");
     let records = Arc::new(database.clone());
-    Programs::new(records, accounts, find, Arc::new(log_failure))
+    Programs::new(records, folders_of(folder), find, Arc::new(log_failure))
 }
 
 /// Show a code in the log until someone signed in for the first time.

@@ -79,7 +79,7 @@ async fn started() -> Started {
     Started {
         programs: Programs::new(
             Arc::new(database.clone()),
-            home.path().join("accounts"),
+            Folders::new(home.path().join("accounts")),
             find,
             Arc::new(report),
         ),
@@ -143,8 +143,12 @@ async fn an_end_that_cannot_be_stored_is_stored_later() {
         let seen = Arc::clone(&reports);
         let report = move |of: &str, _: &str| lock(&seen).push(of.to_owned());
         let secret = Arc::clone(&started.programs.secret);
-        started.programs =
-            Programs::new(Arc::new(records), PathBuf::new(), secret, Arc::new(report));
+        started.programs = Programs::new(
+            Arc::new(records),
+            Folders::new(PathBuf::new()),
+            secret,
+            Arc::new(report),
+        );
         // The variable without its secret keeps the second one from starting.
         let missing = SecretName::new("GONE").map(Variable::Secret);
         let missing = missing.filter(|_| script.is_none());

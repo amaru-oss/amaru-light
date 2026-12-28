@@ -1,6 +1,6 @@
 //! Whether a program that ended well did what it was for.
 
-use super::{OWN, find_command};
+use super::find_command;
 use crate::domain::Proof;
 use amaru_support::{
     process::{self, Spec},
@@ -23,14 +23,15 @@ pub const fn code(proof: &Proof) -> &'static str {
 
 /// Find out what is wrong, with the variables that the program had. A stop of
 /// the program ends this too.
-pub fn after(proof: Proof, variables: BTreeMap<String, String>) -> Then {
+pub fn after(proof: Proof, variables: BTreeMap<String, String>, without: &[&str]) -> Then {
+    let without = without.iter().map(|name| (*name).to_owned()).collect();
     Box::new(move |_| {
         Box::pin(async move {
             match proof {
                 Proof::Command(command) => missing(&command, &variables),
                 Proof::Gone(command) => left(&command, &variables),
                 Proof::SignedIn { line, signed_out } => {
-                    let found = is_signed_in(line, signed_out, variables).await;
+                    let found = is_signed_in(line, signed_out, (variables, without)).await;
                     found.map_or_else(|e| format!("{e:#}"), nobody)
                 }
             }
@@ -71,14 +72,14 @@ fn left(command: &str, variables: &BTreeMap<String, String>) -> String {
 async fn is_signed_in(
     line: Vec<String>,
     signed_out: Option<&str>,
-    env: BTreeMap<String, String>,
+    (env, without): (BTreeMap<String, String>, Vec<String>),
 ) -> Result<bool> {
     let mut words = line.into_iter();
     let spec = Spec {
         program: words.next().context("there is no command")?,
         args: words.collect(),
         env,
-        without: OWN.map(ToOwned::to_owned).to_vec(),
+        without,
         cwd: "/".into(),
         timeout: TIMEOUT,
         lossy: true,

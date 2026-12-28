@@ -1,7 +1,6 @@
 //! Agent drivers. What the operator set is stored as the JSON of the contract.
 //!
-//! Runtime installs a CLI and does not start one yet. It can tell whether the
-//! command is there, and not whether someone is signed in.
+//! Runtime installs a CLI, and starts it only to sign an account in or out.
 
 use super::{
     Api, Body, Failure, Id, Page, Revision,

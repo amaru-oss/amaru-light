@@ -96,6 +96,7 @@ pub async fn delete(
     Id(id): Id,
     Revision(expected): Revision,
 ) -> Result<StatusCode, Failure> {
+    api.operations.mark(&id).await?;
     api.accounts.delete(&id, expected).await?;
     api.operations.forget(&id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -178,6 +179,7 @@ fn program(
         folder: Some(AccountFolder {
             account,
             variable: cli.account_variable.to_owned(),
+            without: cli.account_without,
         }),
         proof: is_proven.then(|| Proof::SignedIn {
             line: line(cli.status),

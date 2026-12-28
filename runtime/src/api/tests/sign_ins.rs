@@ -6,6 +6,7 @@ use super::{
     installs::{command, ended, program, start, until},
     *,
 };
+use crate::adapters::programs::Folders;
 use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
 
 /// Codex: the code `good-code` signs in, and so does any key.
@@ -28,7 +29,8 @@ async fn driver(router: &Router, kind: &str, folder: &tempfile::TempDir) -> Stri
         "idempotencyKey": kind,
         "name": kind,
         "driver": kind,
-        "environment": { "PATH": { "value": path }, "CODEX_HOME": { "value": "/nowhere" } }
+        "environment": { "PATH": { "value": path }, "CODEX_HOME": { "value": "/nowhere" },
+                         "XDG_DATA_HOME": { "value": "/shared" } }
     });
     id_of(&done(router, "createAgentDriver", post(DRIVERS, &new)).await)
 }
@@ -162,7 +164,9 @@ async fn a_sign_in_is_checked() {
 async fn a_cli_can_say_that_nobody_is_signed_in() {
     let fixture = Fixture::new();
     let router = &fixture.real().await.router;
-    let says = r#"if [ "$2" = list ]; then echo "$HOME/said" >&2; cat "$HOME/said"; fi"#;
+    // It would follow this variable before its HOME.
+    let says = r#"test -z "$XDG_DATA_HOME" || exit 1
+if [ "$2" = list ]; then echo "$HOME/said" >&2; cat "$HOME/said"; fi"#;
     let folder = program("opencode", says).await;
     let driver = driver(router, "opencode", &folder).await;
     let account = &account(router, &driver, "work", "browser").await;
@@ -199,6 +203,62 @@ async fn what_an_agent_cli_cannot_do_is_refused() {
     let nobody = command(&format!("{ACCOUNTS}/00/sign-in"), "k");
     let (status, _, _) = ask(router, "signInAccount", nobody).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// The folder has the credential, so it must not stay behind.
+#[tokio::test]
+async fn a_folder_that_cannot_be_deleted_goes_at_the_next_start() {
+    let fixture = Fixture::new();
+    let started = fixture.real().await;
+    let router = &started.router;
+    let folder = program("codex", CODEX).await;
+    let driver = driver(router, "codex", &folder).await;
+    let account = &account(router, &driver, "work", "api_key").await;
+    let operation = &sign_in(router, account, "k").await;
+    done(router, "sendOperationInput", input(operation, "k-1")).await;
+    ended(router, operation).await;
+    let auth = auth(&fixture, account);
+    let place = auth.parent().unwrap();
+    let away = place.with_extension("away");
+    fs::rename(place, &away).unwrap();
+    fs::write(place, "a file, which is not deleted like a folder").unwrap();
+    let (status, _, _) = ask(router, "deleteAccount", delete_at(account, 1)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    fs::remove_file(place).unwrap();
+    fs::rename(&away, place).unwrap();
+    assert!(auth.exists());
+
+    let accounts = place.parent().unwrap();
+    let folders = Folders::new(accounts.to_owned());
+    let problems = folders.forget_marked(&started.database).await.unwrap();
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(fs::read_dir(accounts).unwrap().count(), 0);
+}
+
+/// Such as an account that was busy, or one of another database.
+#[tokio::test]
+async fn only_what_was_to_be_deleted_goes() {
+    let fixture = Fixture::new();
+    let started = fixture.real().await;
+    let router = &started.router;
+    let folder = program("codex", CODEX).await;
+    let driver = driver(router, "codex", &folder).await;
+    let account = &account(router, &driver, "work", "api_key").await;
+    let operation = &sign_in(router, account, "k").await;
+    done(router, "sendOperationInput", input(operation, "k-1")).await;
+    ended(router, operation).await;
+    let auth = auth(&fixture, account);
+    let accounts = auth.parent().unwrap().parent().unwrap();
+    let other = accounts.join("01ARYZ6S41TSV4RRFFQ69G5FAV");
+    fs::create_dir(&other).unwrap();
+    // At a wrong revision.
+    let refused = ask(router, "deleteAccount", delete_at(account, 9)).await;
+    assert!(refused.0.is_client_error());
+    let folders = Folders::new(accounts.to_owned());
+    let problems = folders.forget_marked(&started.database).await.unwrap();
+    assert_eq!(problems, Vec::<String>::new());
+    assert!(auth.exists() && other.exists());
+    assert_eq!(fs::read_dir(accounts).unwrap().count(), 2);
 }
 
 #[tokio::test]

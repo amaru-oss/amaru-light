@@ -17,8 +17,6 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env,
     ffi::OsString,
-    fs, io,
-    os::unix::fs::DirBuilderExt as _,
     path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -26,7 +24,10 @@ use std::{
 };
 use tokio::{sync::Notify, task::JoinSet};
 
+mod folders;
 mod proof;
+
+pub use folders::Folders;
 #[cfg(test)]
 mod tests;
 
@@ -72,7 +73,7 @@ struct Running {
 pub struct Programs {
     records: Arc<dyn OperationRecords>,
     /// The folder with a folder for each account.
-    accounts: PathBuf,
+    accounts: Folders,
     secret: FindSecret,
     report: Report,
     running: Arc<Mutex<Running>>,
@@ -91,7 +92,7 @@ fn tell(ended: &Arc<Notify>) -> Tell {
 impl Programs {
     pub fn new(
         records: Arc<dyn OperationRecords>,
-        accounts: PathBuf,
+        accounts: Folders,
         secret: FindSecret,
         report: Report,
     ) -> Self {
@@ -135,9 +136,11 @@ impl Programs {
 
     async fn launch(&self, program: &Program, ended: &Arc<Notify>) -> Result<Arc<Terminal>> {
         let (mut variables, secrets) = self.variables(&program.variables).await?;
+        let mut without = OWN.to_vec();
         if let Some(folder) = &program.folder {
-            let path = self.folder(&folder.account)?;
+            let path = self.accounts.make(&folder.account).await?;
             variables.insert(folder.variable.clone(), path);
+            without.extend(folder.without);
         }
         let (command, arguments) = program.line.split_first().context("there is no command")?;
         let mut command = terminal::program(command, arguments, &variables);
@@ -145,7 +148,7 @@ impl Programs {
             Input::Nothing => Stdio::null(),
             Input::Lines | Input::Secret => Stdio::piped(),
         });
-        for name in OWN {
+        for name in &without {
             command.env_remove(name);
         }
         // Only npm reads it.
@@ -153,7 +156,7 @@ impl Programs {
             command.env(npm::PREFIX_VARIABLE, prefix);
         }
         let proof = program.proof.clone();
-        let then = proof.map(|proof| proof::after(proof, variables));
+        let then = proof.map(|proof| proof::after(proof, variables, &without));
         let terminal = Terminal::start(&mut command, then, Some(tell(ended)))?;
         terminal.hide(secrets.iter().map(SecretValue::reveal));
         Ok(terminal)
@@ -161,18 +164,6 @@ impl Programs {
 
     fn live(&self, id: &str) -> Option<Live> {
         lock(&self.running).by_id.get(id).cloned()
-    }
-
-    /// The folder of an account, for the owner of Runtime only.
-    fn folder(&self, account: &str) -> Result<String> {
-        let folder = self.accounts.join(account);
-        let made = fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&folder);
-        made.with_context(|| format!("cannot make {}", folder.display()))?;
-        let path = folder.to_str().map(ToOwned::to_owned);
-        path.context("the path of the state folder is not UTF-8")
     }
 
     /// The values of `given`, and which of them are secret.
@@ -346,8 +337,7 @@ impl Operations for Programs {
 
     fn input<'a>(&'a self, id: &'a str, line: &'a str) -> Answer<'a, ()> {
         Box::pin(async move {
-            let live = self.live(id).filter(|live| live.terminal.takes_input());
-            let Some(Live { terminal, input }) = live else {
+            let Some(Live { terminal, input }) = self.live(id) else {
                 self.records.get(id).await?;
                 return Err(Refusal::Conflict(NO_INPUT));
             };
@@ -364,12 +354,15 @@ impl Operations for Programs {
         })
     }
 
-    fn forget<'a>(&'a self, account: &'a str) -> Answer<'a, ()> {
-        Box::pin(async move {
-            match fs::remove_dir_all(self.accounts.join(account)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Refusal::Failed(e.into())),
-                _ => Ok(()),
-            }
-        })
+    fn mark<'a>(&'a self, account: &'a str) -> Answer<'a, ()> {
+        Box::pin(async move { self.accounts.mark(account).await.map_err(broken) })
     }
+
+    fn forget<'a>(&'a self, account: &'a str) -> Answer<'a, ()> {
+        Box::pin(async move { self.accounts.forget(account).await.map_err(broken) })
+    }
+}
+
+fn broken(cause: anyhow::Error) -> Refusal {
+    Refusal::Failed(cause.into())
 }

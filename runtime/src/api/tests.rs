@@ -13,7 +13,7 @@ mod workflows;
 
 use super::*;
 use crate::{
-    adapters::programs::{FindSecret, Programs, has_command},
+    adapters::programs::{FindSecret, Folders, Programs, has_command},
     domain::{Phase, Refusal, same_revision},
     graph,
     store::{Access, Begun, Database, Secrets, SignInCode, StateFolder},
@@ -73,7 +73,7 @@ fn programs(folder: &StateFolder, database: &Database, secrets: &Secrets) -> Pro
         Box::pin(async move { Ok(secrets.value(name).await.unwrap()) })
     });
     let report = |of: &str, why: &str| unreachable!("{of}: {why}");
-    let accounts = folder.path().join("accounts");
+    let accounts = Folders::new(folder.path().join("accounts"));
     Programs::new(Arc::new(database.clone()), accounts, find, Arc::new(report))
 }
 

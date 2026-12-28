@@ -105,6 +105,8 @@ pub struct AccountFolder {
     pub account: String,
     /// The variable that names the folder to the CLI.
     pub variable: String,
+    /// Variables that the CLI follows before that one.
+    pub without: &'static [&'static str],
 }
 
 /// What an operation runs.
@@ -152,6 +154,9 @@ pub trait Operations: Send + Sync {
     /// Give a line to the program of an operation. It is not stored. Refused
     /// when the program takes none.
     fn input<'a>(&'a self, id: &'a str, line: &'a str) -> Answer<'a, ()>;
+    /// Say that an account is about to be deleted. If Runtime ends before
+    /// `forget`, the next start does that.
+    fn mark<'a>(&'a self, account: &'a str) -> Answer<'a, ()>;
     /// Delete what an agent CLI keeps for an account, which is deleted.
     fn forget<'a>(&'a self, account: &'a str) -> Answer<'a, ()>;
 }
