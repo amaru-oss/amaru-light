@@ -11,7 +11,7 @@ use crate::{
     lifecycle::Services,
     scheduler::lock,
     settings::CleanSettings,
-    ticket::{State, Ticket},
+    ticket::{Goal, State, Ticket},
     worktree::{disk_usage, measure_usage},
 };
 use anyhow::Result;
@@ -195,10 +195,15 @@ impl Freed {
     }
 }
 
-/// The states no job runs in, and whose worktree stays: a ticket waiting
-/// for a review comes back to its worktree, a blocked one may.
-const fn kept(state: State) -> bool {
-    matches!(state, State::AwaitingReview | State::Blocked)
+/// Whether the ticket's worktree is kept with build output to free: no job
+/// runs in these states, and a ticket waiting for a review comes back to its
+/// worktree, a blocked one may. Never a review of someone else's pull
+/// request: its worktree is their commit, which nobody vouched for, and a
+/// clean command does what the checkout tells it (a `pom.xml`, a
+/// `.cargo/config.toml`, a script of its own).
+const fn kept(ticket: &Ticket) -> bool {
+    !matches!(ticket.goal(), Goal::Review)
+        && matches!(ticket.state, State::AwaitingReview | State::Blocked)
 }
 
 /// What is known about a worktree's build output.
@@ -339,7 +344,7 @@ fn due(
     options: &Free,
     now: DateTime<Utc>,
 ) -> Result<Option<CleanSettings>> {
-    if !kept(owner.state) || options.running.contains(&owner.id) {
+    if !kept(owner) || options.running.contains(&owner.id) {
         return Ok(None);
     }
     Ok(build_state(svc, owner, path)?
@@ -382,7 +387,7 @@ async fn free_one(
 
 /// The ticket is still in a kept state and its worktree still on disk.
 fn still_kept(svc: &Services, owner: &Ticket, path: &Path) -> Result<bool> {
-    let kept_now = svc.store.get(owner.id)?.is_some_and(|t| kept(t.state));
+    let kept_now = svc.store.get(owner.id)?.is_some_and(|t| kept(&t));
     Ok(kept_now && path.is_dir())
 }
 
@@ -484,7 +489,8 @@ pub struct Worktree {
 /// Whether a kept worktree's build output can be freed.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Build {
-    /// Its ticket waits for a review or is blocked, it was not freed since
+    /// Its ticket waits for a review or is blocked, and is no review of
+    /// someone else's pull request; it was not freed since
     /// the ticket last changed, and it is not being freed now. It does not
     /// wait for `workspace.clean.after`: a request does not either.
     pub cleanable: bool,
@@ -530,7 +536,7 @@ fn build_or_log(svc: &Services, owner: &Ticket, path: &Path) -> Option<Build> {
 /// What the Disk page shows of a kept worktree's build output.
 fn build_of(svc: &Services, owner: &Ticket, path: &Path) -> Result<Option<Build>> {
     Ok(build_state(svc, owner, path)?.map(|b| Build {
-        cleanable: kept(owner.state) && !b.is_clean() && !lock(&svc.cleaning).contains(&owner.id),
+        cleanable: kept(owner) && !b.is_clean() && !lock(&svc.cleaning).contains(&owner.id),
         cleaned_at: b.cleaned_at.map(|t| t.to_rfc3339()),
     }))
 }
