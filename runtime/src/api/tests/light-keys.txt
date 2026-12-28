@@ -62,6 +62,7 @@ pr_review.footers.comment     project: pullRequestReview.footers.comment
 backport.enabled              project: backport.enabled
 backport.label_prefix         project: backport.labelPrefix
 workspace.keep_blocked        project: keepBlockedWorkspace
+workspace.clean               dropped: Runtime's contract has no build cleanup yet
 plan                          project: plan
 effort.default                project: effort.default
 effort.max                    project: effort.max
