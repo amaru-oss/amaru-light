@@ -141,6 +141,7 @@ async fn a_workflow_is_changed_and_deleted() {
             request(&Method::DELETE, &path, ""),
         )
     };
+    assert_eq!(delete(&path, 1).await.0, StatusCode::CONFLICT);
     assert_eq!(delete(&path, 2).await.0, StatusCode::NO_CONTENT);
     assert_eq!(delete(&path, 2).await.0, StatusCode::NOT_FOUND);
     assert_eq!(delete(&default_path(), 1).await.0, StatusCode::CONFLICT);
