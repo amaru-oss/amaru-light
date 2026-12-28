@@ -1,6 +1,6 @@
 [package]
 name = "amaru-runtime"
-version = "0.2.0"
+version = "0.2.1-dev"
 edition = "2024"
 description = "Amaru Runtime: turns requests into verified, delivered work (preview, does no work yet)"
 license = "Apache-2.0"
