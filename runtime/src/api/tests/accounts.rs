@@ -102,38 +102,43 @@ async fn a_change_of_a_driver_is_whole() {
     assert_eq!(list["items"], json!([changed]));
 }
 
-/// Endpoints that no CLI can use, with the problem of each.
-#[tokio::test]
-async fn an_endpoint_is_one_that_can_work() {
+/// The problem of a driver of `kind` with this endpoint.
+async fn endpoint_problem(kind: &str, url: &str, models: Value) -> Value {
     let fixture = Fixture::new();
     let router = fixture.real().await.router;
+    let mut new = driver("one", kind);
+    new["endpoint"] = json!({ "url": url, "models": models });
+    problems(&router, "createAgentDriver", post(DRIVERS, &new)).await
+}
+
+#[tokio::test]
+async fn an_endpoint_is_one_that_can_work() {
     let fine = "https://llm.example.org/v1";
-    for (kind, url, models, problem) in [
-        ("codex", fine, json!(["m"]), "condition@/endpoint"),
+    for (kind, models, problem) in [
+        ("codex", json!(["m"]), "condition@/endpoint"),
+        ("opencode", json!([]), "minItems@/endpoint/models"),
         (
             "opencode",
-            "ftp://a.org",
-            json!(["m"]),
-            "pattern@/endpoint/url",
-        ),
-        (
-            "opencode",
-            "https://me:key@a.org/v1",
-            json!(["m"]),
-            "pattern@/endpoint/url",
-        ),
-        ("opencode", fine, json!([]), "minItems@/endpoint/models"),
-        (
-            "opencode",
-            fine,
             json!(["m", "a b"]),
             "pattern@/endpoint/models/1",
         ),
     ] {
-        let mut new = driver("one", kind);
-        new["endpoint"] = json!({ "url": url, "models": models });
-        let found = problems(&router, "createAgentDriver", post(DRIVERS, &new)).await;
-        assert_eq!(found, json!([problem]), "{url}");
+        let found = endpoint_problem(kind, fine, models).await;
+        assert_eq!(found, json!([problem]), "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn an_endpoint_has_a_plain_url() {
+    for url in [
+        "ftp://a.org",
+        "https://me:key@a.org/v1",
+        "https://a.org/v1?api_key=key",
+        "https://a.org/v1#key",
+        "https://a.org?key",
+    ] {
+        let found = endpoint_problem("opencode", url, json!(["m"])).await;
+        assert_eq!(found, json!(["pattern@/endpoint/url"]), "{url}");
     }
 }
 

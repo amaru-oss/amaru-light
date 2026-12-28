@@ -14,6 +14,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use std::collections::BTreeSet;
 
+/// An account with one of its projects, or with none.
 type Row = (
     String,
     String,
@@ -22,40 +23,56 @@ type Row = (
     i64,
     DateTime<Utc>,
     DateTime<Utc>,
+    Option<String>,
 );
 
-fn account(row: Row, projects: Vec<String>) -> Account {
-    let (id, driver, name, method, revision, created_at, updated_at) = row;
-    Account {
-        id,
-        driver,
-        name,
-        method,
-        projects,
-        revision,
-        created_at,
-        updated_at,
+/// The accounts of `rows`, where those of one account follow each other.
+fn accounts(rows: Vec<Row>) -> Vec<Account> {
+    let mut accounts: Vec<Account> = Vec::new();
+    for (id, driver, name, method, revision, created_at, updated_at, project) in rows {
+        match accounts.last_mut() {
+            Some(last) if last.id == id => last.projects.extend(project),
+            _ => accounts.push(Account {
+                id,
+                driver,
+                name,
+                method,
+                projects: project.into_iter().collect(),
+                revision,
+                created_at,
+                updated_at,
+            }),
+        }
     }
+    accounts
 }
 
-const GET: &str = "SELECT id, driver_id, name, method, revision, created_at, updated_at \
-    FROM accounts WHERE id = $1";
-const PROJECTS: &str =
-    "SELECT project_id FROM account_projects WHERE account_id = $1 ORDER BY project_id";
+/// Read the accounts that a query finds, with their projects: in one statement,
+/// as between two of them an account could lose its projects, and one without
+/// any is for all.
+macro_rules! accounts {
+    ($found:literal) => {
+        concat!(
+            "SELECT a.id, a.driver_id, a.name, a.method, a.revision, a.created_at, \
+             a.updated_at, p.project_id FROM (SELECT * FROM accounts ",
+            $found,
+            ") a LEFT JOIN account_projects p ON p.account_id = a.id ORDER BY a.id, p.project_id"
+        )
+    };
+}
+
+const GET: &str = accounts!("WHERE id = $1");
 
 /// Lock an account that is at the revision `expected`, and read it.
 async fn lock_at(change: &mut Change, id: &str, expected: i64) -> Result<Account, Refusal> {
     const LOCK: &str = "UPDATE accounts SET revision = revision WHERE id = $1";
-    let row: Option<(Row, Vec<String>)> = in_change!(change, connection => {
+    let rows: Vec<Row> = in_change!(change, connection => {
         let locked = sqlx::query(LOCK).bind(id).execute(&mut *connection).await;
         locked.map_err(StoreError::from)?;
-        let row = sqlx::query_as(GET).bind(id).fetch_optional(&mut *connection).await;
-        let projects = sqlx::query_scalar(PROJECTS).bind(id).fetch_all(connection).await;
-        let projects = projects.map_err(StoreError::from)?;
-        row.map_err(StoreError::from)?.map(|row| (row, projects))
+        let get = sqlx::query_as(GET).bind(id).fetch_all(connection).await;
+        get.map_err(StoreError::from)?
     });
-    let (row, projects) = row.ok_or(Refusal::NotFound)?;
-    let found = account(row, projects);
+    let found = accounts(rows).pop().ok_or(Refusal::NotFound)?;
     same_revision(expected, found.revision)?;
     Ok(found)
 }
@@ -122,19 +139,9 @@ async fn make(change: &mut Change, new: NewAccount<'_>) -> Result<Account, Refus
     Ok(account)
 }
 
-impl Database {
-    async fn with_projects(&self, row: Row) -> Result<Account, StoreError> {
-        let projects = with_pool!(self, read, pool => {
-            sqlx::query_scalar(PROJECTS).bind(&row.0).fetch_all(pool).await?
-        });
-        Ok(account(row, projects))
-    }
-}
-
 impl Accounts for Database {
     fn list<'a>(&'a self, after: Option<&'a str>, limit: usize) -> Answer<'a, Vec<Account>> {
-        const LIST: &str = "SELECT id, driver_id, name, method, revision, created_at, updated_at \
-            FROM accounts WHERE id > $1 ORDER BY id LIMIT $2";
+        const LIST: &str = accounts!("WHERE id > $1 ORDER BY id LIMIT $2");
         Box::pin(async move {
             let after = after.unwrap_or_default();
             let limit = as_limit(limit)?;
@@ -142,21 +149,17 @@ impl Accounts for Database {
                 let list = sqlx::query_as(LIST).bind(after).bind(limit);
                 list.fetch_all(pool).await.map_err(StoreError::from)?
             });
-            let mut accounts = Vec::with_capacity(rows.len());
-            for row in rows {
-                accounts.push(self.with_projects(row).await?);
-            }
-            Ok(accounts)
+            Ok(accounts(rows))
         })
     }
 
     fn get<'a>(&'a self, id: &'a str) -> Answer<'a, Account> {
         Box::pin(async move {
-            let row: Option<Row> = with_pool!(self, read, pool => {
-                let get = sqlx::query_as(GET).bind(id).fetch_optional(pool).await;
+            let rows: Vec<Row> = with_pool!(self, read, pool => {
+                let get = sqlx::query_as(GET).bind(id).fetch_all(pool).await;
                 get.map_err(StoreError::from)?
             });
-            Ok(self.with_projects(row.ok_or(Refusal::NotFound)?).await?)
+            accounts(rows).pop().ok_or(Refusal::NotFound)
         })
     }
 

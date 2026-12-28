@@ -96,9 +96,9 @@ fn check_endpoint(cli: Cli, endpoint: &Value) -> Result<(), Failure> {
     let rest = ["https://", "http://"]
         .iter()
         .find_map(|scheme| url.strip_prefix(scheme));
-    let host = rest.and_then(|rest| rest.split(['/', '?', '#']).next());
-    if host.is_none_or(|host| host.is_empty() || host.contains('@')) {
-        let why = "an endpoint is an https:// or http:// URL without a user or a password";
+    let host = rest.and_then(|rest| rest.split('/').next());
+    if host.is_none_or(|host| host.is_empty() || host.contains('@')) || url.contains(['?', '#']) {
+        let why = "an endpoint is an https:// or http:// URL without a user, a password or a query";
         return Err(invalid(why, "pattern@/endpoint/url"));
     }
     check_models(&endpoint["models"])

@@ -207,6 +207,28 @@ async fn an_account_and_a_project_agree(db: &Database) {
     }
 }
 
+/// Without its projects, an account would look like one for any project.
+async fn an_account_is_read_with_its_projects(db: &Database) {
+    let driver = &driver(db, "read").await;
+    let command = command("createProject", "me/read");
+    let project = Projects::create(db, command, "me/read", "{}", &|made| Ok(made.id)).await;
+    let only = &[project.unwrap()];
+    for round in 1..=50 {
+        let made = account(db, &format!("read {round}"), driver, only).await;
+        let id = &made.unwrap();
+        let (one, all, deleted) = tokio::join!(
+            Accounts::get(db, id),
+            Accounts::list(db, None, 200),
+            Accounts::delete(db, id, 1)
+        );
+        deleted.unwrap();
+        let all = all.unwrap();
+        for found in one.iter().chain(all.iter().filter(|one| one.id == *id)) {
+            assert_eq!(found.projects, only, "round {round}");
+        }
+    }
+}
+
 async fn keeps_agents(place: Place) {
     let db = Box::pin(place.open(&[])).await.unwrap();
     a_resource_changes_at_its_revision(&db).await;
@@ -215,6 +237,7 @@ async fn keeps_agents(place: Place) {
     a_role_and_a_resource_agree(&db).await;
     an_account_and_a_driver_agree(&db).await;
     an_account_and_a_project_agree(&db).await;
+    an_account_is_read_with_its_projects(&db).await;
     db.close().await;
 }
 
