@@ -62,6 +62,9 @@ impl Scheduler {
         }
         // Closing the batch hands out the free slots by rank.
         drop(batch);
+        // After the tickets were asked whether they wait: a limit that was over
+        // for one of them is over here too, however close the reset is.
+        log_err(self.lift_limits(), "cannot update the usage limits");
         self.start(start);
         Ok(())
     }

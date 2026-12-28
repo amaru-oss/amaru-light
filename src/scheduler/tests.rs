@@ -1780,6 +1780,112 @@ async fn claiming_a_ticket_wakes_the_scheduler() {
     assert!(woke.is_ok(), "claim did not wake the scheduler");
 }
 
+/// Claim `reference` for the agent `other`, while something else wakes the
+/// scheduler: it polls as soon as the claim first wrote to the store, and the
+/// tickets it starts run until they settle, before the claim goes on. Needs a
+/// runtime with several threads.
+async fn claimed_as_the_scheduler_polls(
+    fake: &Fake,
+    reference: &str,
+    opts: crate::actions::ClaimOpts<'_>,
+) -> crate::ticket::Ticket {
+    let scheduler = scheduler(fake, Intake::Manual);
+    let runtime = tokio::runtime::Handle::current();
+    fake.svc.store.after_next_write(move || {
+        tokio::task::block_in_place(|| runtime.block_on(settle(&scheduler)));
+    });
+    let opts = crate::actions::ClaimOpts {
+        agent: Some("other"),
+        ..opts
+    };
+    let claimed = crate::actions::claim(&fake.svc, reference, opts).await;
+    let crate::actions::Claimed::Queued(ticket) = claimed.unwrap() else {
+        unreachable!("nothing claimed {reference} before")
+    };
+    let ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_ne!(
+        ticket.state,
+        State::Queued,
+        "the scheduler did not start it"
+    );
+    let turns = fake.turns();
+    assert!(!turns.is_empty(), "no agent ran: {:?}", ticket.reason);
+    assert!(turns.iter().all(|t| t.starts_with("other ")), "{turns:?}");
+    ticket
+}
+
+fn events_of(fake: &Fake, id: i64, kind: &str) -> Vec<serde_json::Value> {
+    let events = fake.svc.store.events(id, 0).unwrap();
+    let of_kind = events.into_iter().filter(|e| e.kind == kind);
+    of_kind.map(|e| e.payload).collect()
+}
+
+/// The ticket went to review with everything `takeover` chose, on record.
+fn works_as_chosen(fake: &Fake, ticket: &crate::ticket::Ticket) {
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let mode = ticket.impl_data().unwrap().adopt_mode;
+    assert_eq!(mode, Some(crate::ticket::AdoptMode::Takeover));
+    let effort = ticket.effort.as_deref().unwrap();
+    assert_eq!(effort.source, crate::ticket::EffortSource::User);
+    assert_eq!(effort.level, crate::settings::Level::Max);
+    assert_eq!(effort.plan_needed, Some(false));
+    let chosen = events_of(fake, ticket.id, "AGENT_CHOSEN");
+    assert_eq!(chosen, [serde_json::json!({ "agent": "other" })]);
+    let assessed = events_of(fake, ticket.id, "EFFORT_ASSESSED");
+    assert_eq!(assessed[0]["phase"], "claim", "{assessed:?}");
+}
+
+fn takeover() -> crate::actions::ClaimOpts<'static> {
+    crate::actions::ClaimOpts {
+        adopt_mode: Some(crate::ticket::AdoptMode::Takeover),
+        effort: Some(crate::settings::Level::Max),
+        plan: Some(false),
+        ..Default::default()
+    }
+}
+
+/// The scheduler may start a ticket the moment it is stored: it then has the
+/// mode, the agent and the effort of its claim (#714). The checks fail at first,
+/// so that an adopted pull request needs a turn of the agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claimed_issue_starts_with_every_choice() {
+    let fake = Fake::new("test -f fixed.txt").await;
+    fake.create_pr_ref(50).await;
+    fake.forge.update_issue(1, |_| {});
+    fake.forge.add_external_pr(1, external_pr(50));
+    let ticket = claimed_as_the_scheduler_polls(&fake, "me/app#1", takeover()).await;
+    works_as_chosen(&fake, &ticket);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claimed_pull_request_starts_with_every_choice() {
+    let fake = Fake::new("test -f fixed.txt").await;
+    fake.create_pr_ref(100).await;
+    fake.forge.add_pr(crate::forge::NewPullRequest {
+        branch: "fix-bug".into(),
+        base: "main".into(),
+        title: "Fix a bug".into(),
+        body: "Details".into(),
+    });
+    let url = "https://github.com/me/app/pull/100";
+    let ticket = claimed_as_the_scheduler_polls(&fake, url, takeover()).await;
+    works_as_chosen(&fake, &ticket);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claimed_review_starts_with_the_chosen_agent() {
+    let fake = Fake::new("").await;
+    fake.push_pull(300, "parser.txt", "new").await;
+    let review = crate::actions::ClaimOpts {
+        review: true,
+        ..Default::default()
+    };
+    let ticket = claimed_as_the_scheduler_polls(&fake, "me/app#300", review).await;
+    assert_eq!(ticket.goal(), crate::ticket::Goal::Review);
+    let chosen = events_of(&fake, ticket.id, "AGENT_CHOSEN");
+    assert_eq!(chosen, [serde_json::json!({ "agent": "other" })]);
+}
+
 #[tokio::test]
 async fn hand_over_wakes_when_no_slot_needed() {
     let fake = Fake::new("").await;

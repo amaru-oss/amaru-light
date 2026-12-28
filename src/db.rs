@@ -263,6 +263,25 @@ pub struct Store {
     conn: ReentrantMutex<Connection>,
     /// Tells the open web pages what changed.
     teller: notices::Teller,
+    /// What a test does right after the next write.
+    #[cfg(test)]
+    after_write: AfterWrite,
+}
+
+/// Runs once, when the next transaction has ended and the store is free again:
+/// what someone else does at that moment, such as the scheduler.
+#[cfg(test)]
+#[derive(Default)]
+struct AfterWrite(std::sync::Mutex<Option<Then>>);
+
+#[cfg(test)]
+type Then = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+impl std::fmt::Debug for AfterWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AfterWrite")
+    }
 }
 
 /// Whether a ticket of the repository `?1` has the branch `?2`: its own, or
@@ -471,6 +490,8 @@ impl Store {
         let mut store = Self {
             conn: ReentrantMutex::new(conn),
             teller: notices::Teller::default(),
+            #[cfg(test)]
+            after_write: AfterWrite::default(),
         };
         store.seed_roles()?;
         store.seed_workflows()?;
@@ -491,7 +512,7 @@ impl Store {
     /// and only what `f` itself wrote is undone when it fails. Before the
     /// transaction ends, the alerts of the tickets it wrote are brought in step.
     fn write<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        self.with(|c| {
+        let out = self.with(|c| {
             if !c.is_autocommit() {
                 return join(c, f);
             }
@@ -502,7 +523,28 @@ impl Store {
             notifications::settle_written(&tx, &self.teller)?;
             tx.commit()?;
             Ok(out)
-        })
+        });
+        #[cfg(test)]
+        self.run_after_write();
+        out
+    }
+
+    /// Run `f` once, right after the next transaction has ended.
+    #[cfg(test)]
+    pub(crate) fn after_next_write(&self, f: impl FnOnce() + Send + 'static) {
+        *crate::scheduler::lock(&self.after_write.0) = Some(Box::new(f));
+    }
+
+    #[cfg(test)]
+    fn run_after_write(&self) {
+        // A write inside another one has not ended the transaction.
+        if !self.conn.lock().is_autocommit() {
+            return;
+        }
+        let next = crate::scheduler::lock(&self.after_write.0).take();
+        if let Some(f) = next {
+            f();
+        }
     }
 
     /// Make every store call in `f` in one transaction: all are kept, or none

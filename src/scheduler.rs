@@ -260,8 +260,6 @@ impl Scheduler {
 
     async fn poll(self: &Arc<Self>) -> Result<()> {
         self.check_agents().await;
-        // Before the first dispatch of the poll, which starts what waited.
-        log_err(self.lift_limits(), "cannot update the usage limits");
         self.claim_new().await?;
         self.claim_reviews().await?;
         self.claim_backports().await?;
