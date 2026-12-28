@@ -20,6 +20,7 @@ const PORT: u16 = 8775;
 struct SettingsFile {
     state_dir: Option<PathBuf>,
     listen: Option<SocketAddr>,
+    names: Vec<String>,
     database: DatabaseKind,
     engine: Engine,
 }
@@ -114,6 +115,8 @@ pub struct Settings {
     /// Always absolute.
     pub state_dir: PathBuf,
     pub listen: SocketAddr,
+    /// The names that a browser may reach the API by, besides `localhost`.
+    pub names: Vec<String>,
     pub database: Database,
     pub engine: Engine,
     /// The file with the key of the secrets, always absolute. It is not in the
@@ -153,12 +156,24 @@ impl Settings {
             listen: file
                 .listen
                 .unwrap_or_else(|| (Ipv4Addr::LOCALHOST, PORT).into()),
+            names: valid_names(file.names)?,
             database: file.database.at(env::var(DATABASE_URL_ENV)
                 .ok()
                 .filter(|url| !url.is_empty()))?,
             engine: file.engine,
         })
     }
+}
+
+/// A name with a scheme or a port would never match.
+fn valid_names(names: Vec<String>) -> Result<Vec<String>> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_');
+    for name in &names {
+        if name.is_empty() || !name.chars().all(allowed) {
+            bail!("names: {name:?} is not a host name; leave out the scheme and the port");
+        }
+    }
+    Ok(names)
 }
 
 fn parse(text: &str) -> Result<SettingsFile> {
@@ -191,7 +206,7 @@ mod tests {
             .filter_map(|line| line.strip_prefix("#"))
             .filter(|line| !line.starts_with(' '))
             .collect();
-        assert_eq!(settings.len(), 4, "{settings:?}");
+        assert_eq!(settings.len(), 5, "{settings:?}");
         let file = parse(&settings.join("\n")).unwrap();
         let read = Settings::from_file(file, Path::new("/")).unwrap();
         assert_eq!(read.listen, SocketAddr::from((Ipv4Addr::LOCALHOST, PORT)));
@@ -205,6 +220,29 @@ mod tests {
         assert!(error.to_string().contains("max_parallel"), "{error}");
         assert!(parse("listen: localhost").is_err());
         assert!(parse("engine: lxc").is_err());
+    }
+
+    #[test]
+    fn a_name_has_no_scheme_and_no_port() {
+        let read = |name: &str| {
+            let file = parse(&format!("state_dir: /s\nnames: [\"{name}\"]")).unwrap();
+            Settings::from_file(file, Path::new("/"))
+        };
+        assert_eq!(
+            read("Amaru.example.org").unwrap().names,
+            ["Amaru.example.org"]
+        );
+        for name in [
+            "",
+            "amaru.example.org:443",
+            "https://amaru.example.org",
+            "a b",
+        ] {
+            assert!(
+                read(name).unwrap_err().to_string().contains("host name"),
+                "{name}"
+            );
+        }
     }
 
     #[test]

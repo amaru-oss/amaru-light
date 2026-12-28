@@ -1,7 +1,7 @@
 //! What a handler gets of a request, checked against the contract.
 
 use super::{Api, Failure};
-use crate::domain::{Command, Refusal};
+use crate::domain::{Caller, Command, Refusal};
 use amaru_contracts::{Document, Error, Problems, signature};
 use axum::{
     body::to_bytes,
@@ -17,7 +17,7 @@ use std::{collections::HashMap, sync::Arc};
 /// The largest body of a request. The contract's largest value has 64 KiB.
 const BODY_LIMIT: usize = 1024 * 1024;
 
-fn invalid(message: impl Into<String>, problem: &str) -> Failure {
+pub(super) fn invalid(message: impl Into<String>, problem: &str) -> Failure {
     Failure::Invalid(message.into(), Problems::from([problem.to_owned()]))
 }
 
@@ -25,20 +25,23 @@ fn invalid(message: impl Into<String>, problem: &str) -> Failure {
 #[derive(Debug)]
 pub struct Body<T> {
     pub value: T,
-    key: Option<String>,
-    digest: [u8; 32],
+    /// `None` when nobody had to sign in.
+    command: Option<(String, [u8; 32])>,
 }
 
 impl<T> Body<T> {
     /// The command that this request is, for the operation with the id
     /// `operation`. Its body has to have an `idempotencyKey`.
     pub fn command(&self, operation: &'static str) -> Result<Command, Failure> {
-        let key = self.key.clone();
-        let key = key.ok_or_else(|| Refusal::Failed("a command without a key".into()))?;
+        let command = self.command.clone();
+        let command = command.ok_or_else(|| {
+            Refusal::Failed("a command without an idempotencyKey or a caller".into())
+        });
+        let (key, digest) = command?;
         Ok(Command {
             operation,
             key,
-            digest: self.digest,
+            digest,
         })
     }
 }
@@ -54,6 +57,7 @@ impl<T: Document + DeserializeOwned> FromRequest<Arc<Api>> for Body<T> {
             ));
         }
         let path = request.uri().path().to_owned();
+        let caller = request.extensions().get().map(Caller::name);
         let body = to_bytes(request.into_body(), BODY_LIMIT).await;
         let body = body.map_err(|_| {
             let limit = format!("the body is not whole, or has more than {BODY_LIMIT} bytes");
@@ -62,26 +66,29 @@ impl<T: Document + DeserializeOwned> FromRequest<Arc<Api>> for Body<T> {
         let document: Value = serde_json::from_slice(&body)
             .map_err(|e| invalid(format!("the body is not JSON: {e}"), "malformed"))?;
         let key = document["idempotencyKey"].as_str().map(ToOwned::to_owned);
-        let digest = digest_of(&path, &document)?;
+        let command = match (key, caller) {
+            (Some(key), Some(by)) => Some((key, digest_of(&by, &path, &document)?)),
+            _ => None,
+        };
         let value = api.schemas.read(document).map_err(|e| match e {
             Error::Invalid(problems) => {
                 Failure::Invalid(format!("the body does not follow {}", T::SCHEMA), problems)
             }
             other => Refusal::Failed(Box::new(other)).into(),
         })?;
-        Ok(Self { value, key, digest })
+        Ok(Self { value, command })
     }
 }
 
-/// Of everything that the caller asks for. The order of the fields and the
+/// Of the caller and everything that they ask for. The order of the fields and the
 /// space between them do not count.
 ///
 /// It is kept for good and has no key, so it lets someone with a copy of the
 /// database test guesses: a body with a secret must not become a command.
-fn digest_of(path: &str, body: &Value) -> Result<[u8; 32], Failure> {
+fn digest_of(caller: &str, path: &str, body: &Value) -> Result<[u8; 32], Failure> {
     let failed = |e| Refusal::Failed(Box::new(e));
     let body = signature::canonical(body).map_err(failed)?;
-    let whole = [path.as_bytes(), b"\n", &body].concat();
+    let whole = [caller.as_bytes(), b"\n", path.as_bytes(), b"\n", &body].concat();
     let mut found = [0; 32];
     found.copy_from_slice(digest(&SHA256, &whole).as_ref());
     Ok(found)

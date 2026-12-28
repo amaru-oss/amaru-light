@@ -80,8 +80,16 @@ impl Program {
 
 /// `GET path`: the status line and the body.
 async fn get(address: &str, path: &str) -> (String, String) {
+    send(address, address, "GET", path, "").await
+}
+
+async fn send(address: &str, host: &str, method: &str, path: &str, body: &str) -> (String, String) {
     let mut stream = TcpStream::connect(address).await.unwrap();
-    let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    let length = body.len();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}"
+    );
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).await.unwrap();
@@ -114,10 +122,11 @@ async fn starts_reports_its_health_and_stops() {
         let started_at = health["startedAt"].as_str().unwrap();
         chrono::DateTime::parse_from_rfc3339(started_at).unwrap();
         let (status, body) = get(address, "/v1/info").await;
-        assert_eq!(status, "HTTP/1.1 404 Not Found");
+        assert_eq!(status, "HTTP/1.1 401 Unauthorized");
         let error: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(error["error"]["code"], "not_found");
+        assert_eq!(error["error"]["code"], "unauthorized");
 
+        program.entry("sign_in").await;
         program.signal(signal);
         assert_eq!(program.entry("stopping").await["signal"], signal.as_str());
         program.entry("stopped").await;
@@ -228,7 +237,9 @@ async fn the_database_stays_for_the_next_start() {
         let mut program = Program::start(dir.path(), SETTINGS);
         let started = program.entry("started").await;
         assert_eq!(started["database"], "sqlite");
-        assert_eq!(started["schemaVersion"], 3);
+        assert_eq!(started["schemaVersion"], 4);
+        // Nobody signed in yet, so each start shows a code.
+        program.entry("sign_in").await;
         program.signal(Signal::SIGTERM);
         assert_eq!(program.code().await, Some(0));
         assert!(dir.path().join("state/runtime.db").exists());
@@ -286,6 +297,7 @@ async fn the_commands_for_secrets_need_a_stopped_runtime() {
     let key = dir.path().join("state/secret.key");
     let mut running = Program::start(dir.path(), SETTINGS);
     running.entry("started").await;
+    running.entry("sign_in").await;
     let first = std::fs::read_to_string(&key).unwrap();
     let change = ["secrets", "change-key"];
 
@@ -320,4 +332,65 @@ async fn the_key_can_be_outside_the_state_folder() {
     program.entry("started").await;
     assert!(dir.path().join("keys/runtime.key").exists());
     assert!(!dir.path().join("state/secret.key").exists());
+}
+
+/// The code of the log signs in once. After that, only the command makes one,
+/// also while Runtime runs, and no start shows one again.
+#[tokio::test]
+async fn a_person_signs_in_with_a_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::start(dir.path(), SETTINGS);
+    let started = program.entry("started").await;
+    let address = started["listen"].as_str().unwrap();
+    let shown = program.entry("sign_in").await;
+    let sign_in = async |code: &str| {
+        let body = serde_json::json!({ "code": code }).to_string();
+        send(address, address, "POST", "/v1/auth/session", &body)
+            .await
+            .0
+    };
+    let first = shown["code"].as_str().unwrap();
+    assert_eq!(sign_in(first).await, "HTTP/1.1 201 Created");
+    assert_eq!(sign_in(first).await, "HTTP/1.1 401 Unauthorized");
+
+    let made = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
+        .args(["--config", "runtime.yaml", "sign-in"])
+        .current_dir(dir.path())
+        .output();
+    let made = made.await.unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let code = String::from_utf8(made.stdout).unwrap();
+    assert_eq!(sign_in(code.trim()).await, "HTTP/1.1 201 Created");
+
+    program.signal(Signal::SIGTERM);
+    program.entry("stopping").await;
+    program.entry("stopped").await;
+    program.code().await;
+    let mut again = Program::start_again(dir.path(), "");
+    again.entry("started").await;
+    again.signal(Signal::SIGTERM);
+    again.entry("stopping").await;
+}
+
+#[tokio::test]
+async fn a_code_needs_the_state_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("runtime.yaml"), SETTINGS).unwrap();
+    let mut program = Program::command(dir.path(), "", &["sign-in"]);
+    let failed = program.entry("failed").await.to_string();
+    assert!(failed.contains("state folder"), "{failed}");
+    assert_eq!(program.code().await, Some(1));
+}
+
+#[tokio::test]
+async fn a_name_of_the_settings_reaches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = format!("{SETTINGS}names: [amaru.example.org]\n");
+    let mut program = Program::start(dir.path(), &settings);
+    let started = program.entry("started").await;
+    let address = started["listen"].as_str().unwrap();
+    for (host, expected) in [("amaru.example.org", "200"), ("other.example.org", "403")] {
+        let (status, _) = send(address, host, "GET", "/v1/health", "").await;
+        assert!(status.contains(expected), "{host}: {status}");
+    }
 }

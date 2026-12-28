@@ -2,24 +2,29 @@
 //!
 //! `operations` is the table of what is served, and `tests` compares it with
 //! the contract. A request reaches its handler checked: `Body` against its
-//! schema, `Page` and `Revision` against the limits of the contract.
+//! schema, `Page` and `Revision` against the limits of the contract. Before that
+//! `gate` found out who sent it.
 
 mod answer;
+mod auth;
+mod gate;
 mod operations;
 mod request;
 
-use crate::domain::Health;
+use crate::domain::{Health, Operators};
 use amaru_contracts::Schemas;
 use axum::{
     Router,
     extract::{Request, State},
-    middleware::{self, Next},
+    http::{HeaderValue, header::CACHE_CONTROL},
+    middleware::{Next, from_fn_with_state, map_response},
     response::Response,
 };
 use operations::Operation;
 use std::sync::Arc;
 
 pub use answer::{Failure, stored};
+pub use auth::Tries;
 pub use request::{Body, Page, Revision};
 
 /// Asks for the health of this moment.
@@ -33,6 +38,10 @@ pub struct Api {
     pub schemas: Schemas,
     pub health: HealthSource,
     pub report: Reporter,
+    pub operators: Arc<dyn Operators>,
+    /// The names that Runtime is reached by, besides `localhost` and addresses.
+    pub names: Vec<String>,
+    pub tries: Tries,
 }
 
 pub fn router(api: Api) -> Router {
@@ -42,21 +51,26 @@ pub fn router(api: Api) -> Router {
 fn serve(api: Arc<Api>, operations: Vec<Operation>) -> Router {
     let routes = operations.into_iter().fold(Router::new(), |all, o| {
         let state = (Arc::clone(&api), o.id);
-        let handler = o
-            .handler
-            .layer(middleware::from_fn_with_state(state, report));
+        let mut handler = o.handler;
+        if !o.open {
+            handler = handler.layer(from_fn_with_state(state.clone(), gate::guard));
+        }
+        let handler = handler.layer(from_fn_with_state(state, report));
         all.route(&format!("/v1{}", o.path), handler)
     });
     routes
-        .fallback(nothing)
-        .method_not_allowed_fallback(nothing)
+        .fallback(gate::nothing)
+        .method_not_allowed_fallback(gate::nothing)
+        .layer(from_fn_with_state(Arc::clone(&api), gate::place))
+        .layer(map_response(no_store))
         .with_state(api)
 }
 
-/// The answer where there is no operation.
-async fn nothing(request: Request) -> Failure {
-    let (method, path) = (request.method(), request.uri().path());
-    Failure::NotFound(format!("this Amaru Runtime does not serve {method} {path}"))
+/// No answer is for a cache: most are only for who asked.
+async fn no_store(mut answer: Response) -> Response {
+    let headers = answer.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    answer
 }
 
 /// Report what went wrong inside: the answer says only that something did.
@@ -66,10 +80,14 @@ async fn report(
     next: Next,
 ) -> Response {
     let answer = next.run(request).await;
+    tell(&api, operation, &answer);
+    answer
+}
+
+fn tell(api: &Api, operation: &str, answer: &Response) {
     if let Some(cause) = answer.extensions().get::<answer::Cause>() {
         (api.report)(operation, &cause.0);
     }
-    answer
 }
 
 #[cfg(test)]

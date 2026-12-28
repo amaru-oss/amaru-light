@@ -5,11 +5,11 @@ use crate::{
         log::{self, Level},
         signals::StopSignals,
     },
-    api::{self, Api, HealthSource},
+    api::{self, Api, HealthSource, Tries},
     domain::{Health, Phase},
     scheduler::Tasks,
     settings::{Database as Chosen, Settings},
-    store::{Database, Secrets, StateFolder},
+    store::{Access, Database, Secrets, SignInCode, StateFolder},
 };
 use amaru_contracts::Schemas;
 use anyhow::{Context, Result};
@@ -75,6 +75,17 @@ pub async fn forget_secrets(settings: &Settings) -> Result<()> {
     deleted.map(|n| log::write(Level::Info, "secrets_deleted", &[("count", n.into())]))
 }
 
+/// Make a code to sign in with, for whoever has the state folder. Runtime can
+/// run: it reads the code when someone uses it.
+pub fn sign_in_code(settings: &Settings) -> Result<String> {
+    let folder = &settings.state_dir;
+    let (code, _) = SignInCode::new(folder).create().with_context(|| {
+        let folder = folder.display();
+        format!("is {folder} the state folder of an amaru-runtime that was started before?")
+    })?;
+    Ok(code)
+}
+
 /// Open the database, and say which one when that fails.
 async fn open(settings: &Settings, folder: &StateFolder) -> Result<Database> {
     match &settings.database {
@@ -87,6 +98,37 @@ async fn open(settings: &Settings, folder: &StateFolder) -> Result<Database> {
     }
 }
 
+fn api_of(
+    settings: &Settings,
+    folder: &StateFolder,
+    database: &Database,
+    phase: watch::Receiver<Phase>,
+) -> Result<Api> {
+    let code = SignInCode::new(folder.path());
+    Ok(Api {
+        schemas: Schemas::new()?,
+        health: health_of(phase),
+        report: Arc::new(log_failure),
+        operators: Arc::new(Access::new(database.clone(), code)),
+        names: settings.names.clone(),
+        tries: Tries::default(),
+    })
+}
+
+/// Show a code in the log until someone signed in for the first time.
+async fn invite(folder: &StateFolder, database: &Database) -> Result<()> {
+    let code = SignInCode::new(folder.path());
+    if !Access::new(database.clone(), code.clone())
+        .was_used()
+        .await?
+    {
+        let (code, until) = code.create()?;
+        let fields = [("code", code.into()), ("until", until.to_rfc3339().into())];
+        log::write(Level::Info, "sign_in", &fields);
+    }
+    Ok(())
+}
+
 async fn serve_until_stopped(
     settings: &Settings,
     folder: &StateFolder,
@@ -96,14 +138,15 @@ async fn serve_until_stopped(
     let phase = watch::Sender::new(Phase::Starting);
     let mut tasks = Tasks::default();
     // Before it says that it started, as it cannot answer without them.
-    let schemas = Schemas::new()?;
+    let api = api_of(settings, folder, database, phase.subscribe())?;
     let listener = TcpListener::bind(settings.listen)
         .await
         .with_context(|| format!("cannot listen on {}", settings.listen))?;
     let address = listener.local_addr()?;
-    tasks.start(serve(listener, schemas, phase.subscribe()));
+    tasks.start(serve(listener, api, phase.subscribe()));
     phase.send_replace(Phase::Ok);
     log_start(settings, folder, address, database.schema_version().await?);
+    invite(folder, database).await?;
     let signal = tokio::select! {
         signal = signals.next() => signal,
         error = tasks.failed() => return Err(error),
@@ -129,21 +172,14 @@ fn log_start(settings: &Settings, folder: &StateFolder, address: SocketAddr, sch
     log::write(Level::Info, "started", &fields);
 }
 
+fn log_failure(operation: &str, error: &str) {
+    let fields = [("operation", operation.into()), ("error", error.into())];
+    log::write(Level::Error, "request_failed", &fields);
+}
+
 /// Serve the API until the process stops, and then the requests it has.
-async fn serve(
-    listener: TcpListener,
-    schemas: Schemas,
-    phase: watch::Receiver<Phase>,
-) -> Result<()> {
-    let app = api::router(Api {
-        schemas,
-        health: health_of(phase.clone()),
-        report: Arc::new(|operation, error| {
-            let fields = [("operation", operation.into()), ("error", error.into())];
-            log::write(Level::Error, "request_failed", &fields);
-        }),
-    });
-    axum::serve(listener, app)
+async fn serve(listener: TcpListener, api: Api, phase: watch::Receiver<Phase>) -> Result<()> {
+    axum::serve(listener, api::router(api))
         .with_graceful_shutdown(stopping(phase))
         .await
         .context("the HTTP server failed")

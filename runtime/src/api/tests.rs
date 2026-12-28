@@ -1,16 +1,19 @@
 //! The router against the contract, and what every operation gets for free.
 
+mod sign_in;
+
 use super::*;
 use crate::{
     domain::{Phase, Refusal, same_revision},
-    store::{Begun, Database, StateFolder},
+    store::{Access, Begun, Database, SignInCode, StateFolder},
 };
 use amaru_contracts::types::{RuntimeCompleteSetup, RuntimeSetup};
 use axum::{
     Json,
     body::{Body as Bytes, to_bytes},
     extract::Path,
-    http::{Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
+    middleware::map_request,
     routing::{get, post},
 };
 use serde_json::{Value, json};
@@ -48,9 +51,11 @@ fn operations(contract: &Value) -> Vec<(Method, String, Value)> {
     all.collect()
 }
 
+type Reports = Arc<Mutex<Vec<String>>>;
+
 /// An API with its reports.
-fn api() -> (Arc<Api>, Arc<Mutex<Vec<String>>>) {
-    let reports = Arc::new(Mutex::new(Vec::new()));
+fn api(access: &Access) -> (Arc<Api>, Reports) {
+    let reports = Reports::default();
     let seen = Arc::clone(&reports);
     let api = Api {
         schemas: Schemas::new().unwrap(),
@@ -62,21 +67,68 @@ fn api() -> (Arc<Api>, Arc<Mutex<Vec<String>>>) {
         report: Arc::new(move |operation, error| {
             seen.lock().unwrap().push(format!("{operation}: {error}"));
         }),
+        operators: Arc::new(access.clone()),
+        names: vec!["amaru.example.org".into()],
+        tries: Tries::default(),
     };
     (Arc::new(api), reports)
 }
 
+/// The credentials that a request has.
+#[derive(Clone)]
+enum As {
+    Browser { cookie: String, csrf: String },
+    Script(String),
+}
+
+impl As {
+    /// Sign in, past the API.
+    async fn operator(access: &Access, code: &SignInCode) -> Self {
+        let code = code.create().unwrap().0;
+        let new = access.sign_in(&code).await.unwrap().unwrap();
+        Self::Browser {
+            cookie: format!("theme=dark; {}={}", gate::COOKIE, new.value),
+            csrf: new.of.csrf,
+        }
+    }
+
+    fn sends(&self, mut request: Request) -> Request {
+        let headers = request.headers_mut();
+        match self {
+            Self::Browser { cookie, csrf } => {
+                headers.insert("Cookie", cookie.parse().unwrap());
+                headers.insert("X-Amaru-CSRF", csrf.parse().unwrap());
+            }
+            Self::Script(token) => {
+                let value = format!("Bearer {token}").parse().unwrap();
+                headers.insert("Authorization", value);
+            }
+        }
+        request
+    }
+}
+
 fn request(method: &Method, path: &str, body: &str) -> Request {
     let request = axum::http::Request::builder().method(method).uri(path);
+    let request = request.header("Host", "localhost:8775");
     let request = request.header("Content-Type", "application/json; charset=utf-8");
     request.body(Bytes::from(body.to_owned())).unwrap()
 }
 
 async fn send(router: &Router, request: Request) -> (StatusCode, Value) {
+    let (status, _, answer) = send_whole(router, request).await;
+    (status, answer)
+}
+
+async fn send_whole(router: &Router, request: Request) -> (StatusCode, HeaderMap, Value) {
     let answer = router.clone().oneshot(request).await.unwrap();
-    let status = answer.status();
-    let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&body).unwrap())
+    let (head, body) = answer.into_parts();
+    let body = to_bytes(body, usize::MAX).await.unwrap();
+    let body = match body.is_empty() {
+        true => Value::Null,
+        false => serde_json::from_slice(&body).unwrap(),
+    };
+    (head.status, head.headers, body)
 }
 
 /// The code of an error, which has to follow the contract.
@@ -116,7 +168,11 @@ async fn the_router_has_the_paths_and_methods_of_the_contract() {
     let contract = contract();
     let all = operations(&contract);
     let served: Vec<_> = operations::all().iter().map(|o| o.id).collect();
-    let router = serve(api().0, operations::all());
+    let fixture = Fixture::new();
+    let Started { router, access, .. } = fixture.real().await;
+    // Not the session, which `signOut` ends.
+    let token = access.create_token("all", None).await.unwrap();
+    let script = As::Script(token.value);
     let paths: BTreeSet<&String> = all.iter().map(|o| &o.1).collect();
     let mut found = 0;
     for path in paths {
@@ -125,12 +181,15 @@ async fn the_router_has_the_paths_and_methods_of_the_contract() {
             let id = here.map(|o| o.2["operationId"].as_str().unwrap());
             let expected = id.is_some_and(|id| served.contains(&id));
             let real = format!("/v1{}", path.replace(['{', '}'], ""));
-            let (status, answer) = send(&router, request(method, &real, "{}")).await;
+            let asked = script.sends(request(method, &real, "{}"));
+            let (status, answer) = send(&router, asked).await;
+            // Not a record that is not there.
+            let missing = answer.to_string().contains("does not serve");
             if expected {
-                assert_ne!(status, StatusCode::NOT_FOUND, "{method} {path}");
+                assert!(!missing, "{method} {path}");
                 found += 1;
             } else {
-                assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+                assert!(missing, "{method} {path}: {status}");
                 assert_eq!(code(&answer), "not_found");
             }
         }
@@ -138,9 +197,8 @@ async fn the_router_has_the_paths_and_methods_of_the_contract() {
     assert_eq!(found, served.len());
 }
 
-/// Until there is a sign-in (#524), what needs one must not be served.
 #[test]
-fn only_what_anyone_may_call_is_served() {
+fn only_what_the_contract_opens_is_open_to_anyone() {
     let contract = contract();
     let all = operations(&contract);
     for served in operations::all() {
@@ -148,14 +206,15 @@ fn only_what_anyone_may_call_is_served() {
             .iter()
             .find(|o| o.2["operationId"] == served.id)
             .unwrap();
-        assert_eq!(found["security"], json!([]), "{}", served.id);
+        assert_eq!(found["security"] == json!([]), served.open, "{}", served.id);
     }
 }
 
 #[tokio::test]
 async fn an_answer_follows_the_contract() {
     let contract = contract();
-    let router = serve(api().0, operations::all());
+    let fixture = Fixture::new();
+    let router = fixture.real().await.router;
     let (status, answer) = send(&router, request(&Method::GET, "/v1/health", "")).await;
     assert_eq!(status, StatusCode::OK);
     let content = &contract["paths"]["/health"]["get"]["responses"]["200"]["content"];
@@ -247,7 +306,12 @@ async fn fail(Path(secret): Path<String>) -> Failure {
 fn examples(database: &Database, done: &Arc<Mutex<u32>>) -> Vec<Operation> {
     let (database, done) = (database.clone(), Arc::clone(done));
     let complete = move |body| completed(database, done, body);
-    let of = |id, path, handler| Operation { id, path, handler };
+    let of = |id, path, handler| Operation {
+        id,
+        path,
+        open: false,
+        handler,
+    };
     vec![
         of("complete", "/complete", post(complete.clone())),
         of("completeOne", "/complete/{id}", post(complete)),
@@ -270,6 +334,19 @@ struct Fixture {
     done: Arc<Mutex<u32>>,
 }
 
+/// A started API.
+struct Started {
+    /// Sends what has no credentials of its own as the operator, in a browser.
+    router: Router,
+    /// Sends requests as they are.
+    bare: Router,
+    access: Access,
+    code: SignInCode,
+    reports: Reports,
+    database: Database,
+    folder: StateFolder,
+}
+
 impl Fixture {
     fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
@@ -279,12 +356,42 @@ impl Fixture {
         }
     }
 
-    /// Start with what the last one left.
-    async fn start(&self) -> (Router, Database, StateFolder) {
+    /// Start the example operations with what the last start left.
+    async fn start(&self) -> Started {
+        self.with(|database| examples(database, &self.done)).await
+    }
+
+    /// Start the operations of the contract.
+    async fn real(&self) -> Started {
+        self.with(|_| operations::all()).await
+    }
+
+    async fn with(&self, operations: impl FnOnce(&Database) -> Vec<Operation>) -> Started {
         let folder = StateFolder::open(&self.folder.path().join("state")).unwrap();
         let database = Database::sqlite(&folder).await.unwrap();
-        let router = serve(api().0, examples(&database, &self.done));
-        (router, database, folder)
+        let code = SignInCode::new(folder.path());
+        let access = Access::new(database.clone(), code.clone());
+        let (api, reports) = api(&access);
+        let bare = serve(api, operations(&database));
+        let operator = As::operator(&access, &code).await;
+        let router = bare.clone().layer(map_request(move |request: Request| {
+            let given = request.headers().contains_key("Authorization");
+            let request = if given {
+                request
+            } else {
+                operator.sends(request)
+            };
+            std::future::ready(request)
+        }));
+        Started {
+            router,
+            bare,
+            access,
+            code,
+            reports,
+            database,
+            folder,
+        }
     }
 }
 
@@ -295,7 +402,13 @@ fn complete(key: &str, outcome: &str) -> String {
 #[tokio::test]
 async fn a_key_gives_its_first_answer_after_a_restart_too() {
     let fixture = Fixture::new();
-    let (router, database, folder) = fixture.start().await;
+    let Started {
+        router,
+        database,
+        folder,
+        bare,
+        ..
+    } = fixture.start().await;
     let ask = |body: &str| request(&Method::POST, "/v1/complete", body);
     let (status, first) = send(&router, ask(&complete("k", "finished"))).await;
     assert_eq!(
@@ -303,9 +416,10 @@ async fn a_key_gives_its_first_answer_after_a_restart_too() {
         (StatusCode::OK, &json!("time 1"))
     );
     database.close().await;
-    drop((router, database, folder));
+    drop((router, bare, folder));
 
-    let (router, ..) = fixture.start().await;
+    // Another session is the same operator.
+    let Started { router, access, .. } = fixture.start().await;
     // The same request, written in another way.
     let again = "{ \"outcome\": \"finished\",\n \"idempotencyKey\": \"k\" }";
     assert_eq!(send(&router, ask(again)).await, (StatusCode::OK, first));
@@ -315,6 +429,10 @@ async fn a_key_gives_its_first_answer_after_a_restart_too() {
     // Of another record, it is another request too.
     let one = request(&Method::POST, "/v1/complete/1", &complete("k", "finished"));
     assert_eq!(send(&router, one).await.0, StatusCode::CONFLICT);
+    // A script does not get what the operator was answered.
+    let script = As::Script(access.create_token("s", None).await.unwrap().value);
+    let script = script.sends(ask(&complete("k", "finished")));
+    assert_eq!(send(&router, script).await.0, StatusCode::CONFLICT);
     assert_eq!(*fixture.done.lock().unwrap(), 1);
 
     let (_, other) = send(&router, ask(&complete("l", "finished"))).await;
@@ -324,7 +442,7 @@ async fn a_key_gives_its_first_answer_after_a_restart_too() {
 #[tokio::test]
 async fn a_body_that_the_contract_does_not_allow_does_nothing() {
     let fixture = Fixture::new();
-    let (router, ..) = fixture.start().await;
+    let router = fixture.start().await.router;
     let later = complete("k", "later");
     let more = r#"{"idempotencyKey": "k", "outcome": "finished", "a": 1}"#;
     let long = complete(&"k".repeat(201), "finished");
@@ -353,7 +471,8 @@ async fn a_body_that_the_contract_does_not_allow_does_nothing() {
 
 #[tokio::test]
 async fn a_list_comes_in_pages() {
-    let (router, ..) = Fixture::new().start().await;
+    let fixture = Fixture::new();
+    let router = fixture.start().await.router;
     let ask = |query: &str| request(&Method::GET, &format!("/v1/list?{query}"), "");
     let mut query = "limit=2".to_owned();
     let mut pages = Vec::new();
@@ -374,7 +493,8 @@ async fn a_list_comes_in_pages() {
 
 #[tokio::test]
 async fn a_page_that_the_contract_does_not_allow_is_refused() {
-    let (router, ..) = Fixture::new().start().await;
+    let fixture = Fixture::new();
+    let router = fixture.start().await.router;
     for (query, problem) in [
         ("limit=0", "limit"),
         ("limit=201", "limit"),
@@ -389,7 +509,8 @@ async fn a_page_that_the_contract_does_not_allow_is_refused() {
 
 #[tokio::test]
 async fn an_old_revision_is_a_conflict() {
-    let (router, ..) = Fixture::new().start().await;
+    let fixture = Fixture::new();
+    let router = fixture.start().await.router;
     let delete = |query: &str| request(&Method::DELETE, &format!("/v1/delete{query}"), "");
     assert_eq!(
         send(&router, delete("?expectedRevision=7")).await.0,
@@ -409,10 +530,9 @@ async fn an_old_revision_is_a_conflict() {
 #[tokio::test]
 async fn a_failure_inside_is_reported_and_not_told() {
     let fixture = Fixture::new();
-    let folder = StateFolder::open(fixture.folder.path()).unwrap();
-    let database = Database::sqlite(&folder).await.unwrap();
-    let (api, reports) = api();
-    let router = serve(api, examples(&database, &fixture.done));
+    let Started {
+        router, reports, ..
+    } = fixture.start().await;
     let (status, answer) = send(&router, request(&Method::GET, "/v1/fail/room", "")).await;
     assert_eq!(
         (status, code(&answer)),

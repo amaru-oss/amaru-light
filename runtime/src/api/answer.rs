@@ -8,7 +8,10 @@ use amaru_contracts::{
 };
 use axum::{
     Json,
-    http::{StatusCode, header::CONTENT_TYPE},
+    http::{
+        StatusCode,
+        header::{CONTENT_TYPE, WWW_AUTHENTICATE},
+    },
     response::{IntoResponse, Response},
 };
 use serde_json::{Map, Value, json};
@@ -19,6 +22,12 @@ pub enum Failure {
     /// The request is not one of the contract: the reason, and what is wrong
     /// where in it, by the ids of the contract's fixtures.
     Invalid(String, Problems),
+    /// Nobody that Runtime knows.
+    Unauthorized,
+    Forbidden(String),
+    /// The request came through another name, or from a page of another origin.
+    ForbiddenOrigin(String),
+    RateLimited,
     NotFound(String),
     Refused(Refusal),
 }
@@ -46,6 +55,19 @@ impl IntoResponse for Failure {
                 &message,
                 json!({ "problems": problems }),
             ),
+            Self::Unauthorized => {
+                let message = "sign in with a code of `amaru-runtime sign-in`, or send a token";
+                let answer = error(ErrorCode::Unauthorized, message, json!({}));
+                ([(WWW_AUTHENTICATE, "Bearer")], answer).into_response()
+            }
+            Self::Forbidden(message) => error(ErrorCode::Forbidden, &message, json!({})),
+            Self::ForbiddenOrigin(message) => {
+                error(ErrorCode::ForbiddenOrigin, &message, json!({}))
+            }
+            Self::RateLimited => {
+                let message = "too many wrong codes: wait a minute";
+                error(ErrorCode::RateLimited, message, json!({}))
+            }
             Self::NotFound(message) => error(ErrorCode::NotFound, &message, json!({})),
             Self::Refused(refusal) => refused(refusal),
         }
@@ -68,10 +90,16 @@ fn refused(refusal: Refusal) -> Response {
         Refusal::Failed(cause) => {
             let message = "Amaru Runtime failed to do this; its log says why";
             let mut answer = error(ErrorCode::Internal, message, json!({}));
-            answer.extensions_mut().insert(Cause(cause.to_string()));
+            answer.extensions_mut().insert(Cause(whole(&*cause)));
             answer
         }
     }
+}
+
+/// An error with the errors that caused it.
+fn whole(error: &(dyn std::error::Error + 'static)) -> String {
+    let all = std::iter::successors(Some(error), |e| e.source());
+    all.map(ToString::to_string).collect::<Vec<_>>().join(": ")
 }
 
 fn error(code: ErrorCode, message: &str, details: Value) -> Response {
