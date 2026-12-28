@@ -115,7 +115,7 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let driver = Driver::from_args(&args);
     let dir = PathBuf::from(std::env::var("SIMHUB_AGENT").context("SIMHUB_AGENT is not set")?);
-    if is_status(&args) {
+    if is_about_sign_in(&args) {
         return signed_in(&dir, driver, &args);
     }
     let prompt = read_prompt()?;
@@ -231,11 +231,13 @@ fn now() -> Result<i64> {
     Ok(i64::try_from(since.as_secs())?)
 }
 
-fn is_status(args: &[String]) -> bool {
+/// Whether the CLI is asked for its sign-in, or to sign in: that ends at once, and
+/// whether it is signed in then stays up to the test.
+fn is_about_sign_in(args: &[String]) -> bool {
     let pair: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
     matches!(
         pair.as_slice(),
-        ["auth" | "login", "status"] | ["auth", "list"]
+        ["auth" | "login", "status"] | ["auth", "list" | "login"]
     )
 }
 

@@ -2943,29 +2943,41 @@ async fn asks_another_agent_before_giving_up_on_a_check() {
     );
 }
 
-/// Nothing shows whether someone signed in again since the rejection.
+/// Define `name` as the runtime `other` with a login of its own, which the turns
+/// of `claude` say nothing about; the login.
+fn with_own_login(fake: &mut Fake, name: &str) -> String {
+    let mut settings = (*fake.svc.settings).clone();
+    let mut runtime = settings.daemon.agents["other"].clone();
+    let dir = fake.dir.path().join(name).display().to_string();
+    runtime.env.insert("CLAUDE_CONFIG_DIR".into(), dir);
+    settings.daemon.agents.insert(name.into(), runtime);
+    Arc::get_mut(&mut fake.svc).unwrap().settings = Arc::new(settings);
+    fake.svc.resolve(name).unwrap().login()
+}
+
+/// Nothing shows whether someone signed in again since the rejection, until the
+/// turn succeeds: that clears it for every agent on the login, and no other.
 #[tokio::test]
 async fn a_rejected_runtime_is_asked_for_a_second_opinion_when_there_is_no_other() {
-    let fake = Fake::new("test -f second.txt").await;
-    let login = fake.svc.resolve("other").unwrap().login();
+    let mut fake = Fake::new("test -f second.txt").await;
+    let login = with_own_login(&mut fake, "other");
     let sign_ins = &fake.svc.sign_ins;
     sign_ins.reject("other", &login, "invalid_grant".into(), None);
+    sign_ins.reject("profile:other", &login, "invalid_grant".into(), None);
+    sign_ins.reject("profile:far", "elsewhere", "invalid_grant".into(), None);
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_eq!(ticket.second_opinion.as_deref(), Some("other"));
+    assert!(!sign_ins.rejected_unseen(&login));
+    assert!(sign_ins.rejected_unseen("elsewhere"));
 }
 
 /// The rejection is on record under the name of a profile that shares the login.
 #[tokio::test]
 async fn a_second_opinion_passes_over_a_runtime_whose_login_was_rejected() {
     let mut fake = Fake::new("test -f second.txt").await;
-    let login = fake.svc.resolve("other").unwrap().login();
-    let mut settings = (*fake.svc.settings).clone();
-    let mut spare = settings.daemon.agents["other"].clone();
-    let own_login = fake.dir.path().join("spare").display().to_string();
-    spare.env.insert("CLAUDE_CONFIG_DIR".into(), own_login);
-    settings.daemon.agents.insert("spare".into(), spare);
-    Arc::get_mut(&mut fake.svc).unwrap().settings = Arc::new(settings);
+    let login = with_own_login(&mut fake, "other");
+    with_own_login(&mut fake, "spare");
     let sign_ins = &fake.svc.sign_ins;
     sign_ins.reject("profile:other", &login, "invalid_grant".into(), None);
     let ticket = drive(&fake, fake.claim(1).await).await;

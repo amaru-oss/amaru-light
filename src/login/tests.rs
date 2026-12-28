@@ -40,7 +40,7 @@ async fn passes_input_to_the_sign_in() {
         "echo \"$GREETING, visit https://example.test\"; read code; echo \"got $code\"",
         "true",
     );
-    let view = logins.start("codex", &agent, None).await.unwrap();
+    let view = logins.start("codex", &agent, None, None).await.unwrap();
     assert!(view.running);
     logins.input("codex", "abc-123\n").await.unwrap();
     let view = ended(&logins, "codex").await;
@@ -89,7 +89,7 @@ async fn passes_the_key_and_closes_stdin() {
         "key=$(cat); echo \"read ${#key} characters\"".to_owned(),
     ]);
     logins
-        .start("codex", &agent, Some(" sk-secret-123 "))
+        .start("codex", &agent, Some(" sk-secret-123 "), None)
         .await
         .unwrap();
     let view = ended(&logins, "codex").await;
@@ -101,7 +101,12 @@ async fn passes_the_key_and_closes_stdin() {
     );
     assert!(!view.output.contains("sk-secret"));
     agent.login_with_key = Some(Vec::new());
-    assert!(logins.start("codex", &agent, Some("k")).await.is_err());
+    assert!(
+        logins
+            .start("codex", &agent, Some("k"), None)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -114,7 +119,7 @@ async fn login_output_never_shows_the_key() {
         "key=$(cat); echo \"got $key\"; echo \"bad key $key\" >&2; exit 1".to_owned(),
     ]);
     logins
-        .start("codex", &agent, Some("sk-echoed-456"))
+        .start("codex", &agent, Some("sk-echoed-456"), None)
         .await
         .unwrap();
     let view = ended(&logins, "codex").await;
@@ -127,7 +132,7 @@ async fn login_output_never_shows_the_key() {
 async fn stops_a_sign_in() {
     let logins = Logins::default();
     logins
-        .start("codex", &shell("sleep 30 & sleep 30", "true"), None)
+        .start("codex", &shell("sleep 30 & sleep 30", "true"), None, None)
         .await
         .unwrap();
     logins.cancel("codex").unwrap();
@@ -159,7 +164,12 @@ async fn reports_the_status() {
     let mut missing = shell("true", "true");
     missing.command = "/nonexistent/agent".to_owned();
     assert_eq!(status(&missing).await.signed_in, None);
-    assert!(Logins::default().start("x", &missing, None).await.is_err());
+    assert!(
+        Logins::default()
+            .start("x", &missing, None, None)
+            .await
+            .is_err()
+    );
 }
 
 #[test]
@@ -593,6 +603,30 @@ async fn tells_as_whom_an_account_is_signed_in() {
         let found = account_status(&claude(dir.path(), unreadable)).await;
         assert_eq!(found.signed_in, Some(true));
         assert_eq!(found.identity, Identity::default());
+    }
+}
+
+#[test]
+fn a_cleared_rejection_frees_every_agent_on_the_login() {
+    let sign_ins = SignIns::default();
+    let found = || Readiness {
+        ready: true,
+        detail: "signed in".to_owned(),
+        checked_at: crate::db::now(),
+        cloud_fingerprint: None,
+    };
+    let agents = [("claude", "home"), ("profile:a", "home"), ("codex", "work")];
+    for (name, login) in agents {
+        sign_ins.reject(name, login, "invalid_grant".to_owned(), None);
+        // The check alone shows no new sign-in.
+        assert!(!sign_ins.record(name, login, found()));
+        assert!(!sign_ins.ready(name));
+    }
+    sign_ins.clear_rejections("home");
+    for (name, login) in agents {
+        let freed = login == "home";
+        assert_eq!(sign_ins.record(name, login, found()), freed, "{name}");
+        assert_eq!(sign_ins.ready(name), freed, "{name}");
     }
 }
 

@@ -17,9 +17,9 @@ impl Job<'_> {
     /// its profile is no second opinion. One that waits for its usage limit is
     /// only asked when there is no other. So is one whose credentials were
     /// rejected when nothing would show a new sign-in (`SignIns::rejected_unseen`),
-    /// until a check finds it signed out or the daemon restarts. An agent whose
-    /// account may not run on the project is skipped. None when the ticket had one
-    /// already, or there is none.
+    /// until someone signs in on the page, a turn on the login succeeds or a check
+    /// finds it signed out. An agent whose account may not run on the project is
+    /// skipped. None when the ticket had one already, or there is none.
     async fn second_agent(&self) -> Result<Option<String>> {
         if self.ticket.second_opinion.is_some() {
             return Ok(None);

@@ -167,12 +167,29 @@ impl Job<'_> {
             }
         };
         self.record_turn(agent_name, &result, session, cut_off)?;
-        if let Some(hit) = result.limited() {
-            let worked = result.session_id.clone().filter(|_| result.worked());
-            self.hit_limit(agent_name, &resolved, hit, worked)?;
-        }
+        self.learn_of_login(agent_name, &resolved, &result)?;
         self.started_read_only(resolved.settings.driver, &result)?;
         Ok(result)
+    }
+
+    /// Keep what the end of a turn tells of the login it ran on: that it works,
+    /// or, as an error, that it has no usage left.
+    fn learn_of_login(
+        &self,
+        agent_name: &str,
+        resolved: &Resolved,
+        result: &TurnResult,
+    ) -> Result<()> {
+        if result.succeeded() {
+            // The proof that it works, also after a sign-in in a terminal, which
+            // nothing else shows.
+            self.svc.sign_ins.clear_rejections(&resolved.login());
+        }
+        if let Some(hit) = result.limited() {
+            let worked = result.session_id.clone().filter(|_| result.worked());
+            self.hit_limit(agent_name, resolved, hit, worked)?;
+        }
+        Ok(())
     }
 
     /// Start the CLI and follow it to its end.

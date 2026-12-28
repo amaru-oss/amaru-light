@@ -23,7 +23,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{process::Stdio, time::Duration};
+use std::{process::Stdio, sync::Arc, time::Duration};
 
 pub(super) fn routes() -> Router<Web> {
     Router::new()
@@ -377,12 +377,20 @@ async fn start(
     let key = body
         .and_then(|Json(b)| b.key)
         .filter(|k| !k.trim().is_empty());
+    let login = login_of(&id, &a);
+    let (sign_ins, signed_in) = (Arc::clone(&web.svc.sign_ins), login.clone());
+    let then: login::Then = Box::new(move |_| {
+        Box::pin(async move {
+            sign_ins.clear_rejections(&signed_in);
+            String::new()
+        })
+    });
     let view = web
         .logins
-        .start(&id, &a, key.as_deref())
+        .start(&id, &a, key.as_deref(), Some(then))
         .await
         .map_err(|e| ApiError::rejected(&e))?;
-    web.svc.sign_ins.forget_account(&login_of(&id, &a));
+    web.svc.sign_ins.forget_account(&login);
     Ok(Json(view))
 }
 

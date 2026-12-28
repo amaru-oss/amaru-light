@@ -677,6 +677,51 @@ async fn refuses_to_delete_an_account_a_running_session_uses() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// Start the sign-in of `claude`'s own account, and how it ended.
+async fn sign_in(app: &Router) -> String {
+    let path = "/api/accounts/default:claude/login";
+    let (status, body) = call(app, post(path, "{}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut view = body;
+    for _ in 0..200 {
+        if view["running"] == false {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        view = call(app, get(path)).await.1;
+    }
+    view["exit"].as_str().unwrap_or("still running").to_owned()
+}
+
+/// The status command says "signed in" all along, and there is no fingerprint.
+#[tokio::test]
+async fn a_finished_sign_in_clears_the_rejections_of_its_login() {
+    let mut fake = Fake::new("").await;
+    let mut settings = (*fake.svc.settings).clone();
+    // The scripted agent has no sign-in. Its status command ends well too, and
+    // fails while it is signed out.
+    let agent = settings.daemon.agents.get_mut("claude").unwrap();
+    agent.login = Some(vec!["auth".into(), "status".into()]);
+    Arc::get_mut(&mut fake.svc).unwrap().settings = Arc::new(settings);
+    let app = router(Arc::clone(&fake.svc), None);
+    let resolved = fake.svc.resolve("claude").unwrap();
+    let (login, sign_ins) = (resolved.login(), &fake.svc.sign_ins);
+    let found = crate::login::readiness(&resolved.settings).await;
+    assert!(found.ready && found.cloud_fingerprint.is_none());
+    sign_ins.reject("claude", &login, "invalid_grant".into(), None);
+
+    let flag = fake.dir.path().join("agent/signed-out");
+    std::fs::write(&flag, "").unwrap();
+    assert_eq!(sign_in(&app).await, "failed with exit code 1");
+    std::fs::remove_file(flag).unwrap();
+    sign_ins.record("claude", &login, found.clone());
+    assert!(!sign_ins.ready("claude"), "nobody signed in");
+
+    assert_eq!(sign_in(&app).await, "finished");
+    sign_ins.record("claude", &login, found);
+    assert!(sign_ins.ready("claude"));
+}
+
 #[tokio::test]
 async fn signs_each_account_in_its_own_directory() {
     let fake = Fake::new("").await;
