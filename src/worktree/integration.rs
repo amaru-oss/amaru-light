@@ -190,14 +190,14 @@ impl Workspace {
         Ok(Merged::Built(tip))
     }
 
-    /// Where the temporary worktree of a merge of parents for the
-    /// integration branch `branch` goes: beside the tickets' worktrees, not
-    /// among them, so that the sweep of unused worktrees never sees it.
-    pub fn merge_dir(&self, repo: &str, branch: &str) -> PathBuf {
+    /// Where the temporary worktree of a merge of parents named `name` goes:
+    /// beside the tickets' worktrees, not among them, so that the sweep of
+    /// unused worktrees never sees it.
+    pub fn merge_dir(&self, repo: &str, name: &str) -> PathBuf {
         self.root
             .join(repo)
             .join("merges")
-            .join(branch.replace('/', "-"))
+            .join(name.replace('/', "-"))
     }
 
     /// Make a temporary worktree at `dir` on `onto`, detached, and run a real

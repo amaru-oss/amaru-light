@@ -331,9 +331,7 @@ impl Job<'_> {
         clash: &Clash,
     ) -> Result<Option<String>> {
         let svc = self.svc;
-        let dir = svc
-            .workspace
-            .merge_dir(&target.upstream, &self.integration_branch()?);
+        let dir = merge_dir(svc, &self.ticket);
         let merged = self.merge_in(target, &dir, pairs, clash).await;
         if let Err(e) = svc.workspace.remove(&target.upstream, &dir).await {
             // Safe to go on: the next merge replaces what is left there.
@@ -698,14 +696,20 @@ pub async fn drop_unused_integration(svc: &Services, ticket: &mut Ticket) -> boo
 /// branch is left.
 pub const MAX_DELETE_ATTEMPTS: u8 = 3;
 
+/// Where the temporary worktree of `ticket`'s merges of its parents goes. It
+/// is named after the ticket, not its branch: a new ticket's branch is not
+/// saved before the merge turn, and a daemon stopped during that turn must
+/// still find the worktree when the ticket is dropped.
+pub(super) fn merge_dir(svc: &Services, ticket: &Ticket) -> std::path::PathBuf {
+    let name = format!("ticket-{}", ticket.id);
+    svc.workspace.merge_dir(&ticket.repo, &name)
+}
+
 /// Remove the temporary worktree a merge of the ticket's parents left, as a
 /// daemon stopped during the merge turn does: nothing else would, since the
 /// sweep only lists the tickets' worktrees. Best-effort and logged.
 async fn drop_merge_dir(svc: &Services, ticket: &Ticket) {
-    let Some(branch) = ticket.integration_branch() else {
-        return;
-    };
-    let dir = svc.workspace.merge_dir(&ticket.repo, &branch);
+    let dir = merge_dir(svc, ticket);
     if !dir.exists() {
         return;
     }

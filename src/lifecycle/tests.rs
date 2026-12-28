@@ -6431,8 +6431,7 @@ fn merge_turns(fake: &Fake) -> usize {
 
 /// Where the temporary worktree of `ticket`'s merges of its parents goes.
 fn merge_dir(fake: &Fake, ticket: &Ticket) -> PathBuf {
-    let integration = format!("{}-base", ticket.branch.as_deref().unwrap());
-    fake.svc.workspace.merge_dir("me/app", &integration)
+    super::stack::merge_dir(&fake.svc, ticket)
 }
 
 /// The `by` of each `PARENTS_MERGED` event of `ticket`.
@@ -6481,7 +6480,10 @@ async fn a_refused_account_blocks_the_merge_of_the_parents_for_what_it_is() {
     work_profile(&fake);
     fake.store_project("me/other");
     let projects = ["me/other".to_owned()];
-    fake.svc.store.set_account_projects("work", &projects).unwrap();
+    fake.svc
+        .store
+        .set_account_projects("work", &projects)
+        .unwrap();
     let third = drive(&fake, third).await;
     assert_eq!(third.state, State::Blocked, "{:?}", third.reason);
     let reason = third.reason.clone().unwrap_or_default();
@@ -6604,6 +6606,19 @@ async fn a_cancelled_ticket_loses_the_merge_worktree_it_left() {
     std::fs::write(fake.dir.path().join("agent/leave-merge"), "").unwrap();
     let third = drive(&fake, third).await;
     // As a daemon stopped during the merge turn would leave it.
+    let dir = merge_dir(&fake, &third);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::actions::cancel(&fake.svc, third.id).await.unwrap();
+    assert!(!dir.exists());
+}
+
+/// A daemon stopped during the merge turn of a new ticket, before its branch
+/// was saved: the worktree still goes when the ticket is cancelled.
+#[tokio::test]
+async fn a_ticket_cancelled_before_its_branch_was_saved_loses_its_merge_worktree() {
+    let fake = Fake::new("").await;
+    let (_, third) = Box::pin(clashing_parents_and_a_child(&fake)).await;
+    assert!(third.branch.is_none());
     let dir = merge_dir(&fake, &third);
     std::fs::create_dir_all(&dir).unwrap();
     crate::actions::cancel(&fake.svc, third.id).await.unwrap();
