@@ -152,7 +152,7 @@ fn names(kind: &NodeKind, id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workflow::builtin::{adopt_graph, default_graph};
+    use crate::builtin::{adopt_graph, default_graph};
     use serde_json::{Value, json};
 
     fn graph(nodes: &Value, edges: &Value) -> Graph {

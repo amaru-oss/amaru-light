@@ -19,7 +19,7 @@ and CI commands are in [validation.md](validation.md); the layout is in
   `#[serde(deny_unknown_fields)]`, usually with `#[serde(default)]`.
   Enums are `rename_all = "snake_case"`. A struct with a `#[serde(flatten)]`
   field cannot deny unknown fields; the flattened kind's struct does it
-  (see `Node` in `src/workflow/model.rs`).
+  (see `Node` in `workflow/src/model.rs`).
 - **Specs and records**: input is a `*Spec` with a `clean()` that trims and
   checks limits (`RoleSpec::clean`, `WorkflowSpec::clean`); the stored item
   is a separate struct with ids and times.

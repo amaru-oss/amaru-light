@@ -411,7 +411,7 @@ const CEL_MAX_ITERATIONS: u64 = 1_000_000;
 /// the caller treats that as "the branch does not hold".
 ///
 /// The expression is compiled here on every evaluation. Validation already
-/// compiled it once at publish time (`src/workflow/validate.rs`), so this is
+/// compiled it once at publish time (`validate.rs`), so this is
 /// not the only compile; it is a deliberate first implementation, not a
 /// stored/reused compiled program. A condition evaluates at most once per
 /// visit and compilation is microseconds, so at current expression volumes

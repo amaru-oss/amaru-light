@@ -10,6 +10,7 @@ needs-review:
           - guard/**
           - runtime/**
           - src/**
+          - workflow/**
           - '**/*.rs'
 
 # Which review: the adversarial one. It does nothing without needs-review, so
@@ -21,3 +22,4 @@ needs-review:adversarial:
           - guard/**
           - runtime/**
           - src/**
+          - workflow/**

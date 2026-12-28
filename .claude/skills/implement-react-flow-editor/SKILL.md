@@ -31,7 +31,7 @@ version. They share drawing code, never state.
   steps)`), `step-drawer.tsx`, `run-status.tsx`, `intervention-form.tsx`;
   kept up to date by the `run` and `step` notices (`web/src/lib/api/notices.ts`).
 - Types: `web/src/lib/api/workflow-types.ts`, mirroring
-  `src/workflow/model.rs`, `plan.rs`, `records.rs`.
+  `workflow/src/model.rs`, `workflow/src/plan.rs`, `src/workflow/records.rs`.
 - Current React Flow docs for any API you have not used here before.
 
 ## Procedure
