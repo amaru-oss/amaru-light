@@ -14,6 +14,7 @@ mod costs;
 mod cron;
 mod disk;
 mod follow_ups;
+mod marketplaces;
 mod mcp;
 mod notifications;
 mod plugins;
@@ -110,6 +111,7 @@ pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
         .merge(mcp::routes())
         .merge(wanaku::routes())
         .merge(plugins::routes())
+        .merge(marketplaces::routes())
         .merge(profiles::routes())
         .merge(workflows::routes())
         .merge(cron::routes())

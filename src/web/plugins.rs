@@ -57,7 +57,7 @@ fn found_version(web: &Web, id: &str, version: &str) -> Result<PluginVersion, Ap
 
 /// A plugin with the workflows that run each version, and the secrets it uses
 /// that have no value.
-fn view(web: &Web, plugin: &Plugin) -> Result<Value, ApiError> {
+pub(super) fn view(web: &Web, plugin: &Plugin) -> Result<Value, ApiError> {
     let mut shown = serde_json::to_value(plugin).map_err(anyhow::Error::from)?;
     for (i, v) in plugin.versions.iter().enumerate() {
         let used_by = web.svc.store.plugin_users(&plugin.id, Some(&v.version))?;
@@ -78,21 +78,27 @@ async fn plugin(State(web): State<Web>, Path(id): Path<String>) -> ApiResult<Val
     Ok(Json(view(&web, &found(&web, &id)?)?))
 }
 
-/// Install the plugin file in the body, after trying whether it loads.
+/// Install the plugin file in the body.
 async fn add(State(web): State<Web>, file: Bytes) -> ApiResult<Value> {
     let manifest = cleaned(Manifest::read(&file))?;
-    if let Err(why) = Box::pin(host::check(&web.svc.plugin_host, &file)).await? {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("the plugin does not load: {why}"),
-        ));
-    }
-    let added = cleaned(web.svc.store.add_plugin(&manifest, &file))?;
-    log(&format!(
-        "plugins: installed {} {}",
-        manifest.id, manifest.version
-    ));
+    loads(&web, &file).await?;
+    let added = cleaned(web.svc.store.add_plugin(&manifest, &file, ""))?;
+    installed(&manifest, "a file");
     Ok(Json(view(&web, &added)?))
+}
+
+/// Refuse a plugin file that does not load.
+pub(super) async fn loads(web: &Web, file: &[u8]) -> Result<(), ApiError> {
+    let checked = Box::pin(host::check(&web.svc.plugin_host, file)).await?;
+    checked.map_err(|why| {
+        let why = format!("the plugin does not load: {why}");
+        ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, why)
+    })
+}
+
+pub(super) fn installed(manifest: &Manifest, from: &str) {
+    let Manifest { id, version, .. } = manifest;
+    log(&format!("plugins: installed {id} {version} from {from}"));
 }
 
 #[derive(Debug, Deserialize)]

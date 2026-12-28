@@ -781,7 +781,7 @@ async fn waits_for_the_merge_of_a_pull_request_it_depends_on() {
 async fn stacks_only_on_a_branch_where_the_project_pushes() {
     let fake = Fake::new("").await;
     let project = fake.svc.settings.project("me/app").unwrap();
-    let branch = |t: &Ticket| super::stack::stack_branch(project, t);
+    let branch = |t: &Ticket| super::stack::stack_branch(&fake.svc, project, t).unwrap();
     let mut parent = fake.claim(1).await;
     parent.branch = Some("amaru/adopt-50".into());
     assert_eq!(branch(&parent), None);
@@ -836,6 +836,66 @@ async fn waits_for_a_ticket_whose_branch_cannot_be_stacked_on() {
         link("me/app#1")
     );
     assert_eq!(reason.unwrap(), Some(expected));
+}
+
+/// The ticket for APP-50 takes over pull request #50 of the repository: the same
+/// number by chance. What depends on the issue waits for the ticket's own pull
+/// request, and not for the merge of the one it replaces.
+#[tokio::test]
+async fn a_jira_number_is_not_the_number_of_a_pull_request() {
+    let fake = Fake::jira().await;
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let mut parent = fake.claim(50).await;
+    parent.pr_number = Some(50);
+    parent.impl_data_mut_or_err().unwrap().supersedes = Some(50);
+    fake.svc.store.save(&mut parent).unwrap();
+    let reason = super::steps::waiting_for(&fake.svc, project, &[50]).await;
+    let expected = format!(
+        "waiting for [APP-50](#/tickets/{}), which this issue depends on, to have a pull request",
+        parent.id
+    );
+    assert_eq!(reason.unwrap(), Some(expected));
+}
+
+/// Nothing closes a Jira issue when its pull request merges: what depends on it
+/// starts anyway, from the base that has the work.
+#[tokio::test]
+async fn starts_after_the_merge_of_an_issue_that_stays_open() {
+    let fake = Fake::jira().await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    fake.forge.merge().await;
+    let first = poll_review(&fake.svc, first).await.unwrap();
+    assert_eq!(first.state, State::Done);
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(second.stacked_on.is_empty());
+    assert_eq!(second.base.as_deref(), Some("main"));
+}
+
+/// The work of the issue is on a release branch only: the reason says what ends
+/// the wait, as no other merge will.
+#[tokio::test]
+async fn waits_for_an_issue_whose_work_merged_elsewhere_to_be_closed() {
+    let fake = Fake::jira().await;
+    fake.upstream_git(&["branch", "release", "main"])
+        .await
+        .unwrap();
+    let first = drive(&fake, fake.claim(1).await).await;
+    // A person sends the pull request to the release branch.
+    fake.forge.state().prs[0].base = "release".into();
+    fake.forge.merge().await;
+    let first = poll_review(&fake.svc, first).await.unwrap();
+    assert_eq!(first.state, State::Done);
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(second.state, State::Waiting);
+    let expected = format!(
+        "waiting for [APP-1](#/tickets/{}), which this issue depends on, to be closed: \
+         its pull request me/app#100 merged into release, not into main",
+        first.id
+    );
+    assert_eq!(second.reason, Some(expected));
 }
 
 /// A backport's branch has the code of a release branch: the ticket waits for its
@@ -2943,29 +3003,47 @@ async fn asks_another_agent_before_giving_up_on_a_check() {
     );
 }
 
-/// Nothing shows whether someone signed in again since the rejection.
+/// Define `name` as the runtime `other` with a login of its own, which the turns
+/// of `claude` say nothing about; the login.
+fn with_own_login(fake: &mut Fake, name: &str) -> String {
+    let mut settings = (*fake.svc.settings).clone();
+    let mut runtime = settings.daemon.agents["other"].clone();
+    let dir = fake.dir.path().join(name).display().to_string();
+    runtime.env.insert("CLAUDE_CONFIG_DIR".into(), dir);
+    settings.daemon.agents.insert(name.into(), runtime);
+    Arc::get_mut(&mut fake.svc).unwrap().settings = Arc::new(settings);
+    fake.svc.resolve(name).unwrap().login()
+}
+
+/// Nothing shows whether someone signed in again since the rejection, until the
+/// turn succeeds: that clears it for every agent with the same credentials on the
+/// login, and no other.
 #[tokio::test]
 async fn a_rejected_runtime_is_asked_for_a_second_opinion_when_there_is_no_other() {
-    let fake = Fake::new("test -f second.txt").await;
-    let login = fake.svc.resolve("other").unwrap().login();
+    let mut fake = Fake::new("test -f second.txt").await;
+    let login = with_own_login(&mut fake, "other");
     let sign_ins = &fake.svc.sign_ins;
     sign_ins.reject("other", &login, "invalid_grant".into(), None);
+    sign_ins.reject("profile:other", &login, "invalid_grant".into(), None);
+    sign_ins.reject("profile:far", "elsewhere", "invalid_grant".into(), None);
+    let print = Some("cloud".to_owned());
+    sign_ins.reject("profile:cloud", &login, "invalid_grant".into(), print);
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_eq!(ticket.second_opinion.as_deref(), Some("other"));
+    assert!(!sign_ins.rejected_unseen(&login));
+    assert!(sign_ins.rejected_unseen("elsewhere"));
+    // The turn did not use the cloud credentials.
+    let kept = sign_ins.all()["profile:cloud"].clone();
+    assert!(sign_ins.rejected(&login, &kept));
 }
 
 /// The rejection is on record under the name of a profile that shares the login.
 #[tokio::test]
 async fn a_second_opinion_passes_over_a_runtime_whose_login_was_rejected() {
     let mut fake = Fake::new("test -f second.txt").await;
-    let login = fake.svc.resolve("other").unwrap().login();
-    let mut settings = (*fake.svc.settings).clone();
-    let mut spare = settings.daemon.agents["other"].clone();
-    let own_login = fake.dir.path().join("spare").display().to_string();
-    spare.env.insert("CLAUDE_CONFIG_DIR".into(), own_login);
-    settings.daemon.agents.insert("spare".into(), spare);
-    Arc::get_mut(&mut fake.svc).unwrap().settings = Arc::new(settings);
+    let login = with_own_login(&mut fake, "other");
+    with_own_login(&mut fake, "spare");
     let sign_ins = &fake.svc.sign_ins;
     sign_ins.reject("profile:other", &login, "invalid_grant".into(), None);
     let ticket = drive(&fake, fake.claim(1).await).await;
@@ -6916,6 +6994,52 @@ async fn an_adopted_stack_lands_where_its_parent_merged() {
     assert_eq!(commits_on(&fake, "release", "above").await, 1);
 }
 
+/// The pull request below goes to a release branch, so the one above it has the
+/// code of that branch too, also once the one below merged.
+#[tokio::test]
+async fn does_not_stack_on_a_stack_that_sits_on_a_release_branch() {
+    let fake = Fake::new("").await;
+    fake.upstream_git(&["branch", "release", "main"])
+        .await
+        .unwrap();
+    let below = pull_request_into(&fake, "below", "release", "release").await;
+    let above = pull_request_into(&fake, "above", "below", "below").await;
+    let parent = adopted(&fake, below, Babysit).await;
+    let child = adopted(&fake, above, Babysit).await;
+    assert_eq!(child.stacked_on, [below]);
+    let expected = format!(
+        "waiting for the pull request [me/app#{above}](#/tickets/{}), which this issue \
+         depends on, to be merged",
+        child.id
+    );
+    fake.forge.set_blocked_by(2, vec![above]);
+    let ticket = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(ticket.state, State::Waiting);
+    assert_eq!(ticket.reason.as_ref(), Some(&expected));
+
+    fake.forge.squash_merge_at(0).await;
+    let parent = poll_review(&fake.svc, parent).await.unwrap();
+    assert_eq!(parent.state, State::Done);
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let reason = super::steps::waiting_for(&fake.svc, project, &[above]).await;
+    assert_eq!(reason.unwrap(), Some(expected));
+}
+
+/// A stack that goes to the project's base is one to stack on.
+#[tokio::test]
+async fn stacks_on_a_stack_that_sits_on_the_projects_base() {
+    let fake = Fake::new("").await;
+    let below = pull_request_into(&fake, "below", "main", "main").await;
+    let above = pull_request_into(&fake, "above", "below", "below").await;
+    adopted(&fake, below, Babysit).await;
+    adopted(&fake, above, Babysit).await;
+    fake.forge.set_blocked_by(2, vec![above]);
+    let ticket = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.stacked_on, [above]);
+    assert_eq!(ticket.base.as_deref(), Some("above"));
+}
+
 /// The branch the parent merged into was merged and deleted before the child
 /// looked: the last tip seen of it has to do.
 #[tokio::test]
@@ -7070,6 +7194,38 @@ async fn a_takeover_does_not_inherit_the_decision_about_the_original() {
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_ne!(ticket.pr_number, Some(theirs));
     assert_eq!(verdict(&ticket), Some(Decided::Waiting));
+}
+
+/// Another round on the same pull request says nothing new about it: what its
+/// reviewers decided stays, without a poll that reads it again.
+#[tokio::test]
+async fn publishing_again_to_the_same_pull_request_keeps_the_decision() {
+    use crate::{
+        forge::{Submitted, Verdict},
+        ticket::Decided,
+    };
+    let verdict = |t: &Ticket| t.review_decision().map(|d| d.verdict);
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, claim_takeover(&fake).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let own = ticket.pr_number;
+    fake.forge.state().submitted.push(Submitted {
+        author: "me".into(),
+        body: String::new(),
+        verdict: Verdict::Approve,
+        dismissed: false,
+        commit: "older".into(),
+    });
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(verdict(&ticket), Some(Decided::Approved));
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.pr_number, own);
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let pushes = events.iter().filter(|e| e.kind == "BRANCH_PUSHED");
+    assert_eq!(pushes.count(), 2, "the round published again");
+    assert_eq!(verdict(&ticket), Some(Decided::Approved));
 }
 
 /// A person moves the parent to another base and merges it before Amaru looks

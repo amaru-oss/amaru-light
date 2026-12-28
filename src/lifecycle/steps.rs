@@ -1587,17 +1587,19 @@ pub async fn is_pull(
 }
 
 /// What an issue that depends on `blocked_by` waits for, if anything: a
-/// dependency whose ticket has no pull request yet to stack on, or a pull
-/// request to be merged that it cannot stack on. When the store has no
-/// ticket for an issue, the forge is queried for open pull requests that
-/// address it the way its kind is referenced (see `pr_addresses`).
+/// dependency whose ticket has no pull request yet to stack on, a pull request
+/// to be merged that it cannot stack on, or an issue to be closed whose pull
+/// request merged into another branch than the project's base. When the store
+/// has no unfinished ticket for an issue, the forge is queried for open pull
+/// requests that address it the way its kind is referenced (see
+/// `pr_addresses`).
 pub async fn waiting_for(
     svc: &super::Services,
     project: &crate::settings::ProjectSettings,
     blocked_by: &[u64],
 ) -> Result<Option<String>> {
     for &dependency in blocked_by {
-        let reason = waiting_for_one(svc, project, dependency).await?;
+        let reason = Box::pin(waiting_for_one(svc, project, dependency)).await?;
         if reason.is_some() {
             return Ok(reason);
         }
@@ -1605,22 +1607,75 @@ pub async fn waiting_for(
     Ok(None)
 }
 
-/// The pull request that has to be merged before work on what depends on
-/// `dependency` starts: `dependency` itself, or the one of its ticket `parent`,
-/// whose branch cannot be stacked on. None while `parent` still opens its own.
-async fn pull_to_merge(
+/// The pull request of `parent`, the ticket of `dependency`, that has to be
+/// merged before work on what depends on it starts, as its branch cannot be
+/// stacked on. None while `parent` still opens its own.
+fn pull_to_merge(
+    project: &crate::settings::ProjectSettings,
+    dependency: u64,
+    parent: &crate::ticket::Ticket,
+) -> Option<String> {
+    // Named by its own item, and not as the pull request it takes over. Only
+    // numbers of the same tracker compare.
+    let own = parent.kind == project.provider().kind() && parent.number == dependency;
+    let opens = own && super::stack::is_taking_over(parent);
+    let pull = parent.pr_number.filter(|_| !opens)?;
+    Some(format!("{}#{pull}", project.repo))
+}
+
+/// Where the work on an issue that is still open went.
+enum Landed {
+    /// Into the project's base: nothing to wait for.
+    OnBase,
+    /// Into another branch, and the reason to wait that follows.
+    Elsewhere(String),
+}
+
+/// Where the pull request of `dependency`'s finished ticket merged, if it did:
+/// nothing closes a Jira issue, one of another repository, or one that the pull
+/// request only refers to. One forge call when there is such a ticket.
+async fn landed(
     svc: &super::Services,
     project: &crate::settings::ProjectSettings,
     dependency: u64,
-    parent: Option<&crate::ticket::Ticket>,
-) -> Result<Option<String>> {
-    let Some(parent) = parent else {
-        let pull = is_pull(svc, project, dependency).await?;
-        return Ok(pull.then(|| project.issue_name(dependency)));
+) -> Result<Option<Landed>> {
+    let kind = project.provider().kind();
+    let done = svc.store.done_with_pr(&project.repo, &kind, dependency)?;
+    let Some((ticket, number)) = done.and_then(|t| Some((t.id, t.pr_number?))) else {
+        return Ok(None);
     };
-    let opens = super::stack::is_taking_over(parent) && parent.pr_number != Some(dependency);
-    let pull = parent.pr_number.filter(|_| !opens);
-    Ok(pull.map(|n| format!("{}#{n}", project.repo)))
+    let pr = svc.forge.pr(&project.repo, number).await?;
+    if !pr.merged {
+        return Ok(None);
+    }
+    if pr.base_ref == project.base_branch {
+        return Ok(Some(Landed::OnBase));
+    }
+    let name = project.issue_name(dependency);
+    Ok(Some(Landed::Elsewhere(format!(
+        "waiting for [{name}](#/tickets/{ticket}), which this issue depends on, to be closed: \
+         its pull request {}#{number} merged into {}, not into {}",
+        project.repo, pr.base_ref, project.base_branch
+    ))))
+}
+
+/// Whether an open pull request that is no ticket's addresses `dependency`.
+async fn has_external_pr(
+    svc: &super::Services,
+    project: &crate::settings::ProjectSettings,
+    dependency: u64,
+) -> Result<bool> {
+    let issue = project.issue_ref(dependency);
+    let external = svc.forge.prs_for_issue(&project.repo, &issue).await?;
+    Ok(external.iter().any(|pr| pr.open))
+}
+
+fn until_merged(pull: &str) -> String {
+    format!("waiting for the pull request {pull}, which this issue depends on, to be merged")
+}
+
+fn until_pull(name: &str) -> String {
+    format!("waiting for {name}, which this issue depends on, to have a pull request")
 }
 
 async fn waiting_for_one(
@@ -1628,33 +1683,54 @@ async fn waiting_for_one(
     project: &crate::settings::ProjectSettings,
     dependency: u64,
 ) -> Result<Option<String>> {
-    let parent = super::stack::parent_ticket(svc, project, dependency)?;
-    let branch = |p| super::stack::stack_branch(project, p);
-    if parent.as_ref().and_then(branch).is_some() {
+    match super::stack::parent_ticket(svc, project, dependency)? {
+        Some(parent) => waiting_for_ticket(svc, project, dependency, &parent).await,
+        None => waiting_for_item(svc, project, dependency).await,
+    }
+}
+
+/// What a ticket waits for that depends on `dependency`, which has the
+/// unfinished ticket `parent`.
+async fn waiting_for_ticket(
+    svc: &super::Services,
+    project: &crate::settings::ProjectSettings,
+    dependency: u64,
+    parent: &crate::ticket::Ticket,
+) -> Result<Option<String>> {
+    if super::stack::stack_branch(svc, project, parent)?.is_some() {
         return Ok(None);
     }
-    let link = |name: &str| {
-        let ticket = parent.as_ref()?.id;
-        Some(format!("[{name}](#/tickets/{ticket})"))
-    };
-    if let Some(name) = pull_to_merge(svc, project, dependency, parent.as_ref()).await? {
-        let name = link(&name).unwrap_or(name);
-        return Ok(Some(format!(
-            "waiting for the pull request {name}, which this issue depends on, to be merged"
-        )));
+    let link = |name: &str| format!("[{name}](#/tickets/{})", parent.id);
+    if let Some(pull) = pull_to_merge(project, dependency, parent) {
+        return Ok(Some(until_merged(&link(&pull))));
     }
     // One that is taken over is open, and is not the one to wait for.
-    if !parent.as_ref().is_some_and(super::stack::is_taking_over) {
-        let issue = project.issue_ref(dependency);
-        let external = svc.forge.prs_for_issue(&project.repo, &issue).await?;
-        if external.iter().any(|pr| pr.open) {
-            return Ok(None);
-        }
+    if !super::stack::is_taking_over(parent) && has_external_pr(svc, project, dependency).await? {
+        return Ok(None);
+    }
+    Ok(Some(until_pull(&link(&project.issue_name(dependency)))))
+}
+
+/// What a ticket waits for that depends on `dependency`, which has no
+/// unfinished ticket.
+async fn waiting_for_item(
+    svc: &super::Services,
+    project: &crate::settings::ProjectSettings,
+    dependency: u64,
+) -> Result<Option<String>> {
+    let landed = landed(svc, project, dependency).await?;
+    if matches!(landed, Some(Landed::OnBase)) {
+        return Ok(None);
     }
     let name = project.issue_name(dependency);
-    let link = link(&name);
-    let name = link.unwrap_or_else(|| format!("{name} (not claimed yet)"));
-    Ok(Some(format!(
-        "waiting for {name}, which this issue depends on, to have a pull request"
-    )))
+    if is_pull(svc, project, dependency).await? {
+        return Ok(Some(until_merged(&name)));
+    }
+    if has_external_pr(svc, project, dependency).await? {
+        return Ok(None);
+    }
+    Ok(Some(match landed {
+        Some(Landed::Elsewhere(reason)) => reason,
+        _ => until_pull(&format!("{name} (not claimed yet)")),
+    }))
 }

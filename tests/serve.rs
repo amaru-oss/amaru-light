@@ -2321,6 +2321,34 @@ async fn a_rejected_cloud_credential_waits_for_a_sign_in() {
     check_invariants(&world);
 }
 
+/// Without a fingerprint of the credentials, the CLI says "signed in" before and
+/// after someone signs in again: the sign-in on the page is what frees the agent.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_sign_in_on_the_page_ends_a_rejection_without_a_fingerprint() {
+    let mut world = World::new(&DEFAULT).await;
+    let rejected = json!({ "when": "implement", "fail": "invalid_grant" });
+    world.scenario(&json!({ "turns": [rejected] }));
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.start();
+    world
+        .until("the ticket waits for a sign-in", |w| {
+            w.log().contains("the ticket waits for it")
+        })
+        .await;
+    // A few polls find the CLI signed in, which proves nothing.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(kinds(&world), ["implement"]);
+    notified(&world, &[("sign_in", true)]).await;
+    let path = "/api/accounts/default:claude/login";
+    assert_eq!(api(&world, "POST", path, &json!({})).await, 200);
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(kinds(&world), ["implement", "implement"]);
+    opened_from_the_fork(&world, number, &ticket).await;
+    check_invariants(&world);
+}
+
 /// The project's agent signs out while no ticket has work for it: a person learns
 /// why nothing is claimed.
 #[tokio::test]
@@ -2405,15 +2433,26 @@ fn say_manifest() -> Value {
     })
 }
 
-/// Install the plugin, as a person does; the digest of its file.
-async fn install_say(world: &World) -> String {
+/// The plugin's file.
+fn say_file() -> Vec<u8> {
     let act = Act::Send {
         method: "POST",
         path: "/messages",
         authorization: "Bearer ${TOKEN}",
         body: "hello",
     };
-    let file = stand_in::file(&say_manifest().to_string(), act).unwrap();
+    stand_in::file(&say_manifest().to_string(), act).unwrap()
+}
+
+/// What a person lets the plugin use, when it posts to `address`.
+fn say_approval(address: &str) -> Value {
+    json!({ "hosts": { "api": address }, "secrets": { "TOKEN": "CHAT_TOKEN" } })
+}
+
+/// Install the plugin's file and approve what it may use, as a person does; the
+/// digest of the file.
+async fn install_say(world: &World, address: &str) -> String {
+    let file = say_file();
     std::fs::write(world.root().join("say.wasm"), &file).unwrap();
     let url = world.url("/api/plugins").await;
     let install = Command::new("curl")
@@ -2424,6 +2463,9 @@ async fn install_say(world: &World) -> String {
         .output();
     let out = install.await.unwrap();
     assert!(out.status.success(), "{out:?}\n{}", world.log());
+    let path = "/api/plugins/say/versions/1.0.0/approval";
+    let approved = api(world, "PUT", path, &say_approval(address)).await;
+    assert_eq!(approved, 200);
     digest(&file)
 }
 
@@ -2444,18 +2486,16 @@ fn graph_that_says(digest: &str) -> Value {
     })
 }
 
-/// Install a plugin that posts to `address`, approve it, and make a workflow
-/// with it the project's own, as a person does on the page.
-async fn workflow_that_tells(world: &World, address: &str) {
-    let graph = graph_that_says(&install_say(world).await);
-    let approval = json!({ "hosts": { "api": address }, "secrets": { "TOKEN": "CHAT_TOKEN" } });
+/// Make a workflow with the installed plugin, whose file has `digest`, the
+/// project's own, as a person does on the page.
+async fn workflow_that_tells(world: &World, digest: &str) {
+    let graph = graph_that_says(digest);
     let mapping = json!({ "repo": "me/app", "mappings": [{ "item": "issue", "label": "",
                           "workflow_id": "tell" }] });
     let secret = json!({ "value": "s3cr3t-chat" });
     let workflow = json!({ "name": "Tell", "graph": graph });
     for (method, path, body) in [
         ("PUT", "/api/secrets/CHAT_TOKEN", secret),
-        ("PUT", "/api/plugins/say/versions/1.0.0/approval", approval),
         ("POST", "/api/workflows", workflow),
         ("POST", "/api/workflows/tell/versions/1/publish", json!({})),
         ("PUT", "/api/projects/workflows", mapping),
@@ -2474,7 +2514,8 @@ async fn a_plugin_step_sends_its_request_with_the_secret() {
     world.direct = "127.0.0.1";
     world.start();
     let (address, taken) = chat().await;
-    workflow_that_tells(&world, &address).await;
+    let digest = install_say(&world, &address).await;
+    workflow_that_tells(&world, &digest).await;
     let labelled = issue("Add a feature", &["amaru"]);
     let number = world.hub.open_issue("me/app", labelled).unwrap();
     let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
@@ -2489,6 +2530,47 @@ async fn a_plugin_step_sends_its_request_with_the_secret() {
     assert!(events.contains("PLUGIN_RAN"), "{events}");
     assert!(!events.contains("s3cr3t-chat") && !world.log().contains("s3cr3t-chat"));
     opened_from_the_fork(&world, number, &ticket).await;
+    check_invariants(&world);
+}
+
+/// Offer the plugin in the repository `me/app`, in a file so large that GitHub
+/// gives it as a blob only; the digest of the file.
+fn offer_say(world: &World) -> String {
+    let file = stand_in::with_section(say_file(), "names", &vec![0; 2 * 1024 * 1024]);
+    let digest = digest(&file);
+    let index = json!({ "plugins": [
+        { "file": "say/say 1.wasm", "digest": digest, "manifest": say_manifest() }] });
+    let index = index.to_string().into_bytes();
+    world.hub.put_file("me/app", "index.json", index);
+    world.hub.put_file("me/app", "say/say 1.wasm", file);
+    digest
+}
+
+/// A person adds a repository as a marketplace and installs what it offers; a
+/// workflow then runs it.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_plugin_from_a_marketplace_runs_in_a_workflow() {
+    let mut world = World::new(&DEFAULT).await;
+    world.direct = "127.0.0.1";
+    let digest = offer_say(&world);
+    world.start();
+    let repo = json!({ "repo": "me/app" });
+    let added = api(&world, "POST", "/api/marketplaces", &repo).await;
+    assert_eq!(added, 200, "{}", world.log());
+    let (address, taken) = chat().await;
+    let install = "/api/marketplaces/me/app/plugins/say";
+    let mut asked = json!({ "digest": "sha256:other", "approval": say_approval(&address) });
+    assert_eq!(api(&world, "POST", install, &asked).await, 409);
+    asked["digest"] = digest.as_str().into();
+    let installed = api(&world, "POST", install, &asked).await;
+    assert_eq!(installed, 200, "{}", world.log());
+    workflow_that_tells(&world, &digest).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    let request = taken.await.unwrap();
+    assert!(request.starts_with("POST /messages HTTP/1.1"), "{request}");
     check_invariants(&world);
 }
 
@@ -4155,6 +4237,38 @@ async fn takes_a_jira_issue_to_a_merged_pull_request() {
     check_invariants(&world);
 }
 
+/// The merge leaves `APP-1` open, as nothing closes it in Jira: `APP-2`, which
+/// it blocks, is worked on all the same, from main with the merged work.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_jira_issue_starts_after_the_merge_of_the_one_that_blocks_it() {
+    let setup = Setup {
+        project: JIRA,
+        ..DEFAULT
+    };
+    let world = World::new(&setup).await;
+    let second_turn = json!({ "when": "implement", "files": { "second.txt": "two\n" } });
+    world.scenario(&json!({ "turns": [{ "when": "implement" }, second_turn] }));
+    let world = jira_start(world);
+    world.wait_for(1, "AWAITING_REVIEW").await;
+    let pr = jira_pull_request(&world);
+    world.hub.merge("me/app", pr).await.unwrap();
+    world.wait_for(1, "DONE").await;
+    assert!(!world.hub.jira_issue("APP-1").unwrap().done);
+    world.hub.add_jira_issue(JiraIssue {
+        key: "APP-2".into(),
+        summary: "Add more".into(),
+        labels: vec!["amaru".into()],
+        blocked_by: vec!["APP-1".into()],
+        ..JiraIssue::default()
+    });
+    let ticket = world.wait_for(2, "AWAITING_REVIEW").await;
+    assert_eq!(ticket["base"], "main", "{ticket:#}");
+    assert_eq!(ticket["stacked_on"], json!([]), "{ticket:#}");
+    github_one_untouched(&world);
+    check_invariants(&world);
+}
+
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn reads_a_public_jira_without_a_token() {
@@ -4789,7 +4903,7 @@ async fn babysits_a_stack_of_pull_requests() {
     };
     let mut world = World::new(&setup).await;
     same_repository(&world);
-    let (below, above) = alice_stacks_two(&world).await;
+    let (below, above) = alice_stacks_two(&world, "main").await;
     world.start();
     claimed(&world, &format!("me/app#{below}"), "babysit").await;
     world.wait_for(below, "AWAITING_REVIEW").await;
@@ -4817,12 +4931,46 @@ async fn babysits_a_stack_of_pull_requests() {
     check_invariants(&world);
 }
 
-/// Alice's pull requests from the branches `below`, into main, and `above`,
+/// An issue depends on the upper one of two pull requests, and the lower one goes
+/// to a release branch: the work does not start from the code of that branch.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_issue_that_depends_on_a_stack_on_a_release_branch() {
+    let setup = Setup {
+        check: "test -f below.txt",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    same_repository(&world);
+    let upstream = world.hub.repo_path("me/app");
+    git(&upstream, &["branch", "release", "main"]).await;
+    let (below, above) = alice_stacks_two(&world, "release").await;
+    world.start();
+    for pull in [below, above] {
+        claimed(&world, &format!("me/app#{pull}"), "babysit").await;
+        world.wait_for(pull, "AWAITING_REVIEW").await;
+    }
+    let dependent = Item {
+        body: format!("Depends on #{above}"),
+        ..issue("Add more", &["amaru"])
+    };
+    let dependent = world.hub.open_issue("me/app", dependent).unwrap();
+    let waiting = world.wait_for(dependent, "WAITING").await;
+    let reason = waiting["reason"].as_str().unwrap();
+    let pull = format!("the pull request [me/app#{above}]");
+    assert!(
+        reason.contains(&pull) && reason.ends_with("to be merged"),
+        "{reason}"
+    );
+    check_invariants(&world);
+}
+
+/// Alice's pull requests from the branches `below`, into `base`, and `above`,
 /// into `below`. Gives back their numbers.
-async fn alice_stacks_two(world: &World) -> (u64, u64) {
+async fn alice_stacks_two(world: &World, base: &str) -> (u64, u64) {
     let upstream = world.hub.repo_path("me/app");
     let mut numbers = Vec::new();
-    for (branch, base) in [("below", "main"), ("above", "below")] {
+    for (branch, base) in [("below", base), ("above", "below")] {
         git(&upstream, &["branch", branch, base]).await;
         let file = format!("{branch}.txt");
         let files = [(file.as_str(), "work\n")];

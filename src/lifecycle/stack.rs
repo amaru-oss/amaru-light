@@ -43,24 +43,51 @@ pub(super) fn is_taking_over(ticket: &Ticket) -> bool {
     replaced.is_some() && replaced == ticket.pr_number
 }
 
+/// Whether `ticket` has the code of another branch than the project's base, such
+/// as a release branch: its pull request goes there, or that of a ticket below
+/// it in its stack does.
+fn sits_elsewhere(svc: &Services, project: &ProjectSettings, ticket: &Ticket) -> Result<bool> {
+    let mut seen = vec![ticket.id];
+    let mut stack = vec![ticket.clone()];
+    while let Some(below) = stack.pop() {
+        if !below.is_stacked() {
+            if below.base.is_some_and(|b| b != project.base_branch) {
+                return Ok(true);
+            }
+            continue;
+        }
+        for (&number, branch) in below.stacked_on.iter().zip(below.parent_branches()) {
+            let parent = svc.store.stack_parent(&below.repo, number, &branch)?;
+            if let Some(parent) = parent.filter(|p| !seen.contains(&p.id)) {
+                seen.push(parent.id);
+                stack.push(parent);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The branch of `parent` to stack on, once its pull request is open. None for
-/// one onto another branch than the project's base, such as a release branch,
+/// one that sits on another branch than the project's base (`sits_elsewhere`),
 /// and for a babysat pull request whose branch is not one of the repository that
 /// the project pushes to: its author's fork, or the upstream of a fork project.
-pub(super) fn stack_branch(project: &ProjectSettings, parent: &Ticket) -> Option<String> {
-    let base = parent.base.as_ref();
-    let elsewhere = !parent.is_stacked() && base.is_some_and(|b| *b != project.base_branch);
-    if parent.pr_number.is_none() || is_taking_over(parent) || elsewhere {
-        return None;
+pub(super) fn stack_branch(
+    svc: &Services,
+    project: &ProjectSettings,
+    parent: &Ticket,
+) -> Result<Option<String>> {
+    if parent.pr_number.is_none() || is_taking_over(parent) || sits_elsewhere(svc, project, parent)?
+    {
+        return Ok(None);
     }
     let Some(head) = &parent.head_ref else {
-        return parent.branch.clone();
+        return Ok(parent.branch.clone());
     };
     let on_repo = parent
         .push_to
         .as_ref()
         .is_none_or(|r| r.eq_ignore_ascii_case(&project.repo));
-    (on_repo && project.fork.is_none()).then(|| head.clone())
+    Ok((on_repo && project.fork.is_none()).then(|| head.clone()))
 }
 
 /// The dependencies of `blocked_by` that are tickets of the project with a
@@ -82,7 +109,7 @@ pub(super) fn stackable_parents(
         if parents.iter().any(|(n, _)| *n == parent.number) {
             continue;
         }
-        if let Some(branch) = stack_branch(project, &parent) {
+        if let Some(branch) = stack_branch(svc, project, &parent)? {
             parents.push((parent.number, branch));
         }
     }

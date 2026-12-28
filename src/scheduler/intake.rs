@@ -11,8 +11,8 @@ use crate::{
 use anyhow::Result;
 
 /// Whether `dependency` has an open pull request, through a ticket in the store
-/// or an external PR on the forge, or is one: its ticket then says what it
-/// waits for.
+/// or an external PR on the forge, or is one, or its ticket is done with one:
+/// the ticket of the issue then says what it waits for, if anything.
 async fn dependency_has_pr(
     svc: &Services,
     project: &ProjectSettings,
@@ -21,6 +21,10 @@ async fn dependency_has_pr(
     let repo = &project.repo;
     let parent = parent_ticket(svc, project, dependency)?;
     if parent.is_some_and(|p| p.pr_number.is_some()) || is_pull(svc, project, dependency).await? {
+        return Ok(true);
+    }
+    let kind = project.provider().kind();
+    if svc.store.done_with_pr(repo, &kind, dependency)?.is_some() {
         return Ok(true);
     }
     let external = svc
@@ -238,10 +242,11 @@ impl Scheduler {
     }
 
     /// Not skipped, not taken, and every dependency already has a pull
-    /// request this issue can stack on. An issue that has a pull request of
-    /// its own is claimed too: its ticket asks a person whether to babysit or
-    /// take over that pull request (`Job::try_adopt_existing`), instead of
-    /// the issue being passed over without a word.
+    /// request, to stack on or to wait for, or had one that merged. An issue
+    /// that has a pull request of its own is claimed too: its ticket asks a
+    /// person whether to babysit or take over that pull request
+    /// (`Job::try_adopt_existing`), instead of the issue being passed over
+    /// without a word.
     async fn can_start(&self, project: &ProjectSettings, issue: &Issue) -> Result<bool> {
         let svc = self.svc();
         if !issue.open

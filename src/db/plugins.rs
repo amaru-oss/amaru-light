@@ -26,10 +26,10 @@ const USERS: &str = "SELECT DISTINCT w.name FROM workflow_versions v
            AND r.version = v.version AND r.status IN ('running', 'suspended')))
  ORDER BY w.name";
 
-type VersionRow = (String, String, u64, String, Option<String>, String);
+type VersionRow = (String, String, String, u64, String, Option<String>, String);
 
 fn version(row: VersionRow) -> Result<PluginVersion> {
-    let (version, digest, size, manifest, approval, created_at) = row;
+    let (version, digest, source, size, manifest, approval, created_at) = row;
     let corrupt = || format!("corrupt plugin version {version}");
     let manifest = serde_json::from_str(&manifest).with_context(corrupt)?;
     let approval = approval
@@ -39,6 +39,7 @@ fn version(row: VersionRow) -> Result<PluginVersion> {
     Ok(PluginVersion {
         version,
         digest,
+        source,
         size,
         manifest,
         approval,
@@ -49,7 +50,7 @@ fn version(row: VersionRow) -> Result<PluginVersion> {
 /// The versions of a plugin, the newest first.
 fn versions(c: &Connection, id: &str) -> Result<Vec<PluginVersion>> {
     let mut stmt = c.prepare(
-        "SELECT version, digest, length(file), manifest, approval, created_at
+        "SELECT version, digest, source, length(file), manifest, approval, created_at
          FROM plugin_versions WHERE plugin_id = ?1 ORDER BY rowid DESC",
     )?;
     let row = |r: &rusqlite::Row<'_>| {
@@ -60,6 +61,7 @@ fn versions(c: &Connection, id: &str) -> Result<Vec<PluginVersion>> {
             r.get(3)?,
             r.get(4)?,
             r.get(5)?,
+            r.get(6)?,
         ))
     };
     let rows = stmt
@@ -109,28 +111,29 @@ fn touch(c: &Connection, id: &str) -> Result<()> {
 }
 
 /// What a new version may use at once: nothing to approve when it asks for
-/// nothing, else what a person approved for the newest version that asks for
-/// the same.
-fn inherited(manifest: &Manifest, before: &[PluginVersion]) -> Option<Approval> {
+/// nothing, else what a person approved for the newest version from the same
+/// source that asks for the same.
+fn inherited(manifest: &Manifest, before: &[PluginVersion], source: &str) -> Option<Approval> {
     if manifest.hosts.is_empty() && manifest.secrets.is_empty() {
         return Some(Approval::default());
     }
     let same = before
         .iter()
+        .filter(|v| v.source.eq_ignore_ascii_case(source))
         .find(|v| v.approval.is_some() && v.manifest.asks_the_same(manifest))?;
     let approval = same.approval.clone()?;
     // A secret that it needs may have been optional.
     approval.clean(manifest).ok()
 }
 
-fn insert_version(c: &Connection, manifest: &Manifest, file: &[u8]) -> Result<()> {
+fn insert_version(c: &Connection, manifest: &Manifest, file: &[u8], source: &str) -> Result<()> {
     let id = &manifest.id;
-    let approval = inherited(manifest, &versions(c, id)?);
+    let approval = inherited(manifest, &versions(c, id)?, source);
     let approval = approval.as_ref().map(json).transpose()?;
     c.execute(
         "INSERT INTO plugin_versions
-           (plugin_id, version, digest, manifest, approval, file, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+           (plugin_id, version, digest, manifest, approval, file, created_at, source)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             id,
             manifest.version,
@@ -138,7 +141,8 @@ fn insert_version(c: &Connection, manifest: &Manifest, file: &[u8]) -> Result<()
             json(manifest)?,
             approval,
             file,
-            now()
+            now(),
+            source
         ],
     )?;
     Ok(())
@@ -175,8 +179,9 @@ impl Store {
     }
 
     /// Install a plugin, or another version of it. The same file again changes
-    /// nothing; another file for a version that is there is refused.
-    pub fn add_plugin(&self, manifest: &Manifest, file: &[u8]) -> Result<Plugin> {
+    /// nothing; another file for a version that is there is refused. `source` is
+    /// the marketplace it is from, or empty.
+    pub fn add_plugin(&self, manifest: &Manifest, file: &[u8], source: &str) -> Result<Plugin> {
         let id = &manifest.id;
         self.write(|c| {
             let there = versions(c, id)?;
@@ -194,7 +199,7 @@ impl Store {
                  ON CONFLICT (id) DO UPDATE SET updated_at = ?2",
                 params![id, now()],
             )?;
-            insert_version(c, manifest, file)
+            insert_version(c, manifest, file, source)
         })?;
         self.plugin(id)?.context("the plugin was not saved")
     }

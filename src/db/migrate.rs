@@ -44,6 +44,7 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(FOLLOW_UPS),
     Step::Sql(FOLLOW_UP_PULL),
     Step::Sql(PLUGINS),
+    Step::Sql(MARKETPLACES),
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -431,6 +432,24 @@ CREATE TABLE plugin_versions (
     created_at TEXT NOT NULL,
     PRIMARY KEY (plugin_id, version)
 );
+";
+
+/// The repositories that offer plugins, each with what was last read of it:
+/// `plugins` is its index, NULL until it was read once, and `tried_at` is when
+/// Amaru last began to read it. Every installation starts with the default one,
+/// which can be removed. `source` is the marketplace a version came from.
+const MARKETPLACES: &str = "
+CREATE TABLE marketplaces (
+    repo TEXT PRIMARY KEY COLLATE NOCASE,
+    plugins TEXT,
+    error TEXT,
+    read_at TEXT,
+    tried_at TEXT,
+    created_at TEXT NOT NULL
+);
+INSERT INTO marketplaces (repo, created_at)
+    VALUES ('amaru-oss/amaru-plugins', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
+ALTER TABLE plugin_versions ADD COLUMN source TEXT NOT NULL DEFAULT '';
 ";
 
 /// Bring the schema up to date.

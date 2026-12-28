@@ -19,7 +19,7 @@ import { cn } from '@/lib/utils'
 import { countOf, entryFilter, filterEntries, type EntryFilter } from '@/lib/wanaku'
 import { EntryDrawer } from './entry-drawer'
 import { EntrySwitch } from './entry-switch'
-import { SearchField } from './search-field'
+import { SearchField } from '@/components/app/search-field'
 
 const ICONS = { tools: Wrench, resources: FileText, prompts: MessageSquareText } as const
 

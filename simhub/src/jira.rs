@@ -27,13 +27,35 @@ pub struct JiraIssue {
     pub labels: Vec<String>,
     /// In a status of the "done" category.
     pub done: bool,
+    /// The keys of the issues it is blocked by, as issue links.
+    pub blocked_by: Vec<String>,
     pub comments: Vec<Comment>,
 }
 
 const CREATED: &str = "2026-01-01T00:00:00.000+0000";
 
-fn issue_json(issue: &JiraIssue) -> Value {
-    let category = if issue.done { "done" } else { "new" };
+/// The link to the issue `key` of `all` that blocks another one.
+fn blocked_by_json(all: &[JiraIssue], key: &str) -> Value {
+    let done = all.iter().any(|i| i.key == key && i.done);
+    json!({
+        "type": { "name": "Blocks", "inward": "is blocked by", "outward": "blocks" },
+        "inwardIssue": { "key": key, "fields": { "status": status_json(done) } },
+    })
+}
+
+fn status_json(done: bool) -> Value {
+    let (name, category) = if done {
+        ("Done", "done")
+    } else {
+        ("Open", "new")
+    };
+    json!({ "name": name, "statusCategory": { "key": category } })
+}
+
+/// `issue`, one of `all`, as Jira answers it.
+fn issue_json(all: &[JiraIssue], issue: &JiraIssue) -> Value {
+    let blockers = issue.blocked_by.iter();
+    let links: Vec<Value> = blockers.map(|key| blocked_by_json(all, key)).collect();
     let comments: Vec<Value> = issue
         .comments
         .iter()
@@ -51,8 +73,8 @@ fn issue_json(issue: &JiraIssue) -> Value {
             "assignee": null,
             "fixVersions": [],
             "created": CREATED,
-            "status": { "name": if issue.done { "Done" } else { "Open" }, "statusCategory": { "key": category } },
-            "issuelinks": [],
+            "status": status_json(issue.done),
+            "issuelinks": links,
             "comment": { "comments": comments, "total": issue.comments.len() },
         },
     })
@@ -94,7 +116,7 @@ fn issue(hub: &Hub, key: &str) -> Answer {
         .jira
         .iter()
         .find(|i| i.key.eq_ignore_ascii_case(key))
-        .map_or_else(not_found, |i| (StatusCode::OK, issue_json(i)))
+        .map_or_else(not_found, |i| (StatusCode::OK, issue_json(&state.jira, i)))
 }
 
 /// Open an issue with the next number of its project. Like Jira, ask for a type
@@ -179,7 +201,7 @@ fn search(hub: &Hub, req: &Req) -> Option<Answer> {
         .iter()
         .filter(|i| i.key.to_lowercase().starts_with(&prefix) && !i.done)
         .filter(|i| i.labels.iter().any(|l| query.labels.contains(l)))
-        .map(issue_json)
+        .map(|i| issue_json(&state.jira, i))
         .collect();
     let total = issues.len();
     Some((

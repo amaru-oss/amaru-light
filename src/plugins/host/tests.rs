@@ -12,6 +12,7 @@ fn version() -> crate::plugins::PluginVersion {
     crate::plugins::PluginVersion {
         version: String::new(),
         digest: String::new(),
+        source: String::new(),
         size: 0,
         manifest: amaru_plugin::manifest::Manifest::default(),
         approval: None,

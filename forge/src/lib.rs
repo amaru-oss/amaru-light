@@ -706,6 +706,11 @@ pub trait Forge: Send + Sync {
     async fn login(&self) -> Result<String> {
         anyhow::bail!("this forge cannot tell which account it acts as")
     }
+    /// The file `path` on the default branch of `repo`, when it has at most
+    /// `max` bytes; `None` when there is none, or the user cannot see it.
+    async fn file(&self, repo: &str, path: &str, _max: u64) -> Result<Option<Vec<u8>>> {
+        anyhow::bail!("this forge cannot read {path} of {repo}")
+    }
     /// How commits name the account `login`; `None` when there is none.
     async fn identity(&self, login: &str) -> Result<Option<Identity>> {
         anyhow::bail!("this forge cannot look up the account {login}")
