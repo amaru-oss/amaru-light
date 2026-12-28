@@ -3212,12 +3212,7 @@ async fn removing_a_blocked_worktree_publishes_a_notice() {
     settle(&scheduler).await;
 
     assert!(!worktree.exists());
-    let mut notices = Vec::new();
-    while let Ok(Some(notice)) =
-        tokio::time::timeout(Duration::from_millis(200), reader.next()).await
-    {
-        notices.push(notice);
-    }
+    let notices = told(&mut reader).await;
     assert!(
         notices.contains(&Notice::Worktrees),
         "no worktrees notice after the removal: {notices:?}"
