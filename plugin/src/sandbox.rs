@@ -7,6 +7,7 @@
 
 use crate::protocol::{Answer, Ended, Fetch, Input, Order, Said};
 use anyhow::{Context, Result, anyhow, ensure};
+use nix::sys::resource::{Resource, setrlimit};
 use std::{
     fs::File,
     io::{BufRead, BufReader, Write},
@@ -38,6 +39,10 @@ const MAX_PARTS: usize = 100;
 /// The seconds after which the process ends by itself, in case the daemon died
 /// and no longer stops it: more than loading and the longest step take.
 const LIFE: u32 = 15 * 60;
+
+/// The most memory the whole process may take. Compiling a file takes much more
+/// than running it, and depends on what is in it.
+const MAX_PROCESS: u64 = 1024 * 1024 * 1024;
 
 /// Counts what a plugin takes; one that wants too much stops.
 #[derive(Debug, Default)]
@@ -234,17 +239,20 @@ fn told(outcome: types::Outcome) -> Ended {
     }
 }
 
+fn limited_run() -> Result<()> {
+    setrlimit(Resource::RLIMIT_DATA, MAX_PROCESS, MAX_PROCESS)
+        .context("cannot limit the memory of the process")?;
+    let stdin = File::open("/dev/stdin").context("cannot read the plugin")?;
+    run(Daemon {
+        from: BufReader::new(stdin),
+        to: std::io::stdout(),
+    })
+}
+
 /// Run the plugin that the daemon gives this process on its standard input.
 pub fn main() -> ExitCode {
     nix::unistd::alarm::set(LIFE);
-    match File::open("/dev/stdin")
-        .context("cannot read the plugin")
-        .and_then(|stdin| {
-            run(Daemon {
-                from: BufReader::new(stdin),
-                to: std::io::stdout(),
-            })
-        }) {
+    match limited_run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e:#}");

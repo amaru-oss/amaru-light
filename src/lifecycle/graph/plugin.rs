@@ -16,6 +16,7 @@ use crate::{
     },
     process,
     settings::{GuardInput, ProjectSettings},
+    ticket::State,
     workflow::{
         model::{Field, PluginStep},
         plan::{Outcome, OutcomeKind},
@@ -34,12 +35,12 @@ const WROTE: &str = "PLUGIN_WROTE";
 const HELD: &str = "PLUGIN_HELD";
 /// The most text a plugin may report.
 const MAX_OUTPUTS: usize = 64 * 1024;
-/// The longest reason of a plugin that failed or needs a person.
-const MAX_REASON: usize = 2_000;
+/// The most that is kept of why a plugin failed or needs a person.
+const MAX_SAID: usize = 2_000;
 
 /// A setting with each `{{name}}` replaced by what `value` has for it. One
 /// pass: a value that has a placeholder of its own keeps it.
-fn filled(text: &str, value: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
+fn filled(text: &str, value: &dyn Fn(&str) -> String) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some((before, after)) = rest.split_once("{{") {
@@ -47,28 +48,28 @@ fn filled(text: &str, value: &dyn Fn(&str) -> Option<String>) -> Result<String, 
             break;
         };
         out.push_str(before);
-        let value = value(name).ok_or_else(|| {
-            format!("the setting reads {{{{{name}}}}}, which no step reported in this run")
-        })?;
-        out.push_str(&value);
+        out.push_str(&value(name));
         rest = next;
     }
     out.push_str(rest);
-    Ok(out)
+    out
 }
 
 /// The settings of a step as the plugin gets them, a JSON object.
 fn settings(
     fields: &[Field],
     step: &PluginStep,
-    value: &dyn Fn(&str) -> Option<String>,
+    value: &dyn Fn(&str) -> String,
 ) -> Result<String, String> {
     let mut out = Map::new();
     for field in fields {
-        let Some(text) = step.config.get(&field.name).filter(|t| !t.is_empty()) else {
+        let text = step.config.get(&field.name).map(|text| filled(text, value));
+        let Some(text) = text.filter(|text| !text.is_empty()) else {
+            if field.required {
+                return Err(format!("The setting {} has no value.", field.name));
+            }
             continue;
         };
-        let text = filled(text, value)?;
         out.insert(field.name.clone(), typed(field, &text)?);
     }
     Ok(Value::Object(out).to_string())
@@ -104,26 +105,27 @@ fn outputs(text: &str, fields: &[Field]) -> Result<Map<String, Value>, String> {
     Ok(out)
 }
 
-/// How the step ended, by what the plugin says.
-fn outcome(ended: Ended, fields: &[Field]) -> Outcome {
-    let stopped = |kind, why: &str| Outcome {
-        error: Some(process::tail(why.trim(), MAX_REASON)),
+/// How the step ended, by what the plugin says, and its own words when it did
+/// not complete. Those are for the ticket's page only: the reason of a step can
+/// become a public comment, and reach an agent.
+fn outcome(ended: Ended, fields: &[Field], named: &str) -> (Outcome, Option<String>) {
+    let (kind, what, said) = match ended {
+        Ended::Completed(text) => match outputs(&text, fields) {
+            Ok(outputs) => {
+                let done = Outcome::of(OutcomeKind::Completed);
+                return (Outcome { outputs, ..done }, None);
+            }
+            Err(why) => (OutcomeKind::Failed, "reported an invalid result", why),
+        },
+        Ended::Failed(why) => (OutcomeKind::Failed, "failed", why),
+        Ended::Blocked(why) => (OutcomeKind::Blocked, "asks for a person", why),
+    };
+    let error = format!("{named} {what}. The reason it gave is on the ticket's page.");
+    let ended = Outcome {
+        error: Some(error),
         ..Outcome::of(kind)
     };
-    match ended {
-        Ended::Completed(text) => match outputs(&text, fields) {
-            Ok(outputs) => Outcome {
-                outputs,
-                ..Outcome::of(OutcomeKind::Completed)
-            },
-            Err(why) => stopped(
-                OutcomeKind::Failed,
-                &format!("the plugin's result was not valid: {why}"),
-            ),
-        },
-        Ended::Failed(why) => stopped(OutcomeKind::Failed, &why),
-        Ended::Blocked(why) => stopped(OutcomeKind::Blocked, &why),
-    }
+    (ended, Some(process::tail(said.trim(), MAX_SAID)))
 }
 
 /// Everything a later step may read of an outcome.
@@ -132,8 +134,7 @@ fn told(outcome: &Outcome) -> String {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     });
-    let all: Vec<String> = texts.chain(outcome.error.clone()).collect();
-    all.join("\n\n")
+    texts.collect::<Vec<_>>().join("\n\n")
 }
 
 /// The version the step names. What keeps it from running is for a person.
@@ -156,22 +157,24 @@ impl Job<'_> {
         if let Some(request) = self.wrote_before(t)? {
             return Err(blocked(format!(
                 "the plugin {} was interrupted after it sent a request that may have changed \
-                 something ({request}). Look whether it did before you let the step run again.",
+                 something ({request}). Whether it arrived is not known here, and running the step \
+                 again sends it again.",
                 spec.plugin
             )));
         }
         let ran = Box::pin(self.run_plugin(t, spec, version)).await?;
+        let named = format!("the plugin {} at step {}", spec.plugin, t.node.name);
+        let (outcome, said) = outcome(ran.ended, &version.manifest.outputs, &named);
         self.event(
             "PLUGIN_RAN",
             &json!({ "node": t.node.id, "plugin": spec.plugin, "version": spec.version,
-                     "requests": ran.sent, "log": ran.log }),
+                     "requests": ran.sent, "log": ran.log, "said": said }),
         )?;
-        let outcome = outcome(ran.ended, &version.manifest.outputs);
         self.passed_on(t, spec, outcome).await
     }
 
-    /// End the step with `outcome` once the guard passed its text. A completed
-    /// one is kept when it does not: a person who lets the text through gets
+    /// End the step with `outcome` once the guard passed its outputs. They are
+    /// kept when it does not: a person who lets the text through gets
     /// this result, without a second run that sends everything again.
     async fn passed_on(
         &mut self,
@@ -182,7 +185,7 @@ impl Job<'_> {
         let what = format!("what the plugin {} reported", spec.plugin);
         let text = told(&outcome);
         let screened = Box::pin(self.screen_or_block(GuardInput::Issue, &what, &text)).await;
-        if screened.is_err() && outcome.kind == OutcomeKind::Completed {
+        if screened.is_err() {
             let kept = json!({ "node": t.node.id, "visit": t.step.visit,
                                "plugin": spec.plugin, "outputs": outcome.outputs });
             self.event(HELD, &kept)?;
@@ -236,7 +239,7 @@ impl Job<'_> {
         let approval = version.approval.as_ref().context("nobody approved it")?;
         let values = self.plugin_values(t)?;
         let config = settings(&version.manifest.config, spec, &|name| {
-            values.get(name).cloned()
+            values.get(name).cloned().unwrap_or_default()
         })
         .map_err(blocked)?;
         let input = Input {
@@ -250,6 +253,7 @@ impl Job<'_> {
             input,
             timeout: Duration::from_secs(u64::from(spec.timeout_seconds)),
             cancel: self.cancel.clone(),
+            over: &|| self.is_over(),
             before_write: &|request| {
                 let wrote = json!({ "node": t.node.id, "plugin": spec.plugin, "request": request });
                 self.event(WROTE, &wrote)
@@ -257,6 +261,19 @@ impl Job<'_> {
         };
         let mut gate = Gate::new(&Curl, version, approval, &|name| process::env_var(name));
         Box::pin(host::run(call, &mut gate)).await
+    }
+
+    /// Whether a person cancelled the ticket, as opposed to guidance that waits
+    /// for its next agent step.
+    fn is_over(&self) -> bool {
+        match self.svc.store.get(self.ticket.id) {
+            Ok(ticket) => ticket.is_none_or(|t| t.state == State::Cancelled),
+            Err(e) => {
+                // The time of the step still ends the run.
+                self.log(&format!("cannot look whether the ticket goes on: {e:#}"));
+                false
+            }
+        }
     }
 
     /// The ticket as a plugin sees it.
@@ -283,7 +300,14 @@ impl Job<'_> {
     fn plugin_values(&self, t: &Task<'_>) -> Result<HashMap<String, String>> {
         let ticket = self.plugin_ticket();
         let summary = self.ticket.summary.clone().unwrap_or_default();
-        let mut values: HashMap<String, String> = self.prior_outputs(t)?.into_iter().collect();
+        // An output that a step left out reads as an empty text.
+        let text = |(name, value)| match value {
+            Value::Null => (name, String::new()),
+            Value::String(text) => (name, text),
+            other => (name, other.to_string()),
+        };
+        let mut values: HashMap<String, String> =
+            self.prior_values(t)?.into_iter().map(text).collect();
         for (name, value) in [
             ("repo", ticket.repo),
             ("number", ticket.number),

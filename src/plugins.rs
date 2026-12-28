@@ -105,7 +105,7 @@ impl PluginVersion {
     fn stopped(&self, name: &str, is_set: &dyn Fn(&str) -> bool) -> Option<String> {
         if self.approval.is_none() {
             return Some(format!(
-                "Approve what version {} of the plugin {name} may use.",
+                "Nobody approved yet what version {} of the plugin {name} may use.",
                 self.version
             ));
         }
@@ -155,7 +155,7 @@ pub fn misused(version: &PluginVersion, step: &PluginStep) -> Vec<String> {
     for field in &manifest.config {
         let value = step.config.get(&field.name).filter(|v| !v.is_empty());
         out.extend(match value {
-            None if field.required => Some(format!("Fill in the setting {}.", field.name)),
+            None if field.required => Some(format!("The setting {} has no value.", field.name)),
             // Its value is known only when the step runs.
             Some(v) if !crate::workflow::validate::placeholders_in(v).is_empty() => None,
             Some(v) => Manifest::misfit(field, v),
@@ -163,7 +163,7 @@ pub fn misused(version: &PluginVersion, step: &PluginStep) -> Vec<String> {
         });
     }
     if step.outputs != manifest.outputs {
-        out.push("Its outputs are not the plugin's: choose the plugin again.".to_owned());
+        out.push("The outputs of the step are not the ones of the plugin.".to_owned());
     }
     out
 }

@@ -198,7 +198,7 @@ impl Manifest {
     pub fn misfit(field: &Field, value: &str) -> Option<String> {
         let fits = match field.kind {
             FieldType::Text => true,
-            FieldType::Number => value.trim().parse::<f64>().is_ok_and(f64::is_finite),
+            FieldType::Number => serde_json::from_str::<f64>(value.trim()).is_ok(),
             FieldType::Boolean => matches!(value.trim(), "true" | "false"),
             FieldType::Choice => field.options.iter().any(|o| o == value),
         };
@@ -208,7 +208,7 @@ impl Manifest {
             FieldType::Boolean => "true or false".to_owned(),
             FieldType::Choice => format!("one of {}", field.options.join(", ")),
         };
-        (!fits).then(|| format!("The setting {} must be {kind}.", field.name))
+        (!fits).then(|| format!("The setting {} is not {kind}.", field.name))
     }
 }
 

@@ -83,7 +83,7 @@ fn says_why_a_step_cannot_run_its_plugin() {
         versions: vec![version(None)],
         ..installed()
     };
-    assert!(why(Some(&open), &step, true).contains("Approve"));
+    assert!(why(Some(&open), &step, true).contains("Nobody approved"));
     step.digest = "sha256:2".into();
     assert!(why(Some(&good), &step, true).contains("not the file"));
     step.version = "2.0.0".into();
@@ -103,7 +103,7 @@ fn says_what_is_wrong_with_the_settings_of_a_step() {
     step.outputs.clear();
     let all = misused(&v, &step).join(" ");
     for part in [
-        "times must be a number",
+        "times is not a number",
         "no setting other",
         "setting text",
         "outputs",

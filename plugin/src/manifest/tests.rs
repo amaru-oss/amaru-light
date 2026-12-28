@@ -110,6 +110,14 @@ fn an_approval_goes_for_the_same_hosts_and_secrets() {
 
 #[test]
 fn a_setting_fits_its_type() {
+    let number = Field {
+        kind: FieldType::Number,
+        ..Field::default()
+    };
+    // What the plugin gets is JSON, which has none of these.
+    for text in ["+3", ".5", "5.", "05"] {
+        assert!(Manifest::misfit(&number, text).is_some(), "{text}");
+    }
     let field = |kind| Field {
         name: "x".into(),
         kind,

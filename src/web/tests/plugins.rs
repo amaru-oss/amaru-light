@@ -99,7 +99,10 @@ async fn a_workflow_is_published_once_its_plugin_can_run() {
     let check = || super::post("/api/workflows/validate", &graph);
     let (_, found) = call(&app, check()).await;
     let first = found["issues"][0]["message"].as_str().unwrap();
-    assert!(first.contains("Approve what version 1.0.0"), "{found}");
+    assert!(
+        first.contains("Nobody approved yet what version 1.0.0"),
+        "{found}"
+    );
     let approval = json!({"hosts": {"api": "https://chat.example.com"},
                           "secrets": {"TOKEN": "PATH"}});
     approve(&app, &approval).await;

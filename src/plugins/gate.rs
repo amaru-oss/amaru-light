@@ -8,7 +8,10 @@
 use super::{Approval, PluginVersion};
 use crate::mcp::{expand, redact, references};
 use amaru_plugin::protocol::{Fetch, Response};
-use amaru_support::http::{HttpClient, Request};
+use amaru_support::{
+    http::{HttpClient, Request},
+    process::TooLong,
+};
 use std::{collections::BTreeMap, time::Duration};
 
 /// How many requests one run may send.
@@ -162,10 +165,12 @@ impl<'a> Gate<'a> {
             .values()
             .filter_map(|b| b.value.clone())
             .collect();
-        let answer = answer.map_err(|e| redact(&format!("{e:#}"), &secrets))?;
-        if answer.body.len() > MAX_BODY + 1 {
-            return Err(format!("the answer is larger than {} MB", MAX_BODY >> 20));
-        }
+        let answer = answer.map_err(|e| {
+            if e.is::<TooLong>() {
+                return format!("the answer is larger than {} MB", MAX_BODY >> 20);
+            }
+            redact(&format!("{e:#}"), &secrets)
+        })?;
         let header = |(name, value): &(String, String)| (name.clone(), redact(value, &secrets));
         Ok(Response {
             status: answer.status,

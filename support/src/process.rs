@@ -163,7 +163,22 @@ pub struct Spec {
     /// Replace what is not UTF-8 on stdout instead of failing. Only for text
     /// that is read, never for a name or a value that is used.
     pub lossy: bool,
+    /// The most bytes of stdout to read. A process that prints more is killed,
+    /// and the run fails with [`TooLong`].
+    pub max_stdout: Option<u64>,
 }
+
+/// A process printed more than [`Spec::max_stdout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLong(pub u64);
+
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the output is larger than {} bytes", self.0)
+    }
+}
+
+impl std::error::Error for TooLong {}
 
 /// How a run ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,19 +383,29 @@ async fn start(command: &mut Command, program: &str) -> Result<Child> {
 
 async fn pump(
     stdout: ChildStdout,
-    lossy: bool,
+    spec: &Spec,
     on_line: &mut (dyn FnMut(&str) + Send),
 ) -> Result<()> {
-    let mut lines = BufReader::new(stdout).split(b'\n');
-    while let Some(line) = lines.next_segment().await? {
-        let line = line.strip_suffix(b"\r").unwrap_or(&line);
-        if lossy {
+    // One byte more tells a full output from one that goes on.
+    let most = spec
+        .max_stdout
+        .map_or(u64::MAX, |max| max.saturating_add(1));
+    let mut reader = BufReader::new(stdout.take(most));
+    let mut read = Vec::new();
+    while reader.read_until(b'\n', &mut read).await? > 0 {
+        let line = read.strip_suffix(b"\n").unwrap_or(&read);
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if spec.lossy {
             on_line(&String::from_utf8_lossy(line));
         } else {
             on_line(std::str::from_utf8(line)?);
         }
+        read.clear();
     }
-    Ok(())
+    match spec.max_stdout {
+        Some(max) if reader.get_ref().limit() == 0 => Err(TooLong(max).into()),
+        _ => Ok(()),
+    }
 }
 
 /// Wait until `cancel` says to stop; for ever without one.
@@ -551,7 +576,7 @@ async fn watch_child(
 ) -> Result<Exit> {
     let pace = Pace::new();
     let mut seen = |line: &str| pace.saw(on_line(line));
-    let mut pumping = Box::pin(pump(stdout, spec.lossy, &mut seen));
+    let mut pumping = Box::pin(pump(stdout, spec, &mut seen));
     let mut deadline = Box::pin(tokio::time::sleep(spec.timeout));
     let mut closed = false;
     let ended = loop {

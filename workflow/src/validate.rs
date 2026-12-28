@@ -613,6 +613,19 @@ fn unreadable(graph: &Graph, name: &str) -> Option<String> {
         .then(|| format!("{{{{{name}}}}} names no output of a step, and nothing of the ticket."))
 }
 
+/// Why the step that `name` reads may have reported nothing when `id` runs.
+fn not_yet(graph: &Graph, name: &str, id: &str) -> Option<String> {
+    let (from, _) = name.split_once('.')?;
+    if from == TICKET {
+        return graph.node(TICKET).map(|_| {
+            format!("{{{{{name}}}}} is about the ticket, and a step has the id {TICKET} too.")
+        });
+    }
+    let before = super::entry::always_before(graph);
+    let ran = before.get(id).is_some_and(|b| b.contains(from));
+    (!ran).then(|| format!("{{{{{name}}}}} reads a step that does not always run before this one."))
+}
+
 /// The settings of a plugin read only values that exist.
 fn placeholders(graph: &Graph) -> Vec<Issue> {
     let mut issues = Vec::new();
@@ -621,7 +634,8 @@ fn placeholders(graph: &Graph) -> Vec<Issue> {
             continue;
         };
         for name in p.config.values().flat_map(|text| placeholders_in(text)) {
-            issues.extend(unreadable(graph, name).map(|why| Issue::node(&node.id, why)));
+            let why = unreadable(graph, name).or_else(|| not_yet(graph, name, &node.id));
+            issues.extend(why.map(|why| Issue::node(&node.id, why)));
         }
     }
     issues

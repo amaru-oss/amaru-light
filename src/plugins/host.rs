@@ -10,7 +10,11 @@ use amaru_plugin::{
 };
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout},
@@ -19,6 +23,8 @@ use tokio::{
 
 /// How long loading a plugin may take, before the time of its step starts.
 const LOADING: Duration = Duration::from_secs(60);
+/// How often a run that was told to stop looks whether its ticket is over.
+const LOOK: Duration = Duration::from_millis(500);
 /// The longest line the process may send: a request with a full body, escaped.
 const MAX_LINE: u64 = 8 * 1024 * 1024;
 /// How many log lines of a run are kept, and how long each may be.
@@ -76,7 +82,11 @@ pub struct Call<'a> {
     pub file: &'a [u8],
     pub input: Input,
     pub timeout: Duration,
+    /// Stops the run, but not after a request that may have changed something:
+    /// then only `over` does.
     pub cancel: Option<Cancel>,
+    /// Whether nothing of the ticket goes on.
+    pub over: &'a (dyn Fn() -> bool + Sync),
     /// Called before the first request that may change something is sent.
     pub before_write: &'a (dyn Fn(&Sent) -> Result<()> + Sync),
 }
@@ -165,7 +175,6 @@ struct Record {
     sent: Vec<Sent>,
     /// How many requests the plugin asked for, also those not in `sent`.
     requests: usize,
-    wrote: bool,
 }
 
 impl Record {
@@ -203,16 +212,32 @@ impl Record {
 /// wrong in the plugin is a failure it [`Ran`] into.
 pub async fn run(call: Call<'_>, gate: &mut Gate<'_>) -> Result<Ran> {
     let mut record = Record::default();
+    let wrote = AtomicBool::new(false);
     let ended = {
         tokio::select! {
-            ended = Box::pin(talk(&call, gate, &mut record)) => ended?,
-            () = process::cancelled(call.cancel.clone()) => bail!("the ticket was told to stop"),
+            ended = Box::pin(talk(&call, gate, &mut record, &wrote)) => ended?,
+            () = stopped(&call, &wrote) => bail!("the ticket was told to stop"),
         }
     };
     Ok(record.ran(ended))
 }
 
-async fn talk(call: &Call<'_>, gate: &mut Gate<'_>, record: &mut Record) -> Result<Ended> {
+/// Wait until the run has to stop. One that sent something is left to end by
+/// itself, when only the ticket's next step waits for it: stopped halfway, a
+/// person would have to find out what it did.
+async fn stopped(call: &Call<'_>, wrote: &AtomicBool) {
+    process::cancelled(call.cancel.clone()).await;
+    while wrote.load(Ordering::Relaxed) && !(call.over)() {
+        tokio::time::sleep(LOOK).await;
+    }
+}
+
+async fn talk(
+    call: &Call<'_>,
+    gate: &mut Gate<'_>,
+    record: &mut Record,
+    wrote: &AtomicBool,
+) -> Result<Ended> {
     let mut process = Process::start(call.program).await?;
     if let Err(why) = Box::pin(process.load(call.file, Some(call.input.clone()))).await {
         return Ok(Ended::Failed(format!("the plugin cannot run: {why}")));
@@ -222,7 +247,8 @@ async fn talk(call: &Call<'_>, gate: &mut Gate<'_>, record: &mut Record) -> Resu
             match process.hear().await {
                 Said::Log(line) => record.log(&line),
                 Said::Fetch(fetch) => {
-                    let answer = Box::pin(answer(call, gate, record, &fetch)).await?;
+                    let answer =
+                        Box::pin(answer(call, gate, (&mut *record, wrote), &fetch)).await?;
                     // A process that is gone says so in the next round.
                     let _ = process.tell(&answer).await;
                 }
@@ -247,7 +273,7 @@ async fn talk(call: &Call<'_>, gate: &mut Gate<'_>, record: &mut Record) -> Resu
 async fn answer(
     call: &Call<'_>,
     gate: &mut Gate<'_>,
-    record: &mut Record,
+    (record, wrote): (&mut Record, &AtomicBool),
     fetch: &Fetch,
 ) -> Result<Answer> {
     let number = record.requests;
@@ -256,9 +282,9 @@ async fn answer(
     let answer = match gate.check(fetch) {
         Err(why) => Err(why),
         Ok(request) => {
-            if !only_reads(fetch) && !record.wrote {
+            if !only_reads(fetch) && !wrote.load(Ordering::Relaxed) {
                 (call.before_write)(&Sent::new(fetch))?;
-                record.wrote = true;
+                wrote.store(true, Ordering::Relaxed);
             }
             gate.send(&request).await
         }

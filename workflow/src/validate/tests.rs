@@ -812,6 +812,52 @@ fn a_plugin_step_reads_only_what_exists() {
 }
 
 #[test]
+fn a_plugin_step_reads_only_steps_that_ran_before_it() {
+    let refused = |g: &Graph, why: &str| with_plugins(g, &[]).iter().any(|m| m.contains(why));
+    let late = "does not always run before";
+    assert!(refused(&plugin(&json!({"text": "{{tell.message}}"})), late));
+    let mut g = plugin(&json!({"text": "{{plan.risk}}"}));
+    assert!(!refused(&g, late));
+    g.start = "tell".into();
+    assert!(refused(&g, late));
+    let g = plugin(&json!({"text": "{{ticket.title}}"}));
+    assert!(!refused(&g, "has the id ticket"));
+    let named = serde_json::to_string(&g)
+        .unwrap()
+        .replace("\"plan\"", "\"ticket\"");
+    assert!(refused(
+        &serde_json::from_str(&named).unwrap(),
+        "has the id ticket"
+    ));
+}
+
+#[test]
+fn a_plugin_step_reads_the_branches_that_met_before_it() {
+    let agent = |id: &str| {
+        json!({"id": id, "name": id, "kind": "agent",
+        "contract": {"objective": "x"}, "outputs": [{"name": "o"}]})
+    };
+    let tell = |id: &str, reads: &str| {
+        json!({"id": id, "name": id, "kind": "plugin", "plugin": "p",
+        "version": "1.0.0", "digest": "sha256:0", "config": {"text": reads}})
+    };
+    let node = |id: &str, kind: &str| json!({"id": id, "name": id, "kind": kind});
+    let run = |after: &str, inside: &str| {
+        let g = graph(json!({
+            "start": "split",
+            "nodes": [node("split", "fork"), agent("a"), tell("b", inside), node("meet", "join"),
+                      tell("after", after), end("done")],
+            "edges": [edge("split", "a"), edge("split", "b"), edge("a", "meet"),
+                      edge("b", "meet"), edge("meet", "after"), edge("after", "done")]
+        }));
+        let all = with_plugins(&g, &[]);
+        all.iter().any(|m| m.contains("does not always run before"))
+    };
+    assert!(!run("{{a.o}}", "x"));
+    assert!(run("x", "{{a.o}}"), "the other branch");
+}
+
+#[test]
 fn a_plugin_step_has_a_time_limit() {
     let mut g = plugin(&json!({}));
     let NodeKind::Plugin(p) = &mut g.nodes[1].kind else {
