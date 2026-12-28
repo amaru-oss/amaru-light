@@ -8,7 +8,6 @@ import type {
   Contract,
   HumanNode,
   ImplementContract,
-  PluginNode,
   SystemAction,
   SystemNode,
   WorkflowEdge,
@@ -18,6 +17,7 @@ import { EDGE_LABEL, KIND_LABEL, SYSTEM_LABEL, withAction, withContract } from '
 import { Drawer, Problems } from './drawer'
 import { FieldList } from './field-list'
 import { ChoiceField, LinesField, NumberField, Row, TextField } from './form-bits'
+import { PluginFields } from './plugin-fields'
 import { KIND_ICON } from './step-node'
 
 const SYSTEM_ACTIONS = Object.keys(SYSTEM_LABEL) as SystemAction[]
@@ -239,43 +239,6 @@ function HumanFields({ node, onChange, readOnly }: Props<HumanNode>) {
           disabled={readOnly}
         />
       ) : null}
-    </>
-  )
-}
-
-/** The settings a plugin step has: which ones there are is the plugin's to say. */
-function PluginFields({ node, onChange, readOnly }: Props<PluginNode>) {
-  const config = node.config ?? {}
-  return (
-    <>
-      <p className="text-body-sm text-muted-foreground">
-        {node.plugin} {node.version}
-      </p>
-      {Object.entries(config).map(([name, value]) => (
-        <TextField
-          key={name}
-          label={name}
-          multiline
-          value={value}
-          onChange={(text) => onChange({ ...node, config: { ...config, [name]: text } })}
-          disabled={readOnly}
-        />
-      ))}
-      <NumberField
-        label="Seconds it may take"
-        min={1}
-        value={node.timeout_seconds ?? 60}
-        onChange={(seconds) => onChange({ ...node, timeout_seconds: seconds ?? 60 })}
-        disabled={readOnly}
-      />
-      <NumberField
-        label="Visits"
-        optional
-        min={1}
-        value={node.max_visits}
-        onChange={(max_visits) => onChange({ ...node, max_visits })}
-        disabled={readOnly}
-      />
     </>
   )
 }

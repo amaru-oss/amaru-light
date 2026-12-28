@@ -3,6 +3,7 @@ import type { QueryKey } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { pollAll, refresher, type Notice } from './notices'
 import { configKeys } from './config-queries'
+import { pluginKeys } from './plugin-queries'
 import { eventsQuery, keys } from './queries'
 import { wfKeys } from './workflow-queries'
 
@@ -129,6 +130,15 @@ it('follows the lists, the open step, the jobs and the commands', async () => {
   expect(await after({ kind: 'sign_in', account: 'a1' })).toEqual(['login'])
   expect(await after({ kind: 'install', runtime: 'codex' })).toEqual(['install'])
   expect(await after({ kind: 'config', what: 'workflows' })).toEqual(['workflow'])
+})
+
+it('loads the plugins, and what can be done with them, when they change', async () => {
+  show('plugins', pluginKeys.plugins)
+  show('marketplaces', pluginKeys.marketplaces)
+  show('workflow', wfKeys.workflow('a'))
+  const all = ['marketplaces', 'plugins', 'workflow']
+  expect(await after({ kind: 'config', what: 'plugins' })).toEqual(all)
+  expect(await after({ kind: 'config', what: 'secrets' })).toEqual(['plugins'])
 })
 
 it('loads the notifications the bell and the open panel show', async () => {
