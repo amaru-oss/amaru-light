@@ -1,6 +1,6 @@
 //! What is served.
 
-use super::{Api, auth, projects, resources, roles, secrets, workflows};
+use super::{Api, accounts, auth, drivers, projects, resources, roles, secrets, workflows};
 use crate::domain::Phase;
 use amaru_contracts::types::{RuntimeHealth, RuntimeHealthStatus};
 use axum::{
@@ -47,6 +47,7 @@ pub fn all() -> Vec<Operation> {
     let mut all = access();
     all.extend(records());
     all.extend(agent_records());
+    all.extend(sign_in_records());
     all.extend(workflow_records());
     all.extend(workflow_versions());
     all
@@ -105,6 +106,26 @@ fn agent_records() -> Vec<Operation> {
         signed_in("getRole", ROLE, get(roles::get)),
         signed_in("updateRole", ROLE, put(roles::update)),
         signed_in("deleteRole", ROLE, delete(roles::delete)),
+    ]
+}
+
+/// The agent CLIs, and the accounts that sign in to them.
+fn sign_in_records() -> Vec<Operation> {
+    const DRIVERS: &str = "/agent-drivers";
+    const DRIVER: &str = "/agent-drivers/{driverId}";
+    const ACCOUNTS: &str = "/accounts";
+    const ACCOUNT: &str = "/accounts/{accountId}";
+    vec![
+        signed_in("listAgentDrivers", DRIVERS, get(drivers::list)),
+        signed_in("createAgentDriver", DRIVERS, post(drivers::create)),
+        signed_in("getAgentDriver", DRIVER, get(drivers::get)),
+        signed_in("updateAgentDriver", DRIVER, put(drivers::update)),
+        signed_in("deleteAgentDriver", DRIVER, delete(drivers::delete)),
+        signed_in("listAccounts", ACCOUNTS, get(accounts::list)),
+        signed_in("createAccount", ACCOUNTS, post(accounts::create)),
+        signed_in("getAccount", ACCOUNT, get(accounts::get)),
+        signed_in("updateAccount", ACCOUNT, put(accounts::update)),
+        signed_in("deleteAccount", ACCOUNT, delete(accounts::delete)),
     ]
 }
 

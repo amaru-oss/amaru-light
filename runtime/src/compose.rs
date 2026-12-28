@@ -2,6 +2,7 @@
 
 use crate::{
     adapters::{
+        commands::has_command,
         log::{self, Level},
         signals::StopSignals,
     },
@@ -130,6 +131,9 @@ fn api_of(
         workflows: Arc::new(database.clone()),
         resources: Arc::new(database.clone()),
         roles: Arc::new(database.clone()),
+        drivers: Arc::new(database.clone()),
+        accounts: Arc::new(database.clone()),
+        has_command: Arc::new(has_command),
         names: settings.names.clone(),
         tries: Tries::default(),
         changes: Changes::default(),

@@ -9,9 +9,8 @@ getRuntimeInfo getDiagnostics getSetup completeSetup
 checkProjectAccess
 
 # R1, agents: #527
-listAgentDrivers createAgentDriver getAgentDriver updateAgentDriver deleteAgentDriver
 installAgentDriver uninstallAgentDriver
-listAccounts createAccount getAccount updateAccount deleteAccount signInAccount signOutAccount
+signInAccount signOutAccount
 getOperation sendOperationInput cancelOperation
 listProfiles createProfile getProfile updateProfile deleteProfile
 

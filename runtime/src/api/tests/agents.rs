@@ -5,13 +5,13 @@ use super::*;
 const RESOURCES: &str = "/v1/resources";
 const ROLES: &str = "/v1/roles";
 
-fn delete_at(path: &str, revision: i64) -> Request {
+pub fn delete_at(path: &str, revision: i64) -> Request {
     let path = format!("{path}?expectedRevision={revision}");
     request(&Method::DELETE, &path, "")
 }
 
 /// The answer to a request that is done.
-async fn done(router: &Router, id: &str, request: Request) -> Value {
+pub async fn done(router: &Router, id: &str, request: Request) -> Value {
     let (status, _, answer) = ask(router, id, request).await;
     assert!(status.is_success(), "{answer}");
     answer

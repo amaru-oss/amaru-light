@@ -89,6 +89,19 @@ impl IntoResponse for Failure {
     }
 }
 
+/// Where in a request it names another record.
+fn place(named: Named) -> String {
+    match named {
+        Named::Project => "/projectId".to_owned(),
+        Named::Copied => "/copyFrom".to_owned(),
+        Named::Source => "/source".to_owned(),
+        Named::Resource(at) => format!("/resourceIds/{at}"),
+        Named::Driver => "/driverId".to_owned(),
+        Named::OnlyProject(at) => format!("/projectIds/{at}"),
+        Named::Row(row) => format!("/items/{row}/workflowId"),
+    }
+}
+
 fn refused(refusal: Refusal) -> Response {
     match refusal {
         Refusal::NotFound => error(ErrorCode::NotFound, "there is no such record", json!({})),
@@ -99,14 +112,7 @@ fn refused(refusal: Refusal) -> Response {
         ),
         Refusal::Conflict(why) => error(ErrorCode::Conflict, why, json!({})),
         Refusal::Unfit(named, why) => {
-            let at = match named {
-                Named::Project => "/projectId".to_owned(),
-                Named::Copied => "/copyFrom".to_owned(),
-                Named::Source => "/source".to_owned(),
-                Named::Resource(at) => format!("/resourceIds/{at}"),
-                Named::Row(row) => format!("/items/{row}/workflowId"),
-            };
-            invalid(why, &format!("condition@{at}")).into_response()
+            invalid(why, &format!("condition@{}", place(named))).into_response()
         }
         Refusal::Changed { current } => error(
             ErrorCode::Conflict,

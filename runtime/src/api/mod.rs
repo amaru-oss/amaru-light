@@ -5,9 +5,11 @@
 //! schema, `Page` and `Revision` against the limits of the contract. Before that
 //! `gate` found out who sent it.
 
+mod accounts;
 mod answer;
 mod auth;
 mod changes;
+mod drivers;
 mod gate;
 mod operations;
 mod projects;
@@ -18,7 +20,9 @@ mod secrets;
 mod settings;
 mod workflows;
 
-use crate::domain::{Health, KeepsSecrets, Operators, Projects, Resources, Roles, Workflows};
+use crate::domain::{
+    Accounts, AgentDrivers, Health, KeepsSecrets, Operators, Projects, Resources, Roles, Workflows,
+};
 use amaru_contracts::Schemas;
 use axum::{
     Router,
@@ -42,6 +46,9 @@ pub type HealthSource = Arc<dyn Fn() -> Health + Send + Sync>;
 /// Gets the errors that a caller is not told: the operation, and what happened.
 pub type Reporter = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
+/// Whether a command is there to start.
+pub type HasCommand = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// What the operations need.
 pub struct Api {
     pub schemas: Schemas,
@@ -53,6 +60,9 @@ pub struct Api {
     pub workflows: Arc<dyn Workflows>,
     pub resources: Arc<dyn Resources>,
     pub roles: Arc<dyn Roles>,
+    pub drivers: Arc<dyn AgentDrivers>,
+    pub accounts: Arc<dyn Accounts>,
+    pub has_command: HasCommand,
     /// The names that Runtime is reached by, besides `localhost` and addresses.
     pub names: Vec<String>,
     pub tries: Tries,

@@ -24,6 +24,10 @@ pub enum Named {
     Row(usize),
     /// Where the content of a resource comes from.
     Source,
+    /// The agent driver that an account signs in to.
+    Driver,
+    /// This one of the projects that an account is for.
+    OnlyProject(usize),
     /// This one of the resources of a role.
     Resource(usize),
 }

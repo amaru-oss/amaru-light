@@ -1,7 +1,10 @@
-use super::{resources::IN_USE, roles::BUILT_IN};
+use super::{drivers::HAS_ACCOUNTS, resources::IN_USE, roles::BUILT_IN};
 use crate::{
-    domain::{Command, Named, NewResource, Refusal, ResourceEdit, Resources, RoleText, Roles},
-    store::{Database, database::tests::Place},
+    domain::{
+        Accounts, AgentDrivers, Command, DriverSettings, Named, NewAccount, NewResource, Projects,
+        Refusal, ResourceEdit, Resources, RoleText, Roles,
+    },
+    store::{Database, database::tests::Place, projects},
 };
 
 fn command(operation: &'static str, key: &str) -> Command {
@@ -131,12 +134,110 @@ async fn a_role_and_a_resource_agree(db: &Database) {
     }
 }
 
+async fn driver(db: &Database, name: &str) -> String {
+    let settings = DriverSettings {
+        kind: "codex",
+        json: "{}",
+    };
+    let command = command("createAgentDriver", name);
+    let made = AgentDrivers::create(db, command, name, settings, &|made| Ok(made.id)).await;
+    made.unwrap()
+}
+
+async fn account(
+    db: &Database,
+    key: &str,
+    driver: &str,
+    projects: &[String],
+) -> Result<String, Refusal> {
+    let new = NewAccount {
+        driver,
+        name: key,
+        method: "browser",
+        projects,
+    };
+    Accounts::create(db, command("createAccount", key), new, &|made| Ok(made.id)).await
+}
+
+/// Of an account that takes a driver and the deletion of it, one is refused.
+async fn an_account_and_a_driver_agree(db: &Database) {
+    for round in 1..=10 {
+        let name = &format!("driver-{round}");
+        let id = &driver(db, name).await;
+        let (made, deleted) =
+            tokio::join!(account(db, name, id, &[]), AgentDrivers::delete(db, id, 1));
+        match made {
+            Ok(_) => assert!(is_conflict(&deleted, HAS_ACCOUNTS), "{deleted:?}"),
+            Err(refusal) => {
+                assert!(
+                    matches!(refusal, Refusal::Unfit(Named::Driver, _)),
+                    "{refusal:?}"
+                );
+                deleted.unwrap();
+            }
+        }
+    }
+}
+
+/// Of an account that is only for a project and the deletion of it, one is
+/// refused: no account is left without its last project.
+async fn an_account_and_a_project_agree(db: &Database) {
+    let driver = &driver(db, "limited").await;
+    for round in 1..=10 {
+        let name = &format!("me/limited-{round}");
+        let command = command("createProject", name);
+        let project = Projects::create(db, command, name, "{}", &|made| Ok(made.id)).await;
+        let only = &[project.unwrap()];
+        let (made, deleted) = tokio::join!(
+            account(db, name, driver, only),
+            Projects::delete(db, &only[0], 1)
+        );
+        match made {
+            Ok(id) => {
+                let why = projects::HAS_ACCOUNTS;
+                assert!(is_conflict(&deleted, why), "{deleted:?}");
+                assert_eq!(Accounts::get(db, &id).await.unwrap().projects, only);
+            }
+            Err(refusal) => {
+                let refused = matches!(refusal, Refusal::Unfit(Named::OnlyProject(0), _));
+                assert!(refused, "{refusal:?}");
+                deleted.unwrap();
+            }
+        }
+    }
+}
+
+/// Without its projects, an account would look like one for any project.
+async fn an_account_is_read_with_its_projects(db: &Database) {
+    let driver = &driver(db, "read").await;
+    let command = command("createProject", "me/read");
+    let project = Projects::create(db, command, "me/read", "{}", &|made| Ok(made.id)).await;
+    let only = &[project.unwrap()];
+    for round in 1..=50 {
+        let made = account(db, &format!("read {round}"), driver, only).await;
+        let id = &made.unwrap();
+        let (one, all, deleted) = tokio::join!(
+            Accounts::get(db, id),
+            Accounts::list(db, None, 200),
+            Accounts::delete(db, id, 1)
+        );
+        deleted.unwrap();
+        let all = all.unwrap();
+        for found in one.iter().chain(all.iter().filter(|one| one.id == *id)) {
+            assert_eq!(found.projects, only, "round {round}");
+        }
+    }
+}
+
 async fn keeps_agents(place: Place) {
     let db = Box::pin(place.open(&[])).await.unwrap();
     a_resource_changes_at_its_revision(&db).await;
     a_built_in_role_changes_and_stays(&db).await;
     a_role_keeps_its_resources(&db).await;
     a_role_and_a_resource_agree(&db).await;
+    an_account_and_a_driver_agree(&db).await;
+    an_account_and_a_project_agree(&db).await;
+    an_account_is_read_with_its_projects(&db).await;
     db.close().await;
 }
 
