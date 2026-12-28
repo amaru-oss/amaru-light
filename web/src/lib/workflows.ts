@@ -135,6 +135,7 @@ export const KIND_LABEL: Record<NodeKind, string> = {
   agent: 'Agent step',
   human: 'Human step',
   system: 'System step',
+  plugin: 'Plugin step',
   condition: 'Condition',
   fork: 'Parallel split',
   join: 'Join',
@@ -211,6 +212,7 @@ export function edgeKinds(kind: NodeKind): EdgeOn[] {
     case 'agent':
       return ['completed', 'failed', 'blocked', 'needs_input', 'handover']
     case 'system':
+    case 'plugin':
       return ['completed', 'failed', 'blocked']
     case 'human':
       return ['completed', 'failed']
@@ -397,7 +399,11 @@ export function freshId(base: string, taken: Iterable<string>): string {
 }
 
 /** A new node of a kind, with what it needs filled in. */
-export function newNode(kind: NodeKind, id: string, position = { x: 0, y: 0 }): WorkflowNode {
+export function newNode(
+  kind: Exclude<NodeKind, 'plugin'>,
+  id: string,
+  position = { x: 0, y: 0 },
+): WorkflowNode {
   const base = { id, name: KIND_LABEL[kind], description: '', position }
   switch (kind) {
     case 'agent':
@@ -498,7 +504,7 @@ export function quickIssues(graph: Graph): Issue[] {
     if (n.kind === 'fork' && completed < 2)
       node(n.id, 'A parallel split starts two branches or more.')
     if (n.kind === 'condition' && completed === 0) node(n.id, 'A condition needs its branches.')
-    if (['agent', 'human', 'system', 'join'].includes(n.kind) && completed !== 1) {
+    if (['agent', 'human', 'system', 'plugin', 'join'].includes(n.kind) && completed !== 1) {
       node(n.id, 'Connect the step to the one that comes after it.')
     }
   }
@@ -540,7 +546,8 @@ export function conditionPaths(graph: Pick<Graph, 'nodes'>): string[] {
   for (const n of graph.nodes) {
     if (['condition', 'fork', 'join', 'terminal'].includes(n.kind)) continue
     paths.push(`${n.id}.outcome`)
-    if (n.kind === 'agent') paths.push(...(n.outputs ?? []).map((f) => `${n.id}.${f.name}`))
+    if (n.kind === 'agent' || n.kind === 'plugin')
+      paths.push(...(n.outputs ?? []).map((f) => `${n.id}.${f.name}`))
     if (n.kind === 'human') {
       if (n.request === 'input') paths.push(...(n.fields ?? []).map((f) => `${n.id}.${f.name}`))
       else paths.push(`${n.id}.approved`)

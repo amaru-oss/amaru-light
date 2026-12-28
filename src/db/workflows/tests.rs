@@ -3,7 +3,7 @@ use crate::{
     ticket::{Goal, Origin},
     workflow::{
         plan::{self, OutcomeKind},
-        validate::validate,
+        validate::{Known, validate},
     },
 };
 use serde_json::json;
@@ -310,7 +310,7 @@ fn running(store: &Store) -> (i64, Run) {
         .unwrap()
         .unwrap();
     let graph = builtin::default_graph();
-    assert!(validate(&graph, &|_| true).is_empty());
+    assert!(validate(&graph, &Known::agents(&|_| true)).is_empty());
     let run = store
         .start_run(
             ticket.id,

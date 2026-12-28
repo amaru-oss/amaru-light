@@ -434,3 +434,15 @@ it('tells what each reviewer said and what was posted', () => {
   expect(held).toMatchObject({ tone: 'bad' })
   expect(held.text).toContain('holds the value of GH_TOKEN')
 })
+
+it('shows what a plugin logged and sent', () => {
+  const requests = [
+    { method: 'POST', host: 'slack', path: '/api/chat', status: 200 },
+    { method: 'GET', host: 'slack', path: '/x', status: null, error: 'no answer' },
+  ]
+  const ran = { plugin: 'say', version: '1.0.0', log: ['hello'], requests }
+  expect(describe(event('PLUGIN_RAN', ran))).toMatchObject({
+    text: 'Ran the plugin say 1.0.0',
+    detail: 'hello\nPOST slack/api/chat: 200\nGET slack/x: no answer',
+  })
+})

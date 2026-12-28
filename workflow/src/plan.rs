@@ -577,7 +577,7 @@ impl Work<'_> {
             return;
         }
         match &node.kind {
-            NodeKind::Agent(_) | NodeKind::System(_) => {
+            NodeKind::Agent(_) | NodeKind::System(_) | NodeKind::Plugin(_) => {
                 self.push(id, (visit, 1), StepStatus::Pending, None);
             }
             NodeKind::Human(_) => self.push(id, (visit, 1), StepStatus::Waiting, None),

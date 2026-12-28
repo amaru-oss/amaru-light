@@ -308,10 +308,6 @@ async fn end_group(child: &mut Child) {
     group.signal(Signal::SIGKILL);
 }
 
-/// Start the process. A script that was just written can still be open for
-/// writing in a child forked meanwhile by another thread (until that child
-/// execs), and `exec` then fails with "Text file busy"; that passes, so it is
-/// retried a few times.
 async fn spawn(spec: &Spec) -> Result<Child> {
     let mut command = Command::new(&spec.program);
     command
@@ -327,6 +323,37 @@ async fn spawn(spec: &Spec) -> Result<Child> {
     for name in &spec.without {
         command.env_remove(name);
     }
+    start(&mut command, &spec.program).await
+}
+
+/// The variable a system may need to find the libraries of a program.
+const LIBRARIES: &str = "LD_LIBRARY_PATH";
+
+/// Start a process that is not trusted with anything: it gets none of the
+/// daemon's environment and no secret. The caller talks to it over its stdin
+/// and stdout; it is killed when the child is dropped.
+pub async fn spawn_bare(program: &str, args: &[&str]) -> Result<Child> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
+    if let Some(path) = std::env::var_os(LIBRARIES) {
+        command.env(LIBRARIES, path);
+    }
+    start(&mut command, program).await
+}
+
+/// Start the process. A script that was just written can still be open for
+/// writing in a child forked meanwhile by another thread (until that child
+/// execs), and `exec` then fails with "Text file busy"; that passes, so it is
+/// retried a few times.
+async fn start(command: &mut Command, program: &str) -> Result<Child> {
     let mut attempt = 0;
     loop {
         match command.spawn() {
@@ -334,7 +361,7 @@ async fn spawn(spec: &Spec) -> Result<Child> {
                 attempt += 1;
                 tokio::time::sleep(Duration::from_millis(20 * attempt)).await;
             }
-            other => return other.with_context(|| format!("cannot start {}", spec.program)),
+            other => return other.with_context(|| format!("cannot start {program}")),
         }
     }
 }
@@ -356,7 +383,8 @@ async fn pump(
     Ok(())
 }
 
-async fn cancelled(cancel: Option<Cancel>) {
+/// Wait until `cancel` says to stop; for ever without one.
+pub async fn cancelled(cancel: Option<Cancel>) {
     let Some(mut cancel) = cancel else {
         return std::future::pending().await;
     };
@@ -689,6 +717,13 @@ mod tests {
         assert!(output.unwrap().success());
         let has = |name| lines.iter().any(|l| l.starts_with(name));
         assert_eq!(["PATH=", "OWN=", "KEPT="].map(has), [false, false, true]);
+    }
+
+    #[tokio::test]
+    async fn a_bare_process_gets_no_environment() {
+        let child = spawn_bare("/bin/sh", &["-c", "echo \"[$HOME$AMARU_CONFIG]\"; pwd"]).await;
+        let output = child.unwrap().wait_with_output().await.unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "[]\n/\n");
     }
 
     #[tokio::test]

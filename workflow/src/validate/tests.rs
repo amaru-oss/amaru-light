@@ -18,7 +18,7 @@ fn edge(from: &str, to: &str) -> Value {
 }
 
 fn messages(g: &Graph) -> Vec<String> {
-    validate(g, &|key| key == "claude")
+    validate(g, &Known::agents(&|key| key == "claude"))
         .into_iter()
         .map(|i| i.message)
         .collect()
@@ -755,4 +755,74 @@ fn a_workflow_for_failed_builds_has_no_issue_to_analyze() {
         &line(&[labelled]),
         "Only a report build step has labels"
     ));
+}
+
+fn plugin(config: &Value) -> Graph {
+    let plan = json!({"id": "plan", "name": "plan", "kind": "agent",
+                      "contract": {"objective": "Plan it"}, "outputs": [{"name": "risk"}]});
+    let tell = json!({"id": "tell", "name": "tell", "kind": "plugin", "plugin": "slack-message",
+                      "version": "1.0.0", "digest": "sha256:0", "config": config,
+                      "outputs": [{"name": "message"}]});
+    let sent = json!({"id": "sent", "name": "sent", "kind": "condition"});
+    let mut found = edge("sent", "done");
+    found["when"] = json!({"test": {"path": "tell.message", "op": "exists"}});
+    let mut otherwise = edge("sent", "gone");
+    otherwise["id"] = json!("otherwise");
+    graph(json!({
+        "start": "plan",
+        "nodes": [plan, tell, sent, end("done"), end("gone")],
+        "edges": [edge("plan", "tell"), edge("tell", "sent"), found, otherwise]
+    }))
+}
+
+fn with_plugins(g: &Graph, problems: &[&str]) -> Vec<String> {
+    let plugin = |_: &PluginStep| problems.iter().map(|&p| p.to_owned()).collect();
+    let known = Known {
+        plugin: &plugin,
+        ..Known::agents(&|_| true)
+    };
+    validate(g, &known).into_iter().map(|i| i.message).collect()
+}
+
+#[test]
+fn a_plugin_step_reads_and_reports_outputs() {
+    let g = plugin(&json!({"text": "{{ticket.title}}: {{plan.risk}} risk"}));
+    assert_eq!(with_plugins(&g, &[]), Vec::<String>::new());
+    assert_eq!(
+        with_plugins(&g, &["It is turned off."]),
+        ["It is turned off."]
+    );
+    // Without the plugins of a daemon there are none.
+    assert!(has(&g, "No plugin slack-message."));
+}
+
+#[test]
+fn a_plugin_step_reads_only_what_exists() {
+    for name in [
+        "plan.nothing",
+        "nobody.risk",
+        "ticket.secret",
+        "plan.outcome",
+        "sent.outcome",
+    ] {
+        let g = plugin(&json!({"text": format!("{{{{{name}}}}}")}));
+        let all = with_plugins(&g, &[]);
+        assert!(all.iter().any(|m| m.contains(name)), "{name}: {all:?}");
+    }
+}
+
+#[test]
+fn a_plugin_step_has_a_time_limit() {
+    let mut g = plugin(&json!({}));
+    let NodeKind::Plugin(p) = &mut g.nodes[1].kind else {
+        unreachable!("the second step is the plugin");
+    };
+    p.timeout_seconds = 0;
+    p.max_visits = Some(0);
+    let all = with_plugins(&g, &[]);
+    assert!(
+        all.iter().any(|m| m.contains("1 to 600 seconds")),
+        "{all:?}"
+    );
+    assert!(all.iter().any(|m| m.contains("one visit")), "{all:?}");
 }

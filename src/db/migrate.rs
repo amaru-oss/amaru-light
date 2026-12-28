@@ -43,6 +43,7 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(BACKPORT),
     Step::Sql(FOLLOW_UPS),
     Step::Sql(FOLLOW_UP_PULL),
+    Step::Sql(PLUGINS),
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -410,6 +411,27 @@ const BACKPORT: &str = "ALTER TABLE projects ADD COLUMN backport TEXT;";
 /// The pull request the ticket worked on when a note was kept. NULL for the notes
 /// of older builds, which did not say.
 const FOLLOW_UP_PULL: &str = "ALTER TABLE follow_ups ADD COLUMN pr_number INTEGER;";
+
+/// Installed plugins and their versions, each with its file. `approval` is NULL
+/// until a person approved what the version asks for.
+const PLUGINS: &str = "
+CREATE TABLE plugins (
+    id TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE plugin_versions (
+    plugin_id TEXT NOT NULL REFERENCES plugins (id),
+    version TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    manifest TEXT NOT NULL,
+    approval TEXT,
+    file BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (plugin_id, version)
+);
+";
 
 /// Bring the schema up to date.
 pub fn migrate(conn: &Connection) -> Result<()> {

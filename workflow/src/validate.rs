@@ -2,8 +2,8 @@
 //! stops a version from being published.
 
 use super::model::{
-    AgentStep, BACKPORT_ACTIONS, EdgeOn, Field, FieldType, Graph, Node, NodeKind, REVIEW_ACTIONS,
-    SystemAction, SystemStep, says_nothing,
+    AgentStep, BACKPORT_ACTIONS, EdgeOn, Field, FieldType, Graph, Node, NodeKind, PluginStep,
+    REVIEW_ACTIONS, SystemAction, SystemStep, says_nothing,
 };
 use cel::common::ast::{EntryExpr, Expr, IdedEntryExpr, IdedExpr, LiteralValue};
 use serde::{Deserialize, Serialize};
@@ -57,21 +57,46 @@ pub fn is_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Every problem of the graph; empty when it can run. `agent_known` tells
-/// whether an agent key names a runtime or a profile.
-pub fn validate(graph: &Graph, agent_known: &dyn Fn(&str) -> bool) -> Vec<Issue> {
+/// What the steps of a graph may name.
+#[derive(Clone, Copy)]
+pub struct Known<'a> {
+    /// Whether an agent key names a runtime or a profile.
+    pub agent: &'a dyn Fn(&str) -> bool,
+    /// What keeps the plugin of a step from running it.
+    pub plugin: &'a dyn Fn(&PluginStep) -> Vec<String>,
+}
+
+impl<'a> Known<'a> {
+    /// Agents, and no plugins.
+    pub const fn agents(agent: &'a dyn Fn(&str) -> bool) -> Self {
+        Self {
+            agent,
+            plugin: &|p| vec![format!("No plugin {}.", p.plugin)],
+        }
+    }
+}
+
+impl std::fmt::Debug for Known<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Known").finish_non_exhaustive()
+    }
+}
+
+/// Every problem of the graph; empty when it can run.
+pub fn validate(graph: &Graph, known: &Known<'_>) -> Vec<Issue> {
     let mut issues = structure(graph);
     if !issues.is_empty() {
         return issues;
     }
     for node in &graph.nodes {
-        issues.extend(node_fields(node, agent_known));
+        issues.extend(node_fields(node, known));
         issues.extend(node_edges(graph, node));
     }
     issues.extend(reachability(graph));
     issues.extend(cycles(graph));
     issues.extend(forks(graph));
     issues.extend(conditions(graph));
+    issues.extend(placeholders(graph));
     issues.extend(reviews(graph));
     issues.extend(backports(graph));
     issues.extend(builds(graph));
@@ -126,7 +151,7 @@ fn edge_ends(graph: &Graph) -> Vec<Issue> {
     issues
 }
 
-fn node_fields(node: &Node, agent_known: &dyn Fn(&str) -> bool) -> Vec<Issue> {
+fn node_fields(node: &Node, known: &Known<'_>) -> Vec<Issue> {
     let mut messages = Vec::new();
     if node.name.trim().is_empty() {
         messages.push("Name the step.".to_owned());
@@ -135,14 +160,15 @@ fn node_fields(node: &Node, agent_known: &dyn Fn(&str) -> bool) -> Vec<Issue> {
         messages.push("The description is too long.".to_owned());
     }
     match &node.kind {
-        NodeKind::Agent(a) => messages.extend(agent_fields(a, agent_known)),
+        NodeKind::Agent(a) => messages.extend(agent_fields(a, known.agent)),
         NodeKind::Human(h) => {
             if h.prompt.trim().is_empty() {
                 messages.push("Say what the person is asked.".to_owned());
             }
             messages.extend(fields(&h.fields, "field"));
         }
-        NodeKind::System(s) => messages.extend(system_fields(s, agent_known)),
+        NodeKind::System(s) => messages.extend(system_fields(s, known.agent)),
+        NodeKind::Plugin(p) => messages.extend(plugin_fields(p, known)),
         _ => {}
     }
     messages
@@ -173,6 +199,24 @@ fn system_fields(s: &SystemStep, agent_known: &dyn Fn(&str) -> bool) -> Vec<Stri
     out
 }
 
+fn plugin_fields(p: &PluginStep, known: &Known<'_>) -> Vec<String> {
+    if p.plugin.is_empty() {
+        return vec!["Choose the plugin.".to_owned()];
+    }
+    let mut out = (known.plugin)(p);
+    if !(1..=PluginStep::MAX_SECONDS).contains(&p.timeout_seconds) {
+        out.push(format!(
+            "Allow the plugin 1 to {} seconds.",
+            PluginStep::MAX_SECONDS
+        ));
+    }
+    if p.max_visits == Some(0) {
+        out.push("Allow at least one visit.".to_owned());
+    }
+    out.extend(fields(&p.outputs, "output"));
+    out
+}
+
 fn agent_fields(a: &AgentStep, agent_known: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut out = Vec::new();
     if a.contract.objective.trim().is_empty() {
@@ -191,7 +235,8 @@ fn agent_fields(a: &AgentStep, agent_known: &dyn Fn(&str) -> bool) -> Vec<String
     out
 }
 
-fn fields(list: &[Field], what: &str) -> Vec<String> {
+/// What is wrong with a list of fields; `what` names one of them.
+pub fn fields(list: &[Field], what: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for f in list {
@@ -221,7 +266,9 @@ fn node_edges(graph: &Graph, node: &Node) -> Vec<Issue> {
             EdgeOn::NeedsInput,
             EdgeOn::Handover,
         ],
-        NodeKind::System(_) => &[EdgeOn::Completed, EdgeOn::Failed, EdgeOn::Blocked],
+        NodeKind::System(_) | NodeKind::Plugin(_) => {
+            &[EdgeOn::Completed, EdgeOn::Failed, EdgeOn::Blocked]
+        }
         NodeKind::Human(_) => &[EdgeOn::Completed, EdgeOn::Failed],
         _ => &[EdgeOn::Completed],
     };
@@ -244,7 +291,11 @@ fn kind_edges(graph: &Graph, node: &Node, all: usize, completed: usize) -> Vec<I
         NodeKind::Join(_) if graph.incoming(&node.id).count() < 2 => {
             Some("A join waits for two branches or more.")
         }
-        NodeKind::Join(_) | NodeKind::Agent(_) | NodeKind::System(_) | NodeKind::Human(_)
+        NodeKind::Join(_)
+        | NodeKind::Agent(_)
+        | NodeKind::System(_)
+        | NodeKind::Plugin(_)
+        | NodeKind::Human(_)
             if completed != 1 =>
         {
             Some("Connect the step to the one that comes after it.")
@@ -529,10 +580,51 @@ fn readable(node: &Node) -> Vec<String> {
             out.push("approved".into());
             out.extend(h.fields.iter().map(|f| f.name.clone()));
         }
+        NodeKind::Plugin(p) => out.extend(p.outputs.iter().map(|f| f.name.clone())),
         NodeKind::System(s) => out.extend(s.action.outputs().iter().map(|&o| o.to_owned())),
         _ => {}
     }
     out
+}
+
+/// The name a plugin's settings read the ticket by, next to the ids of the steps.
+pub const TICKET: &str = "ticket";
+/// What a plugin's settings may read of the ticket.
+pub const TICKET_FIELDS: &[&str] = &["repo", "number", "title", "url", "pull_request", "summary"];
+
+/// The names in the `{{name}}` placeholders of a text, in order.
+pub fn placeholders_in(text: &str) -> Vec<&str> {
+    text.split("{{")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("}}"))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Why a plugin's setting cannot be filled in from `name`.
+fn unreadable(graph: &Graph, name: &str) -> Option<String> {
+    let known = name.split_once('.').is_some_and(|(from, field)| {
+        (from == TICKET && TICKET_FIELDS.contains(&field))
+            || graph.node(from).is_some_and(|n| {
+                n.kind.has_outputs() && field != "outcome" && readable(n).iter().any(|r| r == field)
+            })
+    });
+    (!known)
+        .then(|| format!("{{{{{name}}}}} names no output of a step, and nothing of the ticket."))
+}
+
+/// The settings of a plugin read only values that exist.
+fn placeholders(graph: &Graph) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    for node in &graph.nodes {
+        let NodeKind::Plugin(p) = &node.kind else {
+            continue;
+        };
+        for name in p.config.values().flat_map(|text| placeholders_in(text)) {
+            issues.extend(unreadable(graph, name).map(|why| Issue::node(&node.id, why)));
+        }
+    }
+    issues
 }
 
 /// Whether an edge has a condition (predicate or CEL).

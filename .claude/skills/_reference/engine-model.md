@@ -35,7 +35,7 @@ touch a run.
 ## Nodes and outcomes
 
 Node kinds (`NodeKind`): `agent`, `human`, `system`, `condition`, `fork`,
-`join`, `terminal`. `condition`, `fork`, `join` and `terminal` are instant:
+`join`, `terminal`, `plugin`. `condition`, `fork`, `join` and `terminal` are instant:
 the planner settles them without a worker or a person.
 
 Every step ends with an `OutcomeKind`: `completed`, `needs_input`, `blocked`,
@@ -45,6 +45,11 @@ a condition over earlier outputs: either a `when` predicate
 (`workflow/src/predicate.rs`), data and never code, or a `cel` expression (a
 CEL string, evaluated, not arbitrary code); the one edge without `when` or
 `cel` is the default.
+
+A `plugin` step runs a WebAssembly file that a person installed, in a process of
+its own (`src/lifecycle/graph/plugin.rs`, `src/plugins/`). It names the version and
+the digest of the file, and copies the outputs that version declares, so a run
+never changes under it. It never touches the pull request.
 
 System actions (`SystemAction`): `implement`, `analyze`, `run_checks`, `self_review`,
 `publish`, `await_review`, `address_review`, `post_analysis`, `review`, `post_review`,

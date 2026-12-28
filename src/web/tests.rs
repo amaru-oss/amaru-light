@@ -1855,6 +1855,7 @@ async fn resolves_a_tickets_from_source_reference() {
 
 mod mcp;
 mod notifications;
+mod plugins;
 mod wanaku;
 
 #[tokio::test]

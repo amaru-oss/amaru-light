@@ -11,16 +11,17 @@ use crate::{
     actions::{self, Claimed},
     db::RunQuery,
     lifecycle::{self, Services},
+    plugins, process,
     scheduler::Place,
     settings::ProjectSettings,
     workflow::{
         builtin::default_graph,
-        model::Graph,
+        model::{Graph, PluginStep},
         records::{
             Intervention, InterventionKind, Item, Mapping, Run, StepRun, Version, Workflow,
             WorkflowSpec,
         },
-        validate::{Issue, validate},
+        validate::{Issue, Known, validate},
     },
 };
 use axum::{
@@ -68,15 +69,36 @@ fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::CONFLICT, message.into())
 }
 
-/// What keeps `graph` from running, with the agents the daemon knows.
+/// What keeps the plugin of a step from running it.
+fn plugin_issues(svc: &Services, step: &PluginStep) -> anyhow::Result<Vec<String>> {
+    let plugin = svc.store.plugin(&step.plugin)?;
+    let is_set = |name: &str| process::env_var(name).is_some();
+    Ok(match plugins::usable(plugin.as_ref(), step, &is_set) {
+        Ok(version) => plugins::misused(version, step),
+        Err(why) => vec![why],
+    })
+}
+
+/// What keeps `graph` from running, with the agents and plugins the daemon knows.
 fn issues(svc: &Services, graph: &Graph) -> anyhow::Result<Vec<Issue>> {
     let failed = std::cell::RefCell::new(None);
-    let found = validate(graph, &|agent| {
+    let agent = |agent: &str| {
         svc.knows_agent(agent).unwrap_or_else(|e| {
             failed.borrow_mut().get_or_insert(e);
             true
         })
-    });
+    };
+    let plugin = |step: &PluginStep| {
+        plugin_issues(svc, step).unwrap_or_else(|e| {
+            failed.borrow_mut().get_or_insert(e);
+            Vec::new()
+        })
+    };
+    let known = Known {
+        agent: &agent,
+        plugin: &plugin,
+    };
+    let found = validate(graph, &known);
     failed.into_inner().map_or(Ok(found), Err)
 }
 

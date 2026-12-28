@@ -82,6 +82,16 @@ export function outcome(exit: unknown): string {
   return !text || text === 'None' ? 'no result reported' : text.toLowerCase()
 }
 
+/** The log lines and requests of a plugin, one per line. */
+function pluginRun(p: Record<string, unknown>): string {
+  const sent = Array.isArray(p.requests) ? (p.requests as Record<string, unknown>[]) : []
+  const log = Array.isArray(p.log) ? p.log.map(str) : []
+  const requests = sent.map(
+    (r) => `${str(r.method)} ${str(r.host)}${str(r.path)}: ${str(r.status) || str(r.error)}`,
+  )
+  return [...log, ...requests].join('\n')
+}
+
 const VERDICT: Record<string, string> = {
   approve: 'approved',
   request_changes: 'asked for changes',
@@ -429,6 +439,18 @@ export function describe(e: TicketEvent): EventView {
     case 'CONTEXT_SKIPPED':
       return v('quiet', `Left ${str(p.what)} out of the agent's context`, {
         detail: str(p.error) || undefined,
+      })
+    case 'PLUGIN_WROTE':
+      return v('quiet', `The plugin ${str(p.plugin)} sends a request that may change something`)
+    case 'PLUGIN_HELD':
+      return v(
+        'guard',
+        `Kept what the plugin ${str(p.plugin)} reported, until a person lets it through`,
+      )
+    case 'PLUGIN_RAN':
+      return v('tool', `Ran the plugin ${str(p.plugin)} ${str(p.version)}`, {
+        detail: pluginRun(p) || undefined,
+        code: true,
       })
     case 'GUARD_PASSED': {
       const what = str(p.what) || str(p.input) || 'text'

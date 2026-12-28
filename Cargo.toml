@@ -14,6 +14,8 @@ amaru-support = { path = "support" }
 amaru-agent-cli = { path = "agent-cli" }
 # The workflow graphs, shared with amaru-runtime.
 amaru-workflow = { path = "workflow" }
+# What a plugin file declares, and the process that runs one.
+amaru-plugin = { path = "plugin" }
 # The prompt guard's classifier, loaded in the daemon instead of spawned for
 # each check. How ONNX Runtime is linked is chosen by this crate's features.
 amaru-guard = { path = "guard", default-features = false }
@@ -53,6 +55,8 @@ load-dynamic = ["amaru-guard/load-dynamic"]
 [dev-dependencies]
 # The guard's stand-in model, for tests that run the in-process guard.
 amaru-guard = { path = "guard", default-features = false, features = ["stand-in"] }
+# The small plugin of the tests.
+amaru-plugin = { path = "plugin", features = ["stand-in"] }
 simhub = { path = "simhub" }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
@@ -61,7 +65,7 @@ tower = { version = "0.5", features = ["util"] }
 workspace = true
 
 [workspace]
-members = [".", "agent-cli", "bot", "forge", "guard", "runtime", "simhub", "support", "workflow"]
+members = [".", "agent-cli", "bot", "forge", "guard", "plugin", "runtime", "simhub", "support", "workflow"]
 
 # Lint levels copied from the workspace lints of wanaku-ai/wanaku (156f7697).
 # `from_iter_instead_of_collect` is left out: Rust 1.98 removed it.

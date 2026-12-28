@@ -9,6 +9,7 @@ needs-review:
           - agent-cli/**
           - forge/**
           - guard/**
+          - plugin/**
           - runtime/**
           - src/**
           - workflow/**
@@ -22,6 +23,7 @@ needs-review:adversarial:
           - agent-cli/**
           - forge/**
           - guard/**
+          - plugin/**
           - runtime/**
           - src/**
           - workflow/**

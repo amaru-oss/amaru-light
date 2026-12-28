@@ -97,6 +97,7 @@ pub enum Config {
     /// Roles, resources, profiles and the agents chosen for work.
     Agents,
     Mcp,
+    Plugins,
     Workflows,
     Secrets,
     /// The policy, the setup, a usage limit, or the settings as a whole after a

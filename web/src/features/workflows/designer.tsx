@@ -40,7 +40,9 @@ import { NodeDrawer } from './node-drawer'
 import { KIND_ICON } from './step-node'
 import { WorkflowCanvas, styleEdges } from './workflow-canvas'
 
-const PALETTE: NodeKind[] = ['agent', 'human', 'system', 'condition', 'fork', 'join', 'terminal']
+/** The steps to add. A plugin step comes with a workflow made through the API. */
+type Added = Exclude<NodeKind, 'plugin'>
+const PALETTE: Added[] = ['agent', 'human', 'system', 'condition', 'fork', 'join', 'terminal']
 
 /** The graph without positions: what the checks read. */
 function checkedJson(graph: Graph): string {
@@ -64,7 +66,7 @@ function useIssues(graph: Graph): Issue[] {
     : quickIssues(graph)
 }
 
-function Palette({ onAdd }: { onAdd: (kind: NodeKind) => void }) {
+function Palette({ onAdd }: { onAdd: (kind: Added) => void }) {
   return (
     <div
       className="flex flex-col gap-1 rounded-lg border border-border bg-card p-1.5 shadow-sm"
@@ -207,7 +209,7 @@ function Editor({ version, readOnly, selected, onSelect, onDirty, renderActions 
     setEdgeId(edge.id)
   }
 
-  const add = (kind: NodeKind) => {
+  const add = (kind: Added) => {
     const rect = box.current?.getBoundingClientRect()
     const at = screenToFlowPosition({
       x: (rect?.left ?? 0) + (rect?.width ?? 0) / 2 - 112,

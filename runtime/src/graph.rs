@@ -9,7 +9,7 @@ use amaru_contracts::signature;
 use amaru_workflow::{
     builtin,
     model::{Graph, Item},
-    validate::{Issue, validate},
+    validate::{Issue, Known, validate},
 };
 use ring::digest::{SHA256, digest as hash};
 use serde_json::{Map, Value, json};
@@ -153,7 +153,7 @@ pub fn issues(document: Value, there: &BTreeSet<String>) -> Result<Vec<Issue>, R
         let id = agent.strip_prefix(PROFILE);
         id.is_some_and(|id| there.contains(id))
     };
-    issues.extend(validate(&graph, &is_there));
+    issues.extend(validate(&graph, &Known::agents(&is_there)));
     for issue in &mut issues {
         if let Some((end, _)) = issue.message.char_indices().nth(MAX_MESSAGE) {
             issue.message.truncate(end);

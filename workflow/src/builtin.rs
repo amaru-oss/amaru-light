@@ -415,7 +415,10 @@ fn backport_place(id: &str) -> Position {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{model::Item, validate::validate};
+    use crate::{
+        model::Item,
+        validate::{Known, validate},
+    };
 
     #[test]
     fn each_workflow_runs_on_its_items() {
@@ -434,7 +437,10 @@ mod tests {
 
     #[test]
     fn the_default_workflow_is_valid() {
-        assert_eq!(validate(&default_graph(), &|_| true), vec![]);
+        assert_eq!(
+            validate(&default_graph(), &Known::agents(&|_| true)),
+            vec![]
+        );
     }
 
     /// The builds that know the implement step but not its contract can read
@@ -454,7 +460,10 @@ mod tests {
 
     #[test]
     fn the_analysis_workflow_is_valid() {
-        assert_eq!(validate(&analysis_graph(), &|_| true), vec![]);
+        assert_eq!(
+            validate(&analysis_graph(), &Known::agents(&|_| true)),
+            vec![]
+        );
         assert!(analysis_graph().only_analyzes());
         assert!(!default_graph().only_analyzes());
         assert!(!adopt_graph().only_analyzes());
@@ -462,7 +471,7 @@ mod tests {
 
     #[test]
     fn the_review_workflow_is_valid() {
-        assert_eq!(validate(&review_graph(), &|_| true), vec![]);
+        assert_eq!(validate(&review_graph(), &Known::agents(&|_| true)), vec![]);
         assert!(!review_graph().only_analyzes());
         assert!(review_graph().only_reviews());
         assert!(!default_graph().only_reviews());
@@ -471,13 +480,13 @@ mod tests {
     #[test]
     fn the_backport_workflow_is_valid() {
         let graph = backport_graph();
-        assert_eq!(validate(&graph, &|_| true), vec![]);
+        assert_eq!(validate(&graph, &Known::agents(&|_| true)), vec![]);
         assert!(graph.backports() && !graph.only_reviews() && !graph.only_analyzes());
         assert!(!default_graph().backports());
     }
 
     #[test]
     fn the_adopt_workflow_is_valid() {
-        assert_eq!(validate(&adopt_graph(), &|_| true), vec![]);
+        assert_eq!(validate(&adopt_graph(), &Known::agents(&|_| true)), vec![]);
     }
 }

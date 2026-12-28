@@ -23,6 +23,8 @@ pub struct Request {
     pub timeout: Duration,
     /// How long connecting may take, when that is less than `timeout`.
     pub connect_timeout: Option<Duration>,
+    /// The most bytes the body of the answer may have; a longer one is an error.
+    pub max_body: Option<u64>,
 }
 
 impl fmt::Debug for Request {
@@ -43,6 +45,7 @@ impl Request {
             body: None,
             timeout,
             connect_timeout: None,
+            max_body: None,
         }
     }
 
@@ -142,9 +145,14 @@ fn config(request: &Request) -> String {
         "dump-header = \"/dev/stderr\"".to_owned(),
         // A proxy's answer to CONNECT is not the server's.
         "suppress-connect-headers".to_owned(),
+        // Whatever the user's own curl configuration says.
+        "no-location".to_owned(),
     ];
     if let Some(connect) = request.connect_timeout {
         lines.push(format!("connect-timeout = {}", connect.as_secs_f64()));
+    }
+    if let Some(max) = request.max_body {
+        lines.push(format!("max-filesize = {max}"));
     }
     for (name, value) in &request.headers {
         lines.push(format!("header = {}", quoted(&format!("{name}: {value}"))));
@@ -173,21 +181,33 @@ fn failure(output: &process::Output) -> String {
     }
 }
 
+fn spec(request: &Request) -> Spec {
+    Spec {
+        program: "curl".into(),
+        args: ["--config", "-"].map(str::to_owned).to_vec(),
+        cwd: std::env::temp_dir(),
+        stdin: Some(config(request)),
+        timeout: request.timeout,
+        ..Spec::default()
+    }
+}
+
 #[async_trait]
 impl HttpClient for Curl {
     async fn send(&self, request: &Request) -> Result<Response> {
-        let spec = Spec {
-            program: "curl".into(),
-            args: ["--config", "-"].map(str::to_owned).to_vec(),
-            cwd: std::env::temp_dir(),
-            stdin: Some(config(request)),
-            timeout: request.timeout,
-            ..Spec::default()
-        };
+        let spec = spec(request);
         let mut body = String::new();
+        // An older curl does not stop at `max-filesize` when the server does not
+        // say the size first.
+        let max = request
+            .max_body
+            .and_then(|m| usize::try_from(m).ok())
+            .unwrap_or(usize::MAX);
         let output = process::run(&spec, None, &mut |line| {
-            body.push_str(line);
-            body.push('\n');
+            if body.len() <= max {
+                body.push_str(line);
+                body.push('\n');
+            }
         })
         .await?;
         if output.exit == Exit::TimedOut {

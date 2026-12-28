@@ -185,6 +185,12 @@ fn main() -> ExitCode {
     if started_as_guard() {
         return amaru_guard::cli::main();
     }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == amaru_plugin::sandbox::ARGUMENT)
+    {
+        return amaru_plugin::sandbox::main();
+    }
     // As process 1 in a container, stay behind as its init.
     if let Some(code) = amaru_light::init::supervise() {
         return code;

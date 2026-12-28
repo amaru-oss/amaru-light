@@ -454,7 +454,7 @@ impl Default for DaemonSettings {
 pub enum GuardInput {
     /// The issue title, body and comments, and the issues it references; for
     /// Jira, the description and comments; for a failed build of the base
-    /// branch, the logs of its failed jobs.
+    /// branch, the logs of its failed jobs. Also what a plugin step reports.
     Issue,
     /// Each review, review comment and failed CI check of the pull request,
     /// the title of a pull request that was adopted, and the message of a

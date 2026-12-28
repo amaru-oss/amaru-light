@@ -1,0 +1,30 @@
+[package]
+name = "amaru-plugin"
+version = "0.2.0-dev"
+edition = "2024"
+description = "The plugins of Amaru Light: what a plugin file declares, and the process that runs one"
+license = "Apache-2.0"
+
+[dependencies]
+# The type of a plugin's settings and outputs.
+amaru-workflow = { path = "../workflow" }
+anyhow = "1"
+nix = { version = "0.32.0", features = ["signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+# Runs the WebAssembly component of a plugin. No WASI: a plugin has no files,
+# clock, environment or sockets.
+wasmtime = { version = "52", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
+# Writes the plugin of the tests.
+wat = { version = "1", optional = true }
+
+[features]
+# A small plugin for the tests of this crate and of the daemon.
+stand-in = ["dep:wat"]
+
+[dev-dependencies]
+amaru-plugin = { path = ".", features = ["stand-in"] }
+
+[lints]
+workspace = true
