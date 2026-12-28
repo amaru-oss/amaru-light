@@ -399,6 +399,19 @@ it('describes how a ticket on several dependencies follows them', () => {
   expect(describe(event('INTEGRATION_REBUILT', { tip: 'abcdef123', parents: [1, 2] })).text).toBe(
     'Rebuilt the integration branch on #1 and #2 at abcdef1',
   )
+  const merged = describe(
+    event('PARENTS_MERGED', { parents: [1, 2], files: ['a.txt', 'b.txt'], by: 'agent' }),
+  )
+  expect(merged.text).toBe('Merged the conflicting dependencies #1 and #2: the agent resolved them')
+  expect(merged.detail).toBe('`a.txt`, `b.txt`')
+  const remembered = describe(event('PARENTS_MERGED', { parents: [1, 2], files: [], by: 'memory' }))
+  expect(remembered.text).toBe(
+    'Merged the conflicting dependencies #1 and #2: Git remembered the resolution',
+  )
+  expect(remembered.detail).toBeUndefined()
+  const failed = describe(event('MERGE_TURN_FAILED', { reason: 'no result' }))
+  expect(failed.text).toBe('The agent could not merge the conflicting dependencies')
+  expect(failed.detail).toBe('no result')
   expect(describe(event('PARENT_MERGED', { merged: [1], left: [2] })).text).toBe(
     '#1 merged; still builds on #2',
   )
