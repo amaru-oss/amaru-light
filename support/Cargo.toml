@@ -1,6 +1,6 @@
 [package]
 name = "amaru-support"
-version = "0.2.0-dev"
+version = "0.2.0"
 edition = "2024"
 description = "What the crates of Amaru Light share: child processes, commands that an operator follows, HTTP, the log and locks"
 license = "Apache-2.0"
