@@ -587,7 +587,9 @@ pub async fn poll_review(svc: &Services, mut ticket: Ticket) -> Result<Ticket> {
     {
         republish_stacked(svc, &mut ticket)?;
     } else {
-        retry_retarget(svc, &mut ticket).await?;
+        // Boxed like the other sub-futures: it can drop the integration branch
+        // and the merge worktree of the ticket's parents.
+        Box::pin(retry_retarget(svc, &mut ticket)).await?;
         // Boxed to keep `poll_review`'s own future small: it holds the grown
         // `PullRequest` across this await, like the other review sub-futures.
         return Box::pin(handle_feedback(svc, project, ticket, &pr)).await;
