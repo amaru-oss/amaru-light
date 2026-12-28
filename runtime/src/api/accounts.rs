@@ -97,7 +97,12 @@ pub async fn delete(
     Revision(expected): Revision,
 ) -> Result<StatusCode, Failure> {
     api.operations.mark(&id).await?;
-    api.accounts.delete(&id, expected).await?;
+    let deleted = api.accounts.delete(&id, expected).await;
+    // The account stays. Another refusal can mean that it is gone.
+    if let Err(Refusal::Conflict(_) | Refusal::Changed { .. }) = &deleted {
+        api.operations.unmark(&id).await?;
+    }
+    deleted?;
     api.operations.forget(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -88,7 +88,8 @@ impl Folders {
         Ok(marked)
     }
 
-    async fn unmark(&self, account: &str) -> Result<()> {
+    /// Say that `account` stays.
+    pub async fn unmark(&self, account: &str) -> Result<()> {
         let mark = self.mark_of(account);
         gone(&mark, fs::remove_file(&mark).await)
     }

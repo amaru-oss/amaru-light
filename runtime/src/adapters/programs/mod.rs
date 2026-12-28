@@ -358,6 +358,10 @@ impl Operations for Programs {
         Box::pin(async move { self.accounts.mark(account).await.map_err(broken) })
     }
 
+    fn unmark<'a>(&'a self, account: &'a str) -> Answer<'a, ()> {
+        Box::pin(async move { self.accounts.unmark(account).await.map_err(broken) })
+    }
+
     fn forget<'a>(&'a self, account: &'a str) -> Answer<'a, ()> {
         Box::pin(async move { self.accounts.forget(account).await.map_err(broken) })
     }

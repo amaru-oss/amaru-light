@@ -157,6 +157,8 @@ pub trait Operations: Send + Sync {
     /// Say that an account is about to be deleted. If Runtime ends before
     /// `forget`, the next start does that.
     fn mark<'a>(&'a self, account: &'a str) -> Answer<'a, ()>;
+    /// Say that an account stays after all.
+    fn unmark<'a>(&'a self, account: &'a str) -> Answer<'a, ()>;
     /// Delete what an agent CLI keeps for an account, which is deleted.
     fn forget<'a>(&'a self, account: &'a str) -> Answer<'a, ()>;
 }

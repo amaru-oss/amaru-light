@@ -254,6 +254,10 @@ async fn only_what_was_to_be_deleted_goes() {
     // At a wrong revision.
     let refused = ask(router, "deleteAccount", delete_at(account, 9)).await;
     assert!(refused.0.is_client_error());
+    // A mark that stays would delete the folder at a start with another database.
+    assert_eq!(fs::read_dir(accounts).unwrap().count(), 2);
+    // As after a kill between the mark and the deletion.
+    fs::write(auth.parent().unwrap().with_extension("deleted"), "").unwrap();
     let folders = Folders::new(accounts.to_owned());
     let problems = folders.forget_marked(&started.database).await.unwrap();
     assert_eq!(problems, Vec::<String>::new());
