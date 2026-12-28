@@ -63,7 +63,7 @@ pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, Refusal>> + Send 
 
 /// Keeps who may act for the operator.
 pub trait Operators: Send + Sync {
-    /// Use up the sign-in code; `None` when it is not the right one.
+    /// Use up the sign-in code, and record it; `None` when it is not the right one.
     fn sign_in<'a>(&'a self, code: &'a str) -> Answer<'a, Option<New<Session>>>;
     /// The session with this cookie, when it has not ended.
     fn session<'a>(&'a self, cookie: &'a str) -> Answer<'a, Option<Session>>;

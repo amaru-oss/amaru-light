@@ -90,10 +90,16 @@ fn refused(refusal: Refusal) -> Response {
         Refusal::Failed(cause) => {
             let message = "Amaru Runtime failed to do this; its log says why";
             let mut answer = error(ErrorCode::Internal, message, json!({}));
-            answer.extensions_mut().insert(Cause(cause.to_string()));
+            answer.extensions_mut().insert(Cause(whole(&*cause)));
             answer
         }
     }
+}
+
+/// An error with the errors that caused it.
+fn whole(error: &(dyn std::error::Error + 'static)) -> String {
+    let all = std::iter::successors(Some(error), |e| e.source());
+    all.map(ToString::to_string).collect::<Vec<_>>().join(": ")
 }
 
 fn error(code: ErrorCode, message: &str, details: Value) -> Response {

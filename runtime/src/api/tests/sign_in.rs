@@ -97,6 +97,34 @@ async fn a_browser_needs_its_csrf_token_to_sign_out() {
     assert_eq!(gone.0, StatusCode::UNAUTHORIZED);
 }
 
+/// As of a proxy that asks for a password itself.
+#[tokio::test]
+async fn another_kind_of_authorization_does_not_hide_the_session() {
+    let fixture = Fixture::new();
+    let started = fixture.real().await;
+    let (cookie, _, _) = signed_in(&started).await;
+    let basic = ("Authorization", "Basic YTpi");
+    for (headers, expected) in [
+        (vec![basic, ("Cookie", &*cookie)], StatusCode::OK),
+        (vec![basic], StatusCode::UNAUTHORIZED),
+    ] {
+        let get = with(request(&Method::GET, SESSION, ""), &headers);
+        assert_eq!(ask(&started.bare, "getSession", get).await.0, expected);
+    }
+}
+
+/// The reason is in the log, which the answer points to.
+#[tokio::test]
+async fn a_code_that_cannot_be_read_is_explained() {
+    let fixture = Fixture::new();
+    let started = fixture.real().await;
+    std::fs::create_dir(started.folder.path().join("sign-in-code")).unwrap();
+    let (status, _, _) = ask(&started.bare, "signIn", sign_in("A")).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let reports = started.reports.lock().unwrap().join("\n");
+    assert!(reports.contains("directory"), "{reports}");
+}
+
 #[tokio::test]
 async fn the_cookie_is_secure_behind_https() {
     let fixture = Fixture::new();
@@ -127,10 +155,11 @@ async fn a_token_works_until_it_is_revoked() {
     let value = new["value"].as_str().unwrap();
     let script = As::Script(value.to_owned());
 
-    // A token needs no CSRF token.
     let more = json!({ "name": "more", "expiresAt": "2100-01-01T00:00:00Z" }).to_string();
-    let more = script.sends(request(&Method::POST, TOKENS, &more));
-    let more = ask(&router, "createOperatorToken", more).await;
+    let more = || request(&Method::POST, TOKENS, &more);
+    let made = ask(&router, "createOperatorToken", script.sends(more())).await;
+    assert_eq!(made.0, StatusCode::FORBIDDEN, "a token made a token");
+    let more = ask(&router, "createOperatorToken", more()).await;
     assert_eq!(more.0, StatusCode::CREATED);
     assert_eq!(more.2["token"]["expiresAt"], "2100-01-01T00:00:00.000Z");
     let list = || script.sends(request(&Method::GET, TOKENS, ""));
@@ -263,7 +292,8 @@ async fn a_change_is_recorded_with_its_caller() {
     send(router, request(&Method::GET, TOKENS, "")).await;
     send(router, request(&Method::DELETE, SESSION, "")).await;
 
-    let records = started.access.records().await;
+    // The first is the sign-in of the fixture.
+    let records = started.access.records().await.split_off(1);
     let script = format!("token:{}", token.of.id);
     let expected = [
         ("operator", "signIn", SESSION, 201),

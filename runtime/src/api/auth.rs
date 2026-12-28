@@ -5,7 +5,7 @@ use super::{
     gate::{self, COOKIE},
     request::invalid,
 };
-use crate::domain::{Caller, New, Record, Refusal, Session, Token};
+use crate::domain::{Caller, New, Refusal, Session, Token};
 use amaru_contracts::types::{
     BrowserSession, RuntimeCreateOperatorToken, RuntimeNewOperatorToken, RuntimeOperatorToken,
     RuntimeOperatorTokenList, RuntimeSignIn, Timestamp,
@@ -79,19 +79,13 @@ pub async fn sign_in(
     body: Body<RuntimeSignIn>,
 ) -> Result<impl IntoResponse, Failure> {
     api.tries.begin(Instant::now())?;
-    let New { value, of } = api
-        .operators
-        .sign_in(&body.value.code)
-        .await?
-        .ok_or(Failure::Unauthorized)?;
+    // A task of its own: a caller that hangs up does not use up the code
+    // without a session.
+    let operators = Arc::clone(&api.operators);
+    let done = tokio::spawn(async move { operators.sign_in(&body.value.code).await }).await;
+    let new = done.map_err(|e| Refusal::Failed(Box::new(e)))??;
+    let New { value, of } = new.ok_or(Failure::Unauthorized)?;
     api.tries.forget();
-    let record = Record {
-        caller: Caller::Session(of.clone()).name(),
-        operation: "signIn",
-        path: "/v1/auth/session".to_owned(),
-        status: StatusCode::CREATED.as_u16(),
-    };
-    gate::keep(&api, record).await;
     let life = (of.until - Utc::now()).num_seconds();
     Ok((
         StatusCode::CREATED,
@@ -147,10 +141,17 @@ pub async fn list_tokens(
     }))
 }
 
+/// Only a browser makes one. A script could make a token that outlives its own,
+/// also after someone revoked it.
 pub async fn create_token(
     State(api): State<Arc<Api>>,
+    Extension(caller): Extension<Caller>,
     body: Body<RuntimeCreateOperatorToken>,
 ) -> Result<(StatusCode, Json<RuntimeNewOperatorToken>), Failure> {
+    if let Caller::Token(_) = caller {
+        let message = "a token cannot make tokens: sign in to make one";
+        return Err(Failure::Forbidden(message.into()));
+    }
     let until = body.value.expires_at.map(|at| at.parse::<DateTime<Utc>>());
     let until = until
         .transpose()

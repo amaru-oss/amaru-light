@@ -14,9 +14,11 @@ async fn set(database: &Database, change: &str) {
 async fn keeps_sessions(access: &Access) {
     let (code, _) = access.code.create().unwrap();
     assert!(access.sign_in("wrong").await.unwrap().is_none());
+    assert!(!access.was_used().await.unwrap());
     let new = access.sign_in(&code).await.unwrap().unwrap();
     assert!(access.sign_in(&code).await.unwrap().is_none());
 
+    assert!(access.was_used().await.unwrap());
     assert_eq!(access.session("other").await.unwrap(), None);
     let found = access.session(&new.value).await.unwrap().unwrap();
     assert_eq!(found.csrf, new.of.csrf);
@@ -67,13 +69,13 @@ async fn knows_the_operator(place: Place) {
     keeps_tokens(&access).await;
     let record = Record {
         caller: "operator".into(),
-        operation: "signIn",
+        operation: "signOut",
         path: "/v1/auth/session".into(),
-        status: 201,
+        status: 204,
     };
-    assert!(!access.was_used().await.unwrap());
     access.record(record).await.unwrap();
-    assert!(access.was_used().await.unwrap());
+    let last = access.records().await.pop().unwrap();
+    assert_eq!((last.1.as_str(), last.3), ("signOut", 204));
     access.database.close().await;
 }
 

@@ -41,7 +41,8 @@ impl Access {
         Self { database, code }
     }
 
-    /// Whether anyone ever signed in. Until then the start shows a code.
+    /// Whether anyone ever signed in. Until then the start shows a code, so the
+    /// first of these records has to stay when old ones are deleted.
     pub async fn was_used(&self) -> Result<bool> {
         const FIND: &str = "SELECT count(*) FROM requests WHERE operation = 'signIn'";
         let found: i64 = with_pool!(&self.database, read, pool => {
@@ -51,17 +52,24 @@ impl Access {
         Ok(found > 0)
     }
 
+    /// A new session, and the record that someone signed in: both or neither.
     async fn new_session(&self) -> Result<New<Session>> {
         const ENDED: &str = "DELETE FROM sessions WHERE expires_at <= $1";
         const ADD: &str = "INSERT INTO sessions (hash, created_at, expires_at) VALUES ($1, $2, $3)";
+        const KEEP: &str = "INSERT INTO requests (at, caller, operation, path, status) \
+            VALUES ($1, 'operator', 'signIn', '/v1/auth/session', 201)";
         let value = credential()?;
         let now = Utc::now();
         let until = now + SESSION_LIFE;
         with_pool!(&self.database, write, pool => {
-            let ended = sqlx::query(ENDED).bind(now).execute(pool).await;
+            let mut change = pool.begin().await.map_err(StoreError::from)?;
+            let ended = sqlx::query(ENDED).bind(now).execute(&mut *change).await;
             ended.map_err(StoreError::from)?;
             let add = sqlx::query(ADD).bind(hash(&value)).bind(now).bind(until);
-            add.execute(pool).await.map_err(StoreError::from)?;
+            add.execute(&mut *change).await.map_err(StoreError::from)?;
+            let keep = sqlx::query(KEEP).bind(now).execute(&mut *change).await;
+            keep.map_err(StoreError::from)?;
+            change.commit().await.map_err(StoreError::from)?;
         });
         let csrf = csrf(&value);
         Ok(New {
