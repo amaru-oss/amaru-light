@@ -199,14 +199,19 @@ async fn working(db: &Database, key: &str, project: Option<&str>) -> String {
     id
 }
 
+async fn archived(db: &Database, key: &str) -> String {
+    let id = working(db, key, None).await;
+    let revision = get(db, &id).await.revision;
+    Workflows::update(db, &id, revision, ARCHIVED)
+        .await
+        .unwrap();
+    id
+}
+
 async fn a_row_has_a_workflow_that_fits(db: &Database, project: &str, other: &str) {
     let draft = &workflow(db, "draft", None, "work").await;
     let theirs = &working(db, "theirs", Some(other)).await;
-    let old = &working(db, "old", None).await;
-    let revision = get(db, old).await.revision;
-    Workflows::update(db, old, revision, ARCHIVED)
-        .await
-        .unwrap();
+    let old = &archived(db, "old").await;
     let (default, adopt) = (&format!("{:028x}", 1), &format!("{:028x}", 2));
     let only_adopts = "this workflow runs only on the pull requests that Amaru adopts";
     for (item, workflow, why) in [
@@ -230,6 +235,7 @@ async fn a_row_has_a_workflow_that_fits(db: &Database, project: &str, other: &st
     }
     let none = db.mappings(project).await.unwrap();
     assert_eq!((none.revision, none.rows.len()), (1, 0));
+    // The project that it belongs to can have it.
     let own = [row(Item::Issue, None, theirs)];
     db.set_mappings(other, 1, &own).await.unwrap();
 }
