@@ -2956,7 +2956,8 @@ fn with_own_login(fake: &mut Fake, name: &str) -> String {
 }
 
 /// Nothing shows whether someone signed in again since the rejection, until the
-/// turn succeeds: that clears it for every agent on the login, and no other.
+/// turn succeeds: that clears it for every agent with the same credentials on the
+/// login, and no other.
 #[tokio::test]
 async fn a_rejected_runtime_is_asked_for_a_second_opinion_when_there_is_no_other() {
     let mut fake = Fake::new("test -f second.txt").await;
@@ -2965,11 +2966,16 @@ async fn a_rejected_runtime_is_asked_for_a_second_opinion_when_there_is_no_other
     sign_ins.reject("other", &login, "invalid_grant".into(), None);
     sign_ins.reject("profile:other", &login, "invalid_grant".into(), None);
     sign_ins.reject("profile:far", "elsewhere", "invalid_grant".into(), None);
+    let print = Some("cloud".to_owned());
+    sign_ins.reject("profile:cloud", &login, "invalid_grant".into(), print);
     let ticket = drive(&fake, fake.claim(1).await).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_eq!(ticket.second_opinion.as_deref(), Some("other"));
     assert!(!sign_ins.rejected_unseen(&login));
     assert!(sign_ins.rejected_unseen("elsewhere"));
+    // The turn did not use the cloud credentials.
+    let kept = sign_ins.all()["profile:cloud"].clone();
+    assert!(sign_ins.rejected(&login, &kept));
 }
 
 /// The rejection is on record under the name of a profile that shares the login.

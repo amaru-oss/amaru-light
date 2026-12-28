@@ -381,7 +381,7 @@ async fn start(
     let (sign_ins, signed_in) = (Arc::clone(&web.svc.sign_ins), login.clone());
     let then: login::Then = Box::new(move |_| {
         Box::pin(async move {
-            sign_ins.clear_rejections(&signed_in);
+            sign_ins.signed_in_again(&signed_in);
             String::new()
         })
     });

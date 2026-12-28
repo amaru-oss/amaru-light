@@ -607,7 +607,7 @@ async fn tells_as_whom_an_account_is_signed_in() {
 }
 
 #[test]
-fn a_cleared_rejection_frees_every_agent_on_the_login() {
+fn a_new_sign_in_frees_every_agent_on_the_login() {
     let sign_ins = SignIns::default();
     let found = || Readiness {
         ready: true,
@@ -622,12 +622,41 @@ fn a_cleared_rejection_frees_every_agent_on_the_login() {
         assert!(!sign_ins.record(name, login, found()));
         assert!(!sign_ins.ready(name));
     }
-    sign_ins.clear_rejections("home");
+    sign_ins.signed_in_again("home");
     for (name, login) in agents {
         let freed = login == "home";
         assert_eq!(sign_ins.record(name, login, found()), freed, "{name}");
         assert_eq!(sign_ins.ready(name), freed, "{name}");
     }
+}
+
+/// A plain runtime and two cloud ones can share a stored account.
+#[test]
+fn a_turn_vouches_only_for_the_credentials_it_used() {
+    let sign_ins = SignIns::default();
+    let found = |print: Option<&str>| Readiness {
+        ready: true,
+        detail: "signed in".to_owned(),
+        checked_at: crate::db::now(),
+        cloud_fingerprint: print.map(str::to_owned),
+    };
+    let agents = [("plain", None), ("a", Some("fp1")), ("b", Some("fp2"))];
+    let ready = || {
+        agents.map(|(name, print)| {
+            sign_ins.record(name, "work", found(print));
+            sign_ins.ready(name)
+        })
+    };
+    for (name, print) in agents {
+        let print = print.map(str::to_owned);
+        sign_ins.reject(name, "work", "invalid_grant".to_owned(), print);
+    }
+    sign_ins.accepted("home", None);
+    assert_eq!(ready(), [false, false, false]);
+    sign_ins.accepted("work", None);
+    assert_eq!(ready(), [true, false, false]);
+    sign_ins.accepted("work", Some("fp1"));
+    assert_eq!(ready(), [true, true, false]);
 }
 
 #[test]

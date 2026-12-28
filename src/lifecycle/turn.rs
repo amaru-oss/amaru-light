@@ -181,9 +181,13 @@ impl Job<'_> {
         result: &TurnResult,
     ) -> Result<()> {
         if result.succeeded() {
-            // The proof that it works, also after a sign-in in a terminal, which
-            // nothing else shows.
-            self.svc.sign_ins.clear_rejections(&resolved.login());
+            // The proof that its credentials work, also after a sign-in in a
+            // terminal, which nothing else shows without a fingerprint. An agent
+            // that is not ready gets no tickets, so it takes a turn of another
+            // agent on the login, or a second opinion.
+            let used = login::cloud_fingerprint(&resolved.settings);
+            let sign_ins = &self.svc.sign_ins;
+            sign_ins.accepted(&resolved.login(), used.as_deref());
         }
         if let Some(hit) = result.limited() {
             let worked = result.session_id.clone().filter(|_| result.worked());
