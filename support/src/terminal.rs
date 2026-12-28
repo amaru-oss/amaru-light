@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
     fmt,
+    ops::Range,
     process::{ExitStatus, Stdio},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
@@ -96,53 +97,79 @@ struct Progress {
 }
 
 impl Progress {
+    /// Where the secrets are in `text`, in order. Those that overlap are one.
+    fn hidden(&self, text: &str) -> Vec<Range<usize>> {
+        let mut found: Vec<_> = self.secrets.iter().flat_map(|s| all(text, s)).collect();
+        found.sort_unstable_by_key(|one| one.start);
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for one in found {
+            match merged.last_mut() {
+                Some(last) if one.start < last.end => last.end = last.end.max(one.end),
+                _ => merged.push(one),
+            }
+        }
+        merged
+    }
+
     fn hide(&self, text: &str) -> String {
-        let secrets = self.secrets.iter();
-        secrets.fold(text.to_owned(), |text, secret| {
-            text.replace(secret, "[key hidden]")
-        })
+        let mut shown = String::new();
+        let mut at = 0;
+        for secret in self.hidden(text) {
+            shown.push_str(&text[at..secret.start]);
+            shown.push_str("[key hidden]");
+            at = secret.end;
+        }
+        shown + &text[at..]
     }
 
     /// The last part of the output, without the secrets and without a part of
     /// one.
     fn shown(&self) -> String {
         let text = clean(&String::from_utf8_lossy(&self.output));
-        // Without its front, it can begin with the rest of a secret.
-        let longest = self.secrets.first().map_or(0, String::len);
-        let mut from = if self.cut { longest } else { 0 };
-        // Behind the secrets that begin before it.
-        while let Some(end) = self.secrets.iter().find_map(|s| end_of(&text, s, from)) {
-            from = end;
+        let (mut from, mut to) = (0, text.len());
+        if self.cut {
+            // It can begin with the rest of a secret.
+            let longest = self.secrets.first().map_or(0, String::len);
+            from = text.ceil_char_boundary(longest);
         }
-        let shown = text.get(text.ceil_char_boundary(from)..);
-        let mut shown = shown.unwrap_or_default();
         if self.end.is_none() {
             // The rest of a secret can still come.
-            let begun = self.secrets.iter().filter_map(|s| begun(shown, s)).max();
-            shown = &shown[..shown.len() - begun.unwrap_or_default()];
+            let begun = self.secrets.iter().map(|secret| begun(&text, secret));
+            to -= begun.max().unwrap_or_default();
         }
+        // Never inside a secret that is there whole.
+        for secret in self.hidden(&text) {
+            for at in [&mut from, &mut to] {
+                if secret.start < *at && *at < secret.end {
+                    *at = secret.end;
+                }
+            }
+        }
+        let shown = text.get(from..to).unwrap_or_default();
         // Longer than before, when the secrets are short.
         process::tail(&self.hide(shown), MAX_OUTPUT)
     }
 }
 
-/// The end of the `secret` in `text` that `at` is inside of.
-fn end_of(text: &str, secret: &str, at: usize) -> Option<usize> {
-    let first = text.floor_char_boundary((at + 1).saturating_sub(secret.len()));
-    let last = text.ceil_char_boundary(at + secret.len());
-    let near = text.get(first..last)?;
-    let mut ends = near
-        .match_indices(secret)
-        .map(|(start, _)| first + start)
-        .filter(|start| *start < at)
-        .map(|start| start + secret.len());
-    ends.find(|end| *end > at)
+/// Every place of `secret` in `text`, also those that overlap.
+fn all(text: &str, secret: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text.get(from..).and_then(|rest| rest.find(secret)) {
+        let start = from + at;
+        found.push(start..start + secret.len());
+        from = text.ceil_char_boundary(start + 1);
+    }
+    found
 }
 
 /// How many bytes at the end of `text` are the first part of `secret`.
-fn begun(text: &str, secret: &str) -> Option<usize> {
-    let mut parts = (1..secret.len()).rev();
-    parts.find(|at| secret.get(..*at).is_some_and(|part| text.ends_with(part)))
+fn begun(text: &str, secret: &str) -> usize {
+    let is_begun = |at: &usize| {
+        let part = secret.get(..*at);
+        part.is_some_and(|part| text.ends_with(part))
+    };
+    (1..secret.len()).rev().find(is_begun).unwrap_or_default()
 }
 
 /// A command that runs, or ran.
