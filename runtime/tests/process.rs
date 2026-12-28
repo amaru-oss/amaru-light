@@ -394,3 +394,135 @@ async fn a_name_of_the_settings_reaches_it() {
         assert!(status.contains(expected), "{host}: {status}");
     }
 }
+
+/// A person who signed in, with the headers for the requests that follow.
+struct Session {
+    address: String,
+    headers: String,
+}
+
+impl Session {
+    async fn new(address: &str, code: &str) -> Self {
+        let mut session = Self {
+            address: address.to_owned(),
+            headers: String::new(),
+        };
+        let body = serde_json::json!({ "code": code });
+        let (head, answer) = session.ask("POST", "/v1/auth/session", &body).await;
+        let cookie = head.lines().find_map(|line| {
+            let (name, value) = line.split_once(": ")?;
+            name.eq_ignore_ascii_case("set-cookie").then_some(value)
+        });
+        let cookie = cookie.unwrap().split(';').next().unwrap();
+        let csrf = answer["csrfToken"].as_str().unwrap();
+        session.headers = format!("Cookie: {cookie}\r\nX-Amaru-CSRF: {csrf}\r\n");
+        session
+    }
+
+    async fn ask(&self, method: &str, path: &str, body: &Value) -> (String, Value) {
+        let (address, headers, body) = (&self.address, &self.headers, body.to_string());
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n{headers}\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        (head.into(), serde_json::from_str(body).unwrap())
+    }
+
+    /// Install a CLI with the npm in `folder`; the operation and the id of the
+    /// process, once that runs.
+    async fn install(&self, folder: &Path, name: &str) -> (String, Pid) {
+        let path = format!("{}:/usr/bin:/bin", folder.display());
+        let driver = serde_json::json!({
+            "idempotencyKey": name, "name": name, "driver": "codex",
+            "environment": { "PATH": { "value": path } }
+        });
+        let (head, driver) = self.ask("POST", "/v1/agent-drivers", &driver).await;
+        assert!(head.starts_with("HTTP/1.1 201"), "{driver}");
+        let id = driver["id"].as_str().unwrap();
+        let install = format!("/v1/agent-drivers/{id}/install");
+        let key = serde_json::json!({ "idempotencyKey": name });
+        let (_, started) = self.ask("POST", &install, &key).await;
+        let id = started["operationId"].as_str().unwrap();
+        let operation = format!("/v1/operations/{id}");
+        let output = loop {
+            let (_, now) = self.ask("GET", &operation, &Value::Null).await;
+            assert_eq!(now["state"], "running", "{now}");
+            let output = now["output"].as_str().unwrap().to_owned();
+            if output.ends_with('\n') {
+                break output;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        // Runtime's own variables are not for the program.
+        let pid = output.strip_prefix("none none ").unwrap();
+        (operation, Pid::from_raw(pid.trim().parse().unwrap()))
+    }
+
+    async fn is_cut_off(&self, operation: &str) {
+        let (_, end) = self.ask("GET", operation, &Value::Null).await;
+        assert_eq!(end["state"], "failed", "{end}");
+        assert_eq!(end["error"]["code"], "interrupted");
+    }
+}
+
+/// An `npm` in `folder` that says what it has of Runtime and its own process.
+fn slow_npm(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let npm = folder.join("npm");
+    let script = "#!/bin/sh\n\
+        echo ${AMARU_RUNTIME_DATABASE_URL-none} ${AMARU_RUNTIME_KEY_FILE-none} $$\n\
+        exec sleep 60\n";
+    std::fs::write(&npm, script).unwrap();
+    std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Start Runtime for the first time, and sign in.
+async fn first_start(folder: &Path) -> (Program, Session) {
+    let mut program = Program::start(folder, SETTINGS);
+    let address = program.entry("started").await["listen"].clone();
+    let code = program.entry("sign_in").await["code"].clone();
+    let session = Session::new(address.as_str().unwrap(), code.as_str().unwrap()).await;
+    (program, session)
+}
+
+#[tokio::test]
+async fn a_stop_ends_an_install() {
+    let dir = tempfile::tempdir().unwrap();
+    slow_npm(dir.path());
+    let (mut program, mut session) = first_start(dir.path()).await;
+    let (operation, pid) = session.install(dir.path(), "codex").await;
+    program.signal(Signal::SIGTERM);
+    program.entry("stopping").await;
+    program.entry("stopped").await;
+    program.code().await;
+    assert!(kill(pid, None).is_err(), "it still runs");
+
+    let mut program = Program::start_again(dir.path(), "");
+    let started = program.entry("started").await;
+    session.address = started["listen"].as_str().unwrap().into();
+    session.is_cut_off(&operation).await;
+}
+
+#[tokio::test]
+async fn an_install_does_not_run_after_a_kill_and_a_start() {
+    let dir = tempfile::tempdir().unwrap();
+    slow_npm(dir.path());
+    let (mut program, mut session) = first_start(dir.path()).await;
+    let (operation, pid) = session.install(dir.path(), "codex").await;
+    program.signal(Signal::SIGKILL);
+    program.code().await;
+    // Runtime could not end it.
+    kill(pid, Signal::SIGKILL).unwrap();
+
+    let mut program = Program::start_again(dir.path(), "");
+    assert_eq!(program.entry("operations_cut_off").await["count"], 1);
+    let started = program.entry("started").await;
+    session.address = started["listen"].as_str().unwrap().into();
+    session.is_cut_off(&operation).await;
+}

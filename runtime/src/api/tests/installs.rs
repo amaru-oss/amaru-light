@@ -17,7 +17,7 @@ fn npm(script: &str) -> tempfile::TempDir {
 }
 
 /// Puts the CLI next to itself.
-const INSTALLS: &str = r#"echo "$@"; cd "${0%/*}"; cp npm codex"#;
+const INSTALLS: &str = r#"echo "$@"; cd "${0%/*}"; echo $1 >> ran; cp npm codex"#;
 
 /// A driver that finds its programs in `folder`.
 async fn driver(router: &Router, folder: &tempfile::TempDir) -> String {
@@ -103,7 +103,12 @@ async fn a_driver_is_installed_and_uninstalled() {
     let operation = start(&router, "uninstallAgentDriver", uninstall).await;
     let end = ended(&router, &operation).await;
     assert_eq!(end["output"], "uninstall --global @openai/codex\n");
-    assert_eq!(end["kind"], "driver_uninstall");
+    assert_eq!(
+        (&end["state"], &end["kind"]),
+        (&json!("succeeded"), &json!("driver_uninstall"))
+    );
+    let ran = fs::read_to_string(folder.path().join("ran")).unwrap();
+    assert_eq!(ran, "install\nuninstall\n");
 }
 
 #[tokio::test]

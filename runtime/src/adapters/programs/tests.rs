@@ -45,9 +45,13 @@ async fn started() -> Started {
 
 impl Started {
     async fn run(&self, script: &str) -> String {
+        self.run_with(script, BTreeMap::new()).await
+    }
+
+    async fn run_with(&self, script: &str, variables: BTreeMap<String, Variable>) -> String {
         let program = Program {
             line: ["sh", "-c", script].map(ToOwned::to_owned).to_vec(),
-            variables: BTreeMap::new(),
+            variables,
             leaves: None,
         };
         let id = |one: Operation| Ok(one.id);
@@ -58,6 +62,30 @@ impl Started {
         let started = self.programs.start(command(script), of, program, &id);
         started.await.unwrap()
     }
+}
+
+/// Below the home directory that the program has, unless the machine that runs
+/// this test sets another one.
+#[tokio::test]
+async fn npm_gets_a_folder_that_needs_no_administrator() {
+    let started = started().await;
+    let home = Variable::Plain("/home/me".to_owned());
+    let home = BTreeMap::from([("HOME".to_owned(), home)]);
+    let id = started.run_with("echo \"$NPM_CONFIG_PREFIX\"", home).await;
+    let end = loop {
+        let now = started.programs.get(&id).await.unwrap();
+        if now.state != OperationState::Running {
+            break now;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    let set = |name| env::var(name).ok().filter(|value| !value.is_empty());
+    let expected = match (set("NPM_CONFIG_PREFIX"), set("npm_config_prefix")) {
+        (Some(prefix), _) => prefix,
+        (None, Some(_)) => String::new(),
+        (None, None) => "/home/me/.local".to_owned(),
+    };
+    assert_eq!(end.output, format!("{expected}\n"));
 }
 
 /// The end is stored when the stop returns, as the database closes next.
