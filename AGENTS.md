@@ -19,7 +19,7 @@ built in Rust with a React/TypeScript web interface.
 | `guard/` | `amaru-guard` crate: prompt injection classifier (ONNX Runtime) |
 | `bot/` | `amaru-bot` crate: runs coding bots in containers |
 | `plugin/` | `amaru-plugin` crate: what a plugin file (WebAssembly) declares, the interface it is written against (`wit/`) and the process that runs it |
-| `support/` | `amaru-support` crate: what the crates share: child processes, HTTP, the log, locks |
+| `support/` | `amaru-support` crate: what the crates share: child processes, commands that an operator follows (`terminal`), HTTP, the log, locks |
 | `runtime/` | `amaru-runtime` crate: Amaru Runtime, the successor of the daemon. A preview that does no work yet; it never uses the daemon's crate (`src/`) |
 | `agent-cli/` | `amaru-agent-cli` crate: the facts about each agent CLI, such as its package and how it signs in; for the daemon and Runtime |
 | `workflow/` | `amaru-workflow` crate: workflow graphs, what makes one valid, and which step comes next; for the daemon and Runtime |

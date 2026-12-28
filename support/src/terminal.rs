@@ -70,7 +70,8 @@ pub enum News {
 pub type Tell = Box<dyn Fn(News) + Send + Sync>;
 
 /// Work to do after a command has finished well, given its output to add to.
-/// What it returns, when not empty, is added to how the command ended.
+/// What it returns, when not empty, is added to how the command ended. A stop
+/// drops it where it is; the time limit is only for the command.
 pub type Then =
     Box<dyn FnOnce(Arc<Terminal>) -> std::pin::Pin<Box<dyn Future<Output = String> + Send>> + Send>;
 
@@ -114,10 +115,12 @@ impl Terminal {
         then: Option<Then>,
         tell: Option<Tell>,
     ) -> Result<Arc<Self>> {
-        let line = format!("{command:?}");
+        // Not the `Debug` of the command, which shows its variables, and with
+        // them the secrets.
+        let program = command.as_std().get_program().display().to_string();
         let child = command
             .spawn()
-            .with_context(|| format!("cannot run {line}"))?;
+            .with_context(|| format!("cannot run {program}"))?;
         Ok(watch(child, then, tell))
     }
 
@@ -179,6 +182,7 @@ impl Terminal {
         Ok(())
     }
 
+    /// Stop the command, or the work that follows it.
     pub fn stop(&self) {
         self.stop.notify_one();
     }
@@ -239,11 +243,14 @@ async fn finish(
         }
     }
     *terminal.stdin.lock().await = None;
-    let note = match then.filter(|_| end == End::Finished) {
-        Some(then) => then(Arc::clone(&terminal)).await,
-        None => String::new(),
+    let ended = match then.filter(|_| end == End::Finished) {
+        Some(then) => tokio::select! {
+            note = then(Arc::clone(&terminal)) => (end, note),
+            () = terminal.stop.notified() => (End::Stopped, String::new()),
+        },
+        None => (end, String::new()),
     };
-    terminal.progress().end = Some((end, note));
+    terminal.progress().end = Some(ended);
     terminal.tell(News::Ended);
 }
 

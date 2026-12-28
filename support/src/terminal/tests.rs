@@ -53,6 +53,34 @@ async fn a_secret_is_masked_and_ends_the_input() {
     assert_eq!(ended(&terminal).await.output, "[key hidden]\ndone\n");
 }
 
+#[tokio::test]
+async fn an_error_does_not_show_the_variables() {
+    let secret = BTreeMap::from([("API_KEY".to_owned(), "hunter2".to_owned())]);
+    let mut command = program("/nowhere/cli", &[], &secret);
+    let error = Terminal::start(&mut command, None, None).unwrap_err();
+    let error = format!("{error:#}");
+    assert!(error.starts_with("cannot run /nowhere/cli: "), "{error}");
+    assert!(!error.contains("hunter2"), "{error}");
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_work_after_a_command_too() {
+    let then: Then = Box::new(|terminal| {
+        Box::pin(async move {
+            terminal.append(b"more\n");
+            std::future::pending().await
+        })
+    });
+    let terminal = Terminal::start(&mut shell("exit 0"), Some(then), None).unwrap();
+    while terminal.view().output.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(terminal.view().end, None);
+    terminal.stop();
+    let end = ended(&terminal).await.end;
+    assert_eq!(end, Some((End::Stopped, String::new())));
+}
+
 /// What comes after a command runs only when it went well, and before its end
 /// is told.
 #[tokio::test]
