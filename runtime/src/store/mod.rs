@@ -1,5 +1,5 @@
 //! What Runtime keeps between two starts: the folder it lives in and its
-//! database, with the secrets sealed in it the commands it did,
+//! database, with the secrets sealed in it, the commands it did,
 //! and who may act for the operator.
 
 mod commands;
