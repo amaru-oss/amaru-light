@@ -2,7 +2,7 @@
 //! second try, and ends there when it passes.
 
 use super::{edge, edges, node, nodes, system};
-use crate::workflow::{
+use crate::{
     model::{
         Edge, EdgeOn, Graph, Node, NodeKind, Position, SystemAction, TerminalResult, TerminalStep,
     },
@@ -140,7 +140,7 @@ pub fn report_and_fix_build_graph() -> Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workflow::{records::Item, validate::validate};
+    use crate::validate::validate;
 
     #[test]
     fn the_workflows_for_builds_are_valid() {
@@ -150,8 +150,8 @@ mod tests {
             report_and_fix_build_graph(),
         ] {
             assert_eq!(validate(&graph, &|_| true), vec![]);
-            assert_eq!(Item::run_by(&graph), Item::BrokenBuild);
+            assert!(graph.runs_on_builds());
         }
-        assert_eq!(Item::run_by(&super::super::default_graph()), Item::Issue);
+        assert!(!super::super::default_graph().runs_on_builds());
     }
 }

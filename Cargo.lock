@@ -109,11 +109,11 @@ dependencies = [
  "amaru-forge",
  "amaru-guard",
  "amaru-support",
+ "amaru-workflow",
  "anyhow",
  "async-trait",
  "axum",
  "base64 0.23.1",
- "cel",
  "chrono",
  "clap",
  "futures-util",
@@ -161,6 +161,15 @@ dependencies = [
  "chrono",
  "nix",
  "tokio",
+]
+
+[[package]]
+name = "amaru-workflow"
+version = "0.2.0-dev"
+dependencies = [
+ "cel",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -16,7 +16,7 @@ engine can check. Nothing is read from prose.
 
 - [engine-model.md](../_reference/engine-model.md) "Two result contracts".
 - Definition side: `Contract`, `Field`, `AgentStep` in
-  `src/workflow/model.rs`; contract fields rendered by `contract_vars`,
+  `workflow/src/model.rs`; contract fields rendered by `contract_vars`,
   outputs by `outputs_shape`, handover text by `handover_text`
   (`src/lifecycle/graph/agent.rs`).
 - Prompt side: `prompts/step.md`, `prompts/step_challenge.md`,
@@ -35,7 +35,7 @@ engine can check. Nothing is read from prose.
    to read prose to act, change the design: add a typed field instead.
 2. **Definition** — add the field to `Contract` or `AgentStep` with a
    default, so stored versions still parse. Add validation rules in
-   `src/workflow/validate.rs` if a value can be wrong.
+   `workflow/src/validate.rs` if a value can be wrong.
 3. **Prompt** — render it through a `{{placeholder}}` in `prompts/step.md`
    (empty when unset, as `line`/`list` do). Keep the prompt's tone:
    short, direct, telling the agent it owns the how.

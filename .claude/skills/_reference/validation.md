@@ -7,7 +7,7 @@ The gates a change must pass, and how to report them. Full detail is in
 
 | Change touches | Run | Notes |
 | --- | --- | --- |
-| Rust (`src/`, `forge/`, `support/`, `guard/`, `runtime/`, `Cargo.*`) | `make check` | `cargo fmt --check`, `clippy -D warnings`, `cargo test`; what CI runs |
+| Rust (`src/`, `forge/`, `support/`, `guard/`, `workflow/`, `runtime/`, `Cargo.*`) | `make check` | `cargo fmt --check`, `clippy -D warnings`, `cargo test`; what CI runs |
 | The web page (`web/`) | `make web-check` | type check, oxlint, knip (unused code), prettier check, Vitest, build |
 | `Containerfile`, `packaging/`, anything the image copies | `make image-check` | podman or docker |
 | Settings structs | `make check` | `examples/amaru.yaml`, `examples/daemon.yaml` and `examples/project.yaml` are loaded by tests: add new keys there |

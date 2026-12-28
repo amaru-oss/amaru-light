@@ -1,0 +1,17 @@
+[package]
+name = "amaru-workflow"
+version = "0.2.0-dev"
+edition = "2024"
+description = "The workflow graphs of Amaru: their shape, what makes one valid, and which step comes next"
+license = "Apache-2.0"
+
+[dependencies]
+# `regex` enables CEL's `matches`; `regex` is already in the tree, so it adds
+# no crate. `chrono` stays off, so `timestamp`/`duration` are rejected at
+# publish (see CEL_OFF_FUNCTIONS in src/validate.rs).
+cel = { version = "0.16", default-features = false, features = ["json", "regex"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

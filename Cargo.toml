@@ -10,6 +10,8 @@ license = "Apache-2.0"
 amaru-forge = { path = "forge" }
 # Child processes, the log and locks, shared with amaru-forge.
 amaru-support = { path = "support" }
+# The workflow graphs, shared with amaru-runtime.
+amaru-workflow = { path = "workflow" }
 # The prompt guard's classifier, loaded in the daemon instead of spawned for
 # each check. How ONNX Runtime is linked is chosen by this crate's features.
 amaru-guard = { path = "guard", default-features = false }
@@ -35,10 +37,6 @@ rust-embed = { version = "8", features = ["mime-guess"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
-# `regex` enables CEL's `matches`; `regex` is already in the tree, so it adds
-# no crate. `chrono` stays off, so `timestamp`/`duration` are rejected at
-# publish (see CEL_OFF_FUNCTIONS in src/workflow/validate.rs).
-cel = { version = "0.16", default-features = false, features = ["json", "regex"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync", "signal", "fs"] }
 
 [features]
@@ -61,7 +59,7 @@ tower = { version = "0.5", features = ["util"] }
 workspace = true
 
 [workspace]
-members = [".", "bot", "forge", "guard", "runtime", "simhub", "support"]
+members = [".", "bot", "forge", "guard", "runtime", "simhub", "support", "workflow"]
 
 # Lint levels copied from the workspace lints of wanaku-ai/wanaku (156f7697).
 # `from_iter_instead_of_collect` is left out: Rust 1.98 removed it.

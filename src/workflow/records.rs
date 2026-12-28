@@ -289,3 +289,24 @@ fn sentence(text: &str) -> String {
         format!("{text}.")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workflow::builtin;
+
+    #[test]
+    fn each_built_in_workflow_runs_on_its_items() {
+        for (graph, item) in [
+            (builtin::default_graph(), Item::Issue),
+            (builtin::analysis_graph(), Item::Issue),
+            (builtin::review_graph(), Item::PullRequest),
+            (builtin::backport_graph(), Item::Backport),
+            (builtin::fix_build_graph(), Item::BrokenBuild),
+            (builtin::report_build_graph(), Item::BrokenBuild),
+            (builtin::report_and_fix_build_graph(), Item::BrokenBuild),
+        ] {
+            assert_eq!(Item::run_by(&graph), item);
+        }
+    }
+}

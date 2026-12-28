@@ -1,22 +1,6 @@
-//! Project workflows: graphs of steps a project defines and the lifecycle
-//! engine runs.
-//!
-//! The engine owns the run: it decides which step comes next, records every
-//! transition and stops for people when a step needs them. A project owns
-//! the graph: its steps, their agents and contracts, and the edges between
-//! them. An agent owns the work inside one step, and reports how it ended.
-//!
-//! - [`model`]: the graph a workflow version stores.
-//! - [`validate`]: what keeps a graph from being published.
-//! - [`predicate`]: the conditions on a condition step's branches.
-//! - [`plan`]: the transitions, without IO.
-//! - [`entry`]: whether a run can start in the middle of a graph.
-//! - [`builtin`]: the Default workflow, the daemon's own pipeline.
+//! The workflows of the projects, as the daemon keeps them in [`records`]. What
+//! a graph is and which step comes next is the crate `amaru-workflow`.
 
-pub mod builtin;
-pub mod entry;
-pub mod model;
-pub mod plan;
-pub mod predicate;
 pub mod records;
-pub mod validate;
+
+pub use amaru_workflow::{builtin, entry, model, plan, validate};

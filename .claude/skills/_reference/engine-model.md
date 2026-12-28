@@ -10,8 +10,8 @@ and "Project workflows".
 
 | Owner | Owns | Never does |
 | --- | --- | --- |
-| **Engine** (`src/lifecycle/graph.rs`, `src/workflow/plan.rs`) | Which step runs next, step and run status, retries, visits, joins, cancellation, the ticket state that mirrors a step | Writes code, interprets prose |
-| **Workflow definition** (`src/workflow/model.rs`) | The graph: nodes, edges, contracts, outputs, policies | Runs anything; it is data, stored as JSON in a version |
+| **Engine** (`src/lifecycle/graph.rs`, `workflow/src/plan.rs`) | Which step runs next, step and run status, retries, visits, joins, cancellation, the ticket state that mirrors a step | Writes code, interprets prose |
+| **Workflow definition** (`workflow/src/model.rs`) | The graph: nodes, edges, contracts, outputs, policies | Runs anything; it is data, stored as JSON in a version |
 | **Step executor** (`src/lifecycle/graph/agent.rs`, `human.rs`, `system.rs`) | Doing one step and returning an `Exec` (`Ended(Outcome)`, `Wait`, `Yield`) | Picks the next step, writes run status |
 | **Agent** (a CLI session driven by `src/agent/`) | The implementation inside the step's contract: inspect, plan, code, test, commit | Pushes, opens pull requests, merges, switches branches, changes issues, picks the next step |
 | **Person** (through an intervention) | Approvals, forms, essential answers, unblocking | Edits run state directly |
@@ -25,7 +25,7 @@ it against the step and decides. Nothing is scraped from the agent's prose.
 | --- | --- |
 | `Workflow`, `Version` in `src/workflow/records.rs` | `Run`, `StepRun`, `Intervention` in the same file |
 | Tables `workflows`, `workflow_versions`, `project_workflows` | Tables `workflow_runs`, `step_runs`, `interventions`, plus `events.run_id`/`step_id` |
-| Edited as a draft, checked by `src/workflow/validate.rs`, frozen when published | Pins the version it started with; later edits never change it |
+| Edited as a draft, checked by `workflow/src/validate.rs`, frozen when published | Pins the version it started with; later edits never change it |
 | API `/api/workflows/...`, `/api/projects/workflows` | API `/api/runs/...`, `/api/tickets/{id}/runs`, `/api/interventions/...` |
 | Web: `designer-page.tsx`, `node-drawer.tsx`, `edge-drawer.tsx` | Web: `monitor-page.tsx`, `step-drawer.tsx`, `intervention-form.tsx` |
 
@@ -42,7 +42,7 @@ Every step ends with an `OutcomeKind`: `completed`, `needs_input`, `blocked`,
 `failed`, `handover`, or `cancelled` (engine only). Each non-cancelled kind
 follows the edges whose `on` matches it (`EdgeOn`). A condition's edges carry
 a condition over earlier outputs: either a `when` predicate
-(`src/workflow/predicate.rs`), data and never code, or a `cel` expression (a
+(`workflow/src/predicate.rs`), data and never code, or a `cel` expression (a
 CEL string, evaluated, not arbitrary code); the one edge without `when` or
 `cel` is the default.
 
