@@ -24,6 +24,11 @@ impl Failure {
     pub fn timed_out(&self) -> bool {
         self.exit == format!("{:?}", Exit::TimedOut)
     }
+
+    /// Whether it is `check` that failed. Several checks can have one name.
+    pub fn is_of(&self, check: &CheckSettings) -> bool {
+        self.name == check.name && self.command == check.run
+    }
 }
 
 /// How far the checks of one commit got. The ticket keeps it, so a review
@@ -78,12 +83,9 @@ impl Progress {
     /// The failure the agent was fixing, when it is still one of `checks`. An
     /// older version also recorded timeouts here: those checks run again.
     pub fn unfixed(&self, checks: &[CheckSettings]) -> Option<&Failure> {
-        self.failure.as_ref().filter(|f| {
-            !f.timed_out()
-                && checks
-                    .iter()
-                    .any(|c| c.name == f.name && c.run == f.command)
-        })
+        self.failure
+            .as_ref()
+            .filter(|f| !f.timed_out() && checks.iter().any(|c| f.is_of(c)))
     }
 }
 

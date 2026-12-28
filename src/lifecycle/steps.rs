@@ -802,7 +802,7 @@ impl Job<'_> {
         let checks = &self.project.checks;
         let worktree = self.worktree()?;
         loop {
-            let Some(at) = checks.iter().position(|c| c.name == failure.name) else {
+            let Some(at) = checks.iter().position(|c| failure.is_of(c)) else {
                 return Ok(Some(failure));
             };
             if checks[at].remote && !failure.timed_out() {
@@ -813,10 +813,11 @@ impl Job<'_> {
             let Some(next) = again.as_ref().filter(|f| f.timed_out()) else {
                 return Ok(again);
             };
-            if failure.timed_out() && failure.name == next.name {
+            if failure.timed_out() && next.is_of(&checks[at]) {
                 return Err(out_of_time(&checks[at]));
             }
             // Its first timeout, after another failure: it gets its second run.
+            self.event("CHECK_FAILED", &serde_json::to_value(next)?)?;
             failure = next.clone();
         }
     }

@@ -2838,6 +2838,54 @@ async fn a_timeout_after_a_failure_gets_its_second_run() {
     assert_eq!(ran, "build\nnative\nnative\nnative\n");
 }
 
+/// The outputs of the failed checks in the timeline, oldest first.
+fn failed_outputs(fake: &Fake, ticket: &Ticket) -> Vec<String> {
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let failed = events.iter().filter(|e| e.kind == "CHECK_FAILED");
+    failed
+        .map(|e| e.payload["output"].as_str().unwrap().trim().to_owned())
+        .collect()
+}
+
+/// Two checks called `npm run`, as the setup form names them, that log their
+/// runs to `log`: `lint` times out in its first run, and `build` as `build` says.
+async fn same_name_checks(log: &Path, build: &str) -> Fake {
+    let checks = format!(
+        "checks:\n  - {{name: npm run, run: \"echo lint | tee -a {0}; test $(grep -c lint {0}) -gt 1 || sleep 30\", timeout: 1s}}\n  - {{name: npm run, run: \"echo build | tee -a {0}; {build}\", timeout: 2s}}\n",
+        log.display()
+    );
+    Fake::with_project("", &checks).await
+}
+
+#[tokio::test]
+async fn checks_of_one_name_that_time_out_once_each_go_on() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let build = format!("test $(grep -c build {}) -gt 1 || sleep 30", log.display());
+    let fake = same_name_checks(&log, &build).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.fix_rounds, 0);
+    let ran = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(ran, "lint\nlint\nbuild\nbuild\n");
+    assert_eq!(failed_outputs(&fake, &ticket), ["lint", "build"]);
+}
+
+#[tokio::test]
+async fn the_stop_names_the_check_that_timed_out_and_not_its_namesake() {
+    let runs = tempfile::tempdir().unwrap();
+    let log = runs.path().join("runs");
+    let fake = same_name_checks(&log, "sleep 30").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.clone().unwrap();
+    assert!(reason.contains("echo build"), "{reason}");
+    assert!(reason.contains("limit of 2s"), "{reason}");
+    let ran = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(ran, "lint\nlint\nbuild\nbuild\n");
+    assert_eq!(failed_outputs(&fake, &ticket), ["lint", "build"]);
+}
+
 #[tokio::test]
 async fn a_remote_check_that_times_out_runs_once_more() {
     let runs = tempfile::tempdir().unwrap();
