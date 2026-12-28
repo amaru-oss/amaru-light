@@ -1,5 +1,6 @@
 //! The router against the contract, and what every operation gets for free.
 
+mod agents;
 mod projects;
 mod secrets;
 mod sign_in;
@@ -18,7 +19,7 @@ use axum::{
     extract::Path,
     http::{HeaderMap, Method, StatusCode},
     middleware::map_request,
-    routing::{get, post},
+    routing::{get, post as posted},
 };
 use serde_json::{Value, json};
 use std::{
@@ -76,6 +77,8 @@ fn api(access: &Access, database: &Database, secrets: Secrets) -> (Arc<Api>, Rep
         secrets: Arc::new(secrets),
         projects: Arc::new(database.clone()),
         workflows: Arc::new(database.clone()),
+        resources: Arc::new(database.clone()),
+        roles: Arc::new(database.clone()),
         names: vec!["amaru.example.org".into()],
         tries: Tries::default(),
         changes: Changes::default(),
@@ -122,6 +125,25 @@ fn request(method: &Method, path: &str, body: &str) -> Request {
     let request = request.header("Host", "localhost:8775");
     let request = request.header("Content-Type", "application/json; charset=utf-8");
     request.body(Bytes::from(body.to_owned())).unwrap()
+}
+
+fn read(path: &str) -> Request {
+    request(&Method::GET, path, "")
+}
+
+fn put(path: &str, body: &Value) -> Request {
+    request(&Method::PUT, path, &body.to_string())
+}
+
+fn post(path: &str, body: &Value) -> Request {
+    request(&Method::POST, path, &body.to_string())
+}
+
+/// The problems of a refused request.
+async fn problems(router: &Router, id: &str, request: Request) -> Value {
+    let (status, _, answer) = ask(router, id, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    answer["error"]["details"]["problems"].clone()
 }
 
 async fn send(router: &Router, request: Request) -> (StatusCode, Value) {
@@ -361,12 +383,12 @@ fn examples(database: &Database, fixture: &Fixture) -> Vec<Operation> {
         handler,
     };
     vec![
-        of("complete", "/complete", post(complete.clone())),
-        of("completeOne", "/complete/{id}", post(complete)),
+        of("complete", "/complete", posted(complete.clone())),
+        of("completeOne", "/complete/{id}", posted(complete)),
         of("list", "/list", get(list)),
         of("delete", "/delete", axum::routing::delete(delete)),
         of("record", "/record/{id}", get(async |Id(id)| Json(id))),
-        of("slow", "/slow", post(move || slow.run())),
+        of("slow", "/slow", posted(move || slow.run())),
         of("fail", "/fail/{secret}", get(fail)),
     ]
 }
@@ -510,7 +532,7 @@ async fn a_body_that_the_contract_does_not_allow_does_nothing() {
     let later = complete("k", "later");
     let more = r#"{"idempotencyKey": "k", "outcome": "finished", "a": 1}"#;
     let long = complete(&"k".repeat(201), "finished");
-    let large = complete(&"k".repeat(1024 * 1024), "finished");
+    let large = complete(&"k".repeat(4 * 1024 * 1024), "finished");
     for (body, problem) in [
         ("{", "malformed"),
         (r#"{"outcome": "finished"}"#, "required@/"),

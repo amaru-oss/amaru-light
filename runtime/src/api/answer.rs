@@ -15,6 +15,7 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 /// Why a request got no result.
@@ -37,6 +38,19 @@ impl From<Refusal> for Failure {
     fn from(refusal: Refusal) -> Self {
         Self::Refused(refusal)
     }
+}
+
+pub(super) fn broken(error: serde_json::Error) -> Refusal {
+    Refusal::Failed(Box::new(error))
+}
+
+pub(super) fn text(value: &impl Serialize) -> Result<String, Refusal> {
+    serde_json::to_string(value).map_err(broken)
+}
+
+/// `document` as a type of the contract.
+pub(super) fn typed<T: DeserializeOwned>(document: Value) -> Result<T, Refusal> {
+    serde_json::from_value(document).map_err(broken)
 }
 
 /// What went wrong inside, next to an answer that does not say it.
@@ -88,6 +102,7 @@ fn refused(refusal: Refusal) -> Response {
             let at = match named {
                 Named::Project => "/projectId".to_owned(),
                 Named::Copied => "/copyFrom".to_owned(),
+                Named::Resource(at) => format!("/resourceIds/{at}"),
                 Named::Row(row) => format!("/items/{row}/workflowId"),
             };
             invalid(why, &format!("condition@{at}")).into_response()

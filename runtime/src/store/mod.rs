@@ -2,6 +2,7 @@
 //! database, with the secrets sealed in it, the commands it did,
 //! the projects, the policy and the workflows, and who may act for the operator.
 
+mod agents;
 mod commands;
 mod database;
 mod error;
@@ -18,6 +19,10 @@ pub use error::StoreError;
 pub use folder::StateFolder;
 pub use operators::{Access, SignInCode};
 pub use secrets::Secrets;
+
+fn as_limit(limit: usize) -> Result<i64, crate::domain::Refusal> {
+    i64::try_from(limit).map_err(|e| failed(e.into()))
+}
 
 fn failed(error: anyhow::Error) -> crate::domain::Refusal {
     crate::domain::Refusal::Failed(error.into())

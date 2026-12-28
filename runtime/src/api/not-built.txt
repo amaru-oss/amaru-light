@@ -13,9 +13,7 @@ listAgentDrivers createAgentDriver getAgentDriver updateAgentDriver deleteAgentD
 installAgentDriver uninstallAgentDriver
 listAccounts createAccount getAccount updateAccount deleteAccount signInAccount signOutAccount
 getOperation sendOperationInput cancelOperation
-listRoles createRole getRole updateRole deleteRole
 listProfiles createProfile getProfile updateProfile deleteProfile
-listResources createResource getResource updateResource deleteResource listResourceVersions
 
 # R2, work
 resolveReference

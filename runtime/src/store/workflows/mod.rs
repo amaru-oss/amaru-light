@@ -9,7 +9,8 @@ mod mappings;
 mod tests;
 
 use super::{
-    Begun, Change, Database, StoreError, commands::in_change, database::with_pool, failed, random,
+    Begun, Change, Database, StoreError, as_limit, commands::in_change, database::with_pool,
+    failed, random,
 };
 use crate::domain::{
     Answer, BuiltIn, Check, Command, Edit, Mappings, Named, NewWorkflow, Published, Refusal,
@@ -421,10 +422,6 @@ async fn bring(change: &mut Change, one: &BuiltIn) -> Result<(), Refusal> {
     one.name.clone_into(&mut workflow.name);
     one.description.clone_into(&mut workflow.description);
     Ok(write(change, &mut workflow).await?)
-}
-
-fn as_limit(limit: usize) -> Result<i64, Refusal> {
-    i64::try_from(limit).map_err(|e| failed(e.into()))
 }
 
 impl Workflows for Database {

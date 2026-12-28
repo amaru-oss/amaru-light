@@ -1,6 +1,6 @@
 //! What is served.
 
-use super::{Api, auth, projects, secrets, workflows};
+use super::{Api, auth, projects, resources, roles, secrets, workflows};
 use crate::domain::Phase;
 use amaru_contracts::types::{RuntimeHealth, RuntimeHealthStatus};
 use axum::{
@@ -46,6 +46,7 @@ const fn open(id: &'static str, path: &'static str, handler: MethodRouter<Arc<Ap
 pub fn all() -> Vec<Operation> {
     let mut all = access();
     all.extend(records());
+    all.extend(agent_records());
     all.extend(workflow_records());
     all.extend(workflow_versions());
     all
@@ -82,6 +83,28 @@ fn records() -> Vec<Operation> {
         signed_in("getProject", PROJECT, get(projects::get)),
         signed_in("updateProject", PROJECT, put(projects::update)),
         signed_in("deleteProject", PROJECT, delete(projects::delete)),
+    ]
+}
+
+/// What an agent is made of.
+fn agent_records() -> Vec<Operation> {
+    const RESOURCES: &str = "/resources";
+    const RESOURCE: &str = "/resources/{resourceId}";
+    const VERSIONS: &str = "/resources/{resourceId}/versions";
+    const ROLES: &str = "/roles";
+    const ROLE: &str = "/roles/{roleId}";
+    vec![
+        signed_in("listResources", RESOURCES, get(resources::list)),
+        signed_in("createResource", RESOURCES, post(resources::create)),
+        signed_in("getResource", RESOURCE, get(resources::get)),
+        signed_in("updateResource", RESOURCE, put(resources::update)),
+        signed_in("deleteResource", RESOURCE, delete(resources::delete)),
+        signed_in("listResourceVersions", VERSIONS, get(resources::versions)),
+        signed_in("listRoles", ROLES, get(roles::list)),
+        signed_in("createRole", ROLES, post(roles::create)),
+        signed_in("getRole", ROLE, get(roles::get)),
+        signed_in("updateRole", ROLE, put(roles::update)),
+        signed_in("deleteRole", ROLE, delete(roles::delete)),
     ]
 }
 

@@ -14,11 +14,27 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
-/// The largest body of a request. The contract's largest value has 64 KiB.
-const BODY_LIMIT: usize = 1024 * 1024;
+/// The largest body of a request. The largest texts are three of a role, with
+/// 256 Ki characters each.
+const BODY_LIMIT: usize = 4 * 1024 * 1024;
 
 pub(super) fn invalid(message: impl Into<String>, problem: &str) -> Failure {
     Failure::Invalid(message.into(), Problems::from([problem.to_owned()]))
+}
+
+/// A name without the space around it, which has to leave something.
+pub(super) fn named(name: &str) -> Result<&str, Failure> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(invalid("a name is not blank", "pattern@/name"));
+    }
+    Ok(name)
+}
+
+/// The version that a page of versions ends before.
+pub(super) fn before(page: &Page) -> Result<Option<i64>, Failure> {
+    let before = page.after.as_deref().map(str::parse).transpose();
+    before.map_err(|_| invalid("cursor is not a nextCursor of this list", "cursor"))
 }
 
 /// The body of a request that follows the schema of `T`.

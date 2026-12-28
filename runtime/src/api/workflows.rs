@@ -3,7 +3,13 @@
 //! The issues of a draft are found when it is read: what keeps it from running
 //! can change without it, such as a profile that was deleted.
 
-use super::{Api, Body, Failure, Id, Page, Revision, auth::time, request::invalid, stored};
+use super::{
+    Api, Body, Failure, Id, Page, Revision,
+    answer::{broken, text, typed},
+    auth::time,
+    request::{before, invalid, named},
+    stored,
+};
 use crate::{
     domain::{Edit, Mappings, NewWorkflow, Refusal, Row, Version, Workflow},
     graph,
@@ -21,22 +27,8 @@ use axum::{
     http::{StatusCode, request::Parts},
     response::Response,
 };
-use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
-
-fn broken(error: serde_json::Error) -> Refusal {
-    Refusal::Failed(Box::new(error))
-}
-
-fn text(value: &impl Serialize) -> Result<String, Refusal> {
-    serde_json::to_string(value).map_err(broken)
-}
-
-/// `document` as a type of the contract.
-fn typed<T: DeserializeOwned>(document: Value) -> Result<T, Refusal> {
-    serde_json::from_value(document).map_err(broken)
-}
 
 /// The number of a version in the path, after the id of its workflow.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,15 +99,6 @@ fn version_shown(version: Version) -> Result<RuntimeWorkflowVersion, Refusal> {
     typed(shown)
 }
 
-/// A name without the space around it, which has to leave something.
-fn named(name: &str) -> Result<&str, Failure> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(invalid("a workflow needs a name", "pattern@/name"));
-    }
-    Ok(name)
-}
-
 pub async fn list(
     State(api): State<Arc<Api>>,
     page: Page,
@@ -182,11 +165,8 @@ pub async fn versions(
     Id(id): Id,
     page: Page,
 ) -> Result<Json<RuntimeWorkflowVersionList>, Failure> {
-    let before = page.after.as_deref().map(str::parse).transpose();
-    let before =
-        before.map_err(|_| invalid("cursor is not a nextCursor of this list", "cursor"))?;
-    let found = api.workflows.versions(&id, before, page.look_up()).await?;
-    let found = found.into_iter().map(|v| (v.version.to_string(), v));
+    let found = api.workflows.versions(&id, before(&page)?, page.look_up());
+    let found = found.await?.into_iter().map(|v| (v.version.to_string(), v));
     let (found, next_cursor) = page.cut(found.collect(), |(number, _)| number);
     let items = found.into_iter().map(|(_, version)| version_shown(version));
     Ok(Json(RuntimeWorkflowVersionList {

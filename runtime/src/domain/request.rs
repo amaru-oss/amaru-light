@@ -22,6 +22,8 @@ pub enum Named {
     Copied,
     /// The workflow of this row.
     Row(usize),
+    /// This one of the resources of a role.
+    Resource(usize),
 }
 
 /// Makes the answer for a record that a command made or changed. It is stored
