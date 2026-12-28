@@ -1,6 +1,6 @@
 [package]
 name = "amaru-plugin"
-version = "0.2.0"
+version = "0.2.1-dev"
 edition = "2024"
 description = "The plugins of Amaru Light: what a plugin file declares, and the process that runs one"
 license = "Apache-2.0"
