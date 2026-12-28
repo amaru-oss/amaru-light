@@ -79,7 +79,7 @@ async fn a_secret_that_the_contract_does_not_allow_is_refused() {
     let fixture = Fixture::new();
     let router = fixture.real().await.router;
     let name = "A".repeat(129);
-    for name in ["1A", "A-B", "%2E%2E", &name] {
+    for name in ["1A", "A-B", "%2E%2E", "%FF", &name] {
         is_invalid(&router, set(name, "a"), "secretName").await;
         is_invalid(&router, delete(name), "secretName").await;
     }
