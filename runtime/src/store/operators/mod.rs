@@ -7,6 +7,7 @@ mod tests;
 use super::{
     Database, StoreError,
     database::with_pool,
+    failed,
     random::{credential, hash, hex, random},
 };
 use crate::domain::{Answer, New, Operators, Record, Refusal, Session, Token};
@@ -178,10 +179,6 @@ fn token((id, name, created_at, until, last_used_at): TokenRow) -> Token {
         until,
         last_used_at,
     }
-}
-
-fn failed(error: anyhow::Error) -> Refusal {
-    Refusal::Failed(error.into())
 }
 
 impl Operators for Access {

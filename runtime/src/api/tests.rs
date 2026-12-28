@@ -1,11 +1,12 @@
 //! The router against the contract, and what every operation gets for free.
 
+mod secrets;
 mod sign_in;
 
 use super::*;
 use crate::{
     domain::{Phase, Refusal, same_revision},
-    store::{Access, Begun, Database, SignInCode, StateFolder},
+    store::{Access, Begun, Database, Secrets, SignInCode, StateFolder},
 };
 use amaru_contracts::types::{RuntimeCompleteSetup, RuntimeSetup};
 use axum::{
@@ -54,7 +55,7 @@ fn operations(contract: &Value) -> Vec<(Method, String, Value)> {
 type Reports = Arc<Mutex<Vec<String>>>;
 
 /// An API with its reports.
-fn api(access: &Access) -> (Arc<Api>, Reports) {
+fn api(access: &Access, secrets: Secrets) -> (Arc<Api>, Reports) {
     let reports = Reports::default();
     let seen = Arc::clone(&reports);
     let api = Api {
@@ -68,6 +69,7 @@ fn api(access: &Access) -> (Arc<Api>, Reports) {
             seen.lock().unwrap().push(format!("{operation}: {error}"));
         }),
         operators: Arc::new(access.clone()),
+        secrets: Arc::new(secrets),
         names: vec!["amaru.example.org".into()],
         tries: Tries::default(),
     };
@@ -136,6 +138,29 @@ fn code(answer: &Value) -> &str {
     let problems = SCHEMAS.check("Error.json", answer).unwrap();
     assert!(problems.is_empty(), "{problems:?} in {answer}");
     answer["error"]["code"].as_str().unwrap()
+}
+
+/// Send it, and check the answer against what the contract has for `id`.
+async fn ask(router: &Router, id: &str, request: Request) -> (StatusCode, HeaderMap, Value) {
+    let (status, headers, answer) = send_whole(router, request).await;
+    let contract = contract();
+    let all = operations(&contract);
+    let (_, _, found) = all.iter().find(|o| o.2["operationId"] == id).unwrap();
+    let expected = &found["responses"][status.as_str()];
+    if expected.is_null() {
+        code(&answer);
+        return (status, headers, answer);
+    }
+    let schema = &expected["content"]["application/json"]["schema"]["$ref"];
+    match schema.as_str() {
+        None => assert_eq!(answer, Value::Null, "{id}"),
+        Some(schema) => {
+            let schema = schema.strip_prefix("../schemas/").unwrap();
+            let problems = SCHEMAS.check(schema, &answer).unwrap();
+            assert!(problems.is_empty(), "{id}: {problems:?} in {answer}");
+        }
+    }
+    (status, headers, answer)
 }
 
 #[test]
@@ -371,7 +396,9 @@ impl Fixture {
         let database = Database::sqlite(&folder).await.unwrap();
         let code = SignInCode::new(folder.path());
         let access = Access::new(database.clone(), code.clone());
-        let (api, reports) = api(&access);
+        let key = folder.path().join("secret.key");
+        let secrets = Secrets::open(&database, &key).await.unwrap();
+        let (api, reports) = api(&access, secrets);
         let bare = serve(api, operations(&database));
         let operator = As::operator(&access, &code).await;
         let router = bare.clone().layer(map_request(move |request: Request| {

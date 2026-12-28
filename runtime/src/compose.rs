@@ -34,7 +34,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
     // Before anything can ask for work: a schema this program does not know
     // ends the start. A stop does not wait for it: giving up is safe, as each
     // migration runs in a transaction.
-    let database = tokio::select! {
+    let (database, secrets) = tokio::select! {
         opened = start_store(settings, &folder) => opened?,
         signal = signals.next() => {
             log::write(Level::Info, "stopping", &[("signal", signal.into())]);
@@ -42,7 +42,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
             return Ok(());
         }
     };
-    let result = serve_until_stopped(settings, &folder, &database, signals).await;
+    let result = serve_until_stopped(settings, &folder, &database, secrets, signals).await;
     database.close().await;
     result?;
     log::write(Level::Info, "stopped", &[]);
@@ -50,10 +50,10 @@ pub async fn run(settings: &Settings) -> Result<()> {
 }
 
 /// Open what the store has, also the secrets: a missing key ends the start.
-async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<Database> {
+async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<(Database, Secrets)> {
     let database = open(settings, folder).await?;
-    Secrets::open(&database, &settings.key_file).await?;
-    Ok(database)
+    let secrets = Secrets::open(&database, &settings.key_file).await?;
+    Ok((database, secrets))
 }
 
 /// Seal every secret with a new key. The state folder has to be free.
@@ -102,6 +102,7 @@ fn api_of(
     settings: &Settings,
     folder: &StateFolder,
     database: &Database,
+    secrets: Secrets,
     phase: watch::Receiver<Phase>,
 ) -> Result<Api> {
     let code = SignInCode::new(folder.path());
@@ -110,6 +111,7 @@ fn api_of(
         health: health_of(phase),
         report: Arc::new(log_failure),
         operators: Arc::new(Access::new(database.clone(), code)),
+        secrets: Arc::new(secrets),
         names: settings.names.clone(),
         tries: Tries::default(),
     })
@@ -133,12 +135,13 @@ async fn serve_until_stopped(
     settings: &Settings,
     folder: &StateFolder,
     database: &Database,
+    secrets: Secrets,
     mut signals: StopSignals,
 ) -> Result<()> {
     let phase = watch::Sender::new(Phase::Starting);
     let mut tasks = Tasks::default();
     // Before it says that it started, as it cannot answer without them.
-    let api = api_of(settings, folder, database, phase.subscribe())?;
+    let api = api_of(settings, folder, database, secrets, phase.subscribe())?;
     let listener = TcpListener::bind(settings.listen)
         .await
         .with_context(|| format!("cannot listen on {}", settings.listen))?;

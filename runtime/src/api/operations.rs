@@ -1,12 +1,12 @@
 //! What is served.
 
-use super::{Api, auth};
+use super::{Api, auth, secrets};
 use crate::domain::Phase;
 use amaru_contracts::types::{RuntimeHealth, RuntimeHealthStatus};
 use axum::{
     Json,
     extract::State,
-    routing::{MethodRouter, delete, get, post},
+    routing::{MethodRouter, delete, get, post, put},
 };
 use std::sync::Arc;
 
@@ -46,6 +46,7 @@ const fn open(id: &'static str, path: &'static str, handler: MethodRouter<Arc<Ap
 pub fn all() -> Vec<Operation> {
     const SESSION: &str = "/auth/session";
     const TOKENS: &str = "/auth/tokens";
+    const SECRET: &str = "/secrets/{secretName}";
     let revoke = delete(auth::revoke_token);
     vec![
         open("getRuntimeHealth", "/health", get(get_health)),
@@ -55,6 +56,9 @@ pub fn all() -> Vec<Operation> {
         signed_in("listOperatorTokens", TOKENS, get(auth::list_tokens)),
         signed_in("createOperatorToken", TOKENS, post(auth::create_token)),
         signed_in("revokeOperatorToken", "/auth/tokens/{tokenId}", revoke),
+        signed_in("listSecrets", "/secrets", get(secrets::list)),
+        signed_in("setSecret", SECRET, put(secrets::set)),
+        signed_in("deleteSecret", SECRET, delete(secrets::delete)),
     ]
 }
 

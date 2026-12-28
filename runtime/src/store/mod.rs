@@ -1,5 +1,5 @@
 //! What Runtime keeps between two starts: the folder it lives in and its
-//! database, with the secrets sealed in it the commands it did,
+//! database, with the secrets sealed in it, the commands it did,
 //! and who may act for the operator.
 
 mod commands;
@@ -15,4 +15,8 @@ pub use database::Database;
 pub use error::StoreError;
 pub use folder::StateFolder;
 pub use operators::{Access, SignInCode};
-pub use secrets::{SecretInfo, Secrets};
+pub use secrets::Secrets;
+
+fn failed(error: anyhow::Error) -> crate::domain::Refusal {
+    crate::domain::Refusal::Failed(error.into())
+}

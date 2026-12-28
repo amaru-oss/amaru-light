@@ -5,29 +5,6 @@ use super::*;
 const SESSION: &str = "/v1/auth/session";
 const TOKENS: &str = "/v1/auth/tokens";
 
-/// Send it, and check the answer against what the contract has for `id`.
-async fn ask(router: &Router, id: &str, request: Request) -> (StatusCode, HeaderMap, Value) {
-    let (status, headers, answer) = send_whole(router, request).await;
-    let contract = contract();
-    let all = operations(&contract);
-    let (_, _, found) = all.iter().find(|o| o.2["operationId"] == id).unwrap();
-    let expected = &found["responses"][status.as_str()];
-    if expected.is_null() {
-        code(&answer);
-        return (status, headers, answer);
-    }
-    let schema = &expected["content"]["application/json"]["schema"]["$ref"];
-    match schema.as_str() {
-        None => assert_eq!(answer, Value::Null, "{id}"),
-        Some(schema) => {
-            let schema = schema.strip_prefix("../schemas/").unwrap();
-            let problems = SCHEMAS.check(schema, &answer).unwrap();
-            assert!(problems.is_empty(), "{id}: {problems:?} in {answer}");
-        }
-    }
-    (status, headers, answer)
-}
-
 fn sign_in(code: &str) -> Request {
     request(&Method::POST, SESSION, &json!({ "code": code }).to_string())
 }

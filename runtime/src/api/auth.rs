@@ -50,7 +50,7 @@ impl Tries {
     }
 }
 
-fn time(at: DateTime<Utc>) -> Timestamp {
+pub(super) fn time(at: DateTime<Utc>) -> Timestamp {
     at.to_rfc3339_opts(SecondsFormat::Millis, true).into()
 }
 
