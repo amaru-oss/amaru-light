@@ -286,8 +286,12 @@ fn variable(given: &BTreeMap<String, String>, name: &str) -> Option<OsString> {
 /// Whether `command`, a name or a path, is a program that can start with the
 /// PATH `path`, or else that of Runtime.
 pub fn has_command(command: &str, path: Option<&str>) -> bool {
+    find_command(command, path).is_some()
+}
+
+fn find_command(command: &str, path: Option<&str>) -> Option<PathBuf> {
     let path = path.map(OsString::from).or_else(|| env::var_os("PATH"));
-    process::find(command, path.as_deref()).is_some()
+    process::find(command, path.as_deref())
 }
 
 impl Operations for Programs {

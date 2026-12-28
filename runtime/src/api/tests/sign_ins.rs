@@ -66,7 +66,7 @@ fn auth(fixture: &Fixture, account: &str) -> PathBuf {
 async fn an_account_signs_in_with_a_code() {
     let fixture = Fixture::new();
     let router = &fixture.real().await.router;
-    let folder = program("codex", CODEX);
+    let folder = program("codex", CODEX).await;
     let driver = driver(router, "codex", &folder).await;
     let work = &account(router, &driver, "work", "browser").await;
     let home = &account(router, &driver, "home", "browser").await;
@@ -98,7 +98,7 @@ async fn an_account_signs_in_with_a_code() {
 async fn an_account_signs_out() {
     let fixture = Fixture::new();
     let router = &fixture.real().await.router;
-    let folder = program("codex", CODEX);
+    let folder = program("codex", CODEX).await;
     let driver = driver(router, "codex", &folder).await;
     let work = &account(router, &driver, "work", "browser").await;
     let operation = &sign_in(router, work, "k").await;
@@ -122,7 +122,7 @@ async fn an_account_signs_out() {
 async fn an_account_signs_in_with_a_key_that_nobody_sees() {
     let fixture = Fixture::new();
     let router = &fixture.real().await.router;
-    let folder = program("codex", CODEX);
+    let folder = program("codex", CODEX).await;
     let driver = driver(router, "codex", &folder).await;
     let account = &account(router, &driver, "work", "api_key").await;
     let operation = &sign_in(router, account, "k").await;
@@ -144,7 +144,7 @@ async fn an_account_signs_in_with_a_key_that_nobody_sees() {
 async fn a_sign_in_is_checked() {
     let fixture = Fixture::new();
     let router = &fixture.real().await.router;
-    let folder = program("codex", CODEX);
+    let folder = program("codex", CODEX).await;
     let driver = driver(router, "codex", &folder).await;
     let account = &account(router, &driver, "work", "browser").await;
     let operation = &sign_in(router, account, "k").await;
@@ -163,7 +163,7 @@ async fn a_cli_can_say_that_nobody_is_signed_in() {
     let fixture = Fixture::new();
     let router = &fixture.real().await.router;
     let says = r#"if [ "$2" = list ]; then echo "$HOME/said" >&2; cat "$HOME/said"; fi"#;
-    let folder = program("opencode", says);
+    let folder = program("opencode", says).await;
     let driver = driver(router, "opencode", &folder).await;
     let account = &account(router, &driver, "work", "browser").await;
     let said = auth(&fixture, account).with_file_name("said");
@@ -182,7 +182,7 @@ async fn a_cli_can_say_that_nobody_is_signed_in() {
 async fn what_an_agent_cli_cannot_do_is_refused() {
     let fixture = Fixture::new();
     let router = &fixture.real().await.router;
-    let folder = program("codex", CODEX);
+    let folder = program("codex", CODEX).await;
     let claude = &driver(router, "claude_code", &folder).await;
     let bob = &driver(router, "bob", &folder).await;
     let key = account(router, claude, "key", "api_key").await;
@@ -205,7 +205,7 @@ async fn what_an_agent_cli_cannot_do_is_refused() {
 async fn input_is_only_for_a_program_that_takes_it() {
     let fixture = Fixture::new();
     let router = &fixture.real().await.router;
-    let folder = program("codex", CODEX);
+    let folder = program("codex", CODEX).await;
     let driver = driver(router, "codex", &folder).await;
     let account = &account(router, &driver, "work", "browser").await;
     let operation = &sign_in(router, account, "k").await;

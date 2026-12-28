@@ -87,6 +87,8 @@ pub enum Input {
 pub enum Proof {
     /// This command is there.
     Command(String),
+    /// This command is not there any more.
+    Gone(String),
     /// Someone is signed in.
     SignedIn {
         /// The command that tells it, and its arguments.

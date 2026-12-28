@@ -228,13 +228,13 @@ async fn run(
     let driver = api.drivers.get(id).await?;
     let settings: Map<String, Value> = serde_json::from_str(&driver.settings).map_err(broken)?;
     let cli = cli(&driver.kind)?;
+    let leaves = command_of(&settings, cli).to_owned();
     let (command, line, proof) = if kind == OperationKind::Install {
-        let proof = Proof::Command(command_of(&settings, cli).to_owned());
         let command = body.command("installAgentDriver")?;
-        (command, npm::install(cli.package), Some(proof))
+        (command, npm::install(cli.package), Proof::Command(leaves))
     } else {
         let command = body.command("uninstallAgentDriver")?;
-        (command, npm::uninstall(cli.package), None)
+        (command, npm::uninstall(cli.package), Proof::Gone(leaves))
     };
     let variables = variables(&settings)?;
     let program = Program {
@@ -242,7 +242,7 @@ async fn run(
         variables,
         input: Input::Nothing,
         folder: None,
-        proof,
+        proof: Some(proof),
     };
     let render = |one| progress::answer(&one);
     let of = Subject { kind, id };

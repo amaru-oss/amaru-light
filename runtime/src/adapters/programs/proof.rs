@@ -1,6 +1,6 @@
 //! Whether a program that ended well did what it was for.
 
-use super::{OWN, has_command};
+use super::{OWN, find_command};
 use crate::domain::Proof;
 use amaru_support::{
     process::{self, Spec},
@@ -16,6 +16,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub const fn code(proof: &Proof) -> &'static str {
     match proof {
         Proof::Command(_) => "not_on_path",
+        Proof::Gone(_) => "still_on_path",
         Proof::SignedIn { .. } => "not_signed_in",
     }
 }
@@ -27,6 +28,7 @@ pub fn after(proof: Proof, variables: BTreeMap<String, String>) -> Then {
         Box::pin(async move {
             match proof {
                 Proof::Command(command) => missing(&command, &variables),
+                Proof::Gone(command) => left(&command, &variables),
                 Proof::SignedIn { line, signed_out } => {
                     let found = is_signed_in(line, signed_out, variables).await;
                     found.map_or_else(|e| format!("{e:#}"), nobody)
@@ -44,13 +46,25 @@ fn nobody(signed_in: bool) -> String {
 }
 
 fn missing(command: &str, variables: &BTreeMap<String, String>) -> String {
-    if has_command(command, variables.get("PATH").map(String::as_str)) {
+    if find_command(command, variables.get("PATH").map(String::as_str)).is_some() {
         return String::new();
     }
     format!(
         "it ended well, and there is no {command} on the PATH: add the folder that it was \
          installed in, or give the agent driver the path as its command"
     )
+}
+
+/// npm says nothing when the CLI is not one that it installed.
+fn left(command: &str, variables: &BTreeMap<String, String>) -> String {
+    let found = find_command(command, variables.get("PATH").map(String::as_str));
+    found.map_or_else(String::new, |place| {
+        format!(
+            "it ended well, and {command} is still there, at {}: remove it the way it was \
+             installed",
+            place.display()
+        )
+    })
 }
 
 /// Ask the agent CLI.

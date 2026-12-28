@@ -5,23 +5,28 @@ use super::{
     agents::{delete_at, done},
     *,
 };
-use std::{fs, os::unix::fs::PermissionsExt as _};
+use std::fs;
 
-/// A folder with a program `name` that runs `script`.
-pub fn program(name: &str, script: &str) -> tempfile::TempDir {
+/// A folder with a program `name` that runs `script`. A process of its own
+/// writes it: written here, a program that another test starts meanwhile could
+/// hold it open, and running it would fail with "Text file busy".
+pub async fn program(name: &str, script: &str) -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join(name);
-    fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut write = tokio::process::Command::new("sh");
+    write.args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"]);
+    let write = write.arg(file).arg(format!("#!/bin/sh\n{script}\n"));
+    assert!(write.status().await.unwrap().success());
     folder
 }
 
-fn npm(script: &str) -> tempfile::TempDir {
-    program("npm", script)
+async fn npm(script: &str) -> tempfile::TempDir {
+    program("npm", script).await
 }
 
-/// Puts the CLI next to itself.
-const INSTALLS: &str = r#"echo "$@"; cd "${0%/*}"; echo $1 >> ran; cp npm codex"#;
+/// Puts the CLI next to itself, or takes it away.
+const INSTALLS: &str = r#"echo "$@"; cd "${0%/*}"; echo $1 >> ran
+if [ $1 = install ]; then cp npm codex; else rm codex; fi"#;
 
 /// A driver that finds its programs in `folder`.
 async fn driver(router: &Router, folder: &tempfile::TempDir) -> String {
@@ -82,7 +87,7 @@ pub async fn ended(router: &Router, path: &str) -> Value {
 async fn a_driver_is_installed_and_uninstalled() {
     let fixture = Fixture::new();
     let router = fixture.real().await.router;
-    let folder = npm(INSTALLS);
+    let folder = npm(INSTALLS).await;
     set_secret(&router).await;
     let driver = &driver(&router, &folder).await;
     let shown = format!("{DRIVERS}/{driver}");
@@ -91,10 +96,8 @@ async fn a_driver_is_installed_and_uninstalled() {
 
     let operation = start(&router, "installAgentDriver", install(driver, "k")).await;
     let end = ended(&router, &operation).await;
-    assert_eq!(
-        (&end["state"], &end["kind"]),
-        (&json!("succeeded"), &json!("driver_install"))
-    );
+    assert_eq!(end["state"], "succeeded");
+    assert_eq!(end["kind"], "driver_install");
     let said = "install --global --no-audit --no-fund @openai/codex\n";
     assert_eq!(end["output"], said);
     let after = done(&router, "getAgentDriver", read(&shown)).await;
@@ -107,12 +110,29 @@ async fn a_driver_is_installed_and_uninstalled() {
     let operation = start(&router, "uninstallAgentDriver", uninstall).await;
     let end = ended(&router, &operation).await;
     assert_eq!(end["output"], "uninstall --global @openai/codex\n");
-    assert_eq!(
-        (&end["state"], &end["kind"]),
-        (&json!("succeeded"), &json!("driver_uninstall"))
-    );
+    assert_eq!(end["state"], "succeeded");
+    assert_eq!(end["kind"], "driver_uninstall");
     let ran = fs::read_to_string(folder.path().join("ran")).unwrap();
     assert_eq!(ran, "install\nuninstall\n");
+    let gone = done(&router, "getAgentDriver", read(&shown)).await;
+    assert_eq!(gone["installed"], false);
+}
+
+/// npm ends well when it did not install the CLI.
+#[tokio::test]
+async fn an_uninstall_says_when_the_cli_is_still_there() {
+    let fixture = Fixture::new();
+    let router = fixture.real().await.router;
+    let folder = npm("cd ${0%/*}; cp npm codex").await;
+    set_secret(&router).await;
+    let driver = driver(&router, &folder).await;
+    let uninstall = command(&format!("{DRIVERS}/{driver}/uninstall"), "k");
+    let operation = start(&router, "uninstallAgentDriver", uninstall).await;
+    let end = ended(&router, &operation).await;
+    assert_eq!(end["error"]["code"], "still_on_path");
+    let message = end["error"]["message"].as_str().unwrap();
+    let place = folder.path().join("codex").display().to_string();
+    assert!(message.contains(&place), "{message}");
 }
 
 #[tokio::test]
@@ -124,7 +144,7 @@ async fn a_failure_says_why() {
     for (script, code, why) in cases {
         let fixture = Fixture::new();
         let router = fixture.real().await.router;
-        let folder = npm(script);
+        let folder = npm(script).await;
         set_secret(&router).await;
         let driver = driver(&router, &folder).await;
         let operation = start(&router, "installAgentDriver", install(&driver, "k")).await;
@@ -143,7 +163,7 @@ async fn a_failure_says_why() {
 async fn no_answer_has_a_secret() {
     let fixture = Fixture::new();
     let router = fixture.real().await.router;
-    let folder = npm("echo token $NPM_TOKEN; exit 1");
+    let folder = npm("echo token $NPM_TOKEN; exit 1").await;
     let driver = driver(&router, &folder).await;
     let operation = start(&router, "installAgentDriver", install(&driver, "a")).await;
     let end = ended(&router, &operation).await;
@@ -176,7 +196,7 @@ async fn no_answer_has_a_secret() {
 async fn an_install_can_be_cancelled() {
     let fixture = Fixture::new();
     let router = fixture.real().await.router;
-    let folder = npm("echo begun; sleep 60");
+    let folder = npm("echo begun; sleep 60").await;
     set_secret(&router).await;
     let driver = &driver(&router, &folder).await;
     let operation = &start(&router, "installAgentDriver", install(driver, "k")).await;
