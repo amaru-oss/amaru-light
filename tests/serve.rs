@@ -43,6 +43,7 @@ const UNSET: [&str; 17] = [
 struct Setup {
     driver: &'static str,
     check: &'static str,
+    check_timeout: &'static str,
     /// More of the project file; `{jira}` stands for simhub's Jira URL.
     project: &'static str,
     /// More of the project's `intake`, after its label.
@@ -73,6 +74,7 @@ struct Setup {
 const DEFAULT: Setup = Setup {
     driver: "claude",
     check: "test -f feature.txt",
+    check_timeout: "30m",
     project: "",
     intake: "",
     guard: "{}",
@@ -404,11 +406,12 @@ fn write_files(root: &Path, setup: &Setup, hub: &Simhub) {
     };
     let project = format!(
         "repo: me/app\n{fork}agent: {driver}\nintake: {{labels: [amaru]{}}}\n\
-         review: {{reviewers: [me, \"coderabbitai[bot]\"], resolve_threads: {}, self: {}}}\nchecks:\n  - {{name: check, run: \"{}\"}}\n{}",
+         review: {{reviewers: [me, \"coderabbitai[bot]\"], resolve_threads: {}, self: {}}}\nchecks:\n  - {{name: check, run: \"{}\", timeout: {}}}\n{}",
         setup.intake,
         setup.resolve_threads,
         setup.review_self,
         setup.check.replace("{root}", &root.display().to_string()),
+        setup.check_timeout,
         setup.project.replace("{jira}", jira)
     );
     std::fs::write(root.join("project.yaml"), project).unwrap();
@@ -1786,6 +1789,41 @@ async fn fixes_a_failing_check_in_the_same_session() {
     let branch = ticket["branch"].as_str().unwrap();
     let pushed = git(&fork, &["show", &format!("{branch}:fixed.txt")]).await;
     assert_eq!(pushed, "fixed");
+    check_invariants(&world);
+}
+
+/// A check that runs into its limit is not the agent's to fix: the ticket stops
+/// after the second time, and goes on once a person made the check fast enough.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_check_that_times_out_twice_stops_the_ticket() {
+    let mut world = World::new(&Setup {
+        check: "echo run >> {root}/checks.log; test -f {root}/fast || sleep 60",
+        check_timeout: "2s",
+        ..DEFAULT
+    })
+    .await;
+    let step = json!({ "when": "implement", "files": { "feature.txt": "done\n" } });
+    world.scenario(&json!({ "turns": [step] }));
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.start();
+    let ticket = world.wait_for(number, "BLOCKED").await;
+    let reason = ticket["reason"].as_str().unwrap();
+    assert!(reason.contains("timed out twice"), "{reason}");
+    assert!(reason.contains("limit of 2s"), "{reason}");
+    assert_eq!(ticket["fix_rounds"], 0, "{ticket:#}");
+    let runs = || std::fs::read_to_string(world.root().join("checks.log")).unwrap();
+    assert_eq!(runs(), "run\nrun\n");
+
+    std::fs::write(world.root().join("fast"), "").unwrap();
+    let path = format!("/api/tickets/{}/unblock", ticket["id"]);
+    let (status, answer) = call(&world, "POST", &path, &json!({})).await;
+    assert_eq!(status, 200, "{answer}");
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(runs(), "run\nrun\nrun\n");
+    assert_eq!(kinds(&world), ["implement"]);
     check_invariants(&world);
 }
 
