@@ -1,5 +1,6 @@
 //! The router against the contract, and what every operation gets for free.
 
+mod accounts;
 mod agents;
 mod projects;
 mod secrets;
@@ -79,6 +80,9 @@ fn api(access: &Access, database: &Database, secrets: Secrets) -> (Arc<Api>, Rep
         workflows: Arc::new(database.clone()),
         resources: Arc::new(database.clone()),
         roles: Arc::new(database.clone()),
+        drivers: Arc::new(database.clone()),
+        accounts: Arc::new(database.clone()),
+        has_command: Arc::new(|command| command == "claude"),
         names: vec!["amaru.example.org".into()],
         tries: Tries::default(),
         changes: Changes::default(),

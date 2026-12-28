@@ -35,7 +35,8 @@ fn shown(project: Project) -> Result<RuntimeProject, Refusal> {
         revision: project.revision,
         created_at: time(project.created_at),
         updated_at: time(project.updated_at),
-        // No file declares a project, and there is no account to sign in yet.
+        // No file declares a project, and nobody knows yet whether an account is
+        // signed in.
         source: RuntimeProjectSource::Stored,
         sign_in_needed: Vec::new(),
         access: None,

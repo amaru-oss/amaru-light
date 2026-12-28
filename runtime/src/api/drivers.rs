@@ -1,0 +1,186 @@
+//! Agent drivers. What the operator set is stored as the JSON of the contract.
+//!
+//! Runtime does not install or start a CLI yet. It can tell whether the command
+//! is there, and not whether someone is signed in.
+
+use super::{
+    Api, Body, Failure, Id, Page, Revision,
+    answer::{broken, text, typed},
+    auth::time,
+    request::invalid,
+    stored,
+};
+use crate::domain::{AgentDriver, CLIS, Cli, DriverSettings, Refusal};
+use amaru_contracts::types::{
+    RuntimeAgentDriver, RuntimeAgentDriverList, RuntimeCreateAgentDriver, RuntimeUpdateAgentDriver,
+};
+use axum::{Json, extract::State, http::StatusCode, response::Response};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use std::sync::Arc;
+
+/// The endings of the names of variables that hold a credential.
+const CREDENTIALS: [&str; 5] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIALS"];
+
+fn cli(kind: &str) -> Result<Cli, Refusal> {
+    let found = CLIS.into_iter().find(|cli| cli.kind == kind);
+    found.ok_or_else(|| Refusal::Failed(format!("there is no agent CLI {kind}").into()))
+}
+
+fn shown(api: &Api, driver: &AgentDriver) -> Result<RuntimeAgentDriver, Refusal> {
+    let mut shown: Map<String, Value> = serde_json::from_str(&driver.settings).map_err(broken)?;
+    let command = shown.get("command").and_then(Value::as_str);
+    let installed = (api.has_command)(command.unwrap_or(cli(&driver.kind)?.command));
+    shown.extend([
+        ("id".to_owned(), json!(driver.id)),
+        ("name".to_owned(), json!(driver.name)),
+        ("revision".to_owned(), json!(driver.revision)),
+        ("createdAt".to_owned(), json!(time(driver.created_at))),
+        ("updatedAt".to_owned(), json!(time(driver.updated_at))),
+        // No file declares a driver.
+        ("source".to_owned(), json!("stored")),
+        ("installed".to_owned(), json!(installed)),
+        ("signedIn".to_owned(), json!("unknown")),
+    ]);
+    typed(shown.into())
+}
+
+/// Whether a variable with this name is for a credential.
+fn is_credential(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    CREDENTIALS.iter().any(|end| name.ends_with(end))
+}
+
+/// Refuse a credential where every answer would show it.
+fn check_environment(environment: &Value) -> Result<(), Failure> {
+    let variables = environment.as_object().into_iter().flatten();
+    for (name, variable) in variables {
+        if is_credential(name) && variable["secretRef"].is_null() {
+            let why = format!("{name} looks like a credential: store a secret, and name it here");
+            return Err(invalid(why, &format!("condition@/environment/{name}")));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse models that a profile cannot name.
+fn check_models(models: &Value) -> Result<(), Failure> {
+    let models = models.as_array().map_or(&[][..], Vec::as_slice);
+    if models.is_empty() {
+        return Err(invalid(
+            "an endpoint has at least one model",
+            "minItems@/endpoint/models",
+        ));
+    }
+    let bad = |model: &Value| {
+        let model = model.as_str().unwrap_or_default();
+        model.contains(|c: char| c == '#' || c.is_whitespace())
+    };
+    if let Some(at) = models.iter().position(bad) {
+        let why = "the id of a model has no space and no #";
+        return Err(invalid(why, &format!("pattern@/endpoint/models/{at}")));
+    }
+    Ok(())
+}
+
+/// Refuse an endpoint that the CLI cannot use.
+fn check_endpoint(cli: Cli, endpoint: &Value) -> Result<(), Failure> {
+    if endpoint.is_null() {
+        return Ok(());
+    }
+    if !cli.endpoint {
+        let why = "only opencode takes an endpoint: set the variables of this CLI instead";
+        return Err(invalid(why, "condition@/endpoint"));
+    }
+    let url = endpoint["url"].as_str().unwrap_or_default();
+    let rest = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| url.strip_prefix(scheme));
+    let host = rest.and_then(|rest| rest.split(['/', '?', '#']).next());
+    if host.is_none_or(|host| host.is_empty() || host.contains('@')) {
+        let why = "an endpoint is an https:// or http:// URL without a user or a password";
+        return Err(invalid(why, "pattern@/endpoint/url"));
+    }
+    check_models(&endpoint["models"])
+}
+
+/// What a request sets: the CLI, and the JSON to store.
+fn written(given: &impl Serialize) -> Result<(String, String), Failure> {
+    let given = serde_json::to_value(given).map_err(broken)?;
+    let mut settings: Map<String, Value> = typed(given)?;
+    for other in ["idempotencyKey", "expectedRevision", "name"] {
+        settings.remove(other);
+    }
+    if let Some(Value::String(command)) = settings.get_mut("command") {
+        *command = command.trim().to_owned();
+        if command.is_empty() {
+            return Err(invalid("a command is not blank", "pattern@/command"));
+        }
+    }
+    let none = Value::Null;
+    let kind = settings.get("driver").and_then(Value::as_str);
+    let kind = kind.unwrap_or_default().to_owned();
+    check_environment(settings.get("environment").unwrap_or(&none))?;
+    check_endpoint(cli(&kind)?, settings.get("endpoint").unwrap_or(&none))?;
+    Ok((kind, text(&settings)?))
+}
+
+pub async fn list(
+    State(api): State<Arc<Api>>,
+    page: Page,
+) -> Result<Json<RuntimeAgentDriverList>, Failure> {
+    let found = api.drivers.list(page.after.as_deref(), page.look_up());
+    let (found, next_cursor) = page.cut(found.await?, |driver| &driver.id);
+    let items = found.iter().map(|driver| shown(&api, driver));
+    let items = items.collect::<Result<_, _>>()?;
+    Ok(Json(RuntimeAgentDriverList { items, next_cursor }))
+}
+
+pub async fn get(
+    State(api): State<Arc<Api>>,
+    Id(id): Id,
+) -> Result<Json<RuntimeAgentDriver>, Failure> {
+    Ok(Json(shown(&api, &api.drivers.get(&id).await?)?))
+}
+
+pub async fn create(
+    State(api): State<Arc<Api>>,
+    body: Body<RuntimeCreateAgentDriver>,
+) -> Result<Response, Failure> {
+    let command = body.command("createAgentDriver")?;
+    let (kind, json) = written(&body.value)?;
+    let settings = DriverSettings {
+        kind: &kind,
+        json: &json,
+    };
+    let answer = |driver| text(&shown(&api, &driver)?);
+    let created = api
+        .drivers
+        .create(command, &body.value.name, settings, &answer);
+    Ok(stored(StatusCode::CREATED, created.await?))
+}
+
+pub async fn update(
+    State(api): State<Arc<Api>>,
+    Id(id): Id,
+    body: Body<RuntimeUpdateAgentDriver>,
+) -> Result<Json<RuntimeAgentDriver>, Failure> {
+    let (kind, json) = written(&body.value)?;
+    let settings = DriverSettings {
+        kind: &kind,
+        json: &json,
+    };
+    let changed = api
+        .drivers
+        .update(&id, body.value.expected_revision, settings);
+    Ok(Json(shown(&api, &changed.await?)?))
+}
+
+pub async fn delete(
+    State(api): State<Arc<Api>>,
+    Id(id): Id,
+    Revision(expected): Revision,
+) -> Result<StatusCode, Failure> {
+    api.drivers.delete(&id, expected).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
