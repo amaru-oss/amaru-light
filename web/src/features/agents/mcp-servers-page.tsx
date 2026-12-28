@@ -19,7 +19,7 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { infoQuery, mcpServersQuery } from '@/lib/api/queries'
 import type { McpServer } from '@/lib/api/types'
-import { MCP_CATALOG_URL, address, gatewayStatus, serverStatus, wanakuUiUrl } from '@/lib/mcp'
+import { MCP_CATALOG_URL, address, gatewayStatus, serverStatus } from '@/lib/mcp'
 import { McpCatalogDialog } from './mcp-catalog-dialog'
 import { McpServerDialog } from './mcp-server-dialog'
 
@@ -30,7 +30,7 @@ function Row({ server: s }: { server: McpServer }) {
   return (
     <li className="border-b border-border last:border-b-0">
       <Link
-        to="/agents/mcp/$id"
+        to="/mcp/servers/$id"
         params={{ id: s.id }}
         className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-secondary/50"
       >
@@ -53,7 +53,7 @@ function Row({ server: s }: { server: McpServer }) {
   )
 }
 
-/** Agents → MCP servers: the shared servers roles and profiles link. */
+/** MCP → Servers: the shared servers roles and profiles link. */
 export function McpServersPage({
   query,
   onQuery,
@@ -93,10 +93,7 @@ export function McpServersPage({
       {wanaku ? (
         <Callout icon={ShieldCheck} title="Agents reach these servers through Wanaku">
           Every agent gets every enabled HTTP server, whatever its role, and Wanaku records each
-          call. Stdio servers reach no agent while Wanaku is on.{' '}
-          <a href={wanakuUiUrl(wanaku)} target="_blank" rel="noreferrer" className="underline">
-            Open the Wanaku Admin UI
-          </a>
+          call. Stdio servers reach no agent while Wanaku is on.
         </Callout>
       ) : null}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

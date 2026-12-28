@@ -14,6 +14,7 @@ import { Route as AgentsRouteImport } from './routes/agents'
 import { Route as CostsRouteImport } from './routes/costs'
 import { Route as CronRouteImport } from './routes/cron'
 import { Route as DiskRouteImport } from './routes/disk'
+import { Route as McpRouteImport } from './routes/mcp'
 import { Route as ProjectsRouteImport } from './routes/projects'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SetupRouteImport } from './routes/setup'
@@ -22,12 +23,18 @@ import { Route as AgentsAccountsRouteImport } from './routes/agents.accounts'
 import { Route as AgentsProfilesRouteImport } from './routes/agents.profiles'
 import { Route as AgentsRuntimesRouteImport } from './routes/agents.runtimes'
 import { Route as CronIdRouteImport } from './routes/cron_.$id'
+import { Route as McpIndexRouteImport } from './routes/mcp.index'
+import { Route as McpForwardsRouteImport } from './routes/mcp.forwards'
+import { Route as McpPromptsRouteImport } from './routes/mcp.prompts'
+import { Route as McpResourcesRouteImport } from './routes/mcp.resources'
+import { Route as McpToolsRouteImport } from './routes/mcp.tools'
 import { Route as TicketsIdRouteImport } from './routes/tickets/$id'
 import { Route as AgentsMcpIndexRouteImport } from './routes/agents.mcp.index'
 import { Route as AgentsMcpIdRouteImport } from './routes/agents.mcp.$id'
 import { Route as AgentsResourcesIndexRouteImport } from './routes/agents.resources.index'
 import { Route as AgentsResourcesIdRouteImport } from './routes/agents.resources.$id'
 import { Route as AgentsRolesIdRouteImport } from './routes/agents.roles.$id'
+import { Route as McpServersIdRouteImport } from './routes/mcp.servers.$id'
 import { Route as ProjectsOwnerNameRouteImport } from './routes/projects_.$owner.$name'
 import { Route as ProjectsOwnerNameIndexRouteImport } from './routes/projects_.$owner.$name.index'
 import { Route as ProjectsOwnerNameSettingsRouteImport } from './routes/projects_.$owner.$name.settings'
@@ -61,6 +68,11 @@ const CronRoute = CronRouteImport.update({
 const DiskRoute = DiskRouteImport.update({
   id: '/disk',
   path: '/disk',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const McpRoute = McpRouteImport.update({
+  id: '/mcp',
+  path: '/mcp',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProjectsRoute = ProjectsRouteImport.update({
@@ -103,6 +115,31 @@ const CronIdRoute = CronIdRouteImport.update({
   path: '/cron/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const McpIndexRoute = McpIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => McpRoute,
+} as any)
+const McpForwardsRoute = McpForwardsRouteImport.update({
+  id: '/forwards',
+  path: '/forwards',
+  getParentRoute: () => McpRoute,
+} as any)
+const McpPromptsRoute = McpPromptsRouteImport.update({
+  id: '/prompts',
+  path: '/prompts',
+  getParentRoute: () => McpRoute,
+} as any)
+const McpResourcesRoute = McpResourcesRouteImport.update({
+  id: '/resources',
+  path: '/resources',
+  getParentRoute: () => McpRoute,
+} as any)
+const McpToolsRoute = McpToolsRouteImport.update({
+  id: '/tools',
+  path: '/tools',
+  getParentRoute: () => McpRoute,
+} as any)
 const TicketsIdRoute = TicketsIdRouteImport.update({
   id: '/tickets/$id',
   path: '/tickets/$id',
@@ -132,6 +169,11 @@ const AgentsRolesIdRoute = AgentsRolesIdRouteImport.update({
   id: '/roles/$id',
   path: '/roles/$id',
   getParentRoute: () => AgentsRoute,
+} as any)
+const McpServersIdRoute = McpServersIdRouteImport.update({
+  id: '/servers/$id',
+  path: '/servers/$id',
+  getParentRoute: () => McpRoute,
 } as any)
 const ProjectsOwnerNameRoute = ProjectsOwnerNameRouteImport.update({
   id: '/projects_/$owner/$name',
@@ -190,6 +232,7 @@ export interface FileRoutesByFullPath {
   '/costs': typeof CostsRoute
   '/cron': typeof CronRoute
   '/disk': typeof DiskRoute
+  '/mcp': typeof McpRouteWithChildren
   '/projects': typeof ProjectsRoute
   '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
@@ -197,11 +240,17 @@ export interface FileRoutesByFullPath {
   '/agents/profiles': typeof AgentsProfilesRoute
   '/agents/runtimes': typeof AgentsRuntimesRoute
   '/cron/$id': typeof CronIdRoute
+  '/mcp/forwards': typeof McpForwardsRoute
+  '/mcp/prompts': typeof McpPromptsRoute
+  '/mcp/resources': typeof McpResourcesRoute
+  '/mcp/tools': typeof McpToolsRoute
   '/tickets/$id': typeof TicketsIdRoute
   '/agents/': typeof AgentsIndexRoute
+  '/mcp/': typeof McpIndexRoute
   '/agents/mcp/$id': typeof AgentsMcpIdRoute
   '/agents/resources/$id': typeof AgentsResourcesIdRoute
   '/agents/roles/$id': typeof AgentsRolesIdRoute
+  '/mcp/servers/$id': typeof McpServersIdRoute
   '/projects/$owner/$name': typeof ProjectsOwnerNameRouteWithChildren
   '/agents/mcp/': typeof AgentsMcpIndexRoute
   '/agents/resources/': typeof AgentsResourcesIndexRoute
@@ -226,11 +275,17 @@ export interface FileRoutesByTo {
   '/agents/profiles': typeof AgentsProfilesRoute
   '/agents/runtimes': typeof AgentsRuntimesRoute
   '/cron/$id': typeof CronIdRoute
+  '/mcp/forwards': typeof McpForwardsRoute
+  '/mcp/prompts': typeof McpPromptsRoute
+  '/mcp/resources': typeof McpResourcesRoute
+  '/mcp/tools': typeof McpToolsRoute
   '/tickets/$id': typeof TicketsIdRoute
   '/agents': typeof AgentsIndexRoute
+  '/mcp': typeof McpIndexRoute
   '/agents/mcp/$id': typeof AgentsMcpIdRoute
   '/agents/resources/$id': typeof AgentsResourcesIdRoute
   '/agents/roles/$id': typeof AgentsRolesIdRoute
+  '/mcp/servers/$id': typeof McpServersIdRoute
   '/agents/mcp': typeof AgentsMcpIndexRoute
   '/agents/resources': typeof AgentsResourcesIndexRoute
   '/projects/$owner/$name/settings': typeof ProjectsOwnerNameSettingsRoute
@@ -249,6 +304,7 @@ export interface FileRoutesById {
   '/costs': typeof CostsRoute
   '/cron': typeof CronRoute
   '/disk': typeof DiskRoute
+  '/mcp': typeof McpRouteWithChildren
   '/projects': typeof ProjectsRoute
   '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
@@ -256,11 +312,17 @@ export interface FileRoutesById {
   '/agents/profiles': typeof AgentsProfilesRoute
   '/agents/runtimes': typeof AgentsRuntimesRoute
   '/cron_/$id': typeof CronIdRoute
+  '/mcp/forwards': typeof McpForwardsRoute
+  '/mcp/prompts': typeof McpPromptsRoute
+  '/mcp/resources': typeof McpResourcesRoute
+  '/mcp/tools': typeof McpToolsRoute
   '/tickets/$id': typeof TicketsIdRoute
   '/agents/': typeof AgentsIndexRoute
+  '/mcp/': typeof McpIndexRoute
   '/agents/mcp/$id': typeof AgentsMcpIdRoute
   '/agents/resources/$id': typeof AgentsResourcesIdRoute
   '/agents/roles/$id': typeof AgentsRolesIdRoute
+  '/mcp/servers/$id': typeof McpServersIdRoute
   '/projects_/$owner/$name': typeof ProjectsOwnerNameRouteWithChildren
   '/agents/mcp/': typeof AgentsMcpIndexRoute
   '/agents/resources/': typeof AgentsResourcesIndexRoute
@@ -281,6 +343,7 @@ export interface FileRouteTypes {
     | '/costs'
     | '/cron'
     | '/disk'
+    | '/mcp'
     | '/projects'
     | '/settings'
     | '/setup'
@@ -288,11 +351,17 @@ export interface FileRouteTypes {
     | '/agents/profiles'
     | '/agents/runtimes'
     | '/cron/$id'
+    | '/mcp/forwards'
+    | '/mcp/prompts'
+    | '/mcp/resources'
+    | '/mcp/tools'
     | '/tickets/$id'
     | '/agents/'
+    | '/mcp/'
     | '/agents/mcp/$id'
     | '/agents/resources/$id'
     | '/agents/roles/$id'
+    | '/mcp/servers/$id'
     | '/projects/$owner/$name'
     | '/agents/mcp/'
     | '/agents/resources/'
@@ -317,11 +386,17 @@ export interface FileRouteTypes {
     | '/agents/profiles'
     | '/agents/runtimes'
     | '/cron/$id'
+    | '/mcp/forwards'
+    | '/mcp/prompts'
+    | '/mcp/resources'
+    | '/mcp/tools'
     | '/tickets/$id'
     | '/agents'
+    | '/mcp'
     | '/agents/mcp/$id'
     | '/agents/resources/$id'
     | '/agents/roles/$id'
+    | '/mcp/servers/$id'
     | '/agents/mcp'
     | '/agents/resources'
     | '/projects/$owner/$name/settings'
@@ -339,6 +414,7 @@ export interface FileRouteTypes {
     | '/costs'
     | '/cron'
     | '/disk'
+    | '/mcp'
     | '/projects'
     | '/settings'
     | '/setup'
@@ -346,11 +422,17 @@ export interface FileRouteTypes {
     | '/agents/profiles'
     | '/agents/runtimes'
     | '/cron_/$id'
+    | '/mcp/forwards'
+    | '/mcp/prompts'
+    | '/mcp/resources'
+    | '/mcp/tools'
     | '/tickets/$id'
     | '/agents/'
+    | '/mcp/'
     | '/agents/mcp/$id'
     | '/agents/resources/$id'
     | '/agents/roles/$id'
+    | '/mcp/servers/$id'
     | '/projects_/$owner/$name'
     | '/agents/mcp/'
     | '/agents/resources/'
@@ -370,6 +452,7 @@ export interface RootRouteChildren {
   CostsRoute: typeof CostsRoute
   CronRoute: typeof CronRoute
   DiskRoute: typeof DiskRoute
+  McpRoute: typeof McpRouteWithChildren
   ProjectsRoute: typeof ProjectsRoute
   SettingsRoute: typeof SettingsRoute
   SetupRoute: typeof SetupRoute
@@ -416,6 +499,13 @@ declare module '@tanstack/react-router' {
       path: '/disk'
       fullPath: '/disk'
       preLoaderRoute: typeof DiskRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/mcp': {
+      id: '/mcp'
+      path: '/mcp'
+      fullPath: '/mcp'
+      preLoaderRoute: typeof McpRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/projects': {
@@ -474,6 +564,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CronIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/mcp/': {
+      id: '/mcp/'
+      path: '/'
+      fullPath: '/mcp/'
+      preLoaderRoute: typeof McpIndexRouteImport
+      parentRoute: typeof McpRoute
+    }
+    '/mcp/forwards': {
+      id: '/mcp/forwards'
+      path: '/forwards'
+      fullPath: '/mcp/forwards'
+      preLoaderRoute: typeof McpForwardsRouteImport
+      parentRoute: typeof McpRoute
+    }
+    '/mcp/prompts': {
+      id: '/mcp/prompts'
+      path: '/prompts'
+      fullPath: '/mcp/prompts'
+      preLoaderRoute: typeof McpPromptsRouteImport
+      parentRoute: typeof McpRoute
+    }
+    '/mcp/resources': {
+      id: '/mcp/resources'
+      path: '/resources'
+      fullPath: '/mcp/resources'
+      preLoaderRoute: typeof McpResourcesRouteImport
+      parentRoute: typeof McpRoute
+    }
+    '/mcp/tools': {
+      id: '/mcp/tools'
+      path: '/tools'
+      fullPath: '/mcp/tools'
+      preLoaderRoute: typeof McpToolsRouteImport
+      parentRoute: typeof McpRoute
+    }
     '/tickets/$id': {
       id: '/tickets/$id'
       path: '/tickets/$id'
@@ -515,6 +640,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/agents/roles/$id'
       preLoaderRoute: typeof AgentsRolesIdRouteImport
       parentRoute: typeof AgentsRoute
+    }
+    '/mcp/servers/$id': {
+      id: '/mcp/servers/$id'
+      path: '/servers/$id'
+      fullPath: '/mcp/servers/$id'
+      preLoaderRoute: typeof McpServersIdRouteImport
+      parentRoute: typeof McpRoute
     }
     '/projects_/$owner/$name': {
       id: '/projects_/$owner/$name'
@@ -609,6 +741,26 @@ const AgentsRouteChildren: AgentsRouteChildren = {
 const AgentsRouteWithChildren =
   AgentsRoute._addFileChildren(AgentsRouteChildren)
 
+interface McpRouteChildren {
+  McpForwardsRoute: typeof McpForwardsRoute
+  McpPromptsRoute: typeof McpPromptsRoute
+  McpResourcesRoute: typeof McpResourcesRoute
+  McpToolsRoute: typeof McpToolsRoute
+  McpIndexRoute: typeof McpIndexRoute
+  McpServersIdRoute: typeof McpServersIdRoute
+}
+
+const McpRouteChildren: McpRouteChildren = {
+  McpForwardsRoute: McpForwardsRoute,
+  McpPromptsRoute: McpPromptsRoute,
+  McpResourcesRoute: McpResourcesRoute,
+  McpToolsRoute: McpToolsRoute,
+  McpIndexRoute: McpIndexRoute,
+  McpServersIdRoute: McpServersIdRoute,
+}
+
+const McpRouteWithChildren = McpRoute._addFileChildren(McpRouteChildren)
+
 interface ProjectsOwnerNameRouteChildren {
   ProjectsOwnerNameSettingsRoute: typeof ProjectsOwnerNameSettingsRoute
   ProjectsOwnerNameTasksRoute: typeof ProjectsOwnerNameTasksRoute
@@ -634,6 +786,7 @@ const rootRouteChildren: RootRouteChildren = {
   CostsRoute: CostsRoute,
   CronRoute: CronRoute,
   DiskRoute: DiskRoute,
+  McpRoute: McpRouteWithChildren,
   ProjectsRoute: ProjectsRoute,
   SettingsRoute: SettingsRoute,
   SetupRoute: SetupRoute,

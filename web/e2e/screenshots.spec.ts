@@ -122,17 +122,35 @@ const SCREENS: Screen[] = [
     path: '/#/agents/roles/software-architect?tab=profiles',
     setup: chooseAccount,
   },
-  { name: 'mcp-servers', path: '/#/agents/mcp' },
-  { name: 'mcp-server', path: '/#/agents/mcp/context7' },
-  { name: 'mcp-server-missing-secret', path: '/#/agents/mcp/widgets-search' },
+  { name: 'mcp-servers', path: '/#/mcp' },
+  { name: 'mcp-tools', path: '/#/mcp/tools' },
+  {
+    name: 'mcp-tool',
+    path: '/#/mcp/tools',
+    setup: (page) => page.getByRole('button', { name: /^query-docs/ }).click(),
+  },
+  { name: 'mcp-resources', path: '/#/mcp/resources' },
+  { name: 'mcp-prompts', path: '/#/mcp/prompts' },
+  {
+    name: 'mcp-forwards',
+    path: '/#/mcp/forwards',
+    setup: (page) => page.getByRole('button', { name: 'Actions of widgets-docs' }).click(),
+  },
+  {
+    name: 'mcp-forward-dialog',
+    path: '/#/mcp/forwards',
+    setup: (page) => page.getByRole('button', { name: 'Add forward' }).click(),
+  },
+  { name: 'mcp-server', path: '/#/mcp/servers/context7' },
+  { name: 'mcp-server-missing-secret', path: '/#/mcp/servers/widgets-search' },
   {
     name: 'mcp-catalog',
-    path: '/#/agents/mcp',
+    path: '/#/mcp',
     setup: (page) => page.getByRole('button', { name: 'Add from catalog' }).first().click(),
   },
   {
     name: 'mcp-server-dialog',
-    path: '/#/agents/mcp',
+    path: '/#/mcp',
     setup: async (page) => {
       await page.getByRole('button', { name: 'Add server' }).first().click()
       await page

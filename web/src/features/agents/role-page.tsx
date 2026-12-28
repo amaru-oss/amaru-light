@@ -432,7 +432,7 @@ function McpPanel({
             Add from catalog
           </Button>
           <Button asChild variant="outline">
-            <Link to="/agents/mcp">
+            <Link to="/mcp">
               <Plug />
               Manage MCP servers
             </Link>

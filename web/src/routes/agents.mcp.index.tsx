@@ -1,19 +1,8 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { McpServersPage } from '@/features/agents/mcp-servers-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
+/** Where the MCP servers were before they had a page of their own. */
 export const Route = createFileRoute('/agents/mcp/')({
-  validateSearch: (search: Record<string, unknown>): { q?: string } =>
-    typeof search.q === 'string' && search.q ? { q: search.q } : {},
-  component: McpServersRoute,
+  beforeLoad: () => {
+    throw redirect({ to: '/mcp', replace: true })
+  },
 })
-
-function McpServersRoute() {
-  const { q = '' } = Route.useSearch()
-  const navigate = useNavigate({ from: '/agents/mcp/' })
-  return (
-    <McpServersPage
-      query={q}
-      onQuery={(next) => void navigate({ search: { q: next || undefined }, replace: true })}
-    />
-  )
-}

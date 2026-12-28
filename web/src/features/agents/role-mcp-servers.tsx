@@ -58,7 +58,7 @@ export function RoleMcpServers({
             <CommandList aria-label="MCP servers to link">
               <CommandEmpty>
                 No unlinked server matches “{query.trim()}”.{' '}
-                <Link to="/agents/mcp" className="text-primary underline">
+                <Link to="/mcp" className="text-primary underline">
                   Add one
                 </Link>
               </CommandEmpty>
@@ -123,7 +123,7 @@ export function RoleMcpServers({
                     <tr key={s.id} className="border-t border-border">
                       <td className="px-4 py-3">
                         <Link
-                          to="/agents/mcp/$id"
+                          to="/mcp/servers/$id"
                           params={{ id: s.id }}
                           className="text-control hover:underline"
                         >

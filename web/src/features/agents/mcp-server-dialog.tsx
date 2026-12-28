@@ -171,7 +171,7 @@ export function McpServerDialog({
         linked.length ? `Linked to ${linked.length} role(s).` : undefined,
       )
       onOpenChange(false)
-      if (!role) void navigate({ to: '/agents/mcp/$id', params: { id: s.id } })
+      if (!role) void navigate({ to: '/mcp/servers/$id', params: { id: s.id } })
     } catch (e) {
       setRefused(errorText(e))
     }

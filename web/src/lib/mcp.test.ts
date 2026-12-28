@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { isLink, NAV, navItems } from '@/components/app/nav'
 import type { McpServer } from './api/types'
 import { gatewayStatus, wanakuUiUrl } from './mcp'
 
@@ -49,18 +48,6 @@ describe('gatewayStatus', () => {
     )
     expect(stdio).toEqual({ tone: 'warning', label: 'Not through Wanaku', detail: 'stdio' })
     expect(gatewayStatus(server({ gateway: { state: 'unavailable' } }))?.tone).toBe('destructive')
-  })
-})
-
-describe('navItems', () => {
-  it('adds the Wanaku link before the foot only while Wanaku is on', () => {
-    expect(navItems(null)).toEqual(NAV)
-    const items = navItems({ ui_port: 8080, ui_url: 'https://wanaku.example.test/admin/' })
-    const links = items.filter(isLink)
-    expect(links).toHaveLength(1)
-    expect(links[0]?.href).toBe('https://wanaku.example.test/admin/')
-    expect(items.at(-1)?.foot).toBe(true)
-    expect(items.at(-2)).toBe(links[0])
   })
 })
 

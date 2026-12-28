@@ -6,34 +6,18 @@ import {
   Settings,
   Bot,
   FolderGit2,
-  ShieldCheck,
+  Plug,
   type LucideIcon,
 } from 'lucide-react'
-import type { WanakuUi } from '@/lib/api/types'
-import { wanakuUiUrl } from '@/lib/mcp'
 
-interface NavBase {
+/** A page of this web interface. */
+export interface NavPage {
+  to: '/' | '/projects' | '/agents' | '/mcp' | '/costs' | '/cron' | '/disk' | '/settings'
   label: string
   icon: LucideIcon
   description: string
   /** Shown at the foot of the sidebar, apart from the pages. */
   foot?: boolean
-}
-
-/** A page of this web interface. */
-export interface NavPage extends NavBase {
-  to: '/' | '/projects' | '/agents' | '/costs' | '/cron' | '/disk' | '/settings'
-}
-
-/** A page elsewhere, opened in a new tab: the CSP keeps it out of a frame. */
-export interface NavLink extends NavBase {
-  href: string
-}
-
-export type NavItem = NavPage | NavLink
-
-export function isLink(item: NavItem): item is NavLink {
-  return 'href' in item
 }
 
 export const NAV: NavPage[] = [
@@ -50,6 +34,12 @@ export const NAV: NavPage[] = [
     icon: Bot,
     description: 'Roles, profiles, runtimes, accounts, resources',
   },
+  {
+    to: '/mcp',
+    label: 'MCP',
+    icon: Plug,
+    description: 'Servers, tools, resources, prompts, forwards',
+  },
   { to: '/costs', label: 'Costs', icon: DollarSign, description: 'Agent session costs' },
   { to: '/cron', label: 'Cron', icon: Calendar, description: 'Periodic tasks on a schedule' },
   { to: '/disk', label: 'Disk', icon: HardDrive, description: 'Worktrees and free space' },
@@ -61,19 +51,3 @@ export const NAV: NavPage[] = [
     foot: true,
   },
 ]
-
-/**
- * The pages, with the links the daemon reports after them: Wanaku's Admin
- * UI while Wanaku is on.
- */
-export function navItems(wanaku: WanakuUi | null | undefined): NavItem[] {
-  if (!wanaku) return NAV
-  const link: NavLink = {
-    href: wanakuUiUrl(wanaku),
-    label: 'Wanaku',
-    icon: ShieldCheck,
-    description: 'MCP gateway and audit log, in a new tab',
-  }
-  const main = NAV.filter((n) => !n.foot)
-  return [...main, link, ...NAV.filter((n) => n.foot)]
-}
