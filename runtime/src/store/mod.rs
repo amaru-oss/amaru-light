@@ -15,4 +15,8 @@ pub use database::Database;
 pub use error::StoreError;
 pub use folder::StateFolder;
 pub use operators::{Access, SignInCode};
-pub use secrets::{SecretInfo, Secrets};
+pub use secrets::Secrets;
+
+fn failed(error: anyhow::Error) -> crate::domain::Refusal {
+    crate::domain::Refusal::Failed(error.into())
+}

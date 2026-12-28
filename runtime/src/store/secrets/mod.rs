@@ -8,19 +8,12 @@ mod key;
 #[cfg(test)]
 mod tests;
 
-use super::{Database, StoreError, database::with_pool};
-use crate::domain::{SecretName, SecretValue};
+use super::{Database, StoreError, database::with_pool, failed};
+use crate::domain::{Answer, KeepsSecrets, SecretInfo, SecretName, SecretValue};
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use key::{Key, KeyFile};
 use std::path::Path;
-
-/// What anyone may know about a secret.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SecretInfo {
-    pub name: SecretName,
-    pub updated_at: DateTime<Utc>,
-}
 
 #[derive(Clone, Debug)]
 pub struct Secrets {
@@ -64,17 +57,21 @@ impl Secrets {
         Ok(secrets)
     }
 
-    pub async fn set(&self, name: &SecretName, value: &SecretValue) -> Result<()> {
+    pub async fn set(&self, name: &SecretName, value: &SecretValue) -> Result<SecretInfo> {
         const SET: &str = "INSERT INTO secrets (name, key_id, sealed, updated_at) \
             VALUES ($1, $2, $3, $4) ON CONFLICT (name) DO UPDATE SET \
             key_id = excluded.key_id, sealed = excluded.sealed, updated_at = excluded.updated_at";
         let sealed = self.key.seal(name, value)?;
+        let updated_at = Utc::now();
         with_pool!(&self.database, write, pool => {
             let set = sqlx::query(SET).bind(name.as_str()).bind(self.key.id());
-            let set = set.bind(sealed).bind(Utc::now());
+            let set = set.bind(sealed).bind(updated_at);
             set.execute(pool).await.map_err(StoreError::from)?;
         });
-        Ok(())
+        Ok(SecretInfo {
+            name: name.clone(),
+            updated_at,
+        })
     }
 
     /// Whether there was one to delete.
@@ -155,6 +152,20 @@ impl Secrets {
             delete.await.map_err(StoreError::from)?.rows_affected()
         });
         Ok(deleted)
+    }
+}
+
+impl KeepsSecrets for Secrets {
+    fn list(&self) -> Answer<'_, Vec<SecretInfo>> {
+        Box::pin(async move { Self::list(self).await.map_err(failed) })
+    }
+
+    fn set<'a>(&'a self, name: &'a SecretName, value: &'a SecretValue) -> Answer<'a, SecretInfo> {
+        Box::pin(async move { Self::set(self, name, value).await.map_err(failed) })
+    }
+
+    fn delete<'a>(&'a self, name: &'a SecretName) -> Answer<'a, bool> {
+        Box::pin(async move { Self::delete(self, name).await.map_err(failed) })
     }
 }
 

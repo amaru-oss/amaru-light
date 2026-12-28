@@ -5,9 +5,6 @@
 # R1, setup and diagnostics: #528
 getRuntimeInfo getDiagnostics getSetup completeSetup
 
-# R1, secrets: #522
-listSecrets setSecret deleteSecret
-
 # R1, projects and policy: #525
 getPolicy updatePolicy
 listProjects createProject getProject updateProject deleteProject checkProjectAccess

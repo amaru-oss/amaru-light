@@ -7,11 +7,13 @@
 
 mod answer;
 mod auth;
+mod changes;
 mod gate;
 mod operations;
 mod request;
+mod secrets;
 
-use crate::domain::{Health, Operators};
+use crate::domain::{Health, KeepsSecrets, Operators};
 use amaru_contracts::Schemas;
 use axum::{
     Router,
@@ -25,6 +27,7 @@ use std::sync::Arc;
 
 pub use answer::{Failure, stored};
 pub use auth::Tries;
+pub use changes::Changes;
 pub use request::{Body, Page, Revision};
 
 /// Asks for the health of this moment.
@@ -39,9 +42,11 @@ pub struct Api {
     pub health: HealthSource,
     pub report: Reporter,
     pub operators: Arc<dyn Operators>,
+    pub secrets: Arc<dyn KeepsSecrets>,
     /// The names that Runtime is reached by, besides `localhost` and addresses.
     pub names: Vec<String>,
     pub tries: Tries,
+    pub changes: Changes,
 }
 
 pub fn router(api: Api) -> Router {

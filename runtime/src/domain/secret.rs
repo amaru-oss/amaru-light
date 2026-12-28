@@ -1,5 +1,7 @@
 //! Secrets: values that a person sets and that nobody reads back.
 
+use super::Answer;
+use chrono::{DateTime, Utc};
 use std::fmt;
 
 /// The name of a secret, which is also the name of the environment variable
@@ -50,6 +52,22 @@ impl fmt::Debug for SecretValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SecretValue(hidden)")
     }
+}
+
+/// What anyone may know about a secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretInfo {
+    pub name: SecretName,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Keeps secrets for the operator, who can set them and not read them.
+pub trait KeepsSecrets: Send + Sync {
+    /// Every secret, by name.
+    fn list(&self) -> Answer<'_, Vec<SecretInfo>>;
+    fn set<'a>(&'a self, name: &'a SecretName, value: &'a SecretValue) -> Answer<'a, SecretInfo>;
+    /// Whether there was one to delete.
+    fn delete<'a>(&'a self, name: &'a SecretName) -> Answer<'a, bool>;
 }
 
 #[cfg(test)]

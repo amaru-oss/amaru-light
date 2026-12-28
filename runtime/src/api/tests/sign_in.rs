@@ -5,29 +5,6 @@ use super::*;
 const SESSION: &str = "/v1/auth/session";
 const TOKENS: &str = "/v1/auth/tokens";
 
-/// Send it, and check the answer against what the contract has for `id`.
-async fn ask(router: &Router, id: &str, request: Request) -> (StatusCode, HeaderMap, Value) {
-    let (status, headers, answer) = send_whole(router, request).await;
-    let contract = contract();
-    let all = operations(&contract);
-    let (_, _, found) = all.iter().find(|o| o.2["operationId"] == id).unwrap();
-    let expected = &found["responses"][status.as_str()];
-    if expected.is_null() {
-        code(&answer);
-        return (status, headers, answer);
-    }
-    let schema = &expected["content"]["application/json"]["schema"]["$ref"];
-    match schema.as_str() {
-        None => assert_eq!(answer, Value::Null, "{id}"),
-        Some(schema) => {
-            let schema = schema.strip_prefix("../schemas/").unwrap();
-            let problems = SCHEMAS.check(schema, &answer).unwrap();
-            assert!(problems.is_empty(), "{id}: {problems:?} in {answer}");
-        }
-    }
-    (status, headers, answer)
-}
-
 fn sign_in(code: &str) -> Request {
     request(&Method::POST, SESSION, &json!({ "code": code }).to_string())
 }
@@ -202,6 +179,16 @@ async fn a_token_works_until_it_is_revoked() {
     assert_eq!(second.0, StatusCode::NOT_FOUND);
     let refused = ask(&router, "listOperatorTokens", list()).await;
     assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+}
+
+/// PostgreSQL would fail on it.
+#[tokio::test]
+async fn an_id_that_no_token_can_have_is_not_found() {
+    let fixture = Fixture::new();
+    let router = fixture.real().await.router;
+    let odd = request(&Method::DELETE, &format!("{TOKENS}/%00"), "");
+    let odd = ask(&router, "revokeOperatorToken", odd).await;
+    assert_eq!(odd.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

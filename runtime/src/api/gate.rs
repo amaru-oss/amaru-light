@@ -29,6 +29,9 @@ pub async fn place(
                 "the Host header is not localhost, an IP address or one of the setting `names`";
             Failure::ForbiddenOrigin(message.into())
         })?;
+    // A page at `http://name` counts as one at `https://name`. That matters for a
+    // WebSocket, which has neither the CSRF token nor a hidden answer: settle it
+    // before the first one is served.
     if let Some(origin) = request.headers().get(header::ORIGIN) {
         // Not the scheme: a proxy can add HTTPS.
         let origin = origin.to_str().ok().and_then(|o| o.split_once("://"));
@@ -66,9 +69,9 @@ pub async fn guard(
     if reads {
         return Ok(next.run(request).await);
     }
-    // A task of its own: a caller that hangs up neither stops the change half
-    // way nor keeps it out of the record.
-    let done = tokio::spawn(async move {
+    // Recorded in the same task, so that no change is without its record.
+    let changes = api.changes.clone();
+    let done = changes.run(async move {
         let answer = next.run(request).await;
         let status = answer.status().as_u16();
         let record = Record {

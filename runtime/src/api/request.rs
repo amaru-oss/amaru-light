@@ -151,6 +151,8 @@ impl<S: Sync> FromRequestParts<S> for Page {
         let after = query.get("cursor").map(|c| {
             let key = URL_SAFE_NO_PAD.decode(c).ok();
             let key = key.and_then(|key| String::from_utf8(key).ok());
+            // PostgreSQL refuses a NUL.
+            let key = key.filter(|key| !key.contains('\0'));
             key.ok_or_else(|| invalid("cursor is not a nextCursor of this API", "cursor"))
         });
         let after = after.transpose()?;

@@ -1,11 +1,12 @@
 //! The router against the contract, and what every operation gets for free.
 
+mod secrets;
 mod sign_in;
 
 use super::*;
 use crate::{
     domain::{Phase, Refusal, same_revision},
-    store::{Access, Begun, Database, SignInCode, StateFolder},
+    store::{Access, Begun, Database, Secrets, SignInCode, StateFolder},
 };
 use amaru_contracts::types::{RuntimeCompleteSetup, RuntimeSetup};
 use axum::{
@@ -54,7 +55,7 @@ fn operations(contract: &Value) -> Vec<(Method, String, Value)> {
 type Reports = Arc<Mutex<Vec<String>>>;
 
 /// An API with its reports.
-fn api(access: &Access) -> (Arc<Api>, Reports) {
+fn api(access: &Access, secrets: Secrets) -> (Arc<Api>, Reports) {
     let reports = Reports::default();
     let seen = Arc::clone(&reports);
     let api = Api {
@@ -68,8 +69,10 @@ fn api(access: &Access) -> (Arc<Api>, Reports) {
             seen.lock().unwrap().push(format!("{operation}: {error}"));
         }),
         operators: Arc::new(access.clone()),
+        secrets: Arc::new(secrets),
         names: vec!["amaru.example.org".into()],
         tries: Tries::default(),
+        changes: Changes::default(),
     };
     (Arc::new(api), reports)
 }
@@ -136,6 +139,29 @@ fn code(answer: &Value) -> &str {
     let problems = SCHEMAS.check("Error.json", answer).unwrap();
     assert!(problems.is_empty(), "{problems:?} in {answer}");
     answer["error"]["code"].as_str().unwrap()
+}
+
+/// Send it, and check the answer against what the contract has for `id`.
+async fn ask(router: &Router, id: &str, request: Request) -> (StatusCode, HeaderMap, Value) {
+    let (status, headers, answer) = send_whole(router, request).await;
+    let contract = contract();
+    let all = operations(&contract);
+    let (_, _, found) = all.iter().find(|o| o.2["operationId"] == id).unwrap();
+    let expected = &found["responses"][status.as_str()];
+    if expected.is_null() {
+        code(&answer);
+        return (status, headers, answer);
+    }
+    let schema = &expected["content"]["application/json"]["schema"]["$ref"];
+    match schema.as_str() {
+        None => assert_eq!(answer, Value::Null, "{id}"),
+        Some(schema) => {
+            let schema = schema.strip_prefix("../schemas/").unwrap();
+            let problems = SCHEMAS.check(schema, &answer).unwrap();
+            assert!(problems.is_empty(), "{id}: {problems:?} in {answer}");
+        }
+    }
+    (status, headers, answer)
 }
 
 #[test]
@@ -298,6 +324,11 @@ async fn delete(Revision(expected): Revision) -> Result<Json<Value>, Failure> {
     Ok(Json(json!({})))
 }
 
+async fn slow() -> StatusCode {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    StatusCode::NO_CONTENT
+}
+
 async fn fail(Path(secret): Path<String>) -> Failure {
     Refusal::Failed(format!("the disk has no {secret}").into()).into()
 }
@@ -317,6 +348,7 @@ fn examples(database: &Database, done: &Arc<Mutex<u32>>) -> Vec<Operation> {
         of("completeOne", "/complete/{id}", post(complete)),
         of("list", "/list", get(list)),
         of("delete", "/delete", axum::routing::delete(delete)),
+        of("slow", "/slow", post(slow)),
         of("fail", "/fail/{secret}", get(fail)),
     ]
 }
@@ -343,6 +375,7 @@ struct Started {
     access: Access,
     code: SignInCode,
     reports: Reports,
+    changes: Changes,
     database: Database,
     folder: StateFolder,
 }
@@ -371,28 +404,37 @@ impl Fixture {
         let database = Database::sqlite(&folder).await.unwrap();
         let code = SignInCode::new(folder.path());
         let access = Access::new(database.clone(), code.clone());
-        let (api, reports) = api(&access);
+        let key = folder.path().join("secret.key");
+        let secrets = Secrets::open(&database, &key).await.unwrap();
+        let (api, reports) = api(&access, secrets);
+        let changes = api.changes.clone();
         let bare = serve(api, operations(&database));
         let operator = As::operator(&access, &code).await;
-        let router = bare.clone().layer(map_request(move |request: Request| {
-            let given = request.headers().contains_key("Authorization");
-            let request = if given {
-                request
-            } else {
-                operator.sends(request)
-            };
-            std::future::ready(request)
-        }));
+        let router = signed_in_as(operator, bare.clone());
         Started {
             router,
             bare,
             access,
             code,
             reports,
+            changes,
             database,
             folder,
         }
     }
+}
+
+/// `router` for requests that `operator` sends, but for those with a token.
+fn signed_in_as(operator: As, router: Router) -> Router {
+    router.layer(map_request(move |request: Request| {
+        let given = request.headers().contains_key("Authorization");
+        let request = if given {
+            request
+        } else {
+            operator.sends(request)
+        };
+        std::future::ready(request)
+    }))
 }
 
 fn complete(key: &str, outcome: &str) -> String {
@@ -501,6 +543,7 @@ async fn a_page_that_the_contract_does_not_allow_is_refused() {
         ("limit=x", "limit"),
         ("cursor=%21", "cursor"),
         ("cursor=_w", "cursor"),
+        ("cursor=AA", "cursor"),
     ] {
         let path = format!("/v1/list?{query}");
         is_invalid(&router, request(&Method::GET, &path, ""), problem).await;
@@ -540,4 +583,18 @@ async fn a_failure_inside_is_reported_and_not_told() {
     );
     assert!(!answer.to_string().contains("room"), "{answer}");
     assert_eq!(*reports.lock().unwrap(), ["fail: the disk has no room"]);
+}
+
+/// The stop waits for it before the database closes.
+#[tokio::test]
+async fn a_change_goes_on_when_its_caller_hangs_up() {
+    let fixture = Fixture::new();
+    let started = fixture.start().await;
+    let asked = send(&started.router, request(&Method::POST, "/v1/slow", ""));
+    let gone = tokio::time::timeout(Duration::from_millis(20), asked).await;
+    assert!(gone.is_err(), "the caller did not hang up in time");
+    assert_eq!(started.access.records().await.len(), 1, "only the sign-in");
+    started.changes.finish().await;
+    let last = started.access.records().await.pop().unwrap();
+    assert_eq!((last.1.as_str(), last.3), ("slow", 204));
 }
