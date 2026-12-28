@@ -1,6 +1,6 @@
 [package]
 name = "amaru-forge"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 edition = "2024"
 description = "The issue trackers and the GitHub pull requests Amaru Light works with"
 license = "Apache-2.0"
