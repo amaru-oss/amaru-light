@@ -213,6 +213,13 @@ pub struct State {
     pub jira: Vec<crate::jira::JiraIssue>,
     /// Wanaku forwards by name, served under `/wanaku`.
     pub forwards: BTreeMap<String, Value>,
+    /// What the MCP server at an address offers, as (`tools`, `resources` or
+    /// `prompts`, entry).
+    pub wanaku_offers: BTreeMap<String, Vec<(String, Value)>>,
+    /// The entries Wanaku found behind its forwards.
+    pub wanaku_entries: Vec<(String, Value)>,
+    /// Addresses whose server does not answer a discovery.
+    pub wanaku_down: std::collections::BTreeSet<String>,
 }
 
 impl State {

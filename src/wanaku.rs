@@ -34,6 +34,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 
+pub mod manage;
+
 /// The label on every forward Amaru registers.
 pub const MANAGED_BY: (&str, &str) = ("managed-by", "amaru");
 /// The forward label that names the headers its calls pass on.
@@ -83,25 +85,38 @@ pub fn forward_body(id: &str, spec: &McpServerSpec, namespace: &str) -> Value {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Forward {
     pub name: String,
+    pub address: String,
+    pub namespace: String,
     pub available: bool,
     /// Why discovery failed, or which tools were skipped for their names.
     pub status: Option<String>,
     /// Amaru registered it.
-    #[serde(skip)]
     pub managed: bool,
+    #[serde(skip)]
+    labels: BTreeMap<String, String>,
 }
 
 impl Forward {
     fn of(value: &Value) -> Option<Self> {
         Some(Self {
             name: value["name"].as_str()?.to_owned(),
+            address: value["address"].as_str().unwrap_or_default().to_owned(),
+            namespace: manage::namespace(value),
             available: value["available"].as_bool().unwrap_or(true),
             status: value["statusMessage"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
             managed: value["labels"][MANAGED_BY.0] == MANAGED_BY.1,
+            labels: serde_json::from_value(value["labels"].clone()).unwrap_or_default(),
         })
+    }
+
+    /// Whether registering `body` would change nothing but what is found.
+    fn is_registered_as(&self, body: &Value) -> bool {
+        body["address"] == self.address
+            && body["namespace"] == self.namespace
+            && body["labels"] == json!(self.labels)
     }
 }
 
@@ -165,10 +180,10 @@ impl<'a> Client<'a> {
             .unwrap_or_default())
     }
 
-    async fn forward(&self, name: &str) -> Result<Option<Forward>> {
+    async fn forward_value(&self, name: &str) -> Result<Option<Value>> {
         let path = format!("/api/v1/forwards/{}", encode(name));
         match self.request("GET", &path, None).await? {
-            (200, body) => Ok(Forward::of(&body["data"])),
+            (200, mut body) => Ok(Some(body["data"].take())),
             (404, _) => Ok(None),
             (status, body) => bail!(
                 "Wanaku answered {status} for forward {name}: {}",
@@ -177,29 +192,31 @@ impl<'a> Client<'a> {
         }
     }
 
+    async fn forward(&self, name: &str) -> Result<Option<Forward>> {
+        let value = self.forward_value(name).await?;
+        Ok(value.as_ref().and_then(Forward::of))
+    }
+
     /// Register the server `id` as a forward, or replace its forward. A
     /// forward of the same name that Amaru did not register is refused.
     pub async fn put(&self, id: &str, spec: &McpServerSpec) -> Result<Forward> {
-        if self.forward(id).await?.is_some_and(|f| !f.managed) {
+        let existing = self.forward(id).await?;
+        if existing.as_ref().is_some_and(|f| !f.managed) {
             bail!(
                 "Wanaku has a forward named {id} that Amaru did not register; remove or rename it"
             );
         }
         let body = forward_body(id, spec, &self.settings.namespace);
+        // Replacing it would do the same while the server answers; while it
+        // does not, only a refresh keeps what a person turned off.
+        if existing.is_some_and(|f| f.is_registered_as(&body)) {
+            return self.refresh(id).await;
+        }
         let (status, reply) = self
             .request("POST", "/api/v1/forwards?replace=true", Some(&body))
             .await?;
         let (status, reply) = if status == 502 {
-            log(&format!(
-                "wanaku: replacing forward {id} failed (502: {}); registering it again",
-                error_of(&reply)
-            ));
-            // A replacement whose discovery fails changes nothing: put the
-            // new address in place anyway, so that the forward follows the
-            // store and reports why it is not available.
-            self.remove(id).await?;
-            self.request("POST", "/api/v1/forwards", Some(&body))
-                .await?
+            self.register_anyway(id, &body, &error_of(&reply)).await?
         } else {
             (status, reply)
         };
@@ -211,6 +228,18 @@ impl<'a> Client<'a> {
         }
         Forward::of(&reply["data"]["forward"])
             .with_context(|| format!("Wanaku's answer for forward {id} has no forward"))
+    }
+
+    /// Register a forward again whose replacement failed for its discovery,
+    /// which changes nothing: put the new address in place anyway, so that
+    /// the forward follows the store and reports why it is not available.
+    /// What was turned off behind the old address is forgotten.
+    async fn register_anyway(&self, id: &str, body: &Value, why: &str) -> Result<Reply> {
+        log(&format!(
+            "wanaku: replacing forward {id} failed (502: {why}); registering it again"
+        ));
+        self.remove(id).await?;
+        self.request("POST", "/api/v1/forwards", Some(body)).await
     }
 
     /// Remove the forward `id` if Amaru registered it.

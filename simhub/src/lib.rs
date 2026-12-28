@@ -15,8 +15,8 @@
 //! `url.<remotes>.insteadOf=https://github.localhost/`.
 //!
 //! It also serves a small Jira (REST API version 2) under [`Simhub::jira_url`],
-//! for projects whose tickets come from Jira, and the forward routes of
-//! Wanaku's management API under [`Simhub::wanaku_url`].
+//! for projects whose tickets come from Jira, and the routes of
+//! Wanaku's management API that Amaru uses under [`Simhub::wanaku_url`].
 
 mod api;
 mod git;
@@ -518,6 +518,24 @@ impl Simhub {
     pub fn add_forward(&self, forward: serde_json::Value) {
         let name = forward["name"].as_str().unwrap_or_default().to_owned();
         self.hub.lock().forwards.insert(name, forward);
+    }
+
+    /// The MCP server at `address` offers `entry`, one of `tools`,
+    /// `resources` or `prompts`, to the next discovery.
+    pub fn offer(&self, address: &str, kind: &str, entry: serde_json::Value) {
+        let mut state = self.hub.lock();
+        let offers = state.wanaku_offers.entry(address.to_owned()).or_default();
+        offers.push((kind.to_owned(), entry));
+    }
+
+    /// Whether the MCP server at `address` stops answering Wanaku.
+    pub fn set_down(&self, address: &str, down: bool) {
+        let mut state = self.hub.lock();
+        if down {
+            state.wanaku_down.insert(address.to_owned());
+        } else {
+            state.wanaku_down.remove(address);
+        }
     }
 
     /// Every request so far, as `METHOD /path?query`.

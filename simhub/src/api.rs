@@ -103,8 +103,11 @@ async fn respond_to(
     if let Some(fault) = fault.as_ref().filter(|f| !f.after) {
         return json_response(faulted(fault));
     }
-    let req = read(method, uri, body, login.unwrap_or_default());
+    let mut req = read(method, uri, body, login.unwrap_or_default());
     if uri.path().starts_with("/wanaku/") {
+        // Wanaku does not decode the names in a path.
+        let raw = uri.path().split('/').filter(|s| !s.is_empty());
+        req.segs = raw.map(str::to_owned).collect();
         let answer = crate::wanaku::dispatch(hub, &req).unwrap_or_else(|| {
             hub.lock().unknown.push(line.clone());
             not_found()
