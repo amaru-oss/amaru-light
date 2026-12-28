@@ -99,6 +99,8 @@ workspace:
   # How to free the build output of the worktrees kept for review, and of
   # blocked ones still kept. Absent: never freed. The checkout, the branch
   # and uncommitted work stay; a review round that resumes builds again.
+  # Never run in the checkout of a pull request Amaru reviews, which nobody
+  # vouched for. A failed command waits for the ticket to move, or 6 hours.
   # clean:
   #   run: cargo clean       # e.g. mvn -q clean, or rm -rf node_modules dist
   #   timeout: 10m           # stop the command after this long
