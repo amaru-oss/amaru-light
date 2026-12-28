@@ -885,10 +885,12 @@ pub struct ReviewRound {
 
 impl Ticket {
     /// Take from the ticket the pull request a person closed, with the review
-    /// round on it: the next one gets no replies to it.
+    /// round on it and what its reviewers decided: the next one gets no replies
+    /// to it, and waits for a review of its own.
     pub fn leave_pull(&mut self) {
         self.pr_number = None;
         self.review = None;
+        self.decision = None;
     }
 
     /// Forget the text the guard stopped the ticket on, without letting it

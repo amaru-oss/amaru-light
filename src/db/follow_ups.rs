@@ -58,6 +58,11 @@ pub struct FollowUp {
     /// The issue opened for it, and its web page.
     pub issue: Option<String>,
     pub issue_url: Option<String>,
+    /// The pull request the ticket worked on when the note was kept: it may work
+    /// on another one since. `None` when an older build kept the note. The web
+    /// page does not need it.
+    #[serde(skip)]
+    pub pr_number: Option<u64>,
 }
 
 fn row(r: &Row<'_>) -> Result<FollowUp> {
@@ -73,20 +78,22 @@ fn row(r: &Row<'_>) -> Result<FollowUp> {
         status: known.with_context(|| format!("unknown follow-up status {status:?}"))?,
         issue: r.get(4)?,
         issue_url: r.get(5)?,
+        pr_number: r.get(6)?,
     })
 }
 
 impl Store {
-    /// Keep `notes` as possible follow-ups of the ticket, except those it has
-    /// already. The ids of the new ones.
-    pub fn add_follow_ups(&self, ticket: i64, notes: &[Feedback]) -> Result<Vec<String>> {
+    /// Keep `notes`, read while the ticket works on the pull request `pr`, as
+    /// possible follow-ups of the ticket, except those it has already. The ids of
+    /// the new ones.
+    pub fn add_follow_ups(&self, ticket: i64, pr: u64, notes: &[Feedback]) -> Result<Vec<String>> {
         self.write(|c| {
             let mut new = Vec::new();
             for note in notes {
                 let added = c.execute(
-                    "INSERT INTO follow_ups (ticket_id, feedback_id, at, feedback, status)
-                     VALUES (?1, ?2, ?3, ?4, 'open') ON CONFLICT DO NOTHING",
-                    params![ticket, note.id, now(), serde_json::to_string(note)?],
+                    "INSERT INTO follow_ups (ticket_id, feedback_id, at, feedback, status, pr_number)
+                     VALUES (?1, ?2, ?3, ?4, 'open', ?5) ON CONFLICT DO NOTHING",
+                    params![ticket, note.id, now(), serde_json::to_string(note)?, pr],
                 )?;
                 if added > 0 {
                     new.push(note.id.clone());
@@ -100,7 +107,7 @@ impl Store {
     pub fn follow_ups(&self, ticket: i64) -> Result<Vec<FollowUp>> {
         self.with(|c| {
             let mut stmt = c.prepare(
-                "SELECT id, at, feedback, status, issue, issue_url FROM follow_ups
+                "SELECT id, at, feedback, status, issue, issue_url, pr_number FROM follow_ups
                  WHERE ticket_id = ?1 ORDER BY id",
             )?;
             let rows = stmt.query_and_then([ticket], row)?;
@@ -183,7 +190,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let ticket = store.claim("me/app", 1, "t", crate::ticket::Origin::Manual);
         let ticket = ticket.unwrap().unwrap().id;
-        let added = store.add_follow_ups(ticket, &[note("a"), note("b")]);
+        let added = store.add_follow_ups(ticket, 9, &[note("a"), note("b")]);
         assert_eq!(added.unwrap(), ["a", "b"]);
         let ids: Vec<i64> = (store.follow_ups(ticket).unwrap().iter())
             .map(|f| f.id)
@@ -193,13 +200,37 @@ mod tests {
         assert!(store.move_follow_up(ids[1], Open, Opening).unwrap());
         drop(store);
         let store = Store::open(&path).unwrap();
-        let added = store.add_follow_ups(ticket, &[note("b"), note("c")]);
+        let added = store.add_follow_ups(ticket, 12, &[note("b"), note("c")]);
         assert_eq!(added.unwrap(), ["c"]);
         store.release_follow_ups().unwrap();
         let now: Vec<_> = (store.follow_ups(ticket).unwrap().into_iter())
-            .map(|f| (f.feedback, f.status))
+            .map(|f| (f.feedback, f.status, f.pr_number))
             .collect();
-        let want = [(note("a"), Dismissed), (note("b"), Open), (note("c"), Open)];
+        let want = [
+            (note("a"), Dismissed, Some(9)),
+            (note("b"), Open, Some(9)),
+            (note("c"), Open, Some(12)),
+        ];
         assert_eq!(now, want);
+    }
+
+    /// A note that a build before the column kept still reads, without its pull
+    /// request.
+    #[test]
+    fn reads_the_notes_of_an_older_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("amaru.db");
+        let store = Store::open(&path).unwrap();
+        let ticket = store.claim("me/app", 1, "t", crate::ticket::Origin::Manual);
+        let ticket = ticket.unwrap().unwrap().id;
+        store.add_follow_ups(ticket, 9, &[note("a")]).unwrap();
+        let back = "ALTER TABLE follow_ups DROP COLUMN pr_number; PRAGMA user_version = 20;";
+        store.with(|c| Ok(c.execute_batch(back)?)).unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        store.add_follow_ups(ticket, 12, &[note("b")]).unwrap();
+        let kept = store.follow_ups(ticket).unwrap().into_iter();
+        let kept: Vec<_> = kept.map(|f| (f.feedback, f.pr_number)).collect();
+        assert_eq!(kept, [(note("a"), None), (note("b"), Some(12))]);
     }
 }

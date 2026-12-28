@@ -4,9 +4,10 @@ use super::*;
 use crate::{
     actions,
     db::RunQuery,
+    forge::{Submitted, Verdict},
     lifecycle::{BLOCKED_LABEL, Job, StepEnd, WORKING_LABEL, poll_review},
     testing::{Fake, assert_indicative},
-    ticket::{Goal, Owed, Ticket},
+    ticket::{Decided, Goal, Owed, Ticket},
     workflow::{
         builtin::{ANALYSIS_ID, DEFAULT_ID},
         records::{InterventionKind, Item, Mapping, WorkflowSpec},
@@ -4202,21 +4203,42 @@ async fn nothing_is_pushed_once_the_pull_request_ended() {
     }
 }
 
+fn verdict(ticket: &Ticket) -> Option<Decided> {
+    ticket.review_decision().map(|d| d.verdict)
+}
+
+/// A ticket whose pull request was approved and then closed, in the middle of a
+/// review round. The next pull request has no review yet.
+async fn closed_after_an_approval(fake: &Fake) -> Ticket {
+    let ticket = fake.drive(fake.claim(1).await).await;
+    let first = ticket.pr_number;
+    fake.forge.state().submitted.push(Submitted {
+        author: "me".into(),
+        body: String::new(),
+        verdict: Verdict::Approve,
+        dismissed: false,
+        commit: "older".into(),
+    });
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(verdict(&ticket), Some(Decided::Approved));
+    fake.forge.close();
+    let mut ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::Cancelled);
+    assert_eq!(ticket.pr_number, first, "the page still links it");
+    ticket.review = Some(Box::default());
+    fake.svc.store.save(&mut ticket).unwrap();
+    fake.forge.state().submitted.clear();
+    ticket
+}
+
 /// Who takes up a ticket whose pull request they closed wants another one.
 #[tokio::test]
 async fn a_ticket_taken_up_after_a_close_opens_another_pull_request() {
     for guided in [true, false] {
         let fake = Fake::new("").await;
         map(&fake, "", DEFAULT_ID);
-        let ticket = fake.drive(fake.claim(1).await).await;
+        let ticket = Box::pin(closed_after_an_approval(&fake)).await;
         let first = ticket.pr_number;
-        fake.forge.close();
-        let mut ticket = poll_review(&fake.svc, ticket).await.unwrap();
-        assert_eq!(ticket.state, State::Cancelled);
-        assert_eq!(ticket.pr_number, first, "the page still links it");
-        // The close cut a review round short.
-        ticket.review = Some(Box::default());
-        fake.svc.store.save(&mut ticket).unwrap();
         let again = if guided {
             actions::guide(&fake.svc, ticket.id, "Add guided.txt", "web").await
         } else {
@@ -4226,6 +4248,7 @@ async fn a_ticket_taken_up_after_a_close_opens_another_pull_request() {
         assert!(again.review.is_none());
         let ticket = fake.drive(again).await;
         assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+        assert_eq!(verdict(&ticket), Some(Decided::Waiting), "no poll read it");
         let second = ticket.pr_number;
         assert!(second.is_some() && second != first);
         // Another round stays on the new one, though the branch had two.

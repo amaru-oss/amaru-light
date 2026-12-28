@@ -34,7 +34,7 @@ async fn with_note(fake: &Fake) -> (Ticket, i64) {
     let store = &fake.svc.store;
     store.save(&mut ticket).unwrap();
     let notes = [note("Rename it\n\nIt is odd")];
-    store.add_follow_ups(ticket.id, &notes).unwrap();
+    store.add_follow_ups(ticket.id, 9, &notes).unwrap();
     let id = store.follow_ups(ticket.id).unwrap()[0].id;
     (ticket, id)
 }
@@ -74,14 +74,39 @@ async fn opens_one_issue_that_says_where_the_note_is_from() {
     );
 }
 
+/// The pull request that the issue for the note names, once the ticket works on
+/// #12 instead of #9. An `older` build kept the note without its pull request.
+async fn named_after_a_second_pull_request(older: bool) -> String {
+    let fake = Fake::new("").await;
+    let (mut ticket, id) = with_note(&fake).await;
+    if older {
+        let path = fake.svc.settings.state_dir().join("amaru.db");
+        let db = rusqlite::Connection::open(path).unwrap();
+        let forget = "UPDATE follow_ups SET pr_number = NULL";
+        assert_eq!(db.execute(forget, []).unwrap(), 1);
+    }
+    ticket.pr_number = Some(12);
+    fake.svc.store.save(&mut ticket).unwrap();
+    let issue = open_follow_up_issue(&fake.svc, ticket.id, id, ("Rename", "web")).await;
+    assert_eq!(issue.unwrap().name, "me/app#501");
+    let body = fake.forge.state().opened_issues[0].1.clone();
+    let line = body.lines().find_map(|l| l.strip_prefix("Pull request: "));
+    line.expect(&body).to_owned()
+}
+
+#[tokio::test]
+async fn an_issue_names_the_pull_request_its_note_was_left_on() {
+    let pull = |n: u64| format!("https://github.com/me/app/pull/{n}");
+    assert_eq!(named_after_a_second_pull_request(false).await, pull(9));
+    assert_eq!(named_after_a_second_pull_request(true).await, pull(12));
+}
+
 #[tokio::test]
 async fn an_issue_says_that_its_review_was_dismissed() {
     let fake = Fake::new("").await;
     let (ticket, _) = with_note(&fake).await;
-    let note = Feedback {
-        review: Some(ReviewState::Dismissed),
-        ..note("Rename it")
-    };
+    let mut note = fake.svc.store.follow_ups(ticket.id).unwrap().remove(0);
+    note.feedback.review = Some(ReviewState::Dismissed);
     let body = issue_body(&fake.svc, &ticket, &note);
     assert!(body.contains("that was dismissed since"), "{body}");
     assert!(!body.contains("approving"), "{body}");

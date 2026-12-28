@@ -97,13 +97,19 @@ async fn read_decision(svc: &Services, ticket: &mut Ticket) -> Result<()> {
     note_decision(svc, ticket, decision)
 }
 
-/// Keep the notes of approvals as possible follow-ups of the ticket.
-pub(super) fn keep_notes(svc: &Services, ticket: &Ticket, notes: &[Feedback]) -> Result<()> {
+/// Keep the notes of approvals as possible follow-ups of the ticket, which works
+/// on the pull request `pr`.
+pub(super) fn keep_notes(
+    svc: &Services,
+    ticket: &Ticket,
+    pr: u64,
+    notes: &[Feedback],
+) -> Result<()> {
     if notes.is_empty() {
         return Ok(());
     }
     let new = svc.store.together(|| {
-        let new = svc.store.add_follow_ups(ticket.id, notes)?;
+        let new = svc.store.add_follow_ups(ticket.id, pr, notes)?;
         if !new.is_empty() {
             let payload = json!({ "feedback": new });
             svc.store.event(ticket.id, "FOLLOW_UPS_KEPT", &payload)?;
@@ -240,7 +246,7 @@ async fn last_notes(
     pr: &PullRequest,
 ) -> Result<()> {
     let pending = super::review::pending(svc, project, ticket, pr).await?;
-    keep_notes(svc, ticket, &pending.notes)
+    keep_notes(svc, ticket, pr.number, &pending.notes)
 }
 
 #[cfg(test)]

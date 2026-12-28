@@ -2900,6 +2900,39 @@ async fn a_reply_to_a_note_of_an_approval_gets_a_round_with_the_note() {
     check_invariants(&world);
 }
 
+/// A person closes a pull request that was approved with notes, and retries the
+/// ticket: the next pull request waits for a review from the start, and the issue
+/// for a note names the pull request the note was left on.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_second_pull_request_takes_over_nothing_from_the_reviews_of_the_first() {
+    let mut world = World::new(&DEFAULT).await;
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let (first, id) = (ticket["pr_number"].as_u64().unwrap(), &ticket["id"]);
+    review_with_a_line(&world, first, ("me", "APPROVED"), "Nice").await;
+    shows(&world, number, "approved").await;
+    polled_twice(&world, first).await;
+    world.hub.close("me/app", first).unwrap();
+    world.wait_for(number, "CANCELLED").await;
+    world.retry(id).await;
+    let again = world.wait_for(number, "AWAITING_REVIEW").await;
+    let second = again["pr_number"].as_u64().unwrap();
+    assert_ne!(second, first);
+    assert_eq!(again["review_decision"]["verdict"], "waiting");
+    polled_twice(&world, second).await;
+    // Only the approval of the first one: no poll had to take it back.
+    let approved = json!({ "from": "waiting", "to": "approved", "outdated": false });
+    wait_for_only_event(&world, id, "REVIEW_DECISION", &approved).await;
+
+    let (notes, _) = follow_ups(&world, id).await;
+    follow_up(&world, id, &notes[0], "issue").await;
+    let body = world.hub.item("me/app", second + 1).unwrap().body;
+    assert!(body.contains(&format!("me/app/pull/{first}\n")), "{body}");
+    assert!(!body.contains(&format!("me/app/pull/{second}")), "{body}");
+    // Not `check_invariants`: the issue is told twice that work on it started.
+    world.hub.check_no_unknown().unwrap();
+}
+
 /// The notes on the pull request of a Jira ticket become issues in Jira.
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
