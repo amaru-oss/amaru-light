@@ -781,7 +781,7 @@ async fn waits_for_the_merge_of_a_pull_request_it_depends_on() {
 async fn stacks_only_on_a_branch_where_the_project_pushes() {
     let fake = Fake::new("").await;
     let project = fake.svc.settings.project("me/app").unwrap();
-    let branch = |t: &Ticket| super::stack::stack_branch(project, t);
+    let branch = |t: &Ticket| super::stack::stack_branch(&fake.svc, project, t).unwrap();
     let mut parent = fake.claim(1).await;
     parent.branch = Some("amaru/adopt-50".into());
     assert_eq!(branch(&parent), None);
@@ -836,6 +836,66 @@ async fn waits_for_a_ticket_whose_branch_cannot_be_stacked_on() {
         link("me/app#1")
     );
     assert_eq!(reason.unwrap(), Some(expected));
+}
+
+/// The ticket for APP-50 takes over pull request #50 of the repository: the same
+/// number by chance. What depends on the issue waits for the ticket's own pull
+/// request, and not for the merge of the one it replaces.
+#[tokio::test]
+async fn a_jira_number_is_not_the_number_of_a_pull_request() {
+    let fake = Fake::jira().await;
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let mut parent = fake.claim(50).await;
+    parent.pr_number = Some(50);
+    parent.impl_data_mut_or_err().unwrap().supersedes = Some(50);
+    fake.svc.store.save(&mut parent).unwrap();
+    let reason = super::steps::waiting_for(&fake.svc, project, &[50]).await;
+    let expected = format!(
+        "waiting for [APP-50](#/tickets/{}), which this issue depends on, to have a pull request",
+        parent.id
+    );
+    assert_eq!(reason.unwrap(), Some(expected));
+}
+
+/// Nothing closes a Jira issue when its pull request merges: what depends on it
+/// starts anyway, from the base that has the work.
+#[tokio::test]
+async fn starts_after_the_merge_of_an_issue_that_stays_open() {
+    let fake = Fake::jira().await;
+    let first = drive(&fake, fake.claim(1).await).await;
+    fake.forge.merge().await;
+    let first = poll_review(&fake.svc, first).await.unwrap();
+    assert_eq!(first.state, State::Done);
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(second.stacked_on.is_empty());
+    assert_eq!(second.base.as_deref(), Some("main"));
+}
+
+/// The work of the issue is on a release branch only: the reason says what ends
+/// the wait, as no other merge will.
+#[tokio::test]
+async fn waits_for_an_issue_whose_work_merged_elsewhere_to_be_closed() {
+    let fake = Fake::jira().await;
+    fake.upstream_git(&["branch", "release", "main"])
+        .await
+        .unwrap();
+    let first = drive(&fake, fake.claim(1).await).await;
+    // A person sends the pull request to the release branch.
+    fake.forge.state().prs[0].base = "release".into();
+    fake.forge.merge().await;
+    let first = poll_review(&fake.svc, first).await.unwrap();
+    assert_eq!(first.state, State::Done);
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(second.state, State::Waiting);
+    let expected = format!(
+        "waiting for [APP-1](#/tickets/{}), which this issue depends on, to be closed: \
+         its pull request me/app#100 merged into release, not into main",
+        first.id
+    );
+    assert_eq!(second.reason, Some(expected));
 }
 
 /// A backport's branch has the code of a release branch: the ticket waits for its
@@ -6914,6 +6974,52 @@ async fn an_adopted_stack_lands_where_its_parent_merged() {
     let child = refreshed(&fake, child).await;
     assert_eq!(child.base.as_deref(), Some("release"));
     assert_eq!(commits_on(&fake, "release", "above").await, 1);
+}
+
+/// The pull request below goes to a release branch, so the one above it has the
+/// code of that branch too, also once the one below merged.
+#[tokio::test]
+async fn does_not_stack_on_a_stack_that_sits_on_a_release_branch() {
+    let fake = Fake::new("").await;
+    fake.upstream_git(&["branch", "release", "main"])
+        .await
+        .unwrap();
+    let below = pull_request_into(&fake, "below", "release", "release").await;
+    let above = pull_request_into(&fake, "above", "below", "below").await;
+    let parent = adopted(&fake, below, Babysit).await;
+    let child = adopted(&fake, above, Babysit).await;
+    assert_eq!(child.stacked_on, [below]);
+    let expected = format!(
+        "waiting for the pull request [me/app#{above}](#/tickets/{}), which this issue \
+         depends on, to be merged",
+        child.id
+    );
+    fake.forge.set_blocked_by(2, vec![above]);
+    let ticket = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(ticket.state, State::Waiting);
+    assert_eq!(ticket.reason.as_ref(), Some(&expected));
+
+    fake.forge.squash_merge_at(0).await;
+    let parent = poll_review(&fake.svc, parent).await.unwrap();
+    assert_eq!(parent.state, State::Done);
+    let project = fake.svc.settings.project("me/app").unwrap();
+    let reason = super::steps::waiting_for(&fake.svc, project, &[above]).await;
+    assert_eq!(reason.unwrap(), Some(expected));
+}
+
+/// A stack that goes to the project's base is one to stack on.
+#[tokio::test]
+async fn stacks_on_a_stack_that_sits_on_the_projects_base() {
+    let fake = Fake::new("").await;
+    let below = pull_request_into(&fake, "below", "main", "main").await;
+    let above = pull_request_into(&fake, "above", "below", "below").await;
+    adopted(&fake, below, Babysit).await;
+    adopted(&fake, above, Babysit).await;
+    fake.forge.set_blocked_by(2, vec![above]);
+    let ticket = drive(&fake, fake.claim(2).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.stacked_on, [above]);
+    assert_eq!(ticket.base.as_deref(), Some("above"));
 }
 
 /// The branch the parent merged into was merged and deleted before the child

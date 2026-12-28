@@ -4155,6 +4155,38 @@ async fn takes_a_jira_issue_to_a_merged_pull_request() {
     check_invariants(&world);
 }
 
+/// The merge leaves `APP-1` open, as nothing closes it in Jira: `APP-2`, which
+/// it blocks, is worked on all the same, from main with the merged work.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_jira_issue_starts_after_the_merge_of_the_one_that_blocks_it() {
+    let setup = Setup {
+        project: JIRA,
+        ..DEFAULT
+    };
+    let world = World::new(&setup).await;
+    let second_turn = json!({ "when": "implement", "files": { "second.txt": "two\n" } });
+    world.scenario(&json!({ "turns": [{ "when": "implement" }, second_turn] }));
+    let world = jira_start(world);
+    world.wait_for(1, "AWAITING_REVIEW").await;
+    let pr = jira_pull_request(&world);
+    world.hub.merge("me/app", pr).await.unwrap();
+    world.wait_for(1, "DONE").await;
+    assert!(!world.hub.jira_issue("APP-1").unwrap().done);
+    world.hub.add_jira_issue(JiraIssue {
+        key: "APP-2".into(),
+        summary: "Add more".into(),
+        labels: vec!["amaru".into()],
+        blocked_by: vec!["APP-1".into()],
+        ..JiraIssue::default()
+    });
+    let ticket = world.wait_for(2, "AWAITING_REVIEW").await;
+    assert_eq!(ticket["base"], "main", "{ticket:#}");
+    assert_eq!(ticket["stacked_on"], json!([]), "{ticket:#}");
+    github_one_untouched(&world);
+    check_invariants(&world);
+}
+
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn reads_a_public_jira_without_a_token() {
@@ -4789,7 +4821,7 @@ async fn babysits_a_stack_of_pull_requests() {
     };
     let mut world = World::new(&setup).await;
     same_repository(&world);
-    let (below, above) = alice_stacks_two(&world).await;
+    let (below, above) = alice_stacks_two(&world, "main").await;
     world.start();
     claimed(&world, &format!("me/app#{below}"), "babysit").await;
     world.wait_for(below, "AWAITING_REVIEW").await;
@@ -4817,12 +4849,46 @@ async fn babysits_a_stack_of_pull_requests() {
     check_invariants(&world);
 }
 
-/// Alice's pull requests from the branches `below`, into main, and `above`,
+/// An issue depends on the upper one of two pull requests, and the lower one goes
+/// to a release branch: the work does not start from the code of that branch.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_issue_that_depends_on_a_stack_on_a_release_branch() {
+    let setup = Setup {
+        check: "test -f below.txt",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    same_repository(&world);
+    let upstream = world.hub.repo_path("me/app");
+    git(&upstream, &["branch", "release", "main"]).await;
+    let (below, above) = alice_stacks_two(&world, "release").await;
+    world.start();
+    for pull in [below, above] {
+        claimed(&world, &format!("me/app#{pull}"), "babysit").await;
+        world.wait_for(pull, "AWAITING_REVIEW").await;
+    }
+    let dependent = Item {
+        body: format!("Depends on #{above}"),
+        ..issue("Add more", &["amaru"])
+    };
+    let dependent = world.hub.open_issue("me/app", dependent).unwrap();
+    let waiting = world.wait_for(dependent, "WAITING").await;
+    let reason = waiting["reason"].as_str().unwrap();
+    let pull = format!("the pull request [me/app#{above}]");
+    assert!(
+        reason.contains(&pull) && reason.ends_with("to be merged"),
+        "{reason}"
+    );
+    check_invariants(&world);
+}
+
+/// Alice's pull requests from the branches `below`, into `base`, and `above`,
 /// into `below`. Gives back their numbers.
-async fn alice_stacks_two(world: &World) -> (u64, u64) {
+async fn alice_stacks_two(world: &World, base: &str) -> (u64, u64) {
     let upstream = world.hub.repo_path("me/app");
     let mut numbers = Vec::new();
-    for (branch, base) in [("below", "main"), ("above", "below")] {
+    for (branch, base) in [("below", base), ("above", "below")] {
         git(&upstream, &["branch", branch, base]).await;
         let file = format!("{branch}.txt");
         let files = [(file.as_str(), "work\n")];
