@@ -140,7 +140,7 @@ pub fn report_and_fix_build_graph() -> Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::validate::validate;
+    use crate::validate::{Known, validate};
 
     #[test]
     fn the_workflows_for_builds_are_valid() {
@@ -149,7 +149,7 @@ mod tests {
             report_build_graph(),
             report_and_fix_build_graph(),
         ] {
-            assert_eq!(validate(&graph, &|_| true), vec![]);
+            assert_eq!(validate(&graph, &Known::agents(&|_| true)), vec![]);
             assert!(graph.runs_on_builds());
         }
         assert!(!super::super::default_graph().runs_on_builds());

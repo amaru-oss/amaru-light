@@ -21,6 +21,7 @@ mod migrate;
 mod notices;
 mod notifications;
 mod page;
+mod plugins;
 mod workflows;
 
 pub use config::{Adopted, BrokenBuild, BrokenBuilds, SecretInfo, SetupState, UsageLimit};
@@ -1346,6 +1347,17 @@ impl Store {
             "SELECT id, at, kind, payload, run_id, step_id FROM events
              WHERE ticket_id = ?1 AND run_id = ?2 AND kind = ?3 ORDER BY id DESC LIMIT 1",
             params![ticket, run, kind],
+        )?;
+        Ok(parse_events(rows)?.pop())
+    }
+
+    /// The latest event of `kind` of a run whose payload names the step `node`.
+    pub fn last_node_event(&self, run: i64, kind: &str, node: &str) -> Result<Option<Event>> {
+        let rows = self.event_rows(
+            "SELECT id, at, kind, payload, run_id, step_id FROM events
+             WHERE run_id = ?1 AND kind = ?2 AND json_extract(payload, '$.node') = ?3
+             ORDER BY id DESC LIMIT 1",
+            params![run, kind, node],
         )?;
         Ok(parse_events(rows)?.pop())
     }

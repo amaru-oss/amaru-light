@@ -1,0 +1,13 @@
+{
+  "name": "amaru-plugin-slack-message",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc && node build.mjs"
+  },
+  "devDependencies": {
+    "componentize-qjs": "^0.7.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}

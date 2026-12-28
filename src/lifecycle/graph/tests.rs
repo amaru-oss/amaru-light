@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 mod notified;
 mod together;
 
-fn agent(id: &str, extra: &Value) -> Value {
+pub(super) fn agent(id: &str, extra: &Value) -> Value {
     let mut node = json!({"id": id, "name": id, "kind": "agent",
                           "contract": {"objective": format!("Do {id}")}});
     if let (Some(n), Some(e)) = (node.as_object_mut(), extra.as_object()) {
@@ -27,11 +27,11 @@ fn agent(id: &str, extra: &Value) -> Value {
     node
 }
 
-fn end(id: &str, result: &str) -> Value {
+pub(super) fn end(id: &str, result: &str) -> Value {
     json!({"id": id, "name": id, "kind": "terminal", "result": result})
 }
 
-fn edge(from: &str, to: &str) -> Value {
+pub(super) fn edge(from: &str, to: &str) -> Value {
     json!({"id": format!("{from}-{to}"), "from": from, "to": to})
 }
 
@@ -40,7 +40,7 @@ fn approval(id: &str) -> Value {
 }
 
 /// Publish `graph` as a new workflow of the project.
-fn publish(fake: &Fake, graph: &Value) -> String {
+pub(super) fn publish(fake: &Fake, graph: &Value) -> String {
     let graph: Graph = serde_json::from_value(graph.clone()).unwrap();
     let spec = WorkflowSpec {
         name: "Flow".into(),
@@ -62,7 +62,7 @@ fn publish_again(fake: &Fake, id: &str, graph: &Value) {
     fake.svc.store.publish(id, 2).unwrap();
 }
 
-fn map(fake: &Fake, label: &str, workflow: &str) {
+pub(super) fn map(fake: &Fake, label: &str, workflow: &str) {
     let mapping = Mapping {
         item: Item::Issue,
         label: label.into(),
@@ -72,7 +72,7 @@ fn map(fake: &Fake, label: &str, workflow: &str) {
 }
 
 /// Make `graph` the project's default workflow and drive issue #1.
-async fn run_flow(fake: &Fake, graph: &Value) -> Ticket {
+pub(super) async fn run_flow(fake: &Fake, graph: &Value) -> Ticket {
     let id = publish(fake, graph);
     map(fake, "", &id);
     fake.drive(fake.claim(1).await).await

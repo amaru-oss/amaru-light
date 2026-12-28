@@ -1,0 +1,75 @@
+package amaru:plugin@0.1.0;
+
+/// What Amaru does for a plugin.
+interface host {
+  record header {
+    name: string,
+    value: string,
+  }
+
+  /// One request to an address that the person who installed the plugin
+  /// approved. A header may hold `${NAME}` for a secret of the plugin: Amaru
+  /// puts the value in as it sends the request, and the plugin never sees it.
+  record request {
+    /// The name of the address in the plugin's manifest.
+    host: string,
+    /// GET, POST, PUT, PATCH or DELETE.
+    method: string,
+    /// The path and query, from the first `/`.
+    path: string,
+    headers: list<header>,
+    body: option<string>,
+  }
+
+  record response {
+    status: u16,
+    headers: list<header>,
+    /// Text, up to 1 MB, with a line break at its end. An answer that is not
+    /// UTF-8 is an error, although the server got the request.
+    body: string,
+  }
+
+  /// Write a line to the step's log.
+  log: func(message: string);
+
+  /// The time, in milliseconds since 1970. A plugin has no other clock.
+  now: func() -> f64;
+
+  /// Send a request. The error says why no answer came, or why Amaru did not
+  /// send it. Redirects are answers like any other.
+  fetch: func(request: request) -> result<response, string>;
+}
+
+interface types {
+  /// The ticket the step runs for.
+  record ticket {
+    repo: string,
+    number: string,
+    title: string,
+    url: string,
+    /// The URL of its pull request, once there is one.
+    pull-request: option<string>,
+  }
+
+  record input {
+    ticket: ticket,
+    /// The settings of the step, as a JSON object.
+    config: string,
+  }
+
+  /// How the step ended.
+  variant outcome {
+    /// Its outputs, as a JSON object.
+    completed(string),
+    /// It went wrong, and why.
+    failed(string),
+    /// It needs a person, and what for.
+    blocked(string),
+  }
+}
+
+world step {
+  use types.{input, outcome};
+  import host;
+  export run: func(input: input) -> outcome;
+}

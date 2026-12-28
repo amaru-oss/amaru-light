@@ -7,6 +7,7 @@ import {
   GitFork,
   GitMerge,
   Play,
+  Puzzle,
   Server,
   UserCheck,
   type LucideIcon,
@@ -20,6 +21,7 @@ export const KIND_ICON: Record<NodeKind, LucideIcon> = {
   agent: Bot,
   human: UserCheck,
   system: Server,
+  plugin: Puzzle,
   condition: GitBranch,
   fork: GitFork,
   join: GitMerge,
@@ -35,6 +37,8 @@ export function nodeSummary(node: WorkflowNode): string {
       return node.request === 'input' ? 'Form' : 'Approval'
     case 'system':
       return node.agent ? `Review by ${node.agent}` : SYSTEM_LABEL[node.action]
+    case 'plugin':
+      return `${node.plugin} ${node.version}`
     case 'join':
       return node.policy === 'any' ? 'First branch' : 'All branches'
     case 'terminal':

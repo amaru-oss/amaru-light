@@ -360,7 +360,9 @@ fn keeps_a_read_failure_that_still_repeats() {
 }
 
 /// Undo the migrations since version 16.
-const BACK_TO_16: &str = "DROP TABLE follow_ups;
+const BACK_TO_16: &str = "DROP TABLE plugin_versions;
+    DROP TABLE plugins;
+    DROP TABLE follow_ups;
     DROP TABLE notifications;
     ALTER TABLE projects DROP COLUMN attribution;
     ALTER TABLE projects DROP COLUMN backport;

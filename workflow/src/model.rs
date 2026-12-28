@@ -7,6 +7,7 @@
 
 use super::predicate::Predicate;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A workflow definition at one version.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -108,6 +109,8 @@ pub enum NodeKind {
     Human(HumanStep),
     /// Something the daemon does itself: checks, the pull request, reviews.
     System(SystemStep),
+    /// Runs an installed plugin, a WebAssembly module.
+    Plugin(Box<PluginStep>),
     /// Takes the first outgoing edge whose condition holds.
     Condition,
     /// Starts every outgoing branch.
@@ -177,6 +180,7 @@ impl NodeKind {
             Self::Agent(_) => "agent",
             Self::Human(_) => "human",
             Self::System(_) => "system",
+            Self::Plugin(_) => "plugin",
             Self::Condition => "condition",
             Self::Fork => "fork",
             Self::Join(_) => "join",
@@ -221,6 +225,11 @@ impl NodeKind {
         }
     }
 
+    /// Whether a later step's texts may name what the step reports.
+    pub const fn has_outputs(&self) -> bool {
+        matches!(self, Self::Agent(_) | Self::System(_) | Self::Plugin(_))
+    }
+
     /// Nodes the engine settles at once, without a worker or a person.
     pub const fn is_instant(&self) -> bool {
         matches!(
@@ -234,6 +243,7 @@ impl NodeKind {
         match self {
             Self::Agent(a) => a.max_visits,
             Self::System(s) => s.max_visits,
+            Self::Plugin(p) => p.max_visits,
             _ => None,
         }
     }
@@ -316,6 +326,45 @@ impl Default for AgentStep {
             session: SessionMode::default(),
             max_attempts: 1,
             timeout_minutes: None,
+            max_visits: None,
+        }
+    }
+}
+
+/// A step a plugin does. It names one version of the plugin and the digest of
+/// its file, so that a published workflow keeps running the same code.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PluginStep {
+    /// The id of the plugin.
+    pub plugin: String,
+    pub version: String,
+    /// `sha256:<hex>` of the plugin's file.
+    pub digest: String,
+    /// The plugin's settings by name, as text. A `{{step.output}}` or
+    /// `{{ticket.title}}` in one is filled in when the step runs.
+    pub config: BTreeMap<String, String>,
+    /// What the plugin reports, as that version declares it.
+    pub outputs: Vec<Field>,
+    /// Seconds one run may take.
+    pub timeout_seconds: u32,
+    pub max_visits: Option<u32>,
+}
+
+impl PluginStep {
+    /// The longest a plugin may run.
+    pub const MAX_SECONDS: u32 = 600;
+}
+
+impl Default for PluginStep {
+    fn default() -> Self {
+        Self {
+            plugin: String::new(),
+            version: String::new(),
+            digest: String::new(),
+            config: BTreeMap::new(),
+            outputs: Vec::new(),
+            timeout_seconds: 60,
             max_visits: None,
         }
     }

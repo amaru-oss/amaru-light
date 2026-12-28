@@ -59,7 +59,7 @@ pub async fn take_stopped(svc: &Services, ticket: &Ticket) -> Result<Option<Box<
     runs_again(&graph, node, ticket).map(|()| None)
 }
 
-/// Unblocking the ticket runs the stopped system step again: check that this
+/// Unblocking the ticket runs the stopped system or plugin step again: check that this
 /// leads to the publish step.
 fn runs_again(graph: &Graph, node: &Node, ticket: &Ticket) -> Result<()> {
     match &node.kind {
@@ -67,7 +67,7 @@ fn runs_again(graph: &Graph, node: &Node, ticket: &Ticket) -> Result<()> {
         NodeKind::System(s) if s.action == SystemAction::AwaitReview && ticket.refresh.is_due() => {
             Ok(())
         }
-        NodeKind::System(_) => check_way(graph, node, &[&node.id]),
+        NodeKind::System(_) | NodeKind::Plugin(_) => check_way(graph, node, &[&node.id]),
         _ => bail!("the workflow waits for an answer at step {}", node.name),
     }
 }

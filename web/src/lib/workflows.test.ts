@@ -192,6 +192,21 @@ describe('conditions', () => {
     ])
   })
 
+  it('reads the outputs of a plugin step, and checks its connections', () => {
+    const say: WorkflowNode = {
+      id: 'say',
+      name: 'say',
+      kind: 'plugin',
+      plugin: 'say',
+      version: '1.0.0',
+      digest: 'sha256:1',
+      outputs: [{ name: 'id', type: 'text', description: '', required: true, options: [] }],
+    }
+    expect(conditionPaths({ nodes: [say] })).toEqual(['say.outcome', 'say.id'])
+    const alone = quickIssues({ start: 'say', nodes: [say], edges: [] })
+    expect(alone.some((i) => i.node === 'say')).toBe(true)
+  })
+
   it('types the values it reads', () => {
     expect(parseValue('true', 'eq')).toBe(true)
     expect(parseValue('3', 'gt')).toBe(3)

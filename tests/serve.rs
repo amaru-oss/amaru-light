@@ -6,6 +6,10 @@
 //! These tests need `gh`, Git 2.38 or later and the simhub-agent binary, so
 //! they are ignored by `cargo test`; run them with `make itest`.
 
+use amaru_plugin::{
+    manifest::digest,
+    stand_in::{self, Act},
+};
 use serde_json::{Value, json};
 use simhub::{Comment, Fault, Item, JiraIssue, Simhub};
 use std::{
@@ -13,7 +17,10 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::process::{Child, Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{Child, Command},
+};
 
 const BOT_TOKEN: &str = "bot-token-of-simhub";
 const JIRA_TOKEN: &str = "jira-token";
@@ -93,6 +100,8 @@ struct World {
     dir: tempfile::TempDir,
     hub: Simhub,
     daemon: Option<Child>,
+    /// The servers the daemon reaches without the proxy to simhub.
+    direct: &'static str,
 }
 
 impl World {
@@ -112,6 +121,7 @@ impl World {
             dir,
             hub,
             daemon: None,
+            direct: "",
         }
     }
 
@@ -169,7 +179,12 @@ impl World {
         let log = std::fs::File::create(self.root().join("daemon.log")).unwrap();
         let mut command = self.amaru(&["serve"]);
         command.stdout(log.try_clone().unwrap()).stderr(log);
-        command.envs([("HTTP_PROXY", proxy), ("http_proxy", proxy)]);
+        command.envs([
+            ("HTTP_PROXY", proxy),
+            ("http_proxy", proxy),
+            ("NO_PROXY", self.direct),
+            ("no_proxy", self.direct),
+        ]);
         self.daemon = Some(command.spawn().unwrap());
     }
 
@@ -2357,6 +2372,123 @@ async fn a_signed_out_agent_of_a_workflow_step_keeps_its_alert() {
     assert_eq!(after["id"], alert["id"]);
     std::fs::remove_file(out).unwrap();
     notified(&world, &[("sign_in", false)]).await;
+    check_invariants(&world);
+}
+
+/// A chat server that takes one message, says it is number 7, and gives back
+/// what it was sent.
+async fn chat() -> (String, tokio::task::JoinHandle<String>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let taken = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = String::new();
+        while !request.ends_with("hello") {
+            let mut part = [0; 1024];
+            let read = stream.read(&mut part).await.unwrap();
+            request.push_str(std::str::from_utf8(&part[..read]).unwrap());
+        }
+        let answer =
+            "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"id\":\"7\"}";
+        stream.write_all(answer.as_bytes()).await.unwrap();
+        request
+    });
+    (address, taken)
+}
+
+/// The manifest of a plugin that posts a message.
+fn say_manifest() -> Value {
+    json!({
+        "api": 1, "id": "say", "name": "Say", "version": "1.0.0",
+        "outputs": [{ "name": "id", "required": true }],
+        "hosts": [{ "name": "api" }], "secrets": [{ "name": "TOKEN", "host": "api" }]
+    })
+}
+
+/// Install the plugin, as a person does; the digest of its file.
+async fn install_say(world: &World) -> String {
+    let act = Act::Send {
+        method: "POST",
+        path: "/messages",
+        authorization: "Bearer ${TOKEN}",
+        body: "hello",
+    };
+    let file = stand_in::file(&say_manifest().to_string(), act).unwrap();
+    std::fs::write(world.root().join("say.wasm"), &file).unwrap();
+    let url = world.url("/api/plugins").await;
+    let install = Command::new("curl")
+        .args(["-sSf", "--noproxy", "127.0.0.1"])
+        .args(["-H", "x-amaru-action: page"])
+        .args(["--data-binary", "@say.wasm", &url])
+        .current_dir(world.root())
+        .output();
+    let out = install.await.unwrap();
+    assert!(out.status.success(), "{out:?}\n{}", world.log());
+    digest(&file)
+}
+
+/// implement -> say -> publish -> await the review.
+fn graph_that_says(digest: &str) -> Value {
+    let step = |id: &str, action: &str| json!({ "id": id, "name": id, "kind": "system", "action": action });
+    let say = json!({ "id": "say", "name": "say", "kind": "plugin", "plugin": "say",
+                      "version": "1.0.0", "digest": digest,
+                      "outputs": say_manifest()["outputs"] });
+    let edge = |from: &str, to: &str| json!({ "id": from, "from": from, "to": to });
+    json!({
+        "start": "work",
+        "nodes": [step("work", "implement"), say, step("push", "publish"),
+                  step("wait", "await_review"),
+                  { "id": "end", "name": "end", "kind": "terminal", "result": "success" }],
+        "edges": [edge("work", "say"), edge("say", "push"), edge("push", "wait"),
+                  edge("wait", "end")]
+    })
+}
+
+/// Install a plugin that posts to `address`, approve it, and make a workflow
+/// with it the project's own, as a person does on the page.
+async fn workflow_that_tells(world: &World, address: &str) {
+    let graph = graph_that_says(&install_say(world).await);
+    let approval = json!({ "hosts": { "api": address }, "secrets": { "TOKEN": "CHAT_TOKEN" } });
+    let mapping = json!({ "repo": "me/app", "mappings": [{ "item": "issue", "label": "",
+                          "workflow_id": "tell" }] });
+    let secret = json!({ "value": "s3cr3t-chat" });
+    let workflow = json!({ "name": "Tell", "graph": graph });
+    for (method, path, body) in [
+        ("PUT", "/api/secrets/CHAT_TOKEN", secret),
+        ("PUT", "/api/plugins/say/versions/1.0.0/approval", approval),
+        ("POST", "/api/workflows", workflow),
+        ("POST", "/api/workflows/tell/versions/1/publish", json!({})),
+        ("PUT", "/api/projects/workflows", mapping),
+    ] {
+        let status = api(world, method, path, &body).await;
+        assert_eq!(status, 200, "{method} {path}");
+    }
+}
+
+/// The real process with a real WebAssembly file: the daemon sends its request
+/// with the secret, and the run goes on with what it reports.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_plugin_step_sends_its_request_with_the_secret() {
+    let mut world = World::new(&DEFAULT).await;
+    world.direct = "127.0.0.1";
+    world.start();
+    let (address, taken) = chat().await;
+    workflow_that_tells(&world, &address).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    let request = taken.await.unwrap();
+    assert!(request.starts_with("POST /messages HTTP/1.1"), "{request}");
+    let authorization = "authorization: bearer s3cr3t-chat";
+    assert!(request.to_lowercase().contains(authorization), "{request}");
+    let id = ticket["id"].as_i64().unwrap();
+    let out = world.amaru(&["status", "--ticket", &id.to_string()]);
+    let events = { out }.output().await.unwrap().stdout;
+    let events = String::from_utf8(events).unwrap();
+    assert!(events.contains("PLUGIN_RAN"), "{events}");
+    assert!(!events.contains("s3cr3t-chat") && !world.log().contains("s3cr3t-chat"));
+    opened_from_the_fork(&world, number, &ticket).await;
     check_invariants(&world);
 }
 

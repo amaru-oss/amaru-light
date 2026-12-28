@@ -1489,8 +1489,7 @@ impl Fake {
         upstream(dir.path()).await;
         write_guard(&dir.path().join("guard"));
         let guard = guard.replace("{root}", &dir.path().display().to_string());
-        let config = write_settings(dir.path(), check, extra, &guard);
-        let (store, settings) = adopted(&config);
+        let (store, settings) = adopted(&write_settings(dir.path(), check, extra, &guard));
         let forge = Arc::new(FakeForge::default());
         forge.state().remotes = Some(dir.path().join("remotes"));
         let url_base = format!("file://{}/remotes/", dir.path().display());
@@ -1503,6 +1502,7 @@ impl Fake {
             forge: forge.clone(),
             prompts: Prompts::default(),
             classifier: None,
+            plugin_host: dir.path().join("plugin-host"),
             sign_ins: Arc::default(),
             rights: Arc::default(),
             retries: Arc::default(),
@@ -1870,6 +1870,35 @@ pub fn assert_indicative(text: &str) {
             clause.trim()
         );
     }
+}
+
+/// The manifest of a plugin that says `text` to a server.
+pub fn plugin_manifest(version: &str) -> serde_json::Value {
+    serde_json::json!({
+        "api": 1, "id": "say", "name": "Say", "version": version,
+        "config": [{ "name": "text", "type": "text", "required": true },
+                   { "name": "times", "type": "number" }],
+        "outputs": [{ "name": "id", "type": "text", "required": true }],
+        "hosts": [{ "name": "api", "address": "https://api.example.com" }],
+        "secrets": [{ "name": "TOKEN", "host": "api", "required": true }]
+    })
+}
+
+/// A plugin file of that manifest.
+pub fn plugin_file(version: &str) -> Vec<u8> {
+    use amaru_plugin::stand_in::{Act, file};
+    let manifest = plugin_manifest(version).to_string();
+    file(&manifest, Act::Complete(r#"{"id":"7"}"#)).unwrap()
+}
+
+/// A step that runs version 1.0.0 of it.
+pub fn plugin_step(digest: &str) -> crate::workflow::model::PluginStep {
+    serde_json::from_value(serde_json::json!({
+        "plugin": "say", "version": "1.0.0", "digest": digest,
+        "config": { "text": "{{ticket.title}}" },
+        "outputs": plugin_manifest("1.0.0")["outputs"]
+    }))
+    .unwrap()
 }
 
 #[cfg(test)]

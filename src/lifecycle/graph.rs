@@ -11,6 +11,7 @@ mod agent;
 mod entry;
 mod human;
 mod older;
+mod plugin;
 mod publish;
 mod shown;
 mod system;
@@ -402,6 +403,7 @@ impl Job<'_> {
         match &node.kind {
             NodeKind::Agent(spec) => Box::pin(self.agent_step(&task, spec)).await,
             NodeKind::System(s) => Box::pin(self.system_step(&task, s)).await,
+            NodeKind::Plugin(p) => Box::pin(self.plugin_step(&task, p)).await,
             _ => Ok(Exec::Ended(Box::default())),
         }
     }

@@ -16,6 +16,7 @@ mod disk;
 mod follow_ups;
 mod mcp;
 mod notifications;
+mod plugins;
 mod profiles;
 mod roles;
 mod runtimes;
@@ -108,6 +109,7 @@ pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
         .merge(roles::routes())
         .merge(mcp::routes())
         .merge(wanaku::routes())
+        .merge(plugins::routes())
         .merge(profiles::routes())
         .merge(workflows::routes())
         .merge(cron::routes())

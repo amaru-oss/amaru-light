@@ -145,6 +145,7 @@ fn names(kind: &NodeKind, id: &str) -> bool {
         NodeKind::System(s) => s.contract.as_ref().is_some_and(|c| {
             c.scope.contains(&placeholder) || any(&c.constraints) || any(&c.criteria)
         }),
+        NodeKind::Plugin(p) => p.config.values().any(|text| text.contains(&placeholder)),
         _ => false,
     }
 }

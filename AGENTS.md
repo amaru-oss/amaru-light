@@ -18,13 +18,14 @@ built in Rust with a React/TypeScript web interface.
 | `forge/` | `amaru-forge` crate: the issue trackers (GitHub, another repository, Jira) and GitHub pull requests |
 | `guard/` | `amaru-guard` crate: prompt injection classifier (ONNX Runtime) |
 | `bot/` | `amaru-bot` crate: runs coding bots in containers |
+| `plugin/` | `amaru-plugin` crate: what a plugin file (WebAssembly) declares, the interface it is written against (`wit/`) and the process that runs it |
 | `support/` | `amaru-support` crate: what the crates share: child processes, HTTP, the log, locks |
 | `runtime/` | `amaru-runtime` crate: Amaru Runtime, the successor of the daemon. A preview that does no work yet; it never uses the daemon's crate (`src/`) |
 | `agent-cli/` | `amaru-agent-cli` crate: the facts about each agent CLI, such as its package and how it signs in; for the daemon and Runtime |
 | `workflow/` | `amaru-workflow` crate: workflow graphs, what makes one valid, and which step comes next; for the daemon and Runtime |
 | `simhub/` | `simhub` crate (tests only): a stand-in for the GitHub and Jira APIs and `simhub-agent`, a scripted agent CLI, that `make itest` runs `amaru serve` against |
 | `prompts/` | Prompt templates compiled into the binary |
-| `examples/` | Example configuration files (loaded by tests) |
+| `examples/` | Example configuration files (loaded by tests), and an example plugin in TypeScript |
 | `design/` | Pencil design files for the web page |
 | `tests/` | End-to-end CLI tests, and `amaru serve` against simhub (`serve.rs`, run by `make itest`) |
 | `scripts/` | Build and packaging scripts |
@@ -157,7 +158,9 @@ cd web && npm run format      # fix web formatting (Prettier)
   runtime's, is fine.
 - Run processes through `process::run` / `process::capture` (they have
   timeouts and cancellation), and git through the existing async helpers.
-  Never call `std::process::Command` from async code.
+  Never call `std::process::Command` from async code. A process that runs code
+  nobody vouches for gets none of the daemon's environment
+  (`process::spawn_bare`, for plugins).
 - Call a server that has no command-line tool of its own through `HttpClient`
   (`support/src/http.rs`): it keeps tokens off the command line, and a test can
   answer in its place. Do not run `curl` anywhere else in the daemon.

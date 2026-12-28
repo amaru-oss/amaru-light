@@ -65,6 +65,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
         forge: github,
         settings: Arc::new(file.clone()),
         classifier: None,
+        plugin_host: crate::plugins::host::program(),
         sign_ins: Arc::default(),
         rights: Arc::default(),
         retries: Arc::default(),

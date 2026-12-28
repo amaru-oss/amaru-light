@@ -1,0 +1,44 @@
+{
+  "api": 1,
+  "id": "slack-message",
+  "name": "Slack message",
+  "version": "1.0.0",
+  "description": "Posts a message to a Slack channel.",
+  "author": "Amaru",
+  "config": [
+    {
+      "name": "channel",
+      "type": "text",
+      "description": "The channel, such as #releases",
+      "required": true
+    },
+    {
+      "name": "text",
+      "type": "text",
+      "description": "The message. The ticket's title and link when left empty"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "message",
+      "type": "text",
+      "description": "The id of the message",
+      "required": true
+    }
+  ],
+  "hosts": [
+    {
+      "name": "slack",
+      "description": "Slack's API",
+      "address": "https://slack.com"
+    }
+  ],
+  "secrets": [
+    {
+      "name": "SLACK_TOKEN",
+      "description": "A bot token with the chat:write scope",
+      "host": "slack",
+      "required": true
+    }
+  ]
+}

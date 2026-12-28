@@ -2,7 +2,8 @@
 
 import type { SlotPlace, TicketEvent } from './types'
 
-export type NodeKind = 'agent' | 'human' | 'system' | 'condition' | 'fork' | 'join' | 'terminal'
+export type NodeKind =
+  'agent' | 'human' | 'system' | 'plugin' | 'condition' | 'fork' | 'join' | 'terminal'
 export type EdgeOn = 'completed' | 'failed' | 'blocked' | 'needs_input' | 'handover'
 export type FieldType = 'text' | 'number' | 'boolean' | 'choice'
 export type SessionMode = 'continue' | 'fresh'
@@ -98,6 +99,19 @@ export interface SystemNode extends NodeBase {
   labels?: string[]
 }
 
+/** A step an installed plugin does, at one version. */
+export interface PluginNode extends NodeBase {
+  kind: 'plugin'
+  plugin: string
+  version: string
+  digest: string
+  /** The plugin's settings by name, as text. */
+  config?: Record<string, string>
+  outputs?: Field[]
+  timeout_seconds?: number
+  max_visits?: number | null
+}
+
 export interface ConditionNode extends NodeBase {
   kind: 'condition'
 }
@@ -117,7 +131,14 @@ export interface TerminalNode extends NodeBase {
 }
 
 export type WorkflowNode =
-  AgentNode | HumanNode | SystemNode | ConditionNode | ForkNode | JoinNode | TerminalNode
+  | AgentNode
+  | HumanNode
+  | SystemNode
+  | PluginNode
+  | ConditionNode
+  | ForkNode
+  | JoinNode
+  | TerminalNode
 
 export interface WorkflowEdge {
   id: string

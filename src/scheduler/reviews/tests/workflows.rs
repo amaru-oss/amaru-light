@@ -6,7 +6,7 @@ use crate::{
     workflow::{
         model::Graph,
         records::{Item, Mapping, Run, WorkflowSpec},
-        validate::validate,
+        validate::{Known, validate},
     },
 };
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ fn approval() -> Value {
 fn map(fake: &Fake, name: &str, nodes: &[Value], edges: &[Value]) {
     let graph = json!({ "start": nodes[0]["id"], "nodes": nodes, "edges": edges });
     let graph: Graph = serde_json::from_value(graph).unwrap();
-    assert_eq!(validate(&graph, &|_| true), []);
+    assert_eq!(validate(&graph, &Known::agents(&|_| true)), []);
     let spec = WorkflowSpec {
         name: name.into(),
         description: String::new(),

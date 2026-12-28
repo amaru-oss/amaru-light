@@ -129,7 +129,7 @@ fn handover_text(graph: &Graph, node: &Node, when: &[String]) -> String {
 }
 
 /// Why a reported output does not fit its field, if it does not.
-fn field_error(f: &Field, value: &Value) -> Option<String> {
+pub(super) fn field_error(f: &Field, value: &Value) -> Option<String> {
     let fits = match f.kind {
         FieldType::Text => value.is_string(),
         FieldType::Number => value.is_number(),
@@ -491,13 +491,13 @@ impl Job<'_> {
         Ok(lines.join("\n"))
     }
 
-    /// The named outputs of the run's earlier agent and system steps, as
+    /// The named outputs of the run's earlier agent, system and plugin steps, as
     /// template variables `<node_id>.<field>`, so a later step's contract can
     /// reference a prior output directly (e.g. `{{plan.plan}}`). When a
     /// node ran more than once, the latest run wins, as conditions see it
     /// (`plan::lookup`); the steps come `ORDER BY id`, so iterate newest
     /// first and keep the first value met for each variable.
-    fn prior_outputs(&self, t: &Task<'_>) -> Result<Vec<(String, String)>> {
+    pub(super) fn prior_outputs(&self, t: &Task<'_>) -> Result<Vec<(String, String)>> {
         let mut vars = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for s in self.svc.store.steps(t.run.id)?.into_iter().rev() {
@@ -507,10 +507,10 @@ impl Job<'_> {
             let Some(node) = t.graph.node(&s.node) else {
                 continue;
             };
-            // Agent and system steps publish named outputs a later contract can
-            // name (e.g. `{{plan.plan}}` from the plan system step, #29); other
-            // kinds (conditions, ends) have none to expose.
-            if !matches!(node.kind, NodeKind::Agent(_) | NodeKind::System(_)) {
+            // These publish named outputs a later contract can name (e.g.
+            // `{{plan.plan}}` from the plan system step, #29); other kinds
+            // (conditions, ends) have none to expose.
+            if !node.kind.has_outputs() {
                 continue;
             }
             let Some(outcome) = s.outcome else {

@@ -98,6 +98,8 @@ pub struct Services {
     /// uses the built-in `amaru-guard`. `None` falls back to the subprocess:
     /// the guard is off, uses a custom command, or its model failed to load.
     pub classifier: Option<Arc<crate::guard::Loaded>>,
+    /// The program that runs plugins (`plugins::host`): the daemon's own.
+    pub plugin_host: PathBuf,
     /// Whether each agent is signed in, as the scheduler last checked.
     pub sign_ins: Arc<SignIns>,
     /// What the account may do on each repository, as last learned.
