@@ -8,7 +8,10 @@ import {
   titleParts,
   tokens,
   usd,
-  utcTime,
+  zonedTime,
+  clock,
+  hm,
+  stamp,
 } from './format'
 
 it('formats sizes', () => {
@@ -17,10 +20,27 @@ it('formats sizes', () => {
   expect(size(5 * 1024 ** 3)).toBe('5.0 GB')
 })
 
-it('formats a time in UTC, with the date when it is not today', () => {
+it('formats a time in a time zone, with the date when it is not today there', () => {
   const now = Date.parse('2026-12-31T19:00:00Z')
-  expect(utcTime('2026-12-31T20:40:59Z', now)).toBe('20:40 UTC')
-  expect(utcTime('2027-01-01T01:40:00Z', now)).toBe('2027-01-01 01:40 UTC')
+  const at = (iso: string, zone: string) => zonedTime(iso, zone, now)
+  expect(at('2026-12-31T20:40:59Z', 'UTC')).toBe('20:40 (UTC)')
+  expect(at('2027-01-01T01:40:00Z', 'UTC')).toBe('2027-01-01 01:40 (UTC)')
+  // Still the 31st in São Paulo, and the 1st already in Tokyo.
+  expect(at('2027-01-01T01:40:00Z', 'America/Sao_Paulo')).toBe('22:40 (America/Sao_Paulo)')
+  expect(at('2026-12-31T14:59:00Z', 'Asia/Tokyo')).toBe('2026-12-31 23:59 (Asia/Tokyo)')
+  expect(at('2026-12-31T15:00:00Z', 'Asia/Tokyo')).toBe('00:00 (Asia/Tokyo)')
+})
+
+it('follows the daylight saving of the time zone', () => {
+  const zone = 'America/New_York'
+  // Clocks go forward on 2026-03-08 at 07:00 UTC, and back on 2026-11-01.
+  expect(hm('2026-03-08T06:59:00Z', zone)).toBe('01:59')
+  expect(hm('2026-03-08T07:00:00Z', zone)).toBe('03:00')
+  expect(clock('2026-07-01T12:00:05Z', zone)).toBe('08:00:05')
+  expect(clock('2026-12-01T12:00:05Z', zone)).toBe('07:00:05')
+  // The hour that comes twice says which one it is.
+  expect(stamp('2026-11-01T05:30:00Z', zone)).not.toBe(stamp('2026-11-01T06:30:00Z', zone))
+  expect(stamp(null, zone)).toBe('')
 })
 
 it('formats relative times', () => {

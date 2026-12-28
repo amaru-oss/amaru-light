@@ -14,6 +14,7 @@ import { eventsQuery, keys, loadOlderEvents } from '@/lib/api/queries'
 import type { TicketEvent, TicketEvents } from '@/lib/api/types'
 import { describe, type EventTone, type EventView } from '@/lib/events'
 import { clock, stamp } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 import { cn } from '@/lib/utils'
 
 export const DOT: Record<EventTone, string> = {
@@ -75,15 +76,16 @@ export function EventRow({
   /** The ticket's id: with it, a run's start links to the run. */
   ticket?: number
 }) {
+  const zone = useTimeZone()
   const v = view
   return (
     <li className="relative grid grid-cols-[4.5rem_1fr] gap-3 py-2 pr-4 sm:grid-cols-[5rem_1fr]">
       <time
         dateTime={event.at}
-        title={stamp(event.at)}
+        title={stamp(event.at, zone)}
         className="pt-0.5 text-right font-mono text-caption text-muted-foreground tabular-nums"
       >
-        {clock(event.at)}
+        {clock(event.at, zone)}
       </time>
       <div className="relative min-w-0 border-l border-border pl-5">
         <span
@@ -121,6 +123,7 @@ export function EventRow({
 
 /** The ticket's event log, newest first, with older pages loaded on scroll. */
 export function Timeline({ id }: { id: number }) {
+  const zone = useTimeZone()
   const client = useQueryClient()
   const events = useQuery(eventsQuery(client, id))
   const [showTools, setShowTools] = useState(false)
@@ -230,7 +233,7 @@ export function Timeline({ id }: { id: number }) {
     setHasNew(false)
   }
 
-  const all = (events.data?.events ?? []).map((e) => ({ event: e, view: describe(e) }))
+  const all = (events.data?.events ?? []).map((e) => ({ event: e, view: describe(e, zone) }))
   const visible = showTools
     ? all
     : all.filter(({ view }) => view.tone !== 'tool' && view.tone !== 'quiet')

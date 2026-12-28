@@ -35,6 +35,7 @@ import {
 } from '@/lib/api/workflow-queries'
 import type { Workflow } from '@/lib/api/workflow-types'
 import { relative, stamp } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 import { assignedTo } from '@/lib/workflows'
 import { AssignmentCard } from './assignment-card'
 import { NewWorkflowDialog } from './new-workflow-dialog'
@@ -54,6 +55,7 @@ function WorkflowRow({
   running: number
   onAction: (action: RowAction) => void
 }) {
+  const zone = useTimeZone()
   const { owner, name } = useProject()
   const Icon = flow.builtin ? Lock : WorkflowIcon
   return (
@@ -105,7 +107,7 @@ function WorkflowRow({
       </Link>
       <span
         className="w-16 shrink-0 text-label text-muted-foreground"
-        title={flow.builtin ? undefined : stamp(flow.updated_at)}
+        title={flow.builtin ? undefined : stamp(flow.updated_at, zone)}
       >
         {flow.builtin ? '—' : relative(flow.updated_at)}
       </span>

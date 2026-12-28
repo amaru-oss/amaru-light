@@ -27,6 +27,8 @@ use crate::{
     ticket::{IssueRef, State, Subject, Ticket},
 };
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -401,6 +403,9 @@ pub struct DaemonSettings {
     /// The bot account, used by the assignee selector. Policy.
     #[serde(skip_deserializing)]
     pub bot_login: Option<String>,
+    /// The time zone people read times in; see [`Policy::timezone`]. Policy.
+    #[serde(skip_deserializing)]
+    pub timezone: Option<Tz>,
     /// The runtimes, by name, from the database.
     #[serde(skip_deserializing)]
     pub agents: BTreeMap<String, AgentSettings>,
@@ -422,6 +427,22 @@ impl DaemonSettings {
     pub fn github_url(&self) -> String {
         format!("https://{}", self.github_host)
     }
+
+    /// `at` as a message for people says it, in the chosen time zone or else
+    /// this machine's: `2026-12-16 17:40 (America/Sao_Paulo)`.
+    pub fn local_time(&self, at: DateTime<Utc>) -> String {
+        let zone = self.timezone.unwrap_or_else(system_timezone);
+        let local = at.with_timezone(&zone);
+        format!("{} ({zone})", local.format("%Y-%m-%d %H:%M"))
+    }
+}
+
+/// This machine's time zone; UTC when it has none that is known by name.
+fn system_timezone() -> Tz {
+    iana_time_zone::get_timezone()
+        .ok()
+        .and_then(|name| name.parse().ok())
+        .unwrap_or(Tz::UTC)
 }
 
 impl Default for DaemonSettings {
@@ -433,6 +454,7 @@ impl Default for DaemonSettings {
             gh: default_gh(),
             github_host: default_github_host(),
             bot_login: None,
+            timezone: None,
             agents: BTreeMap::new(),
             web: WebSettings::default(),
             guard: GuardSettings::default(),

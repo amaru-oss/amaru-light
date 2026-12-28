@@ -9,6 +9,7 @@ use super::{
     ProjectSettings, Settings, Span,
 };
 use anyhow::{Result, bail};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -37,6 +38,10 @@ pub struct Policy {
     pub max_parallel: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_login: Option<String>,
+    /// The time zone people read times in, by its IANA name. Unset: the
+    /// browser's on the web page, this machine's in the daemon's messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<Tz>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49,10 +54,11 @@ pub struct Policy {
 
 impl Policy {
     /// The policy keys, as the daemon file writes them.
-    pub const KEYS: [(&'static str, &'static str); 7] = [
+    pub const KEYS: [(&'static str, &'static str); 8] = [
         ("poll_interval", "poll_interval"),
         ("max_parallel", "max_parallel"),
         ("bot_login", "bot_login"),
+        ("timezone", "timezone"),
         ("guard_enabled", "guard.enabled"),
         ("guard_inputs", "guard.inputs"),
         ("guard_on_error", "guard.on_error"),
@@ -75,6 +81,7 @@ impl Policy {
             self.poll_interval.is_some(),
             self.max_parallel.is_some(),
             self.bot_login.is_some(),
+            self.timezone.is_some(),
             self.guard_enabled.is_some(),
             self.guard_inputs.is_some(),
             self.guard_on_error.is_some(),
@@ -136,6 +143,7 @@ impl Policy {
         daemon.poll_interval = self.poll_interval.unwrap_or(default.poll_interval);
         daemon.max_parallel = self.max_parallel.unwrap_or(default.max_parallel);
         daemon.bot_login.clone_from(&self.bot_login);
+        daemon.timezone = self.timezone;
         let (guard, default) = (&mut daemon.guard, GuardSettings::default());
         guard.enabled = self.guard_enabled.unwrap_or(default.enabled);
         guard.inputs = self.guard_inputs.clone().unwrap_or(default.inputs);

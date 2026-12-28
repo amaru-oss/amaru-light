@@ -3,6 +3,7 @@ import { CircleAlert, CircleCheck, CircleX, Info } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import type { Notification, Severity } from '@/lib/api/types'
 import { relative, stamp } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 import { relatedProject, type NotificationTarget } from '@/lib/notifications'
 import { cn } from '@/lib/utils'
 
@@ -17,6 +18,7 @@ const SEVERITY = {
 const look = (severity: string) => SEVERITY[severity as Severity] ?? SEVERITY.info
 
 function Content({ n, unread }: { n: Notification; unread: boolean }) {
+  const zone = useTimeZone()
   // A success is only news: that its ticket works again changes nothing in it.
   const resolved = n.resolved_at !== null && n.severity !== 'success'
   const { icon: Icon, label, tone } = look(n.severity)
@@ -39,7 +41,7 @@ function Content({ n, unread }: { n: Notification; unread: boolean }) {
         ) : null}
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-muted-foreground">
           {resolved ? <Badge tone="muted">Resolved</Badge> : null}
-          <time dateTime={n.updated_at} title={stamp(n.updated_at)}>
+          <time dateTime={n.updated_at} title={stamp(n.updated_at, zone)}>
             {relative(n.updated_at)}
           </time>
           {n.count > 1 ? <span>{n.count} times</span> : null}

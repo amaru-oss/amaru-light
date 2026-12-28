@@ -12,6 +12,7 @@ import {
 import { runQuery, ticketRunsQuery } from '@/lib/api/workflow-queries'
 import type { Intervention, Run } from '@/lib/api/workflow-types'
 import { plural, relative, stamp } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 import { isActiveRun, latestSteps, RUN_LABEL } from '@/lib/workflows'
 import { InterventionForm } from './intervention-form'
 import { RunStatusBadge } from './run-status'
@@ -86,6 +87,7 @@ function Earlier({ ticket, runs }: { ticket: number; runs: Run[] }) {
 /** The workflow run a ticket is on: its status, its step and what it asks of you. Hidden for a
  * ticket that never ran a workflow. */
 export function TicketRunCard({ ticket, waits }: { ticket: number; waits: boolean }) {
+  const zone = useTimeZone()
   const runs = useQuery(ticketRunsQuery(ticket))
   const [run, ...earlier] = runs.data ?? []
   if (!run) return null
@@ -97,7 +99,7 @@ export function TicketRunCard({ ticket, waits }: { ticket: number; waits: boolea
           <CardTitle>Workflow run</CardTitle>
           <CardDescription>
             {run.workflow_name} v{run.version} · started{' '}
-            <span title={stamp(run.started_at)}>{relative(run.started_at)}</span>
+            <span title={stamp(run.started_at, zone)}>{relative(run.started_at)}</span>
           </CardDescription>
         </div>
         <Button size="sm" asChild>

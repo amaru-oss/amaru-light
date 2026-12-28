@@ -330,6 +330,7 @@ fn daemon(d: &DaemonSettings) -> Value {
         "gh": d.gh,
         "github_host": d.github_host,
         "bot_login": d.bot_login,
+        "timezone": d.timezone,
         "web": d.web,
         "guard": d.guard,
         "wanaku": d.wanaku,

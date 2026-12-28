@@ -8,6 +8,7 @@ import {
   guideDelivery,
   guideHint,
   isHeld,
+  limitMessage,
   limitText,
   restText,
   canSkipChecks,
@@ -70,21 +71,48 @@ function ticket(over: Partial<Ticket> = {}): Ticket {
 }
 
 it('says when the work of a limited account goes on', () => {
+  const zone = 'America/Sao_Paulo'
   const now = Date.parse('2026-12-15T17:34:00Z')
   const limit = { name: 'Work', resets_at: '2026-12-15T20:40:00Z', until: '2026-12-15T20:40:00Z' }
-  expect(limitText(limit, now)).toBe('Work hit its usage limit; work resumes at 20:40 UTC')
-  expect(limitText({ ...limit, resets_at: null }, now)).toBe(
-    'Work hit its usage limit and did not say until when; work is tried again at 20:40 UTC',
+  expect(limitText(limit, zone, now)).toBe(
+    'Work hit its usage limit; work resumes at 17:40 (America/Sao_Paulo)',
+  )
+  expect(limitText({ ...limit, resets_at: null }, zone, now)).toBe(
+    'Work hit its usage limit and did not say until when; work is tried again at 17:40 (America/Sao_Paulo)',
   )
 })
 
+it('says what the CLI said of a limit, with its reset in the time zone', () => {
+  const now = Date.parse('2026-12-15T17:34:00Z')
+  const said = (message: string, resets_at: string | null = '2026-12-15T20:40:00Z') =>
+    limitMessage({ message, resets_at }, 'America/Sao_Paulo', now)
+  const at = '17:40 (America/Sao_Paulo)'
+  for (const time of ['8:40pm (UTC)', '20:40 (UTC)', 'Dec 15, 8:40pm (UTC)', 'Dec 15 at 8:40pm'])
+    expect(said(`You've hit your 5-hour limit · resets ${time}`)).toBe(
+      `You've hit your 5-hour limit · resets ${at}`,
+    )
+  expect(said('Upgrade to Pro or try again at Dec 15th, 2026 8:40 PM.')).toBe(
+    `Upgrade to Pro or try again at ${at}.`,
+  )
+  // Nothing to replace, or nothing known to replace it with.
+  expect(said('Usage limit reached. Try again in 3 hours.')).toBe(
+    'Usage limit reached. Try again in 3 hours.',
+  )
+  expect(said('Limit · resets 25:99 (UTC)', null)).toBe('Limit · resets 25:99 (UTC)')
+})
+
 it('says when a ticket is tried again after errors', () => {
+  const zone = 'America/Sao_Paulo'
   const now = Date.parse('2026-12-15T17:34:00Z')
   const rest = { errors: 4, offline: false, until: '2026-12-15T18:34:00Z' }
-  expect(restText(rest, now)).toBe('Waiting after 4 errors, next try at 18:34 UTC')
-  expect(restText({ ...rest, errors: 1 }, now)).toBe('Waiting after 1 error, next try at 18:34 UTC')
-  expect(restText({ ...rest, errors: 0, offline: true }, now)).toBe(
-    'Waiting for a connection, next try at 18:34 UTC',
+  expect(restText(rest, zone, now)).toBe(
+    'Waiting after 4 errors, next try at 15:34 (America/Sao_Paulo)',
+  )
+  expect(restText({ ...rest, errors: 1 }, zone, now)).toBe(
+    'Waiting after 1 error, next try at 15:34 (America/Sao_Paulo)',
+  )
+  expect(restText({ ...rest, errors: 0, offline: true }, zone, now)).toBe(
+    'Waiting for a connection, next try at 15:34 (America/Sao_Paulo)',
   )
 })
 

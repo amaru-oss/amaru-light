@@ -248,6 +248,7 @@ fn policy_view(web: &Web) -> Result<Value, ApiError> {
             "poll_interval": span_text(d.poll_interval.0),
             "max_parallel": d.max_parallel,
             "bot_login": d.bot_login,
+            "timezone": d.timezone,
             "guard_enabled": d.guard.enabled,
             "guard_inputs": d.guard.inputs,
             "guard_on_error": d.guard.on_error,

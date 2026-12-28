@@ -366,6 +366,26 @@ async fn a_policy_change_keeps_what_it_does_not_name() {
     assert_eq!(body["stored"], stored);
 }
 
+/// The page reads the time zone from `/api/info`; null means the browser's.
+#[tokio::test]
+async fn saves_the_time_zone_and_takes_it_out_again() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let save = async |body: &str| call(&app, put("/api/settings/policy", body)).await;
+    let shown = async || call(&app, get("/api/info")).await.1["daemon"]["timezone"].clone();
+    assert_eq!(shown().await, json!(null));
+    let (_, body) = save(r#"{"timezone":"America/Sao_Paulo"}"#).await;
+    assert_eq!(body["effective"]["timezone"], "America/Sao_Paulo");
+    assert_eq!(body["stored"]["timezone"], "America/Sao_Paulo");
+    assert_eq!(shown().await, "America/Sao_Paulo");
+    let (status, _) = save(r#"{"timezone":"Mars/Olympus"}"#).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "no such zone");
+    assert_eq!(shown().await, "America/Sao_Paulo");
+    let (_, body) = save(r#"{"timezone":null}"#).await;
+    assert_eq!(body["stored"].get("timezone"), None);
+    assert_eq!(shown().await, json!(null));
+}
+
 #[tokio::test]
 async fn never_returns_secret_values() {
     let fake = Fake::new("").await;

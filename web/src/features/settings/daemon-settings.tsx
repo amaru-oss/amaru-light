@@ -26,6 +26,7 @@ function Daemon({ info }: { info: Info }) {
         <Mono value={d.github_host} />
       </Setting>
       <Setting name="Bot login">{d.bot_login ?? none}</Setting>
+      <Setting name="Time zone">{d.timezone ?? 'the browser’s'}</Setting>
       <Setting name="Web page" yaml="web.listen">
         <Mono value={d.web.listen} />
       </Setting>

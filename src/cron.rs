@@ -201,12 +201,17 @@ type CronAgent = (Agent, Option<McpSet>, Box<Resolved>);
 fn within_limit(svc: &Services, resolved: &Resolved) -> Result<(), Output> {
     match svc.limit_on(resolved) {
         Ok(None) => Ok(()),
-        Ok(Some(limit)) => Err(fail(format!(
-            "{} hit its usage limit, which holds until {}: {}",
-            limit.logged_name(),
-            limit.until.format("%Y-%m-%d %H:%M UTC"),
-            limit.message
-        ))),
+        Ok(Some(limit)) => {
+            let until = svc.settings.daemon.local_time(limit.until);
+            let name = limit.logged_name();
+            let mut why = format!("{name} hit its usage limit, which holds until {until}");
+            // A message that says when it resets says it in the CLI's time
+            // zone: the same time twice, written differently.
+            if limit.resets_at.is_none() {
+                why = format!("{why}: {}", limit.message);
+            }
+            Err(fail(why))
+        }
         Err(e) => Err(fail(format!("{e:#}"))),
     }
 }
@@ -455,6 +460,29 @@ mod tests {
         let (code, _, why) = resolve_agent(svc, "me/app").unwrap_err();
         assert_eq!(code, 1);
         assert!(why.contains("hit its usage limit"), "{why}");
+        assert!(why.ends_with(": You've hit your limit"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_usage_limit_is_told_in_the_chosen_time_zone() {
+        let fake = crate::testing::Fake::new("").await;
+        let zone = serde_json::json!({ "timezone": "Asia/Kolkata" });
+        let zone = zone.as_object().unwrap().clone();
+        crate::configure::save_policy(&fake.svc, zone).unwrap();
+        let live = crate::live::Live::new(Services::clone(&fake.svc));
+        let svc = live.reload().unwrap();
+        let (_, _, resolved) = resolve_agent(&svc, "me/app").unwrap();
+        let resets = chrono::Utc::now() + chrono::Duration::hours(2);
+        let hit = crate::agent::Limit {
+            message: "You've hit your 5-hour limit · resets 5pm (UTC)".into(),
+            resets_at: Some(resets),
+        };
+        svc.record_limit(&resolved, &hit).unwrap();
+        let (_, _, why) = resolve_agent(&svc, "me/app").unwrap_err();
+        let local = resets.with_timezone(&chrono_tz::Asia::Kolkata);
+        let local = local.format("%Y-%m-%d %H:%M (Asia/Kolkata)").to_string();
+        assert!(why.ends_with(&local), "{why}");
+        assert!(!why.contains("UTC"), "{why}");
     }
 
     #[tokio::test]

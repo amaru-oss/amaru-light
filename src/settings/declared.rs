@@ -81,6 +81,8 @@ impl Keys {
                 poll_interval: self.poll_interval,
                 max_parallel: self.max_parallel,
                 bot_login: self.bot_login,
+                // Never a key of the daemon file.
+                timezone: None,
                 guard_enabled: self.guard.enabled,
                 guard_inputs: self.guard.inputs,
                 guard_on_error: self.guard.on_error,

@@ -44,14 +44,18 @@ export const JOB_TYPE: Record<CronJob['type'], string> = {
 }
 
 /** When a job runs next, short: "in 4 min", "in 17h", "Mon 09:00". */
-export function nextRunText(iso: string | null, now = Date.now()): string {
+export function nextRunText(iso: string | null, zone: string, now = Date.now()): string {
   if (!iso) return '—'
   const at = new Date(iso)
   const mins = Math.round((at.getTime() - now) / 60_000)
   if (mins < 1) return 'now'
   if (mins < 60) return `in ${mins} min`
   if (mins < 24 * 60) return `in ${Math.round(mins / 60)}h`
-  const day = at.toLocaleDateString(undefined, { weekday: 'short' })
-  const time = at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  const day = at.toLocaleDateString(undefined, { timeZone: zone, weekday: 'short' })
+  const time = at.toLocaleTimeString(undefined, {
+    timeZone: zone,
+    hour: '2-digit',
+    minute: '2-digit',
+  })
   return `${day} ${time}`
 }

@@ -17,6 +17,7 @@ import { toast } from '@/components/ui/toast'
 import { cronJobsQuery, useTriggerCronJob, useUpdateCronJob } from '@/lib/api/queries'
 import type { CronJob } from '@/lib/api/types'
 import { relative } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 import { cn } from '@/lib/utils'
 import { CronJobDialog } from './job-dialog'
 import { JobStatusBadge, JobTypeIcon, nextRunText } from './job-status'
@@ -53,6 +54,7 @@ export function useRunNow(job: CronJob) {
 }
 
 function JobRow({ job }: { job: CronJob }) {
+  const zone = useTimeZone()
   const pause = usePauseJob(job)
   const now = useRunNow(job)
   const params = { id: job.id }
@@ -77,7 +79,7 @@ function JobRow({ job }: { job: CronJob }) {
       <TableCell className="text-muted-foreground">
         {job.last_run ? relative(job.last_run.started_at) : 'Never'}
       </TableCell>
-      <TableCell className="text-muted-foreground">{nextRunText(job.next_run)}</TableCell>
+      <TableCell className="text-muted-foreground">{nextRunText(job.next_run, zone)}</TableCell>
       <TableCell>
         <div className="relative z-10 flex items-center justify-end gap-1">
           <Button

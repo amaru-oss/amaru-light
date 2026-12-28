@@ -73,6 +73,7 @@ effort.agents                 project: effort.profiles
 policy.poll_interval          policy: pollInterval
 policy.max_parallel           policy: maxParallel
 policy.bot_login              policy: botLogin
+policy.timezone               other: the page that shows the times; the API of Runtime gives them in UTC
 policy.guard_enabled          policy: guard.enabled
 policy.guard_inputs           policy: guard.inputs
 policy.guard_on_error         policy: guard.onError

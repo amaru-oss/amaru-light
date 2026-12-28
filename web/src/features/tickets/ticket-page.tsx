@@ -19,6 +19,7 @@ import { Callout, EmptyState, ErrorState, PageHeader } from '@/components/app/pa
 import { StateBadge } from '@/components/app/state-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { relative, stamp } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 import {
   awaitedMode,
   failedBuild,
@@ -71,6 +72,7 @@ function Loading() {
 }
 
 export function TicketPage({ id }: { id: number }) {
+  const zone = useTimeZone()
   const query = useQuery(ticketQuery(id))
   const t = query.data
 
@@ -113,7 +115,7 @@ export function TicketPage({ id }: { id: number }) {
               <span className="text-label">{slotText(t.waits_for_slot)}</span>
             ) : null}
             {goalNote(t.goal) ? <span className="text-label">{t.goal} only</span> : null}
-            <span className="text-label" title={stamp(t.updated_at)}>
+            <span className="text-label" title={stamp(t.updated_at, zone)}>
               updated {relative(t.updated_at)}
             </span>
           </span>
@@ -152,7 +154,7 @@ export function TicketPage({ id }: { id: number }) {
       {awaited === null ? null : <AdoptPanel key={awaited} ticket={t} number={awaited} />}
       {t.waits_for_limit ? <UsageLimits limits={[t.waits_for_limit]} /> : null}
       {t.waits_after_error ? (
-        <Callout tone="warning" icon={Hourglass} title={restText(t.waits_after_error)}>
+        <Callout tone="warning" icon={Hourglass} title={restText(t.waits_after_error, zone)}>
           <p>
             {t.waits_after_error.hears_reviewers
               ? 'Retry, guidance for the agent, or something new from a reviewer starts it now.'

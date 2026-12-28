@@ -460,6 +460,8 @@ export interface DaemonSettings {
   /** The GitHub instance: github.com, or a GitHub Enterprise host. */
   github_host: string
   bot_login: string | null
+  /** The IANA time zone of dates and times; null: the browser's. */
+  timezone: string | null
   web: { enabled: boolean; listen: string }
   guard: GuardSettings
   wanaku: WanakuSettings
@@ -951,6 +953,7 @@ export interface Policy {
   poll_interval?: string
   max_parallel?: number
   bot_login?: string
+  timezone?: string
   guard_enabled?: boolean
   guard_inputs?: string[]
   guard_on_error?: 'block' | 'allow'
@@ -966,6 +969,7 @@ export interface PolicyView {
     poll_interval: string
     max_parallel: number
     bot_login: string | null
+    timezone: string | null
     guard_enabled: boolean
     guard_inputs: string[]
     guard_on_error: 'block' | 'allow'

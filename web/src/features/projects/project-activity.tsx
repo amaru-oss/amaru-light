@@ -10,10 +10,12 @@ import { projectEventsQuery } from '@/lib/api/queries'
 import type { ProjectEvent } from '@/lib/api/types'
 import { describe } from '@/lib/events'
 import { relative, stamp } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 import { cn } from '@/lib/utils'
 
 function ActivityRow({ event }: { event: ProjectEvent }) {
-  const v = describe(event)
+  const zone = useTimeZone()
+  const v = describe(event, zone)
   return (
     <li className="relative border-l border-border py-2 pl-5">
       <span
@@ -21,7 +23,7 @@ function ActivityRow({ event }: { event: ProjectEvent }) {
         className={cn('absolute top-3.5 -left-[5px] size-2.5 rounded-full ring-4', DOT[v.tone])}
       />
       <div className="flex flex-wrap items-baseline gap-x-2 text-label text-muted-foreground">
-        <time dateTime={event.at} title={stamp(event.at)}>
+        <time dateTime={event.at} title={stamp(event.at, zone)}>
           {relative(event.at)}
         </time>
         <TicketLink

@@ -4,9 +4,11 @@ import { Markdown } from '@/components/app/markdown'
 import { Card } from '@/components/ui/card'
 import { pendingQuery } from '@/lib/api/queries'
 import { relative, stamp } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 
 /** Guidance and check skips the agent has not received yet. */
 export function PendingPanel({ id }: { id: number }) {
+  const zone = useTimeZone()
   const { data } = useQuery(pendingQuery(id))
   if (!data || (!data.guidance.length && !data.check_skips.length)) return null
   return (
@@ -21,7 +23,7 @@ export function PendingPanel({ id }: { id: number }) {
               <span className="flex items-center gap-2 text-label text-muted-foreground">
                 <Clock className="size-3.5" aria-hidden="true" />
                 Guidance from the {g.by},{' '}
-                <time dateTime={g.at} title={stamp(g.at)}>
+                <time dateTime={g.at} title={stamp(g.at, zone)}>
                   {relative(g.at)}
                 </time>
               </span>
@@ -32,7 +34,7 @@ export function PendingPanel({ id }: { id: number }) {
             <li key={`s${s.id}`} className="flex items-center gap-2 p-4 text-body-sm">
               <FastForward className="size-4 text-accent-foreground" aria-hidden="true" />
               Skip the next checks, asked from the {s.by}{' '}
-              <time dateTime={s.at} title={stamp(s.at)} className="text-muted-foreground">
+              <time dateTime={s.at} title={stamp(s.at, zone)} className="text-muted-foreground">
                 {relative(s.at)}
               </time>
             </li>

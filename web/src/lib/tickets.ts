@@ -12,7 +12,7 @@ import type {
   TicketState,
   UsageLimit,
 } from './api/types'
-import { plural, utcTime } from './format'
+import { plural, zonedTime } from './format'
 
 export type Group = 'active' | 'review' | 'blocked' | 'done' | 'cancelled'
 
@@ -61,21 +61,39 @@ export const DECISION: Record<ReviewVerdict, string> = {
 /** What a usage limit means for the work on its account. */
 export function limitText(
   l: Pick<UsageLimit, 'name' | 'resets_at' | 'until'>,
+  zone: string,
   now: number = Date.now(),
 ): string {
-  const at = utcTime(l.until, now)
+  const at = zonedTime(l.until, zone, now)
   return l.resets_at
     ? `${l.name} hit its usage limit; work resumes at ${at}`
     : `${l.name} hit its usage limit and did not say until when; work is tried again at ${at}`
 }
 
+/** When a CLI's message says a limit resets: "resets Jan 2, 3pm (UTC)",
+ *  "try again at Dec 20th, 2026 3:40 PM". */
+const RESETS =
+  /\b(resets|try again at)\s+(?:[^().\n]*?\s)?(?:\d{1,2}(?::\d{2})?\s*[ap]m|\d{1,2}:\d{2})\b(?:\s*\([\w/+-]+\))?/i
+
+/** What the CLI said about a limit, with the time it resets in `zone`: the CLI
+ *  writes it in the daemon's time zone. */
+export function limitMessage(
+  l: Pick<UsageLimit, 'message' | 'resets_at'>,
+  zone: string,
+  now: number = Date.now(),
+): string {
+  const { message, resets_at: at } = l
+  return at ? message.replace(RESETS, (_, mark) => `${mark} ${zonedTime(at, zone, now)}`) : message
+}
+
 /** What a ticket that rests after an error says next to its state. */
 export function restText(
   { errors, offline, until }: Pick<ErrorRest, 'errors' | 'offline' | 'until'>,
+  zone: string,
   now: number = Date.now(),
 ): string {
   const why = offline ? 'for a connection' : `after ${plural(errors, 'error', 'errors')}`
-  return `Waiting ${why}, next try at ${utcTime(until, now)}`
+  return `Waiting ${why}, next try at ${zonedTime(until, zone, now)}`
 }
 
 /** What a ticket that waits for a worker slot says next to its state. */
