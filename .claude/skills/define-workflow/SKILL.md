@@ -15,9 +15,9 @@ person only at real boundaries, and always reaches an end step.
 
 - [engine-model.md](../_reference/engine-model.md): node kinds, outcomes,
   edges, versions.
-- The shape: `Graph { start, nodes, edges }` in `src/workflow/model.rs`.
-  The rules a graph must pass: `src/workflow/validate.rs`.
-- The Default workflow as an example: `src/workflow/builtin.rs`.
+- The shape: `Graph { start, nodes, edges }` in `workflow/src/model.rs`.
+  The rules a graph must pass: `workflow/src/validate.rs`.
+- The Default workflow as an example: `workflow/src/builtin.rs`.
 - Where it lives: in the daemon's database, not in the repository. Edit
   it through the web page (project → Workflows) or the API.
 

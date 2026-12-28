@@ -20,6 +20,7 @@ built in Rust with a React/TypeScript web interface.
 | `bot/` | `amaru-bot` crate: runs coding bots in containers |
 | `support/` | `amaru-support` crate: what the crates share: child processes, HTTP, the log, locks |
 | `runtime/` | `amaru-runtime` crate: Amaru Runtime, the successor of the daemon. A preview that does no work yet; it never uses the daemon's crate (`src/`) |
+| `workflow/` | `amaru-workflow` crate: workflow graphs, what makes one valid, and which step comes next; for the daemon and Runtime |
 | `simhub/` | `simhub` crate (tests only): a stand-in for the GitHub and Jira APIs and `simhub-agent`, a scripted agent CLI, that `make itest` runs `amaru serve` against |
 | `prompts/` | Prompt templates compiled into the binary |
 | `examples/` | Example configuration files (loaded by tests) |

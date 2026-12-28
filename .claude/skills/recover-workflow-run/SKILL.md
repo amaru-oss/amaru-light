@@ -18,7 +18,7 @@ it there, with a test that replays the sequence.
   `after_execute`, `after_error`, `settle_step`, `rest`, `end_ticket`
   (`src/lifecycle/graph.rs`); `Job::graph_run` (which run drives a ticket).
 - Pure planning: `plan::advance`, `start`, `eligible`, `lookup`
-  (`src/workflow/plan.rs`).
+  (`workflow/src/plan.rs`).
 - Store: `start_run`, `begin_step`, `move_step`, `requeue_running`,
   `set_run_status`, `cancel_run`, interventions (`src/db/workflows.rs`).
 - What happened outside a run: `end_review`, `resume_run`, `retry` (`src/lifecycle/graph/human.rs`).
@@ -40,7 +40,7 @@ it there, with a test that replays the sequence.
 4. **Check the ticket mirror**: `mirror(node)` and whether the job held the
    right worker slot (`Exec::Yield` loops mean the slot never matches).
 5. **Write the failing test first**:
-   - planner bugs: `src/workflow/plan/tests.rs` with a minimal graph;
+   - planner bugs: `workflow/src/plan/tests.rs` with a minimal graph;
    - store bugs: `src/db/workflows/tests.rs`;
    - driver bugs: `src/lifecycle/graph/tests.rs`
      (`a_restarted_daemon_runs_an_interrupted_step_again`,
@@ -65,7 +65,7 @@ it there, with a test that replays the sequence.
 ## Validation
 
 - The new test fails before and passes after; the whole of
-  `src/lifecycle/graph/tests.rs` and `src/workflow/plan/tests.rs` pass.
+  `src/lifecycle/graph/tests.rs` and `workflow/src/plan/tests.rs` pass.
 - `make check`.
 - A live run, if available, reaches a terminal step or a clear wait.
 

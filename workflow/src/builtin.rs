@@ -415,7 +415,7 @@ fn backport_place(id: &str) -> Position {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workflow::validate::validate;
+    use crate::validate::validate;
 
     #[test]
     fn the_default_workflow_is_valid() {

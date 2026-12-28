@@ -24,18 +24,18 @@ saves but never runs, or runs but cannot be drawn.
 
 ## Procedure
 
-1. **Model** — `src/workflow/model.rs`. Add the variant or field with
+1. **Model** — `workflow/src/model.rs`. Add the variant or field with
    `serde(default, deny_unknown_fields)` and a doc comment saying what it
    asks of the engine. Update `NodeKind::name`, `is_instant`, `max_visits`
    or `SystemAction::outputs` / `is_exclusive` as they apply. Old versions
    stored as JSON must still parse: new fields need defaults.
-2. **Validation** — `src/workflow/validate.rs`. Add the rules that keep a
+2. **Validation** — `workflow/src/validate.rs`. Add the rules that keep a
    bad graph from being published: required fields (`node_fields`), how
    many and which edges it may have (`kind_edges`, `edge_kinds`), what
    conditions may read (`readable`), fork-region rules (`forks`). Mirror the
    cheap checks in `quickIssues` in `web/src/lib/workflows.ts`; the server
    check stays authoritative.
-3. **Planning** — `src/workflow/plan.rs`, only if the kind changes how the
+3. **Planning** — `workflow/src/plan.rs`, only if the kind changes how the
    run moves on (instant settling, joins, visits). Keep it pure: no IO, no
    store, no clock.
 4. **Execution** — add the arm in `Job::execute`
@@ -44,7 +44,7 @@ saves but never runs, or runs but cannot be drawn.
    create-step-executor.
 5. **Persistence** — usually none: graphs and outcomes are JSON. If you add
    a column or table, follow create-database-change.
-6. **Built-in workflow** — `src/workflow/builtin.rs` only if the Default
+6. **Built-in workflow** — `workflow/src/builtin.rs` only if the Default
    workflow must use it to keep reproducing the pipeline.
 7. **API types** — `web/src/lib/api/workflow-types.ts`. Keep the union of
    node kinds in step with `NodeKind`.
@@ -74,9 +74,9 @@ saves but never runs, or runs but cannot be drawn.
 
 ## Validation
 
-- `src/workflow/validate/tests.rs`: a valid graph using the step passes;
+- `workflow/src/validate/tests.rs`: a valid graph using the step passes;
   each new rule rejects its bad graph with a readable message.
-- `src/workflow/plan/tests.rs`: the transitions it introduces.
+- `workflow/src/plan/tests.rs`: the transitions it introduces.
 - `src/lifecycle/graph/tests.rs`: a run through the step with the scripted
   agent and in-memory forge reaches the expected terminal; a restart in the
   middle re-runs it.

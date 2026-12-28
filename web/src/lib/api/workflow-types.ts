@@ -1,4 +1,4 @@
-// The workflow API's shapes, as `src/workflow/` serializes them.
+// The workflow API's shapes, as `workflow/src/` and `src/workflow/records.rs` serialize them.
 
 import type { SlotPlace, TicketEvent } from './types'
 

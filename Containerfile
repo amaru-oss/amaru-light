@@ -22,6 +22,7 @@ COPY src/ src/
 COPY guard/ guard/
 COPY forge/ forge/
 COPY support/ support/
+COPY workflow/ workflow/
 # Workspace members: cargo reads their manifests, the image ships none of them.
 COPY bot/ bot/
 COPY runtime/ runtime/
