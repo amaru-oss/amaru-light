@@ -11,6 +11,7 @@ use crate::{
     contract::{StepOutcome, StepReport},
     lifecycle::{
         Brief, Job,
+        escalate::Struggle,
         settle::{MAX_CHALLENGES, objection},
         turn::{LEFT_OUT, Session, as_refs},
     },
@@ -277,11 +278,13 @@ impl Job<'_> {
             // a struggling level: redo it at a stronger one, retrying this step
             // with the new agent in a fresh session (#31). A step with an
             // explicit agent keeps it, and fails as before.
-            if follows_level(t.node)
-                && Box::pin(self.escalate("challenged to exhaustion", None))
-                    .await?
-                    .is_some()
-            {
+            // The refused report is not on the ticket: `record_report` keeps
+            // only an accepted one.
+            let struggle = Struggle {
+                refused: Some((&report.summary, &why)),
+                ..Struggle::new("challenged to exhaustion")
+            };
+            if follows_level(t.node) && Box::pin(self.escalate(struggle)).await?.is_some() {
                 return Ok(Exec::Yield);
             }
             let error = format!("the agent's result was not valid: {why}");

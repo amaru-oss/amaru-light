@@ -3,7 +3,7 @@
 //! agent can handle itself (pushing, pull requests, rebases, conflicts,
 //! checks) is challenged in the same session before the ticket stops.
 
-use super::{Job, blocked, turn::Session};
+use super::{Job, blocked, escalate::Struggle, turn::Session};
 use crate::{
     contract::{Blocker, Report, Status},
     ticket::State,
@@ -214,7 +214,11 @@ impl Job<'_> {
         let failure = (self.ticket.state == State::Checking)
             .then(|| self.ticket.checks.as_ref().and_then(|c| c.failure.clone()))
             .flatten();
-        Box::pin(self.escalate("challenged to exhaustion", failure.as_ref())).await
+        let why = Struggle {
+            failure: failure.as_ref(),
+            ..Struggle::new("challenged to exhaustion")
+        };
+        Box::pin(self.escalate(why)).await
     }
 
     /// `Some(state)` when a struggling level escalated and the ticket resumes

@@ -548,6 +548,9 @@ pub struct Job<'a> {
     /// Where the agent's turn runs instead of the ticket's worktree: the
     /// temporary worktree of a merge of the ticket's parents (`turn_in`).
     turn_dir: Option<PathBuf>,
+    /// The guidance the guidance turn under way follows: an escalation gives
+    /// it back to the stronger agent (#31).
+    guiding: Vec<i64>,
 }
 
 /// The role text and resource versions a profile's turn used.
@@ -575,6 +578,7 @@ impl<'a> Job<'a> {
             delivered: Vec::new(),
             context_files: Vec::new(),
             turn_dir: None,
+            guiding: Vec::new(),
         })
     }
 

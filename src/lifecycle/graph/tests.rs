@@ -4398,6 +4398,38 @@ async fn an_agent_step_that_follows_the_level_escalates_when_challenged_to_exhau
     );
     let run = last_run(&fake, &ticket);
     assert_eq!(run.status, RunStatus::Succeeded, "{:?}", ticket.reason);
+    // Its note told what the refused attempt reported and why it was refused.
+    let first = fake
+        .turns()
+        .into_iter()
+        .zip(fake.prompts())
+        .find(|(args, _)| args.starts_with("other "))
+        .map(|(_, p)| p)
+        .unwrap();
+    assert!(first.contains("Cannot push"), "{first}");
+    assert!(
+        first.contains("Why Amaru did not accept its report"),
+        "{first}"
+    );
+}
+
+#[tokio::test]
+async fn a_later_fresh_step_is_not_told_of_the_handover() {
+    let fake = Fake::with_project("", ESCALATE).await;
+    let agent_dir = fake.dir.path().join("agent");
+    std::fs::write(agent_dir.join("weak-insists-step"), INSISTED_STEP_BLOCK).unwrap();
+    let fresh = json!({"session": "fresh"});
+    let graph = json!({"start": "a",
+        "nodes": [agent("a", &fresh), agent("b", &fresh), end("done", "success")],
+        "edges": [edge("a", "b"), edge("b", "done")]});
+    let ticket = run_flow(&fake, &graph).await;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(escalated(&fake, &ticket), 1);
+    let prompts = fake.prompts();
+    let heading = "Earlier attempt (handover)";
+    assert_eq!(prompts.iter().filter(|p| p.contains(heading)).count(), 1);
+    let last = prompts.iter().rfind(|p| p.contains("Do b")).unwrap();
+    assert!(!last.contains(heading), "{last}");
 }
 
 #[tokio::test]

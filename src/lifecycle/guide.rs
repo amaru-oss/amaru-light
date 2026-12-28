@@ -199,12 +199,12 @@ impl Job<'_> {
         self.ticket.fix_rounds = 0;
         let agent = self.phase_agent(Phase::Implement)?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
-        let escalated = Box::pin(self.after_guidance(report)).await?;
-        if escalated {
-            let ids: Vec<i64> = guidance.iter().map(|g| g.id).collect();
-            self.svc.store.take_back_guidance(&ids)?;
-        }
-        Ok(escalated)
+        // An escalation of this turn gives this guidance back, with the new
+        // level, for the stronger agent.
+        self.guiding = guidance.iter().map(|g| g.id).collect();
+        let escalated = Box::pin(self.after_guidance(report)).await;
+        self.guiding.clear();
+        escalated
     }
 
     /// The prompt of a guidance turn. The first turn of the fresh session of

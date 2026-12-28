@@ -6,20 +6,45 @@
 //! The level only ever goes up, at most once per level, and never past the
 //! project's ceiling. The stronger agent starts from the branch as it is and a
 //! handover note of what was tried, kept in `.amaru/handover.md` (out of the
-//! branch, like the plan), which only the first turn of that session reads. A
-//! ticket whose agent a person chose, a workflow step
-//! with an explicit agent, a terminal ticket, or a level a person set are never
-//! escalated: the choice wins.
+//! branch, like the plan). The first turn whose prompt carries it removes it
+//! once it ends with a report, so no later step reads it. A ticket whose agent
+//! a person chose, a workflow step with an explicit agent, a terminal ticket,
+//! or a level a person set are never escalated: the choice wins.
 
 use super::{Job, guide::directions};
 use crate::{
     checks::Failure,
-    db::AgentScope,
+    db::{AgentScope, Note},
     settings::Level,
     ticket::{EffortSource, State},
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::json;
+
+/// The heading of the handover note in a prompt: a turn whose prompt has it
+/// read the note.
+pub(super) const HANDOVER_HEADING: &str = "## Earlier attempt (handover)";
+
+/// What made the level struggle, for the handover note.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Struggle<'a> {
+    /// The signal, as the event and the note name it.
+    pub signal: &'a str,
+    /// The failing check, only when the guard has already passed its output.
+    pub failure: Option<&'a Failure>,
+    /// A report Amaru refused, and why, when it is not on the ticket yet (a
+    /// workflow agent step records its report only once it is accepted).
+    pub refused: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> Struggle<'a> {
+    pub(super) fn new(signal: &'a str) -> Self {
+        Self {
+            signal,
+            ..Self::default()
+        }
+    }
+}
 
 /// The level above `from`, within the project's ceiling, or `None` when `from`
 /// is already at the top of the configured range.
@@ -42,19 +67,17 @@ impl Job<'_> {
     /// fresh session. Returns the state to resume at when it escalates, or
     /// `None` when escalation does not apply and the caller goes on as today.
     ///
-    /// `failure` is the failing check the guard has already passed, for the
-    /// handover note; `None` when there is none, or it was not screened.
+    /// The guidance of the guidance turn under way, if any, goes back to
+    /// waiting for the stronger agent, with the new level and the event in one
+    /// transaction: a stop right after cannot lose it.
     ///
     /// A workflow step with an explicit `agent` must not reach here: its caller
     /// escalates only for a step whose agent follows the level.
-    pub(super) async fn escalate(
-        &mut self,
-        signal: &str,
-        failure: Option<&Failure>,
-    ) -> Result<Option<State>> {
+    pub(super) async fn escalate(&mut self, why: Struggle<'_>) -> Result<Option<State>> {
         let Some((from, to)) = self.escalation_target()? else {
             return Ok(None);
         };
+        let signal = why.signal;
         let reason = format!("escalated: {signal} at {from}");
         // `raise_effort` refuses to touch a person's level; that keeps a
         // person's choice final here too.
@@ -68,14 +91,10 @@ impl Job<'_> {
             effort.escalations.push(from);
         }
         self.start_fresh_session();
-        self.write_handover(signal, &reason, failure)?;
-        // Save before the next turn, so a daemon restarted right after this
-        // resumes at the new level and does not escalate twice.
-        self.save()?;
-        self.event(
-            "EFFORT_ESCALATED",
-            &json!({ "from": from, "to": to, "signal": signal, "reason": reason }),
-        )?;
+        let give_back = std::mem::take(&mut self.guiding);
+        self.write_handover(why, &reason, &give_back)?;
+        let payload = json!({ "from": from, "to": to, "signal": signal, "reason": reason });
+        self.save_escalation(&payload, &give_back)?;
         self.log(&format!("escalating from {from} to {to}: {signal}"));
         // Resume where the signal fired: the fix loop keeps the failing check's
         // context, an implement turn starts the stronger agent afresh otherwise.
@@ -84,6 +103,22 @@ impl Job<'_> {
         } else {
             State::Implementing
         }))
+    }
+
+    /// Save the escalated ticket, its `EFFORT_ESCALATED` event and the guidance
+    /// that goes back to waiting in one transaction, before the next turn: a
+    /// daemon restarted right after resumes at the new level, does not
+    /// escalate twice, and still has the guidance to give.
+    fn save_escalation(&mut self, payload: &serde_json::Value, give_back: &[i64]) -> Result<()> {
+        let note = Note {
+            run: self.step.map(|(run, step)| (run, Some(step))),
+            kind: "EFFORT_ESCALATED",
+            payload,
+        };
+        let svc = self.svc;
+        svc.store.save_with(&mut self.ticket, Some(&note), |_| {
+            svc.store.take_back_guidance(give_back)
+        })
     }
 
     /// Clear the session so the next turn starts afresh with the stronger
@@ -133,15 +168,18 @@ impl Job<'_> {
     /// failing, the operator's directions, and the plan if there is one. Kept
     /// in `.amaru/handover.md`, outside the branch like the plan, so it never
     /// ships. The caller passes only a failure the guard has already passed.
-    fn write_handover(&self, signal: &str, reason: &str, failure: Option<&Failure>) -> Result<()> {
+    /// `again` is the guidance that waits for the stronger agent again, which
+    /// gets it in its prompt, not in the note.
+    fn write_handover(&self, why: Struggle<'_>, reason: &str, again: &[i64]) -> Result<()> {
         let dir = self.worktree()?.join(".amaru");
         std::fs::create_dir_all(&dir)?;
         let note = format!(
             "# Handover to a stronger agent\n\nThe implementation at a lower effort level did not \
-             succeed ({signal}). Amaru raised the level and started this fresh session. The branch \
+             succeed ({}). Amaru raised the level and started this fresh session. The branch \
              is kept as it is, with its commits: build on it, or reset it, as you judge best.\n\n\
              ## Why it was escalated\n\n- {reason}\n{}",
-            self.attempt_details(failure)?
+            why.signal,
+            self.attempt_details(why, again)?
         );
         std::fs::write(dir.join("handover.md"), note)?;
         Ok(())
@@ -150,12 +188,40 @@ impl Job<'_> {
     /// What the earlier attempt reported and decided, the check that kept
     /// failing, the operator's directions, and the plan if there is one, for
     /// the handover note.
-    fn attempt_details(&self, failure: Option<&Failure>) -> Result<String> {
+    fn attempt_details(&self, why: Struggle<'_>, again: &[i64]) -> Result<String> {
+        let mut note = self.what_it_reported(why);
+        if let Some(f) = why.failure {
+            let output = f.output.trim();
+            note.push_str(&format!(
+                "\n## The check that kept failing\n\n`{}`:\n\n```\n{output}\n```\n",
+                f.command
+            ));
+        }
+        note.push_str(&self.directions_given(again)?);
+        let plan = self.read_plan();
+        if !plan.trim().is_empty() {
+            note.push_str(&format!("\n## The plan\n\n{}\n", plan.trim()));
+        }
+        Ok(note)
+    }
+
+    /// What the earlier attempt reported, why Amaru refused it if it did, and
+    /// the decisions it made.
+    fn what_it_reported(&self, why: Struggle<'_>) -> String {
         let mut note = String::new();
-        let summary = self.ticket.summary.as_deref().unwrap_or_default().trim();
+        let reported = why
+            .refused
+            .map_or(self.ticket.summary.as_deref(), |r| Some(r.0));
+        let summary = reported.unwrap_or_default().trim();
         if !summary.is_empty() {
             note.push_str(&format!(
                 "\n## What the earlier attempt reported\n\n{summary}\n"
+            ));
+        }
+        if let Some((_, objection)) = why.refused {
+            note.push_str(&format!(
+                "\n## Why Amaru did not accept its report\n\n{}\n",
+                objection.trim()
             ));
         }
         if !self.ticket.assumptions.is_empty() {
@@ -167,26 +233,16 @@ impl Job<'_> {
                 .collect();
             note.push_str(&format!("\n## Decisions it made\n\n{items}"));
         }
-        if let Some(f) = failure {
-            let output = f.output.trim();
-            note.push_str(&format!(
-                "\n## The check that kept failing\n\n`{}`:\n\n```\n{output}\n```\n",
-                f.command
-            ));
-        }
-        note.push_str(&self.directions_given()?);
-        let plan = self.read_plan();
-        if !plan.trim().is_empty() {
-            note.push_str(&format!("\n## The plan\n\n{}\n", plan.trim()));
-        }
-        Ok(note)
+        note
     }
 
     /// The guidance the earlier sessions were given: it went into their
     /// prompts only, so the fresh session would not know it otherwise. Text a
-    /// person gave directly, which the guard does not screen.
-    fn directions_given(&self) -> Result<String> {
-        let given = self.svc.store.delivered_guidance(self.ticket.id)?;
+    /// person gave directly, which the guard does not screen. Leaves out
+    /// `again`, which the stronger agent gets in its prompt.
+    fn directions_given(&self, again: &[i64]) -> Result<String> {
+        let mut given = self.svc.store.delivered_guidance(self.ticket.id)?;
+        given.retain(|g| !again.contains(&g.id));
         if given.is_empty() {
             return Ok(String::new());
         }
@@ -197,10 +253,11 @@ impl Job<'_> {
         ))
     }
 
-    /// The `## Earlier attempt` section for an implement, fix or step prompt
-    /// after an escalation: only for the first turn of the fresh session, the
-    /// one without a session yet, as later turns already have it. Empty
-    /// otherwise, or when there is no handover note. Distinct from
+    /// The `## Earlier attempt` section for an implement, fix, guidance or step
+    /// prompt after an escalation: only for a turn without a session, as a
+    /// resumed one already has it, and only until a turn that had it ends with
+    /// a report ([`Self::drop_handover`]). Empty otherwise, or when there is no
+    /// handover note. Distinct from
     /// `plan::handover_section` (the plan-handover instruction, #29).
     pub(super) fn escalation_handover(&self) -> Result<String> {
         if self.ticket.session_id.is_some() {
@@ -220,10 +277,25 @@ impl Job<'_> {
             return Ok(String::new());
         }
         Ok(format!(
-            "\n## Earlier attempt (handover)\n\n{}\n\nRead this before you start; it is kept in \
+            "\n{HANDOVER_HEADING}\n\n{}\n\nRead this before you start; it is kept in \
              `.amaru/handover.md`.\n",
             note.trim()
         ))
+    }
+
+    /// Remove the handover note once a turn whose prompt had it ended with a
+    /// report: that session has it now, and a later step must not be told that
+    /// the work failed. A turn that fails keeps it for its retry.
+    pub(super) fn drop_handover(&self, prompt: &str) -> Result<()> {
+        if !prompt.contains(HANDOVER_HEADING) {
+            return Ok(());
+        }
+        let path = self.worktree()?.join(".amaru/handover.md");
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("cannot remove {}", path.display())),
+        }
     }
 }
 

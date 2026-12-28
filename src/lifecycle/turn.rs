@@ -841,11 +841,12 @@ impl Job<'_> {
         read: fn(&std::path::Path) -> Result<T>,
     ) -> Result<T> {
         let ran = self.turn_and_read(agent, prompt, mode, read).await;
-        if let Err(e) = &ran {
-            match e.downcast_ref::<UsageLimited>() {
+        match &ran {
+            Ok(_) => self.drop_handover(prompt)?,
+            Err(e) => match e.downcast_ref::<UsageLimited>() {
                 Some(limited) => self.keep_after_limit(agent, mode, limited)?,
                 None => self.take_back_guidance()?,
-            }
+            },
         }
         self.delivered.clear();
         ran

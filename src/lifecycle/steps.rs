@@ -2,7 +2,7 @@
 
 use super::{
     Blocked, Brief, Cancelled, Job, Phase, StepEnd, WORKING_LABEL, blocked, ended_pull,
-    plan::LEVELS, risk, try_label, turn::Session, turn::as_refs,
+    escalate::Struggle, plan::LEVELS, risk, try_label, turn::Session, turn::as_refs,
 };
 use crate::workflow::{
     builtin,
@@ -849,9 +849,12 @@ impl Job<'_> {
             // Redo the implementation at a stronger level first; the second
             // opinion stays as the last resort at the ceiling (#31). Escalation
             // resumes the fix loop (State::Checking) with the stronger agent.
-            if Box::pin(self.escalate("the fix rounds ran out", Some(failure)))
-                .await?
-                .is_some()
+            if Box::pin(self.escalate(Struggle {
+                failure: Some(failure),
+                ..Struggle::new("the fix rounds ran out")
+            }))
+            .await?
+            .is_some()
             {
                 return Ok(StepEnd::NeedsFix);
             }
