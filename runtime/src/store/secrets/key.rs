@@ -1,11 +1,13 @@
 //! The key that seals secrets, and the file it is in.
 
-use crate::domain::{SecretName, SecretValue};
+use crate::{
+    domain::{SecretName, SecretValue},
+    store::random::{hex, random},
+};
 use anyhow::{Context, Result, anyhow, bail};
 use ring::{
     aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey},
     digest,
-    rand::{SecureRandom, SystemRandom},
 };
 use std::{
     fmt,
@@ -80,17 +82,6 @@ impl Key {
 /// What a sealed value belongs to.
 fn bound_to(name: &SecretName) -> Vec<u8> {
     format!("amaru-runtime secret v1\0{name}").into_bytes()
-}
-
-fn random<const N: usize>() -> Result<[u8; N]> {
-    let mut bytes = [0; N];
-    let filled = SystemRandom::new().fill(&mut bytes);
-    filled.map_err(|_| anyhow!("the system gives no random numbers"))?;
-    Ok(bytes)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The file with the key: one line of 64 hexadecimal digits. While the key

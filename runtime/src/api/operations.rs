@@ -1,13 +1,12 @@
-//! What is served. Runtime has no sign-in yet, so that is only what the
-//! contract lets anyone call.
+//! What is served.
 
-use super::Api;
+use super::{Api, auth};
 use crate::domain::Phase;
 use amaru_contracts::types::{RuntimeHealth, RuntimeHealthStatus};
 use axum::{
     Json,
     extract::State,
-    routing::{MethodRouter, get},
+    routing::{MethodRouter, delete, get, post},
 };
 use std::sync::Arc;
 
@@ -16,15 +15,47 @@ pub struct Operation {
     /// Its `operationId`.
     pub id: &'static str,
     pub path: &'static str,
+    /// Whether anyone may call it: the contract gives it `security: []`.
+    pub open: bool,
     pub handler: MethodRouter<Arc<Api>>,
 }
 
+/// An operation that needs a session or a token.
+const fn signed_in(
+    id: &'static str,
+    path: &'static str,
+    handler: MethodRouter<Arc<Api>>,
+) -> Operation {
+    Operation {
+        id,
+        path,
+        open: false,
+        handler,
+    }
+}
+
+const fn open(id: &'static str, path: &'static str, handler: MethodRouter<Arc<Api>>) -> Operation {
+    Operation {
+        id,
+        path,
+        open: true,
+        handler,
+    }
+}
+
 pub fn all() -> Vec<Operation> {
-    vec![Operation {
-        id: "getRuntimeHealth",
-        path: "/health",
-        handler: get(get_health),
-    }]
+    const SESSION: &str = "/auth/session";
+    const TOKENS: &str = "/auth/tokens";
+    let revoke = delete(auth::revoke_token);
+    vec![
+        open("getRuntimeHealth", "/health", get(get_health)),
+        open("signIn", SESSION, post(auth::sign_in)),
+        signed_in("getSession", SESSION, get(auth::get_session)),
+        signed_in("signOut", SESSION, delete(auth::sign_out)),
+        signed_in("listOperatorTokens", TOKENS, get(auth::list_tokens)),
+        signed_in("createOperatorToken", TOKENS, post(auth::create_token)),
+        signed_in("revokeOperatorToken", "/auth/tokens/{tokenId}", revoke),
+    ]
 }
 
 async fn get_health(State(api): State<Arc<Api>>) -> Json<RuntimeHealth> {

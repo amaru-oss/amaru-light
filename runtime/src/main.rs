@@ -7,7 +7,7 @@ use amaru_runtime::{
 };
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use std::{path::PathBuf, process::ExitCode};
+use std::{io::Write as _, path::PathBuf, process::ExitCode};
 
 /// Amaru Runtime. A preview: it reports its health and does no work yet.
 #[derive(Parser)]
@@ -23,6 +23,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print a code to sign in with. It works once, for 15 minutes
+    SignIn,
     /// Look after the stored secrets, while Runtime is stopped
     #[command(subcommand)]
     Secrets(SecretsCommand),
@@ -44,6 +46,10 @@ async fn run(cli: Cli) -> Result<()> {
     let settings = Settings::load(cli.config.as_deref())?;
     match cli.command {
         None => compose::run(&settings).await,
+        Some(Command::SignIn) => {
+            let code = compose::sign_in_code(&settings)?;
+            Ok(writeln!(std::io::stdout(), "{code}")?)
+        }
         Some(Command::Secrets(SecretsCommand::ChangeKey)) => compose::change_key(&settings).await,
         Some(Command::Secrets(SecretsCommand::ForgetAll { .. })) => {
             compose::forget_secrets(&settings).await

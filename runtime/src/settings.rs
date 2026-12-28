@@ -20,6 +20,7 @@ const PORT: u16 = 8775;
 struct SettingsFile {
     state_dir: Option<PathBuf>,
     listen: Option<SocketAddr>,
+    names: Vec<String>,
     database: DatabaseKind,
     engine: Engine,
 }
@@ -114,6 +115,8 @@ pub struct Settings {
     /// Always absolute.
     pub state_dir: PathBuf,
     pub listen: SocketAddr,
+    /// The names that a browser may reach the API by, besides `localhost`.
+    pub names: Vec<String>,
     pub database: Database,
     pub engine: Engine,
     /// The file with the key of the secrets, always absolute. It is not in the
@@ -153,6 +156,7 @@ impl Settings {
             listen: file
                 .listen
                 .unwrap_or_else(|| (Ipv4Addr::LOCALHOST, PORT).into()),
+            names: file.names,
             database: file.database.at(env::var(DATABASE_URL_ENV)
                 .ok()
                 .filter(|url| !url.is_empty()))?,
@@ -191,7 +195,7 @@ mod tests {
             .filter_map(|line| line.strip_prefix("#"))
             .filter(|line| !line.starts_with(' '))
             .collect();
-        assert_eq!(settings.len(), 4, "{settings:?}");
+        assert_eq!(settings.len(), 5, "{settings:?}");
         let file = parse(&settings.join("\n")).unwrap();
         let read = Settings::from_file(file, Path::new("/")).unwrap();
         assert_eq!(read.listen, SocketAddr::from((Ipv4Addr::LOCALHOST, PORT)));
