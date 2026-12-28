@@ -10,6 +10,8 @@ license = "Apache-2.0"
 amaru-forge = { path = "forge" }
 # Child processes, the log and locks, shared with amaru-forge.
 amaru-support = { path = "support" }
+# The facts about each agent CLI, shared with amaru-runtime.
+amaru-agent-cli = { path = "agent-cli" }
 # The workflow graphs, shared with amaru-runtime.
 amaru-workflow = { path = "workflow" }
 # The prompt guard's classifier, loaded in the daemon instead of spawned for
@@ -59,7 +61,7 @@ tower = { version = "0.5", features = ["util"] }
 workspace = true
 
 [workspace]
-members = [".", "bot", "forge", "guard", "runtime", "simhub", "support", "workflow"]
+members = [".", "agent-cli", "bot", "forge", "guard", "runtime", "simhub", "support", "workflow"]
 
 # Lint levels copied from the workspace lints of wanaku-ai/wanaku (156f7697).
 # `from_iter_instead_of_collect` is left out: Rust 1.98 removed it.

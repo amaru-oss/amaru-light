@@ -1,58 +1,12 @@
-//! What is fixed about each agent CLI: its package, how it signs in, where
-//! it keeps its files. Each driver's file holds its own [`Cli`], and the
+//! What each driver is made of: the facts of its CLI, which the crate
+//! `amaru-agent-cli` holds for Runtime too, and the code that runs it. The
 //! daemon asks [`DriverKind::cli`] instead of telling the drivers apart.
 
-use super::{Driver, Refusal, bob, claude, codex, opencode};
+use super::{Driver, bob, claude, codex, opencode};
 use crate::settings::DriverKind;
+use amaru_agent_cli::Cli;
 use serde::Serialize;
 use serde_json::Value;
-
-/// The facts of one agent CLI. The argument lists are defaults, which the
-/// runtime's settings can replace; an empty one means that the daemon has no
-/// command to run for it.
-#[derive(Debug)]
-pub struct Cli {
-    /// The usual executable, which is also the driver's name in settings.
-    pub name: &'static str,
-    /// Who makes it, for the page.
-    pub vendor: &'static str,
-    /// The npm package of the official CLI.
-    pub package: &'static str,
-    /// What the operator accepts by installing it, shown next to the Install
-    /// button when the terms are not plainly open source.
-    pub notice: Option<&'static str>,
-    /// Signs in.
-    pub login: &'static [&'static str],
-    /// Signs in with an API key read from stdin.
-    pub key_login: &'static [&'static str],
-    /// Reports whether it is signed in.
-    pub status: &'static [&'static str],
-    /// What the status output holds, in lower case, when nobody is signed in
-    /// although the command ends well. None when its exit code tells.
-    pub signed_out: Option<&'static str>,
-    /// Tells who is signed in. None when the CLI does not say.
-    pub identity: Option<IdentitySource>,
-    /// Signs out.
-    pub logout: &'static [&'static str],
-    /// The variable that points it at an account's directory.
-    pub account_variable: &'static str,
-    pub instructions: Instructions,
-    /// Whether the driver turns a profile's `reasoning_effort` into a flag.
-    /// Without one, an effort that is set has no effect.
-    pub reasoning_effort: bool,
-    /// Whether the driver takes a runtime's `endpoint`.
-    pub endpoint: bool,
-    /// Whether the driver can run a read-only turn, and what the CLI says when
-    /// it does not start one. `None`: it has no mode Amaru can rely on.
-    pub read_only: Option<&'static [Refusal]>,
-    /// The environment switches that route this CLI to a cloud back end whose
-    /// credentials its own status command cannot vouch for (so readiness must
-    /// check them itself). Empty when the CLI has none. Not a `bool`, so adding
-    /// it keeps `Cli` within `max-struct-bools`.
-    pub cloud: &'static [&'static str],
-    /// A driver for one turn at a time.
-    pub driver: fn() -> Box<dyn Driver>,
-}
 
 /// Whose sign-in a CLI has, for display only: nothing may decide on access by
 /// it. These are the only facts of a sign-in that leave the daemon, and the
@@ -101,7 +55,7 @@ pub enum IdentitySource {
         args: &'static [&'static str],
         read: fn(&Value, Lookup<'_>) -> Identity,
     },
-    /// A JSON file in the directory of the CLI's [`Instructions`].
+    /// A JSON file in the directory of the CLI's [`Instructions`](amaru_agent_cli::Instructions).
     File {
         name: &'static str,
         read: fn(&Value) -> Identity,
@@ -114,24 +68,35 @@ pub(super) fn text(value: &Value, path: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// Where a CLI reads its user-wide instructions.
-#[derive(Debug)]
-pub struct Instructions {
-    /// The variable that moves the directory, when there is one.
-    pub variable: Option<&'static str>,
-    /// The directory, under the home directory.
-    pub dir: &'static str,
-    pub file: &'static str,
-}
-
 impl DriverKind {
     /// The CLI this driver runs. Ask it instead of matching on the driver.
     pub const fn cli(self) -> &'static Cli {
         match self {
-            Self::Claude => &claude::CLI,
-            Self::Codex => &codex::CLI,
-            Self::Bob => &bob::CLI,
-            Self::OpenCode => &opencode::CLI,
+            Self::Claude => &amaru_agent_cli::CLAUDE,
+            Self::Codex => &amaru_agent_cli::CODEX,
+            Self::Bob => &amaru_agent_cli::BOB,
+            Self::OpenCode => &amaru_agent_cli::OPENCODE,
+        }
+    }
+
+    /// Tells who is signed in. None when the CLI does not say.
+    pub const fn identity(self) -> Option<&'static IdentitySource> {
+        match self {
+            Self::Claude => Some(&claude::IDENTITY),
+            Self::Codex => Some(&codex::IDENTITY),
+            // Bob does not say, and OpenCode lists the integrations, not whose
+            // they are.
+            Self::Bob | Self::OpenCode => None,
+        }
+    }
+
+    /// A driver for one turn at a time.
+    pub(super) fn driver(self) -> Box<dyn Driver> {
+        match self {
+            Self::Claude => Box::new(claude::Claude),
+            Self::Codex => Box::new(codex::Codex),
+            Self::Bob => Box::<bob::Bob>::default(),
+            Self::OpenCode => Box::new(opencode::OpenCode),
         }
     }
 }
@@ -152,6 +117,13 @@ mod tests {
             DriverKind::Bob => Some(DriverKind::OpenCode),
             DriverKind::OpenCode => None,
         }
+    }
+
+    /// Runtime takes the CLIs from the list, the daemon from the drivers.
+    #[test]
+    fn every_cli_has_a_driver() {
+        let kinds = amaru_agent_cli::ALL.map(|cli| cli.kind);
+        assert_eq!(kinds, DriverKind::ALL.map(|driver| driver.cli().kind));
     }
 
     /// The name is the runtime's `driver` in an export and on the page.

@@ -6,7 +6,7 @@
 //! whether it can. What the operator gives the agent stays: its instructions,
 //! its account, and the MCP servers of its profile.
 
-use super::{Turn, TurnResult};
+use super::{Refusal, Turn, TurnResult};
 use crate::{
     contract::{RESULT_FILE, REVIEW_FILE},
     settings::AgentSettings,
@@ -35,18 +35,6 @@ impl ReadOnly {
 /// All that a CLI whose permissions name files lets the turn write. The files
 /// Amaru wrote for it are not among them: the next reviewer reads them too.
 pub(super) const WRITES: [&str; 2] = [REVIEW_FILE, RESULT_FILE];
-
-/// Why a CLI did not start a read-only turn, by what it says then.
-#[derive(Debug)]
-pub struct Refusal {
-    /// What it prints to stderr. Not what is in its stream, which the change
-    /// under review can have a say in.
-    pub says: &'static str,
-    /// What an operator can do about it.
-    /// Posted on the pull request: in the indicative, see `block_comment` in
-    /// `src/lifecycle/mod.rs`.
-    pub advice: &'static str,
-}
 
 /// What to do about the read-only turn that ended as `result`, when the CLI
 /// refused to run it.

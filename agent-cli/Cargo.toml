@@ -1,0 +1,12 @@
+[package]
+name = "amaru-agent-cli"
+version = "0.2.0-dev"
+edition = "2024"
+description = "The facts about each agent CLI that Amaru runs, for the daemon and Runtime"
+license = "Apache-2.0"
+
+# None: it is plain data, for the daemon and Runtime.
+[dependencies]
+
+[lints]
+workspace = true

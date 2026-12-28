@@ -4,41 +4,6 @@
 use super::{Answer, Command, Render};
 use chrono::{DateTime, Utc};
 
-/// The facts of an agent CLI that decide what an operator can say about it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cli {
-    /// The word that the contract has for it.
-    pub kind: &'static str,
-    /// The command that starts it, unless the operator gives another one.
-    pub command: &'static str,
-    /// Whether it can talk to a model server of the operator.
-    pub endpoint: bool,
-}
-
-/// Every agent CLI that Runtime knows.
-pub const CLIS: [Cli; 4] = [
-    Cli {
-        kind: "claude_code",
-        command: "claude",
-        endpoint: false,
-    },
-    Cli {
-        kind: "codex",
-        command: "codex",
-        endpoint: false,
-    },
-    Cli {
-        kind: "bob",
-        command: "bob",
-        endpoint: false,
-    },
-    Cli {
-        kind: "opencode",
-        command: "opencode",
-        endpoint: true,
-    },
-];
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentDriver {
     pub id: String,

@@ -20,6 +20,7 @@ built in Rust with a React/TypeScript web interface.
 | `bot/` | `amaru-bot` crate: runs coding bots in containers |
 | `support/` | `amaru-support` crate: what the crates share: child processes, HTTP, the log, locks |
 | `runtime/` | `amaru-runtime` crate: Amaru Runtime, the successor of the daemon. A preview that does no work yet; it never uses the daemon's crate (`src/`) |
+| `agent-cli/` | `amaru-agent-cli` crate: the facts about each agent CLI, such as its package and how it signs in; for the daemon and Runtime |
 | `workflow/` | `amaru-workflow` crate: workflow graphs, what makes one valid, and which step comes next; for the daemon and Runtime |
 | `simhub/` | `simhub` crate (tests only): a stand-in for the GitHub and Jira APIs and `simhub-agent`, a scripted agent CLI, that `make itest` runs `amaru serve` against |
 | `prompts/` | Prompt templates compiled into the binary |
@@ -150,9 +151,9 @@ cd web && npm run format      # fix web formatting (Prettier)
   `?`, or log the error and say in a comment why going on is safe. An
   optional fetch (extra context, a referenced issue) logs and continues
   instead of failing the whole turn.
-- Do not match on `DriverKind` outside `src/agent/`: ask `DriverKind::cli()`
-  (`src/agent/cli.rs`), and add a field there for a new fact about an agent
-  CLI. Comparing two drivers with `==`, such as an account's with its
+- Do not match on `DriverKind` outside `src/agent/`: ask `DriverKind::cli()`,
+  and add a field to `Cli` (`agent-cli/src/lib.rs`) for a new fact about an
+  agent CLI. Comparing two drivers with `==`, such as an account's with its
   runtime's, is fine.
 - Run processes through `process::run` / `process::capture` (they have
   timeouts and cancellation), and git through the existing async helpers.

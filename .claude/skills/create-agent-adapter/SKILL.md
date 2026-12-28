@@ -23,11 +23,12 @@ driver's defaults; the lifecycle never branches on the provider.
 - Existing drivers to copy: `claude.rs` (simplest), `codex.rs`,
   `opencode.rs` (sets a config directory through `env`), `bob.rs` (keeps
   state across lines).
-- `src/agent/cli.rs`: `Cli`, the facts the daemon asks about a CLI through
-  `DriverKind::cli()` (name, vendor, package, install notice, sign-in,
+- `agent-cli/src/lib.rs`: `Cli`, the facts about a CLI, for the daemon and
+  Runtime (its word in the contract of Runtime, name, vendor, package, install notice, sign-in,
   status and sign-out arguments, the status text that means signed out,
   account variable, instructions file, whether it takes a reasoning effort
-  or an endpoint). Each driver's file holds its own `CLI`.
+  or an endpoint). The daemon asks for them through `DriverKind::cli()` in
+  `src/agent/cli.rs`, which also has the code of each driver.
 - `DriverKind` and `DriverKind::ALL` in `src/settings.rs`.
 - Places the compiler does not point at: `RESERVED` in `src/configure.rs`
   (variables that move a CLI's directory) and the suggested secrets in
@@ -61,8 +62,10 @@ driver's defaults; the lifecycle never branches on the provider.
    (`Cli::account_variable`). If none exists, accounts for that
    driver must be refused, not shared.
 6. **Kind and facts** — add the `DriverKind` variant, list it in
-   `DriverKind::ALL`, and write the driver's `CLI`: the compiler asks for
-   every field and for the arm in `DriverKind::cli`. Do not match on
+   `DriverKind::ALL`, and write its `Cli` in `agent-cli/src/lib.rs` and list that in `ALL` there:
+   the compiler asks for every field and for the arms in `src/agent/cli.rs`.
+   Runtime takes only the kinds of the contract, so a new one needs a release
+   of the contract first. Do not match on
    `DriverKind` anywhere else.
    Then go through the places above that the compiler does not check.
 7. **Web** — the places on the page listed above. Use create-ui-component

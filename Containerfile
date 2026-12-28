@@ -19,6 +19,7 @@ FROM docker.io/library/rust:1.98-bookworm AS backend
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
+COPY agent-cli/ agent-cli/
 COPY guard/ guard/
 COPY forge/ forge/
 COPY support/ support/

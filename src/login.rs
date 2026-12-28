@@ -414,7 +414,7 @@ fn cloud_credentials(agent: &AgentSettings) -> Option<(bool, String)> {
 }
 
 /// A cloud back end this runtime is switched to, or `None`. The switch is only
-/// honoured for a CLI that lists it in [`Cli::cloud`](crate::agent::cli::Cli):
+/// honoured for a CLI that lists it in [`Cli::cloud`](crate::agent::Cli):
 /// another CLI's turns do not read `CLAUDE_CODE_USE_VERTEX`, so the switch
 /// must not gate its readiness. This scopes the gate through `driver.cli()`
 /// rather than matching on the driver.
