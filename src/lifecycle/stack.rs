@@ -363,16 +363,22 @@ impl Job<'_> {
             self.parents_merged(clash, &files, "memory")?;
             return Ok(Some(commit));
         }
+        // Before the turn, and outside the handling of its stops below: a
+        // refusal (an account this project may not use, remotes that cannot
+        // be set) blocks the ticket as any turn's does; it is no conflict.
+        let agent = self.agent()?;
+        Box::pin(self.can_turn_in(dir, &agent)).await?;
         // Boxed as `dyn`: the turn's future nests deep under the job's, and
         // checking that the whole job is `Send` would otherwise go past the
         // compiler's recursion limit.
         let turn: Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> =
             Box::pin(self.merge_turn(dir, &pairs[clash.with].0, branch, clash));
         if let Err(e) = turn.await {
-            // A turn that would block the ticket (it ran out of time, or
-            // wrote no result) leaves the merge unresolved instead: the
-            // conflict is recorded as when the agent does not finish, and a
-            // published ticket stays in review. Other errors (a cancel, a
+            // A turn the agent did not finish, that ran out of time or wrote
+            // no result, leaves the merge unresolved instead of blocking the
+            // ticket: the conflict is recorded as when the agent stops early,
+            // and a published ticket stays in review. A refusal before the
+            // agent ran was checked above. Other errors (a cancel, a
             // signed-out agent, a crash the scheduler retries) go on up.
             let Some(why) = e.downcast_ref::<super::Blocked>() else {
                 return Err(e);

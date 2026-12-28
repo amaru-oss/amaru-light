@@ -6472,6 +6472,27 @@ async fn clashing_parents_and_a_child(fake: &Fake) -> (Ticket, Ticket) {
     (first, fake.claim(3).await)
 }
 
+/// An account the project may not use stops the ticket for that reason,
+/// before the merge turn: it is no conflict between the parents.
+#[tokio::test]
+async fn a_refused_account_blocks_the_merge_of_the_parents_for_what_it_is() {
+    let fake = Fake::new("").await;
+    let (_, third) = Box::pin(clashing_parents_and_a_child(&fake)).await;
+    work_profile(&fake);
+    fake.store_project("me/other");
+    let projects = ["me/other".to_owned()];
+    fake.svc.store.set_account_projects("work", &projects).unwrap();
+    let third = drive(&fake, third).await;
+    assert_eq!(third.state, State::Blocked, "{:?}", third.reason);
+    let reason = third.reason.clone().unwrap_or_default();
+    assert!(reason.contains("cannot run here"), "{reason}");
+    assert_eq!(merge_turns(&fake), 0);
+    assert!(has_event(&fake, &third, "ACCOUNT_NOT_ALLOWED"));
+    assert!(!has_event(&fake, &third, "STACK_CONFLICT"));
+    assert!(third.stack_conflict.is_none());
+    assert!(!merge_dir(&fake, &third).exists());
+}
+
 #[tokio::test]
 async fn the_agent_merges_conflicting_parents_once_and_git_remembers() {
     let fake = Fake::new("").await;
