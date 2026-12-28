@@ -170,7 +170,7 @@ async fn claim_review(svc: &Services, reference: &str, opts: &ClaimOpts<'_>) -> 
         svc.check_agent_account(project, agent)?;
     }
     let pull = open_pull(svc, &project.repo, parsed.number).await?;
-    enqueue_review(svc, &project.repo, &pull, agent)
+    enqueue_review(svc, &project.repo, &pull, opts, agent)
 }
 
 async fn open_pull(svc: &Services, repo: &str, number: u64) -> Result<crate::forge::Pull> {
@@ -185,6 +185,7 @@ fn enqueue_review(
     svc: &Services,
     repo: &str,
     pull: &crate::forge::Pull,
+    opts: &ClaimOpts<'_>,
     agent: Option<&str>,
 ) -> Result<Claimed> {
     let new = crate::db::NewReviewTicket {
@@ -192,8 +193,7 @@ fn enqueue_review(
         pull,
         origin: Origin::Manual,
     };
-    if let Some(ticket) = svc.store.claim_review(&new)?.map(Box::new) {
-        let ticket = setup(svc, ticket, agent)?;
+    if let Some(ticket) = claim_with_choices(svc, opts, agent, || svc.store.claim_review(&new))? {
         return wake_on_queued(svc, Ok(Claimed::Queued(ticket)));
     }
     // It may be an issue's ticket, which opened or adopted the pull request.
@@ -289,7 +289,7 @@ async fn any_pull(svc: &Services, repo: &str, number: u64) -> Result<crate::forg
 async fn claim_new(svc: &Services, r: &Ref<'_>, opts: &ClaimOpts<'_>) -> Result<Claimed> {
     let agent = opts.agent.map(|a| known_agent(svc, a)).transpose()?;
     if r.hint == RefHint::PullRequest {
-        let pr_result = claim_pr(svc, r.project, r.number, agent, opts.adopt_mode).await;
+        let pr_result = claim_pr(svc, r.project, r.number, opts, agent).await;
         if !is_not_found(&pr_result) {
             return wake_on_queued(svc, pr_result);
         }
@@ -298,7 +298,7 @@ async fn claim_new(svc: &Services, r: &Ref<'_>, opts: &ClaimOpts<'_>) -> Result<
         IssueResult::Claimed(c) => Ok(*c),
         IssueResult::Closed => bail!("{} is closed", r.project.issue_name(r.number)),
         IssueResult::NotFound(_) if r.hint != RefHint::PullRequest => {
-            claim_pr(svc, r.project, r.number, agent, opts.adopt_mode).await
+            claim_pr(svc, r.project, r.number, opts, agent).await
         }
         IssueResult::NotFound(e) => Err(e),
     };
@@ -455,8 +455,8 @@ async fn claim_pr(
     svc: &Services,
     project: &ProjectSettings,
     pr_number: u64,
+    opts: &ClaimOpts<'_>,
     agent: Option<&str>,
-    adopt_mode: Option<AdoptMode>,
 ) -> Result<Claimed> {
     let repo = &project.repo;
     // The claim's issue-not-found fallback can reach this for an external
@@ -472,7 +472,7 @@ async fn claim_pr(
     if pr.merged {
         bail!("{repo}#{pr_number} is already merged");
     }
-    let Some(mode) = adopt_mode else {
+    let Some(mode) = opts.adopt_mode else {
         bail!("{repo}#{pr_number} is a pull request — choose babysit or takeover");
     };
     let title = resolve_title(svc, repo, pr_number).await;
@@ -508,7 +508,7 @@ async fn claim_pr(
         head_ref,
         push_to,
     };
-    enqueue_adopted(svc, &adopt, agent)
+    enqueue_adopted(svc, &adopt, opts, agent)
 }
 
 async fn resolve_title(svc: &Services, repo: &str, pr_number: u64) -> String {
@@ -573,12 +573,13 @@ pub(crate) const fn on_push_repo(head_repo: &str, push_repo: &str) -> bool {
 fn enqueue_adopted(
     svc: &Services,
     adopt: &crate::db::AdoptPr,
+    opts: &ClaimOpts<'_>,
     agent: Option<&str>,
 ) -> Result<Claimed> {
     let repo = &adopt.repo;
     let number = adopt.number;
-    match svc.store.claim_pr(adopt)? {
-        Some(t) => Ok(Claimed::Queued(setup(svc, Box::new(t), agent)?)),
+    match claim_with_choices(svc, opts, agent, || svc.store.claim_pr(adopt))? {
+        Some(ticket) => Ok(Claimed::Queued(ticket)),
         None => Ok(Claimed::Exists(Box::new(
             svc.store
                 .open_ticket(repo, &Kind::PullRequest, number)?
@@ -609,18 +610,16 @@ fn enqueue(
         goal,
         origin: Origin::Manual,
     };
-    // Boxed at once: a `Ticket` on the stack here, and another in `Claimed`,
-    // go over the `large_stack_frames` threshold.
-    match svc.store.claim_issue(repo, &new)?.map(Box::new) {
-        Some(mut ticket) => {
-            if let Some(mode) = opts.adopt_mode {
-                ticket.impl_data_mut_or_err()?.adopt_mode = Some(mode);
-                svc.store.save(&mut ticket)?;
-            }
-            let mut ticket = setup(svc, ticket, agent)?;
-            set_user_effort(svc, &mut ticket, "claim", opts.effort, opts.plan)?;
-            Ok(Claimed::Queued(ticket))
+    let claim = || {
+        let mut ticket = svc.store.claim_issue(repo, &new)?;
+        if let (Some(ticket), Some(mode)) = (&mut ticket, opts.adopt_mode) {
+            ticket.impl_data_mut_or_err()?.adopt_mode = Some(mode);
+            svc.store.save(ticket)?;
         }
+        Ok(ticket)
+    };
+    match claim_with_choices(svc, opts, agent, claim)? {
+        Some(ticket) => Ok(Claimed::Queued(ticket)),
         None => {
             let existing = svc.store.open_ticket(repo, &kind, issue.number)?;
             Ok(Claimed::Exists(
@@ -630,18 +629,31 @@ fn enqueue(
     }
 }
 
-/// Give a newly claimed ticket the agent chosen for it. The ticket stays
-/// boxed, so the claim paths that build a `Claimed` keep their stack frames
-/// under the `large_stack_frames` threshold. The goal is already set at claim
-/// time (`Store::claim_issue`).
-fn setup(svc: &Services, ticket: Box<Ticket>, agent: Option<&str>) -> Result<Box<Ticket>> {
-    if let Some(agent) = agent {
-        svc.store
-            .choose_agent(&AgentScope::Ticket(ticket.id), Some(agent))?;
-        let details = serde_json::json!({ "agent": agent });
-        svc.store.event(ticket.id, "AGENT_CHOSEN", &details)?;
-    }
-    Ok(ticket)
+/// Add the ticket that `claim` inserts together with the agent, effort and plan
+/// chosen for it, in one transaction: the scheduler may start a queued ticket
+/// as soon as it can read it, so it must never read one without them. `None`
+/// when `claim` finds that the item has a ticket already. The ticket is boxed
+/// at once, so the claim paths that build a `Claimed` keep their stack frames
+/// under the `large_stack_frames` threshold.
+fn claim_with_choices(
+    svc: &Services,
+    opts: &ClaimOpts<'_>,
+    agent: Option<&str>,
+    claim: impl FnOnce() -> Result<Option<Ticket>>,
+) -> Result<Option<Box<Ticket>>> {
+    svc.store.together(|| {
+        let Some(mut ticket) = claim()?.map(Box::new) else {
+            return Ok(None);
+        };
+        if let Some(agent) = agent {
+            svc.store
+                .choose_agent(&AgentScope::Ticket(ticket.id), Some(agent))?;
+            let details = serde_json::json!({ "agent": agent });
+            svc.store.event(ticket.id, "AGENT_CHOSEN", &details)?;
+        }
+        set_user_effort(svc, &mut ticket, "claim", opts.effort, opts.plan)?;
+        Ok(Some(ticket))
+    })
 }
 
 /// Store the effort a person chose on the ticket, as `source: User`, and
