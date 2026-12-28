@@ -93,7 +93,9 @@ export interface SecretChoice {
 }
 
 /** The secret to begin with: only what a person approved before, for the same
- *  host. The plugin's author picks the names, so a name alone chooses none. */
+ *  host. The plugin's author picks the names, so a name alone chooses none. One
+ *  that is not `known` may be in the daemon's environment; it was deleted when
+ *  the daemon says that it is missing. */
 export function firstChoice(
   secret: PluginSecret,
   before: PluginVersion | undefined,
@@ -103,7 +105,8 @@ export function firstChoice(
     (s) => s.name === secret.name && s.host === secret.host,
   )
   const name = same ? before?.approval?.secrets[secret.name] : undefined
-  return { existing: name && known.includes(name) ? name : '', value: '' }
+  const isSet = name && (known.includes(name) || !before?.missing_secrets.includes(name))
+  return { existing: isSet ? name : '', value: '' }
 }
 
 /** The name for a new secret of a plugin: never one that Amaru has already. It
@@ -178,6 +181,10 @@ export function withVersion(node: PluginNode, version: PluginVersion): PluginNod
   const kept = Object.entries(node.config ?? {}).filter(([name]) => names.includes(name))
   return { ...node, ...pinned(version), config: Object.fromEntries(kept) }
 }
+
+/** Where `newer` is from, when that is not where `version` is from. */
+export const otherSource = (newer: PluginVersion, version: PluginVersion | undefined) =>
+  version && sameRepo(newer.source, version.source) ? undefined : sourceText(newer.source)
 
 /** A newer version that a step could run instead of its own. */
 export function newerFor(node: PluginNode, plugin: Plugin | undefined): PluginVersion | undefined {

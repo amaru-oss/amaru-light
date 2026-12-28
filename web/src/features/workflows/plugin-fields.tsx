@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { pluginsQuery } from '@/lib/api/plugin-queries'
 import type { Plugin, PluginVersion } from '@/lib/api/plugin-types'
 import type { Field, PluginNode } from '@/lib/api/workflow-types'
-import { newerFor, reachText, sourceText, withVersion } from '@/lib/plugins'
+import { newerFor, otherSource, reachText, sourceText, withVersion } from '@/lib/plugins'
 import { ChoiceField, NumberField, Row, TextField } from './form-bits'
 
 /** The value of the choice to give no value, which no setting can have. */
@@ -58,6 +58,7 @@ function PluginCard({
   onUpdate?: (version: PluginVersion) => void
 }) {
   const newer = newerFor(node, plugin)
+  const from = newer && otherSource(newer, version)
   return (
     <div className="flex flex-col gap-1 rounded-md border border-border p-3">
       <span className="flex items-center justify-between gap-2">
@@ -77,10 +78,17 @@ function PluginCard({
         <span className="text-label font-normal text-warning">This version is not installed.</span>
       )}
       {newer && onUpdate ? (
-        <Button size="sm" className="mt-1 self-start" onClick={() => onUpdate(newer)}>
-          <CircleArrowUp />
-          Use version {newer.version}
-        </Button>
+        <>
+          <Button size="sm" className="mt-1 self-start" onClick={() => onUpdate(newer)}>
+            <CircleArrowUp />
+            Use version {newer.version}
+          </Button>
+          {from ? (
+            <span className="text-label font-normal text-warning">
+              Version {newer.version} is from another place: {from}
+            </span>
+          ) : null}
+        </>
       ) : null}
     </div>
   )

@@ -147,8 +147,8 @@ function ApprovalForm({
   onApprove,
   done,
   onClose,
-  known,
-}: Props & { known: string[] }) {
+  stored,
+}: Props & { stored: string[] }) {
   const id = useId()
   const setSecret = useSetSecret()
   const [hosts, setHosts] = useState<Record<string, string>>(() =>
@@ -156,9 +156,13 @@ function ApprovalForm({
       manifest.hosts.map((h) => [h.name, before?.approval?.hosts[h.name] ?? h.address]),
     ),
   )
+  const first = manifest.secrets.map((s) => [s.name, firstChoice(s, before, stored)] as const)
   const [choices, setChoices] = useState<Record<string, SecretChoice>>(() =>
-    Object.fromEntries(manifest.secrets.map((s) => [s.name, firstChoice(s, before, known)])),
+    Object.fromEntries(first),
   )
+  // An approved secret may be in the daemon's environment only.
+  const approved = first.map(([, choice]) => choice.existing).filter(Boolean)
+  const known = [...new Set([...stored, ...approved])]
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const { approval, secrets } = approvalOf(manifest, hosts, choices, known)
@@ -294,7 +298,7 @@ export function ApprovalDialog(props: Props) {
         {secrets.isPending ? (
           <Skeleton className="h-64" />
         ) : secrets.data ? (
-          <ApprovalForm {...props} known={secrets.data.secrets.map((s) => s.name)} />
+          <ApprovalForm {...props} stored={secrets.data.secrets.map((s) => s.name)} />
         ) : (
           <ErrorState error={secrets.error} retry={() => void secrets.refetch()} />
         )}

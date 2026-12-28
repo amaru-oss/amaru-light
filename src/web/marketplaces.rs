@@ -27,6 +27,9 @@ use std::sync::Arc;
 
 /// How old what the page shows of a marketplace may be, in minutes.
 const FRESH_MINUTES: i64 = 60;
+/// How long the first read of a marketplace may take, in minutes. After that,
+/// the daemon must have stopped during it.
+const FIRST_READ_MINUTES: i64 = 5;
 
 pub(super) fn routes() -> Router<Web> {
     Router::new()
@@ -55,8 +58,11 @@ async fn read(svc: &Services, repo: &str) -> anyhow::Result<()> {
 /// Read again what was last read a while ago, in the background: the page is
 /// told when it changed.
 fn read_old_ones(svc: &Arc<Services>) -> anyhow::Result<()> {
-    let old = chrono::Utc::now() - chrono::TimeDelta::minutes(FRESH_MINUTES);
-    for repo in svc.store.marketplaces_to_read(&old.to_rfc3339())? {
+    let ago = |minutes| (chrono::Utc::now() - chrono::TimeDelta::minutes(minutes)).to_rfc3339();
+    let old = svc
+        .store
+        .marketplaces_to_read(&ago(FRESH_MINUTES), &ago(FIRST_READ_MINUTES))?;
+    for repo in old {
         let svc = Arc::clone(svc);
         tokio::spawn(async move {
             if let Err(e) = read(&svc, &repo).await {

@@ -66,12 +66,16 @@ impl Store {
 
     /// The marketplaces that nobody tried to read since `before`, an RFC 3339
     /// time. The caller reads them now: they are not named again until then.
-    pub fn marketplaces_to_read(&self, before: &str) -> Result<Vec<String>> {
-        let sql = "UPDATE marketplaces SET tried_at = ?2
-                   WHERE tried_at IS NULL OR tried_at < ?1 RETURNING repo";
+    /// One whose first try has had no result since `cut_off` is named too: the
+    /// daemon stopped during it.
+    pub fn marketplaces_to_read(&self, before: &str, cut_off: &str) -> Result<Vec<String>> {
+        let sql = "UPDATE marketplaces SET tried_at = ?3
+                   WHERE tried_at IS NULL OR tried_at < ?1
+                      OR (read_at IS NULL AND error IS NULL AND tried_at < ?2)
+                   RETURNING repo";
         self.write(|c| {
             let mut stmt = c.prepare(sql)?;
-            let rows = stmt.query_map(params![before, now()], |r| r.get(0))?;
+            let rows = stmt.query_map(params![before, cut_off, now()], |r| r.get(0))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -146,9 +150,43 @@ mod tests {
         let start = now();
         store.add_marketplace("acme/plugins", &index()).unwrap();
         // It was read when it was added; the default one never was.
-        assert_eq!(store.marketplaces_to_read(&start).unwrap(), [DEFAULT]);
-        assert!(store.marketplaces_to_read(&start).unwrap().is_empty());
-        let all = store.marketplaces_to_read(&now()).unwrap();
+        assert_eq!(
+            store.marketplaces_to_read(&start, &start).unwrap(),
+            [DEFAULT]
+        );
+        assert!(
+            store
+                .marketplaces_to_read(&start, &start)
+                .unwrap()
+                .is_empty()
+        );
+        let all = store.marketplaces_to_read(&now(), &start).unwrap();
         assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn names_a_marketplace_again_whose_first_try_was_cut_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let start = now();
+        store.add_marketplace("acme/plugins", &index()).unwrap();
+        assert_eq!(
+            store.marketplaces_to_read(&start, &start).unwrap(),
+            [DEFAULT]
+        );
+        // The daemon stopped here, before the try had a result.
+        assert_eq!(
+            store.marketplaces_to_read(&start, &now()).unwrap(),
+            [DEFAULT]
+        );
+        // A failure is a result: it waits as long as any other.
+        let failed = Err("no such repository".to_owned());
+        store.marketplace_read(DEFAULT, &failed).unwrap();
+        assert!(
+            store
+                .marketplaces_to_read(&start, &now())
+                .unwrap()
+                .is_empty()
+        );
     }
 }

@@ -3,6 +3,7 @@
 
 import { expect, test, type Page } from '@playwright/test'
 import { mockApi } from './mock-api'
+import { PLUGIN_ANSWERS } from './plugin-fixtures'
 
 /** Answer what changes something, and collect it as `METHOD path body`. */
 async function takeChanges(page: Page, status = 200, answer: unknown = {}) {
@@ -93,4 +94,26 @@ test('adds a plugin as a step, and moves a step to a newer version', async ({ pa
   await expect(page.locator('.react-flow__node[data-id="log"]')).toContainText('changelog 0.4.0')
   // Turned off: not to add.
   await expect(page.getByRole('toolbar').getByText('Release notes')).toHaveCount(0)
+})
+
+test('keeps an approved secret that only the daemon has', async ({ page }) => {
+  const changes = await takeChanges(page)
+  await page.route('**/api/secrets', (route) => route.fulfill({ json: { secrets: [] } }))
+  await page.route('**/api/plugins', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const plugins = structuredClone(PLUGIN_ANSWERS['/api/plugins'])
+    for (const version of plugins.flatMap((p) => p.versions)) version.missing_secrets = []
+    await route.fulfill({ json: plugins })
+  })
+  await page.goto('/#/plugins')
+  await page.getByRole('button', { name: 'Actions of Deploy preview' }).click()
+  await page.getByRole('menuitem', { name: 'What it may use' }).click()
+  await expect(page.getByRole('combobox', { name: 'Secret for DEPLOY_KEY' })).toHaveText(
+    'Use DEPLOY_KEY',
+  )
+  await page.getByRole('textbox', { name: 'Address of deploy' }).fill('https://new.acme.example')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  expect(changes).toHaveLength(1)
+  expect(changes[0]).toContain('"secrets":{"DEPLOY_KEY":"DEPLOY_KEY"}')
 })

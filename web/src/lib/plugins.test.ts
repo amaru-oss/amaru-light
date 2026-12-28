@@ -18,6 +18,7 @@ import {
   newSecretName,
   newerFor,
   offerState,
+  otherSource,
   reachText,
   updateOf,
   versionToUse,
@@ -169,7 +170,11 @@ describe('approving', () => {
     // Sent to another host now.
     expect(first({ ...secret!, host: 'log' }, before, ['CHAT'])).toBe('')
     // Deleted since.
-    expect(first(secret!, before, ['TOKEN'])).toBe('')
+    expect(first(secret!, { ...before, missing_secrets: ['CHAT'] }, ['TOKEN'])).toBe('')
+  })
+  it('keeps an approved secret that is only in the environment of the daemon', () => {
+    const [secret] = manifest('1.0.0').secrets
+    expect(firstChoice(secret!, installed('1.0.0'), []).existing).toBe('CHAT')
   })
 })
 
@@ -189,6 +194,14 @@ describe('plugin steps', () => {
     expect(next).toMatchObject({ version: '1.1.0', digest: 'sha256:1.1.0', config: { text: 'hi' } })
     expect(next.position).toEqual(at)
     expect(newerFor(next, p)).toBeUndefined()
+  })
+  it('say when a newer version is from elsewhere', () => {
+    const version = installed('1.0.0')
+    expect(otherSource(installed('2.0.0', 'Acme/Plugins'), version)).toBeUndefined()
+    expect(otherSource(installed('2.0.0', 'other/plugins'), version)).toBe('other/plugins')
+    expect(otherSource(installed('2.0.0', ''), version)).toBe('From a file')
+    // Where a version that is gone was from, nobody knows.
+    expect(otherSource(installed('2.0.0'), undefined)).toBe('acme/plugins')
   })
   it('say what they reach', () => {
     expect(reachText(installed('1.0.0'))).toBe('Reaches chat.test with CHAT')
