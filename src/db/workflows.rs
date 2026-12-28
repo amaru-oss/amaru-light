@@ -525,7 +525,7 @@ impl Store {
         }
         match flow.item {
             Some(item) if item == row.item => Ok(()),
-            Some(_) => bail!("{} {}", flow.name, unsuited(row.item)),
+            Some(_) => bail!("{} {}", flow.name, row.item.unsuited()),
             None => bail!(
                 "{} runs only on the pull requests that Amaru adopts, and is not assigned",
                 flow.name
@@ -548,7 +548,7 @@ impl Store {
             if item != Item::run_by(graph) {
                 bail!(InUse(format!(
                     "{repo} assigns this workflow, and this version {}: assign another one first",
-                    unsuited(item)
+                    item.unsuited()
                 )));
             }
         }
@@ -608,16 +608,6 @@ fn taken_by(row: &Mapping) -> String {
         format!("{items} with any other label")
     } else {
         format!("{items} labelled {}", row.label)
-    }
-}
-
-/// Why a workflow cannot run on an item.
-const fn unsuited(item: Item) -> &'static str {
-    match item {
-        Item::Issue => "is for pull requests or broken builds, and does not run on an issue",
-        Item::BrokenBuild => "does not retry or report a build, and cannot run on a broken one",
-        Item::PullRequest => "does not only review, and cannot run on a pull request to review",
-        Item::Backport => "has no cherry-pick step, and cannot run on a backport",
     }
 }
 

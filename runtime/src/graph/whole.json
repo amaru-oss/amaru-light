@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "start": "work",
+  "nodes": [
+    {
+      "id": "work",
+      "name": "Work",
+      "kind": "agent",
+      "description": "Does it",
+      "position": {"x": 1.5, "y": -2.0},
+      "profileId": "0a1b",
+      "contract": {
+        "objective": "Do it",
+        "scope": "Here",
+        "context": "Why",
+        "constraints": ["a"],
+        "artifacts": ["b"],
+        "criteria": ["c"],
+        "stop": ["d"],
+        "handover": ["when it is not code"]
+      },
+      "outputs": [
+        {
+          "name": "risk",
+          "type": "choice",
+          "description": "How bad",
+          "required": true,
+          "options": ["low", "high"]
+        },
+        {"name": "count", "type": "number", "required": false}
+      ],
+      "session": "fresh",
+      "maxAttempts": 3,
+      "timeoutMinutes": 20,
+      "maxVisits": 4
+    },
+    {
+      "id": "build",
+      "name": "Build",
+      "kind": "system",
+      "action": "implement",
+      "position": {"x": 0.0, "y": 0.0},
+      "maxVisits": 2,
+      "contract": {"scope": "Here", "constraints": ["a"], "criteria": ["c"]}
+    },
+    {
+      "id": "look",
+      "name": "Look",
+      "kind": "system",
+      "action": "review",
+      "position": {"x": 0.0, "y": 0.0},
+      "profileId": "2c"
+    },
+    {
+      "id": "tell",
+      "name": "Tell",
+      "kind": "system",
+      "action": "report_build",
+      "position": {"x": 0.0, "y": 0.0},
+      "labels": ["ci"]
+    },
+    {
+      "id": "ask",
+      "name": "Ask",
+      "kind": "human",
+      "request": "input",
+      "position": {"x": 0.0, "y": 0.0},
+      "prompt": "Which?",
+      "fields": [{"name": "which", "type": "text", "required": true}]
+    },
+    {"id": "which", "name": "Which", "kind": "condition", "position": {"x": 0.0, "y": 0.0}},
+    {"id": "both", "name": "Both", "kind": "fork", "position": {"x": 0.0, "y": 0.0}},
+    {
+      "id": "met",
+      "name": "Met",
+      "kind": "join",
+      "policy": "any",
+      "position": {"x": 0.0, "y": 0.0}
+    },
+    {
+      "id": "end",
+      "name": "End",
+      "kind": "terminal",
+      "result": "cancelled",
+      "position": {"x": 0.0, "y": 0.0}
+    }
+  ],
+  "edges": [
+    {"id": "a", "from": "work", "to": "ask", "on": "needs_input", "label": "Ask"},
+    {
+      "id": "b",
+      "from": "which",
+      "to": "end",
+      "on": "completed",
+      "when": {
+        "all": [
+          {"test": {"path": "work.risk", "op": "eq", "value": ""}},
+          {"not": {"test": {"path": "ask.which", "op": "exists", "value": null}}}
+        ]
+      }
+    },
+    {"id": "c", "from": "which", "to": "end", "on": "completed", "cel": "work.count > 1"}
+  ]
+}

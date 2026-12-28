@@ -6,13 +6,14 @@ use crate::{
         signals::StopSignals,
     },
     api::{self, Api, Changes, HealthSource, Tries},
-    domain::{Health, Phase},
+    domain::{Health, Phase, Refusal},
+    graph,
     scheduler::Tasks,
     settings::{Database as Chosen, Settings},
     store::{Access, Database, Secrets, SignInCode, StateFolder},
 };
 use amaru_contracts::Schemas;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde_json::json;
 use std::{
     net::SocketAddr,
@@ -49,11 +50,24 @@ pub async fn run(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-/// Open what the store has, also the secrets: a missing key ends the start.
+/// Open what the store has, also the secrets: a missing key ends the start. Then
+/// bring the built-in workflows up to those of this build.
 async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<(Database, Secrets)> {
     let database = open(settings, folder).await?;
     let secrets = Secrets::open(&database, &settings.key_file).await?;
+    let built_in = graph::built_in().map_err(cause)?;
+    let brought = Box::pin(database.bring_built_in(&built_in)).await;
+    brought
+        .map_err(cause)
+        .context("cannot store the built-in workflows")?;
     Ok((database, secrets))
+}
+
+fn cause(refusal: Refusal) -> anyhow::Error {
+    match refusal {
+        Refusal::Failed(cause) => anyhow::Error::from_boxed(cause),
+        other => anyhow!("{other:?}"),
+    }
 }
 
 /// Seal every secret with a new key. The state folder has to be free.
@@ -113,6 +127,7 @@ fn api_of(
         operators: Arc::new(Access::new(database.clone(), code)),
         secrets: Arc::new(secrets),
         projects: Arc::new(database.clone()),
+        workflows: Arc::new(database.clone()),
         names: settings.names.clone(),
         tries: Tries::default(),
         changes: Changes::default(),

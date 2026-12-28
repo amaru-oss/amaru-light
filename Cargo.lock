@@ -51,7 +51,7 @@ dependencies = [
 [[package]]
 name = "amaru-contracts"
 version = "0.0.0"
-source = "git+https://github.com/amaru-oss/amaru?tag=contracts-v1.0.0-rc.4#4184f763541ee920e7354fe3484a1b2d1c795022"
+source = "git+https://github.com/amaru-oss/amaru?tag=contracts-v1.0.0-rc.5#23542c187a1e83c39611b603610b2e434544fd30"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -136,6 +136,7 @@ name = "amaru-runtime"
 version = "0.2.0-dev"
 dependencies = [
  "amaru-contracts",
+ "amaru-workflow",
  "anyhow",
  "axum",
  "base64 0.23.1",

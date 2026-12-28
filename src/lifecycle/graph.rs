@@ -22,7 +22,7 @@ use crate::{
     workflow::{
         model::{Graph, Node, NodeKind, SystemAction},
         plan::{self, Advance, Handover, Outcome, OutcomeKind, RunStatus, Step, StepStatus},
-        records::{Intervention, Item, Run, StepRun},
+        records::{Intervention, Item, Run, StepRun, item_of},
     },
 };
 use anyhow::{Context, Result};
@@ -105,7 +105,7 @@ fn start_at(
         .with_context(|| format!("{workflow} has no published version {version}"))?
         .graph;
     let of = svc.store.get(ticket)?.context("no such ticket")?;
-    refuse_other_item(&graph, Item::of(&of))?;
+    refuse_other_item(&graph, item_of(&of))?;
     let picked = at(&graph);
     let first = picked.as_ref().unwrap_or(&graph.start);
     let run = svc.store.together(|| {

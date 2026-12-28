@@ -1,7 +1,8 @@
 //! What the API answers when it did not do a request: `Error.json`, with a
 //! status for each code.
 
-use crate::domain::Refusal;
+use super::request::invalid;
+use crate::domain::{Named, Refusal};
 use amaru_contracts::{
     Problems,
     types::{Error, ErrorCode, ErrorError},
@@ -82,7 +83,15 @@ fn refused(refusal: Refusal) -> Response {
             "this idempotencyKey was used for another request",
             json!({}),
         ),
-        Refusal::Exists(what) => error(ErrorCode::Conflict, what, json!({})),
+        Refusal::Conflict(why) => error(ErrorCode::Conflict, why, json!({})),
+        Refusal::Unfit(named, why) => {
+            let at = match named {
+                Named::Project => "/projectId".to_owned(),
+                Named::Copied => "/copyFrom".to_owned(),
+                Named::Row(row) => format!("/items/{row}/workflowId"),
+            };
+            invalid(why, &format!("condition@{at}")).into_response()
+        }
         Refusal::Changed { current } => error(
             ErrorCode::Conflict,
             "someone changed this since you read it: read it again",

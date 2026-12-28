@@ -415,7 +415,22 @@ fn backport_place(id: &str) -> Position {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::validate::validate;
+    use crate::{model::Item, validate::validate};
+
+    #[test]
+    fn each_workflow_runs_on_its_items() {
+        for (graph, item) in [
+            (default_graph(), Item::Issue),
+            (analysis_graph(), Item::Issue),
+            (review_graph(), Item::PullRequest),
+            (backport_graph(), Item::Backport),
+            (fix_build_graph(), Item::BrokenBuild),
+            (report_build_graph(), Item::BrokenBuild),
+            (report_and_fix_build_graph(), Item::BrokenBuild),
+        ] {
+            assert_eq!(Item::run_by(&graph), item);
+        }
+    }
 
     #[test]
     fn the_default_workflow_is_valid() {

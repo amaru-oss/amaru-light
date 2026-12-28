@@ -12,6 +12,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 
 const TAKEN: &str = "this repository has a project already";
+const HAS_WORKFLOWS: &str = "this project has workflows of its own: delete them first";
 
 type Row = (String, String, i64, String, DateTime<Utc>, DateTime<Utc>);
 
@@ -68,7 +69,8 @@ impl Database {
     }
 
     async fn delete_project(&self, id: &str, expected: i64) -> Result<bool> {
-        const DELETE: &str = "DELETE FROM projects WHERE id = $1 AND revision = $2";
+        const DELETE: &str = "DELETE FROM projects WHERE id = $1 AND revision = $2 \
+            AND NOT EXISTS (SELECT 1 FROM workflows WHERE project_id = $1)";
         let deleted = with_pool!(self, write, pool => {
             let delete = sqlx::query(DELETE).bind(id).bind(expected).execute(pool).await;
             delete.map_err(StoreError::from)?.rows_affected()
@@ -138,7 +140,7 @@ impl Projects for Database {
         command: Command,
         repository: &'a str,
         settings: &'a str,
-        answer: Render<'a>,
+        answer: Render<'a, Project>,
     ) -> Answer<'a, String> {
         Box::pin(async move {
             let mut work = match self.begin(command).await? {
@@ -155,7 +157,7 @@ impl Projects for Database {
                 updated_at: now,
             };
             if !add(work.change(), &project).await? {
-                return Err(Refusal::Exists(TAKEN));
+                return Err(Refusal::Conflict(TAKEN));
             }
             work.finish(answer(project)?).await
         })
@@ -173,10 +175,15 @@ impl Projects for Database {
 
     fn delete<'a>(&'a self, id: &'a str, expected: i64) -> Answer<'a, ()> {
         Box::pin(async move {
-            if !self.delete_project(id, expected).await.map_err(failed)? {
-                return Err(self.not_at(id).await);
+            if self.delete_project(id, expected).await.map_err(failed)? {
+                return Ok(());
             }
-            Ok(())
+            Err(match self.not_at(id).await {
+                Refusal::Changed { current } if current == expected => {
+                    Refusal::Conflict(HAS_WORKFLOWS)
+                }
+                other => other,
+            })
         })
     }
 

@@ -34,6 +34,47 @@ impl Graph {
     }
 }
 
+/// What a workflow runs on, as a project's rows tell it apart.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Item {
+    /// An issue to work on, whatever tracker holds it.
+    Issue,
+    /// A pull request to review. One that Amaru adopts is not assigned: it
+    /// runs the built-in Adopt workflow.
+    PullRequest,
+    /// A merged pull request to put on another branch.
+    Backport,
+    /// A failed build of the base branch. Its rows go by the name of the CI
+    /// workflow instead of a label.
+    BrokenBuild,
+}
+
+impl Item {
+    /// What a workflow runs on.
+    pub fn run_by(graph: &Graph) -> Self {
+        if graph.runs_on_builds() {
+            Self::BrokenBuild
+        } else if graph.only_reviews() {
+            Self::PullRequest
+        } else if graph.backports() {
+            Self::Backport
+        } else {
+            Self::Issue
+        }
+    }
+
+    /// Why a workflow that runs on something else cannot run on this.
+    pub const fn unsuited(self) -> &'static str {
+        match self {
+            Self::Issue => "is for pull requests or broken builds, and does not run on an issue",
+            Self::BrokenBuild => "does not retry or report a build, and cannot run on a broken one",
+            Self::PullRequest => "does not only review, and cannot run on a pull request to review",
+            Self::Backport => "has no cherry-pick step, and cannot run on a backport",
+        }
+    }
+}
+
 /// Where the designer draws a node; the engine ignores it.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]

@@ -6,9 +6,14 @@ mod operator;
 mod project;
 mod request;
 mod secret;
+mod workflow;
 
 pub use health::{Health, Phase};
 pub use operator::{Answer, Caller, New, Operators, Record, Session, Token};
-pub use project::{Policy, Project, Projects, Render};
-pub use request::{Command, Refusal, same_revision};
+pub use project::{Policy, Project, Projects};
+pub use request::{Command, Named, Refusal, Render, same_revision};
 pub use secret::{KeepsSecrets, SecretInfo, SecretName, SecretValue};
+pub use workflow::{
+    BuiltIn, Check, Checked, Edit, Mappings, NewWorkflow, Published, Row, Version, Workflow,
+    Workflows,
+};

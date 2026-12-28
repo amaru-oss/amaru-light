@@ -13,14 +13,31 @@ pub struct Command {
     pub digest: [u8; 32],
 }
 
+/// Where a request names another record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// The project that a new workflow belongs to.
+    Project,
+    /// The workflow that a new one is a copy of.
+    Copied,
+    /// The workflow of this row.
+    Row(usize),
+}
+
+/// Makes the answer for a record that a command made or changed. It is stored
+/// with the change.
+pub type Render<'a, T> = &'a (dyn Fn(T) -> Result<String, Refusal> + Send + Sync);
+
 /// Why a request was not done. Nothing has changed then.
 #[derive(Debug)]
 pub enum Refusal {
     NotFound,
     /// The key was used for another request.
     KeyReused,
-    /// Another record has what has to be unique.
-    Exists(&'static str),
+    /// What is there now does not allow it, for this reason.
+    Conflict(&'static str),
+    /// The request names a record that does not fit, for this reason.
+    Unfit(Named, &'static str),
     /// The record is not at the revision that the caller read.
     Changed {
         current: i64,

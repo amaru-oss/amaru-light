@@ -10,7 +10,7 @@ use crate::{
     workflow::{
         model::{Graph, Node, NodeKind, SystemAction},
         plan::{self, RunStatus, Step, StepStatus},
-        records::{Intervention, Item, Run, StepRun},
+        records::{Intervention, Run, StepRun, item_of},
     },
 };
 use anyhow::Result;
@@ -179,7 +179,7 @@ pub fn workflow_agents(
         }
         None => svc
             .store
-            .workflow_for(project, (Item::of(ticket), &ticket.facets()), ticket.goal())?
+            .workflow_for(project, (item_of(ticket), &ticket.facets()), ticket.goal())?
             .map(|(_, graph)| graph),
     };
     let nodes = graph.iter().flat_map(|g| &g.nodes);
@@ -195,7 +195,7 @@ fn first_node(svc: &Services, project: &ProjectSettings, ticket: &Ticket) -> Res
     }
     let assigned =
         svc.store
-            .workflow_for(project, (Item::of(ticket), &ticket.facets()), ticket.goal())?;
+            .workflow_for(project, (item_of(ticket), &ticket.facets()), ticket.goal())?;
     Ok(assigned.and_then(|(_, graph)| graph.node(&graph.start).cloned()))
 }
 
