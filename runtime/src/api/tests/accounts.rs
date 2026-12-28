@@ -271,18 +271,20 @@ async fn an_account_changes_at_its_revision() {
     done(&router, "deleteAccount", delete_at(&path, 2)).await;
 }
 
-/// The agent CLIs are those of Amaru Light, with the same facts.
+/// The contract and the facts have the same agent CLIs. A new kind in the
+/// contract does not compile here before it has its facts.
 #[test]
-fn the_clis_are_those_of_amaru_light() {
-    let light = [
-        include_str!("../../../../src/agent/claude.rs"),
-        include_str!("../../../../src/agent/codex.rs"),
-        include_str!("../../../../src/agent/bob.rs"),
-        include_str!("../../../../src/agent/opencode.rs"),
-    ];
-    assert_eq!(crate::domain::CLIS.len(), light.len());
-    for (cli, light) in crate::domain::CLIS.iter().zip(light) {
-        assert!(light.contains(&format!("    name: \"{}\",", cli.command)));
-        assert!(light.contains(&format!("    endpoint: {},", cli.endpoint)));
+fn every_kind_of_the_contract_is_known() {
+    use amaru_agent_cli::{ALL, BOB, CLAUDE, CODEX, OPENCODE};
+    use amaru_contracts::types::RuntimeCreateAgentDriverDriver as Kind;
+    for cli in ALL {
+        let kind: Kind = serde_json::from_value(json!(cli.kind)).unwrap();
+        let facts = match kind {
+            Kind::ClaudeCode => CLAUDE,
+            Kind::Codex => CODEX,
+            Kind::Bob => BOB,
+            Kind::Opencode => OPENCODE,
+        };
+        assert_eq!(facts.name, cli.name);
     }
 }

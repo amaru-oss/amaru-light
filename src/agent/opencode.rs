@@ -17,7 +17,7 @@
 //! in from its environment, so the configuration never holds it.
 
 use super::{
-    AgentEvent, Cli, Driver, Instructions, Turn, TurnResult,
+    AgentEvent, Driver, Turn, TurnResult,
     read_only::{self, Flag},
 };
 use crate::mcp::{McpArgs, McpSet};
@@ -32,49 +32,6 @@ pub(super) const CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 const OPENAI_COMPATIBLE: &str = "aisdk:@ai-sdk/openai-compatible";
 
 pub struct OpenCode;
-
-pub(super) const CLI: Cli = Cli {
-    name: "opencode",
-    vendor: "OpenCode",
-    package: "@opencode/cli",
-    notice: None,
-    // OpenCode v2 requires an integration target and method in
-    // non-interactive mode; "opencode" is its own provider and the device
-    // flow prints a code/URL and waits, which the web page can show.
-    // `--standalone` avoids the shared background service so each account
-    // HOME can sign in independently.
-    login: &[
-        "auth",
-        "login",
-        "opencode",
-        "--method",
-        "device",
-        "--standalone",
-    ],
-    // OpenCode stores credentials from its own sign-in flow.
-    key_login: &[],
-    // Exits 0 even with no credentials: only its output tells.
-    status: &["auth", "list", "--standalone"],
-    signed_out: Some("no authenticated integrations"),
-    // It lists the integrations, not whose they are.
-    identity: None,
-    // Signing out needs an interactive choice of credential.
-    logout: &[],
-    // Its credentials and config sit under ~/.local and ~/.config.
-    account_variable: "HOME",
-    // OpenCode reads user-wide rules from AGENTS.md in its config
-    // directory, which OPENCODE_CONFIG_DIR can move.
-    instructions: Instructions {
-        variable: Some("OPENCODE_CONFIG_DIR"),
-        dir: ".config/opencode",
-        file: "AGENTS.md",
-    },
-    reasoning_effort: false,
-    endpoint: true,
-    read_only: Some(&[]),
-    cloud: &[],
-    driver: || Box::new(OpenCode),
-};
 
 /// The variables that turn a project's configuration off. The first wins when
 /// both are set.

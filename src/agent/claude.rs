@@ -2,8 +2,7 @@
 
 use super::cli::{Lookup, text};
 use super::{
-    AgentEvent, Cli, Driver, Identity, IdentitySource, Instructions, Limit, Refusal, Turn,
-    TurnResult, limit,
+    AgentEvent, Driver, Identity, IdentitySource, Limit, Turn, TurnResult, limit,
     read_only::{self, Flag},
 };
 use crate::mcp::{McpArgs, McpSet};
@@ -12,38 +11,10 @@ use serde_json::Value;
 
 pub struct Claude;
 
-pub(super) const CLI: Cli = Cli {
-    name: "claude",
-    vendor: "Anthropic",
-    package: "@anthropic-ai/claude-code",
-    notice: Some(
-        "Claude Code is Anthropic's software; its use is subject to Anthropic's terms \
-         (https://code.claude.com/docs/en/legal-and-compliance).",
-    ),
-    login: &["auth", "login"],
-    // It reads a key from `ANTHROPIC_API_KEY` instead.
-    key_login: &[],
-    status: &["auth", "status", "--text"],
-    signed_out: None,
-    identity: Some(IdentitySource::Command {
-        args: &["auth", "status", "--json"],
-        read: identity,
-    }),
-    logout: &["auth", "logout"],
-    account_variable: "CLAUDE_CONFIG_DIR",
-    instructions: Instructions {
-        variable: Some("CLAUDE_CONFIG_DIR"),
-        dir: ".claude",
-        file: "CLAUDE.md",
-    },
-    reasoning_effort: true,
-    endpoint: false,
-    read_only: Some(&[Refusal {
-        says: "unknown option '--restricted'",
-        advice: "this version of Claude Code has no restricted mode, and an update on the Agents page adds it",
-    }]),
-    cloud: &["CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_BEDROCK"],
-    driver: || Box::new(Claude),
+/// Where it says who is signed in.
+pub(super) const IDENTITY: IdentitySource = IdentitySource::Command {
+    args: &["auth", "status", "--json"],
+    read: identity,
 };
 
 /// Who is signed in, from `claude auth status --json`.

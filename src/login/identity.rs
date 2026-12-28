@@ -1,5 +1,5 @@
 //! Whose sign-in an account has, asked where its CLI says
-//! ([`Cli::identity`](crate::agent::Cli)). Only for the page: readiness never
+//! ([`DriverKind::identity`](crate::settings::DriverKind::identity)). Only for the page: readiness never
 //! asks, and nothing decides on access by it.
 
 use super::{LoginStatus, STATUS_TIMEOUT, command, env_value, status};
@@ -30,7 +30,7 @@ pub async fn account_status(agent: &AgentSettings) -> LoginStatus {
 /// Errors say what failed and never what was read, which holds tokens and an
 /// email address.
 async fn read(agent: &AgentSettings) -> Result<Identity> {
-    match &agent.driver.cli().identity {
+    match agent.driver.identity() {
         None => Ok(Identity::default()),
         Some(IdentitySource::Command { args, read }) => {
             let json = run(agent, args).await?;

@@ -38,6 +38,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
+name = "amaru-agent-cli"
+version = "0.2.0-dev"
+
+[[package]]
 name = "amaru-bot"
 version = "0.2.0-dev"
 dependencies = [
@@ -106,6 +110,7 @@ dependencies = [
 name = "amaru-light"
 version = "0.2.0-dev"
 dependencies = [
+ "amaru-agent-cli",
  "amaru-forge",
  "amaru-guard",
  "amaru-support",
@@ -135,6 +140,7 @@ dependencies = [
 name = "amaru-runtime"
 version = "0.2.0-dev"
 dependencies = [
+ "amaru-agent-cli",
  "amaru-contracts",
  "amaru-workflow",
  "anyhow",

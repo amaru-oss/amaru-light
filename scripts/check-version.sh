@@ -12,7 +12,7 @@ fail() { printf 'check-version: %s\n' "$1" >&2; exit 1; }
 
 metadata=$(cargo metadata --locked --no-deps --format-version 1)
 for name in amaru-light amaru-forge amaru-support amaru-guard amaru-bot \
-    amaru-workflow amaru-runtime; do
+    amaru-workflow amaru-agent-cli amaru-runtime; do
     package=$(printf '%s' "$metadata" \
         | jq -r --arg name "$name" '.packages[] | select(.name == $name) | .version')
     [ "$version" = "$package" ] \

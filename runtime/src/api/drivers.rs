@@ -11,7 +11,8 @@ use super::{
     request::invalid,
     stored,
 };
-use crate::domain::{AgentDriver, CLIS, Cli, DriverSettings, Refusal};
+use crate::domain::{AgentDriver, DriverSettings, Refusal};
+use amaru_agent_cli::Cli;
 use amaru_contracts::types::{
     RuntimeAgentDriver, RuntimeAgentDriverList, RuntimeCreateAgentDriver, RuntimeUpdateAgentDriver,
 };
@@ -23,15 +24,17 @@ use std::sync::Arc;
 /// The endings of the names of variables that hold a credential.
 const CREDENTIALS: [&str; 5] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIALS"];
 
-fn cli(kind: &str) -> Result<Cli, Refusal> {
-    let found = CLIS.into_iter().find(|cli| cli.kind == kind);
+fn cli(kind: &str) -> Result<&'static Cli, Refusal> {
+    let found = amaru_agent_cli::ALL
+        .into_iter()
+        .find(|cli| cli.kind == kind);
     found.ok_or_else(|| Refusal::Failed(format!("there is no agent CLI {kind}").into()))
 }
 
 fn shown(api: &Api, driver: &AgentDriver) -> Result<RuntimeAgentDriver, Refusal> {
     let mut shown: Map<String, Value> = serde_json::from_str(&driver.settings).map_err(broken)?;
     let command = shown.get("command").and_then(Value::as_str);
-    let installed = (api.has_command)(command.unwrap_or(cli(&driver.kind)?.command));
+    let installed = (api.has_command)(command.unwrap_or(cli(&driver.kind)?.name));
     shown.extend([
         ("id".to_owned(), json!(driver.id)),
         ("name".to_owned(), json!(driver.name)),
@@ -82,7 +85,7 @@ fn check_models(models: &Value) -> Result<(), Failure> {
 }
 
 /// Refuse an endpoint that the CLI cannot use.
-fn check_endpoint(cli: Cli, endpoint: &Value) -> Result<(), Failure> {
+fn check_endpoint(cli: &Cli, endpoint: &Value) -> Result<(), Failure> {
     if endpoint.is_null() {
         return Ok(());
     }

@@ -13,9 +13,10 @@ pub mod mcp;
 mod opencode;
 mod read_only;
 
-pub use cli::{Cli, Identity, IdentitySource, Instructions};
+pub use amaru_agent_cli::{Cli, Instructions, Refusal};
+pub use cli::{Identity, IdentitySource};
 pub use limit::Limit;
-pub use read_only::{ReadOnly, Refusal, refused};
+pub use read_only::{ReadOnly, refused};
 
 use crate::{
     mcp::{McpArgs, McpSet},
@@ -216,7 +217,7 @@ impl<'a> Workplace<'a> {
 
 impl Agent {
     pub fn new(settings: AgentSettings) -> Self {
-        let driver = (settings.driver.cli().driver)();
+        let driver = settings.driver.driver();
         Self { settings, driver }
     }
 

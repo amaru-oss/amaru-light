@@ -2,8 +2,7 @@
 
 use super::cli::text;
 use super::{
-    AgentEvent, Cli, Driver, Identity, IdentitySource, Instructions, Refusal, Turn, TurnResult,
-    limit,
+    AgentEvent, Driver, Identity, IdentitySource, Turn, TurnResult, limit,
     read_only::{self, Flag, ReadOnly},
 };
 use crate::mcp::{McpArgs, McpSet};
@@ -14,36 +13,11 @@ use std::path::{Path, PathBuf};
 
 pub struct Codex;
 
-pub(super) const CLI: Cli = Cli {
-    name: "codex",
-    vendor: "OpenAI",
-    package: "@openai/codex",
-    notice: None,
-    login: &["login", "--device-auth"],
-    key_login: &["login", "--with-api-key"],
-    status: &["login", "status"],
-    signed_out: None,
-    // `codex login status` names nobody. With the credentials in the
-    // system's keyring there is no such file, and nobody is shown.
-    identity: Some(IdentitySource::File {
-        name: "auth.json",
-        read: identity,
-    }),
-    logout: &["logout"],
-    account_variable: "CODEX_HOME",
-    instructions: Instructions {
-        variable: Some("CODEX_HOME"),
-        dir: ".codex",
-        file: "AGENTS.md",
-    },
-    reasoning_effort: true,
-    endpoint: false,
-    read_only: Some(&[Refusal {
-        says: "bwrap:",
-        advice: "Codex cannot start its sandbox here. In a container, Docker needs the option `--security-opt seccomp=unconfined`, and Podman on a machine with SELinux may need `--security-opt label=disable`",
-    }]),
-    cloud: &[],
-    driver: || Box::new(Codex),
+/// `codex login status` names nobody. With the credentials in the
+/// system's keyring there is no such file, and nobody is shown.
+pub(super) const IDENTITY: IdentitySource = IdentitySource::File {
+    name: "auth.json",
+    read: identity,
 };
 
 /// Who is signed in, from `auth.json`: the claims of its identity token, or

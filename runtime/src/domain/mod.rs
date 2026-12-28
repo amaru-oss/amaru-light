@@ -12,8 +12,7 @@ mod secret;
 mod workflow;
 
 pub use account::{
-    Account, AccountEdit, Accounts, AgentDriver, AgentDrivers, CLIS, Cli, DriverSettings,
-    NewAccount,
+    Account, AccountEdit, Accounts, AgentDriver, AgentDrivers, DriverSettings, NewAccount,
 };
 pub use agent::{
     NewResource, Resource, ResourceEdit, ResourceVersion, Resources, Role, RoleText, Roles,
