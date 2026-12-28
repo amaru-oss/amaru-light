@@ -128,6 +128,8 @@ fn api_of(
         secrets: Arc::new(secrets),
         projects: Arc::new(database.clone()),
         workflows: Arc::new(database.clone()),
+        resources: Arc::new(database.clone()),
+        roles: Arc::new(database.clone()),
         names: settings.names.clone(),
         tries: Tries::default(),
         changes: Changes::default(),

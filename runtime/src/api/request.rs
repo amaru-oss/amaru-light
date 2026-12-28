@@ -14,11 +14,30 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
-/// The largest body of a request. The contract's largest value has 64 KiB.
-const BODY_LIMIT: usize = 1024 * 1024;
+/// The largest body of a request. The largest texts are three of a role, with
+/// 256 Ki characters each.
+const BODY_LIMIT: usize = 4 * 1024 * 1024;
+
+/// The largest body from someone who did not sign in: a code is short.
+const OPEN_BODY_LIMIT: usize = 64 * 1024;
 
 pub(super) fn invalid(message: impl Into<String>, problem: &str) -> Failure {
     Failure::Invalid(message.into(), Problems::from([problem.to_owned()]))
+}
+
+/// A name without the space around it, which has to leave something.
+pub(super) fn named(name: &str) -> Result<&str, Failure> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(invalid("a name is not blank", "pattern@/name"));
+    }
+    Ok(name)
+}
+
+/// The version that a page of versions ends before.
+pub(super) fn before(page: &Page) -> Result<Option<i64>, Failure> {
+    let before = page.after.as_deref().map(str::parse).transpose();
+    before.map_err(|_| invalid("cursor is not a nextCursor of this list", "cursor"))
 }
 
 /// The body of a request that follows the schema of `T`.
@@ -58,13 +77,8 @@ impl<T: Document + DeserializeOwned> FromRequest<Arc<Api>> for Body<T> {
         }
         let path = request.uri().path().to_owned();
         let caller = request.extensions().get().map(Caller::name);
-        let body = to_bytes(request.into_body(), BODY_LIMIT).await;
-        let body = body.map_err(|_| {
-            let limit = format!("the body is not whole, or has more than {BODY_LIMIT} bytes");
-            invalid(limit, "maxLength@/")
-        })?;
-        let document: Value = serde_json::from_slice(&body)
-            .map_err(|e| invalid(format!("the body is not JSON: {e}"), "malformed"))?;
+        let limit = caller.as_ref().map_or(OPEN_BODY_LIMIT, |_| BODY_LIMIT);
+        let document = document(request, limit).await?;
         let key = document["idempotencyKey"].as_str().map(ToOwned::to_owned);
         let command = match (key, caller) {
             (Some(key), Some(by)) => Some((key, digest_of(&by, &path, &document)?)),
@@ -77,6 +91,45 @@ impl<T: Document + DeserializeOwned> FromRequest<Arc<Api>> for Body<T> {
             other => Refusal::Failed(Box::new(other)).into(),
         })?;
         Ok(Self { value, command })
+    }
+}
+
+/// The JSON of a request that has at most `limit` bytes.
+async fn document(request: Request, limit: usize) -> Result<Value, Failure> {
+    let body = to_bytes(request.into_body(), limit).await;
+    let body = body.map_err(|_| {
+        let message = format!("the body is not whole, or has more than {limit} bytes");
+        invalid(message, "maxLength@/")
+    })?;
+    let document: Value = serde_json::from_slice(&body)
+        .map_err(|e| invalid(format!("the body is not JSON: {e}"), "malformed"))?;
+    if let Some(at) = nul(&document) {
+        let message = "a text has a NUL, which cannot be stored";
+        let at = if at.is_empty() { "/" } else { &at };
+        return Err(invalid(message, &format!("pattern@{at}")));
+    }
+    Ok(document)
+}
+
+/// Where a text or a name of `document` has a NUL. PostgreSQL stores none, and
+/// SQLite would.
+///
+/// The path is made only when there is one: this runs before anyone signed in,
+/// and a path for each value of a large body would take all memory. The parser
+/// limits how deep a document is.
+fn nul(document: &Value) -> Option<String> {
+    match document {
+        Value::String(text) => text.contains('\0').then(String::new),
+        Value::Array(items) => {
+            let mut items = items.iter().enumerate();
+            items.find_map(|(n, item)| nul(item).map(|at| format!("/{n}{at}")))
+        }
+        Value::Object(fields) if fields.keys().any(|key| key.contains('\0')) => Some(String::new()),
+        Value::Object(fields) => {
+            let mut fields = fields.iter();
+            fields.find_map(|(key, value)| nul(value).map(|at| format!("/{key}{at}")))
+        }
+        _ => None,
     }
 }
 

@@ -1,6 +1,7 @@
 //! What Runtime is about, without I/O: `tests/boundary.rs` compiles this
 //! module on its own.
 
+mod agent;
 mod health;
 mod operator;
 mod project;
@@ -8,6 +9,10 @@ mod request;
 mod secret;
 mod workflow;
 
+pub use agent::{
+    NewResource, Resource, ResourceEdit, ResourceVersion, Resources, Role, RoleText, Roles,
+    check_source,
+};
 pub use health::{Health, Phase};
 pub use operator::{Answer, Caller, New, Operators, Record, Session, Token};
 pub use project::{Policy, Project, Projects};

@@ -8,18 +8,6 @@ fn default_path() -> String {
     format!("{WORKFLOWS}/{}", graph::default_id())
 }
 
-fn read(path: &str) -> Request {
-    request(&Method::GET, path, "")
-}
-
-fn put(path: &str, body: &Value) -> Request {
-    request(&Method::PUT, path, &body.to_string())
-}
-
-fn post(path: &str, body: &Value) -> Request {
-    request(&Method::POST, path, &body.to_string())
-}
-
 /// The path of a new workflow. Its first draft is a copy of the default.
 async fn made(router: &Router, name: &str) -> String {
     let new = json!({ "idempotencyKey": name, "name": name });
@@ -41,13 +29,6 @@ async fn publish(router: &Router, path: &str, key: &str) -> (StatusCode, Value) 
     );
     let (status, _, answer) = ask(router, "publishWorkflowVersion", publish).await;
     (status, answer)
-}
-
-/// The problems of a refused request.
-async fn problems(router: &Router, id: &str, request: Request) -> Value {
-    let (status, _, answer) = ask(router, id, request).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-    answer["error"]["details"]["problems"].clone()
 }
 
 async fn save(router: &Router, path: &str, draft: &Value) -> Value {

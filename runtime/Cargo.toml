@@ -9,7 +9,7 @@ license = "Apache-2.0"
 [dependencies]
 # The contract of the HTTP API: schemas, types and `openapi/runtime.yaml`.
 # A release, never a branch (ADR-0137 in amaru-oss/amaru-docs).
-amaru-contracts = { git = "https://github.com/amaru-oss/amaru", tag = "contracts-v1.0.0-rc.5" }
+amaru-contracts = { git = "https://github.com/amaru-oss/amaru", tag = "contracts-v1.0.0-rc.6" }
 # Workflow graphs, as the daemon has them too. No I/O, so the domain may use it.
 amaru-workflow = { path = "../workflow" }
 anyhow = "1"
