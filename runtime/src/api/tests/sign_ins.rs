@@ -63,7 +63,7 @@ fn auth(fixture: &Fixture, account: &str) -> PathBuf {
 }
 
 #[tokio::test]
-async fn an_account_signs_in_with_a_code_and_out() {
+async fn an_account_signs_in_with_a_code() {
     let fixture = Fixture::new();
     let router = &fixture.real().await.router;
     let folder = program("codex", CODEX);
@@ -81,14 +81,9 @@ async fn an_account_signs_in_with_a_code_and_out() {
     )
     .await;
     let end = ended(router, operation).await;
-    assert_eq!(
-        (&end["state"], &end["kind"], &end["awaitingInput"]),
-        (
-            &json!("succeeded"),
-            &json!("account_sign_in"),
-            &json!(false)
-        )
-    );
+    assert_eq!(end["state"], "succeeded");
+    assert_eq!(end["kind"], "account_sign_in");
+    assert_eq!(end["awaitingInput"], false);
     // The code is stored nowhere.
     assert_eq!(end["output"], "open the page\ngot [key hidden]\n");
     assert_eq!(is_signed_in(router, work).await, "yes");
@@ -96,6 +91,20 @@ async fn an_account_signs_in_with_a_code_and_out() {
     let auth = auth(&fixture, work);
     let mode = fs::metadata(auth.parent().unwrap()).unwrap().permissions();
     assert_eq!(mode.mode() & 0o777, 0o700);
+    assert!(auth.exists());
+}
+
+#[tokio::test]
+async fn an_account_signs_out() {
+    let fixture = Fixture::new();
+    let router = &fixture.real().await.router;
+    let folder = program("codex", CODEX);
+    let driver = driver(router, "codex", &folder).await;
+    let work = &account(router, &driver, "work", "browser").await;
+    let operation = &sign_in(router, work, "k").await;
+    done(router, "sendOperationInput", input(operation, "good-code")).await;
+    ended(router, operation).await;
+    let auth = auth(&fixture, work);
     assert!(auth.exists());
 
     let out = command(&format!("{work}/sign-out"), "k");

@@ -497,11 +497,25 @@ async fn a_stop_ends_an_install() {
     slow_npm(dir.path());
     let (mut program, mut session) = first_start(dir.path()).await;
     let (operation, pid) = session.install(dir.path(), "codex").await;
+    // A request that never ends takes all the time that a stop has.
+    let mut slow = TcpStream::connect(&session.address).await.unwrap();
+    let head = format!(
+        "POST /v1/auth/session HTTP/1.1\r\nHost: {}\r\n\
+         Content-Type: application/json\r\nContent-Length: 9\r\n\r\n{{",
+        session.address
+    );
+    slow.write_all(head.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
     program.signal(Signal::SIGTERM);
     program.entry("stopping").await;
-    program.entry("stopped").await;
+    let gone = async {
+        while kill(pid, None).is_ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let gone = timeout(Duration::from_secs(4), gone).await;
+    assert!(gone.is_ok(), "the install still runs");
     program.code().await;
-    assert!(kill(pid, None).is_err(), "it still runs");
 
     let mut program = Program::start_again(dir.path(), "");
     let started = program.entry("started").await;

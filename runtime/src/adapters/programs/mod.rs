@@ -10,11 +10,11 @@ use crate::{
 };
 use amaru_support::{
     lock, npm, process,
-    terminal::{self, End, News, Terminal},
+    terminal::{self, End, News, Tell, Terminal},
 };
 use anyhow::{Context, Result, anyhow};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     env,
     ffi::OsString,
     fs, io,
@@ -22,6 +22,7 @@ use std::{
     path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::{sync::Notify, task::JoinSet};
 
@@ -38,6 +39,9 @@ const HIDDEN: usize = 4;
 /// The variables of Runtime that no program gets, as it keeps its secrets with
 /// them.
 const OWN: [&str; 2] = [DATABASE_URL_ENV, KEY_FILE_ENV];
+
+/// How long to wait before an end is stored again that could not be.
+const PAUSE: Duration = Duration::from_secs(1);
 
 /// Finds the value of a secret; `None` when there is none with that name.
 pub type FindSecret =
@@ -56,6 +60,8 @@ struct Live {
 #[derive(Default)]
 struct Running {
     by_id: HashMap<String, Live>,
+    /// Those that were cancelled before their program was there.
+    cancelled: HashSet<String>,
     /// Each waits for the end of one program, and stores it.
     ends: JoinSet<()>,
     stopping: bool,
@@ -70,6 +76,16 @@ pub struct Programs {
     secret: FindSecret,
     report: Report,
     running: Arc<Mutex<Running>>,
+}
+
+/// Tells `ended` about the end of a program.
+fn tell(ended: &Arc<Notify>) -> Tell {
+    let ended = Arc::clone(ended);
+    Box::new(move |news| {
+        if news == News::Ended {
+            ended.notify_one();
+        }
+    })
 }
 
 impl Programs {
@@ -88,15 +104,18 @@ impl Programs {
         }
     }
 
+    /// Ask every program to end, also those that start later.
+    pub fn halt(&self) {
+        let mut running = lock(&self.running);
+        running.stopping = true;
+        running.by_id.values().for_each(|one| one.terminal.stop());
+    }
+
     /// End every program, and wait until that is stored. Nothing may start
     /// another one.
     pub async fn stop(&self) {
-        let mut ends = {
-            let mut running = lock(&self.running);
-            running.stopping = true;
-            running.by_id.values().for_each(|one| one.terminal.stop());
-            std::mem::take(&mut running.ends)
-        };
+        self.halt();
+        let mut ends = std::mem::take(&mut lock(&self.running).ends);
         while ends.join_next().await.is_some() {}
     }
 
@@ -107,7 +126,9 @@ impl Programs {
             Ok(terminal) => self.follow(id, program, terminal, ended),
             Err(why) => {
                 let why = failed("not_started", format!("{why:#}"));
-                self.end(&id, why, String::new()).await;
+                let programs = self.clone();
+                let end = async move { programs.end(&id, why, String::new()).await };
+                lock(&self.running).ends.spawn(end);
             }
         }
     }
@@ -131,17 +152,9 @@ impl Programs {
         if let Some(prefix) = npm::prefix(|name| variable(&variables, name)) {
             command.env(npm::PREFIX_VARIABLE, prefix);
         }
-        let ended = Arc::clone(ended);
-        let tell = move |news| {
-            if news == News::Ended {
-                ended.notify_one();
-            }
-        };
-        let then = program
-            .proof
-            .clone()
-            .map(|proof| proof::after(proof, variables));
-        let terminal = Terminal::start(&mut command, then, Some(Box::new(tell)))?;
+        let proof = program.proof.clone();
+        let then = proof.map(|proof| proof::after(proof, variables));
+        let terminal = Terminal::start(&mut command, then, Some(tell(ended)))?;
         terminal.hide(secrets.iter().map(SecretValue::reveal));
         Ok(terminal)
     }
@@ -197,6 +210,9 @@ impl Programs {
             input: program.input,
         };
         running.by_id.insert(id.clone(), live);
+        if running.stopping || running.cancelled.remove(&id) {
+            terminal.stop();
+        }
         let programs = self.clone();
         running.ends.spawn(async move {
             ended.notified().await;
@@ -229,9 +245,14 @@ impl Programs {
             output,
             reason,
         };
-        if let Err(e) = self.records.end(id, outcome).await {
-            // It stays as running until the next start ends it.
+        // Until it is stored, nothing else can run for the same record.
+        while let Err(e) = self.records.end(id, outcome.clone()).await {
             (self.report)("endOperation", &format!("{id}: {e:?}"));
+            if lock(&self.running).stopping {
+                // The next start ends it.
+                return;
+            }
+            tokio::time::sleep(PAUSE).await;
         }
     }
 }
@@ -308,9 +329,13 @@ impl Operations for Programs {
     ) -> Answer<'a, String> {
         Box::pin(async move {
             let answer = self.records.cancel(command, id, answer).await?;
-            if let Some(live) = self.live(id) {
+            let mut running = lock(&self.running);
+            if let Some(live) = running.by_id.get(id) {
                 live.terminal.stop();
+            } else {
+                running.cancelled.insert(id.to_owned());
             }
+            drop(running);
             Ok(answer)
         })
     }

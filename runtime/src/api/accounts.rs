@@ -14,6 +14,7 @@ use crate::domain::{
     Account, AccountEdit, AccountFolder, Input, NewAccount, OperationKind, Program, Proof, Refusal,
     Subject,
 };
+use amaru_agent_cli::Cli;
 use amaru_contracts::types::{
     RuntimeAccount, RuntimeAccountList, RuntimeCommand, RuntimeCreateAccount, RuntimeUpdateAccount,
 };
@@ -104,6 +105,37 @@ fn words(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_owned()).collect()
 }
 
+/// How the CLI of an account signs in or out.
+struct Way {
+    operation: &'static str,
+    arguments: &'static [&'static str],
+    input: Input,
+    /// What to say when the CLI has no such command.
+    none: &'static str,
+}
+
+fn way(cli: &Cli, method: &str, kind: OperationKind) -> Way {
+    if kind == OperationKind::SignOut {
+        return Way {
+            operation: "signOutAccount",
+            arguments: cli.logout,
+            input: Input::Nothing,
+            none: NO_SIGN_OUT,
+        };
+    }
+    let (arguments, input) = if method == "api_key" {
+        (cli.key_login, Input::Secret)
+    } else {
+        (cli.login, Input::Lines)
+    };
+    Way {
+        operation: "signInAccount",
+        arguments,
+        input,
+        none: NO_SIGN_IN,
+    }
+}
+
 /// Run the CLI of an account, in the folder of that account.
 async fn run(
     api: &Api,
@@ -115,48 +147,43 @@ async fn run(
     let driver = api.drivers.get(&account.driver).await?;
     let settings: Map<String, Value> = serde_json::from_str(&driver.settings).map_err(broken)?;
     let cli = cli(&driver.kind)?;
-    let in_cli =
-        |arguments: &[&str]| [words(&[command_of(&settings, cli)]), words(arguments)].concat();
-    let proof = (!cli.status.is_empty()).then(|| Proof::SignedIn {
-        line: in_cli(cli.status),
-        signed_out: cli.signed_out,
-    });
-    let (operation, arguments, input, proof, none) = match kind {
-        OperationKind::SignOut => (
-            "signOutAccount",
-            cli.logout,
-            Input::Nothing,
-            None,
-            NO_SIGN_OUT,
-        ),
-        _ if account.method == "api_key" => (
-            "signInAccount",
-            cli.key_login,
-            Input::Secret,
-            proof,
-            NO_SIGN_IN,
-        ),
-        _ => ("signInAccount", cli.login, Input::Lines, proof, NO_SIGN_IN),
-    };
-    if arguments.is_empty() {
-        return Err(Refusal::Conflict(none).into());
+    let way = way(cli, &account.method, kind);
+    if way.arguments.is_empty() {
+        return Err(Refusal::Conflict(way.none).into());
     }
-    let program = Program {
-        line: in_cli(arguments),
-        variables: variables(&settings)?,
-        input,
-        folder: Some(AccountFolder {
-            account: account.id,
-            variable: cli.account_variable.to_owned(),
-        }),
-        proof,
-    };
+    let program = program(cli, &settings, account.id, &way, kind)?;
     let render = |one| progress::answer(&one);
     let of = Subject { kind, id };
-    let started = api
-        .operations
-        .start(body.command(operation)?, of, program, &render);
+    let command = body.command(way.operation)?;
+    let started = api.operations.start(command, of, program, &render);
     Ok(stored(StatusCode::ACCEPTED, started.await?))
+}
+
+fn program(
+    cli: &'static Cli,
+    settings: &Map<String, Value>,
+    account: String,
+    way: &Way,
+    kind: OperationKind,
+) -> Result<Program, Failure> {
+    let line = |arguments: &[&str]| {
+        let command = command_of(settings, cli);
+        [words(&[command]), words(arguments)].concat()
+    };
+    let is_proven = kind == OperationKind::SignIn && !cli.status.is_empty();
+    Ok(Program {
+        line: line(way.arguments),
+        variables: variables(settings)?,
+        input: way.input,
+        folder: Some(AccountFolder {
+            account,
+            variable: cli.account_variable.to_owned(),
+        }),
+        proof: is_proven.then(|| Proof::SignedIn {
+            line: line(cli.status),
+            signed_out: cli.signed_out,
+        }),
+    })
 }
 
 pub async fn sign_in(

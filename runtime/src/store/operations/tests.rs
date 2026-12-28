@@ -139,8 +139,7 @@ async fn a_start_ends_what_was_cut_off(db: &Database) {
     assert_eq!(db.end_all(reason()).await.unwrap(), 0);
 }
 
-/// What the last operation said counts, and one that runs says nothing yet.
-async fn an_account_is_as_its_last_operation_left_it(db: &Database) {
+async fn account(db: &Database) -> String {
     let new = NewAccount {
         driver: &driver(db, "signs").await,
         name: "Work",
@@ -149,7 +148,12 @@ async fn an_account_is_as_its_last_operation_left_it(db: &Database) {
     };
     let made = |made: crate::domain::Account| Ok(made.id);
     let made = Accounts::create(db, command("createAccount", "work"), new, &made).await;
-    let account = &made.unwrap();
+    made.unwrap()
+}
+
+/// What the last operation said counts, and one that runs says nothing yet.
+async fn an_account_is_as_its_last_operation_left_it(db: &Database) {
+    let account = &account(db).await;
     let signed_in = async || Accounts::get(db, account).await.unwrap().signed_in;
     assert_eq!(signed_in().await, None);
     let failed = || Outcome {

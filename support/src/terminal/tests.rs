@@ -91,6 +91,64 @@ async fn every_secret_is_masked() {
     assert_eq!(output, format!("{hidden} {hidden}\nshort\n{hidden}\n"));
 }
 
+#[tokio::test]
+async fn a_secret_that_the_limit_cuts_is_hidden() {
+    let secret = "0123456789abcdef";
+    // The limit falls before the text, on each of its characters, and after it.
+    for after in MAX_OUTPUT - 23..=MAX_OUTPUT + 1 {
+        let terminal = Terminal::start(&mut shell("exit 0"), None, None).unwrap();
+        terminal.hide([secret]);
+        ended(&terminal).await;
+        terminal.append(format!("first {secret}").as_bytes());
+        terminal.append("x".repeat(after).as_bytes());
+        let output = terminal.view().output;
+        let whole = after + 22 <= MAX_OUTPUT;
+        let front = if whole { "first [key hidden]" } else { "" };
+        assert_eq!(output.trim_end_matches('x'), front, "{after}");
+        assert!(output.len() > MAX_OUTPUT - 23, "{after}");
+    }
+}
+
+#[tokio::test]
+async fn hiding_a_short_secret_does_not_pass_the_limit() {
+    let terminal = Terminal::start(&mut shell("exit 0"), None, None).unwrap();
+    terminal.hide(["1"]);
+    ended(&terminal).await;
+    terminal.append("1".repeat(MAX_OUTPUT).as_bytes());
+    let output = terminal.view().output;
+    assert!(output.len() <= MAX_OUTPUT && output.ends_with("[key hidden]"));
+}
+
+/// Colours make the output shorter once they are gone, so the limit is not
+/// reached although the front is gone.
+#[tokio::test]
+async fn the_rest_of_a_secret_at_the_front_is_hidden() {
+    let secret = "0123456789abcdef";
+    let terminal = Terminal::start(&mut shell("exit 0"), None, None).unwrap();
+    terminal.hide([secret]);
+    ended(&terminal).await;
+    for before in 0..secret.len() {
+        terminal.append(secret.as_bytes());
+        let colours = "\u{1b}[1m".repeat((MAX_OUTPUT + secret.len() - before) / 4);
+        terminal.append(format!("{colours}done").as_bytes());
+        let output = terminal.view().output;
+        assert!("done".ends_with(output.as_str()), "{before}: {output:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_secret_that_is_not_whole_yet_is_not_shown() {
+    let mut command = shell("printf 'key hun'; read more; echo ter2");
+    let terminal = Terminal::start(command.stdin(Stdio::piped()), None, None).unwrap();
+    terminal.hide(["hunter2"]);
+    while terminal.view().output.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(terminal.view().output, "key ");
+    terminal.input("").await.unwrap();
+    assert_eq!(ended(&terminal).await.output, "key [key hidden]\n");
+}
+
 /// The stop comes while the output is still open, which a process that the
 /// command left behind holds. Several times, as the order could be a chance.
 #[tokio::test]
