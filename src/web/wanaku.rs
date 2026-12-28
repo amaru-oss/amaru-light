@@ -72,9 +72,25 @@ async fn set_enabled(
     entry.map(Json).map_err(|e| failed(&e))
 }
 
+/// Refuse the id of an MCP server, also of one that is disabled and so has
+/// no forward: enabling it would find its name taken.
+fn free(web: &Web, name: &str) -> Result<(), ApiError> {
+    let Some(server) = web.svc.store.mcp_server(name)? else {
+        return Ok(());
+    };
+    let why = format!(
+        "{name} is the id of the MCP server {}: choose another name",
+        server.spec.name
+    );
+    Err(ApiError::new(StatusCode::CONFLICT, why))
+}
+
 async fn add(State(web): State<Web>, Json(spec): Json<ForwardSpec>) -> ApiResult<Forward> {
+    let client = client(&web)?;
     let spec = cleaned(spec.clean())?;
-    let added = client(&web)?.add_forward(&spec).await;
+    cleaned(spec.check_name())?;
+    free(&web, &spec.name)?;
+    let added = client.add_forward(&spec).await;
     added.map(Json).map_err(|e| failed(&e))
 }
 

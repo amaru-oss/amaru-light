@@ -83,7 +83,8 @@ function Row({
   )
 }
 
-const ALL = 'all'
+/** In a filter's list, no filter. No forward can be asked for by this name. */
+const ALL = '*'
 
 function Filters({
   kind,
@@ -101,7 +102,10 @@ function Filters({
     <>
       <SearchField label={`Search ${kind}`} value={filter.q ?? ''} onChange={(q) => set({ q })} />
       <div className="flex gap-2">
-        <Select value={filter.forward ?? ALL} onValueChange={(forward) => set({ forward })}>
+        <Select
+          value={filter.forward ?? ALL}
+          onValueChange={(v) => set({ forward: v === ALL ? undefined : v })}
+        >
           <SelectTrigger className="sm:w-44" aria-label="Forward">
             <SelectValue />
           </SelectTrigger>
@@ -114,7 +118,10 @@ function Filters({
             ))}
           </SelectContent>
         </Select>
-        <Select value={filter.state ?? ALL} onValueChange={(state) => set({ state })}>
+        <Select
+          value={filter.state ?? ALL}
+          onValueChange={(v) => set({ state: v === ALL ? undefined : v })}
+        >
           <SelectTrigger className="sm:w-36" aria-label="State">
             <SelectValue />
           </SelectTrigger>
@@ -171,6 +178,9 @@ export function EntriesPage({
   ]
   return (
     <>
+      {wanaku.isRefetchError ? (
+        <ErrorState error={wanaku.error} retry={() => void wanaku.refetch()} />
+      ) : null}
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <Filters kind={kind} filter={filter} forwards={forwards} onFilter={onFilter} />
         <p className="text-label font-normal text-muted-foreground sm:ml-auto" aria-live="polite">

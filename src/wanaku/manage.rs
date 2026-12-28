@@ -143,7 +143,7 @@ pub struct ForwardSpec {
 }
 
 impl ForwardSpec {
-    /// The spec trimmed, or why it cannot be a forward. Wanaku checks the
+    /// The spec trimmed, or why no forward can have it. Wanaku checks the
     /// address and the namespace itself.
     pub fn clean(self) -> Result<Self> {
         let spec = Self {
@@ -151,19 +151,25 @@ impl ForwardSpec {
             address: self.address.trim().to_owned(),
             namespace: self.namespace.trim().to_owned(),
         };
-        let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-        ensure!(!spec.name.is_empty(), "a forward needs a name");
-        // Wanaku does not decode the name in a path, so it could not be
-        // changed or removed with any other character in it.
-        ensure!(
-            spec.name.chars().all(plain) && spec.name.chars().any(char::is_alphanumeric),
-            "a forward's name has only letters, digits, '-', '_' and '.'"
-        );
         ensure!(
             references(&spec.address).is_ok_and(|r| r.is_empty()),
             "Wanaku takes no secret in an address: add it as an MCP server instead"
         );
         Ok(spec)
+    }
+
+    /// Whether a new forward can have this name. One made outside Amaru may
+    /// have another, so changing a forward does not ask.
+    pub fn check_name(&self) -> Result<()> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+        ensure!(!self.name.is_empty(), "a forward needs a name");
+        // Wanaku does not decode the name in a path, so it could not be
+        // changed or removed with every other character in it.
+        ensure!(
+            self.name.chars().all(plain) && self.name.chars().any(char::is_alphanumeric),
+            "a forward's name has only letters, digits, '-', '_' and '.'"
+        );
+        Ok(())
     }
 }
 
@@ -183,6 +189,21 @@ fn raw_segment(name: &str) -> Option<String> {
         }
     };
     Some(name.chars().map(part).collect())
+}
+
+/// Where Wanaku has the forward `name`, or why it has no such place.
+pub(super) fn forward_path(name: &str) -> Result<String> {
+    match raw_segment(name) {
+        Some(segment) if segment == name && !name.contains('/') => {
+            Ok(format!("/api/v1/forwards/{segment}"))
+        }
+        _ => Err(refused(
+            422,
+            format!(
+                "Wanaku cannot find the forward “{name}” by its name, so it cannot be refreshed, changed or removed"
+            ),
+        )),
+    }
 }
 
 impl Client<'_> {
@@ -328,14 +349,15 @@ impl Client<'_> {
     /// Remove a hand-made forward, and what Wanaku found behind it.
     pub async fn remove_forward(&self, name: &str) -> Result<()> {
         self.hand_made(name).await?;
-        let path = format!("/api/v1/forwards/{}", encode(name));
-        self.ask("DELETE", &path, None).await.map(drop)
+        self.ask("DELETE", &forward_path(name)?, None)
+            .await
+            .map(drop)
     }
 
     /// Look again at what a forward offers. What was turned off stays off,
     /// and a server that does not answer keeps its entries, not available.
     pub async fn refresh(&self, name: &str) -> Result<Forward> {
-        let path = format!("/api/v1/forwards/{}/refreshes", encode(name));
+        let path = format!("{}/refreshes", forward_path(name)?);
         self.ask("POST", &path, None).await?;
         self.forward(name)
             .await?

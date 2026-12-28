@@ -188,6 +188,31 @@ async fn a_hand_made_forward_is_added_changed_refreshed_and_removed() {
 }
 
 #[tokio::test]
+async fn a_forward_made_outside_amaru_is_found_by_the_name_wanaku_compares() {
+    let w = world().await;
+    let client = w.client();
+    let there = json!({ "name": "team:docs", "address": DOCS, "namespace": "amaru" });
+    w.hub.add_forward(there);
+    assert!(client.refresh("team:docs").await.unwrap().available);
+    let moved = forward("team:docs", "http://moved.test/mcp").clean();
+    client.change_forward(&moved.unwrap()).await.unwrap();
+    client.remove_forward("team:docs").await.unwrap();
+    assert!(!w.hub.forwards().contains_key("team:docs"));
+
+    for name in ["team docs", "team/docs", ".."] {
+        for refused in [
+            client.refresh(name).await.map(drop),
+            client.remove_forward(name).await,
+        ] {
+            let error = refused.unwrap_err();
+            assert_eq!(status(&error), 422, "{name}");
+            assert!(error.to_string().contains("cannot find"), "{error}");
+        }
+    }
+    w.hub.check_no_unknown().unwrap();
+}
+
+#[tokio::test]
 async fn the_forward_of_an_mcp_server_is_only_refreshed() {
     let w = world().await;
     let client = w.client();
@@ -207,12 +232,16 @@ async fn the_forward_of_an_mcp_server_is_only_refreshed() {
 #[test]
 fn a_forwards_name_is_one_wanaku_can_find_and_its_address_holds_no_secret() {
     let clean = forward(" mine ", " http://a.test/mcp ").clean().unwrap();
+    clean.check_name().unwrap();
     assert_eq!(
         (clean.name.as_str(), clean.address.as_str()),
         ("mine", "http://a.test/mcp")
     );
     for name in ["", "a b", "a/b", ".."] {
-        assert!(forward(name, "http://a.test").clean().is_err(), "{name}");
+        assert!(
+            forward(name, "http://a.test").check_name().is_err(),
+            "{name}"
+        );
     }
     let secret = forward("a", "http://a.test/${TOKEN}").clean().unwrap_err();
     assert!(secret.to_string().contains("MCP server"));

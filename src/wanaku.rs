@@ -181,7 +181,7 @@ impl<'a> Client<'a> {
     }
 
     async fn forward_value(&self, name: &str) -> Result<Option<Value>> {
-        let path = format!("/api/v1/forwards/{}", encode(name));
+        let path = manage::forward_path(name)?;
         match self.request("GET", &path, None).await? {
             (200, mut body) => Ok(Some(body["data"].take())),
             (404, _) => Ok(None),

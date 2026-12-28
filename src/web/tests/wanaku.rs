@@ -2,6 +2,7 @@
 
 use super::{call, delete, get, patch, post, put};
 use crate::{
+    mcp::{McpServerSpec, McpTransport},
     testing::Fake,
     web::{ACTION_HEADER, router},
 };
@@ -94,6 +95,29 @@ async fn a_refusal_keeps_its_status() {
     bare.headers_mut().remove(ACTION_HEADER);
     let (status, _) = call(&app, bare).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_forward_cannot_take_the_id_of_a_disabled_mcp_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = simhub::Simhub::start(dir.path()).await.unwrap();
+    let fake = Fake::with_wanaku_at(&hub.wanaku_url()).await;
+    let server = McpServerSpec {
+        name: "Docs".into(),
+        transport: McpTransport::Http,
+        url: DOCS.into(),
+        enabled: false,
+        ..McpServerSpec::default()
+    };
+    let store = &fake.svc.store;
+    store.create_mcp_server(&server, None, &[]).unwrap();
+    let app = router(Arc::clone(&fake.svc), None);
+    let spec = json!({ "name": "docs", "address": DOCS, "namespace": "amaru" });
+    let (status, body) = call(&app, post("/api/wanaku/forwards", &spec.to_string())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("MCP server Docs"), "{error}");
+    assert!(hub.forwards().is_empty());
 }
 
 #[tokio::test]

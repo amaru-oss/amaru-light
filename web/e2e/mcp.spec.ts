@@ -35,7 +35,7 @@ test('says why a tool could not be turned off, and leaves it on', async ({ page 
   await page.goto('/#/mcp/tools')
   const tool = page.getByRole('switch', { name: 'Turn on search_manual' })
   await tool.click()
-  await expect(page.getByText('Could not turn off search_manual')).toBeVisible()
+  await expect(page.getByText('Could not turn off search_manual', { exact: true })).toBeVisible()
   await expect(tool).toBeChecked()
 })
 
@@ -47,6 +47,42 @@ test('narrows the list, and keeps that in the address', async ({ page }) => {
   await page.getByRole('button', { name: 'Clear filters' }).click()
   await expect(page.getByText('search_manual')).toBeVisible()
   await expect(page).toHaveURL(/\/mcp\/tools$/)
+})
+
+test('goes back to every forward after choosing one', async ({ page }) => {
+  await page.goto('/#/mcp/tools')
+  const forward = page.getByRole('combobox', { name: 'Forward' })
+  await forward.click()
+  await page.getByRole('option', { name: 'context7' }).click()
+  await expect(page.getByText('search_manual')).toBeHidden()
+  await forward.click()
+  await page.getByRole('option', { name: 'All forwards' }).click()
+  await expect(page.getByText('search_manual')).toBeVisible()
+  await expect(page).toHaveURL(/\/mcp\/tools$/)
+})
+
+test('keeps the list when Wanaku stops answering, and says so', async ({ page }) => {
+  await takeChanges(page)
+  for (const [tab, shown] of [
+    ['tools', 'search_manual'],
+    ['forwards', 'staging-metrics'],
+  ] as const) {
+    await page.unroute('**/api/wanaku')
+    await page.goto(`/#/mcp/${tab}`)
+    await page.reload()
+    await expect(page.getByText(shown).first()).toBeVisible()
+    await page.route('**/api/wanaku', (route) =>
+      route.fulfill({ status: 502, json: { error: 'cannot reach Wanaku' } }),
+    )
+    if (tab === 'tools') {
+      await page.getByRole('switch', { name: 'Turn on search_manual' }).click()
+    } else {
+      await page.getByRole('button', { name: 'Actions of context7' }).click()
+      await page.getByRole('menuitem', { name: 'Refresh' }).click()
+    }
+    await expect(page.getByRole('alert')).toContainText('cannot reach Wanaku')
+    await expect(page.getByText(shown).first()).toBeVisible()
+  }
 })
 
 test('edits and deletes only a forward made by hand', async ({ page }) => {

@@ -217,5 +217,12 @@ export function ForwardsPage() {
   if (!wanaku.data) {
     return <ErrorState error={wanaku.error} retry={() => void wanaku.refetch()} />
   }
-  return <Forwards all={wanaku.data} />
+  return (
+    <>
+      {wanaku.isRefetchError ? (
+        <ErrorState error={wanaku.error} retry={() => void wanaku.refetch()} />
+      ) : null}
+      <Forwards all={wanaku.data} />
+    </>
+  )
 }
