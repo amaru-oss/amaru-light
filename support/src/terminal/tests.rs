@@ -136,17 +136,46 @@ async fn the_rest_of_a_secret_at_the_front_is_hidden() {
     }
 }
 
+/// What is shown of `output` while more can come, and after the end.
+async fn shown(secrets: &[&str], output: &str) -> (String, String) {
+    let mut command = shell("read never");
+    let terminal = Terminal::start(command.stdin(Stdio::piped()), None, None).unwrap();
+    terminal.hide(secrets.iter().copied());
+    terminal.append(output.as_bytes());
+    let running = terminal.view().output;
+    terminal.input("").await.unwrap();
+    (running, ended(&terminal).await.output)
+}
+
+/// Secrets, an output, and what is shown of it while more can come.
+const UNFINISHED: [(&[&str], &str, &str); 8] = [
+    (&["hunter2"], "key hun", "key "),
+    (&["hunter2"], "key hunter2", "key [key hidden]"),
+    // It ends as it begins.
+    (&["abca"], "key abca", "key [key hidden]"),
+    (&["abca"], "key abcabc", "key [key hidden]"),
+    (&["abca"], "key abcabca", "key [key hidden]"),
+    // One ends as another begins.
+    (&["1abc", "cde2"], "key 1abc", "key [key hidden]"),
+    (&["1abc", "cde2"], "key 1abcde2", "key [key hidden]"),
+    (&["äö"], "key ä", "key "),
+];
+
 #[tokio::test]
 async fn a_secret_that_is_not_whole_yet_is_not_shown() {
-    let mut command = shell("printf 'key hun'; read more; echo ter2");
-    let terminal = Terminal::start(command.stdin(Stdio::piped()), None, None).unwrap();
-    terminal.hide(["hunter2"]);
-    while terminal.view().output.is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    for (secrets, output, running) in UNFINISHED {
+        let found = shown(secrets, output).await;
+        assert_eq!(found.0, running, "{output}");
     }
-    assert_eq!(terminal.view().output, "key ");
-    terminal.input("").await.unwrap();
-    assert_eq!(ended(&terminal).await.output, "key [key hidden]\n");
+}
+
+/// Nothing more can come, so what looks like the first part of a secret is not.
+#[tokio::test]
+async fn the_end_of_a_command_shows_the_rest() {
+    let found = shown(&["hunter2"], "key hun").await;
+    assert_eq!(found.1, "key hun");
+    let found = shown(&["abca"], "key abcabc").await;
+    assert_eq!(found.1, "key [key hidden]bc");
 }
 
 /// The stop comes while the output is still open, which a process that the
