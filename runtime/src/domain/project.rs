@@ -1,6 +1,6 @@
 //! Projects and the policy of this Runtime: records with a revision.
 
-use super::{Answer, Command, Render};
+use super::{Answer, Command, ProfileUse, Render};
 use chrono::{DateTime, Utc};
 
 /// A project and how it is worked on.
@@ -14,6 +14,16 @@ pub struct Project {
     pub settings: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// What an operator writes about a project, and what it names.
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectText<'a> {
+    /// The settings.
+    pub json: &'a str,
+    pub profiles: &'a [(ProfileUse, String)],
+    /// Whether it takes only accounts that are limited to it.
+    pub own_accounts: bool,
 }
 
 /// The policy that holds for every project.
@@ -36,11 +46,16 @@ pub trait Projects: Send + Sync {
         &'a self,
         command: Command,
         repository: &'a str,
-        settings: &'a str,
+        text: ProjectText<'a>,
         answer: Render<'a, Project>,
     ) -> Answer<'a, String>;
     /// Change the project that is at the revision `expected`.
-    fn update<'a>(&'a self, id: &'a str, expected: i64, settings: &'a str) -> Answer<'a, Project>;
+    fn update<'a>(
+        &'a self,
+        id: &'a str,
+        expected: i64,
+        text: ProjectText<'a>,
+    ) -> Answer<'a, Project>;
     fn delete<'a>(&'a self, id: &'a str, expected: i64) -> Answer<'a, ()>;
     fn policy(&self) -> Answer<'_, Policy>;
     fn set_policy<'a>(&'a self, expected: i64, values: &'a str) -> Answer<'a, Policy>;

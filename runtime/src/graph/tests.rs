@@ -78,7 +78,7 @@ fn what_a_graph_cannot_hold_is_an_issue() {
     document["nodes"][1]["contract"]["objective"] = json!("Do it");
     follows_the_contract(&document);
     let of_build = |document| {
-        let found = issues(document).unwrap();
+        let found = issues(document, &BTreeSet::new()).unwrap();
         let found = found
             .into_iter()
             .filter(|i| i.node.as_deref() == Some("build"));
@@ -96,7 +96,7 @@ fn a_long_message_fits_the_contract() {
     // The parser says the whole expression again.
     document["edges"][2]["cel"] = json!(format!("{}é(", "é ".repeat(1998)));
     follows_the_contract(&document);
-    let issues = issues(document).unwrap();
+    let issues = issues(document, &BTreeSet::new()).unwrap();
     let longest = issues.iter().map(|i| i.message.chars().count()).max();
     assert_eq!(longest, Some(MAX_MESSAGE));
 }

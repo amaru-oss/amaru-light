@@ -38,6 +38,21 @@ pub enum Named {
     Chosen(usize),
     /// The project that this choice of a profile is for.
     ChosenFor(usize),
+    /// The profile that a project has for this.
+    Profile(ProfileUse),
+}
+
+/// What a project names a profile for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileUse {
+    Default,
+    /// To review the work of another profile.
+    Reviewer,
+    Triage,
+    /// This one of the profiles for a phase and a level of effort.
+    Effort(usize),
+    /// This one of the reviewers of pull requests.
+    PullRequest(usize),
 }
 
 /// Makes the answer for a record that a command made or changed. It is stored

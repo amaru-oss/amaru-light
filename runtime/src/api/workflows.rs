@@ -11,7 +11,7 @@ use super::{
     stored,
 };
 use crate::{
-    domain::{Edit, Mappings, NewWorkflow, Refusal, Row, Version, Workflow},
+    domain::{Check, Edit, Mappings, NewWorkflow, Refusal, Row, Version, Workflow},
     graph,
 };
 use amaru_contracts::types::{
@@ -28,7 +28,7 @@ use axum::{
     response::Response,
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 /// The number of a version in the path, after the id of its workflow.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,11 +76,39 @@ fn listed(issues: &[Issue]) -> Value {
     issues.iter().map(issue).collect()
 }
 
-fn version_shown(version: Version) -> Result<RuntimeWorkflowVersion, Refusal> {
+/// Those of the profiles that `document` names that are there.
+async fn there(api: &Api, document: &Value) -> Result<BTreeSet<String>, Refusal> {
+    let mut there = BTreeSet::new();
+    for id in graph::profiles(document) {
+        match api.profiles.get(&id).await {
+            Ok(_) => {
+                there.insert(id);
+            }
+            Err(Refusal::NotFound) => {}
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(there)
+}
+
+/// A version as it is now: what keeps a draft from running is looked up.
+async fn looked_up(api: &Api, version: Version) -> Result<RuntimeWorkflowVersion, Refusal> {
+    if version.published.is_some() {
+        return version_shown(version, &BTreeSet::new());
+    }
+    let document = serde_json::from_str(&version.graph).map_err(broken)?;
+    let there = there(api, &document).await?;
+    version_shown(version, &there)
+}
+
+fn version_shown(
+    version: Version,
+    there: &BTreeSet<String>,
+) -> Result<RuntimeWorkflowVersion, Refusal> {
     let document: Value = serde_json::from_str(&version.graph).map_err(broken)?;
     let issues = match version.published {
         Some(_) => Vec::new(),
-        None => graph::issues(document.clone())?,
+        None => graph::issues(document.clone(), there)?,
     };
     let mut shown = json!({
         "workflowId": version.workflow,
@@ -168,11 +196,11 @@ pub async fn versions(
     let found = api.workflows.versions(&id, before(&page)?, page.look_up());
     let found = found.await?.into_iter().map(|v| (v.version.to_string(), v));
     let (found, next_cursor) = page.cut(found.collect(), |(number, _)| number);
-    let items = found.into_iter().map(|(_, version)| version_shown(version));
-    Ok(Json(RuntimeWorkflowVersionList {
-        items: items.collect::<Result<_, _>>()?,
-        next_cursor,
-    }))
+    let mut items = Vec::new();
+    for (_, version) in found {
+        items.push(looked_up(&api, version).await?);
+    }
+    Ok(Json(RuntimeWorkflowVersionList { items, next_cursor }))
 }
 
 pub async fn version(
@@ -180,7 +208,7 @@ pub async fn version(
     Numbered(id, version): Numbered,
 ) -> Result<Json<RuntimeWorkflowVersion>, Failure> {
     let found = api.workflows.version(&id, version).await?;
-    Ok(Json(version_shown(found)?))
+    Ok(Json(looked_up(&api, found).await?))
 }
 
 pub async fn save_draft(
@@ -194,7 +222,7 @@ pub async fn save_draft(
     let saved = api
         .workflows
         .save_draft(&id, given.expected_revision, &graph, note);
-    Ok(Json(version_shown(saved.await?)?))
+    Ok(Json(looked_up(&api, saved.await?).await?))
 }
 
 pub async fn publish(
@@ -203,18 +231,24 @@ pub async fn publish(
     body: Body<RuntimeCommand>,
 ) -> Result<Response, Failure> {
     let command = body.command("publishWorkflowVersion")?;
-    let answer = |version| text(&version_shown(version)?);
+    let answer = |version| text(&version_shown(version, &BTreeSet::new())?);
+    let check = Check {
+        profiles: &graph::profiles_of,
+        graph: &graph::check,
+    };
     let published = api
         .workflows
-        .publish(command, (&id, version), &graph::check, &answer);
+        .publish(command, (&id, version), check, &answer);
     Ok(stored(StatusCode::OK, published.await?))
 }
 
 pub async fn validate(
+    State(api): State<Arc<Api>>,
     body: Body<RuntimeValidateGraph>,
 ) -> Result<Json<RuntimeGraphIssues>, Failure> {
     let document = serde_json::to_value(&body.value.graph).map_err(broken)?;
-    let issues = graph::issues(document)?;
+    let there = there(&api, &document).await?;
+    let issues = graph::issues(document, &there)?;
     let shown = json!({ "valid": issues.is_empty(), "issues": listed(&issues) });
     Ok(Json(typed(shown)?))
 }

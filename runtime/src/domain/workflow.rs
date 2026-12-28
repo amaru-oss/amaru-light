@@ -6,6 +6,7 @@
 use super::{Answer, Command, Refusal, Render};
 use amaru_workflow::model::Item;
 use chrono::{DateTime, Utc};
+use std::{collections::BTreeSet, fmt};
 
 /// A workflow, with where its versions stand.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,8 +121,23 @@ impl Workflow {
     }
 }
 
+type NamedIn = dyn Fn(&str) -> Result<BTreeSet<String>, Refusal> + Send + Sync;
+type CanRun = dyn Fn(&str, &BTreeSet<String>) -> Result<Checked, Refusal> + Send + Sync;
+
 /// Checks a graph that is about to be published.
-pub type Check<'a> = &'a (dyn Fn(&str) -> Result<Checked, Refusal> + Send + Sync);
+#[derive(Clone, Copy)]
+pub struct Check<'a> {
+    /// The ids of the profiles that a graph names.
+    pub profiles: &'a NamedIn,
+    /// Checks a graph, given those of its profiles that are there.
+    pub graph: &'a CanRun,
+}
+
+impl fmt::Debug for Check<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Check").finish_non_exhaustive()
+    }
+}
 
 /// Keeps workflows, their versions and the rows of the projects.
 pub trait Workflows: Send + Sync {

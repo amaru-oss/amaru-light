@@ -2,7 +2,7 @@
 //! status for each code.
 
 use super::request::invalid;
-use crate::domain::{Named, Refusal};
+use crate::domain::{Named, ProfileUse, Refusal};
 use amaru_contracts::{
     Problems,
     types::{Error, ErrorCode, ErrorError},
@@ -102,7 +102,21 @@ fn place(named: Named) -> String {
         Named::Chosen(at) => format!("/resources/{at}/id"),
         Named::ChosenFor(at) => format!("/resources/{at}/projectId"),
         Named::OnlyProject(at) => format!("/projectIds/{at}"),
+        Named::Profile(place) => profile(place),
         Named::Row(row) => format!("/items/{row}/workflowId"),
+    }
+}
+
+/// Where the settings of a project name a profile.
+fn profile(place: ProfileUse) -> String {
+    match place {
+        ProfileUse::Default => "/settings/defaultProfileId".to_owned(),
+        ProfileUse::Reviewer => "/settings/review/reviewerProfileId".to_owned(),
+        ProfileUse::Triage => "/settings/effort/triageProfileId".to_owned(),
+        ProfileUse::Effort(at) => format!("/settings/effort/profiles/{at}/profileId"),
+        ProfileUse::PullRequest(at) => {
+            format!("/settings/pullRequestReview/reviewerProfileIds/{at}")
+        }
     }
 }
 

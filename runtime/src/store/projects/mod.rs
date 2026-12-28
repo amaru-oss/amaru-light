@@ -1,8 +1,9 @@
-//! Projects and the policy. A change names the revision that the caller read,
-//! and one statement checks it, so of two changes one gets a conflict.
+//! Projects and the policy. A change names the revision that the caller read, so
+//! of two changes one gets a conflict.
 
+mod profiles;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::{
     Begun, Change, Database, StoreError,
@@ -10,9 +11,12 @@ use super::{
     database::with_pool,
     failed, random,
 };
-use crate::domain::{Answer, Command, Policy, Project, Projects, Refusal, Render, same_revision};
+use crate::domain::{
+    Answer, Command, Policy, Project, ProjectText, Projects, Refusal, Render, same_revision,
+};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+pub(super) use profiles::{is_account_elsewhere, is_profile_elsewhere};
 
 const TAKEN: &str = "this repository has a project already";
 pub(super) const HAS_WORKFLOWS: &str = "this project has workflows of its own: delete them first";
@@ -58,36 +62,6 @@ impl Database {
         Ok(row.map(project))
     }
 
-    /// The project with these settings; `None` when none is at the revision
-    /// `expected`.
-    async fn set_settings(
-        &self,
-        id: &str,
-        expected: i64,
-        settings: &str,
-    ) -> Result<Option<Project>> {
-        const SET: &str = "UPDATE projects SET settings = $1, revision = revision + 1, \
-            updated_at = $2 WHERE id = $3 AND revision = $4 \
-            RETURNING id, repository, revision, settings, created_at, updated_at";
-        let row: Option<Row> = with_pool!(self, write, pool => {
-            let set = sqlx::query_as(SET).bind(settings).bind(Utc::now());
-            let set = set.bind(id).bind(expected).fetch_optional(pool).await;
-            set.map_err(StoreError::from)?
-        });
-        Ok(row.map(project))
-    }
-
-    /// Why a change of a project at the revision `expected` changed nothing.
-    async fn not_at(&self, id: &str) -> Refusal {
-        match self.project(id).await {
-            Ok(Some(project)) => Refusal::Changed {
-                current: project.revision,
-            },
-            Ok(None) => Refusal::NotFound,
-            Err(error) => failed(error),
-        }
-    }
-
     async fn read_policy(&self) -> Result<Policy> {
         const GET: &str = "SELECT revision, policy FROM policy";
         let (revision, values) = with_pool!(self, read, pool => {
@@ -108,14 +82,18 @@ impl Database {
 }
 
 /// Add `project`; false when its repository has one.
-async fn add(change: &mut Change, project: &Project) -> Result<bool, StoreError> {
+async fn add(
+    change: &mut Change,
+    project: &Project,
+    own_accounts: bool,
+) -> Result<bool, StoreError> {
     const ADD: &str = "INSERT INTO projects \
-        (id, repository, revision, settings, created_at, updated_at) \
-        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING";
+        (id, repository, revision, settings, created_at, updated_at, own_accounts) \
+        VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING";
     let added = in_change!(change, connection => {
         let add = sqlx::query(ADD).bind(&project.id).bind(&project.repository);
         let add = add.bind(project.revision).bind(&project.settings);
-        let add = add.bind(project.created_at).bind(project.updated_at);
+        let add = add.bind(project.created_at).bind(project.updated_at).bind(own_accounts);
         add.execute(connection).await?.rows_affected()
     });
     Ok(added > 0)
@@ -130,6 +108,17 @@ pub(super) async fn lock(change: &mut Change, id: &str) -> Result<Option<i64>, S
     Ok(in_change!(change, connection => {
         sqlx::query_scalar(LOCK).bind(id).fetch_optional(connection).await?
     }))
+}
+
+async fn set(change: &mut Change, id: &str, text: ProjectText<'_>) -> Result<Project, StoreError> {
+    const SET: &str = "UPDATE projects SET settings = $1, own_accounts = $2, \
+        revision = revision + 1, updated_at = $3 WHERE id = $4 \
+        RETURNING id, repository, revision, settings, created_at, updated_at";
+    let row: Row = in_change!(change, connection => {
+        let set = sqlx::query_as(SET).bind(text.json).bind(text.own_accounts);
+        set.bind(Utc::now()).bind(id).fetch_one(connection).await?
+    });
+    Ok(project(row))
 }
 
 async fn delete_locked(change: &mut Change, id: &str) -> Result<(), Refusal> {
@@ -164,7 +153,7 @@ impl Projects for Database {
         &'a self,
         command: Command,
         repository: &'a str,
-        settings: &'a str,
+        text: ProjectText<'a>,
         answer: Render<'a, Project>,
     ) -> Answer<'a, String> {
         Box::pin(async move {
@@ -172,29 +161,39 @@ impl Projects for Database {
                 Begun::Again(answer) => return Ok(answer),
                 Begun::First(work) => work,
             };
+            profiles::lock(work.change(), text.profiles).await?;
             let now = Utc::now();
             let project = Project {
                 id: random::id(now).map_err(failed)?,
                 repository: repository.to_owned(),
                 revision: 1,
-                settings: settings.to_owned(),
+                settings: text.json.to_owned(),
                 created_at: now,
                 updated_at: now,
             };
-            if !add(work.change(), &project).await? {
+            if !add(work.change(), &project, text.own_accounts).await? {
                 return Err(Refusal::Conflict(TAKEN));
             }
+            profiles::link(work.change(), &project.id, text.profiles).await?;
             work.finish(answer(project)?).await
         })
     }
 
-    fn update<'a>(&'a self, id: &'a str, expected: i64, settings: &'a str) -> Answer<'a, Project> {
+    fn update<'a>(
+        &'a self,
+        id: &'a str,
+        expected: i64,
+        text: ProjectText<'a>,
+    ) -> Answer<'a, Project> {
         Box::pin(async move {
-            match self.set_settings(id, expected, settings).await {
-                Ok(Some(project)) => Ok(project),
-                Ok(None) => Err(self.not_at(id).await),
-                Err(error) => Err(failed(error)),
-            }
+            let mut change = self.change().await?;
+            profiles::lock(&mut change, text.profiles).await?;
+            let revision = lock(&mut change, id).await?.ok_or(Refusal::NotFound)?;
+            same_revision(expected, revision)?;
+            let project = set(&mut change, id, text).await?;
+            profiles::link(&mut change, id, text.profiles).await?;
+            change.commit().await?;
+            Ok(project)
         })
     }
 
