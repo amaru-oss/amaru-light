@@ -2,6 +2,7 @@
 
 use super::{Scheduler, has_label, lock, log};
 use crate::{
+    changes::Notice,
     db::CommentCursor,
     forge::IssueComment,
     lifecycle::{
@@ -419,6 +420,8 @@ impl Scheduler {
             // started on the ticket, leaves the worktree to the job.
             self.svc().store.save(&mut ticket)?;
             self.svc().workspace.remove(&ticket.repo, &worktree).await?;
+            // The Disk page may still show the worktree from before the removal.
+            svc.store.changes().publish(Notice::Worktrees);
             log(&format!(
                 "{}: removed the blocked worktree",
                 ticket.reference()
