@@ -188,6 +188,8 @@ impl Repo {
 pub struct State {
     /// Repositories by lowercase `owner/name`.
     pub repos: BTreeMap<String, Repo>,
+    /// Files on default branches, by lowercase `owner/name` and path.
+    pub files: BTreeMap<(String, String), Vec<u8>>,
     /// Logins by token.
     pub tokens: BTreeMap<String, String>,
     /// The last id given to a comment, review or check run.

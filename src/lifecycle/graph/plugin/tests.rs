@@ -24,7 +24,7 @@ async fn with_guard(guard: &str, script: &str) -> Fake {
     let file = plugin_file("1.0.0");
     let store = &fake.svc.store;
     store
-        .add_plugin(&Manifest::read(&file).unwrap(), &file)
+        .add_plugin(&Manifest::read(&file).unwrap(), &file, "")
         .unwrap();
     // PATH is always set. Nothing listens at the address.
     let approval = serde_json::from_value(json!({

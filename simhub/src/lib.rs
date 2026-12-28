@@ -136,6 +136,12 @@ impl Simhub {
         Ok(())
     }
 
+    /// Put a file on the default branch of `repo`, for the contents API alone.
+    pub fn put_file(&self, repo: &str, path: &str, file: Vec<u8>) {
+        let key = (repo.to_lowercase(), path.to_owned());
+        self.hub.lock().files.insert(key, file);
+    }
+
     /// Open `issue` (its title, body, author, labels) and give back its
     /// number; the number and state are simhub's.
     pub fn open_issue(&self, repo: &str, issue: Item) -> Result<u64> {

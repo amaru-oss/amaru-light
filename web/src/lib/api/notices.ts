@@ -4,6 +4,7 @@
 import type { Query, QueryClient, QueryKey } from '@tanstack/react-query'
 import { configKeys } from './config-queries'
 import { liveStatus } from './live'
+import { pluginKeys } from './plugin-queries'
 import { keys, rereadEvents, rereadRecentEvents } from './queries'
 import type { TicketEvents } from './types'
 import { wfKeys } from './workflow-queries'
@@ -64,6 +65,8 @@ const SETTINGS: Stale[] = [
   keys.mcpServers,
   keys.mcpCatalog,
   keys.wanaku,
+  // Which of their secrets have a value.
+  pluginKeys.plugins,
   configKeys.policy,
   configKeys.secrets,
   keys.tickets,
@@ -114,6 +117,13 @@ export function staleAfter(notice: Notice): Stale[] {
       ]
     case 'config':
       if (notice.what === 'workflows') return [under(wfKeys.all)]
+      if (notice.what === 'plugins')
+        return [
+          only(pluginKeys.plugins),
+          only(pluginKeys.marketplaces),
+          // Whether a workflow can be published depends on its plugins.
+          under(wfKeys.all),
+        ]
       // Also told when someone signed in or out, and when a runtime was
       // installed or uninstalled, which changes what each account shows.
       return notice.what === 'accounts' || notice.what === 'runtimes'

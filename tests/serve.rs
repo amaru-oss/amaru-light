@@ -2433,15 +2433,26 @@ fn say_manifest() -> Value {
     })
 }
 
-/// Install the plugin, as a person does; the digest of its file.
-async fn install_say(world: &World) -> String {
+/// The plugin's file.
+fn say_file() -> Vec<u8> {
     let act = Act::Send {
         method: "POST",
         path: "/messages",
         authorization: "Bearer ${TOKEN}",
         body: "hello",
     };
-    let file = stand_in::file(&say_manifest().to_string(), act).unwrap();
+    stand_in::file(&say_manifest().to_string(), act).unwrap()
+}
+
+/// What a person lets the plugin use, when it posts to `address`.
+fn say_approval(address: &str) -> Value {
+    json!({ "hosts": { "api": address }, "secrets": { "TOKEN": "CHAT_TOKEN" } })
+}
+
+/// Install the plugin's file and approve what it may use, as a person does; the
+/// digest of the file.
+async fn install_say(world: &World, address: &str) -> String {
+    let file = say_file();
     std::fs::write(world.root().join("say.wasm"), &file).unwrap();
     let url = world.url("/api/plugins").await;
     let install = Command::new("curl")
@@ -2452,6 +2463,9 @@ async fn install_say(world: &World) -> String {
         .output();
     let out = install.await.unwrap();
     assert!(out.status.success(), "{out:?}\n{}", world.log());
+    let path = "/api/plugins/say/versions/1.0.0/approval";
+    let approved = api(world, "PUT", path, &say_approval(address)).await;
+    assert_eq!(approved, 200);
     digest(&file)
 }
 
@@ -2472,18 +2486,16 @@ fn graph_that_says(digest: &str) -> Value {
     })
 }
 
-/// Install a plugin that posts to `address`, approve it, and make a workflow
-/// with it the project's own, as a person does on the page.
-async fn workflow_that_tells(world: &World, address: &str) {
-    let graph = graph_that_says(&install_say(world).await);
-    let approval = json!({ "hosts": { "api": address }, "secrets": { "TOKEN": "CHAT_TOKEN" } });
+/// Make a workflow with the installed plugin, whose file has `digest`, the
+/// project's own, as a person does on the page.
+async fn workflow_that_tells(world: &World, digest: &str) {
+    let graph = graph_that_says(digest);
     let mapping = json!({ "repo": "me/app", "mappings": [{ "item": "issue", "label": "",
                           "workflow_id": "tell" }] });
     let secret = json!({ "value": "s3cr3t-chat" });
     let workflow = json!({ "name": "Tell", "graph": graph });
     for (method, path, body) in [
         ("PUT", "/api/secrets/CHAT_TOKEN", secret),
-        ("PUT", "/api/plugins/say/versions/1.0.0/approval", approval),
         ("POST", "/api/workflows", workflow),
         ("POST", "/api/workflows/tell/versions/1/publish", json!({})),
         ("PUT", "/api/projects/workflows", mapping),
@@ -2502,7 +2514,8 @@ async fn a_plugin_step_sends_its_request_with_the_secret() {
     world.direct = "127.0.0.1";
     world.start();
     let (address, taken) = chat().await;
-    workflow_that_tells(&world, &address).await;
+    let digest = install_say(&world, &address).await;
+    workflow_that_tells(&world, &digest).await;
     let labelled = issue("Add a feature", &["amaru"]);
     let number = world.hub.open_issue("me/app", labelled).unwrap();
     let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
@@ -2517,6 +2530,47 @@ async fn a_plugin_step_sends_its_request_with_the_secret() {
     assert!(events.contains("PLUGIN_RAN"), "{events}");
     assert!(!events.contains("s3cr3t-chat") && !world.log().contains("s3cr3t-chat"));
     opened_from_the_fork(&world, number, &ticket).await;
+    check_invariants(&world);
+}
+
+/// Offer the plugin in the repository `me/app`, in a file so large that GitHub
+/// gives it as a blob only; the digest of the file.
+fn offer_say(world: &World) -> String {
+    let file = stand_in::with_section(say_file(), "names", &vec![0; 2 * 1024 * 1024]);
+    let digest = digest(&file);
+    let index = json!({ "plugins": [
+        { "file": "say/say 1.wasm", "digest": digest, "manifest": say_manifest() }] });
+    let index = index.to_string().into_bytes();
+    world.hub.put_file("me/app", "index.json", index);
+    world.hub.put_file("me/app", "say/say 1.wasm", file);
+    digest
+}
+
+/// A person adds a repository as a marketplace and installs what it offers; a
+/// workflow then runs it.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_plugin_from_a_marketplace_runs_in_a_workflow() {
+    let mut world = World::new(&DEFAULT).await;
+    world.direct = "127.0.0.1";
+    let digest = offer_say(&world);
+    world.start();
+    let repo = json!({ "repo": "me/app" });
+    let added = api(&world, "POST", "/api/marketplaces", &repo).await;
+    assert_eq!(added, 200, "{}", world.log());
+    let (address, taken) = chat().await;
+    let install = "/api/marketplaces/me/app/plugins/say";
+    let mut asked = json!({ "digest": "sha256:other", "approval": say_approval(&address) });
+    assert_eq!(api(&world, "POST", install, &asked).await, 409);
+    asked["digest"] = digest.as_str().into();
+    let installed = api(&world, "POST", install, &asked).await;
+    assert_eq!(installed, 200, "{}", world.log());
+    workflow_that_tells(&world, &digest).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    let request = taken.await.unwrap();
+    assert!(request.starts_with("POST /messages HTTP/1.1"), "{request}");
     check_invariants(&world);
 }
 

@@ -25,7 +25,7 @@ built in Rust with a React/TypeScript web interface.
 | `workflow/` | `amaru-workflow` crate: workflow graphs, what makes one valid, and which step comes next; for the daemon and Runtime |
 | `simhub/` | `simhub` crate (tests only): a stand-in for the GitHub and Jira APIs and `simhub-agent`, a scripted agent CLI, that `make itest` runs `amaru serve` against |
 | `prompts/` | Prompt templates compiled into the binary |
-| `examples/` | Example configuration files (loaded by tests), and an example plugin in TypeScript |
+| `examples/` | Example configuration files (loaded by tests), an example plugin in TypeScript, and the script that writes the index of a plugin marketplace |
 | `design/` | Pencil design files for the web page |
 | `tests/` | End-to-end CLI tests, and `amaru serve` against simhub (`serve.rs`, run by `make itest`) |
 | `scripts/` | Build and packaging scripts |

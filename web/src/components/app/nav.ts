@@ -7,12 +7,14 @@ import {
   Bot,
   FolderGit2,
   Plug,
+  Puzzle,
   type LucideIcon,
 } from 'lucide-react'
 
 /** A page of this web interface. */
 export interface NavPage {
-  to: '/' | '/projects' | '/agents' | '/mcp' | '/costs' | '/cron' | '/disk' | '/settings'
+  to:
+    '/' | '/projects' | '/agents' | '/mcp' | '/plugins' | '/costs' | '/cron' | '/disk' | '/settings'
   label: string
   icon: LucideIcon
   description: string
@@ -39,6 +41,12 @@ export const NAV: NavPage[] = [
     label: 'MCP',
     icon: Plug,
     description: 'Servers, tools, resources, prompts, forwards',
+  },
+  {
+    to: '/plugins',
+    label: 'Plugins',
+    icon: Puzzle,
+    description: 'Extra workflow steps and where they come from',
   },
   { to: '/costs', label: 'Costs', icon: DollarSign, description: 'Agent session costs' },
   { to: '/cron', label: 'Cron', icon: Calendar, description: 'Periodic tasks on a schedule' },

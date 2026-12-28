@@ -46,6 +46,7 @@ import type {
   WorkflowVersion,
 } from '@/lib/api/workflow-types'
 import { TICKET_STATES } from '@/lib/api/types'
+import { PLUGIN_ANSWERS, PREVIEW } from './plugin-fixtures'
 
 /** The clock of every screenshot; the dates below are shortly before it. */
 export const NOW = new Date('2026-12-01T12:00:00Z')
@@ -1851,6 +1852,7 @@ const accounts: Account[] = [
 /** The daemon's answers to POST requests that change nothing, by path. */
 export const READS: Record<string, unknown> = {
   '/api/workflows/validate': { valid: true, issues: [] },
+  '/api/marketplace-previews': PREVIEW,
 }
 
 /** The daemon's answers to GET requests, by path. */
@@ -1922,6 +1924,7 @@ export const ANSWERS: Record<string, Answer> = {
   ...Object.fromEntries(mcpServers.map((s) => [`/api/mcp-servers/${s.id}`, s])),
   '/api/mcp-catalog': mcpCatalog,
   '/api/wanaku': wanaku,
+  ...PLUGIN_ANSWERS,
   '/api/roles': roles,
   ...Object.fromEntries(roles.map((r) => [`/api/roles/${r.id}`, r])),
   '/api/profiles': profiles,

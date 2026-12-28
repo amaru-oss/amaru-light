@@ -1898,6 +1898,7 @@ async fn resolves_a_tickets_from_source_reference() {
     assert_eq!(body["name"], "org/lib#100", "{body}");
 }
 
+mod marketplaces;
 mod mcp;
 mod notifications;
 mod plugins;
