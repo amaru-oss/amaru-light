@@ -5262,6 +5262,37 @@ async fn a_blocked_takeover(world: &mut World) -> (u64, u64) {
     (pr, new)
 }
 
+/// Alice's pull request is approved while its takeover is blocked on the checks:
+/// the pull request the bot then opens waits for a review of its own.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_takeover_does_not_inherit_the_approval_of_the_original() {
+    let mut world = World::new(&Setup {
+        check: "false",
+        ..DEFAULT
+    })
+    .await;
+    let theirs = alice_opens_a_pull_request(&world, None).await;
+    world.start();
+    claimed(&world, &format!("me/app#{theirs}"), "takeover").await;
+    let blocked = world.wait_for(theirs, "BLOCKED").await;
+    assert_eq!(blocked["pr_number"], theirs, "{blocked:#}");
+    review_with_a_line(&world, theirs, ("me", "APPROVED"), "Nice").await;
+    shows(&world, theirs, "approved").await;
+    let path = format!("/api/tickets/{}/skip-checks", blocked["id"]);
+    let (status, skipped) = call(&world, "POST", &path, &json!({})).await;
+    assert_eq!(status, 200, "{skipped}");
+    let ticket = world.wait_for(theirs, "AWAITING_REVIEW").await;
+    let own = ticket["pr_number"].as_u64().unwrap();
+    assert_ne!(own, theirs);
+    polled_twice(&world, own).await;
+    // Only the approval of the original: no poll had to take it back.
+    let approved = json!({ "from": "waiting", "to": "approved", "outdated": false });
+    wait_for_only_event(&world, &blocked["id"], "REVIEW_DECISION", &approved).await;
+    shows(&world, theirs, "waiting").await;
+    check_invariants(&world);
+}
+
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_blocked_takeover_goes_on_when_its_label_is_removed() {

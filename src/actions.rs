@@ -409,7 +409,7 @@ async fn settle_babysit(svc: &Services, ticket: &mut Ticket, original: u64) -> R
     ticket.head_ref = Some(pr.head_ref.clone()).filter(|r| !r.is_empty());
     ticket.push_to = push_to;
     if ticket.impl_data_mut_or_err()?.supersedes.take().is_some() {
-        ticket.pr_number = Some(original);
+        ticket.work_on_pull(original);
         ticket.complete = false;
     }
     Ok(())
