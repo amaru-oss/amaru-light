@@ -51,7 +51,7 @@ dependencies = [
 [[package]]
 name = "amaru-contracts"
 version = "0.0.0"
-source = "git+https://github.com/amaru-oss/amaru?tag=contracts-v1.0.0-rc.3#0337978f3d1004a03d194dbf60a312fd2cb985a7"
+source = "git+https://github.com/amaru-oss/amaru?tag=contracts-v1.0.0-rc.4#4184f763541ee920e7354fe3484a1b2d1c795022"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

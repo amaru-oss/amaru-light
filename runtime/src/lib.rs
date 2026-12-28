@@ -1,6 +1,6 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-//! Amaru Runtime, the successor of the Amaru Light daemon. It starts, reports
-//! its health and stops; it does no work yet.
+//! Amaru Runtime, the successor of the Amaru Light daemon. It keeps secrets,
+//! projects and the policy for its operator; it does no work yet.
 //!
 //! Dependencies point inward, and `tests/boundary.rs` checks the first rule:
 //!

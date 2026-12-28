@@ -5,9 +5,8 @@
 # R1, setup and diagnostics: #528
 getRuntimeInfo getDiagnostics getSetup completeSetup
 
-# R1, projects and policy: #525
-getPolicy updatePolicy
-listProjects createProject getProject updateProject deleteProject checkProjectAccess
+# R1, what a project can reach: #525
+checkProjectAccess
 
 # R1, workflows: #526
 getWorkflowMappings setWorkflowMappings

@@ -10,10 +10,12 @@ mod auth;
 mod changes;
 mod gate;
 mod operations;
+mod projects;
 mod request;
 mod secrets;
+mod settings;
 
-use crate::domain::{Health, KeepsSecrets, Operators};
+use crate::domain::{Health, KeepsSecrets, Operators, Projects};
 use amaru_contracts::Schemas;
 use axum::{
     Router,
@@ -29,6 +31,7 @@ pub use answer::{Failure, stored};
 pub use auth::Tries;
 pub use changes::Changes;
 pub use request::{Body, Id, Page, Revision};
+pub use settings::Resolved;
 
 /// Asks for the health of this moment.
 pub type HealthSource = Arc<dyn Fn() -> Health + Send + Sync>;
@@ -43,6 +46,7 @@ pub struct Api {
     pub report: Reporter,
     pub operators: Arc<dyn Operators>,
     pub secrets: Arc<dyn KeepsSecrets>,
+    pub projects: Arc<dyn Projects>,
     /// The names that Runtime is reached by, besides `localhost` and addresses.
     pub names: Vec<String>,
     pub tries: Tries,

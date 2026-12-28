@@ -82,6 +82,7 @@ fn refused(refusal: Refusal) -> Response {
             "this idempotencyKey was used for another request",
             json!({}),
         ),
+        Refusal::Exists(what) => error(ErrorCode::Conflict, what, json!({})),
         Refusal::Changed { current } => error(
             ErrorCode::Conflict,
             "someone changed this since you read it: read it again",

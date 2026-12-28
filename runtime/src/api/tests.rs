@@ -1,5 +1,6 @@
 //! The router against the contract, and what every operation gets for free.
 
+mod projects;
 mod secrets;
 mod sign_in;
 
@@ -56,7 +57,7 @@ fn operations(contract: &Value) -> Vec<(Method, String, Value)> {
 type Reports = Arc<Mutex<Vec<String>>>;
 
 /// An API with its reports.
-fn api(access: &Access, secrets: Secrets) -> (Arc<Api>, Reports) {
+fn api(access: &Access, database: &Database, secrets: Secrets) -> (Arc<Api>, Reports) {
     let reports = Reports::default();
     let seen = Arc::clone(&reports);
     let api = Api {
@@ -71,6 +72,7 @@ fn api(access: &Access, secrets: Secrets) -> (Arc<Api>, Reports) {
         }),
         operators: Arc::new(access.clone()),
         secrets: Arc::new(secrets),
+        projects: Arc::new(database.clone()),
         names: vec!["amaru.example.org".into()],
         tries: Tries::default(),
         changes: Changes::default(),
@@ -421,7 +423,7 @@ impl Fixture {
         let access = Access::new(database.clone(), code.clone());
         let key = folder.path().join("secret.key");
         let secrets = Secrets::open(&database, &key).await.unwrap();
-        let (api, reports) = api(&access, secrets);
+        let (api, reports) = api(&access, &database, secrets);
         let changes = api.changes.clone();
         let bare = serve(api, operations(&database));
         let operator = As::operator(&access, &code).await;

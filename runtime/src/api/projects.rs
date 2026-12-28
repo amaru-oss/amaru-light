@@ -1,0 +1,131 @@
+//! Projects and the policy. Both are stored as the operator gave them, so that
+//! a default can still change under a value that nobody chose. A project is
+//! answered like that too. The policy is answered with its defaults filled in,
+//! so sending that answer back makes every default a chosen value.
+
+use super::{
+    Api, Body, Failure, Id, Page, Revision,
+    auth::time,
+    settings::{POLICY, Resolved, check_policy, check_project},
+    stored,
+};
+use crate::domain::{Policy, Project, Refusal};
+use amaru_contracts::types::{
+    RuntimeCreateProject, RuntimePolicy, RuntimeProject, RuntimeProjectList, RuntimeProjectSource,
+    RuntimeUpdatePolicy, RuntimeUpdateProject,
+};
+use axum::{Json, extract::State, http::StatusCode, response::Response};
+use serde::Serialize;
+use serde_json::json;
+use std::sync::Arc;
+
+fn broken(error: serde_json::Error) -> Refusal {
+    Refusal::Failed(Box::new(error))
+}
+
+fn text(value: &impl Serialize) -> Result<String, Refusal> {
+    serde_json::to_string(value).map_err(broken)
+}
+
+fn shown(project: Project) -> Result<RuntimeProject, Refusal> {
+    Ok(RuntimeProject {
+        settings: serde_json::from_str(&project.settings).map_err(broken)?,
+        id: project.id,
+        repository: project.repository,
+        revision: project.revision,
+        created_at: time(project.created_at),
+        updated_at: time(project.updated_at),
+        // No file declares a project, and there is no account to sign in yet.
+        source: RuntimeProjectSource::Stored,
+        sign_in_needed: Vec::new(),
+        access: None,
+    })
+}
+
+pub async fn list(
+    State(api): State<Arc<Api>>,
+    page: Page,
+) -> Result<Json<RuntimeProjectList>, Failure> {
+    let found = api.projects.list(page.after.as_deref(), page.look_up());
+    let (projects, next_cursor) = page.cut(found.await?, |project| &project.id);
+    let items: Result<Vec<_>, _> = projects.into_iter().map(shown).collect();
+    Ok(Json(RuntimeProjectList {
+        items: items?,
+        next_cursor,
+    }))
+}
+
+pub async fn get(State(api): State<Arc<Api>>, Id(id): Id) -> Result<Json<RuntimeProject>, Failure> {
+    Ok(Json(shown(api.projects.get(&id).await?)?))
+}
+
+pub async fn create(
+    State(api): State<Arc<Api>>,
+    body: Body<RuntimeCreateProject>,
+) -> Result<Response, Failure> {
+    let command = body.command("createProject")?;
+    let new = body.value;
+    check_project(&api, &new.repository, &new.settings)?;
+    let settings = text(&new.settings)?;
+    let answer = |project| text(&shown(project)?);
+    let created = api
+        .projects
+        .create(command, &new.repository, &settings, &answer);
+    Ok(stored(StatusCode::CREATED, created.await?))
+}
+
+pub async fn update(
+    State(api): State<Arc<Api>>,
+    Id(id): Id,
+    body: Body<RuntimeUpdateProject>,
+) -> Result<Json<RuntimeProject>, Failure> {
+    let RuntimeUpdateProject {
+        expected_revision,
+        settings,
+    } = body.value;
+    // A project keeps its repository.
+    let repository = api.projects.get(&id).await?.repository;
+    check_project(&api, &repository, &settings)?;
+    let settings = text(&settings)?;
+    let project = api.projects.update(&id, expected_revision, &settings);
+    Ok(Json(shown(project.await?)?))
+}
+
+pub async fn delete(
+    State(api): State<Arc<Api>>,
+    Id(id): Id,
+    Revision(expected): Revision,
+) -> Result<StatusCode, Failure> {
+    api.projects.delete(&id, expected).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn effective(api: &Api, policy: &Policy) -> Result<Json<RuntimePolicy>, Refusal> {
+    let given: serde_json::Value = serde_json::from_str(&policy.values).map_err(broken)?;
+    let given = json!({ "expectedRevision": policy.revision, "policy": given });
+    let mut all = Resolved::new(&api.schemas, POLICY, &given)?.values;
+    Ok(Json(RuntimePolicy {
+        revision: policy.revision,
+        effective: serde_json::from_value(all["policy"].take()).map_err(broken)?,
+        // No file declares the policy.
+        read_only_keys: Vec::new(),
+    }))
+}
+
+pub async fn get_policy(State(api): State<Arc<Api>>) -> Result<Json<RuntimePolicy>, Failure> {
+    Ok(effective(&api, &api.projects.policy().await?)?)
+}
+
+pub async fn update_policy(
+    State(api): State<Arc<Api>>,
+    body: Body<RuntimeUpdatePolicy>,
+) -> Result<Json<RuntimePolicy>, Failure> {
+    let RuntimeUpdatePolicy {
+        expected_revision,
+        policy,
+    } = body.value;
+    check_policy(&serde_json::to_value(&policy).map_err(broken)?)?;
+    let values = text(&policy)?;
+    let set = api.projects.set_policy(expected_revision, &values).await?;
+    Ok(effective(&api, &set)?)
+}
