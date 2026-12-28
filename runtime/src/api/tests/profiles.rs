@@ -185,6 +185,9 @@ async fn a_model_is_no_other_argument() {
     let fixture = Fixture::new();
     let router = fixture.real().await.router;
     let mut new = Named::new(&router).await.whole();
+    new["model"] = json!("qwen2.5-coder@q4_k_m");
+    done(&router, "createProfile", post(PROFILES, &new)).await;
+    new["idempotencyKey"] = json!("other");
     for model in [" ", "--dangerous", " -c", "a b", "a;b", "a\nb"] {
         new["model"] = json!(model);
         let found = problems(&router, "createProfile", post(PROFILES, &new)).await;
@@ -228,6 +231,13 @@ async fn a_driver_with_a_profile_stays() {
     done(&router, "deleteAccount", delete_at(&account, 1)).await;
     let driver = format!("{DRIVERS}/{}", named.driver);
     let why = conflict(&router, "deleteAgentDriver", delete_at(&driver, 1)).await;
+    assert!(why.contains("a profile"), "{why}");
+    // Its model is one of the CLI that the driver is for.
+    let other = put(
+        &driver,
+        &json!({ "expectedRevision": 1, "driver": "opencode" }),
+    );
+    let why = conflict(&router, "updateAgentDriver", other).await;
     assert!(why.contains("a profile"), "{why}");
     let path = format!("{PROFILES}/{}", id_of(&made));
     done(&router, "deleteProfile", delete_at(&path, 1)).await;

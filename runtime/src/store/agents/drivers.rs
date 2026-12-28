@@ -17,6 +17,7 @@ const TAKEN: &str = "another agent driver has this name";
 pub(super) const HAS_ACCOUNTS: &str = "this agent driver has accounts: delete them first";
 pub(super) const IN_USE: &str = "a profile runs on this agent driver: give it another one first";
 const ACCOUNTS: &str = "SELECT count(*) FROM accounts WHERE driver_id = $1";
+const PROFILES: &str = "SELECT count(*) FROM profiles WHERE driver_id = $1";
 
 type Row = (
     String,
@@ -148,6 +149,8 @@ impl AgentDrivers for Database {
             if driver.kind != settings.kind {
                 // They are signed in to the CLI that it was.
                 unused(&mut change, id, ACCOUNTS, HAS_ACCOUNTS).await?;
+                // Their model is one of that CLI.
+                unused(&mut change, id, PROFILES, IN_USE).await?;
             }
             settings.kind.clone_into(&mut driver.kind);
             settings.json.clone_into(&mut driver.settings);
@@ -164,7 +167,6 @@ impl AgentDrivers for Database {
     }
 
     fn delete<'a>(&'a self, id: &'a str, expected: i64) -> Answer<'a, ()> {
-        const PROFILES: &str = "SELECT count(*) FROM profiles WHERE driver_id = $1";
         const DELETE: &str = "DELETE FROM agent_drivers WHERE id = $1";
         Box::pin(async move {
             let mut change = self.change().await?;

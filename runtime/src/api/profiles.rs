@@ -27,12 +27,16 @@ fn shown(profile: &Profile) -> Result<RuntimeProfile, Refusal> {
     typed(shown.into())
 }
 
-/// A model, as an agent CLI takes it in its arguments: nothing that looks like
-/// another one of them.
+/// Whether an agent CLI takes this as a model in its arguments: nothing that
+/// looks like another one of them.
+pub(super) fn is_model(model: &str) -> bool {
+    let is_fine = |c: char| c.is_ascii_alphanumeric() || "._:/-[]@+".contains(c);
+    !model.is_empty() && !model.starts_with('-') && model.chars().all(is_fine)
+}
+
 fn model(given: &str) -> Result<&str, Failure> {
     let model = given.trim();
-    let is_fine = |c: char| c.is_ascii_alphanumeric() || "._:/-[]".contains(c);
-    if model.is_empty() || model.starts_with('-') || !model.chars().all(is_fine) {
+    if !is_model(model) {
         let why = "a model is a name that the agent CLI takes, such as sonnet";
         return Err(invalid(why, "pattern@/model"));
     }

@@ -52,7 +52,7 @@ fn whole() -> Value {
         },
         "endpoint": {
             "url": "http://llm.example.org:8000/v1",
-            "models": ["qwen/coder"],
+            "models": ["qwen/coder", "qwen2.5-coder@q4_k_m"],
             "credentialRef": "LLM_API_KEY",
             "providerName": "house"
         }
@@ -122,6 +122,7 @@ async fn an_endpoint_is_one_that_can_work() {
             json!(["m", "a b"]),
             "pattern@/endpoint/models/1",
         ),
+        ("opencode", json!(["-m"]), "pattern@/endpoint/models/0"),
     ] {
         let found = endpoint_problem(kind, fine, models).await;
         assert_eq!(found, json!([problem]), "{kind}");
