@@ -2,6 +2,7 @@
 
 mod accounts;
 mod agents;
+mod diagnostics;
 mod installs;
 mod named_profiles;
 mod profiles;
@@ -14,7 +15,7 @@ mod workflows;
 use super::*;
 use crate::{
     adapters::programs::{FindSecret, Folders, Programs, has_command},
-    domain::{Phase, Refusal, same_revision},
+    domain::{Answer, Diagnosis, Phase, Refusal, Status, same_revision},
     graph,
     store::{Access, Begun, Database, Secrets, SignInCode, StateFolder},
 };
@@ -77,6 +78,24 @@ fn programs(folder: &StateFolder, database: &Database, secrets: &Secrets) -> Pro
     Programs::new(Arc::new(database.clone()), accounts, find, Arc::new(report))
 }
 
+/// A machine where nothing is wrong.
+struct Fine;
+
+impl Machine for Fine {
+    fn look(&self) -> Answer<'_, Vec<Diagnosis>> {
+        let fine = Diagnosis::new("engine", "Container engine", Status::Ok, "podman 5");
+        Box::pin(async move { Ok(vec![fine]) })
+    }
+}
+
+fn health() -> Health {
+    Health {
+        phase: Phase::Ok,
+        started_at: chrono::DateTime::UNIX_EPOCH,
+        uptime: Duration::from_secs(5),
+    }
+}
+
 /// An API with its reports.
 fn api(
     access: &Access,
@@ -88,11 +107,7 @@ fn api(
     let seen = Arc::clone(&reports);
     let api = Api {
         schemas: Schemas::new().unwrap(),
-        health: Arc::new(|| Health {
-            phase: Phase::Ok,
-            started_at: chrono::DateTime::UNIX_EPOCH,
-            uptime: Duration::from_secs(5),
-        }),
+        health: Arc::new(health),
         report: Arc::new(move |operation, error| {
             seen.lock().unwrap().push(format!("{operation}: {error}"));
         }),
@@ -109,6 +124,7 @@ fn api(
         has_command: Arc::new(|command, path| {
             path.map_or(command == "claude", |path| has_command(command, Some(path)))
         }),
+        machine: Arc::new(Fine),
         names: vec!["amaru.example.org".into()],
         tries: Tries::default(),
         changes: Changes::default(),

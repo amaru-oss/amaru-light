@@ -69,7 +69,7 @@ async fn clean(State(web): State<Web>, body: Option<Json<CleanBody>>) -> ApiResu
     let (failed, deleted): (Vec<_>, Vec<_>) = all.into_iter().partition(|r| r.error.is_some());
     let freed: u64 = deleted.iter().map(|r| r.bytes).sum();
     for r in &deleted {
-        let size = cleanup::human(r.bytes);
+        let size = amaru_support::disk::human(r.bytes);
         crate::scheduler::log(&format!(
             "web: removed the worktree {} ({size})",
             r.path.display()

@@ -154,6 +154,13 @@ pub trait Operations: Send + Sync {
     /// Give a line to the program of an operation. It is not stored. Refused
     /// when the program takes none.
     fn input<'a>(&'a self, id: &'a str, line: &'a str) -> Answer<'a, ()>;
+    /// Whether the agent CLI says that someone is signed in. `program` has the
+    /// question as its line.
+    fn is_signed_in<'a>(
+        &'a self,
+        program: Program,
+        signed_out: Option<&'static str>,
+    ) -> Answer<'a, bool>;
     /// Say that an account is about to be deleted. If Runtime ends before
     /// `forget`, the next start does that.
     fn mark<'a>(&'a self, account: &'a str) -> Answer<'a, ()>;

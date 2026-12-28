@@ -53,7 +53,11 @@ impl Folders {
     /// Delete the folder of `account`, and then its mark.
     pub async fn forget(&self, account: &str) -> Result<()> {
         let folder = self.0.join(account);
-        gone(&folder, fs::remove_dir_all(&folder).await)?;
+        if let Err(why) = gone(&folder, fs::remove_dir_all(&folder).await) {
+            // A refused request to delete the same account can have taken it.
+            self.mark(account).await?;
+            return Err(why);
+        }
         self.unmark(account).await
     }
 

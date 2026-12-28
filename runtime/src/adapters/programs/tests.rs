@@ -227,3 +227,13 @@ async fn the_stop_ends_what_runs_and_stores_it() {
     );
     assert_eq!(end.output, "begun\n");
 }
+
+/// A refused request to delete the same account can take the mark away before.
+#[tokio::test]
+async fn a_folder_that_stays_has_a_mark() {
+    let home = tempfile::tempdir().unwrap();
+    let folders = Folders::new(home.path().to_owned());
+    std::fs::write(home.path().join("a"), "not deleted like a folder").unwrap();
+    folders.forget("a").await.unwrap_err();
+    assert!(home.path().join("a.deleted").exists());
+}

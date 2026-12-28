@@ -79,6 +79,15 @@ pub struct Programs {
     running: Arc<Mutex<Running>>,
 }
 
+/// The variables of a program.
+struct Surroundings {
+    variables: BTreeMap<String, String>,
+    /// Those of Runtime that it does not get.
+    without: Vec<&'static str>,
+    /// The values in `variables` that are secret.
+    secrets: Vec<SecretValue>,
+}
+
 /// Tells `ended` about the end of a program.
 fn tell(ended: &Arc<Notify>) -> Tell {
     let ended = Arc::clone(ended);
@@ -134,7 +143,7 @@ impl Programs {
         }
     }
 
-    async fn launch(&self, program: &Program, ended: &Arc<Notify>) -> Result<Arc<Terminal>> {
+    async fn surroundings(&self, program: &Program) -> Result<Surroundings> {
         let (mut variables, secrets) = self.variables(&program.variables).await?;
         let mut without = OWN.to_vec();
         if let Some(folder) = &program.folder {
@@ -142,6 +151,19 @@ impl Programs {
             variables.insert(folder.variable.clone(), path);
             without.extend(folder.without);
         }
+        Ok(Surroundings {
+            variables,
+            without,
+            secrets,
+        })
+    }
+
+    async fn launch(&self, program: &Program, ended: &Arc<Notify>) -> Result<Arc<Terminal>> {
+        let Surroundings {
+            variables,
+            without,
+            secrets,
+        } = self.surroundings(program).await?;
         let (command, arguments) = program.line.split_first().context("there is no command")?;
         let mut command = terminal::program(command, arguments, &variables);
         command.stdin(match program.input {
@@ -280,7 +302,7 @@ pub fn has_command(command: &str, path: Option<&str>) -> bool {
     find_command(command, path).is_some()
 }
 
-fn find_command(command: &str, path: Option<&str>) -> Option<PathBuf> {
+pub fn find_command(command: &str, path: Option<&str>) -> Option<PathBuf> {
     let path = path.map(OsString::from).or_else(|| env::var_os("PATH"));
     process::find(command, path.as_deref())
 }
@@ -351,6 +373,20 @@ impl Operations for Programs {
             };
             // It ended, or closed its input.
             given.map_err(|_| Refusal::Conflict(NO_INPUT))
+        })
+    }
+
+    fn is_signed_in<'a>(
+        &'a self,
+        program: Program,
+        signed_out: Option<&'static str>,
+    ) -> Answer<'a, bool> {
+        Box::pin(async move {
+            let around = self.surroundings(&program).await.map_err(broken)?;
+            let without = around.without.into_iter().map(ToOwned::to_owned).collect();
+            let around = (around.variables, without);
+            let found = proof::is_signed_in(program.line, signed_out, around).await;
+            found.map_err(broken)
         })
     }
 

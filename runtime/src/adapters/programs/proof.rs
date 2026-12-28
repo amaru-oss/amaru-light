@@ -69,7 +69,7 @@ fn left(command: &str, variables: &BTreeMap<String, String>) -> String {
 }
 
 /// Ask the agent CLI.
-async fn is_signed_in(
+pub async fn is_signed_in(
     line: Vec<String>,
     signed_out: Option<&str>,
     (env, without): (BTreeMap<String, String>, Vec<String>),

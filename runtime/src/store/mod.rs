@@ -16,7 +16,7 @@ mod secrets;
 mod workflows;
 
 pub use commands::{Begun, Change, Work};
-pub use database::Database;
+pub use database::{Database, Looked};
 pub use error::StoreError;
 pub use folder::StateFolder;
 pub use operators::{Access, SignInCode};

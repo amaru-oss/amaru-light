@@ -2,5 +2,6 @@
 //! the system's signals. Forges, trackers and the container engine come here too.
 
 pub mod log;
+pub mod machine;
 pub mod programs;
 pub mod signals;

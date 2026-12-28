@@ -61,11 +61,15 @@ pub(super) fn variables(
     all.collect()
 }
 
+/// Whether the command of the CLI is there to start.
+pub(super) fn installed(api: &Api, cli: &'static Cli, settings: &Map<String, Value>) -> bool {
+    let path = settings.get("environment").map(|all| &all["PATH"]["value"]);
+    (api.has_command)(command_of(settings, cli), path.and_then(Value::as_str))
+}
+
 fn shown(api: &Api, driver: &AgentDriver) -> Result<RuntimeAgentDriver, Refusal> {
     let mut shown: Map<String, Value> = serde_json::from_str(&driver.settings).map_err(broken)?;
-    let command = command_of(&shown, cli(&driver.kind)?);
-    let path = shown.get("environment").map(|all| &all["PATH"]["value"]);
-    let installed = (api.has_command)(command, path.and_then(Value::as_str));
+    let installed = installed(api, cli(&driver.kind)?, &shown);
     shown.extend([
         ("id".to_owned(), json!(driver.id)),
         ("name".to_owned(), json!(driver.name)),
@@ -81,7 +85,7 @@ fn shown(api: &Api, driver: &AgentDriver) -> Result<RuntimeAgentDriver, Refusal>
 }
 
 /// Whether a variable with this name is for a credential.
-fn is_credential(name: &str) -> bool {
+pub(super) fn is_credential(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     CREDENTIALS.iter().any(|end| name.ends_with(end))
 }

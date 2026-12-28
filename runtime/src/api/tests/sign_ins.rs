@@ -278,6 +278,11 @@ async fn input_is_only_for_a_program_that_takes_it() {
     assert_eq!(found, json!(["pattern@/text"]));
     let busy = conflict(router, "deleteAccount", delete_at(account, 1)).await;
     assert!(busy.starts_with("an operation runs"), "{busy}");
+    let mark = auth(&fixture, account)
+        .parent()
+        .unwrap()
+        .with_extension("deleted");
+    assert!(!mark.exists());
     done(router, "sendOperationInput", input(operation, "good-code")).await;
     ended(router, operation).await;
     let late = conflict(router, "sendOperationInput", input(operation, "x")).await;

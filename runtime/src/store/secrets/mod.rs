@@ -27,11 +27,32 @@ impl Secrets {
     /// the file is made. When secrets are there and their key is not, this
     /// fails and changes nothing.
     pub async fn open(database: &Database, file: &Path) -> Result<Self> {
+        let (secrets, keys) = Self::with_keys(database, file, KeyFile::create).await?;
+        if keys.len() > 1 {
+            secrets.finish_change(&keys).await?;
+        }
+        Ok(secrets)
+    }
+
+    /// Like `open`, and change nothing: without a key file and without secrets,
+    /// they get a key that is not kept.
+    pub async fn look(database: &Database, file: &Path) -> Result<Self> {
+        let (secrets, _) = Self::with_keys(database, file, |_| Key::random()).await?;
+        Ok(secrets)
+    }
+
+    /// The secrets, and every key in the file. Without a file, `make` gives the
+    /// key.
+    async fn with_keys(
+        database: &Database,
+        file: &Path,
+        make: fn(&KeyFile) -> Result<Key>,
+    ) -> Result<(Self, Vec<Key>)> {
         let file = KeyFile::new(file);
         let used = keys_used(database).await?;
         let keys = match file.read()? {
             Some(keys) => keys,
-            None if used.is_empty() => vec![file.create()?],
+            None if used.is_empty() => vec![make(&file)?],
             None => {
                 return Err(lost(
                     &file,
@@ -51,10 +72,7 @@ impl Secrets {
             file,
             key,
         };
-        if keys.len() > 1 {
-            secrets.finish_change(&keys).await?;
-        }
-        Ok(secrets)
+        Ok((secrets, keys))
     }
 
     pub async fn set(&self, name: &SecretName, value: &SecretValue) -> Result<SecretInfo> {

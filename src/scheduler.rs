@@ -290,7 +290,7 @@ impl Scheduler {
                 Some(e) => log(&format!("cannot remove the worktree {path}: {e}")),
                 None => log(&format!(
                     "removed the worktree {path} ({})",
-                    crate::cleanup::human(gone.bytes)
+                    amaru_support::disk::human(gone.bytes)
                 )),
             }
         }

@@ -241,40 +241,9 @@ async fn walk<T: Send + 'static>(
 }
 
 /// The size and free space, in bytes, of the file system that holds the
-/// worktrees, as `df` reports them; `None` when `df` cannot tell.
+/// worktrees; `None` when `df` cannot tell.
 pub async fn disk(svc: &Services) -> Option<(u64, u64)> {
-    let mut dir = svc.workspace.root().to_path_buf();
-    while !dir.is_dir() {
-        dir = dir.parent()?.to_path_buf();
-    }
-    let timeout = std::time::Duration::from_secs(10);
-    // Run in the directory itself: a relative state_dir is relative to the
-    // daemon, not to `dir`.
-    let out = crate::process::capture("df", &["-Pk", "."], &dir, timeout)
-        .await
-        .ok()?;
-    // Filesystem 1024-blocks Used Available Capacity Mounted-on
-    let fields: Vec<&str> = out.lines().nth(1)?.split_whitespace().collect();
-    let size: u64 = fields.get(1)?.parse().ok()?;
-    let free: u64 = fields.get(3)?.parse().ok()?;
-    Some((size * 1024, free * 1024))
-}
-
-/// Bytes as a short human-readable size.
-pub fn human(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    #[allow(clippy::cast_precision_loss)]
-    let mut size = bytes as f64;
-    let mut unit = 0;
-    while size >= 1024.0 && unit + 1 < UNITS.len() {
-        size /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{size:.1} {}", UNITS[unit])
-    }
+    amaru_support::disk::space(svc.workspace.root()).await
 }
 
 #[cfg(test)]
@@ -359,13 +328,6 @@ mod tests {
         let stored = fake.svc.store.get(blocked.id).unwrap().unwrap();
         assert_eq!(stored.worktree, None);
         assert_eq!(stored.state, State::Blocked);
-    }
-
-    #[test]
-    fn prints_sizes() {
-        assert_eq!(human(512), "512 B");
-        assert_eq!(human(1536), "1.5 KB");
-        assert_eq!(human(3 * 1024 * 1024 * 1024), "3.0 GB");
     }
 
     /// Walks that block until the gate opens, counting how many run at once.

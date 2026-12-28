@@ -9,6 +9,7 @@ mod accounts;
 mod answer;
 mod auth;
 mod changes;
+mod diagnostics;
 mod drivers;
 mod gate;
 mod operations;
@@ -23,8 +24,8 @@ mod settings;
 mod workflows;
 
 use crate::domain::{
-    Accounts, AgentDrivers, Health, KeepsSecrets, Operations, Operators, Profiles, Projects,
-    Resources, Roles, Workflows,
+    Accounts, AgentDrivers, Health, KeepsSecrets, Machine, Operations, Operators, Profiles,
+    Projects, Resources, Roles, Workflows,
 };
 use amaru_contracts::Schemas;
 use axum::{
@@ -40,6 +41,7 @@ use std::sync::Arc;
 pub use answer::{Failure, stored};
 pub use auth::Tries;
 pub use changes::Changes;
+pub use diagnostics::look;
 pub use request::{Body, Id, Page, Revision};
 pub use settings::Resolved;
 
@@ -68,6 +70,7 @@ pub struct Api {
     pub profiles: Arc<dyn Profiles>,
     pub operations: Arc<dyn Operations>,
     pub has_command: HasCommand,
+    pub machine: Arc<dyn Machine>,
     /// The names that Runtime is reached by, besides `localhost` and addresses.
     pub names: Vec<String>,
     pub tries: Tries,

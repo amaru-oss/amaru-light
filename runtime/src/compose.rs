@@ -3,6 +3,7 @@
 use crate::{
     adapters::{
         log::{self, Level},
+        machine::ThisMachine,
         programs::{FindSecret, Folders, Programs, cut_off, has_command},
         signals::StopSignals,
     },
@@ -66,7 +67,7 @@ async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<(Datab
     if left > 0 {
         log::write(Level::Info, "operations_cut_off", &[("count", left.into())]);
     }
-    let marked = folders_of(folder).forget_marked(&database).await?;
+    let marked = folders_of(settings).forget_marked(&database).await?;
     for problem in marked {
         // The next start tries again.
         log_failure("deleteAccount", &problem);
@@ -75,8 +76,8 @@ async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<(Datab
 }
 
 /// Where the agent CLIs keep the sign-ins of the accounts.
-fn folders_of(folder: &StateFolder) -> Folders {
-    Folders::new(folder.path().join("accounts"))
+fn folders_of(settings: &Settings) -> Folders {
+    Folders::new(settings.state_dir.join("accounts"))
 }
 
 fn cause(refusal: Refusal) -> anyhow::Error {
@@ -130,13 +131,12 @@ async fn open(settings: &Settings, folder: &StateFolder) -> Result<Database> {
 
 fn api_of(
     settings: &Settings,
-    folder: &StateFolder,
     database: &Database,
     secrets: Secrets,
     phase: watch::Receiver<Phase>,
 ) -> Result<(Api, Programs)> {
-    let code = SignInCode::new(folder.path());
-    let programs = programs_of(folder, database, secrets.clone());
+    let code = SignInCode::new(&settings.state_dir);
+    let programs = programs_of(settings, database, secrets.clone());
     let api = Api {
         operations: Arc::new(programs.clone()),
         schemas: Schemas::new()?,
@@ -152,6 +152,7 @@ fn api_of(
         accounts: Arc::new(database.clone()),
         profiles: Arc::new(database.clone()),
         has_command: Arc::new(has_command),
+        machine: Arc::new(machine_of(settings)),
         names: settings.names.clone(),
         tries: Tries::default(),
         changes: Changes::default(),
@@ -159,8 +160,16 @@ fn api_of(
     Ok((api, programs))
 }
 
+fn machine_of(settings: &Settings) -> ThisMachine {
+    ThisMachine {
+        state_dir: settings.state_dir.clone(),
+        engine: settings.engine,
+        path: None,
+    }
+}
+
 /// Runs the programs of operations, with the secrets that they need.
-fn programs_of(folder: &StateFolder, database: &Database, secrets: Secrets) -> Programs {
+fn programs_of(settings: &Settings, database: &Database, secrets: Secrets) -> Programs {
     let secrets = Arc::new(secrets);
     let find: FindSecret = Arc::new(move |name| {
         let secrets = Arc::clone(&secrets);
@@ -170,7 +179,7 @@ fn programs_of(folder: &StateFolder, database: &Database, secrets: Secrets) -> P
         })
     });
     let records = Arc::new(database.clone());
-    Programs::new(records, folders_of(folder), find, Arc::new(log_failure))
+    Programs::new(records, folders_of(settings), find, Arc::new(log_failure))
 }
 
 /// Show a code in the log until someone signed in for the first time.
@@ -197,7 +206,7 @@ async fn serve_until_stopped(
     let phase = watch::Sender::new(Phase::Starting);
     let mut tasks = Tasks::default();
     // Before it says that it started, as it cannot answer without them.
-    let (api, programs) = api_of(settings, folder, database, secrets, phase.subscribe())?;
+    let (api, programs) = api_of(settings, database, secrets, phase.subscribe())?;
     let listener = TcpListener::bind(settings.listen)
         .await
         .with_context(|| format!("cannot listen on {}", settings.listen))?;
@@ -271,5 +280,8 @@ async fn stopping(mut phase: watch::Receiver<Phase>) {
     let _ = phase.wait_for(|now| *now == Phase::Stopping).await;
 }
 
+mod doctor;
 #[cfg(test)]
 mod tests;
+
+pub use doctor::doctor;
