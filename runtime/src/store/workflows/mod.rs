@@ -9,7 +9,8 @@ mod mappings;
 mod tests;
 
 use super::{
-    Begun, Change, Database, StoreError, commands::in_change, database::with_pool, failed, random,
+    Begun, Change, Database, StoreError, commands::in_change, database::with_pool, failed,
+    projects, random,
 };
 use crate::domain::{
     Answer, BuiltIn, Check, Command, Edit, Mappings, Named, NewWorkflow, Published, Refusal,
@@ -210,15 +211,6 @@ async fn add_version(
     Ok(())
 }
 
-async fn project_exists(change: &mut Change, id: &str) -> Result<bool, StoreError> {
-    // The lock keeps it from being deleted meanwhile.
-    const LOCK: &str = "UPDATE projects SET revision = revision WHERE id = $1";
-    let found = in_change!(change, connection => {
-        sqlx::query(LOCK).bind(id).execute(connection).await?.rows_affected()
-    });
-    Ok(found > 0)
-}
-
 /// The graph that a copy of `workflow` starts with: the one being edited, or the
 /// newest.
 async fn graph_of(change: &mut Change, workflow: &Workflow) -> Result<String, Refusal> {
@@ -230,7 +222,7 @@ async fn graph_of(change: &mut Change, workflow: &Workflow) -> Result<String, Re
 
 async fn make(change: &mut Change, new: NewWorkflow<'_>) -> Result<Workflow, Refusal> {
     if let Some(project) = new.project
-        && !project_exists(change, project).await?
+        && projects::lock(change, project).await?.is_none()
     {
         return Err(Refusal::Unfit(Named::Project, "there is no such project"));
     }
