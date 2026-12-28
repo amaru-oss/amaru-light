@@ -3,6 +3,7 @@
 
 import { expect, test, type Page } from '@playwright/test'
 import { ANSWERS } from './fixtures'
+import type { WanakuInventory } from '@/lib/api/types'
 import { mockApi } from './mock-api'
 
 /** Answer changes under /api/wanaku, and collect them as `METHOD path body`. */
@@ -107,6 +108,21 @@ test('edits and deletes only a forward made by hand', async ({ page }) => {
       'PUT /api/wanaku/forwards/widgets-docs {"address":"http://new.example.test/mcp","namespace":"amaru"}',
       'DELETE /api/wanaku/forwards/widgets-docs {}',
     ])
+})
+
+test('edits a forward made outside Amaru, whatever its name', async ({ page }) => {
+  const all = ANSWERS['/api/wanaku'] as WanakuInventory
+  const [first] = all.forwards.filter((f) => !f.managed)
+  const forwards = [{ ...first, name: 'team:docs' }]
+  await page.route('**/api/wanaku', (route) => route.fulfill({ json: { ...all, forwards } }))
+  const changes = await takeChanges(page, 200, { name: 'team:docs', available: true })
+  await page.goto('/#/mcp/forwards')
+  await page.getByRole('button', { name: 'Actions of team:docs' }).click()
+  await page.getByRole('menuitem', { name: 'Edit' }).click()
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  expect(changes).toHaveLength(1)
+  expect(changes[0]).toContain('PUT /api/wanaku/forwards/team%3Adocs')
 })
 
 test('without Wanaku shows the servers alone', async ({ page }) => {

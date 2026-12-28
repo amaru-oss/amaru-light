@@ -88,13 +88,23 @@ export function inputFields(entry: WanakuEntry): InputField[] {
   })
 }
 
-/** A reason the form cannot be saved yet, or null. Mirrors `ForwardSpec::clean`. */
-export function forwardProblem(spec: WanakuForwardSpec): string | null {
-  const name = spec.name.trim()
+/** Why a new forward cannot have this name, or null. Mirrors `ForwardSpec::check_name`. */
+function nameProblem(raw: string): string | null {
+  const name = raw.trim()
   if (!name) return 'Enter a name.'
   if (!/^[\w.-]*[A-Za-z0-9][\w.-]*$/.test(name)) {
     return "The name has only letters, digits, '-', '_' and '.'."
   }
+  return null
+}
+
+/**
+ * A reason the form cannot be saved yet, or null. Mirrors `ForwardSpec::clean`.
+ * Only a new forward's name is checked: one made outside Amaru may have another.
+ */
+export function forwardProblem(spec: WanakuForwardSpec, isNew: boolean): string | null {
+  const wrongName = isNew ? nameProblem(spec.name) : null
+  if (wrongName) return wrongName
   if (!/^https?:\/\/[^/]/.test(spec.address.trim())) {
     return 'The address starts with http:// or https://.'
   }

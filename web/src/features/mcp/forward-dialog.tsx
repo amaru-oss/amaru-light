@@ -44,7 +44,7 @@ export function ForwardDialog({
     namespace: forward?.namespace ?? all.namespace,
   })
   const set = (part: Partial<typeof spec>) => setSpec({ ...spec, ...part })
-  const problem = forwardProblem(spec)
+  const problem = forwardProblem(spec, !forward)
   const started = Boolean(spec.name && spec.address)
   const submit = (e: FormEvent) => {
     e.preventDefault()

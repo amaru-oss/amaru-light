@@ -106,12 +106,17 @@ describe('forwardProblem', () => {
   const spec = { name: 'docs', address: 'http://docs.test/mcp', namespace: 'amaru' }
 
   it('says what the daemon would refuse', () => {
-    expect(forwardProblem(spec)).toBeNull()
-    expect(forwardProblem({ ...spec, name: ' ' })).toContain('name')
+    expect(forwardProblem(spec, true)).toBeNull()
+    expect(forwardProblem({ ...spec, name: ' ' }, true)).toContain('name')
     for (const name of ['a b', 'a/b', '..']) {
-      expect(forwardProblem({ ...spec, name })).toContain('letters')
+      expect(forwardProblem({ ...spec, name }, true)).toContain('letters')
     }
-    expect(forwardProblem({ ...spec, address: 'docs.test' })).toContain('http')
-    expect(forwardProblem({ ...spec, address: 'http://a.test/${KEY}' })).toContain('secret')
+    expect(forwardProblem({ ...spec, address: 'docs.test' }, true)).toContain('http')
+    expect(forwardProblem({ ...spec, address: 'http://a.test/${KEY}' }, true)).toContain('secret')
+  })
+
+  it('leaves the name of a forward that exists alone', () => {
+    expect(forwardProblem({ ...spec, name: 'team:docs' }, false)).toBeNull()
+    expect(forwardProblem({ ...spec, name: 'team:docs', address: '' }, false)).toContain('http')
   })
 })
