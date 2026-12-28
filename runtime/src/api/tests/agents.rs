@@ -2,8 +2,8 @@
 
 use super::*;
 
-const RESOURCES: &str = "/v1/resources";
-const ROLES: &str = "/v1/roles";
+pub const RESOURCES: &str = "/v1/resources";
+pub const ROLES: &str = "/v1/roles";
 
 pub fn delete_at(path: &str, revision: i64) -> Request {
     let path = format!("{path}?expectedRevision={revision}");
@@ -17,7 +17,7 @@ pub async fn done(router: &Router, id: &str, request: Request) -> Value {
     answer
 }
 
-async fn resource(router: &Router, name: &str) -> String {
+pub async fn resource(router: &Router, name: &str) -> String {
     let new = json!({
         "idempotencyKey": name,
         "kind": "knowledge",

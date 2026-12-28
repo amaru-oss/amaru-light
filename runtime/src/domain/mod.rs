@@ -5,6 +5,7 @@ mod account;
 mod agent;
 mod health;
 mod operator;
+mod profile;
 mod project;
 mod request;
 mod secret;
@@ -20,6 +21,7 @@ pub use agent::{
 };
 pub use health::{Health, Phase};
 pub use operator::{Answer, Caller, New, Operators, Record, Session, Token};
+pub use profile::{Choice, Profile, ProfileText, Profiles};
 pub use project::{Policy, Project, Projects};
 pub use request::{Command, Named, Refusal, Render, same_revision};
 pub use secret::{KeepsSecrets, SecretInfo, SecretName, SecretValue};

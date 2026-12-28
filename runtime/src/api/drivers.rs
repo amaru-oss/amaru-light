@@ -7,6 +7,7 @@ use super::{
     Api, Body, Failure, Id, Page, Revision,
     answer::{broken, text, typed},
     auth::time,
+    profiles::is_model,
     request::invalid,
     stored,
 };
@@ -72,12 +73,9 @@ fn check_models(models: &Value) -> Result<(), Failure> {
             "minItems@/endpoint/models",
         ));
     }
-    let bad = |model: &Value| {
-        let model = model.as_str().unwrap_or_default();
-        model.contains(|c: char| c == '#' || c.is_whitespace())
-    };
+    let bad = |model: &Value| !is_model(model.as_str().unwrap_or_default());
     if let Some(at) = models.iter().position(bad) {
-        let why = "the id of a model has no space and no #";
+        let why = "the id of a model has only letters, digits and ._:/-[]@+, and no - at its start";
         return Err(invalid(why, &format!("pattern@/endpoint/models/{at}")));
     }
     Ok(())

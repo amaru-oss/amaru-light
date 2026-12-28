@@ -97,6 +97,10 @@ fn place(named: Named) -> String {
         Named::Source => "/source".to_owned(),
         Named::Resource(at) => format!("/resourceIds/{at}"),
         Named::Driver => "/driverId".to_owned(),
+        Named::Role => "/roleId".to_owned(),
+        Named::Account => "/accountId".to_owned(),
+        Named::Chosen(at) => format!("/resources/{at}/id"),
+        Named::ChosenFor(at) => format!("/resources/{at}/projectId"),
         Named::OnlyProject(at) => format!("/projectIds/{at}"),
         Named::Row(row) => format!("/items/{row}/workflowId"),
     }

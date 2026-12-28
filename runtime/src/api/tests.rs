@@ -2,6 +2,7 @@
 
 mod accounts;
 mod agents;
+mod profiles;
 mod projects;
 mod secrets;
 mod sign_in;
@@ -82,6 +83,7 @@ fn api(access: &Access, database: &Database, secrets: Secrets) -> (Arc<Api>, Rep
         roles: Arc::new(database.clone()),
         drivers: Arc::new(database.clone()),
         accounts: Arc::new(database.clone()),
+        profiles: Arc::new(database.clone()),
         has_command: Arc::new(|command| command == "claude"),
         names: vec!["amaru.example.org".into()],
         tries: Tries::default(),

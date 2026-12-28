@@ -12,6 +12,7 @@ mod changes;
 mod drivers;
 mod gate;
 mod operations;
+mod profiles;
 mod projects;
 mod request;
 mod resources;
@@ -21,7 +22,8 @@ mod settings;
 mod workflows;
 
 use crate::domain::{
-    Accounts, AgentDrivers, Health, KeepsSecrets, Operators, Projects, Resources, Roles, Workflows,
+    Accounts, AgentDrivers, Health, KeepsSecrets, Operators, Profiles, Projects, Resources, Roles,
+    Workflows,
 };
 use amaru_contracts::Schemas;
 use axum::{
@@ -62,6 +64,7 @@ pub struct Api {
     pub roles: Arc<dyn Roles>,
     pub drivers: Arc<dyn AgentDrivers>,
     pub accounts: Arc<dyn Accounts>,
+    pub profiles: Arc<dyn Profiles>,
     pub has_command: HasCommand,
     /// The names that Runtime is reached by, besides `localhost` and addresses.
     pub names: Vec<String>,

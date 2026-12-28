@@ -6,7 +6,9 @@ use crate::{
         Resources, check_source, same_revision,
     },
     store::{
-        Begun, Change, Database, StoreError, as_limit, commands::in_change, database::with_pool,
+        Begun, Change, Database, StoreError, as_limit,
+        commands::{in_change, unused},
+        database::with_pool,
         failed, random,
     },
 };
@@ -15,6 +17,7 @@ use ring::digest::{SHA256, digest};
 use sqlx::FromRow;
 
 pub(super) const IN_USE: &str = "a role has this resource: take it out of the role first";
+pub(super) const CHOSEN: &str = "a profile chooses this resource: change the profile first";
 
 #[derive(FromRow)]
 struct VersionRow {
@@ -256,17 +259,15 @@ impl Resources for Database {
     }
 
     fn delete<'a>(&'a self, id: &'a str, expected: i64) -> Answer<'a, ()> {
-        const USED: &str = "SELECT count(*) FROM role_resources WHERE resource_id = $1";
+        const ROLES: &str = "SELECT count(*) FROM role_resources WHERE resource_id = $1";
+        const PROFILES: &str = "SELECT count(*) FROM profile_resources WHERE resource_id = $1";
         const DELETE: &str = "DELETE FROM resources WHERE id = $1";
         Box::pin(async move {
             let mut change = self.change().await?;
             lock_at(&mut change, id, expected).await?;
+            unused(&mut change, id, ROLES, IN_USE).await?;
+            unused(&mut change, id, PROFILES, CHOSEN).await?;
             in_change!(&mut change, connection => {
-                let used = sqlx::query_scalar(USED).bind(id).fetch_one(&mut *connection).await;
-                let used: i64 = used.map_err(StoreError::from)?;
-                if used > 0 {
-                    return Err(Refusal::Conflict(IN_USE));
-                }
                 let delete = sqlx::query(DELETE).bind(id).execute(connection).await;
                 delete.map_err(StoreError::from)?;
             });

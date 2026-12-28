@@ -1,6 +1,8 @@
 //! What is served.
 
-use super::{Api, accounts, auth, drivers, projects, resources, roles, secrets, workflows};
+use super::{
+    Api, accounts, auth, drivers, profiles, projects, resources, roles, secrets, workflows,
+};
 use crate::domain::Phase;
 use amaru_contracts::types::{RuntimeHealth, RuntimeHealthStatus};
 use axum::{
@@ -87,13 +89,15 @@ fn records() -> Vec<Operation> {
     ]
 }
 
-/// What an agent is made of.
+/// What an agent is made of, and the profiles that put it together.
 fn agent_records() -> Vec<Operation> {
     const RESOURCES: &str = "/resources";
     const RESOURCE: &str = "/resources/{resourceId}";
     const VERSIONS: &str = "/resources/{resourceId}/versions";
     const ROLES: &str = "/roles";
     const ROLE: &str = "/roles/{roleId}";
+    const PROFILES: &str = "/profiles";
+    const PROFILE: &str = "/profiles/{profileId}";
     vec![
         signed_in("listResources", RESOURCES, get(resources::list)),
         signed_in("createResource", RESOURCES, post(resources::create)),
@@ -106,6 +110,11 @@ fn agent_records() -> Vec<Operation> {
         signed_in("getRole", ROLE, get(roles::get)),
         signed_in("updateRole", ROLE, put(roles::update)),
         signed_in("deleteRole", ROLE, delete(roles::delete)),
+        signed_in("listProfiles", PROFILES, get(profiles::list)),
+        signed_in("createProfile", PROFILES, post(profiles::create)),
+        signed_in("getProfile", PROFILE, get(profiles::get)),
+        signed_in("updateProfile", PROFILE, put(profiles::update)),
+        signed_in("deleteProfile", PROFILE, delete(profiles::delete)),
     ]
 }
 

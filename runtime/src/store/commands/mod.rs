@@ -31,6 +31,24 @@ macro_rules! in_change {
 
 pub(super) use in_change;
 
+/// Refuse for the reason `why` when `count` finds rows that name the record
+/// `id`, which is locked.
+pub(super) async fn unused(
+    change: &mut Change,
+    id: &str,
+    count: &'static str,
+    why: &'static str,
+) -> Result<(), Refusal> {
+    let found: i64 = in_change!(change, connection => {
+        let count = sqlx::query_scalar(count).bind(id).fetch_one(connection).await;
+        count.map_err(StoreError::from)?
+    });
+    if found > 0 {
+        return Err(Refusal::Conflict(why));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;
 

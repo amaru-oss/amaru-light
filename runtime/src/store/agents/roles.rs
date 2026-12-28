@@ -4,7 +4,9 @@ use super::resources;
 use crate::{
     domain::{Answer, Command, Named, Refusal, Render, Role, RoleText, Roles, same_revision},
     store::{
-        Begun, Change, Database, StoreError, as_limit, commands::in_change, database::with_pool,
+        Begun, Change, Database, StoreError, as_limit,
+        commands::{in_change, unused},
+        database::with_pool,
         failed, random,
     },
 };
@@ -12,6 +14,7 @@ use chrono::{DateTime, Utc};
 use std::collections::BTreeSet;
 
 pub(super) const BUILT_IN: &str = "this role comes with Amaru Runtime and stays: you can change it";
+pub(super) const IN_USE: &str = "a profile has this role: give it another one first";
 
 type Row = (String, bool, i64, String, DateTime<Utc>, DateTime<Utc>);
 
@@ -29,12 +32,19 @@ fn role((id, builtin, revision, text, created_at, updated_at): Row) -> Role {
 const GET: &str =
     "SELECT id, builtin, revision, role, created_at, updated_at FROM roles WHERE id = $1";
 
+/// Lock the row of a role until the change ends; false when there is none.
+pub(super) async fn lock(change: &mut Change, id: &str) -> Result<bool, StoreError> {
+    const LOCK: &str = "UPDATE roles SET revision = revision WHERE id = $1";
+    let found = in_change!(change, connection => {
+        sqlx::query(LOCK).bind(id).execute(connection).await?.rows_affected()
+    });
+    Ok(found > 0)
+}
+
 /// Lock a role that is at the revision `expected`, and read it.
 async fn lock_at(change: &mut Change, id: &str, expected: i64) -> Result<Role, Refusal> {
-    const LOCK: &str = "UPDATE roles SET revision = revision WHERE id = $1";
+    lock(change, id).await?;
     let row: Option<Row> = in_change!(change, connection => {
-        let locked = sqlx::query(LOCK).bind(id).execute(&mut *connection).await;
-        locked.map_err(StoreError::from)?;
         let get = sqlx::query_as(GET).bind(id).fetch_optional(connection).await;
         get.map_err(StoreError::from)?
     });
@@ -149,12 +159,14 @@ impl Roles for Database {
     }
 
     fn delete<'a>(&'a self, id: &'a str, expected: i64) -> Answer<'a, ()> {
+        const PROFILES: &str = "SELECT count(*) FROM profiles WHERE role_id = $1";
         const DELETE: &str = "DELETE FROM roles WHERE id = $1";
         Box::pin(async move {
             let mut change = self.change().await?;
             if lock_at(&mut change, id, expected).await?.builtin {
                 return Err(Refusal::Conflict(BUILT_IN));
             }
+            unused(&mut change, id, PROFILES, IN_USE).await?;
             in_change!(&mut change, connection => {
                 let delete = sqlx::query(DELETE).bind(id).execute(connection).await;
                 delete.map_err(StoreError::from)?;
