@@ -333,3 +333,15 @@ async fn a_change_is_recorded_with_its_caller() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(started.reports.lock().unwrap()[0].starts_with("authenticate: "));
 }
+
+#[tokio::test]
+async fn a_stranger_cannot_send_much() {
+    let fixture = Fixture::new();
+    let router = fixture.real().await.bare;
+    for (size, problem) in [(1024, "maxLength@/code"), (64 * 1024, "maxLength@/")] {
+        let body = json!({ "code": "k".repeat(size) });
+        let (status, answer) = send(&router, post(SESSION, &body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(answer["error"]["details"]["problems"], json!([problem]));
+    }
+}

@@ -18,6 +18,9 @@ use std::{collections::HashMap, sync::Arc};
 /// 256 Ki characters each.
 const BODY_LIMIT: usize = 4 * 1024 * 1024;
 
+/// The largest body from someone who did not sign in: a code is short.
+const OPEN_BODY_LIMIT: usize = 64 * 1024;
+
 pub(super) fn invalid(message: impl Into<String>, problem: &str) -> Failure {
     Failure::Invalid(message.into(), Problems::from([problem.to_owned()]))
 }
@@ -74,7 +77,8 @@ impl<T: Document + DeserializeOwned> FromRequest<Arc<Api>> for Body<T> {
         }
         let path = request.uri().path().to_owned();
         let caller = request.extensions().get().map(Caller::name);
-        let document = document(request).await?;
+        let limit = caller.as_ref().map_or(OPEN_BODY_LIMIT, |_| BODY_LIMIT);
+        let document = document(request, limit).await?;
         let key = document["idempotencyKey"].as_str().map(ToOwned::to_owned);
         let command = match (key, caller) {
             (Some(key), Some(by)) => Some((key, digest_of(&by, &path, &document)?)),
@@ -90,12 +94,12 @@ impl<T: Document + DeserializeOwned> FromRequest<Arc<Api>> for Body<T> {
     }
 }
 
-/// The JSON of a request.
-async fn document(request: Request) -> Result<Value, Failure> {
-    let body = to_bytes(request.into_body(), BODY_LIMIT).await;
+/// The JSON of a request that has at most `limit` bytes.
+async fn document(request: Request, limit: usize) -> Result<Value, Failure> {
+    let body = to_bytes(request.into_body(), limit).await;
     let body = body.map_err(|_| {
-        let limit = format!("the body is not whole, or has more than {BODY_LIMIT} bytes");
-        invalid(limit, "maxLength@/")
+        let message = format!("the body is not whole, or has more than {limit} bytes");
+        invalid(message, "maxLength@/")
     })?;
     let document: Value = serde_json::from_slice(&body)
         .map_err(|e| invalid(format!("the body is not JSON: {e}"), "malformed"))?;
