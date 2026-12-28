@@ -109,25 +109,24 @@ async fn document(request: Request) -> Result<Value, Failure> {
 
 /// Where a text or a name of `document` has a NUL. PostgreSQL stores none, and
 /// SQLite would.
+///
+/// The path is made only when there is one: this runs before anyone signed in,
+/// and a path for each value of a large body would take all memory. The parser
+/// limits how deep a document is.
 fn nul(document: &Value) -> Option<String> {
-    let mut left = vec![(String::new(), document)];
-    while let Some((at, value)) = left.pop() {
-        match value {
-            Value::String(text) if text.contains('\0') => return Some(at),
-            Value::Array(items) => {
-                let items = items.iter().enumerate();
-                left.extend(items.map(|(n, item)| (format!("{at}/{n}"), item)));
-            }
-            Value::Object(fields) => {
-                if fields.keys().any(|key| key.contains('\0')) {
-                    return Some(at);
-                }
-                left.extend(fields.iter().map(|(key, v)| (format!("{at}/{key}"), v)));
-            }
-            _ => {}
+    match document {
+        Value::String(text) => text.contains('\0').then(String::new),
+        Value::Array(items) => {
+            let mut items = items.iter().enumerate();
+            items.find_map(|(n, item)| nul(item).map(|at| format!("/{n}{at}")))
         }
+        Value::Object(fields) if fields.keys().any(|key| key.contains('\0')) => Some(String::new()),
+        Value::Object(fields) => {
+            let mut fields = fields.iter();
+            fields.find_map(|(key, value)| nul(value).map(|at| format!("/{key}{at}")))
+        }
+        _ => None,
     }
-    None
 }
 
 /// Of the caller and everything that they ask for. The order of the fields and the
