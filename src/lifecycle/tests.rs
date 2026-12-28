@@ -1324,6 +1324,33 @@ async fn reclaiming_a_mode_less_adopted_ticket_as_takeover_settles_it() {
     );
 }
 
+/// Going back from Amaru's own pull request to the contributor's leaves what the
+/// reviewers decided about Amaru's behind.
+#[tokio::test]
+async fn babysitting_the_original_again_forgets_the_decision_about_the_takeover() {
+    use crate::ticket::{Decided, ReviewDecision};
+    let fake = Fake::new("").await;
+    let theirs = pull_request_into(&fake, "fix", "main", "main").await;
+    let mut ticket = adopted(&fake, theirs, Takeover).await;
+    let own = ticket.pr_number;
+    assert_ne!(own, Some(theirs));
+    ticket.impl_data_mut_or_err().unwrap().adopt_mode = None;
+    ticket.state = State::Queued;
+    ticket.decision = Some(ReviewDecision {
+        verdict: Decided::Approved,
+        outdated: false,
+    });
+    fake.svc.store.save(&mut ticket).unwrap();
+    let blocked = drive(&fake, ticket).await;
+    assert_eq!(blocked.pr_number, own, "{:?}", blocked.reason);
+    assert!(blocked.decision.is_some());
+    let crate::actions::Claimed::Queued(settled) = reclaim_pr_100(&fake, Babysit).await else {
+        unreachable!("choosing a mode lets the ticket go on")
+    };
+    assert_eq!(settled.pr_number, Some(theirs));
+    assert!(settled.decision.is_none());
+}
+
 #[tokio::test]
 async fn a_merged_ticket_ends_even_when_its_label_cannot_be_removed() {
     let fake = Fake::new("").await;
@@ -7011,6 +7038,38 @@ async fn a_takeover_follows_the_original_until_it_has_its_own() {
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_eq!(fake.forge.state().prs.last().unwrap().base, "main");
     assert_eq!(commits_on(&fake, "main", "amaru/adopt-101").await, 1);
+}
+
+/// The original of a takeover is approved while the ticket is blocked: that says
+/// nothing about the pull request Amaru opens instead.
+#[tokio::test]
+async fn a_takeover_does_not_inherit_the_decision_about_the_original() {
+    use crate::{
+        forge::{Submitted, Verdict},
+        ticket::Decided,
+    };
+    let verdict = |t: &Ticket| t.review_decision().map(|d| d.verdict);
+    let fake = Fake::new("").await;
+    let theirs = pull_request_into(&fake, "fix", "main", "main").await;
+    let url = format!("https://github.com/me/app/pull/{theirs}");
+    let ticket = claim_adopted(&fake, &url, Takeover).await;
+    let mut ticket = stop_at(&fake, ticket, "publish").await;
+    fake.forge.state().submitted.push(Submitted {
+        author: "me".into(),
+        body: String::new(),
+        verdict: Verdict::Approve,
+        dismissed: false,
+        commit: "older".into(),
+    });
+    refresh_decision(&fake.svc, &mut ticket).await;
+    assert_eq!(ticket.pr_number, Some(theirs));
+    assert_eq!(verdict(&ticket), Some(Decided::Approved));
+    // The double keeps one list of reviews for every pull request.
+    fake.forge.state().submitted.clear();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_ne!(ticket.pr_number, Some(theirs));
+    assert_eq!(verdict(&ticket), Some(Decided::Waiting));
 }
 
 /// A person moves the parent to another base and merges it before Amaru looks

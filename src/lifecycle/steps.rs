@@ -273,7 +273,7 @@ impl Job<'_> {
         d.adopt_mode = Some(mode);
         d.mode_for = None;
         d.awaiting_mode = None;
-        self.ticket.pr_number = Some(pr.number);
+        self.ticket.work_on_pull(pr.number);
         let branch = format!("{}adopt-{}", self.project.branch_prefix, pr.number);
         self.ticket.branch = Some(branch);
         self.ticket.unstack();
@@ -1184,7 +1184,7 @@ impl Job<'_> {
         } else {
             let pr = self.ensure_pr(&target, &branch).await?;
             let known = self.ticket.pr_number == Some(pr.number);
-            self.ticket.pr_number = Some(pr.number);
+            self.ticket.work_on_pull(pr.number);
             (pr, known)
         };
         self.event(

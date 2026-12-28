@@ -884,6 +884,16 @@ pub struct ReviewRound {
 }
 
 impl Ticket {
+    /// Make `number` the pull request the ticket works on. What the reviewers
+    /// decided was about the one before, such as the original of a takeover: another
+    /// one waits for a review of its own.
+    pub fn work_on_pull(&mut self, number: u64) {
+        if self.pr_number != Some(number) {
+            self.decision = None;
+        }
+        self.pr_number = Some(number);
+    }
+
     /// Take from the ticket the pull request a person closed, with the review
     /// round on it and what its reviewers decided: the next one gets no replies
     /// to it, and waits for a review of its own.
