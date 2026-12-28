@@ -111,7 +111,14 @@ async fn settings_that_contradict_each_other_are_refused() {
         "plan": "adaptive",
         "review": { "selfReview": "other_agent", "reviewerProfileId": "a" },
         "effort": { "max": "balanced", "triageProfileId": "t" },
-        "pullRequestReview": { "reviewerProfileIds": ["a", "b"] }
+        "pullRequestReview": {
+            "reviewerProfileIds": ["a", "b"],
+            "footers": { "approve": "Your turn, @{{author}}." }
+        },
+        "attribution": {
+            "author": { "login": "renovate[bot]" },
+            "coAuthors": [{ "login": "ann" }, { "name": "Ann", "email": "ann@example.org" }]
+        }
     });
     assert_eq!(send(&router, change(id, 1, &fine)).await.0, StatusCode::OK);
 }
@@ -327,7 +334,7 @@ fn the_places_are_those_of_the_contract() {
     left.remove("project.tracker.kind");
     for (key, place) in rows() {
         let (kind, place) = place.split_once(": ").unwrap();
-        if kind == "other" {
+        if matches!(kind, "other" | "dropped") {
             continue;
         }
         let place = format!("{kind}.{place}");

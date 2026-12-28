@@ -17,23 +17,35 @@ delete_merged_branches: true  # delete the pushed branch once its pull request m
 # tickets_from: my-user/my-issues  # take tickets from the issues and pull requests of another repository
 # tickets_work: tests              # with tickets_from: write their tests here (tests) or implement them here (implement)
 
+# Take tickets from Jira instead of GitHub issues.
+# jira:
+#   url: https://jira.example.org
+#   project: APP
+#   token_env: JIRA_TOKEN     # the environment variable with a personal access token
+#   user: amaru-bot           # sign in with this name, and the token as its password
+#   jql: labels = amaru       # pick up the issues that match this too
+#   comment: true             # comment when work starts, stops or has a pull request
+
 intake:
   labels: [amaru]          # issues with any of these labels are eligible
   assignee: amaru-bot      # and/or issues assigned to the bot (it needs access to the repo)
   skip_labels: [amaru:hold, needs-human]
   priority_labels: [priority:high, priority:medium]
+  # analyze_label: amaru:analyze  # pick up issues with this label too, and only post an analysis
   broken_builds: false     # true: work on the GitHub Actions workflows that fail on the base branch; the assigned workflow says how
 
 # A profile. A runtime's name (`claude`) stands for that runtime's plain
 # profile, which is made when it is missing. So for review.reviewer_agent.
 agent: profile:claude
 step_timeout: 45m
+# idle_timeout: 30m        # stop a turn that prints nothing for this long; 0 never does
 # own_accounts_only: true  # run only on accounts limited to this project
 
 checks:
   - name: check
     run: make check
     timeout: 30m
+    # remote: true         # it waits for work elsewhere, such as a GitHub Actions run, and takes no worker slot
 max_fix_rounds: 3
 
 review:

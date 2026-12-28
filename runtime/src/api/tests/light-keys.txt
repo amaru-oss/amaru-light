@@ -5,6 +5,10 @@
 #   project:  a field of ProjectSettings.json
 #   policy:   a field of the policy in UpdatePolicy.json
 #   other:    no setting of a project or the policy: who has it
+#   dropped:  Runtime has no such setting: why
+#
+# Amaru Light always writes tickets_work, also with its default for a project
+# without tickets_from. Runtime refuses tracker.work there: leave it out.
 
 repo                          other: the repository of the project
 base_branch                   project: baseBranch
@@ -74,7 +78,18 @@ policy.guard_inputs           policy: guard.inputs
 policy.guard_on_error         policy: guard.onError
 policy.guard_timeout          policy: guard.timeout
 
+# The same in an older daemon file, which Amaru Light takes into its database.
+poll_interval                 policy: pollInterval
+max_parallel                  policy: maxParallel
+bot_login                     policy: botLogin
+guard.enabled                 policy: guard.enabled
+guard.inputs                  policy: guard.inputs
+guard.on_error                policy: guard.onError
+guard.timeout                 policy: guard.timeout
+agents                        other: agent drivers and accounts (#527)
+
 state_dir                     other: the settings file of Runtime
+web.enabled                   dropped: Runtime always serves its API
 web.listen                    other: the settings file of Runtime
 runtimes                      other: agent drivers and accounts (#527)
 profiles                      other: profiles (#527)

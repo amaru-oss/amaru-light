@@ -6,6 +6,7 @@
 # project.yaml.
 state_dir: data          # relative to this file
 web:
+  # enabled: true        # false: no web page and no API
   listen: 127.0.0.1:8765 # 0.0.0.0:8765 in a container
 # gh: gh                   # the GitHub CLI; it reads the bot's token from GH_TOKEN
 # github_host: github.com  # or a GitHub Enterprise host, such as github.example.com

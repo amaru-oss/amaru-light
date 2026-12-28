@@ -55,7 +55,7 @@ struct Rule {
 }
 
 /// The rules of Amaru Light that a schema cannot say.
-const RULES: [Rule; 9] = [
+const RULES: [Rule; 13] = [
     Rule {
         id: "condition@/settings/fork",
         why: "fork is another repository than the project's",
@@ -117,7 +117,66 @@ const RULES: [Rule; 9] = [
             has_two(profiles, |of| format!("{} {}", of["phase"], of["level"]))
         },
     },
+    Rule {
+        id: "condition@/settings/attribution",
+        why: "attribution has GitHub logins, or names that Git takes",
+        broken: |_, s| {
+            let (author, others) = (&s["attribution"]["author"], &s["attribution"]["coAuthors"]);
+            let mut others = others.as_array().into_iter().flatten();
+            !(author.is_null() || is_person(author)) || !others.all(is_person)
+        },
+    },
+    Rule {
+        id: "uniqueItems@/settings/attribution/coAuthors",
+        why: "attribution.coAuthors has each person once",
+        broken: |_, s| {
+            let key = |of: &Value| format!("{} {}", of["login"], of["email"]);
+            has_two(&s["attribution"]["coAuthors"], |of| key(of).to_lowercase())
+        },
+    },
+    Rule {
+        id: "condition@/settings/pullRequestReview/footers",
+        why: "{{author}} is the only placeholder in pullRequestReview.footers",
+        broken: |_, s| {
+            let footers = s["pullRequestReview"]["footers"].as_object();
+            let mut texts = footers
+                .into_iter()
+                .flatten()
+                .filter_map(|(_, text)| text.as_str());
+            texts.any(|text| text.replace("{{author}}", "").contains("{{"))
+        },
+    },
+    Rule {
+        id: "condition@/settings/pullRequestReview",
+        why: "a label or a login in pullRequestReview is not blank",
+        broken: |_, s| {
+            let review = &s["pullRequestReview"];
+            has_blank(&review["labels"]) || has_blank(&review["requestedFrom"])
+        },
+    },
 ];
+
+/// A login, also of an app (`renovate[bot]`), or a name as Git takes it: Git
+/// drops `<`, `>` and line ends, and refuses a name of punctuation alone.
+fn is_person(person: &Value) -> bool {
+    if let Some(login) = person["login"].as_str() {
+        let name = login.strip_suffix("[bot]").unwrap_or(login);
+        let is_fine = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        return !name.is_empty() && name.chars().all(is_fine);
+    }
+    let name = person["name"].as_str().unwrap_or_default();
+    let breaks = |c: char| c.is_control() || matches!(c, '<' | '>');
+    name.trim() == name && name.chars().any(char::is_alphanumeric) && !name.contains(breaks)
+}
+
+fn has_blank(list: &Value) -> bool {
+    let mut words = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    words.any(|word| word.trim().is_empty())
+}
 
 /// GitHub does not tell names apart by their case.
 fn is(value: &Value, repository: &str) -> bool {

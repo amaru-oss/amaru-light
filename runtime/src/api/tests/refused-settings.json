@@ -9,5 +9,15 @@
   {"problem": "required@/settings/effort/triageProfileId", "settings": {"plan": "adaptive"}},
   {"problem": "required@/settings/effort/triageProfileId", "settings": {"review": {"selfReview": "adaptive"}}},
   {"problem": "uniqueItems@/settings/pullRequestReview/reviewerProfileIds", "settings": {"pullRequestReview": {"reviewerProfileIds": ["a", "b", "a"]}}},
-  {"problem": "uniqueItems@/settings/effort/profiles", "settings": {"effort": {"profiles": [{"phase": "review", "level": "max", "profileId": "a"}, {"phase": "review", "level": "max", "profileId": "b"}]}}}
+  {"problem": "uniqueItems@/settings/effort/profiles", "settings": {"effort": {"profiles": [{"phase": "review", "level": "max", "profileId": "a"}, {"phase": "review", "level": "max", "profileId": "b"}]}}},
+  {"problem": "condition@/settings/attribution", "settings": {"attribution": {"author": {"login": "not a login"}}}},
+  {"problem": "condition@/settings/attribution", "settings": {"attribution": {"author": {"login": "[bot]"}}}},
+  {"problem": "condition@/settings/attribution", "settings": {"attribution": {"coAuthors": [{"name": "Ann", "email": "ann@example.org"}, {"name": "Ann <b>", "email": "b@example.org"}]}}},
+  {"problem": "condition@/settings/attribution", "settings": {"attribution": {"author": {"name": "...", "email": "b@example.org"}}}},
+  {"problem": "condition@/settings/attribution", "settings": {"attribution": {"author": {"name": " Ann", "email": "b@example.org"}}}},
+  {"problem": "uniqueItems@/settings/attribution/coAuthors", "settings": {"attribution": {"coAuthors": [{"login": "ann"}, {"login": "Ann"}]}}},
+  {"problem": "uniqueItems@/settings/attribution/coAuthors", "settings": {"attribution": {"coAuthors": [{"name": "Ann", "email": "ann@example.org"}, {"name": "A. B.", "email": "Ann@example.org"}]}}},
+  {"problem": "condition@/settings/pullRequestReview/footers", "settings": {"pullRequestReview": {"footers": {"comment": "{{author}} {{number}}"}}}},
+  {"problem": "condition@/settings/pullRequestReview", "settings": {"pullRequestReview": {"labels": [" "]}}},
+  {"problem": "condition@/settings/pullRequestReview", "settings": {"pullRequestReview": {"requestedFrom": ["a", " "]}}}
 ]

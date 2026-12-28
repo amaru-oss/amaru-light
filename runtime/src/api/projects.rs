@@ -1,5 +1,7 @@
-//! Projects and the policy. Both are stored and answered as the operator gave
-//! them, so that a default can still change under a value that nobody chose.
+//! Projects and the policy. Both are stored as the operator gave them, so that
+//! a default can still change under a value that nobody chose. A project is
+//! answered like that too. The policy is answered with its defaults filled in,
+//! so sending that answer back makes every default a chosen value.
 
 use super::{
     Api, Body, Failure, Id, Page, Revision,
