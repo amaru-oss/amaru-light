@@ -55,7 +55,7 @@ pub enum IdentitySource {
         args: &'static [&'static str],
         read: fn(&Value, Lookup<'_>) -> Identity,
     },
-    /// A JSON file in the directory of the CLI's [`Instructions`].
+    /// A JSON file in the directory of the CLI's [`Instructions`](amaru_agent_cli::Instructions).
     File {
         name: &'static str,
         read: fn(&Value) -> Identity,

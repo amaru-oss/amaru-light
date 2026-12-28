@@ -25,7 +25,7 @@ fn the_domain_stands_alone() {
 }
 
 /// The crates that the domain may use.
-const DOMAIN_MAY_USE: [&str; 3] = ["amaru_agent_cli", "amaru_workflow", "chrono"];
+const DOMAIN_MAY_USE: [&str; 2] = ["amaru_workflow", "chrono"];
 
 /// The crates of this package, and the parts of the standard library that
 /// reach the world outside of the process.
