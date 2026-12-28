@@ -135,7 +135,7 @@ fn write(graph: &Graph) -> Result<Value, Refusal> {
 /// Everything that keeps `document` from running. It has to follow the schema.
 pub fn issues(document: Value) -> Result<Vec<Issue>, Refusal> {
     let (graph, mut issues) = read(document)?;
-    // There are no profiles yet.
+    // Whether a profile exists is not looked up yet.
     issues.extend(validate(&graph, &|_| false));
     for issue in &mut issues {
         if let Some((end, _)) = issue.message.char_indices().nth(MAX_MESSAGE) {

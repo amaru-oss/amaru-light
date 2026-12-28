@@ -133,6 +133,7 @@ fn api_of(
         roles: Arc::new(database.clone()),
         drivers: Arc::new(database.clone()),
         accounts: Arc::new(database.clone()),
+        profiles: Arc::new(database.clone()),
         has_command: Arc::new(has_command),
         names: settings.names.clone(),
         tries: Tries::default(),

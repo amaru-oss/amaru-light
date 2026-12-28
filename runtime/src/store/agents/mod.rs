@@ -3,6 +3,7 @@
 
 mod accounts;
 mod drivers;
+mod profiles;
 mod resources;
 mod roles;
 #[cfg(test)]

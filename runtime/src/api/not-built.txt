@@ -12,7 +12,6 @@ checkProjectAccess
 installAgentDriver uninstallAgentDriver
 signInAccount signOutAccount
 getOperation sendOperationInput cancelOperation
-listProfiles createProfile getProfile updateProfile deleteProfile
 
 # R2, work
 resolveReference

@@ -5,11 +5,11 @@ use super::{
     *,
 };
 
-const DRIVERS: &str = "/v1/agent-drivers";
-const ACCOUNTS: &str = "/v1/accounts";
-const PROJECTS: &str = "/v1/projects";
+pub const DRIVERS: &str = "/v1/agent-drivers";
+pub const ACCOUNTS: &str = "/v1/accounts";
+pub const PROJECTS: &str = "/v1/projects";
 
-fn id_of(made: &Value) -> String {
+pub fn id_of(made: &Value) -> String {
     made["id"].as_str().unwrap().to_owned()
 }
 
@@ -17,22 +17,22 @@ fn driver(name: &str, kind: &str) -> Value {
     json!({ "idempotencyKey": name, "name": name, "driver": kind })
 }
 
-fn account(name: &str, driver: &str) -> Value {
+pub fn account(name: &str, driver: &str) -> Value {
     json!({ "idempotencyKey": name, "name": name, "driverId": driver, "method": "browser" })
 }
 
-async fn add_driver(router: &Router, name: &str) -> String {
+pub async fn add_driver(router: &Router, name: &str) -> String {
     let new = post(DRIVERS, &driver(name, "claude_code"));
     id_of(&done(router, "createAgentDriver", new).await)
 }
 
-async fn add_project(router: &Router, name: &str) -> String {
+pub async fn add_project(router: &Router, name: &str) -> String {
     let new = json!({ "idempotencyKey": name, "repository": format!("me/{name}"), "settings": {} });
     id_of(&done(router, "createProject", post(PROJECTS, &new)).await)
 }
 
 /// The status and the message of a conflict.
-async fn conflict(router: &Router, id: &str, request: Request) -> String {
+pub async fn conflict(router: &Router, id: &str, request: Request) -> String {
     let (status, _, answer) = ask(router, id, request).await;
     assert_eq!(status, StatusCode::CONFLICT, "{answer}");
     answer["error"]["message"].as_str().unwrap().to_owned()

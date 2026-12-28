@@ -24,12 +24,20 @@ pub enum Named {
     Row(usize),
     /// Where the content of a resource comes from.
     Source,
-    /// The agent driver that an account signs in to.
+    /// The agent driver that an account signs in to, or that a profile runs on.
     Driver,
     /// This one of the projects that an account is for.
     OnlyProject(usize),
     /// This one of the resources of a role.
     Resource(usize),
+    /// The role of a profile.
+    Role,
+    /// The account of a profile.
+    Account,
+    /// The resource of this choice of a profile.
+    Chosen(usize),
+    /// The project that this choice of a profile is for.
+    ChosenFor(usize),
 }
 
 /// Makes the answer for a record that a command made or changed. It is stored

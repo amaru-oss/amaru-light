@@ -7,12 +7,16 @@ use crate::{
         same_revision,
     },
     store::{
-        Begun, Change, Database, StoreError, as_limit, commands::in_change, database::with_pool,
+        Begun, Change, Database, StoreError, as_limit,
+        commands::{in_change, unused},
+        database::with_pool,
         failed, projects, random,
     },
 };
 use chrono::{DateTime, Utc};
 use std::collections::BTreeSet;
+
+pub(super) const IN_USE: &str = "a profile has this account: give it another one first";
 
 /// An account with one of its projects, or with none.
 type Row = (
@@ -63,12 +67,18 @@ macro_rules! accounts {
 
 const GET: &str = accounts!("WHERE id = $1");
 
+/// Lock the row of an account until the change ends. Returns its driver.
+pub(super) async fn lock(change: &mut Change, id: &str) -> Result<Option<String>, StoreError> {
+    const LOCK: &str = "UPDATE accounts SET revision = revision WHERE id = $1 RETURNING driver_id";
+    Ok(in_change!(change, connection => {
+        sqlx::query_scalar(LOCK).bind(id).fetch_optional(connection).await?
+    }))
+}
+
 /// Lock an account that is at the revision `expected`, and read it.
 async fn lock_at(change: &mut Change, id: &str, expected: i64) -> Result<Account, Refusal> {
-    const LOCK: &str = "UPDATE accounts SET revision = revision WHERE id = $1";
+    lock(change, id).await?;
     let rows: Vec<Row> = in_change!(change, connection => {
-        let locked = sqlx::query(LOCK).bind(id).execute(&mut *connection).await;
-        locked.map_err(StoreError::from)?;
         let get = sqlx::query_as(GET).bind(id).fetch_all(connection).await;
         get.map_err(StoreError::from)?
     });
@@ -209,10 +219,12 @@ impl Accounts for Database {
     }
 
     fn delete<'a>(&'a self, id: &'a str, expected: i64) -> Answer<'a, ()> {
+        const PROFILES: &str = "SELECT count(*) FROM profiles WHERE account_id = $1";
         const DELETE: &str = "DELETE FROM accounts WHERE id = $1";
         Box::pin(async move {
             let mut change = self.change().await?;
             lock_at(&mut change, id, expected).await?;
+            unused(&mut change, id, PROFILES, IN_USE).await?;
             in_change!(&mut change, connection => {
                 let delete = sqlx::query(DELETE).bind(id).execute(connection).await;
                 delete.map_err(StoreError::from)?;

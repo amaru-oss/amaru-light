@@ -5,7 +5,10 @@
 mod tests;
 
 use super::{
-    Begun, Change, Database, StoreError, commands::in_change, database::with_pool, failed, random,
+    Begun, Change, Database, StoreError,
+    commands::{in_change, unused},
+    database::with_pool,
+    failed, random,
 };
 use crate::domain::{Answer, Command, Policy, Project, Projects, Refusal, Render, same_revision};
 use anyhow::Result;
@@ -16,6 +19,9 @@ pub(super) const HAS_WORKFLOWS: &str = "this project has workflows of its own: d
 
 pub(super) const HAS_ACCOUNTS: &str =
     "an account is only for some projects, and this is one: change the account first";
+
+pub(super) const HAS_PROFILES: &str =
+    "a profile chooses a resource for this project: change the profile first";
 
 type Row = (String, String, i64, String, DateTime<Utc>, DateTime<Utc>);
 
@@ -129,18 +135,12 @@ pub(super) async fn lock(change: &mut Change, id: &str) -> Result<Option<i64>, S
 async fn delete_locked(change: &mut Change, id: &str) -> Result<(), Refusal> {
     const OWN: &str = "SELECT count(*) FROM workflows WHERE project_id = $1";
     const ACCOUNTS: &str = "SELECT count(*) FROM account_projects WHERE project_id = $1";
+    const PROFILES: &str = "SELECT count(*) FROM profile_projects WHERE project_id = $1";
     const DELETE: &str = "DELETE FROM projects WHERE id = $1";
+    unused(change, id, OWN, HAS_WORKFLOWS).await?;
+    unused(change, id, ACCOUNTS, HAS_ACCOUNTS).await?;
+    unused(change, id, PROFILES, HAS_PROFILES).await?;
     in_change!(change, connection => {
-        let own = sqlx::query_scalar(OWN).bind(id).fetch_one(&mut *connection).await;
-        let own: i64 = own.map_err(StoreError::from)?;
-        if own > 0 {
-            return Err(Refusal::Conflict(HAS_WORKFLOWS));
-        }
-        let accounts = sqlx::query_scalar(ACCOUNTS).bind(id).fetch_one(&mut *connection).await;
-        let accounts: i64 = accounts.map_err(StoreError::from)?;
-        if accounts > 0 {
-            return Err(Refusal::Conflict(HAS_ACCOUNTS));
-        }
         let delete = sqlx::query(DELETE).bind(id).execute(connection).await;
         delete.map_err(StoreError::from)?;
     });

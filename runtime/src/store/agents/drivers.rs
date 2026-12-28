@@ -5,7 +5,9 @@ use crate::{
         AgentDriver, AgentDrivers, Answer, Command, DriverSettings, Refusal, Render, same_revision,
     },
     store::{
-        Begun, Change, Database, StoreError, as_limit, commands::in_change, database::with_pool,
+        Begun, Change, Database, StoreError, as_limit,
+        commands::{in_change, unused},
+        database::with_pool,
         failed, random,
     },
 };
@@ -13,6 +15,8 @@ use chrono::{DateTime, Utc};
 
 const TAKEN: &str = "another agent driver has this name";
 pub(super) const HAS_ACCOUNTS: &str = "this agent driver has accounts: delete them first";
+pub(super) const IN_USE: &str = "a profile runs on this agent driver: give it another one first";
+const ACCOUNTS: &str = "SELECT count(*) FROM accounts WHERE driver_id = $1";
 
 type Row = (
     String,
@@ -60,19 +64,6 @@ async fn lock_at(change: &mut Change, id: &str, expected: i64) -> Result<AgentDr
     let found = driver(row);
     same_revision(expected, found.revision)?;
     Ok(found)
-}
-
-/// Refuse when a locked driver has accounts.
-async fn without_accounts(change: &mut Change, id: &str) -> Result<(), Refusal> {
-    const COUNT: &str = "SELECT count(*) FROM accounts WHERE driver_id = $1";
-    let accounts: i64 = in_change!(change, connection => {
-        let count = sqlx::query_scalar(COUNT).bind(id).fetch_one(connection).await;
-        count.map_err(StoreError::from)?
-    });
-    if accounts > 0 {
-        return Err(Refusal::Conflict(HAS_ACCOUNTS));
-    }
-    Ok(())
 }
 
 /// Add `driver`; false when its name is taken.
@@ -156,7 +147,7 @@ impl AgentDrivers for Database {
             let mut driver = lock_at(&mut change, id, expected).await?;
             if driver.kind != settings.kind {
                 // They are signed in to the CLI that it was.
-                without_accounts(&mut change, id).await?;
+                unused(&mut change, id, ACCOUNTS, HAS_ACCOUNTS).await?;
             }
             settings.kind.clone_into(&mut driver.kind);
             settings.json.clone_into(&mut driver.settings);
@@ -173,11 +164,13 @@ impl AgentDrivers for Database {
     }
 
     fn delete<'a>(&'a self, id: &'a str, expected: i64) -> Answer<'a, ()> {
+        const PROFILES: &str = "SELECT count(*) FROM profiles WHERE driver_id = $1";
         const DELETE: &str = "DELETE FROM agent_drivers WHERE id = $1";
         Box::pin(async move {
             let mut change = self.change().await?;
             lock_at(&mut change, id, expected).await?;
-            without_accounts(&mut change, id).await?;
+            unused(&mut change, id, ACCOUNTS, HAS_ACCOUNTS).await?;
+            unused(&mut change, id, PROFILES, IN_USE).await?;
             in_change!(&mut change, connection => {
                 let delete = sqlx::query(DELETE).bind(id).execute(connection).await;
                 delete.map_err(StoreError::from)?;

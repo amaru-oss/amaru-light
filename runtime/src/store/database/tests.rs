@@ -130,10 +130,11 @@ async fn postgres_keeps_its_schema() {
 async fn two_starts_at_once_migrate_postgres_once() {
     let place = Place::postgres("twice").await;
     // Fails when it runs twice, and takes long enough for both to be there.
-    let slow = [(9, "CREATE TABLE once (id INTEGER); SELECT pg_sleep(0.3)")];
+    let next = latest(&POSTGRES) + 1;
+    let slow = [(next, "CREATE TABLE once (id INTEGER); SELECT pg_sleep(0.3)")];
     let (one, two) = tokio::join!(place.open(&slow), place.open(&slow));
-    assert_eq!(one.unwrap().schema_version().await.unwrap(), 9);
-    assert_eq!(two.unwrap().schema_version().await.unwrap(), 9);
+    assert_eq!(one.unwrap().schema_version().await.unwrap(), next);
+    assert_eq!(two.unwrap().schema_version().await.unwrap(), next);
 }
 
 #[tokio::test]

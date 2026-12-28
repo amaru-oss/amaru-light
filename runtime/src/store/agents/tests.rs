@@ -1,8 +1,11 @@
-use super::{drivers::HAS_ACCOUNTS, resources::IN_USE, roles::BUILT_IN};
+use super::{
+    accounts, drivers, drivers::HAS_ACCOUNTS, resources, resources::IN_USE, roles, roles::BUILT_IN,
+};
 use crate::{
     domain::{
-        Accounts, AgentDrivers, Command, DriverSettings, Named, NewAccount, NewResource, Projects,
-        Refusal, ResourceEdit, Resources, RoleText, Roles,
+        Accounts, AgentDrivers, Answer, Choice, Command, DriverSettings, Named, NewAccount,
+        NewResource, ProfileText, Profiles, Projects, Refusal, ResourceEdit, Resources, RoleText,
+        Roles,
     },
     store::{Database, database::tests::Place, projects},
 };
@@ -229,6 +232,112 @@ async fn an_account_is_read_with_its_projects(db: &Database) {
     }
 }
 
+async fn project(db: &Database, name: &str) -> String {
+    let command = command("createProject", name);
+    let made = Projects::create(db, command, name, "{}", &|made| Ok(made.id)).await;
+    made.unwrap()
+}
+
+/// The records that a profile names.
+struct Parts {
+    role: String,
+    driver: String,
+    account: Option<String>,
+    choice: Choice,
+    project: String,
+}
+
+impl Parts {
+    async fn new(db: &Database, key: &str) -> Self {
+        let made = command("createRole", key);
+        let made = Roles::create(db, made, role(&[]), &|made| Ok(made.id)).await;
+        let driver = driver(db, key).await;
+        let account = account(db, key, &driver, &[]).await.unwrap();
+        let project = project(db, &format!("me/{key}")).await;
+        Self {
+            role: made.unwrap(),
+            driver,
+            account: Some(account),
+            choice: Choice {
+                resource: resource(db, key).await.unwrap(),
+                project: Some(project.clone()),
+            },
+            project,
+        }
+    }
+
+    async fn profile(&self, db: &Database, key: &str) -> Result<String, Refusal> {
+        let text = ProfileText {
+            json: "{}",
+            role: &self.role,
+            driver: &self.driver,
+            account: self.account.as_deref(),
+            resources: std::slice::from_ref(&self.choice),
+        };
+        let command = command("createProfile", key);
+        Profiles::create(db, command, text, &|made| Ok(made.id)).await
+    }
+}
+
+/// Of a profile that takes a record and the deletion of it, one is refused.
+async fn one_wins(
+    db: &Database,
+    (parts, key): (&Parts, &str),
+    delete: Answer<'_, ()>,
+    (named, why): (Named, &'static str),
+) {
+    let (made, deleted) = tokio::join!(parts.profile(db, key), delete);
+    match made {
+        Ok(_) => assert!(is_conflict(&deleted, why), "{named:?}: {deleted:?}"),
+        Err(Refusal::Unfit(found, _)) => {
+            assert_eq!(found, named);
+            deleted.unwrap();
+        }
+        Err(other) => unreachable!("{named:?}: {other:?}"),
+    }
+}
+
+async fn a_profile_and_what_it_names_agree(db: &Database) {
+    for round in 0..10 {
+        let key = &format!("of-role-{round}");
+        let parts = &Parts::new(db, key).await;
+        let delete = Roles::delete(db, &parts.role, 1);
+        one_wins(db, (parts, key), delete, (Named::Role, roles::IN_USE)).await;
+
+        let key = &format!("of-account-{round}");
+        let parts = &Parts::new(db, key).await;
+        let account = parts.account.as_deref().unwrap();
+        let delete = Accounts::delete(db, account, 1);
+        let expected = (Named::Account, accounts::IN_USE);
+        one_wins(db, (parts, key), delete, expected).await;
+
+        // A driver with an account is not deleted anyway.
+        let key = &format!("of-driver-{round}");
+        let parts = &mut Parts::new(db, key).await;
+        let account = parts.account.take().unwrap();
+        Accounts::delete(db, &account, 1).await.unwrap();
+        let delete = AgentDrivers::delete(db, &parts.driver, 1);
+        let expected = (Named::Driver, drivers::IN_USE);
+        one_wins(db, (parts, key), delete, expected).await;
+    }
+}
+
+async fn a_profile_and_its_choices_agree(db: &Database) {
+    for round in 0..10 {
+        let key = &format!("of-resource-{round}");
+        let parts = &Parts::new(db, key).await;
+        let delete = Resources::delete(db, &parts.choice.resource, 1);
+        let expected = (Named::Chosen(0), resources::CHOSEN);
+        one_wins(db, (parts, key), delete, expected).await;
+
+        let key = &format!("of-project-{round}");
+        let parts = &Parts::new(db, key).await;
+        let delete = Projects::delete(db, &parts.project, 1);
+        let expected = (Named::ChosenFor(0), projects::HAS_PROFILES);
+        one_wins(db, (parts, key), delete, expected).await;
+    }
+}
+
 async fn keeps_agents(place: Place) {
     let db = Box::pin(place.open(&[])).await.unwrap();
     a_resource_changes_at_its_revision(&db).await;
@@ -238,6 +347,8 @@ async fn keeps_agents(place: Place) {
     an_account_and_a_driver_agree(&db).await;
     an_account_and_a_project_agree(&db).await;
     an_account_is_read_with_its_projects(&db).await;
+    a_profile_and_what_it_names_agree(&db).await;
+    a_profile_and_its_choices_agree(&db).await;
     db.close().await;
 }
 
