@@ -757,7 +757,7 @@ pub struct CheckSettings {
     /// The command waits on work done elsewhere, such as a GitHub Actions
     /// run: it runs without a worker slot when every check of the project
     /// is remote, and a failure is not run again to tell a flaky check,
-    /// since the run costs a whole CI run.
+    /// since the run costs a whole CI run. One that times out does run again.
     #[serde(default)]
     pub remote: bool,
 }

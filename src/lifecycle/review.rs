@@ -749,7 +749,7 @@ async fn handle_feedback(
     } = pending(svc, project, &ticket, pr).await?;
     skip_notices(svc, &mut ticket, notices)?;
     report_ignored(svc, &ticket, &ignored)?;
-    approval::keep_notes(svc, &ticket, &notes)?;
+    approval::keep_notes(svc, &ticket, pr.number, &notes)?;
     approval::note_decision(svc, &mut ticket, decision)?;
     if feedback.is_empty() {
         return Ok(ticket);
@@ -1074,7 +1074,7 @@ impl Job<'_> {
             follow_ups: mut others,
             ..
         } = pending(self.svc, self.project, &self.ticket, pr).await?;
-        approval::keep_notes(self.svc, &self.ticket, &notes)?;
+        approval::keep_notes(self.svc, &self.ticket, pr.number, &notes)?;
         others.extend(notes.into_iter().map(|n| (n, FollowUpStatus::Open)));
         let feedback = self.screen_feedback(pr.number, feedback).await?;
         let notes = approval::referred_to(&feedback, others);

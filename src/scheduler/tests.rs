@@ -3188,3 +3188,33 @@ async fn a_retry_that_cannot_read_the_merged_pull_request_tries_again() {
     ended_with_its_pull(&fake, id, State::Done);
     assert_eq!(fake.prompts().len(), turns);
 }
+
+/// A blocked ticket whose worktree the retention has deleted publishes a
+/// `worktrees` notice, so that the Disk page does not keep showing it.
+#[tokio::test]
+async fn removing_a_blocked_worktree_publishes_a_notice() {
+    let fake = Fake::new("false").await;
+    fake.forge.update_issue(1, |_| {});
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    assert_eq!(states(&fake), [(1, State::Blocked)]);
+    let worktree = fake.svc.store.recent(1).unwrap()[0]
+        .worktree
+        .clone()
+        .unwrap();
+    assert!(worktree.exists());
+    // Blocked for longer than the default retention of 7 days.
+    let mut ticket = open(&fake, 1).unwrap();
+    ticket.blocked_at = Some((chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339());
+    fake.svc.store.save(&mut ticket).unwrap();
+
+    let mut reader = fake.svc.store.changes().read(None);
+    settle(&scheduler).await;
+
+    assert!(!worktree.exists());
+    let notices = told(&mut reader).await;
+    assert!(
+        notices.contains(&Notice::Worktrees),
+        "no worktrees notice after the removal: {notices:?}"
+    );
+}
