@@ -96,11 +96,9 @@ const fn is_read(method: &Method) -> bool {
 }
 
 async fn authenticate(api: &Api, method: &Method, headers: &HeaderMap) -> Result<Caller, Failure> {
-    if headers.contains_key(header::AUTHORIZATION) {
-        let value = text(headers, header::AUTHORIZATION.as_str());
-        let value = value.and_then(|v| v.split_once(' '));
-        let value = value.filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"));
-        let (_, value) = value.ok_or(Failure::Unauthorized)?;
+    let given = text(headers, header::AUTHORIZATION.as_str()).and_then(|v| v.split_once(' '));
+    // Another scheme is for a proxy that passes its header on.
+    if let Some((_, value)) = given.filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer")) {
         let token = api.operators.token(value.trim()).await?;
         return token.map(Caller::Token).ok_or(Failure::Unauthorized);
     }

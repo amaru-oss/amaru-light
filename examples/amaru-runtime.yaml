@@ -15,10 +15,12 @@
 # name, so that a web page cannot reach it by pointing a name at your machine.
 # Runtime has no HTTPS: put a proxy before it when others share the network, and
 # let the proxy keep the Host header.
+# A browser sends the cookie of Runtime also to other servers of the same name,
+# on any port. So use a name that has no server that you do not trust.
 #names: []
 
 # To sign in, run `amaru-runtime sign-in` with this file. It prints a code that
-# works once. The first start prints one in the log.
+# works once. Until someone signed in, each start also prints one in the log.
 
 # Where the records are kept: `sqlite`, a file in the state folder, or
 # `postgres`, a database at the address in AMARU_RUNTIME_DATABASE_URL.
