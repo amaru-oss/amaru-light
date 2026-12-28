@@ -48,11 +48,11 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "amaru-agent-cli"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 
 [[package]]
 name = "amaru-bot"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "amaru-light",
  "anyhow",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "amaru-forge"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "amaru-support",
  "anyhow",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "amaru-guard"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "amaru-guard",
  "anyhow",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "amaru-light"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "amaru-agent-cli",
  "amaru-forge",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "amaru-plugin"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "amaru-plugin",
  "amaru-workflow",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "amaru-runtime"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "amaru-agent-cli",
  "amaru-contracts",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "amaru-support"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "amaru-workflow"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "cel",
  "serde",
@@ -3663,7 +3663,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simhub"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 dependencies = [
  "anyhow",
  "axum",
