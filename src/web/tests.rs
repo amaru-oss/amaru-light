@@ -1982,3 +1982,45 @@ async fn shows_a_usage_limit_and_what_waits_for_it_until_it_is_cleared() {
     let (_, ticket) = call(&app, get(&format!("/api/tickets/{id}"))).await;
     assert_eq!(ticket["waits_for_limit"], json!(null));
 }
+
+/// Wait up to five seconds for `done`.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..100 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(done(), "{what} did not happen");
+}
+
+/// Closing the Disk page during a clean drops its request, not the pass:
+/// the ticket stays claimed until the command is done, and the build output
+/// is freed and recorded. Fails if the pass runs inside the request.
+#[tokio::test]
+async fn a_dropped_request_does_not_stop_freeing_build_output() {
+    let extra = "workspace:\n  clean: {run: \"sleep 1; rm -rf target\"}\n";
+    let fake = Fake::with_project("", extra).await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::create_dir_all(worktree.join("target")).unwrap();
+    let claimed = || crate::scheduler::lock(&fake.svc.cleaning).contains(&ticket.id);
+
+    let request =
+        tokio::spawn(
+            async move { call(&app, post("/api/worktrees/clean", r#"{"build":true}"#)).await },
+        );
+    until("the claim", claimed).await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    assert!(claimed(), "the claim went with the request");
+
+    until("the clean", || !worktree.join("target").exists()).await;
+    until("the release", || !claimed()).await;
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let cleaned = events
+        .iter()
+        .filter(|e| e.kind == crate::cleanup::BUILD_CLEANED);
+    assert_eq!(cleaned.count(), 1);
+}

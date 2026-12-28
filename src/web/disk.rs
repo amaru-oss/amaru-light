@@ -102,23 +102,38 @@ async fn clean(State(web): State<Web>, body: Option<Json<CleanBody>>) -> ApiResu
 /// `amaru clean --build` does. The daemon's jobs are kept out through
 /// `Services::cleaning`, which the scheduler shares.
 async fn free_build(web: &Web, dry_run: bool) -> ApiResult<Value> {
-    let options = Free {
-        dry_run,
-        idle: Idle::Ignore,
-        ..Free::default()
-    };
-    let all = cleanup::free_build(&web.svc, &options)
+    // In a task of its own: closing the page drops this request, and with it
+    // the pass, which would let go of its claim on a ticket while the clean
+    // command's processes go on, and leave the other worktrees as they are.
+    let svc = std::sync::Arc::clone(&web.svc);
+    let pass = tokio::spawn(async move { free_and_log(&svc, dry_run).await });
+    let (freed, failed) = pass
         .await
+        .map_err(|e| ApiError::rejected(&anyhow::Error::from(e)))?
         .map_err(|e| ApiError::rejected(&e))?;
-    let (failed, freed): (Vec<_>, Vec<_>) = all.into_iter().partition(|r| r.error.is_some());
     let bytes: u64 = freed.iter().map(|r| r.bytes).sum();
-    log_freed(&freed, &failed, dry_run);
     Ok(Json(json!({
         "freed": freed,
         "failed": failed,
         "freed_bytes": bytes,
         "dry_run": dry_run,
     })))
+}
+
+/// Free what a request asks for, and log it: the freed and the failed.
+async fn free_and_log(
+    svc: &crate::lifecycle::Services,
+    dry_run: bool,
+) -> anyhow::Result<(Vec<cleanup::Freed>, Vec<cleanup::Freed>)> {
+    let options = Free {
+        dry_run,
+        idle: Idle::Ignore,
+        ..Free::default()
+    };
+    let all = cleanup::free_build(svc, &options).await?;
+    let (failed, freed): (Vec<_>, Vec<_>) = all.into_iter().partition(|r| r.error.is_some());
+    log_freed(&freed, &failed, dry_run);
+    Ok((freed, failed))
 }
 
 fn log_freed(freed: &[cleanup::Freed], failed: &[cleanup::Freed], dry_run: bool) {
