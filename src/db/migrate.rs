@@ -42,6 +42,7 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(ATTRIBUTION),
     Step::Sql(BACKPORT),
     Step::Sql(FOLLOW_UPS),
+    Step::Sql(FOLLOW_UP_PULL),
 ];
 
 /// Project workflows: definitions, versions, runs, steps and the people
@@ -405,6 +406,10 @@ const ATTRIBUTION: &str = "ALTER TABLE projects ADD COLUMN attribution TEXT;";
 
 /// How a project backports merged pull requests.
 const BACKPORT: &str = "ALTER TABLE projects ADD COLUMN backport TEXT;";
+
+/// The pull request the ticket worked on when a note was kept. NULL for the notes
+/// of older builds, which did not say.
+const FOLLOW_UP_PULL: &str = "ALTER TABLE follow_ups ADD COLUMN pr_number INTEGER;";
 
 /// Bring the schema up to date.
 pub fn migrate(conn: &Connection) -> Result<()> {

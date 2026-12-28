@@ -100,7 +100,7 @@ pub async fn open_follow_up_issue(
     if !svc.store.move_follow_up(id, before, opening)? {
         return Err(decided());
     }
-    let body = issue_body(svc, &ticket, &follow_up.feedback);
+    let body = issue_body(svc, &ticket, &follow_up);
     let opened = svc.source.create_issue(&ticket.repo, &title, &body).await;
     let issue = match opened {
         Ok(issue) => issue,
@@ -124,8 +124,10 @@ pub async fn open_follow_up_issue(
 }
 
 /// The note, and where it comes from. The addresses are bare: a Jira issue is not
-/// written in Markdown.
-fn issue_body(svc: &Services, ticket: &Ticket, note: &Feedback) -> String {
+/// written in Markdown. The ticket may work on another pull request since: only a
+/// note that an older build kept does not say which one it was.
+fn issue_body(svc: &Services, ticket: &Ticket, follow_up: &FollowUp) -> String {
+    let note = &follow_up.feedback;
     let quoted: Vec<String> = (note.body.trim().lines())
         .map(|line| format!("> {line}").trim_end().to_owned())
         .collect();
@@ -136,7 +138,8 @@ fn issue_body(svc: &Services, ticket: &Ticket, note: &Feedback) -> String {
         "in a review of a pull request that was dismissed since"
     };
     let web = svc.settings.daemon.github_url();
-    let number = note.on_pr.or(ticket.pr_number);
+    let kept_on = follow_up.pr_number.or(ticket.pr_number);
+    let number = note.on_pr.or(kept_on);
     let pull = number.map_or_else(String::new, |n| {
         format!("\nPull request: {web}/{}/pull/{n}", ticket.repo)
     });
