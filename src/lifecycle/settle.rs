@@ -199,6 +199,24 @@ impl Job<'_> {
         self.verdict(report, challenges).await
     }
 
+    /// An implement turn challenged to exhaustion is a struggling level: redo
+    /// it at a stronger one before blocking (#31). Only while implementing or
+    /// fixing checks, not during a review.
+    async fn escalate_challenged(&mut self, challenges: u32) -> Result<Option<State>> {
+        if challenges < MAX_CHALLENGES
+            || !matches!(self.ticket.state, State::Implementing | State::Checking)
+        {
+            return Ok(None);
+        }
+        // Within the fix loop the failure on the ticket is the one `fix_checks`
+        // screened before the turn; while implementing there is none to hand
+        // over.
+        let failure = (self.ticket.state == State::Checking)
+            .then(|| self.ticket.checks.as_ref().and_then(|c| c.failure.clone()))
+            .flatten();
+        Box::pin(self.escalate("challenged to exhaustion", failure.as_ref())).await
+    }
+
     /// `Some(state)` when a struggling level escalated and the ticket resumes
     /// there (#31), `None` when the report is done, an error when its status
     /// stops the ticket.
@@ -210,13 +228,7 @@ impl Job<'_> {
         match report.status {
             Status::Done => Ok(None),
             Status::Blocked => {
-                // An implement turn challenged to exhaustion is a struggling
-                // level: redo it at a stronger one before blocking (#31). Only
-                // while implementing or fixing checks, not during a review.
-                if challenges >= MAX_CHALLENGES
-                    && matches!(self.ticket.state, State::Implementing | State::Checking)
-                    && let Some(next) = Box::pin(self.escalate("challenged to exhaustion")).await?
-                {
+                if let Some(next) = Box::pin(self.escalate_challenged(challenges)).await? {
                     return Ok(Some(next));
                 }
                 Err(blocked(reason(&report, challenges)))

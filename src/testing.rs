@@ -87,10 +87,17 @@ if [ -f "$dir/limit" ] && [ -z "${CLAUDE_CONFIG_DIR:-}" ] && [ "$(date +%s)" -lt
   if [ ! -f "$dir/limit-untold" ]; then echo "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":$(cat "$dir/limit")}}"; fi
   echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"You've hit your limit\",\"session_id\":\"$s\"}"; exit 1
 fi
+# The first turn of the second runtime fails before it does anything: once.
+if [ -f "$dir/fail-other" ] && [ "${FAKE_AGENT:-claude}" = other ]; then
+  rm "$dir/fail-other"; echo '{"type":"result","is_error":true,"result":"API overloaded"}'; exit 2
+fi
 if [ -f "$dir/fail" ]; then
   echo '{"type":"result","is_error":true,"result":"API overloaded","session_id":"sess-1"}'; exit 2
 fi
 c() { git -c user.name=agent -c user.email=agent@example.com "$@"; }
+# Whether the sentinel file `$1` is there for a runtime other than `other`: the
+# weaker agent of an effort climb (#31) insists where the stronger one does not.
+weak() { [ -f "$dir/$1" ] && [ "${FAKE_AGENT:-claude}" != other ]; }
 # Which diff trigger (if any) a review test asked the implement turn to make.
 which_diff() { for k in docs migrate spread; do [ -f "$dir/diff-$k" ] && { echo "$k"; return; }; done; }
 # Make the change for a diff trigger and echo the JSON list of its files (#30).
@@ -142,10 +149,12 @@ case "$prompt" in
       echo "{\"contract\":2,\"outcome\":\"completed\",\"summary\":\"Made the change\",\"files\":$files}" > .amaru/result.json
     else echo step >> feature.txt; c add feature.txt; c commit -qm step
       next=$(ls "$dir"/step-* 2>/dev/null | sort | head -n 1)
-      if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
+      if weak weak-insists-step; then cp "$dir/weak-insists-step" .amaru/result.json
+      elif [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
       else echo '{"contract":2,"outcome":"completed","summary":"Did the step"}' > .amaru/result.json; fi
     fi ;;
-  *"did not accept your report"*) if [ -f "$dir/insist" ]; then cp "$dir/block" .amaru/result.json
+  *"did not accept your report"*) if weak weak-insists; then cp "$dir/weak-insists" .amaru/result.json
+    elif [ -f "$dir/insist" ]; then cp "$dir/block" .amaru/result.json
     else echo '{"status":"done","summary":"Continued"}' > .amaru/result.json; fi ;;
   *"cannot push the branch"*) if [ ! -f "$dir/stubborn" ]; then c rebase --abort 2>/dev/null; c merge --abort 2>/dev/null
       if ! c rebase -q upstream/main >/dev/null 2>&1; then echo both > feature.txt; c add feature.txt; GIT_EDITOR=true c rebase --continue >/dev/null; fi
@@ -156,7 +165,8 @@ case "$prompt" in
   *"You are a second engineer"*) echo "${FAKE_AGENT:-claude}" > second.txt; c add second.txt; c commit -qm second
     echo '{"status":"done","summary":"Looked again"}' > .amaru/result.json ;;
   *"stepped in on your work"*) touch guided.txt; c add guided.txt; c commit -qm guided
-    if [ -f "$dir/guided-result" ]; then cp "$dir/guided-result" .amaru/result.json; rm "$dir/guided-result"
+    if weak weak-insists; then cp "$dir/weak-insists" .amaru/result.json
+    elif [ -f "$dir/guided-result" ]; then cp "$dir/guided-result" .amaru/result.json; rm "$dir/guided-result"
     else echo '{"status":"done","summary":"Followed the guidance"}' > .amaru/result.json; fi ;;
   *"You are analyzing issue"*) if [ ! -f "$dir/no-analysis" ]; then printf 'Root cause: the parser.\n' > .amaru/analysis.md; fi
     echo '{"status":"done","summary":"Analyzed"}' > .amaru/result.json ;;
@@ -171,6 +181,7 @@ case "$prompt" in
       if [ ! -f "$dir/no-commit" ]; then echo done >> feature.txt; c add feature.txt; c commit -qm feature; fi
       if [ -f "$dir/mute" ]; then rm "$dir/mute"
       elif [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Needs a product decision","blocker":{"kind":"decision","detail":"Choose the API"}}' > .amaru/result.json
+      elif weak weak-insists; then cp "$dir/weak-insists" .amaru/result.json
       elif [ -f "$dir/block" ]; then cp "$dir/block" .amaru/result.json
       else echo '{"status":"done","summary":"Added the feature","complete":true,"assumptions":["Kept the old name"]}' > .amaru/result.json; fi
     fi ;;

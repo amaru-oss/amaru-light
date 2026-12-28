@@ -4356,3 +4356,54 @@ async fn the_default_workflow_escalates_out_of_fix_rounds() {
     );
     assert!(ticket.worktree.as_ref().unwrap().join("fixed.txt").exists());
 }
+
+/// A contract-2 block the weaker agent insists on, step after step.
+const INSISTED_STEP_BLOCK: &str = r#"{"contract":2,"outcome":"blocked","summary":"Cannot push","blocker":{"kind":"access","detail":"No push access","tried":["git push"]}}"#;
+
+/// One agent step, with `extra` on its node, under the escalating project.
+async fn insisted_agent_step(extra: &Value) -> (Fake, Ticket) {
+    let fake = Fake::with_project("", ESCALATE).await;
+    let agent_dir = fake.dir.path().join("agent");
+    std::fs::write(agent_dir.join("weak-insists-step"), INSISTED_STEP_BLOCK).unwrap();
+    let graph = json!({"start": "a", "nodes": [agent("a", extra), end("done", "success")],
+                       "edges": [edge("a", "done")]});
+    let ticket = run_flow(&fake, &graph).await;
+    // A step that escalates gives its slot back, and the scheduler starts it
+    // again; one that cannot has ended already.
+    let ticket = fake.drive(ticket).await;
+    (fake, ticket)
+}
+
+/// How many times the ticket escalated.
+fn escalated(fake: &Fake, ticket: &Ticket) -> usize {
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    events
+        .iter()
+        .filter(|e| e.kind == "EFFORT_ESCALATED")
+        .count()
+}
+
+#[tokio::test]
+async fn an_agent_step_that_follows_the_level_escalates_when_challenged_to_exhaustion() {
+    let (fake, ticket) = insisted_agent_step(&json!({})).await;
+    assert_eq!(escalated(&fake, &ticket), 1);
+    let effort = ticket.effort.as_ref().unwrap();
+    assert_eq!(effort.level, crate::settings::Level::Balanced);
+    // The step ran again with the stronger agent, in a fresh session, and passed.
+    let turns = fake.turns();
+    let stronger = turns.iter().find(|t| t.starts_with("other "));
+    assert!(
+        stronger.is_some_and(|t| !t.contains("--resume")),
+        "{turns:?}"
+    );
+    let run = last_run(&fake, &ticket);
+    assert_eq!(run.status, RunStatus::Succeeded, "{:?}", ticket.reason);
+}
+
+#[tokio::test]
+async fn an_agent_step_that_names_its_agent_never_escalates() {
+    let (fake, ticket) = insisted_agent_step(&json!({"agent": "claude"})).await;
+    assert_eq!(escalated(&fake, &ticket), 0);
+    assert!(fake.turns().iter().all(|t| !t.starts_with("other ")));
+    assert_ne!(last_run(&fake, &ticket).status, RunStatus::Succeeded);
+}

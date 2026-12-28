@@ -1254,11 +1254,23 @@ impl Store {
 
     /// Guidance not yet given to the agent, oldest first.
     pub fn pending_guidance(&self, ticket: i64) -> Result<Vec<Guidance>> {
+        self.guidance_where(ticket, "delivered_at IS NULL")
+    }
+
+    /// Guidance already given to the agent, oldest first: what a session that
+    /// ends takes with it, unless the next one is told again.
+    pub fn delivered_guidance(&self, ticket: i64) -> Result<Vec<Guidance>> {
+        self.guidance_where(ticket, "delivered_at IS NOT NULL")
+    }
+
+    /// The ticket's guidance that `filter`, a fixed condition, selects.
+    fn guidance_where(&self, ticket: i64, filter: &str) -> Result<Vec<Guidance>> {
+        let sql = format!(
+            "SELECT id, at, by, text, stopped FROM guidance
+             WHERE ticket_id = ?1 AND {filter} ORDER BY id"
+        );
         self.with(|c| {
-            let mut stmt = c.prepare(
-                "SELECT id, at, by, text, stopped FROM guidance
-                 WHERE ticket_id = ?1 AND delivered_at IS NULL ORDER BY id",
-            )?;
+            let mut stmt = c.prepare(&sql)?;
             let rows = stmt.query_map([ticket], |r| {
                 Ok(Guidance {
                     id: r.get(0)?,

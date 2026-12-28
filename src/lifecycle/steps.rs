@@ -576,7 +576,7 @@ impl Job<'_> {
             self.ticket.summary.clone().unwrap_or_default(),
         ));
         vars.push(("plan".into(), self.plan_section()));
-        vars.push(("handover".into(), self.escalation_handover()));
+        vars.push(("handover".into(), self.escalation_handover()?));
         let prompt = self.svc.prompts.render(name, &as_refs(&vars)) + &brief.notes;
         self.with_guidance(prompt)
     }
@@ -841,11 +841,15 @@ impl Job<'_> {
     /// Resume the session to fix a failing check, whose fix round is
     /// counted already.
     async fn fix_checks(&mut self, failure: &checks::Failure) -> Result<StepEnd> {
+        // Screened first: the escalation's handover note and the second
+        // opinion's prompt carry this output too.
+        let what = format!("the output of `{}`", failure.name);
+        Box::pin(self.screen_or_block(GuardInput::Checks, &what, &failure.output)).await?;
         if self.out_of_fix_rounds() {
             // Redo the implementation at a stronger level first; the second
             // opinion stays as the last resort at the ceiling (#31). Escalation
             // resumes the fix loop (State::Checking) with the stronger agent.
-            if Box::pin(self.escalate("the fix rounds ran out"))
+            if Box::pin(self.escalate("the fix rounds ran out", Some(failure)))
                 .await?
                 .is_some()
             {
@@ -853,21 +857,36 @@ impl Job<'_> {
             }
             return Box::pin(self.second_opinion(failure)).await;
         }
-        let what = format!("the output of `{}`", failure.name);
-        Box::pin(self.screen_or_block(GuardInput::Checks, &what, &failure.output)).await?;
-        let handover = self.escalation_handover();
+        let prompt = self.fix_prompt(failure).await?;
+        let agent = self.phase_agent(Phase::Implement)?;
+        let report = self.turn(&agent, &prompt, Session::Ticket).await?;
+        // Accepted before the failure is forgotten: an escalation there hands
+        // the failing check over to the stronger agent.
+        let accepted = self.accept(report).await;
+        self.forget_check_failure();
+        let escalated = accepted?.is_some();
+        self.commit_leftovers("Fix the project checks").await?;
+        Ok(if escalated {
+            StepEnd::NeedsFix
+        } else {
+            StepEnd::Changed
+        })
+    }
+
+    /// The prompt that asks to fix `failure`. A fresh session, as after an
+    /// escalation, also gets the issue and the branch so far, and the handover.
+    async fn fix_prompt(&self, failure: &checks::Failure) -> Result<String> {
+        let handover = self.escalation_handover()?;
         let vars = [
             ("check", failure.command.as_str()),
             ("output", failure.output.as_str()),
             ("handover", handover.as_str()),
         ];
         let prompt = self.svc.prompts.render("fix_checks", &vars);
-        let agent = self.phase_agent(Phase::Implement)?;
-        let report = self.turn(&agent, &prompt, Session::Ticket).await?;
-        self.forget_check_failure();
-        self.accept(report).await?;
-        self.commit_leftovers("Fix the project checks").await?;
-        Ok(StepEnd::Changed)
+        if self.ticket.session_id.is_some() {
+            return Ok(prompt);
+        }
+        self.context_pack(&prompt).await
     }
 
     /// An independent reviewer session looks at the change before it is

@@ -278,7 +278,7 @@ impl Job<'_> {
             // with the new agent in a fresh session (#31). A step with an
             // explicit agent keeps it, and fails as before.
             if follows_level(t.node)
-                && Box::pin(self.escalate("challenged to exhaustion"))
+                && Box::pin(self.escalate("challenged to exhaustion", None))
                     .await?
                     .is_some()
             {
@@ -380,7 +380,7 @@ impl Job<'_> {
         // note the stronger agent reads (#31).
         vars.push((
             "handover".into(),
-            format!("{}{}", self.handed_over(t)?, self.escalation_handover()),
+            format!("{}{}", self.handed_over(t)?, self.escalation_handover()?),
         ));
         vars.push(("answers".into(), self.answers(t)?));
         vars.push(("plan".into(), self.plan_section()));

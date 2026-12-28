@@ -407,7 +407,7 @@ impl Job<'_> {
     }
 
     /// The prompt that rebuilds context when a session cannot be resumed.
-    async fn context_pack(&self, prompt: &str) -> Result<String> {
+    pub(super) async fn context_pack(&self, prompt: &str) -> Result<String> {
         let (log, stat) = self
             .svc
             .workspace

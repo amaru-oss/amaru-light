@@ -1,17 +1,19 @@
 //! Escalation (#31): when the implementation fails at an effort level — the fix
-//! rounds run out, the agent is challenged to exhaustion, a turn times out, or
-//! it hands its work back to plan a second time — redo the implementation at the
-//! next level in a fresh session, before the second opinion.
+//! rounds run out, or the agent is challenged to exhaustion — redo the
+//! implementation at the next level in a fresh session, before the second
+//! opinion.
 //!
 //! The level only ever goes up, at most once per level, and never past the
 //! project's ceiling. The stronger agent starts from the branch as it is and a
 //! handover note of what was tried, kept in `.amaru/handover.md` (out of the
-//! branch, like the plan). A ticket whose agent a person chose, a workflow step
+//! branch, like the plan), which only the first turn of that session reads. A
+//! ticket whose agent a person chose, a workflow step
 //! with an explicit agent, a terminal ticket, or a level a person set are never
 //! escalated: the choice wins.
 
-use super::Job;
+use super::{Job, guide::directions};
 use crate::{
+    checks::Failure,
     db::AgentScope,
     settings::Level,
     ticket::{EffortSource, State},
@@ -40,9 +42,16 @@ impl Job<'_> {
     /// fresh session. Returns the state to resume at when it escalates, or
     /// `None` when escalation does not apply and the caller goes on as today.
     ///
+    /// `failure` is the failing check the guard has already passed, for the
+    /// handover note; `None` when there is none, or it was not screened.
+    ///
     /// A workflow step with an explicit `agent` must not reach here: its caller
     /// escalates only for a step whose agent follows the level.
-    pub(super) async fn escalate(&mut self, signal: &str) -> Result<Option<State>> {
+    pub(super) async fn escalate(
+        &mut self,
+        signal: &str,
+        failure: Option<&Failure>,
+    ) -> Result<Option<State>> {
         let Some((from, to)) = self.escalation_target()? else {
             return Ok(None);
         };
@@ -59,7 +68,7 @@ impl Job<'_> {
             effort.escalations.push(from);
         }
         self.start_fresh_session();
-        self.write_handover(signal, &reason)?;
+        self.write_handover(signal, &reason, failure)?;
         // Save before the next turn, so a daemon restarted right after this
         // resumes at the new level and does not escalate twice.
         self.save()?;
@@ -121,10 +130,10 @@ impl Job<'_> {
 
     /// Write the handover note the stronger agent reads: why it was escalated,
     /// what the earlier attempt reported and decided, the check that kept
-    /// failing, and the plan if there is one. Kept in `.amaru/handover.md`,
-    /// outside the branch like the plan, so later turns read it but it never
-    /// ships. The failure output was already screened by the guard.
-    fn write_handover(&self, signal: &str, reason: &str) -> Result<()> {
+    /// failing, the operator's directions, and the plan if there is one. Kept
+    /// in `.amaru/handover.md`, outside the branch like the plan, so it never
+    /// ships. The caller passes only a failure the guard has already passed.
+    fn write_handover(&self, signal: &str, reason: &str, failure: Option<&Failure>) -> Result<()> {
         let dir = self.worktree()?.join(".amaru");
         std::fs::create_dir_all(&dir)?;
         let note = format!(
@@ -132,15 +141,16 @@ impl Job<'_> {
              succeed ({signal}). Amaru raised the level and started this fresh session. The branch \
              is kept as it is, with its commits: build on it, or reset it, as you judge best.\n\n\
              ## Why it was escalated\n\n- {reason}\n{}",
-            self.attempt_details()
+            self.attempt_details(failure)?
         );
         std::fs::write(dir.join("handover.md"), note)?;
         Ok(())
     }
 
     /// What the earlier attempt reported and decided, the check that kept
-    /// failing, and the plan if there is one, for the handover note.
-    fn attempt_details(&self) -> String {
+    /// failing, the operator's directions, and the plan if there is one, for
+    /// the handover note.
+    fn attempt_details(&self, failure: Option<&Failure>) -> Result<String> {
         let mut note = String::new();
         let summary = self.ticket.summary.as_deref().unwrap_or_default().trim();
         if !summary.is_empty() {
@@ -157,37 +167,63 @@ impl Job<'_> {
                 .collect();
             note.push_str(&format!("\n## Decisions it made\n\n{items}"));
         }
-        if let Some(f) = self.ticket.checks.as_ref().and_then(|c| c.failure.as_ref()) {
+        if let Some(f) = failure {
             let output = f.output.trim();
             note.push_str(&format!(
                 "\n## The check that kept failing\n\n`{}`:\n\n```\n{output}\n```\n",
                 f.command
             ));
         }
+        note.push_str(&self.directions_given()?);
         let plan = self.read_plan();
         if !plan.trim().is_empty() {
             note.push_str(&format!("\n## The plan\n\n{}\n", plan.trim()));
         }
-        note
+        Ok(note)
+    }
+
+    /// The guidance the earlier sessions were given: it went into their
+    /// prompts only, so the fresh session would not know it otherwise. Text a
+    /// person gave directly, which the guard does not screen.
+    fn directions_given(&self) -> Result<String> {
+        let given = self.svc.store.delivered_guidance(self.ticket.id)?;
+        if given.is_empty() {
+            return Ok(String::new());
+        }
+        Ok(format!(
+            "\n## Directions from the person who runs Amaru\n\nThey were given to the earlier \
+             attempt, and still take precedence:\n\n{}\n",
+            directions(&given)
+        ))
     }
 
     /// The `## Earlier attempt` section for an implement, fix or step prompt
-    /// after an escalation, empty when there is no handover note. Distinct from
+    /// after an escalation: only for the first turn of the fresh session, the
+    /// one without a session yet, as later turns already have it. Empty
+    /// otherwise, or when there is no handover note. Distinct from
     /// `plan::handover_section` (the plan-handover instruction, #29).
-    pub(super) fn escalation_handover(&self) -> String {
-        let note = self
-            .worktree()
-            .ok()
-            .and_then(|w| std::fs::read_to_string(w.join(".amaru/handover.md")).ok())
-            .unwrap_or_default();
-        if note.trim().is_empty() {
-            return String::new();
+    pub(super) fn escalation_handover(&self) -> Result<String> {
+        if self.ticket.session_id.is_some() {
+            return Ok(String::new());
         }
-        format!(
+        let path = self.worktree()?.join(".amaru/handover.md");
+        let note = match std::fs::read_to_string(&path) {
+            Ok(note) => note,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                // The note helps the agent but is not needed to go on.
+                self.log(&format!("cannot read {}: {e}", path.display()));
+                String::new()
+            }
+        };
+        if note.trim().is_empty() {
+            return Ok(String::new());
+        }
+        Ok(format!(
             "\n## Earlier attempt (handover)\n\n{}\n\nRead this before you start; it is kept in \
              `.amaru/handover.md`.\n",
             note.trim()
-        )
+        ))
     }
 }
 
