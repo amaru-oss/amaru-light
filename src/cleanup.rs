@@ -324,6 +324,10 @@ pub async fn free_build(svc: &Services, options: &Free) -> Result<Vec<Freed>> {
         };
         freed.push(Freed::of(repo, path, owner, bytes, error));
     }
+    // The Disk page shows the worktrees' sizes, and an event does not reload them.
+    if !options.dry_run && freed.iter().any(|f| f.error.is_none()) {
+        svc.store.changes().publish(Notice::Worktrees);
+    }
     Ok(freed)
 }
 
@@ -968,6 +972,27 @@ mod tests {
         assert!(listed[0].bytes >= 8192 && listed[0].error.is_none());
         assert!(path.join("target/debug/big").exists() && !path.join(MARKER).exists());
         assert!(lock(&fake.svc.cleaning).is_empty());
+    }
+
+    /// Freeing build output reloads the Disk page's sizes; a dry run, which
+    /// frees nothing, does not.
+    #[tokio::test]
+    async fn freeing_build_output_publishes_a_worktrees_notice() {
+        let fake = cleaning("rm -rf target", "0s").await;
+        let (_, path) = reviewed(&fake, 1).await;
+        let mut reader = fake.svc.store.changes().read(None);
+        let dry = Free {
+            dry_run: true,
+            ..NOW
+        };
+        assert_eq!(count(&fake, &dry).await, 1);
+        let notices = crate::testing::told(&mut reader).await;
+        assert!(!notices.contains(&Notice::Worktrees), "{notices:?}");
+
+        assert_eq!(count(&fake, &NOW).await, 1);
+        assert!(!path.join("target").exists());
+        let notices = crate::testing::told(&mut reader).await;
+        assert!(notices.contains(&Notice::Worktrees), "{notices:?}");
     }
 
     #[tokio::test]
