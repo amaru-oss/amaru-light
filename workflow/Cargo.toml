@@ -1,6 +1,6 @@
 [package]
 name = "amaru-workflow"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 edition = "2024"
 description = "The workflow graphs of Amaru: their shape, what makes one valid, and which step comes next"
 license = "Apache-2.0"
