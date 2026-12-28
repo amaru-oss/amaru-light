@@ -151,7 +151,7 @@ async fn a_request_that_may_have_changed_something_is_not_sent_again() {
     let mut ticket = fake.drive(ticket).await;
     assert_eq!(ticket.state, State::Blocked);
     assert!(
-        reason(&ticket).contains("(POST api/say)"),
+        reason(&ticket).contains("(POST to api)"),
         "{:?}",
         ticket.reason
     );

@@ -452,3 +452,9 @@ it('shows what a plugin logged and sent', () => {
     detail: 'hello\nPOST slack/api/chat: 200\nGET slack/x: no answer\nnot in the channel',
   })
 })
+
+it('shows the request a person may have to look for', () => {
+  const request = { method: 'POST', host: 'slack', path: '/api/chat', status: null, error: null }
+  const wrote = event('PLUGIN_WROTE', { plugin: 'say', request })
+  expect(describe(wrote)).toMatchObject({ detail: 'POST slack/api/chat' })
+})

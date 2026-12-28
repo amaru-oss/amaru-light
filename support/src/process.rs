@@ -393,6 +393,12 @@ async fn pump(
     let mut reader = BufReader::new(stdout.take(most));
     let mut read = Vec::new();
     while reader.read_until(b'\n', &mut read).await? > 0 {
+        // Before the text is decoded: the cut may be inside a character.
+        if let Some(max) = spec.max_stdout
+            && reader.get_ref().limit() == 0
+        {
+            return Err(TooLong(max).into());
+        }
         let line = read.strip_suffix(b"\n").unwrap_or(&read);
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if spec.lossy {
@@ -402,10 +408,7 @@ async fn pump(
         }
         read.clear();
     }
-    match spec.max_stdout {
-        Some(max) if reader.get_ref().limit() == 0 => Err(TooLong(max).into()),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 /// Wait until `cancel` says to stop; for ever without one.
