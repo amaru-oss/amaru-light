@@ -7,6 +7,7 @@
 
 mod answer;
 mod auth;
+mod changes;
 mod gate;
 mod operations;
 mod request;
@@ -26,6 +27,7 @@ use std::sync::Arc;
 
 pub use answer::{Failure, stored};
 pub use auth::Tries;
+pub use changes::Changes;
 pub use request::{Body, Page, Revision};
 
 /// Asks for the health of this moment.
@@ -44,6 +46,7 @@ pub struct Api {
     /// The names that Runtime is reached by, besides `localhost` and addresses.
     pub names: Vec<String>,
     pub tries: Tries,
+    pub changes: Changes,
 }
 
 pub fn router(api: Api) -> Router {

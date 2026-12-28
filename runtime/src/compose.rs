@@ -5,7 +5,7 @@ use crate::{
         log::{self, Level},
         signals::StopSignals,
     },
-    api::{self, Api, HealthSource, Tries},
+    api::{self, Api, Changes, HealthSource, Tries},
     domain::{Health, Phase},
     scheduler::Tasks,
     settings::{Database as Chosen, Settings},
@@ -114,6 +114,7 @@ fn api_of(
         secrets: Arc::new(secrets),
         names: settings.names.clone(),
         tries: Tries::default(),
+        changes: Changes::default(),
     })
 }
 
@@ -182,10 +183,14 @@ fn log_failure(operation: &str, error: &str) {
 
 /// Serve the API until the process stops, and then the requests it has.
 async fn serve(listener: TcpListener, api: Api, phase: watch::Receiver<Phase>) -> Result<()> {
+    let changes = api.changes.clone();
     axum::serve(listener, api::router(api))
         .with_graceful_shutdown(stopping(phase))
         .await
-        .context("the HTTP server failed")
+        .context("the HTTP server failed")?;
+    // Those whose caller hung up, before the database closes.
+    changes.finish().await;
+    Ok(())
 }
 
 /// The health of a process that starts now.

@@ -181,6 +181,16 @@ async fn a_token_works_until_it_is_revoked() {
     assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
 }
 
+/// PostgreSQL would fail on it.
+#[tokio::test]
+async fn an_id_that_no_token_can_have_is_not_found() {
+    let fixture = Fixture::new();
+    let router = fixture.real().await.router;
+    let odd = request(&Method::DELETE, &format!("{TOKENS}/%00"), "");
+    let odd = ask(&router, "revokeOperatorToken", odd).await;
+    assert_eq!(odd.0, StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn a_token_cannot_end_before_it_starts() {
     let fixture = Fixture::new();

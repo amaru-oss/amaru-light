@@ -79,10 +79,10 @@ pub async fn sign_in(
     body: Body<RuntimeSignIn>,
 ) -> Result<impl IntoResponse, Failure> {
     api.tries.begin(Instant::now())?;
-    // A task of its own: a caller that hangs up does not use up the code
-    // without a session.
+    // A caller that hangs up does not use up the code without a session.
     let operators = Arc::clone(&api.operators);
-    let done = tokio::spawn(async move { operators.sign_in(&body.value.code).await }).await;
+    let sign_in = async move { operators.sign_in(&body.value.code).await };
+    let done = api.changes.run(sign_in).await;
     let new = done.map_err(|e| Refusal::Failed(Box::new(e)))??;
     let New { value, of } = new.ok_or(Failure::Unauthorized)?;
     api.tries.forget();
@@ -171,7 +171,9 @@ pub async fn revoke_token(
     State(api): State<Arc<Api>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Failure> {
-    if api.operators.revoke(&id).await? {
+    // Another id cannot be there, and PostgreSQL refuses a NUL.
+    let possible = id.chars().all(|c| c.is_ascii_hexdigit());
+    if possible && api.operators.revoke(&id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(Refusal::NotFound.into())
