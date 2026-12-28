@@ -15,9 +15,12 @@ use chrono::{DateTime, Utc};
 
 const TAKEN: &str = "another agent driver has this name";
 pub(super) const HAS_ACCOUNTS: &str = "this agent driver has accounts: delete them first";
+pub(in crate::store) const BUSY: &str =
+    "an operation runs for this agent driver: wait for its end, or cancel it";
 pub(super) const IN_USE: &str = "a profile runs on this agent driver: give it another one first";
 const ACCOUNTS: &str = "SELECT count(*) FROM accounts WHERE driver_id = $1";
 const PROFILES: &str = "SELECT count(*) FROM profiles WHERE driver_id = $1";
+const RUNNING: &str = "SELECT count(*) FROM operations WHERE subject = $1 AND state = 'running'";
 
 type Row = (
     String,
@@ -45,7 +48,7 @@ const GET: &str = "SELECT id, name, revision, kind, settings, created_at, update
     FROM agent_drivers WHERE id = $1";
 
 /// Lock the row of a driver until the change ends; false when there is none.
-pub(super) async fn lock(change: &mut Change, id: &str) -> Result<bool, StoreError> {
+pub(in crate::store) async fn lock(change: &mut Change, id: &str) -> Result<bool, StoreError> {
     const LOCK: &str = "UPDATE agent_drivers SET revision = revision WHERE id = $1";
     let found = in_change!(change, connection => {
         sqlx::query(LOCK).bind(id).execute(connection).await?.rows_affected()
@@ -173,6 +176,7 @@ impl AgentDrivers for Database {
             lock_at(&mut change, id, expected).await?;
             unused(&mut change, id, ACCOUNTS, HAS_ACCOUNTS).await?;
             unused(&mut change, id, PROFILES, IN_USE).await?;
+            unused(&mut change, id, RUNNING, BUSY).await?;
             in_change!(&mut change, connection => {
                 let delete = sqlx::query(DELETE).bind(id).execute(connection).await;
                 delete.map_err(StoreError::from)?;

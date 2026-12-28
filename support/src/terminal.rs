@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
     fmt,
+    ops::Range,
     process::{ExitStatus, Stdio},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
@@ -87,10 +88,88 @@ pub struct View {
 #[derive(Debug)]
 struct Progress {
     output: Vec<u8>,
+    /// Whether the front of the output is gone.
+    cut: bool,
     end: Option<(End, String)>,
     started_at: String,
-    /// Masked wherever the command echoes it.
-    secret: Option<String>,
+    /// Masked wherever the command shows one.
+    secrets: Vec<String>,
+}
+
+impl Progress {
+    /// Where the secrets are in `text`, in order. Those that overlap are one.
+    fn hidden(&self, text: &str) -> Vec<Range<usize>> {
+        let mut found: Vec<_> = self.secrets.iter().flat_map(|s| all(text, s)).collect();
+        found.sort_unstable_by_key(|one| one.start);
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for one in found {
+            match merged.last_mut() {
+                Some(last) if one.start < last.end => last.end = last.end.max(one.end),
+                _ => merged.push(one),
+            }
+        }
+        merged
+    }
+
+    fn hide(&self, text: &str) -> String {
+        let mut shown = String::new();
+        let mut at = 0;
+        for secret in self.hidden(text) {
+            shown.push_str(&text[at..secret.start]);
+            shown.push_str("[key hidden]");
+            at = secret.end;
+        }
+        shown + &text[at..]
+    }
+
+    /// The last part of the output, without the secrets and without a part of
+    /// one.
+    fn shown(&self) -> String {
+        let text = clean(&String::from_utf8_lossy(&self.output));
+        let (mut from, mut to) = (0, text.len());
+        if self.cut {
+            // It can begin with the rest of a secret.
+            let longest = self.secrets.first().map_or(0, String::len);
+            from = text.ceil_char_boundary(longest);
+        }
+        if self.end.is_none() {
+            // The rest of a secret can still come.
+            let begun = self.secrets.iter().map(|secret| begun(&text, secret));
+            to -= begun.max().unwrap_or_default();
+        }
+        // Never inside a secret that is there whole.
+        for secret in self.hidden(&text) {
+            for at in [&mut from, &mut to] {
+                if secret.start < *at && *at < secret.end {
+                    *at = secret.end;
+                }
+            }
+        }
+        let shown = text.get(from..to).unwrap_or_default();
+        // Longer than before, when the secrets are short.
+        process::tail(&self.hide(shown), MAX_OUTPUT)
+    }
+}
+
+/// Every place of `secret` in `text`, also those that overlap.
+fn all(text: &str, secret: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text.get(from..).and_then(|rest| rest.find(secret)) {
+        let start = from + at;
+        found.push(start..start + secret.len());
+        from = text.ceil_char_boundary(start + 1);
+    }
+    found
+}
+
+/// How many bytes at the end of `text` are the first part of `secret`.
+fn begun(text: &str, secret: &str) -> usize {
+    let is_begun = |at: &usize| {
+        let part = secret.get(..*at);
+        part.is_some_and(|part| text.ends_with(part))
+    };
+    (1..secret.len()).rev().find(is_begun).unwrap_or_default()
 }
 
 /// A command that runs, or ran.
@@ -141,6 +220,7 @@ impl Terminal {
             if p.output.len() > MAX_OUTPUT {
                 let cut = p.output.len() - MAX_OUTPUT;
                 p.output.drain(..cut);
+                p.cut = true;
             }
         }
         self.tell(News::Output);
@@ -148,15 +228,25 @@ impl Terminal {
 
     pub fn view(&self) -> View {
         let p = self.progress();
-        let hide = |text: String| match p.secret.as_deref().filter(|s| !s.is_empty()) {
-            Some(secret) => text.replace(secret, "[key hidden]"),
-            None => text,
-        };
         View {
-            output: hide(clean(&String::from_utf8_lossy(&p.output))),
-            end: p.end.clone().map(|(end, note)| (end, hide(note))),
+            output: p.shown(),
+            end: p.end.clone().map(|(end, note)| (end, p.hide(&note))),
             started_at: p.started_at.clone(),
         }
+    }
+
+    /// Mask each of `secrets` in the output, also in what is there already. Of
+    /// one with several lines, such as a private key, also each long line.
+    pub fn hide<'a>(&self, secrets: impl IntoIterator<Item = &'a str>) {
+        let mut progress = self.progress();
+        let hidden = &mut progress.secrets;
+        for secret in secrets.into_iter().map(str::trim) {
+            let lines = secret.lines().map(str::trim).filter(|line| line.len() >= 8);
+            hidden.extend(lines.chain([secret]).map(ToOwned::to_owned));
+        }
+        hidden.retain(|secret| !secret.is_empty());
+        // One can be a part of another.
+        hidden.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     }
 
     /// Send one line, such as a pasted code.
@@ -171,7 +261,7 @@ impl Terminal {
 
     /// Send a secret, which no output shows, and end the input.
     pub async fn secret(&self, secret: &str) -> Result<()> {
-        self.progress().secret = Some(secret.trim().to_owned());
+        self.hide([secret]);
         let pipe = self.stdin.lock().await.take();
         let mut pipe = pipe.context("the command takes no input")?;
         let line = format!("{}\n", secret.trim());
@@ -209,9 +299,10 @@ fn watch(mut child: Child, then: Option<Then>, tell: Option<Tell>) -> Arc<Termin
         tell,
         progress: Mutex::new(Progress {
             output: Vec::new(),
+            cut: false,
             end: None,
             started_at: crate::now(),
-            secret: None,
+            secrets: Vec::new(),
         }),
         stdin: tokio::sync::Mutex::new(child.stdin.take()),
         stop: Notify::new(),

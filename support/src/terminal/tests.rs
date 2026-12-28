@@ -81,6 +81,103 @@ async fn a_stop_ends_the_work_after_a_command_too() {
     assert_eq!(end, Some((End::Stopped, String::new())));
 }
 
+#[tokio::test]
+async fn every_secret_is_masked() {
+    let script = "echo long-secret secret; echo short; echo first-line-of-it";
+    let terminal = Terminal::start(&mut shell(script), None, None).unwrap();
+    terminal.hide(["secret", "", "long-secret", "first-line-of-it\nshort"]);
+    let output = ended(&terminal).await.output;
+    let hidden = "[key hidden]";
+    assert_eq!(output, format!("{hidden} {hidden}\nshort\n{hidden}\n"));
+}
+
+#[tokio::test]
+async fn a_secret_that_the_limit_cuts_is_hidden() {
+    let secret = "0123456789abcdef";
+    // The limit falls before the text, on each of its characters, and after it.
+    for after in MAX_OUTPUT - 23..=MAX_OUTPUT + 1 {
+        let terminal = Terminal::start(&mut shell("exit 0"), None, None).unwrap();
+        terminal.hide([secret]);
+        ended(&terminal).await;
+        terminal.append(format!("first {secret}").as_bytes());
+        terminal.append("x".repeat(after).as_bytes());
+        let output = terminal.view().output;
+        let whole = after + 22 <= MAX_OUTPUT;
+        let front = if whole { "first [key hidden]" } else { "" };
+        assert_eq!(output.trim_end_matches('x'), front, "{after}");
+        assert!(output.len() > MAX_OUTPUT - 23, "{after}");
+    }
+}
+
+#[tokio::test]
+async fn hiding_a_short_secret_does_not_pass_the_limit() {
+    let terminal = Terminal::start(&mut shell("exit 0"), None, None).unwrap();
+    terminal.hide(["1"]);
+    ended(&terminal).await;
+    terminal.append("1".repeat(MAX_OUTPUT).as_bytes());
+    let output = terminal.view().output;
+    assert!(output.len() <= MAX_OUTPUT && output.ends_with("[key hidden]"));
+}
+
+/// Colours make the output shorter once they are gone, so the limit is not
+/// reached although the front is gone.
+#[tokio::test]
+async fn the_rest_of_a_secret_at_the_front_is_hidden() {
+    let secret = "0123456789abcdef";
+    let terminal = Terminal::start(&mut shell("exit 0"), None, None).unwrap();
+    terminal.hide([secret]);
+    ended(&terminal).await;
+    for before in 0..secret.len() {
+        terminal.append(secret.as_bytes());
+        let colours = "\u{1b}[1m".repeat((MAX_OUTPUT + secret.len() - before) / 4);
+        terminal.append(format!("{colours}done").as_bytes());
+        let output = terminal.view().output;
+        assert!("done".ends_with(output.as_str()), "{before}: {output:?}");
+    }
+}
+
+/// What is shown of `output` while more can come, and after the end.
+async fn shown(secrets: &[&str], output: &str) -> (String, String) {
+    let mut command = shell("read never");
+    let terminal = Terminal::start(command.stdin(Stdio::piped()), None, None).unwrap();
+    terminal.hide(secrets.iter().copied());
+    terminal.append(output.as_bytes());
+    let running = terminal.view().output;
+    terminal.input("").await.unwrap();
+    (running, ended(&terminal).await.output)
+}
+
+/// Secrets, an output, and what is shown of it while more can come.
+const UNFINISHED: [(&[&str], &str, &str); 8] = [
+    (&["hunter2"], "key hun", "key "),
+    (&["hunter2"], "key hunter2", "key [key hidden]"),
+    // It ends as it begins.
+    (&["abca"], "key abca", "key [key hidden]"),
+    (&["abca"], "key abcabc", "key [key hidden]"),
+    (&["abca"], "key abcabca", "key [key hidden]"),
+    // One ends as another begins.
+    (&["1abc", "cde2"], "key 1abc", "key [key hidden]"),
+    (&["1abc", "cde2"], "key 1abcde2", "key [key hidden]"),
+    (&["äö"], "key ä", "key "),
+];
+
+#[tokio::test]
+async fn a_secret_that_is_not_whole_yet_is_not_shown() {
+    for (secrets, output, running) in UNFINISHED {
+        let found = shown(secrets, output).await;
+        assert_eq!(found.0, running, "{output}");
+    }
+}
+
+/// Nothing more can come, so what looks like the first part of a secret is not.
+#[tokio::test]
+async fn the_end_of_a_command_shows_the_rest() {
+    let found = shown(&["hunter2"], "key hun").await;
+    assert_eq!(found.1, "key hun");
+    let found = shown(&["abca"], "key abcabc").await;
+    assert_eq!(found.1, "key [key hidden]bc");
+}
+
 /// The stop comes while the output is still open, which a process that the
 /// command left behind holds. Several times, as the order could be a chance.
 #[tokio::test]

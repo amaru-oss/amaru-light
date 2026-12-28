@@ -2,6 +2,7 @@
 
 mod accounts;
 mod agents;
+mod installs;
 mod named_profiles;
 mod profiles;
 mod projects;
@@ -11,6 +12,7 @@ mod workflows;
 
 use super::*;
 use crate::{
+    adapters::programs::{FindSecret, Programs, has_command},
     domain::{Phase, Refusal, same_revision},
     graph,
     store::{Access, Begun, Database, Secrets, SignInCode, StateFolder},
@@ -62,6 +64,17 @@ fn operations(contract: &Value) -> Vec<(Method, String, Value)> {
 
 type Reports = Arc<Mutex<Vec<String>>>;
 
+/// Runs programs, with the secrets in `secrets`.
+fn programs(database: &Database, secrets: &Secrets) -> Programs {
+    let secrets = secrets.clone();
+    let find: FindSecret = Arc::new(move |name| {
+        let secrets = secrets.clone();
+        Box::pin(async move { Ok(secrets.value(name).await.unwrap()) })
+    });
+    let report = |of: &str, why: &str| unreachable!("{of}: {why}");
+    Programs::new(Arc::new(database.clone()), find, Arc::new(report))
+}
+
 /// An API with its reports.
 fn api(access: &Access, database: &Database, secrets: Secrets) -> (Arc<Api>, Reports) {
     let reports = Reports::default();
@@ -77,6 +90,7 @@ fn api(access: &Access, database: &Database, secrets: Secrets) -> (Arc<Api>, Rep
             seen.lock().unwrap().push(format!("{operation}: {error}"));
         }),
         operators: Arc::new(access.clone()),
+        operations: Arc::new(programs(database, &secrets)),
         secrets: Arc::new(secrets),
         projects: Arc::new(database.clone()),
         workflows: Arc::new(database.clone()),
@@ -85,7 +99,9 @@ fn api(access: &Access, database: &Database, secrets: Secrets) -> (Arc<Api>, Rep
         drivers: Arc::new(database.clone()),
         accounts: Arc::new(database.clone()),
         profiles: Arc::new(database.clone()),
-        has_command: Arc::new(|command| command == "claude"),
+        has_command: Arc::new(|command, path| {
+            path.map_or(command == "claude", |path| has_command(command, Some(path)))
+        }),
         names: vec!["amaru.example.org".into()],
         tries: Tries::default(),
         changes: Changes::default(),

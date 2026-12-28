@@ -168,6 +168,7 @@ version = "0.2.0-dev"
 dependencies = [
  "amaru-agent-cli",
  "amaru-contracts",
+ "amaru-support",
  "amaru-workflow",
  "anyhow",
  "axum",

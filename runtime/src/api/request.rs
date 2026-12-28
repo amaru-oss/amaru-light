@@ -229,6 +229,21 @@ impl<S: Send + Sync> FromRequestParts<S> for Id {
     }
 }
 
+/// The id of an operation in the path. The contract has another form for these.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperationId(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for OperationId {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Failure> {
+        let id = Path::<String>::from_request_parts(parts, state).await.ok();
+        let id = id.filter(|Path(id)| id.chars().all(|c| c.is_ascii_alphanumeric()));
+        id.map(|Path(id)| Self(id))
+            .ok_or_else(|| Refusal::NotFound.into())
+    }
+}
+
 /// `expectedRevision` in the query, for a request without a body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Revision(pub i64);

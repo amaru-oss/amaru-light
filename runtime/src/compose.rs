@@ -2,12 +2,12 @@
 
 use crate::{
     adapters::{
-        commands::has_command,
         log::{self, Level},
+        programs::{FindSecret, Programs, cut_off, has_command},
         signals::StopSignals,
     },
     api::{self, Api, Changes, HealthSource, Tries},
-    domain::{Health, Phase, Refusal},
+    domain::{Health, OperationRecords, Phase, Refusal},
     graph,
     scheduler::Tasks,
     settings::{Database as Chosen, Settings},
@@ -52,7 +52,8 @@ pub async fn run(settings: &Settings) -> Result<()> {
 }
 
 /// Open what the store has, also the secrets: a missing key ends the start. Then
-/// bring the built-in workflows up to those of this build.
+/// bring the built-in workflows up to those of this build, and end what the last
+/// stop cut off.
 async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<(Database, Secrets)> {
     let database = open(settings, folder).await?;
     let secrets = Secrets::open(&database, &settings.key_file).await?;
@@ -61,6 +62,10 @@ async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<(Datab
     brought
         .map_err(cause)
         .context("cannot store the built-in workflows")?;
+    let left = database.end_all(cut_off()).await.map_err(cause)?;
+    if left > 0 {
+        log::write(Level::Info, "operations_cut_off", &[("count", left.into())]);
+    }
     Ok((database, secrets))
 }
 
@@ -119,9 +124,11 @@ fn api_of(
     database: &Database,
     secrets: Secrets,
     phase: watch::Receiver<Phase>,
-) -> Result<Api> {
+) -> Result<(Api, Programs)> {
     let code = SignInCode::new(folder.path());
-    Ok(Api {
+    let programs = programs_of(database, secrets.clone());
+    let api = Api {
+        operations: Arc::new(programs.clone()),
         schemas: Schemas::new()?,
         health: health_of(phase),
         report: Arc::new(log_failure),
@@ -138,7 +145,21 @@ fn api_of(
         names: settings.names.clone(),
         tries: Tries::default(),
         changes: Changes::default(),
-    })
+    };
+    Ok((api, programs))
+}
+
+/// Runs the programs of operations, with the secrets that they need.
+fn programs_of(database: &Database, secrets: Secrets) -> Programs {
+    let secrets = Arc::new(secrets);
+    let find: FindSecret = Arc::new(move |name| {
+        let secrets = Arc::clone(&secrets);
+        Box::pin(async move {
+            let found = secrets.value(name).await;
+            found.map_err(|e| Refusal::Failed(e.into()))
+        })
+    });
+    Programs::new(Arc::new(database.clone()), find, Arc::new(log_failure))
 }
 
 /// Show a code in the log until someone signed in for the first time.
@@ -165,12 +186,12 @@ async fn serve_until_stopped(
     let phase = watch::Sender::new(Phase::Starting);
     let mut tasks = Tasks::default();
     // Before it says that it started, as it cannot answer without them.
-    let api = api_of(settings, folder, database, secrets, phase.subscribe())?;
+    let (api, programs) = api_of(settings, folder, database, secrets, phase.subscribe())?;
     let listener = TcpListener::bind(settings.listen)
         .await
         .with_context(|| format!("cannot listen on {}", settings.listen))?;
     let address = listener.local_addr()?;
-    tasks.start(serve(listener, api, phase.subscribe()));
+    tasks.start(serve(listener, api, programs.clone(), phase.subscribe()));
     phase.send_replace(Phase::Ok);
     log_start(settings, folder, address, database.schema_version().await?);
     invite(folder, database).await?;
@@ -180,6 +201,8 @@ async fn serve_until_stopped(
     };
     log::write(Level::Info, "stopping", &[("signal", signal.into())]);
     phase.send_replace(Phase::Stopping);
+    // Now, as a slow request can use up the time to finish.
+    programs.halt();
     tasks.drain(DRAIN_LIMIT).await
 }
 
@@ -205,15 +228,21 @@ fn log_failure(operation: &str, error: &str) {
 }
 
 /// Serve the API until the process stops, and then the requests it has.
-async fn serve(listener: TcpListener, api: Api, phase: watch::Receiver<Phase>) -> Result<()> {
+async fn serve(
+    listener: TcpListener,
+    api: Api,
+    programs: Programs,
+    phase: watch::Receiver<Phase>,
+) -> Result<()> {
     let changes = api.changes.clone();
-    axum::serve(listener, api::router(api))
+    let served = axum::serve(listener, api::router(api))
         .with_graceful_shutdown(stopping(phase))
-        .await
-        .context("the HTTP server failed")?;
+        .await;
     // Those whose caller hung up, before the database closes.
     changes.finish().await;
-    Ok(())
+    // Now nothing starts another one.
+    programs.stop().await;
+    served.context("the HTTP server failed")
 }
 
 /// The health of a process that starts now.

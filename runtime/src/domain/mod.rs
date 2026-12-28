@@ -4,6 +4,7 @@
 mod account;
 mod agent;
 mod health;
+mod operation;
 mod operator;
 mod profile;
 mod project;
@@ -19,6 +20,10 @@ pub use agent::{
     check_source,
 };
 pub use health::{Health, Phase};
+pub use operation::{
+    Begin, Operation, OperationKind, OperationRecords, OperationState, Operations, Outcome,
+    Program, Reason, Subject, Variable,
+};
 pub use operator::{Answer, Caller, New, Operators, Record, Session, Token};
 pub use profile::{Choice, Profile, ProfileText, Profiles};
 pub use project::{Policy, Project, ProjectText, Projects};

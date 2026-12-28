@@ -1,6 +1,6 @@
 //! What connects Runtime to the world around it: the log, its programs and
 //! the system's signals. Forges, trackers and the container engine come here too.
 
-pub mod commands;
 pub mod log;
+pub mod programs;
 pub mod signals;

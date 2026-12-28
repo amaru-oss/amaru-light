@@ -10,4 +10,7 @@ mod roles;
 mod tests;
 
 pub(super) use accounts::lock as lock_account;
+#[cfg(test)]
+pub(super) use drivers::BUSY;
+pub(super) use drivers::lock as lock_driver;
 pub(super) use profiles::lock as lock_profile;
