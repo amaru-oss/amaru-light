@@ -74,10 +74,16 @@ async fn merge_tree(dir: &Path, a: &str, b: &str) -> Result<Option<String>> {
     answer(dir, &["merge-tree", "--write-tree", a, b]).await
 }
 
+/// Put before a `git` command that lists files: names as they are, not
+/// quoted, so that they can be given back to git as paths.
+const NO_QUOTES: [&str; 2] = ["-c", "core.quotePath=off"];
+
 /// The files that conflict when `b` is merged into `a`; none when it merges
 /// cleanly.
 async fn conflicted(dir: &Path, a: &str, b: &str) -> Result<Vec<String>> {
     let args = [
+        NO_QUOTES[0],
+        NO_QUOTES[1],
         "merge-tree",
         "--write-tree",
         "--name-only",
@@ -96,6 +102,47 @@ async fn conflicted(dir: &Path, a: &str, b: &str) -> Result<Vec<String>> {
 /// The message of the merge that brings `branch` into the integration branch.
 fn merge_message(branch: &str) -> String {
     format!("Merge {branch} into the integration branch")
+}
+
+/// Commit `tree` as the merge of `parent`, the tip of `branch`, onto `onto`,
+/// with the daemon's message. `commit-tree` runs no hook.
+async fn merge_commit(
+    dir: &Path,
+    tree: &str,
+    (onto, parent): (&str, &str),
+    branch: &str,
+) -> Result<String> {
+    let message = merge_message(branch);
+    let args = [
+        "commit-tree",
+        tree,
+        "-p",
+        onto,
+        "-p",
+        parent,
+        "-m",
+        &message,
+    ];
+    Ok(git(dir, &args).await?.trim().to_owned())
+}
+
+/// Whether any of `files` still holds a conflict marker at `HEAD` in `dir`.
+async fn markers_left(dir: &Path, files: &[String]) -> Result<bool> {
+    if files.is_empty() {
+        return Ok(false);
+    }
+    // The names as they are, not patterns.
+    let mut args = vec![
+        "--literal-pathspecs",
+        "grep",
+        "-l",
+        "-E",
+        "^(<<<<<<<|>>>>>>>)( |$)",
+        "HEAD",
+        "--",
+    ];
+    args.extend(files.iter().map(String::as_str));
+    Ok(ask(dir, &args).await?.0)
 }
 
 impl Workspace {
@@ -158,6 +205,9 @@ impl Workspace {
     /// `merge-tree`, it lets Git replay the resolutions it remembers. When
     /// they cover every conflict the merge is committed; otherwise it is left
     /// in progress. A worktree left at `dir` by an earlier run is replaced.
+    /// Neither runs the clone's hooks: the worktree has none of the tooling
+    /// they may need, and the daemon builds the rest of the branch with
+    /// `commit-tree`, which runs none either.
     /// The caller removes `dir` with [`Workspace::remove`] in every case.
     pub async fn start_merge(
         &self,
@@ -169,6 +219,8 @@ impl Workspace {
         self.add_merge_worktree(target, dir, onto).await?;
         let message = merge_message(branch);
         let args = [
+            super::NO_HOOKS[0],
+            super::NO_HOOKS[1],
             "merge",
             "--quiet",
             "--no-ff",
@@ -184,10 +236,11 @@ impl Workspace {
         if !left.is_empty() {
             return Ok(Started::Left(left));
         }
-        // Strip the `# Conflicts:` lines Git adds to the merge message.
-        let commit = ["commit", "--quiet", "--no-edit", "--cleanup=strip"];
-        git(dir, &commit).await?;
-        Ok(Started::Committed(self.head(dir).await?))
+        // Every conflict resolved from memory and staged: the merge commit
+        // gets the daemon's message, without Git's `# Conflicts:` lines.
+        let tree = git(dir, &["write-tree"]).await?;
+        let commit = merge_commit(dir, tree.trim(), (onto, parent), branch).await?;
+        Ok(Started::Committed(commit))
     }
 
     /// Make a worktree at `dir` on `onto`, detached, replacing one an earlier
@@ -211,8 +264,15 @@ impl Workspace {
     /// resolve: those Git could not resolve from memory, and any path left
     /// unmerged in the index.
     async fn left_to_resolve(&self, dir: &Path) -> Result<Vec<String>> {
-        let mut left = super::lines(&git(dir, &["rerere", "remaining"]).await?);
-        let unmerged = ["diff", "--name-only", "--diff-filter=U"];
+        let remaining = [NO_QUOTES[0], NO_QUOTES[1], "rerere", "remaining"];
+        let mut left = super::lines(&git(dir, &remaining).await?);
+        let unmerged = [
+            NO_QUOTES[0],
+            NO_QUOTES[1],
+            "diff",
+            "--name-only",
+            "--diff-filter=U",
+        ];
         for file in super::lines(&git(dir, &unmerged).await?) {
             if !left.contains(&file) {
                 left.push(file);
@@ -238,25 +298,11 @@ impl Workspace {
         if self.unfinished(dir).await?.is_some() || !self.merges_exactly(dir, onto, parent).await? {
             return Ok(None);
         }
-        if !files.is_empty() {
-            let mut args = vec!["grep", "-l", "-E", "^(<<<<<<<|>>>>>>>)( |$)", "HEAD", "--"];
-            args.extend(files.iter().map(String::as_str));
-            if ask(dir, &args).await?.0 {
-                return Ok(None);
-            }
+        if markers_left(dir, files).await? {
+            return Ok(None);
         }
-        let message = merge_message(branch);
-        let args = [
-            "commit-tree",
-            "HEAD^{tree}",
-            "-p",
-            onto,
-            "-p",
-            parent,
-            "-m",
-            &message,
-        ];
-        Ok(Some(git(dir, &args).await?.trim().to_owned()))
+        let commit = merge_commit(dir, "HEAD^{tree}", (onto, parent), branch).await?;
+        Ok(Some(commit))
     }
 
     /// Whether `HEAD` in `dir` is a merge of exactly `onto` and `parent`, in

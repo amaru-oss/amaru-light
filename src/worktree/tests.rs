@@ -943,8 +943,13 @@ async fn names_a_parent_that_conflicts_with_the_base_alone() {
 /// Two parents that change `same.txt` each their own way, and where their
 /// merge stops: on main with the first merged in.
 async fn clashing_parents(f: &Fixture) -> (Vec<(String, String)>, String) {
-    fork_branch(f.dir.path(), "amaru/1-a", "same.txt", "a\n").await;
-    fork_branch(f.dir.path(), "amaru/2-b", "same.txt", "b\n").await;
+    clashing_parents_in(f, "same.txt").await
+}
+
+/// As [`clashing_parents`], with the two parents changing `file`.
+async fn clashing_parents_in(f: &Fixture, file: &str) -> (Vec<(String, String)>, String) {
+    fork_branch(f.dir.path(), "amaru/1-a", file, "a\n").await;
+    fork_branch(f.dir.path(), "amaru/2-b", file, "b\n").await;
     let both = parents(&f.ws, &f.target, &["amaru/1-a", "amaru/2-b"]).await;
     let merged = f.ws.merge_parents(&f.target, "upstream/main", &both);
     let Merged::Clash {
@@ -1003,6 +1008,24 @@ async fn a_merge_with_markers_left_does_not_count() {
     // Committed as it is, conflict markers and all.
     run(&dir, &["commit", "--quiet", "--all", "--no-edit"]).await;
     let files = ["same.txt".to_owned()];
+    let finished = f.ws.finished_merge(&dir, &onto, pair, &files);
+    assert_eq!(finished.await.unwrap(), None);
+}
+
+/// A name Git would quote is checked for markers as it is.
+#[tokio::test]
+async fn markers_left_in_a_file_with_an_accented_name_do_not_count() {
+    let f = fixture().await;
+    let (both, onto) = clashing_parents_in(&f, "café.txt").await;
+    let dir = f.ws.merge_dir("me/app", "amaru/3-c-base");
+    let pair = (both[1].0.as_str(), both[1].1.as_str());
+    let files = f.ws.conflicting_files(&f.target, &onto, pair.1).await;
+    let files = files.unwrap();
+    assert_eq!(files, ["café.txt"]);
+    let started = f.ws.start_merge(&f.target, &dir, &onto, pair).await;
+    assert_eq!(started.unwrap(), Started::Left(files.clone()));
+    // Committed as it is, conflict markers and all.
+    run(&dir, &["commit", "--quiet", "--all", "--no-edit"]).await;
     let finished = f.ws.finished_merge(&dir, &onto, pair, &files);
     assert_eq!(finished.await.unwrap(), None);
 }
@@ -1075,6 +1098,7 @@ async fn resolved_merges_carry_no_comment_lines() {
     assert_eq!(message(&f.ws, &replayed).await.trim(), expected);
 }
 
+/// The replay commits the merge even when the clone's commit hooks fail.
 #[tokio::test]
 async fn a_resolution_is_replayed_at_the_next_build() {
     let f = fixture().await;
@@ -1085,6 +1109,7 @@ async fn a_resolution_is_replayed_at_the_next_build() {
     ws.start_merge(target, &dir, &onto, pair).await.unwrap();
     resolve_by_hand(&dir).await;
     ws.remove("me/app", &dir).await.unwrap();
+    failing_hooks(&ws.mirror("me/app"));
     // The second parent gains an unrelated commit; the build starts again.
     add_to_fork_branch(f.dir.path(), "amaru/2-b", "other.txt").await;
     let both = parents(ws, target, &["amaru/1-a", "amaru/2-b"]).await;
@@ -1103,6 +1128,19 @@ async fn a_resolution_is_replayed_at_the_next_build() {
     let second = run(&mirror, &["rev-parse", &format!("{commit}^2")]).await;
     assert_eq!(second.trim(), both[1].1);
     ws.remove("me/app", &dir).await.unwrap();
+}
+
+/// Make the clone's commit hooks fail, as one that needs tooling a fresh
+/// worktree lacks does.
+fn failing_hooks(mirror: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let hooks = mirror.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for hook in ["pre-commit", "pre-merge-commit", "commit-msg"] {
+        let path = hooks.join(hook);
+        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 /// Add a commit with a new `file` to `branch` on the fork.
