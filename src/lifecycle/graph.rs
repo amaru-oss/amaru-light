@@ -153,7 +153,7 @@ fn start_newest(
 /// pull requests changes no code, any other would change a branch that is not
 /// Amaru's, one that backports needs a merged pull request, and one for failed
 /// builds a CI run.
-pub fn refuse_other_item(graph: &Graph, item: Item) -> Result<()> {
+fn refuse_other_item(graph: &Graph, item: Item) -> Result<()> {
     let runs_on = Item::run_by(graph);
     if runs_on == item {
         return Ok(());

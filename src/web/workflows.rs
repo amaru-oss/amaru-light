@@ -18,8 +18,7 @@ use crate::{
         builtin::default_graph,
         model::{Graph, PluginStep},
         records::{
-            Intervention, InterventionKind, Item, Mapping, Run, StepRun, Version, Workflow,
-            WorkflowSpec,
+            Intervention, InterventionKind, Mapping, Run, StepRun, Version, Workflow, WorkflowSpec,
         },
         validate::{Issue, Known, validate},
     },
@@ -431,7 +430,9 @@ async fn start_on_ticket(
     if ticket.state.is_terminal() {
         return Err(conflict(format!("ticket {id} is already {}", ticket.state)));
     }
-    let run = start(&web, id, &body.workflow)?;
+    let version = runnable_version(&web, &body.workflow)?;
+    let run = lifecycle::start_run(&web.svc, id, &body.workflow, version)
+        .map_err(|e| ApiError::rejected(&e))?;
     if ticket.state == crate::ticket::State::Blocked {
         actions::resume(&web.svc, id, "web")
             .await
@@ -440,13 +441,12 @@ async fn start_on_ticket(
     Ok(Json(run))
 }
 
-fn start(web: &Web, ticket: i64, workflow: &str) -> Result<Run, ApiError> {
+/// The version of a workflow that new runs take: its newest published one.
+fn runnable_version(web: &Web, workflow: &str) -> Result<i64, ApiError> {
     let flow = found(web, workflow)?;
-    let version = flow
-        .published
+    flow.published
         .filter(|_| !flow.archived)
-        .ok_or_else(|| unprocessable(format!("{} has no published version", flow.name)))?;
-    lifecycle::start_run(&web.svc, ticket, workflow, version).map_err(|e| ApiError::rejected(&e))
+        .ok_or_else(|| unprocessable(format!("{} has no published version", flow.name)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -465,7 +465,7 @@ async fn start_on_issue(
     State(web): State<Web>,
     Json(body): Json<IssueBody>,
 ) -> Result<(StatusCode, Json<Run>), ApiError> {
-    let flow = found(&web, &body.workflow)?;
+    let version = runnable_version(&web, &body.workflow)?;
     if let Some(r) = crate::app::parse_reference(&body.issue, &web.svc.settings.daemon.github_url())
         && r.hint == crate::app::RefHint::PullRequest
     {
@@ -473,12 +473,9 @@ async fn start_on_issue(
             "use the claim endpoint to adopt a pull request"
         )));
     }
-    if let Some(version) = flow.published {
-        let graph = found_version(&web, &flow.id, version)?.graph;
-        lifecycle::refuse_other_item(&graph, Item::Issue).map_err(|e| ApiError::rejected(&e))?;
-    }
     let opts = actions::ClaimOpts {
         agent: body.agent.as_deref().filter(|a| !a.is_empty()),
+        workflow: Some((&body.workflow, version)),
         ..Default::default()
     };
     let ticket = match actions::claim(&web.svc, &body.issue, opts).await {
@@ -488,8 +485,19 @@ async fn start_on_issue(
         }
         Err(e) => return Err(ApiError::rejected(&e)),
     };
-    let run = start(&web, ticket.id, &body.workflow)?;
+    let run = first_run(&web, ticket.id)?;
     Ok((StatusCode::CREATED, Json(run)))
+}
+
+/// The run a ticket was claimed with. The ticket's job may have ended it by now.
+fn first_run(web: &Web, ticket: i64) -> Result<Run, ApiError> {
+    let query = RunQuery {
+        ticket: Some(ticket),
+        limit: MAX_RUNS,
+        ..RunQuery::default()
+    };
+    let oldest = web.svc.store.runs(&query)?.0.pop();
+    oldest.ok_or_else(|| not_found("run of ticket", &ticket.to_string()))
 }
 
 fn found_run(web: &Web, id: i64) -> Result<Run, ApiError> {

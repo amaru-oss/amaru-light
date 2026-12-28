@@ -6090,6 +6090,38 @@ async fn a_reviewer_comment_does_not_approve_a_workflow_step() {
     check_invariants(&world);
 }
 
+/// A person starts a workflow on an issue that nothing claimed, although the
+/// project assigns it to nothing: the issue runs that workflow alone. A
+/// workflow that is not for issues is refused, and leaves its issue unclaimed.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_issue_runs_the_workflow_a_person_started_on_it() {
+    let mut world = World::new(&DEFAULT).await;
+    let number = world.hub.open_issue("me/app", issue("Add a feature", &[]));
+    let other = world.hub.open_issue("me/app", issue("Add another", &[]));
+    let (number, other) = (number.unwrap(), other.unwrap());
+    world.start();
+    let chosen = publish_steps(&world, vec![agent_step("a")]).await;
+    let start = |issue: u64, workflow: &Value| json!({"issue": format!("me/app#{issue}"), "workflow": workflow});
+
+    let review = start(other, &json!("builtin_review"));
+    let (status, refused) = call(&world, "POST", "/api/runs", &review).await;
+    assert_eq!(status, 422, "{refused}");
+    let (status, run) = call(&world, "POST", "/api/runs", &start(number, &chosen)).await;
+    assert_eq!(status, 201, "{run}");
+    assert_eq!(run["workflow_id"], chosen, "{run}");
+    world.wait_for(number, "DONE").await;
+
+    let (_, runs) = call(&world, "GET", "/api/runs", &Value::Null).await;
+    assert_eq!(runs["total"], 1, "{runs:#}");
+    assert_eq!(runs["runs"][0]["workflow_id"], chosen, "{runs:#}");
+    assert_eq!(kinds(&world), ["step"]);
+    assert_eq!(world.hub.pulls("me/app").len(), 0);
+    let tickets = world.tickets().await;
+    assert_eq!(tickets.len(), 1, "none for #{other}: {tickets:#?}");
+    check_invariants(&world);
+}
+
 /// Guidance that waits for a workflow's publish step changes the branch: the
 /// checks run on it, and the agent fixes them, before anything is pushed.
 #[tokio::test]
