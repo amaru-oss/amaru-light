@@ -12,17 +12,9 @@ use crate::{
     settings::AgentSettings,
     setup,
 };
-use amaru_support::terminal::Terminal;
+use amaru_support::{npm, process, terminal::Terminal};
 use anyhow::{Result, bail};
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-    process::Stdio,
-    sync::Arc,
-};
-
-/// Where npm installs when nothing else sets its prefix, under `HOME`.
-pub const PREFIX: &str = ".local";
+use std::{ffi::OsString, path::PathBuf, process::Stdio, sync::Arc};
 
 /// Start installing `name`, stopping an install already running for it.
 /// Once the install has finished well, the agent's setup runs too (its
@@ -42,7 +34,7 @@ pub fn start(
     let mut cmd = login::program(program, args, &agent.env);
     cmd.stdin(Stdio::null());
     if let Some(prefix) = npm_prefix(agent) {
-        cmd.env("NPM_CONFIG_PREFIX", prefix);
+        cmd.env(npm::PREFIX_VARIABLE, prefix);
     }
     let then = set_up_after(instructions, name, agent);
     Ok(installs.run_then(name, &mut cmd, Some(then))?.view().into())
@@ -68,16 +60,9 @@ fn set_up_after(instructions: Option<String>, name: &str, agent: &AgentSettings)
     })
 }
 
-/// `~/.local`, unless the agent's `env` or the daemon's environment already
-/// gives npm a prefix, or there is no home directory.
+/// The prefix that npm still needs, by the variables it will have.
 fn npm_prefix(agent: &AgentSettings) -> Option<PathBuf> {
-    let set = ["NPM_CONFIG_PREFIX", "npm_config_prefix"]
-        .iter()
-        .any(|v| variable(agent, v).is_some());
-    if set {
-        return None;
-    }
-    variable(agent, "HOME").map(|home| PathBuf::from(home).join(PREFIX))
+    npm::prefix(|name| variable(agent, name))
 }
 
 /// A non-empty variable as the CLI sees it: the agent's `env` first.
@@ -99,14 +84,7 @@ pub fn installed(agent: &AgentSettings) -> bool {
 /// Where the agent's `command` is: itself when it is a path, else the first
 /// match on the `PATH` the CLI sees.
 pub fn path(agent: &AgentSettings) -> Option<PathBuf> {
-    let command = Path::new(&agent.command);
-    if command.components().count() > 1 {
-        return executable(command).then(|| command.to_path_buf());
-    }
-    let search = variable(agent, "PATH")?;
-    std::env::split_paths(&search)
-        .map(|dir| dir.join(command))
-        .find(|p| executable(p))
+    process::find(&agent.command, variable(agent, "PATH").as_deref())
 }
 
 /// How long `--version` may take.
@@ -140,7 +118,7 @@ pub fn uninstall(installs: &Logins, name: &str, agent: &AgentSettings) -> Result
     let mut cmd = login::program(program, args, &agent.env);
     cmd.stdin(Stdio::null());
     if let Some(prefix) = npm_prefix(agent) {
-        cmd.env("NPM_CONFIG_PREFIX", prefix);
+        cmd.env(npm::PREFIX_VARIABLE, prefix);
     }
     Ok(installs.run(name, &mut cmd)?.view().into())
 }
@@ -232,16 +210,11 @@ pub fn diagnose_start(agent: &AgentSettings, error: &anyhow::Error) -> Diagnosis
     }
 }
 
-fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::settings::DriverKind;
-    use std::{collections::BTreeMap, time::Duration};
+    use std::{collections::BTreeMap, path::Path, time::Duration};
 
     fn agent(dir: &Path, install: Option<Vec<String>>) -> AgentSettings {
         AgentSettings {

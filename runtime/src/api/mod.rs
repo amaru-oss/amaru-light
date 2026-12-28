@@ -13,6 +13,7 @@ mod drivers;
 mod gate;
 mod operations;
 mod profiles;
+mod progress;
 mod projects;
 mod request;
 mod resources;
@@ -22,8 +23,8 @@ mod settings;
 mod workflows;
 
 use crate::domain::{
-    Accounts, AgentDrivers, Health, KeepsSecrets, Operators, Profiles, Projects, Resources, Roles,
-    Workflows,
+    Accounts, AgentDrivers, Health, KeepsSecrets, Operations, Operators, Profiles, Projects,
+    Resources, Roles, Workflows,
 };
 use amaru_contracts::Schemas;
 use axum::{
@@ -48,8 +49,8 @@ pub type HealthSource = Arc<dyn Fn() -> Health + Send + Sync>;
 /// Gets the errors that a caller is not told: the operation, and what happened.
 pub type Reporter = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
-/// Whether a command is there to start.
-pub type HasCommand = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// Whether a command is there to start, with this `PATH` or that of Runtime.
+pub type HasCommand = Arc<dyn Fn(&str, Option<&str>) -> bool + Send + Sync>;
 
 /// What the operations need.
 pub struct Api {
@@ -65,6 +66,7 @@ pub struct Api {
     pub drivers: Arc<dyn AgentDrivers>,
     pub accounts: Arc<dyn Accounts>,
     pub profiles: Arc<dyn Profiles>,
+    pub operations: Arc<dyn Operations>,
     pub has_command: HasCommand,
     /// The names that Runtime is reached by, besides `localhost` and addresses.
     pub names: Vec<String>,

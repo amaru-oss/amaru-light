@@ -1,25 +1,30 @@
 //! Agent drivers. What the operator set is stored as the JSON of the contract.
 //!
-//! Runtime does not install or start a CLI yet. It can tell whether the command
-//! is there, and not whether someone is signed in.
+//! Runtime installs a CLI and does not start one yet. It can tell whether the
+//! command is there, and not whether someone is signed in.
 
 use super::{
     Api, Body, Failure, Id, Page, Revision,
     answer::{broken, text, typed},
     auth::time,
     profiles::is_model,
+    progress,
     request::invalid,
     stored,
 };
-use crate::domain::{AgentDriver, DriverSettings, Refusal};
+use crate::domain::{
+    AgentDriver, DriverSettings, OperationKind, Program, Refusal, SecretName, Subject, Variable,
+};
 use amaru_agent_cli::Cli;
 use amaru_contracts::types::{
-    RuntimeAgentDriver, RuntimeAgentDriverList, RuntimeCreateAgentDriver, RuntimeUpdateAgentDriver,
+    RuntimeAgentDriver, RuntimeAgentDriverList, RuntimeCommand, RuntimeCreateAgentDriver,
+    RuntimeUpdateAgentDriver,
 };
+use amaru_support::npm;
 use axum::{Json, extract::State, http::StatusCode, response::Response};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// The endings of the names of variables that hold a credential.
 const CREDENTIALS: [&str; 5] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIALS"];
@@ -31,10 +36,34 @@ fn cli(kind: &str) -> Result<&'static Cli, Refusal> {
     found.ok_or_else(|| Refusal::Failed(format!("there is no agent CLI {kind}").into()))
 }
 
+/// The command that starts the CLI.
+fn command_of<'a>(settings: &'a Map<String, Value>, cli: &'static Cli) -> &'a str {
+    let command = settings.get("command").and_then(Value::as_str);
+    command.unwrap_or(cli.name)
+}
+
+/// The variables that the operator set for the CLI.
+fn variables(settings: &Map<String, Value>) -> Result<BTreeMap<String, Variable>, Refusal> {
+    let all = settings.get("environment").and_then(Value::as_object);
+    let all = all.into_iter().flatten().map(|(name, variable)| {
+        let secret = variable["secretRef"].as_str().map(|name| {
+            let name = SecretName::new(name);
+            name.ok_or_else(|| Refusal::Failed("a secret with a name that none has".into()))
+        });
+        let value = match secret {
+            Some(name) => Variable::Secret(name?),
+            None => Variable::Plain(variable["value"].as_str().unwrap_or_default().to_owned()),
+        };
+        Ok((name.clone(), value))
+    });
+    all.collect()
+}
+
 fn shown(api: &Api, driver: &AgentDriver) -> Result<RuntimeAgentDriver, Refusal> {
     let mut shown: Map<String, Value> = serde_json::from_str(&driver.settings).map_err(broken)?;
-    let command = shown.get("command").and_then(Value::as_str);
-    let installed = (api.has_command)(command.unwrap_or(cli(&driver.kind)?.name));
+    let command = command_of(&shown, cli(&driver.kind)?);
+    let path = shown.get("environment").map(|all| &all["PATH"]["value"]);
+    let installed = (api.has_command)(command, path.and_then(Value::as_str));
     shown.extend([
         ("id".to_owned(), json!(driver.id)),
         ("name".to_owned(), json!(driver.name)),
@@ -184,4 +213,51 @@ pub async fn delete(
 ) -> Result<StatusCode, Failure> {
     api.drivers.delete(&id, expected).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Run npm for the CLI of a driver, with the variables of that.
+async fn run(
+    api: &Api,
+    id: &str,
+    body: &Body<RuntimeCommand>,
+    kind: OperationKind,
+) -> Result<Response, Failure> {
+    let driver = api.drivers.get(id).await?;
+    let settings: Map<String, Value> = serde_json::from_str(&driver.settings).map_err(broken)?;
+    let cli = cli(&driver.kind)?;
+    let (operation, line, leaves) = match kind {
+        OperationKind::Install => {
+            let command = command_of(&settings, cli).to_owned();
+            let line = npm::install(cli.package);
+            ("installAgentDriver", line, Some(command))
+        }
+        OperationKind::Uninstall => ("uninstallAgentDriver", npm::uninstall(cli.package), None),
+    };
+    let command = body.command(operation)?;
+    let variables = variables(&settings)?;
+    let program = Program {
+        line,
+        variables,
+        leaves,
+    };
+    let render = |one| progress::answer(&one);
+    let of = Subject { kind, id };
+    let started = api.operations.start(command, of, program, &render);
+    Ok(stored(StatusCode::ACCEPTED, started.await?))
+}
+
+pub async fn install(
+    State(api): State<Arc<Api>>,
+    Id(id): Id,
+    body: Body<RuntimeCommand>,
+) -> Result<Response, Failure> {
+    run(&api, &id, &body, OperationKind::Install).await
+}
+
+pub async fn uninstall(
+    State(api): State<Arc<Api>>,
+    Id(id): Id,
+    body: Body<RuntimeCommand>,
+) -> Result<Response, Failure> {
+    run(&api, &id, &body, OperationKind::Uninstall).await
 }

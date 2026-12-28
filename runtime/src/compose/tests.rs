@@ -62,7 +62,7 @@ async fn the_stop_waits_for_a_change_whose_caller_hung_up() {
     let phase = watch::Sender::new(Phase::Ok);
     let key = home.path().join("secret.key");
     let secrets = Secrets::open(&database, &key).await.unwrap();
-    let mut api = api_of(
+    let (mut api, programs) = api_of(
         &Settings::load(None).unwrap(),
         &folder,
         &database,
@@ -74,7 +74,7 @@ async fn the_stop_waits_for_a_change_whose_caller_hung_up() {
     api.secrets = slow.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let mut serving = tokio::spawn(serve(listener, api, phase.subscribe()));
+    let mut serving = tokio::spawn(serve(listener, api, programs, phase.subscribe()));
 
     ask_and_hang_up(address, &token, &slow.started).await;
     phase.send_replace(Phase::Stopping);

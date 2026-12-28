@@ -12,6 +12,8 @@ license = "Apache-2.0"
 amaru-contracts = { git = "https://github.com/amaru-oss/amaru", tag = "contracts-v1.0.0-rc.6" }
 # The facts about each agent CLI, as the daemon has them too.
 amaru-agent-cli = { path = "../agent-cli" }
+# Child processes, and what else the crates of the repository share.
+amaru-support = { path = "../support" }
 # Workflow graphs, as the daemon has them too. No I/O, so the domain may use it.
 amaru-workflow = { path = "../workflow" }
 anyhow = "1"

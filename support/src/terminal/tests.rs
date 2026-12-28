@@ -81,6 +81,16 @@ async fn a_stop_ends_the_work_after_a_command_too() {
     assert_eq!(end, Some((End::Stopped, String::new())));
 }
 
+#[tokio::test]
+async fn every_secret_is_masked() {
+    let script = "echo long-secret secret; echo first-line-of-it; echo short";
+    let terminal = Terminal::start(&mut shell(script), None, None).unwrap();
+    terminal.hide(["secret", "", "long-secret", "first-line-of-it\nshort"]);
+    let output = ended(&terminal).await.output;
+    let hidden = "[key hidden]";
+    assert_eq!(output, format!("{hidden} {hidden}\n{hidden}\nshort\n"));
+}
+
 /// What comes after a command runs only when it went well, and before its end
 /// is told.
 #[tokio::test]

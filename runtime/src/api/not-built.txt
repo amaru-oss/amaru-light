@@ -9,9 +9,8 @@ getRuntimeInfo getDiagnostics getSetup completeSetup
 checkProjectAccess
 
 # R1, agents: #527
-installAgentDriver uninstallAgentDriver
 signInAccount signOutAccount
-getOperation sendOperationInput cancelOperation
+sendOperationInput
 
 # R2, work
 resolveReference

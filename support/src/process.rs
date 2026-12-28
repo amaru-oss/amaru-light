@@ -11,7 +11,9 @@ use nix::{
 };
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    ffi::OsStr,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         PoisonError, RwLock,
@@ -339,6 +341,24 @@ async fn spawn(spec: &Spec) -> Result<Child> {
         command.env_remove(name);
     }
     start(&mut command, &spec.program).await
+}
+
+/// Where `command` is: itself when it is a path, or else the first program with
+/// that name in the folders of `path`. `None` when there is none to start.
+pub fn find(command: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    if command.contains('/') {
+        return is_program(Path::new(command)).then(|| command.into());
+    }
+    let folders = path.map(std::env::split_paths).into_iter().flatten();
+    folders
+        .map(|folder| folder.join(command))
+        .find(|file| is_program(file))
+}
+
+fn is_program(file: &Path) -> bool {
+    // One that cannot be read cannot be started either.
+    file.metadata()
+        .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
 }
 
 /// The variable a system may need to find the libraries of a program.
@@ -919,6 +939,30 @@ mod tests {
         let out = run_watched(&sh(&again, 50_000), None, &mut seen).await;
         assert_eq!(out.unwrap().exit, Exit::Code(3));
         assert_eq!(lines, ["done", "more", "end"]);
+    }
+
+    #[test]
+    fn a_program_is_a_file_that_can_run() {
+        use std::fs::{Permissions, create_dir, set_permissions, write};
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        for (name, mode) in [("claude", 0o755), ("notes", 0o644)] {
+            write(at(name), "").unwrap();
+            set_permissions(at(name), Permissions::from_mode(mode)).unwrap();
+        }
+        create_dir(at("bin")).unwrap();
+        let path = std::env::join_paths([Path::new("/nowhere"), folder.path()]).unwrap();
+        for (name, runs) in [
+            ("claude", true),
+            ("notes", false),
+            ("bin", false),
+            ("codex", false),
+        ] {
+            let found = runs.then(|| at(name));
+            assert_eq!(find(name, Some(&path)), found, "{name}");
+            assert_eq!(find(at(name).to_str().unwrap(), None), found, "{name}");
+            assert_eq!(find(name, None), None, "{name}");
+        }
     }
 
     #[test]

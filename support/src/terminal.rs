@@ -89,8 +89,8 @@ struct Progress {
     output: Vec<u8>,
     end: Option<(End, String)>,
     started_at: String,
-    /// Masked wherever the command echoes it.
-    secret: Option<String>,
+    /// Masked wherever the command shows one.
+    secrets: Vec<String>,
 }
 
 /// A command that runs, or ran.
@@ -148,15 +148,29 @@ impl Terminal {
 
     pub fn view(&self) -> View {
         let p = self.progress();
-        let hide = |text: String| match p.secret.as_deref().filter(|s| !s.is_empty()) {
-            Some(secret) => text.replace(secret, "[key hidden]"),
-            None => text,
+        let hide = |text: String| {
+            let secrets = p.secrets.iter();
+            secrets.fold(text, |text, secret| text.replace(secret, "[key hidden]"))
         };
         View {
             output: hide(clean(&String::from_utf8_lossy(&p.output))),
             end: p.end.clone().map(|(end, note)| (end, hide(note))),
             started_at: p.started_at.clone(),
         }
+    }
+
+    /// Mask each of `secrets` in the output, also in what is there already. Of
+    /// one with several lines, such as a private key, also each long line.
+    pub fn hide<'a>(&self, secrets: impl IntoIterator<Item = &'a str>) {
+        let mut progress = self.progress();
+        let hidden = &mut progress.secrets;
+        for secret in secrets.into_iter().map(str::trim) {
+            let lines = secret.lines().map(str::trim).filter(|line| line.len() >= 8);
+            hidden.extend(lines.chain([secret]).map(ToOwned::to_owned));
+        }
+        hidden.retain(|secret| !secret.is_empty());
+        // One can be a part of another.
+        hidden.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     }
 
     /// Send one line, such as a pasted code.
@@ -171,7 +185,7 @@ impl Terminal {
 
     /// Send a secret, which no output shows, and end the input.
     pub async fn secret(&self, secret: &str) -> Result<()> {
-        self.progress().secret = Some(secret.trim().to_owned());
+        self.hide([secret]);
         let pipe = self.stdin.lock().await.take();
         let mut pipe = pipe.context("the command takes no input")?;
         let line = format!("{}\n", secret.trim());
@@ -211,7 +225,7 @@ fn watch(mut child: Child, then: Option<Then>, tell: Option<Tell>) -> Arc<Termin
             output: Vec::new(),
             end: None,
             started_at: crate::now(),
-            secret: None,
+            secrets: Vec::new(),
         }),
         stdin: tokio::sync::Mutex::new(child.stdin.take()),
         stop: Notify::new(),

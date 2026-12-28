@@ -1,7 +1,8 @@
 //! What is served.
 
 use super::{
-    Api, accounts, auth, drivers, profiles, projects, resources, roles, secrets, workflows,
+    Api, accounts, auth, drivers, profiles, progress, projects, resources, roles, secrets,
+    workflows,
 };
 use crate::domain::Phase;
 use amaru_contracts::types::{RuntimeHealth, RuntimeHealthStatus};
@@ -50,6 +51,7 @@ pub fn all() -> Vec<Operation> {
     all.extend(records());
     all.extend(agent_records());
     all.extend(sign_in_records());
+    all.extend(long_actions());
     all.extend(workflow_records());
     all.extend(workflow_versions());
     all
@@ -122,6 +124,8 @@ fn agent_records() -> Vec<Operation> {
 fn sign_in_records() -> Vec<Operation> {
     const DRIVERS: &str = "/agent-drivers";
     const DRIVER: &str = "/agent-drivers/{driverId}";
+    const INSTALL: &str = "/agent-drivers/{driverId}/install";
+    const UNINSTALL: &str = "/agent-drivers/{driverId}/uninstall";
     const ACCOUNTS: &str = "/accounts";
     const ACCOUNT: &str = "/accounts/{accountId}";
     vec![
@@ -130,11 +134,23 @@ fn sign_in_records() -> Vec<Operation> {
         signed_in("getAgentDriver", DRIVER, get(drivers::get)),
         signed_in("updateAgentDriver", DRIVER, put(drivers::update)),
         signed_in("deleteAgentDriver", DRIVER, delete(drivers::delete)),
+        signed_in("installAgentDriver", INSTALL, post(drivers::install)),
+        signed_in("uninstallAgentDriver", UNINSTALL, post(drivers::uninstall)),
         signed_in("listAccounts", ACCOUNTS, get(accounts::list)),
         signed_in("createAccount", ACCOUNTS, post(accounts::create)),
         signed_in("getAccount", ACCOUNT, get(accounts::get)),
         signed_in("updateAccount", ACCOUNT, put(accounts::update)),
         signed_in("deleteAccount", ACCOUNT, delete(accounts::delete)),
+    ]
+}
+
+/// What takes a while, by its own id.
+fn long_actions() -> Vec<Operation> {
+    const ONE: &str = "/operations/{operationId}";
+    const CANCEL: &str = "/operations/{operationId}/cancel";
+    vec![
+        signed_in("getOperation", ONE, get(progress::get)),
+        signed_in("cancelOperation", CANCEL, post(progress::cancel)),
     ]
 }
 

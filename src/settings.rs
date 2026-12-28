@@ -298,23 +298,16 @@ impl AgentSettings {
 
     /// The command line that installs or updates the CLI, program first.
     pub fn install_command(&self) -> Vec<String> {
-        self.install.clone().unwrap_or_else(|| {
-            strings(&[
-                "npm",
-                "install",
-                "--global",
-                "--no-audit",
-                "--no-fund",
-                self.package(),
-            ])
-        })
+        self.install
+            .clone()
+            .unwrap_or_else(|| amaru_support::npm::install(self.package()))
     }
 
     /// The command line that uninstalls the CLI, program first.
     pub fn uninstall_command(&self) -> Vec<String> {
         self.uninstall
             .clone()
-            .unwrap_or_else(|| strings(&["npm", "uninstall", "--global", self.package()]))
+            .unwrap_or_else(|| amaru_support::npm::uninstall(self.package()))
     }
 
     /// The arguments that sign the CLI out.
