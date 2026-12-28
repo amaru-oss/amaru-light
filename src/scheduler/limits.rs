@@ -13,7 +13,7 @@ impl Scheduler {
             if !limit.holds() {
                 store.clear_usage_limit(&limit.account)?;
                 log(&format!(
-                    "the usage limit of {} is over: starting its work again",
+                    "the usage limit of {} is over: its work can start again",
                     limit.logged_name()
                 ));
             }

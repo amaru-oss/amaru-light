@@ -446,6 +446,11 @@ pub struct ForgeState {
     /// When set, `add_label` waits for a permit before it answers, so a
     /// test can act while a job blocks a ticket.
     pub label_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// When set, `issue` waits for a permit before it answers, so a test can
+    /// act in the middle of a poll.
+    pub issue_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// Calls to `issue` that came to the gate.
+    pub issue_waits: usize,
     /// The commits of `pulls`, by pull request, oldest first.
     pub pull_commits: Vec<(u64, PullCommit)>,
     /// Calls to `add_label` waiting at the gate, or past it.
@@ -709,6 +714,14 @@ impl TicketSource for FakeForge {
             .collect())
     }
     async fn issue(&self, repo: &str, number: u64) -> Result<Issue> {
+        let gate = {
+            let mut state = self.state();
+            state.issue_waits += usize::from(state.issue_gate.is_some());
+            state.issue_gate.clone()
+        };
+        if let Some(gate) = gate {
+            gate.acquire().await?.forget();
+        }
         self.state().connected()?;
         if self.state().missing.contains(&number) {
             return Err(not_found());
