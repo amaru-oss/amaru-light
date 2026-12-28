@@ -3343,6 +3343,74 @@ async fn a_profile_runs_its_runtime_with_its_model_and_account() {
     assert!(var(&fresh).ends_with("accounts/home"));
 }
 
+#[tokio::test]
+async fn an_opencode_account_ignores_xdg_variables_of_the_runtime() {
+    use crate::agents::{AccountSpec, SignInMethod};
+    let fake = Fake::new("").await;
+    let spec = AccountSpec {
+        name: "Work".into(),
+        driver: crate::settings::DriverKind::OpenCode,
+        method: SignInMethod::Browser,
+    };
+    fake.svc.store.create_account(&spec).unwrap();
+    // A runtime that sets XDG_DATA_HOME itself, as the daemon's environment may.
+    let mut settings = fake.svc.settings.agent("claude").unwrap().clone();
+    settings.driver = crate::settings::DriverKind::OpenCode;
+    settings
+        .env
+        .insert("XDG_DATA_HOME".into(), "/shared".into());
+    fake.svc.use_account(&mut settings, "work").unwrap();
+    assert_eq!(
+        settings.env["XDG_DATA_HOME"], "",
+        "the account's sign-in must not be read from the shared XDG_DATA_HOME"
+    );
+    assert!(settings.env["HOME"].ends_with("accounts/work"));
+}
+
+#[tokio::test]
+async fn two_opencode_accounts_keep_separate_sign_ins_under_shared_xdg() {
+    use crate::agents::{AccountSpec, SignInMethod};
+    let fake = Fake::new("").await;
+    for name in ["Work", "Home"] {
+        let spec = AccountSpec {
+            name: name.into(),
+            driver: crate::settings::DriverKind::OpenCode,
+            method: SignInMethod::Browser,
+        };
+        fake.svc.store.create_account(&spec).unwrap();
+    }
+    let shared = || {
+        let mut settings = fake.svc.settings.agent("claude").unwrap().clone();
+        settings.driver = crate::settings::DriverKind::OpenCode;
+        settings
+            .env
+            .insert("XDG_DATA_HOME".into(), "/shared".into());
+        settings
+    };
+    let (mut work, mut home) = (shared(), shared());
+    fake.svc.use_account(&mut work, "work").unwrap();
+    fake.svc.use_account(&mut home, "home").unwrap();
+    assert!(work.env["HOME"].ends_with("accounts/work"));
+    assert!(home.env["HOME"].ends_with("accounts/home"));
+    assert_ne!(work.env["HOME"], home.env["HOME"]);
+    for settings in [&work, &home] {
+        assert_eq!(settings.env["XDG_DATA_HOME"], "");
+    }
+}
+
+#[tokio::test]
+async fn a_runtime_without_an_account_keeps_xdg_variables() {
+    let fake = Fake::new("").await;
+    let mut settings = fake.svc.settings.agent("claude").unwrap().clone();
+    settings.driver = crate::settings::DriverKind::OpenCode;
+    settings
+        .env
+        .insert("XDG_DATA_HOME".into(), "/shared".into());
+    // No account is used, so nothing is taken away: the runtime keeps its own.
+    assert_eq!(settings.env["XDG_DATA_HOME"], "/shared");
+    assert!(!settings.env.contains_key("HOME"));
+}
+
 fn stdio(name: &str) -> crate::mcp::McpServerSpec {
     crate::mcp::McpServerSpec {
         name: name.into(),
