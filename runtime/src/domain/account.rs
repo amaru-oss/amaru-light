@@ -59,6 +59,9 @@ pub struct Account {
     pub method: String,
     /// The only projects that it is for. Empty: any project.
     pub projects: Vec<String>,
+    /// How the last sign-in or sign-out left it. `None` when there was none, or
+    /// it did not end well.
+    pub signed_in: Option<bool>,
     pub revision: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

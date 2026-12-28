@@ -249,6 +249,12 @@ impl Terminal {
         hidden.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     }
 
+    /// Whether the command can get a line now.
+    pub fn takes_input(&self) -> bool {
+        // Someone writes to it when it is locked.
+        self.stdin.try_lock().is_ok_and(|stdin| stdin.is_some())
+    }
+
     /// Send one line, such as a pasted code.
     pub async fn input(&self, text: &str) -> Result<()> {
         let mut stdin = self.stdin.lock().await;

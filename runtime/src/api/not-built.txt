@@ -8,10 +8,6 @@ getRuntimeInfo getDiagnostics getSetup completeSetup
 # R1, what a project can reach: #525
 checkProjectAccess
 
-# R1, agents: #527
-signInAccount signOutAccount
-sendOperationInput
-
 # R2, work
 resolveReference
 listTickets claimTicket getTicket updateTicket listTicketFeedback guideTicket unblockTicket

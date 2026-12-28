@@ -32,6 +32,9 @@ pub struct Cli {
     pub logout: &'static [&'static str],
     /// The variable that points it at an account's directory.
     pub account_variable: &'static str,
+    /// Variables that it follows before that one, so a program for an account
+    /// must not get them.
+    pub account_without: &'static [&'static str],
     pub instructions: Instructions,
     /// Whether the driver turns a profile's `reasoning_effort` into a flag.
     /// Without one, an effort that is set has no effect.
@@ -89,6 +92,7 @@ pub const CLAUDE: Cli = Cli {
     signed_out: None,
     logout: &["auth", "logout"],
     account_variable: "CLAUDE_CONFIG_DIR",
+    account_without: &[],
     instructions: Instructions {
         variable: Some("CLAUDE_CONFIG_DIR"),
         dir: ".claude",
@@ -115,6 +119,7 @@ pub const CODEX: Cli = Cli {
     signed_out: None,
     logout: &["logout"],
     account_variable: "CODEX_HOME",
+    account_without: &[],
     instructions: Instructions {
         variable: Some("CODEX_HOME"),
         dir: ".codex",
@@ -151,6 +156,7 @@ pub const BOB: Cli = Cli {
     logout: &[],
     // Bob keeps everything under its home directory.
     account_variable: "HOME",
+    account_without: &[],
     // Bob reads AGENTS.md only from the workspace; every file in
     // ~/.bob/rules is a user-wide rule.
     instructions: Instructions {
@@ -192,6 +198,12 @@ pub const OPENCODE: Cli = Cli {
     logout: &[],
     // Its credentials and config sit under ~/.local and ~/.config.
     account_variable: "HOME",
+    account_without: &[
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ],
     // OpenCode reads user-wide rules from AGENTS.md in its config
     // directory, which OPENCODE_CONFIG_DIR can move.
     instructions: Instructions {

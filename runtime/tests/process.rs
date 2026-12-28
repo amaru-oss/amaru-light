@@ -237,7 +237,7 @@ async fn the_database_stays_for_the_next_start() {
         let mut program = Program::start(dir.path(), SETTINGS);
         let started = program.entry("started").await;
         assert_eq!(started["database"], "sqlite");
-        assert_eq!(started["schemaVersion"], 11);
+        assert_eq!(started["schemaVersion"], 12);
         // Nobody signed in yet, so each start shows a code.
         program.entry("sign_in").await;
         program.signal(Signal::SIGTERM);
@@ -472,14 +472,16 @@ impl Session {
 }
 
 /// An `npm` in `folder` that says what it has of Runtime and its own process.
-fn slow_npm(folder: &Path) {
-    use std::os::unix::fs::PermissionsExt as _;
+async fn slow_npm(folder: &Path) {
     let npm = folder.join("npm");
     let script = "#!/bin/sh\n\
         echo ${AMARU_RUNTIME_DATABASE_URL-none} ${AMARU_RUNTIME_KEY_FILE-none} $$\n\
         exec sleep 60\n";
-    std::fs::write(&npm, script).unwrap();
-    std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Written here, a program that another test starts meanwhile could hold it
+    // open, and running it would fail with "Text file busy".
+    let mut write = tokio::process::Command::new("sh");
+    write.args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"]);
+    assert!(write.arg(npm).arg(script).status().await.unwrap().success());
 }
 
 /// Start Runtime for the first time, and sign in.
@@ -494,7 +496,7 @@ async fn first_start(folder: &Path) -> (Program, Session) {
 #[tokio::test]
 async fn a_stop_ends_an_install() {
     let dir = tempfile::tempdir().unwrap();
-    slow_npm(dir.path());
+    slow_npm(dir.path()).await;
     let (mut program, mut session) = first_start(dir.path()).await;
     let (operation, pid) = session.install(dir.path(), "codex").await;
     // A request that never ends takes all the time that a stop has.
@@ -526,17 +528,23 @@ async fn a_stop_ends_an_install() {
 #[tokio::test]
 async fn an_install_does_not_run_after_a_kill_and_a_start() {
     let dir = tempfile::tempdir().unwrap();
-    slow_npm(dir.path());
+    slow_npm(dir.path()).await;
     let (mut program, mut session) = first_start(dir.path()).await;
     let (operation, pid) = session.install(dir.path(), "codex").await;
     program.signal(Signal::SIGKILL);
     program.code().await;
     // Runtime could not end it.
     kill(pid, Signal::SIGKILL).unwrap();
+    // It was also about to delete an account with its sign-in.
+    let accounts = dir.path().join("state/accounts");
+    let left = accounts.join("01ARYZ6S41TSV4RRFFQ69G5FAV");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.with_extension("deleted"), "").unwrap();
 
     let mut program = Program::start_again(dir.path(), "");
     assert_eq!(program.entry("operations_cut_off").await["count"], 1);
     let started = program.entry("started").await;
+    assert_eq!(std::fs::read_dir(accounts).unwrap().count(), 0);
     session.address = started["listen"].as_str().unwrap().into();
     session.is_cut_off(&operation).await;
 }

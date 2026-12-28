@@ -77,7 +77,12 @@ async fn started() -> Started {
     let find: FindSecret = Arc::new(|_| Box::pin(async { Ok(None) }));
     let report = |of: &str, why: &str| unreachable!("{of}: {why}");
     Started {
-        programs: Programs::new(Arc::new(database.clone()), find, Arc::new(report)),
+        programs: Programs::new(
+            Arc::new(database.clone()),
+            Folders::new(home.path().join("accounts")),
+            find,
+            Arc::new(report),
+        ),
         driver: driver.unwrap(),
         _home: home,
         _folder: folder,
@@ -108,7 +113,9 @@ impl Started {
         let program = Program {
             line: ["sh", "-c", script].map(ToOwned::to_owned).to_vec(),
             variables,
-            leaves: None,
+            input: Input::Nothing,
+            folder: None,
+            proof: None,
         };
         let id = |one: Operation| Ok(one.id);
         let of = Subject {
@@ -136,7 +143,12 @@ async fn an_end_that_cannot_be_stored_is_stored_later() {
         let seen = Arc::clone(&reports);
         let report = move |of: &str, _: &str| lock(&seen).push(of.to_owned());
         let secret = Arc::clone(&started.programs.secret);
-        started.programs = Programs::new(Arc::new(records), secret, Arc::new(report));
+        started.programs = Programs::new(
+            Arc::new(records),
+            Folders::new(PathBuf::new()),
+            secret,
+            Arc::new(report),
+        );
         // The variable without its secret keeps the second one from starting.
         let missing = SecretName::new("GONE").map(Variable::Secret);
         let missing = missing.filter(|_| script.is_none());

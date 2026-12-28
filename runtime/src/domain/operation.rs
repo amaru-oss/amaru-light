@@ -12,6 +12,10 @@ pub enum OperationKind {
     Install,
     /// To an agent driver.
     Uninstall,
+    /// To an account.
+    SignIn,
+    /// To an account.
+    SignOut,
 }
 
 /// The record that an operation is for.
@@ -48,6 +52,9 @@ pub struct Operation {
     /// The last part of what the program said, without the secrets.
     pub output: String,
     pub reason: Option<Reason>,
+    /// Whether its program takes a line now. Nobody can tell whether it waits
+    /// for one.
+    pub takes_input: bool,
 }
 
 /// How an operation ended.
@@ -66,6 +73,42 @@ pub enum Variable {
     Secret(SecretName),
 }
 
+/// What a program gets from the operator while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Nothing,
+    Lines,
+    /// One line that nobody may see, and then the end of the input.
+    Secret,
+}
+
+/// What has to be true when a program has ended well.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Proof {
+    /// This command is there.
+    Command(String),
+    /// This command is not there any more.
+    Gone(String),
+    /// Someone is signed in.
+    SignedIn {
+        /// The command that tells it, and its arguments.
+        line: Vec<String>,
+        /// What it says in lower case when nobody is, although it ends well.
+        /// `None` when its exit code tells.
+        signed_out: Option<&'static str>,
+    },
+}
+
+/// Where an agent CLI keeps the sign-in of an account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountFolder {
+    pub account: String,
+    /// The variable that names the folder to the CLI.
+    pub variable: String,
+    /// Variables that the CLI follows before that one.
+    pub without: &'static [&'static str],
+}
+
 /// What an operation runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
@@ -73,8 +116,9 @@ pub struct Program {
     pub line: Vec<String>,
     /// On top of the variables of Runtime.
     pub variables: BTreeMap<String, Variable>,
-    /// The command that has to be there when it has ended well.
-    pub leaves: Option<String>,
+    pub input: Input,
+    pub folder: Option<AccountFolder>,
+    pub proof: Option<Proof>,
 }
 
 /// What came of a command that starts an operation.
@@ -107,6 +151,14 @@ pub trait Operations: Send + Sync {
         id: &'a str,
         answer: Render<'a, Operation>,
     ) -> Answer<'a, String>;
+    /// Give a line to the program of an operation. It is not stored. Refused
+    /// when the program takes none.
+    fn input<'a>(&'a self, id: &'a str, line: &'a str) -> Answer<'a, ()>;
+    /// Say that an account is about to be deleted. If Runtime ends before
+    /// `forget`, the next start does that.
+    fn mark<'a>(&'a self, account: &'a str) -> Answer<'a, ()>;
+    /// Delete what an agent CLI keeps for an account, which is deleted.
+    fn forget<'a>(&'a self, account: &'a str) -> Answer<'a, ()>;
 }
 
 /// Keeps the records of operations.

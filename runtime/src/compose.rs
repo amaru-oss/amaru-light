@@ -3,7 +3,7 @@
 use crate::{
     adapters::{
         log::{self, Level},
-        programs::{FindSecret, Programs, cut_off, has_command},
+        programs::{FindSecret, Folders, Programs, cut_off, has_command},
         signals::StopSignals,
     },
     api::{self, Api, Changes, HealthSource, Tries},
@@ -66,7 +66,17 @@ async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<(Datab
     if left > 0 {
         log::write(Level::Info, "operations_cut_off", &[("count", left.into())]);
     }
+    let marked = folders_of(folder).forget_marked(&database).await?;
+    for problem in marked {
+        // The next start tries again.
+        log_failure("deleteAccount", &problem);
+    }
     Ok((database, secrets))
+}
+
+/// Where the agent CLIs keep the sign-ins of the accounts.
+fn folders_of(folder: &StateFolder) -> Folders {
+    Folders::new(folder.path().join("accounts"))
 }
 
 fn cause(refusal: Refusal) -> anyhow::Error {
@@ -126,7 +136,7 @@ fn api_of(
     phase: watch::Receiver<Phase>,
 ) -> Result<(Api, Programs)> {
     let code = SignInCode::new(folder.path());
-    let programs = programs_of(database, secrets.clone());
+    let programs = programs_of(folder, database, secrets.clone());
     let api = Api {
         operations: Arc::new(programs.clone()),
         schemas: Schemas::new()?,
@@ -150,7 +160,7 @@ fn api_of(
 }
 
 /// Runs the programs of operations, with the secrets that they need.
-fn programs_of(database: &Database, secrets: Secrets) -> Programs {
+fn programs_of(folder: &StateFolder, database: &Database, secrets: Secrets) -> Programs {
     let secrets = Arc::new(secrets);
     let find: FindSecret = Arc::new(move |name| {
         let secrets = Arc::clone(&secrets);
@@ -159,7 +169,8 @@ fn programs_of(database: &Database, secrets: Secrets) -> Programs {
             found.map_err(|e| Refusal::Failed(e.into()))
         })
     });
-    Programs::new(Arc::new(database.clone()), find, Arc::new(log_failure))
+    let records = Arc::new(database.clone());
+    Programs::new(records, folders_of(folder), find, Arc::new(log_failure))
 }
 
 /// Show a code in the log until someone signed in for the first time.
