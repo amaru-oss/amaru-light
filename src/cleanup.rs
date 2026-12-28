@@ -142,6 +142,12 @@ pub const BUILD_CLEANED: &str = "BUILD_CLEANED";
 pub const BUILD_CLEAN_FAILED: &str = "BUILD_CLEAN_FAILED";
 const OWN_EVENTS: [&str; 2] = [BUILD_CLEANED, BUILD_CLEAN_FAILED];
 
+/// How long the daemon waits at least before it runs a clean command that
+/// failed again, when nothing happened on the ticket since: a typo in the
+/// command, or a tool missing on the host, would otherwise cost a run (up to
+/// `clean.timeout`) and a timeline line at every poll.
+const RETRY_FAILED: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
 /// Written in a worktree once its build output is freed, with the time. It
 /// lives under `.amaru/`, which no commit takes, so it is not uncommitted
 /// work either.
@@ -213,6 +219,8 @@ struct BuildState {
     cleaned_at: Option<DateTime<Utc>>,
     /// The ticket's latest event, leaving out the clean's own.
     active_at: Option<DateTime<Utc>>,
+    /// When its clean command last failed.
+    failed_at: Option<DateTime<Utc>>,
 }
 
 impl BuildState {
@@ -223,6 +231,24 @@ impl BuildState {
             (Some(_), None) => true,
             (Some(cleaned), Some(active)) => active <= cleaned,
         }
+    }
+
+    /// The clean command failed, and the ticket was untouched since, for
+    /// less than [`RETRY_FAILED`] or `clean.after` if longer: the daemon does
+    /// not run a failing command again on every poll.
+    fn waits_after_failure(&self, now: DateTime<Utc>) -> bool {
+        let Some(failed) = self.failed_at else {
+            return false;
+        };
+        if self.active_at.is_some_and(|active| active > failed) {
+            return false;
+        }
+        let wait = self.clean.after.0.max(RETRY_FAILED);
+        // A failure in the future (a clock set back) still waits.
+        now.signed_duration_since(failed)
+            .to_std()
+            .is_ok_and(|since| since < wait)
+            || failed > now
     }
 
     /// The ticket was untouched for `workspace.clean.after`.
@@ -265,10 +291,12 @@ fn build_state(svc: &Services, owner: &Ticket, path: &Path) -> Result<Option<Bui
         .last_event_at(owner.id, &OWN_EVENTS)?
         .as_deref()
         .and_then(parse_time);
+    let failed = svc.store.last_event(owner.id, BUILD_CLEAN_FAILED)?;
     Ok(Some(BuildState {
         clean,
         cleaned_at,
         active_at,
+        failed_at: failed.and_then(|e| parse_time(&e.at)),
     }))
 }
 
@@ -306,7 +334,9 @@ impl Drop for Cleaning<'_> {
 /// with `workspace.clean`. Their checkout, branch and uncommitted work stay;
 /// a worktree with a job running in it, or already freed since its ticket
 /// last changed, is left alone. A command that fails is reported for its
-/// worktree, and the others still go.
+/// worktree, and the others still go; the daemon runs it there again once
+/// the ticket moved, or after [`RETRY_FAILED`], while a person's request
+/// tries at once.
 pub async fn free_build(svc: &Services, options: &Free) -> Result<Vec<Freed>> {
     let found = svc.workspace.worktrees()?;
     // Only unfinished tickets are ever freed: the others need not be read.
@@ -349,7 +379,7 @@ fn due(
     }
     Ok(build_state(svc, owner, path)?
         .filter(|b| !b.is_clean())
-        .filter(|b| options.idle == Idle::Ignore || b.is_idle(now))
+        .filter(|b| options.idle == Idle::Ignore || (b.is_idle(now) && !b.waits_after_failure(now)))
         .map(|b| b.clean))
 }
 
