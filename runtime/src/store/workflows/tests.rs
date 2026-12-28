@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
     domain::{Checked, Project, Projects},
-    store::database::tests::Place,
+    store::{database::tests::Place, projects::HAS_WORKFLOWS},
 };
+use std::time::Duration;
 
 fn command(operation: &'static str, key: &str) -> Command {
     Command {
@@ -297,8 +298,7 @@ async fn a_row_and_a_version_agree(db: &Database, project: &str) {
 
 async fn a_project_with_workflows_stays(db: &Database, project: &str) {
     let deleted = Projects::delete(db, project, 1).await;
-    let why = "this project has workflows of its own: delete them first";
-    assert!(is_conflict(&deleted, why));
+    assert!(is_conflict(&deleted, HAS_WORKFLOWS));
     let rows = db.mappings(project).await.unwrap();
     db.set_mappings(project, rows.revision, &[]).await.unwrap();
     let all = Workflows::list(db, None, 100).await.unwrap();
@@ -307,6 +307,25 @@ async fn a_project_with_workflows_stays(db: &Database, project: &str) {
     }
     Projects::delete(db, project, 1).await.unwrap();
     assert!(matches!(db.mappings(project).await, Err(Refusal::NotFound)));
+}
+
+/// The deletion starts while the workflow is made, and waits for it.
+async fn a_project_is_not_deleted_under_a_new_workflow(db: &Database) {
+    let project = &project(db, "a/c").await;
+    let mut change = db.change().await.unwrap();
+    let new = NewWorkflow {
+        project: Some(project),
+        name: "Own",
+        description: "",
+        copy_of: &format!("{:028x}", 1),
+    };
+    make(&mut change, new).await.unwrap();
+    let mut delete = Projects::delete(db, project, 1);
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut delete).await;
+    assert!(early.is_err(), "it did not wait: {early:?}");
+    change.commit().await.unwrap();
+    let deleted = delete.await;
+    assert!(is_conflict(&deleted, HAS_WORKFLOWS), "{deleted:?}");
 }
 
 /// What both databases have to do.
@@ -321,6 +340,7 @@ async fn keeps_workflows(place: Place) {
     an_assigned_workflow_keeps_its_items(&db, &project).await;
     a_row_and_a_version_agree(&db, &project).await;
     a_project_with_workflows_stays(&db, &other).await;
+    a_project_is_not_deleted_under_a_new_workflow(&db).await;
     db.close().await;
 }
 

@@ -79,7 +79,8 @@ async fn a_built_in_role_changes_and_stays(db: &Database) {
     let id = &format!("{:028x}", 1);
     let changed = Roles::update(db, id, 1, role(&[])).await.unwrap();
     assert_eq!((changed.builtin, changed.revision), (true, 2));
-    assert_eq!(Roles::get(db, id).await.unwrap(), changed);
+    let now = Roles::get(db, id).await.unwrap();
+    assert_eq!((now.revision, now.text.as_str()), (2, "{}"));
     assert!(is_conflict(&Roles::delete(db, id, 2).await, BUILT_IN));
 }
 

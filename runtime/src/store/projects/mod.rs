@@ -7,12 +7,12 @@ mod tests;
 use super::{
     Begun, Change, Database, StoreError, commands::in_change, database::with_pool, failed, random,
 };
-use crate::domain::{Answer, Command, Policy, Project, Projects, Refusal, Render};
+use crate::domain::{Answer, Command, Policy, Project, Projects, Refusal, Render, same_revision};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 
 const TAKEN: &str = "this repository has a project already";
-const HAS_WORKFLOWS: &str = "this project has workflows of its own: delete them first";
+pub(super) const HAS_WORKFLOWS: &str = "this project has workflows of its own: delete them first";
 
 type Row = (String, String, i64, String, DateTime<Utc>, DateTime<Utc>);
 
@@ -68,16 +68,6 @@ impl Database {
         Ok(row.map(project))
     }
 
-    async fn delete_project(&self, id: &str, expected: i64) -> Result<bool> {
-        const DELETE: &str = "DELETE FROM projects WHERE id = $1 AND revision = $2 \
-            AND NOT EXISTS (SELECT 1 FROM workflows WHERE project_id = $1)";
-        let deleted = with_pool!(self, write, pool => {
-            let delete = sqlx::query(DELETE).bind(id).bind(expected).execute(pool).await;
-            delete.map_err(StoreError::from)?.rows_affected()
-        });
-        Ok(deleted > 0)
-    }
-
     /// Why a change of a project at the revision `expected` changed nothing.
     async fn not_at(&self, id: &str) -> Refusal {
         match self.project(id).await {
@@ -120,6 +110,32 @@ async fn add(change: &mut Change, project: &Project) -> Result<bool, StoreError>
         add.execute(connection).await?.rows_affected()
     });
     Ok(added > 0)
+}
+
+/// Lock the row of a project until the change ends. Returns its revision.
+///
+/// What a later statement sees then holds: a workflow is made for the project
+/// only under the same lock.
+pub(super) async fn lock(change: &mut Change, id: &str) -> Result<Option<i64>, StoreError> {
+    const LOCK: &str = "UPDATE projects SET revision = revision WHERE id = $1 RETURNING revision";
+    Ok(in_change!(change, connection => {
+        sqlx::query_scalar(LOCK).bind(id).fetch_optional(connection).await?
+    }))
+}
+
+async fn delete_locked(change: &mut Change, id: &str) -> Result<(), Refusal> {
+    const OWN: &str = "SELECT count(*) FROM workflows WHERE project_id = $1";
+    const DELETE: &str = "DELETE FROM projects WHERE id = $1";
+    in_change!(change, connection => {
+        let own = sqlx::query_scalar(OWN).bind(id).fetch_one(&mut *connection).await;
+        let own: i64 = own.map_err(StoreError::from)?;
+        if own > 0 {
+            return Err(Refusal::Conflict(HAS_WORKFLOWS));
+        }
+        let delete = sqlx::query(DELETE).bind(id).execute(connection).await;
+        delete.map_err(StoreError::from)?;
+    });
+    Ok(())
 }
 
 impl Projects for Database {
@@ -175,15 +191,11 @@ impl Projects for Database {
 
     fn delete<'a>(&'a self, id: &'a str, expected: i64) -> Answer<'a, ()> {
         Box::pin(async move {
-            if self.delete_project(id, expected).await.map_err(failed)? {
-                return Ok(());
-            }
-            Err(match self.not_at(id).await {
-                Refusal::Changed { current } if current == expected => {
-                    Refusal::Conflict(HAS_WORKFLOWS)
-                }
-                other => other,
-            })
+            let mut change = self.change().await?;
+            let revision = lock(&mut change, id).await?.ok_or(Refusal::NotFound)?;
+            same_revision(expected, revision)?;
+            delete_locked(&mut change, id).await?;
+            Ok(change.commit().await?)
         })
     }
 
