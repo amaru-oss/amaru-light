@@ -210,7 +210,8 @@ impl Job<'_> {
     }
 
     /// The first request that must not go out twice, when this same step sent
-    /// one before it was interrupted. A step that a person lets run again is
+    /// one before it was interrupted: its method and server. The path is the
+    /// plugin's choice and may hold a secret, so only the event has it. A step that a person lets run again is
     /// another one.
     fn wrote_before(&self, t: &Task<'_>) -> Result<Option<String>> {
         let last = self
@@ -221,12 +222,7 @@ impl Job<'_> {
         let text = |e: &Value, name: &str| e[name].as_str().unwrap_or_default().to_owned();
         Ok(last.map(|e| {
             let e = &e.payload["request"];
-            format!(
-                "{} {}{}",
-                text(e, "method"),
-                text(e, "host"),
-                text(e, "path")
-            )
+            format!("{} to {}", text(e, "method"), text(e, "host"))
         }))
     }
 

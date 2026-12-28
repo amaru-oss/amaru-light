@@ -82,13 +82,14 @@ export function outcome(exit: unknown): string {
   return !text || text === 'None' ? 'no result reported' : text.toLowerCase()
 }
 
+const requestLine = (r: Record<string, unknown>) =>
+  `${str(r.method)} ${str(r.host)}${str(r.path)}`.trim()
+
 /** The log lines and requests of a plugin, one per line. */
 function pluginRun(p: Record<string, unknown>): string {
   const sent = Array.isArray(p.requests) ? (p.requests as Record<string, unknown>[]) : []
   const log = Array.isArray(p.log) ? p.log.map(str) : []
-  const requests = sent.map(
-    (r) => `${str(r.method)} ${str(r.host)}${str(r.path)}: ${str(r.status) || str(r.error)}`,
-  )
+  const requests = sent.map((r) => `${requestLine(r)}: ${str(r.status) || str(r.error)}`)
   return [...log, ...requests, str(p.said)].filter(Boolean).join('\n')
 }
 
@@ -441,7 +442,10 @@ export function describe(e: TicketEvent): EventView {
         detail: str(p.error) || undefined,
       })
     case 'PLUGIN_WROTE':
-      return v('quiet', `The plugin ${str(p.plugin)} sends a request that may change something`)
+      return v('quiet', `The plugin ${str(p.plugin)} sends a request that may change something`, {
+        detail: requestLine((p.request ?? {}) as Record<string, unknown>) || undefined,
+        code: true,
+      })
     case 'PLUGIN_HELD':
       return v(
         'guard',

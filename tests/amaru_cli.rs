@@ -172,3 +172,29 @@ fn claim_takes_one_adoption_mode() {
         );
     }
 }
+
+/// The process that runs a plugin may not take more than 1 GB, also while it
+/// compiles the file.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_process_of_a_plugin_limits_its_memory() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_amaru"))
+        .arg("plugin-host")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let limits = format!("/proc/{}/limits", child.id());
+    let limited = || {
+        let limits = std::fs::read_to_string(&limits).unwrap();
+        let data = limits.lines().find(|l| l.starts_with("Max data size"));
+        data.is_some_and(|l| l.split_whitespace().nth(3) == Some("1073741824"))
+    };
+    // It waits for its order meanwhile.
+    let found = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        limited()
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(found);
+}
