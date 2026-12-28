@@ -18,6 +18,9 @@ use std::collections::BTreeSet;
 
 pub(super) const IN_USE: &str = "a profile has this account: give it another one first";
 
+pub(super) const NEEDED: &str = "a project names a profile with this account, which would not be \
+    for that project any more: change the project first";
+
 /// An account with one of its projects, or with none.
 type Row = (
     String,
@@ -68,7 +71,10 @@ macro_rules! accounts {
 const GET: &str = accounts!("WHERE id = $1");
 
 /// Lock the row of an account until the change ends. Returns its driver.
-pub(super) async fn lock(change: &mut Change, id: &str) -> Result<Option<String>, StoreError> {
+pub(in crate::store) async fn lock(
+    change: &mut Change,
+    id: &str,
+) -> Result<Option<String>, StoreError> {
     const LOCK: &str = "UPDATE accounts SET revision = revision WHERE id = $1 RETURNING driver_id";
     Ok(in_change!(change, connection => {
         sqlx::query_scalar(LOCK).bind(id).fetch_optional(connection).await?
@@ -200,8 +206,11 @@ impl Accounts for Database {
         Box::pin(async move {
             let mut change = self.change().await?;
             let mut account = lock_at(&mut change, id, expected).await?;
-            if let Some(projects) = edit.projects {
-                account.projects = limit_to(&mut change, id, projects).await?;
+            if let Some(only) = edit.projects {
+                account.projects = limit_to(&mut change, id, only).await?;
+                if projects::is_account_elsewhere(&mut change, id).await? {
+                    return Err(Refusal::Conflict(NEEDED));
+                }
             }
             if let Some(name) = edit.name {
                 name.clone_into(&mut account.name);

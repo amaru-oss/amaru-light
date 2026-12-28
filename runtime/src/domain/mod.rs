@@ -22,8 +22,8 @@ pub use agent::{
 pub use health::{Health, Phase};
 pub use operator::{Answer, Caller, New, Operators, Record, Session, Token};
 pub use profile::{Choice, Profile, ProfileText, Profiles};
-pub use project::{Policy, Project, Projects};
-pub use request::{Command, Named, Refusal, Render, same_revision};
+pub use project::{Policy, Project, ProjectText, Projects};
+pub use request::{Command, Named, ProfileUse, Refusal, Render, same_revision};
 pub use secret::{KeepsSecrets, SecretInfo, SecretName, SecretValue};
 pub use workflow::{
     BuiltIn, Check, Checked, Edit, Mappings, NewWorkflow, Published, Row, Version, Workflow,

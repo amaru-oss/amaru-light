@@ -9,14 +9,14 @@ use super::{
     settings::{POLICY, Resolved, check_policy, check_project},
     stored,
 };
-use crate::domain::{Policy, Project, Refusal};
+use crate::domain::{Policy, ProfileUse, Project, ProjectText, Refusal};
 use amaru_contracts::types::{
-    RuntimeCreateProject, RuntimePolicy, RuntimeProject, RuntimeProjectList, RuntimeProjectSource,
-    RuntimeUpdatePolicy, RuntimeUpdateProject,
+    RuntimeCreateProject, RuntimePolicy, RuntimeProject, RuntimeProjectList,
+    RuntimeProjectSettings, RuntimeProjectSource, RuntimeUpdatePolicy, RuntimeUpdateProject,
 };
 use axum::{Json, extract::State, http::StatusCode, response::Response};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 fn broken(error: serde_json::Error) -> Refusal {
@@ -43,6 +43,48 @@ fn shown(project: Project) -> Result<RuntimeProject, Refusal> {
     })
 }
 
+/// What the settings of a project say, and the profiles that they name.
+struct Written {
+    json: String,
+    profiles: Vec<(ProfileUse, String)>,
+    own_accounts: bool,
+}
+
+impl Written {
+    fn new(settings: &RuntimeProjectSettings) -> Result<Self, Refusal> {
+        let given = serde_json::to_value(settings).map_err(broken)?;
+        let (effort, review) = (&given["effort"], &given["pullRequestReview"]);
+        let mut named = vec![
+            (ProfileUse::Default, &given["defaultProfileId"]),
+            (ProfileUse::Reviewer, &given["review"]["reviewerProfileId"]),
+            (ProfileUse::Triage, &effort["triageProfileId"]),
+        ];
+        let list = |of: &'_ Value| of.as_array().cloned().unwrap_or_default();
+        let (levels, reviewers) = (
+            list(&effort["profiles"]),
+            list(&review["reviewerProfileIds"]),
+        );
+        let levels = levels.iter().map(|of| &of["profileId"]).enumerate();
+        named.extend(levels.map(|(at, id)| (ProfileUse::Effort(at), id)));
+        let reviewers = reviewers.iter().enumerate();
+        named.extend(reviewers.map(|(at, id)| (ProfileUse::PullRequest(at), id)));
+        let id = |(place, id): (_, &Value)| Some((place, id.as_str()?.to_owned()));
+        Ok(Self {
+            profiles: named.into_iter().filter_map(id).collect(),
+            own_accounts: given["projectAccountsOnly"] == true,
+            json: text(settings)?,
+        })
+    }
+
+    fn text(&self) -> ProjectText<'_> {
+        ProjectText {
+            json: &self.json,
+            profiles: &self.profiles,
+            own_accounts: self.own_accounts,
+        }
+    }
+}
+
 pub async fn list(
     State(api): State<Arc<Api>>,
     page: Page,
@@ -67,11 +109,11 @@ pub async fn create(
     let command = body.command("createProject")?;
     let new = body.value;
     check_project(&api, &new.repository, &new.settings)?;
-    let settings = text(&new.settings)?;
+    let written = Written::new(&new.settings)?;
     let answer = |project| text(&shown(project)?);
     let created = api
         .projects
-        .create(command, &new.repository, &settings, &answer);
+        .create(command, &new.repository, written.text(), &answer);
     Ok(stored(StatusCode::CREATED, created.await?))
 }
 
@@ -87,8 +129,8 @@ pub async fn update(
     // A project keeps its repository.
     let repository = api.projects.get(&id).await?.repository;
     check_project(&api, &repository, &settings)?;
-    let settings = text(&settings)?;
-    let project = api.projects.update(&id, expected_revision, &settings);
+    let written = Written::new(&settings)?;
+    let project = api.projects.update(&id, expected_revision, written.text());
     Ok(Json(shown(project.await?)?))
 }
 

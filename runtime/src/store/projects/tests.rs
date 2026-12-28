@@ -11,7 +11,7 @@ fn command(key: &str) -> Command {
 
 async fn create(db: &Database, key: &str, repository: &str) -> Result<String, Refusal> {
     let answer = |project: Project| Ok(project.id);
-    let created = Projects::create(db, command(key), repository, "{}", &answer).await;
+    let created = Projects::create(db, command(key), repository, plain("{}"), &answer).await;
     // The ids of one millisecond have no order.
     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     created
@@ -39,7 +39,10 @@ async fn makes_one_for_a_repository(db: &Database) -> String {
 }
 
 async fn gives_one_of_two_edits_a_conflict(db: &Database, id: &str) {
-    let (one, two) = tokio::join!(db.update(id, 1, "[1]"), db.update(id, 1, "[2]"));
+    let (one, two) = tokio::join!(
+        db.update(id, 1, plain("[1]")),
+        db.update(id, 1, plain("[2]"))
+    );
     let (kept, refused) = if one.is_ok() { (one, two) } else { (two, one) };
     let kept = kept.unwrap();
     assert!(is_changed(&refused, 2));
@@ -53,7 +56,7 @@ async fn deletes_only_what_was_read(db: &Database, id: &str) {
     db.delete(id, 2).await.unwrap();
     assert!(matches!(db.get(id).await, Err(Refusal::NotFound)));
     assert!(matches!(db.delete(id, 2).await, Err(Refusal::NotFound)));
-    let gone = db.update(id, 2, "{}").await;
+    let gone = db.update(id, 2, plain("{}")).await;
     assert!(matches!(gone, Err(Refusal::NotFound)));
     // The repository is free again.
     create(db, "c", "acme/app").await.unwrap();
@@ -87,4 +90,13 @@ async fn sqlite_keeps_projects() {
 #[ignore = "needs PostgreSQL: make test-postgres"]
 async fn postgres_keeps_projects() {
     keeps_projects(Place::postgres("projects").await).await;
+}
+
+/// Settings that name nothing.
+pub const fn plain(json: &str) -> ProjectText<'_> {
+    ProjectText {
+        json,
+        profiles: &[],
+        own_accounts: false,
+    }
 }

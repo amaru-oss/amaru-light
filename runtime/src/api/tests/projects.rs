@@ -1,6 +1,6 @@
 //! Projects, the policy, and what their settings mean.
 
-use super::*;
+use super::{named_profiles::add_profile, *};
 use crate::api::settings::{POLICY, PROJECT};
 
 const PROJECTS: &str = "/v1/projects";
@@ -105,14 +105,27 @@ async fn settings_that_contradict_each_other_are_refused() {
         is_invalid(&router, new("l", "acme/app", settings), problem).await;
         is_invalid(&router, change(id, 1, settings), problem).await;
     }
+}
+
+#[tokio::test]
+async fn settings_that_agree_are_taken() {
+    let fixture = Fixture::new();
+    let router = fixture.real().await.router;
+    let made = new("k", "acme/app", &json!({}));
+    let made = send(&router, made).await.1;
+    let id = made["id"].as_str().unwrap();
+    let (a, b) = (
+        add_profile(&router, "a").await,
+        add_profile(&router, "b").await,
+    );
     let fine = json!({
         "tracker": { "kind": "github", "repository": "acme/issues", "work": "tests" },
         "fork": "bot/app",
         "plan": "adaptive",
-        "review": { "selfReview": "other_agent", "reviewerProfileId": "a" },
-        "effort": { "max": "balanced", "triageProfileId": "t" },
+        "review": { "selfReview": "other_agent", "reviewerProfileId": a },
+        "effort": { "max": "balanced", "triageProfileId": b },
         "pullRequestReview": {
-            "reviewerProfileIds": ["a", "b"],
+            "reviewerProfileIds": [a, b],
             "footers": { "approve": "Your turn, @{{author}}." }
         },
         "attribution": {

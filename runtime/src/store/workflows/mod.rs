@@ -6,11 +6,11 @@
 
 mod mappings;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::{
-    Begun, Change, Database, StoreError, as_limit, commands::in_change, database::with_pool,
-    failed, projects, random,
+    Begun, Change, Database, StoreError, agents, as_limit, commands::in_change,
+    database::with_pool, failed, projects, random,
 };
 use crate::domain::{
     Answer, BuiltIn, Check, Command, Edit, Mappings, Named, NewWorkflow, Published, Refusal,
@@ -21,11 +21,13 @@ use chrono::{DateTime, Utc};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::FromRow;
+use std::collections::BTreeSet;
 
 const BUILT_IN: &str = "this workflow comes with Amaru Runtime: change a copy of it";
 const ASSIGNED: &str = "a project gives this workflow its items: give them another one first";
 const OTHER_ITEMS: &str = "a project gives this workflow items that this version cannot run on: \
     give them another one first";
+const SAVED: &str = "someone saved this draft just now: look at it, and publish it again";
 const PUBLISHED: &str = "this version is published, and never changes: save a new draft";
 
 /// The text that a value without fields has in JSON.
@@ -246,38 +248,78 @@ async fn make(change: &mut Change, new: NewWorkflow<'_>) -> Result<Workflow, Ref
     Ok(workflow)
 }
 
+/// Lock the profiles that a graph names. Returns those that are there.
+async fn lock_named(
+    change: &mut Change,
+    graph: &str,
+    check: Check<'_>,
+) -> Result<BTreeSet<String>, Refusal> {
+    let mut there = (check.profiles)(graph)?;
+    for id in there.clone() {
+        if agents::lock_profile(change, &id).await?.is_none() {
+            there.remove(&id);
+        }
+    }
+    Ok(there)
+}
+
+/// Write that `draft` is published, and the profiles that it names.
+async fn set_published(
+    change: &mut Change,
+    draft: &Version,
+    runs_on: Option<String>,
+    profiles: &BTreeSet<String>,
+) -> Result<(), StoreError> {
+    const SET: &str = "UPDATE workflow_versions SET runs_on = $1, digest = $2, \
+        published_at = $3 WHERE workflow_id = $4 AND version = $5 AND published_at IS NULL";
+    const PROFILE: &str = "INSERT INTO workflow_profiles (workflow_id, version, profile_id) \
+        VALUES ($1, $2, $3)";
+    let published = draft.published.as_ref();
+    let (id, version) = (&draft.workflow, draft.version);
+    in_change!(change, connection => {
+        let set = sqlx::query(SET).bind(runs_on).bind(published.map(|p| &p.digest));
+        let set = set.bind(published.map(|p| p.at)).bind(id).bind(version);
+        set.execute(&mut *connection).await?;
+        for profile in profiles {
+            let add = sqlx::query(PROFILE).bind(id).bind(version).bind(profile);
+            add.execute(&mut *connection).await?;
+        }
+    });
+    Ok(())
+}
+
 /// Freeze the draft with the number `version`.
 async fn freeze(
     change: &mut Change,
     (id, version): (&str, i64),
     check: Check<'_>,
 ) -> Result<Version, Refusal> {
-    const FREEZE: &str = "UPDATE workflow_versions SET runs_on = $1, digest = $2, \
-        published_at = $3 WHERE workflow_id = $4 AND version = $5 AND published_at IS NULL";
+    // A project is locked after the profiles that it names and before a
+    // workflow, so the profiles come first here too.
+    let seen = version_in(change, id, version).await?;
+    let seen = seen.ok_or(Refusal::NotFound)?.graph;
+    let there = lock_named(change, &seen, check).await?;
     let mut workflow = lock_own(change, id).await?;
-    let mut draft = version_in(change, id, version)
-        .await?
-        .ok_or(Refusal::NotFound)?;
+    let draft = version_in(change, id, version).await?;
+    let mut draft = draft.ok_or(Refusal::NotFound)?;
     if draft.published.is_some() {
         return Err(Refusal::Conflict(PUBLISHED));
     }
-    let checked = check(&draft.graph)?;
+    if draft.graph != seen {
+        return Err(Refusal::Conflict(SAVED));
+    }
+    let checked = (check.graph)(&draft.graph, &there)?;
     let given = given(change, id).await?;
     if given.iter().any(|item| Some(*item) != checked.runs_on) {
         return Err(Refusal::Conflict(OTHER_ITEMS));
     }
-    let runs_on = checked.runs_on.map(name_of).transpose()?;
-    let at = Utc::now();
-    in_change!(change, connection => {
-        let freeze = sqlx::query(FREEZE).bind(runs_on).bind(&checked.digest).bind(at);
-        let freeze = freeze.bind(id).bind(version).execute(connection).await;
-        freeze.map_err(StoreError::from)?;
-    });
-    write(change, &mut workflow).await?;
     draft.published = Some(Published {
-        at,
+        at: Utc::now(),
         digest: checked.digest,
     });
+    let runs_on = checked.runs_on.map(name_of).transpose()?;
+    set_published(change, &draft, runs_on, &there).await?;
+    write(change, &mut workflow).await?;
     Ok(draft)
 }
 

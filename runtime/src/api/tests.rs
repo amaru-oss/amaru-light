@@ -2,6 +2,7 @@
 
 mod accounts;
 mod agents;
+mod named_profiles;
 mod profiles;
 mod projects;
 mod secrets;

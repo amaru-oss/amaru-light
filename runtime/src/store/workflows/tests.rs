@@ -1,9 +1,12 @@
 use super::*;
 use crate::{
     domain::{Checked, Project, Projects},
-    store::{database::tests::Place, projects::HAS_WORKFLOWS},
+    store::{
+        database::tests::Place,
+        projects::{HAS_WORKFLOWS, tests::plain},
+    },
 };
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 fn command(operation: &'static str, key: &str) -> Command {
     Command {
@@ -13,7 +16,7 @@ fn command(operation: &'static str, key: &str) -> Command {
     }
 }
 
-fn built_in(number: u32, graph: &str, runs_on: Option<Item>) -> BuiltIn {
+pub fn built_in(number: u32, graph: &str, runs_on: Option<Item>) -> BuiltIn {
     BuiltIn {
         id: format!("{number:028x}"),
         name: "Built in",
@@ -26,9 +29,15 @@ fn built_in(number: u32, graph: &str, runs_on: Option<Item>) -> BuiltIn {
     }
 }
 
+/// A graph here names the profile that is after `profile:` in it.
+fn names(graph: &str) -> Result<BTreeSet<String>, Refusal> {
+    let id = graph.split_once("profile:").map(|(_, id)| id.to_owned());
+    Ok(id.into_iter().collect())
+}
+
 /// The graphs here are words: a graph that has `item` in it runs on it.
-fn check(graph: &str) -> Result<Checked, Refusal> {
-    if graph == "broken" {
+fn check(graph: &str, there: &BTreeSet<String>) -> Result<Checked, Refusal> {
+    if graph == "broken" || names(graph)? != *there {
         return Err(Refusal::Conflict("broken"));
     }
     let review = graph.contains("review");
@@ -45,12 +54,12 @@ fn check(graph: &str) -> Result<Checked, Refusal> {
 async fn project(db: &Database, repository: &str) -> String {
     let answer = |project: Project| Ok(project.id);
     let command = command("createProject", repository);
-    let made = Projects::create(db, command, repository, "{}", &answer).await;
+    let made = Projects::create(db, command, repository, plain("{}"), &answer).await;
     made.unwrap()
 }
 
 /// Make a workflow, and save `graph` as its draft.
-async fn workflow(db: &Database, key: &str, project: Option<&str>, graph: &str) -> String {
+pub async fn workflow(db: &Database, key: &str, project: Option<&str>, graph: &str) -> String {
     let answer = |workflow: Workflow| Ok(workflow.id);
     let new = NewWorkflow {
         project,
@@ -64,10 +73,14 @@ async fn workflow(db: &Database, key: &str, project: Option<&str>, graph: &str) 
     id
 }
 
-async fn publish(db: &Database, key: &str, id: &str, version: i64) -> Result<String, Refusal> {
+pub async fn publish(db: &Database, key: &str, id: &str, version: i64) -> Result<String, Refusal> {
     let answer = |version: Version| Ok(version.published.unwrap().digest);
     let command = command("publishWorkflowVersion", key);
-    db.publish(command, (id, version), &check, &answer).await
+    let check = Check {
+        profiles: &names,
+        graph: &check,
+    };
+    db.publish(command, (id, version), check, &answer).await
 }
 
 fn row(item: Item, label: Option<&str>, workflow: &str) -> Row {
@@ -328,6 +341,23 @@ async fn a_project_is_not_deleted_under_a_new_workflow(db: &Database) {
     assert!(is_conflict(&deleted, HAS_WORKFLOWS), "{deleted:?}");
 }
 
+/// Someone saves the draft between the look at its profiles and the lock on it.
+/// PostgreSQL lets both go on; with SQLite the publication starts after the save.
+async fn a_draft_that_changed_is_not_published(db: &Database) {
+    let id = &workflow(db, "changed", None, "work").await;
+    let mut change = db.change().await.unwrap();
+    let both = matches!(change, Change::Postgres(_));
+    let draft = set_draft(&mut change, (id, 2), "profile:0f", "");
+    draft.await.unwrap();
+    let mut publish = Box::pin(publish(db, "changed", id, 1));
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut publish).await;
+    assert!(early.is_err(), "it did not wait: {early:?}");
+    change.commit().await.unwrap();
+    let published = publish.await;
+    let why = if both { SAVED } else { "broken" };
+    assert!(is_conflict(&published, why), "{published:?}");
+}
+
 /// What both databases have to do.
 async fn keeps_workflows(place: Place) {
     let db = Box::pin(place.open(&[])).await.unwrap();
@@ -341,6 +371,7 @@ async fn keeps_workflows(place: Place) {
     a_row_and_a_version_agree(&db, &project).await;
     a_project_with_workflows_stays(&db, &other).await;
     a_project_is_not_deleted_under_a_new_workflow(&db).await;
+    a_draft_that_changed_is_not_published(&db).await;
     db.close().await;
 }
 

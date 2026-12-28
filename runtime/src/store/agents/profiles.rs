@@ -6,12 +6,19 @@ use crate::{
         Answer, Command, Named, Profile, ProfileText, Profiles, Refusal, Render, same_revision,
     },
     store::{
-        Begun, Change, Database, StoreError, as_limit, commands::in_change, database::with_pool,
+        Begun, Change, Database, StoreError, as_limit,
+        commands::{in_change, unused},
+        database::with_pool,
         failed, projects, random,
     },
 };
 use chrono::{DateTime, Utc};
 use std::collections::BTreeSet;
+
+const ELSEWHERE: &str = "a project names this profile, and this account is not for that project";
+pub(super) const HAS_PROJECTS: &str = "a project names this profile: give it another one first";
+pub(super) const HAS_WORKFLOWS: &str =
+    "a published version of a workflow names this profile, and never changes";
 
 type Row = (String, i64, String, DateTime<Utc>, DateTime<Utc>);
 
@@ -28,12 +35,21 @@ fn profile((id, revision, text, created_at, updated_at): Row) -> Profile {
 const GET: &str =
     "SELECT id, revision, profile, created_at, updated_at FROM profiles WHERE id = $1";
 
+/// Lock the row of a profile until the change ends. Returns its account.
+pub(in crate::store) async fn lock(
+    change: &mut Change,
+    id: &str,
+) -> Result<Option<Option<String>>, StoreError> {
+    const LOCK: &str = "UPDATE profiles SET revision = revision WHERE id = $1 RETURNING account_id";
+    Ok(in_change!(change, connection => {
+        sqlx::query_scalar(LOCK).bind(id).fetch_optional(connection).await?
+    }))
+}
+
 /// Lock a profile that is at the revision `expected`, and read it.
 async fn lock_at(change: &mut Change, id: &str, expected: i64) -> Result<Profile, Refusal> {
-    const LOCK: &str = "UPDATE profiles SET revision = revision WHERE id = $1";
+    lock(change, id).await?;
     let row: Option<Row> = in_change!(change, connection => {
-        let locked = sqlx::query(LOCK).bind(id).execute(&mut *connection).await;
-        locked.map_err(StoreError::from)?;
         let get = sqlx::query_as(GET).bind(id).fetch_optional(connection).await;
         get.map_err(StoreError::from)?
     });
@@ -198,16 +214,23 @@ impl Profiles for Database {
                 set.bind(id).execute(connection).await.map_err(StoreError::from)?;
             });
             link(&mut change, id, text).await?;
+            if projects::is_profile_elsewhere(&mut change, id).await? {
+                return Err(Refusal::Unfit(Named::Account, ELSEWHERE));
+            }
             change.commit().await?;
             Ok(profile)
         })
     }
 
     fn delete<'a>(&'a self, id: &'a str, expected: i64) -> Answer<'a, ()> {
+        const PROJECTS: &str = "SELECT count(*) FROM project_profiles WHERE profile_id = $1";
+        const WORKFLOWS: &str = "SELECT count(*) FROM workflow_profiles WHERE profile_id = $1";
         const DELETE: &str = "DELETE FROM profiles WHERE id = $1";
         Box::pin(async move {
             let mut change = self.change().await?;
             lock_at(&mut change, id, expected).await?;
+            unused(&mut change, id, PROJECTS, HAS_PROJECTS).await?;
+            unused(&mut change, id, WORKFLOWS, HAS_WORKFLOWS).await?;
             in_change!(&mut change, connection => {
                 let delete = sqlx::query(DELETE).bind(id).execute(connection).await;
                 delete.map_err(StoreError::from)?;

@@ -1,13 +1,19 @@
 use super::{
-    accounts, drivers, drivers::HAS_ACCOUNTS, resources, resources::IN_USE, roles, roles::BUILT_IN,
+    accounts, drivers, drivers::HAS_ACCOUNTS, profiles, resources, resources::IN_USE, roles,
+    roles::BUILT_IN,
 };
 use crate::{
     domain::{
-        Accounts, AgentDrivers, Answer, Choice, Command, DriverSettings, Named, NewAccount,
-        NewResource, ProfileText, Profiles, Projects, Refusal, ResourceEdit, Resources, RoleText,
-        Roles,
+        AccountEdit, Accounts, AgentDrivers, Answer, Choice, Command, DriverSettings, Named,
+        NewAccount, NewResource, ProfileText, ProfileUse, Profiles, ProjectText, Projects, Refusal,
+        ResourceEdit, Resources, RoleText, Roles,
     },
-    store::{Database, database::tests::Place, projects},
+    store::{
+        Database,
+        database::tests::Place,
+        projects::{self, tests::plain},
+        workflows::tests::{built_in, publish, workflow},
+    },
 };
 
 fn command(operation: &'static str, key: &str) -> Command {
@@ -189,7 +195,7 @@ async fn an_account_and_a_project_agree(db: &Database) {
     for round in 1..=10 {
         let name = &format!("me/limited-{round}");
         let command = command("createProject", name);
-        let project = Projects::create(db, command, name, "{}", &|made| Ok(made.id)).await;
+        let project = Projects::create(db, command, name, plain("{}"), &|made| Ok(made.id)).await;
         let only = &[project.unwrap()];
         let (made, deleted) = tokio::join!(
             account(db, name, driver, only),
@@ -214,7 +220,7 @@ async fn an_account_and_a_project_agree(db: &Database) {
 async fn an_account_is_read_with_its_projects(db: &Database) {
     let driver = &driver(db, "read").await;
     let command = command("createProject", "me/read");
-    let project = Projects::create(db, command, "me/read", "{}", &|made| Ok(made.id)).await;
+    let project = Projects::create(db, command, "me/read", plain("{}"), &|made| Ok(made.id)).await;
     let only = &[project.unwrap()];
     for round in 1..=50 {
         let made = account(db, &format!("read {round}"), driver, only).await;
@@ -234,7 +240,7 @@ async fn an_account_is_read_with_its_projects(db: &Database) {
 
 async fn project(db: &Database, name: &str) -> String {
     let command = command("createProject", name);
-    let made = Projects::create(db, command, name, "{}", &|made| Ok(made.id)).await;
+    let made = Projects::create(db, command, name, plain("{}"), &|made| Ok(made.id)).await;
     made.unwrap()
 }
 
@@ -338,6 +344,87 @@ async fn a_profile_and_its_choices_agree(db: &Database) {
     }
 }
 
+fn names(profile: &str) -> [(ProfileUse, String); 1] {
+    [(ProfileUse::Default, profile.to_owned())]
+}
+
+/// Of a project that names a profile and the deletion of the profile, one is
+/// refused.
+async fn a_project_and_its_profile_agree(db: &Database) {
+    for round in 0..10 {
+        let key = &format!("named-{round}");
+        let profile = &Parts::new(db, key).await.profile(db, key).await.unwrap();
+        let text = ProjectText {
+            profiles: &names(profile),
+            ..plain("{}")
+        };
+        let name = format!("me/names-{round}");
+        let create = command("createProject", &name);
+        let (made, deleted) = tokio::join!(
+            Projects::create(db, create, &name, text, &|made| Ok(made.id)),
+            Profiles::delete(db, profile, 1)
+        );
+        if made.is_ok() {
+            let why = profiles::HAS_PROJECTS;
+            assert!(is_conflict(&deleted, why), "{deleted:?}");
+        } else {
+            let place = Named::Profile(ProfileUse::Default);
+            assert!(matches!(made, Err(Refusal::Unfit(found, _)) if found == place));
+            deleted.unwrap();
+        }
+    }
+}
+
+/// The same for a version that is published.
+async fn a_version_and_its_profile_agree(db: &Database) {
+    db.bring_built_in(&[built_in(1, "issue", None)])
+        .await
+        .unwrap();
+    for round in 0..10 {
+        let key = &format!("published-{round}");
+        let profile = &Parts::new(db, key).await.profile(db, key).await.unwrap();
+        let id = &workflow(db, key, None, &format!("profile:{profile}")).await;
+        let (made, deleted) =
+            tokio::join!(publish(db, key, id, 1), Profiles::delete(db, profile, 1));
+        if made.is_ok() {
+            let why = profiles::HAS_WORKFLOWS;
+            assert!(is_conflict(&deleted, why), "{deleted:?}");
+        } else {
+            assert!(is_conflict(&made, "broken"), "{made:?}");
+            deleted.unwrap();
+        }
+    }
+}
+
+/// Of a project that names a profile and a change that takes the account of the
+/// profile away from it, one is refused.
+async fn an_account_and_its_use_agree(db: &Database) {
+    let other = &[project(db, "me/elsewhere").await];
+    let only_other = AccountEdit {
+        name: None,
+        projects: Some(other),
+    };
+    for round in 0..10 {
+        let key = &format!("used-{round}");
+        let parts = Parts::new(db, key).await;
+        let named = &names(&parts.profile(db, key).await.unwrap());
+        let text = ProjectText {
+            profiles: named,
+            ..plain("{}")
+        };
+        let (changed, limited) = tokio::join!(
+            Projects::update(db, &parts.project, 1, text),
+            Accounts::update(db, parts.account.as_deref().unwrap(), 1, only_other)
+        );
+        if changed.is_ok() {
+            assert!(is_conflict(&limited, accounts::NEEDED), "{limited:?}");
+        } else {
+            assert!(matches!(changed, Err(Refusal::Unfit(Named::Profile(_), _))));
+            limited.unwrap();
+        }
+    }
+}
+
 async fn keeps_agents(place: Place) {
     let db = Box::pin(place.open(&[])).await.unwrap();
     a_resource_changes_at_its_revision(&db).await;
@@ -349,6 +436,9 @@ async fn keeps_agents(place: Place) {
     an_account_is_read_with_its_projects(&db).await;
     a_profile_and_what_it_names_agree(&db).await;
     a_profile_and_its_choices_agree(&db).await;
+    a_project_and_its_profile_agree(&db).await;
+    Box::pin(a_version_and_its_profile_agree(&db)).await;
+    an_account_and_its_use_agree(&db).await;
     db.close().await;
 }
 

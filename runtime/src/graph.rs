@@ -13,6 +13,7 @@ use amaru_workflow::{
 };
 use ring::digest::{SHA256, digest as hash};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 
 #[cfg(test)]
 mod tests;
@@ -132,11 +133,27 @@ fn write(graph: &Graph) -> Result<Value, Refusal> {
     Ok(document)
 }
 
-/// Everything that keeps `document` from running. It has to follow the schema.
-pub fn issues(document: Value) -> Result<Vec<Issue>, Refusal> {
+/// The ids of the profiles that `document` names.
+pub fn profiles(document: &Value) -> BTreeSet<String> {
+    let nodes = document["nodes"].as_array().into_iter().flatten();
+    let ids = nodes.filter_map(|node| node["profileId"].as_str());
+    ids.map(ToOwned::to_owned).collect()
+}
+
+/// The same for a stored graph.
+pub fn profiles_of(graph: &str) -> Result<BTreeSet<String>, Refusal> {
+    Ok(profiles(&serde_json::from_str(graph).map_err(broken)?))
+}
+
+/// Everything that keeps `document` from running, when the profiles `there` are
+/// all that it can name. It has to follow the schema.
+pub fn issues(document: Value, there: &BTreeSet<String>) -> Result<Vec<Issue>, Refusal> {
     let (graph, mut issues) = read(document)?;
-    // Whether a profile exists is not looked up yet.
-    issues.extend(validate(&graph, &|_| false));
+    let is_there = |agent: &str| {
+        let id = agent.strip_prefix(PROFILE);
+        id.is_some_and(|id| there.contains(id))
+    };
+    issues.extend(validate(&graph, &is_there));
     for issue in &mut issues {
         if let Some((end, _)) = issue.message.char_indices().nth(MAX_MESSAGE) {
             issue.message.truncate(end);
@@ -154,9 +171,9 @@ fn digest(document: &Value) -> Result<String, Refusal> {
 }
 
 /// Check a stored graph that is about to be published.
-pub fn check(graph: &str) -> Result<Checked, Refusal> {
+pub fn check(graph: &str, there: &BTreeSet<String>) -> Result<Checked, Refusal> {
     let document: Value = serde_json::from_str(graph).map_err(broken)?;
-    if !issues(document.clone())?.is_empty() {
+    if !issues(document.clone(), there)?.is_empty() {
         return Err(Refusal::Conflict(
             "this version cannot run: fix its issues first",
         ));
@@ -198,7 +215,7 @@ pub fn built_in() -> Result<Vec<BuiltIn>, Refusal> {
     let all = all.into_iter().zip(DEFAULT..);
     let built_in = all.map(|(((id, name, description), graph), number)| {
         let graph = write(&graph)?.to_string();
-        let mut checked = check(&graph)?;
+        let mut checked = check(&graph, &BTreeSet::new())?;
         // It works on a pull request that is there already: no project gives it
         // an issue.
         checked.runs_on = checked.runs_on.filter(|_| id != builtin::ADOPT_ID);

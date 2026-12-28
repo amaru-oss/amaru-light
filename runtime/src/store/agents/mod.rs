@@ -8,3 +8,6 @@ mod resources;
 mod roles;
 #[cfg(test)]
 mod tests;
+
+pub(super) use accounts::lock as lock_account;
+pub(super) use profiles::lock as lock_profile;
