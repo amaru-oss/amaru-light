@@ -82,9 +82,12 @@ sleep 3
 
 # Without a settings file the daemon starts on /data, listens on every
 # address and makes an API token, which the API then requires. With
-# AMARU_WANAKU=0, Wanaku does not start.
+# AMARU_WANAKU=0, Wanaku does not start. The guard is on by default, and the
+# web interface waits for the download of its model, however slow that is.
+# Without a network the download fails at once, and the daemon starts anyway.
 "$RUNTIME" rm -f "$name" >/dev/null
-"$RUNTIME" run -d --name "$name" -e AMARU_RIPWIRE_SKILLS=0 -e AMARU_WANAKU=0 "$image" >/dev/null
+"$RUNTIME" run -d --name "$name" --network none \
+    -e AMARU_RIPWIRE_SKILLS=0 -e AMARU_WANAKU=0 "$image" >/dev/null
 attempt=0
 until "$RUNTIME" exec "$name" test -f /data/web-token 2>/dev/null; do
     attempt=$((attempt + 1))
