@@ -120,9 +120,15 @@ impl Manifest {
             );
         };
         let manifest: Self = serde_json::from_slice(json).context("cannot read the manifest")?;
-        let problems = manifest.problems();
-        ensure!(problems.is_empty(), "{}", problems.join(" "));
+        manifest.check()?;
         Ok(manifest)
+    }
+
+    /// Fail with all that is wrong with it.
+    pub fn check(&self) -> Result<()> {
+        let problems = self.problems();
+        ensure!(problems.is_empty(), "{}", problems.join(" "));
+        Ok(())
     }
 
     pub fn host(&self, name: &str) -> Option<&Host> {

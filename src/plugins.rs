@@ -11,6 +11,7 @@
 
 pub mod gate;
 pub mod host;
+pub mod market;
 
 use crate::workflow::model::{Field, PluginStep};
 use amaru_plugin::manifest::{Manifest, is_address};
@@ -34,6 +35,8 @@ pub struct Plugin {
 pub struct PluginVersion {
     pub version: String,
     pub digest: String,
+    /// The marketplace it came from; empty when a person gave the file.
+    pub source: String,
     /// The size of its file in bytes.
     pub size: u64,
     pub manifest: Manifest,

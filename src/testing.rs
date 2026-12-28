@@ -319,6 +319,8 @@ pub struct ForgeState {
     /// What `build` says of runs that `builds` does not list; `None` for one
     /// that was cancelled. It does not find any other.
     pub own_builds: std::collections::BTreeMap<u64, Option<Build>>,
+    /// The files `file` knows, by repository and path.
+    pub files: std::collections::BTreeMap<(String, String), Vec<u8>>,
     /// Calls to `builds`.
     pub build_reads: usize,
     /// What `failed_jobs` gives for any run.
@@ -477,6 +479,12 @@ impl ForgeState {
 pub struct FakeForge(Mutex<ForgeState>);
 
 impl FakeForge {
+    /// Put a file in a repository, for `file`.
+    pub fn put_file(&self, repo: &str, path: &str, file: Vec<u8>) {
+        let key = (repo.to_lowercase(), path.to_owned());
+        self.state().files.insert(key, file);
+    }
+
     pub fn state(&self) -> MutexGuard<'_, ForgeState> {
         self.0.lock().unwrap()
     }
@@ -834,6 +842,11 @@ const fn again(run: CiRun) -> CiRun {
 
 #[async_trait]
 impl Forge for FakeForge {
+    async fn file(&self, repo: &str, path: &str, _max: u64) -> Result<Option<Vec<u8>>> {
+        let key = (repo.to_lowercase(), path.to_owned());
+        Ok(self.state().files.get(&key).cloned())
+    }
+
     async fn repo_access(&self, repo: &str) -> Result<Option<Rights>> {
         let gate = {
             let mut state = self.state();
@@ -1889,6 +1902,17 @@ pub fn plugin_file(version: &str) -> Vec<u8> {
     use amaru_plugin::stand_in::{Act, file};
     let manifest = plugin_manifest(version).to_string();
     file(&manifest, Act::Complete(r#"{"id":"7"}"#)).unwrap()
+}
+
+/// That file as a marketplace lists it.
+pub fn plugin_offer(version: &str) -> serde_json::Value {
+    let manifest: amaru_plugin::manifest::Manifest =
+        serde_json::from_value(plugin_manifest(version)).unwrap();
+    serde_json::json!({
+        "file": format!("say/say-{version}.wasm"),
+        "digest": amaru_plugin::manifest::digest(&plugin_file(version)),
+        "manifest": manifest,
+    })
 }
 
 /// A step that runs version 1.0.0 of it.

@@ -16,6 +16,7 @@ mod config;
 pub mod costs;
 mod cron;
 mod follow_ups;
+mod marketplaces;
 mod mcp;
 mod migrate;
 mod notices;
