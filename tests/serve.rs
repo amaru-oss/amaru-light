@@ -2321,6 +2321,34 @@ async fn a_rejected_cloud_credential_waits_for_a_sign_in() {
     check_invariants(&world);
 }
 
+/// Without a fingerprint of the credentials, the CLI says "signed in" before and
+/// after someone signs in again: the sign-in on the page is what frees the agent.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_sign_in_on_the_page_ends_a_rejection_without_a_fingerprint() {
+    let mut world = World::new(&DEFAULT).await;
+    let rejected = json!({ "when": "implement", "fail": "invalid_grant" });
+    world.scenario(&json!({ "turns": [rejected] }));
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    world.start();
+    world
+        .until("the ticket waits for a sign-in", |w| {
+            w.log().contains("the ticket waits for it")
+        })
+        .await;
+    // A few polls find the CLI signed in, which proves nothing.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(kinds(&world), ["implement"]);
+    notified(&world, &[("sign_in", true)]).await;
+    let path = "/api/accounts/default:claude/login";
+    assert_eq!(api(&world, "POST", path, &json!({})).await, 200);
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(kinds(&world), ["implement", "implement"]);
+    opened_from_the_fork(&world, number, &ticket).await;
+    check_invariants(&world);
+}
+
 /// The project's agent signs out while no ticket has work for it: a person learns
 /// why nothing is claimed.
 #[tokio::test]
