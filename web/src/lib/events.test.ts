@@ -440,9 +440,15 @@ it('shows what a plugin logged and sent', () => {
     { method: 'POST', host: 'slack', path: '/api/chat', status: 200 },
     { method: 'GET', host: 'slack', path: '/x', status: null, error: 'no answer' },
   ]
-  const ran = { plugin: 'say', version: '1.0.0', log: ['hello'], requests }
+  const ran = {
+    plugin: 'say',
+    version: '1.0.0',
+    log: ['hello'],
+    requests,
+    said: 'not in the channel',
+  }
   expect(describe(event('PLUGIN_RAN', ran))).toMatchObject({
     text: 'Ran the plugin say 1.0.0',
-    detail: 'hello\nPOST slack/api/chat: 200\nGET slack/x: no answer',
+    detail: 'hello\nPOST slack/api/chat: 200\nGET slack/x: no answer\nnot in the channel',
   })
 })

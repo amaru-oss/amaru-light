@@ -249,6 +249,7 @@ impl Agent {
             idle: place.idle,
             without: place.without.clone(),
             lossy: false,
+            max_stdout: None,
         };
         (spec, mcp)
     }

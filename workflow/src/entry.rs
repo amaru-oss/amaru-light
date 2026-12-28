@@ -5,10 +5,10 @@
 //! take its default branch instead, and could pass by an approval.
 
 use super::{
-    model::{Edge, Graph, Node, NodeKind},
+    model::{Edge, Graph, JoinPolicy, Node, NodeKind},
     validate::fork_region,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Whether a run that starts at `id` finds everything its steps read, and
 /// every branch its joins wait for.
@@ -59,6 +59,46 @@ fn in_branch(graph: &Graph, id: &str) -> bool {
         .iter()
         .filter(|n| matches!(n.kind, NodeKind::Fork))
         .any(|f| fork_region(graph, &f.id).is_none_or(|(region, _)| region.contains(id)))
+}
+
+/// For each step, those that have run by the time a run comes to it, whichever
+/// way it took. A join that waits for all branches has what ran on each of them.
+pub fn always_before(graph: &Graph) -> HashMap<&str, HashSet<&str>> {
+    let all: HashSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    let mut before: HashMap<&str, HashSet<&str>> = all.iter().map(|&n| (n, all.clone())).collect();
+    before.insert(&graph.start, HashSet::new());
+    // Each round only takes steps away, so this ends.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for node in graph.nodes.iter().filter(|n| n.id != graph.start) {
+            let now = came_from(graph, node, &before);
+            if before.get(node.id.as_str()) != Some(&now) {
+                before.insert(&node.id, now);
+                changed = true;
+            }
+        }
+    }
+    before
+}
+
+/// What has run when a run comes to `node`, by what had run before the steps
+/// that lead to it.
+fn came_from<'a>(
+    graph: &'a Graph,
+    node: &Node,
+    before: &HashMap<&'a str, HashSet<&'a str>>,
+) -> HashSet<&'a str> {
+    let ways = graph.edges.iter().filter(|e| e.to == node.id).map(|e| {
+        let mut way = before.get(e.from.as_str()).cloned().unwrap_or_default();
+        way.insert(&e.from);
+        way
+    });
+    let meet = |a: HashSet<&'a str>, b: HashSet<&'a str>| match &node.kind {
+        NodeKind::Join(j) if j.policy == JoinPolicy::All => a.union(&b).copied().collect(),
+        _ => a.intersection(&b).copied().collect(),
+    };
+    ways.reduce(meet).unwrap_or_default()
 }
 
 /// Whether every step `node` reads from has run by the time a run that starts

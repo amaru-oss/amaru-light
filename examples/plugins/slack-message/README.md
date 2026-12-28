@@ -87,3 +87,5 @@ may read the ticket (`{{ticket.title}}`) and the outputs of earlier steps
   comes next.
 - When it is interrupted after it sent anything but a `GET`, the step
   asks a person before it runs again.
+- What it says when it fails or is blocked is on the ticket's page only. The
+  comment on the issue names the plugin and the step.

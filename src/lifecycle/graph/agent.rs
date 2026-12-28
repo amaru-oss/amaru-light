@@ -498,6 +498,15 @@ impl Job<'_> {
     /// (`plan::lookup`); the steps come `ORDER BY id`, so iterate newest
     /// first and keep the first value met for each variable.
     pub(super) fn prior_outputs(&self, t: &Task<'_>) -> Result<Vec<(String, String)>> {
+        let text = |(name, value)| match value {
+            Value::String(text) => (name, text),
+            other => (name, other.to_string()),
+        };
+        Ok(self.prior_values(t)?.into_iter().map(text).collect())
+    }
+
+    /// What earlier steps reported, as `node.output` with its latest value.
+    pub(super) fn prior_values(&self, t: &Task<'_>) -> Result<Vec<(String, Value)>> {
         let mut vars = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for s in self.svc.store.steps(t.run.id)?.into_iter().rev() {
@@ -521,11 +530,7 @@ impl Job<'_> {
                 if !seen.insert(name.clone()) {
                     continue;
                 }
-                let value = match val {
-                    Value::String(v) => v.clone(),
-                    other => other.to_string(),
-                };
-                vars.push((name, value));
+                vars.push((name, val.clone()));
             }
         }
         Ok(vars)

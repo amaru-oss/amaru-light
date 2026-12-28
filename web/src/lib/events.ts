@@ -89,7 +89,7 @@ function pluginRun(p: Record<string, unknown>): string {
   const requests = sent.map(
     (r) => `${str(r.method)} ${str(r.host)}${str(r.path)}: ${str(r.status) || str(r.error)}`,
   )
-  return [...log, ...requests].join('\n')
+  return [...log, ...requests, str(p.said)].filter(Boolean).join('\n')
 }
 
 const VERDICT: Record<string, string> = {

@@ -69,6 +69,43 @@ fn encodes_a_path_segment() {
     assert_eq!(encode("a b/c"), "a%20b%2Fc");
 }
 
+/// The server does not say how long its answer is, and there is no line break.
+#[tokio::test]
+async fn stops_reading_an_answer_that_is_too_long() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut request = Request::new(
+        "GET",
+        format!("http://{}", listener.local_addr().unwrap()),
+        LIMIT,
+    );
+    request.max_body = Some(1000);
+    let answer = |size: usize| {
+        format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+            "x".repeat(size)
+        )
+    };
+    // As with a curl that does not count: only the spec limits it.
+    let mut spec = spec(&request);
+    let counted = "max-filesize = 1000\n";
+    spec.stdin = spec.stdin.map(|config| config.replace(counted, ""));
+    for (size, fits) in [(1000, true), (1001, false), (300_000, false)] {
+        let (long, listener) = (answer(size), &listener);
+        let served = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 4096]).await.unwrap();
+            // It stops listening in the middle.
+            let _ = stream.write_all(long.as_bytes()).await;
+        };
+        let mut read = |_: &str| {};
+        let (ran, ()) = tokio::join!(process::run(&spec, None, &mut read), served);
+        let too_long = ran
+            .err()
+            .and_then(|e| e.downcast::<process::TooLong>().ok());
+        assert_eq!(too_long.is_none(), fits, "{size}");
+    }
+}
+
 /// Answer one request with `answer`, and return the request.
 async fn serve(listener: TcpListener, answer: &str) -> String {
     let (mut stream, _) = listener.accept().await.unwrap();

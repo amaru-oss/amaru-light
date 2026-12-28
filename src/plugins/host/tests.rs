@@ -36,6 +36,7 @@ async fn ran_at(address: &str, script: &str, seconds: u64) -> (Result<Ran>, usiz
         input: Input::default(),
         timeout: Duration::from_secs(seconds),
         cancel: None,
+        over: &|| false,
         before_write: &|_| {
             writes.fetch_add(1, Ordering::SeqCst);
             Ok(())

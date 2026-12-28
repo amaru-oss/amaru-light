@@ -39,7 +39,7 @@ impl Scheduler {
         }
         let issue = self.svc().issue_of(&ticket).await?;
         if !issue.open && !self.tests_elsewhere(&ticket) {
-            return self.closed(ticket).await;
+            return Box::pin(self.closed(ticket)).await;
         }
         Box::pin(self.maintain_states(&mut ticket, &issue)).await
     }
@@ -122,7 +122,7 @@ impl Scheduler {
         };
         let pr = self.svc().forge.pr(&ticket.repo, pr_number).await?;
         if !pr.open {
-            return self.closed(ticket).await;
+            return Box::pin(self.closed(ticket)).await;
         }
         let label_removed = ticket.state == State::Blocked
             && ticket.labels.iter().any(|l| l == BLOCKED_LABEL)

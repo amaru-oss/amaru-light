@@ -188,6 +188,9 @@ fn spec(request: &Request) -> Spec {
         cwd: std::env::temp_dir(),
         stdin: Some(config(request)),
         timeout: request.timeout,
+        // An older curl does not stop at `max-filesize` when the server does not
+        // say the size first.
+        max_stdout: request.max_body,
         ..Spec::default()
     }
 }
@@ -197,17 +200,9 @@ impl HttpClient for Curl {
     async fn send(&self, request: &Request) -> Result<Response> {
         let spec = spec(request);
         let mut body = String::new();
-        // An older curl does not stop at `max-filesize` when the server does not
-        // say the size first.
-        let max = request
-            .max_body
-            .and_then(|m| usize::try_from(m).ok())
-            .unwrap_or(usize::MAX);
         let output = process::run(&spec, None, &mut |line| {
-            if body.len() <= max {
-                body.push_str(line);
-                body.push('\n');
-            }
+            body.push_str(line);
+            body.push('\n');
         })
         .await?;
         if output.exit == Exit::TimedOut {
