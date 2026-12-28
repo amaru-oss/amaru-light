@@ -72,7 +72,7 @@ limits="--init --memory=4g --pids-limit=2048"
 # shellcheck disable=SC2086
 git archive --format=tar "$commit:web" |
     "$RUNTIME" run --rm -i --name "$name" $limits -v "$volume:/work" -w /work "$image" \
-        sh -c 'tar -xf - && rm -f .npmrc && node /dev/stdin <<"CHECK" &&
+        sh -c 'tar -xf - && rm -f .npmrc && node - <<"CHECK" &&
 const lock = require("/work/package-lock.json")
 const pkg = require("/work/package.json")
 const bad = []
