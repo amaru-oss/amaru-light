@@ -760,6 +760,22 @@ mod tests {
         }
     }
 
+    // The daemon's environment reaches every child; an account's runtime sets
+    // the variable to empty, which must win over it (`use_account`). Shared
+    // variables stand in for the daemon's here.
+    #[tokio::test]
+    async fn a_runtime_value_overrides_the_daemons_xdg_variable() {
+        share_env(BTreeMap::from([(
+            "XDG_DATA_HOME".to_owned(),
+            "/shared".to_owned(),
+        )]));
+        let mut spec = sh("printf '[%s]' \"$XDG_DATA_HOME\"", 5000);
+        spec.env.insert("XDG_DATA_HOME".into(), String::new());
+        let out = capture_spec(&spec).await;
+        share_env(BTreeMap::new());
+        assert_eq!(out.unwrap().trim(), "[]");
+    }
+
     #[tokio::test]
     async fn a_process_does_not_get_the_variables_it_goes_without() {
         // Not a shell: some set a PATH of their own when they have none.
