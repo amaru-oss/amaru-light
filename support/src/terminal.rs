@@ -245,6 +245,9 @@ async fn finish(
     *terminal.stdin.lock().await = None;
     let ended = match then.filter(|_| end == End::Finished) {
         Some(then) => tokio::select! {
+            // A stop may be waiting already. Work that is done at once, such as
+            // the record of a sign-in that went well, is not lost to it.
+            biased;
             note = then(Arc::clone(&terminal)) => (end, note),
             () = terminal.stop.notified() => (End::Stopped, String::new()),
         },
