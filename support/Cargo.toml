@@ -2,7 +2,7 @@
 name = "amaru-support"
 version = "0.2.0-dev"
 edition = "2024"
-description = "What the crates of Amaru Light share: child processes, HTTP, the log and locks"
+description = "What the crates of Amaru Light share: child processes, commands that an operator follows, HTTP, the log and locks"
 license = "Apache-2.0"
 
 [dependencies]
@@ -13,6 +13,7 @@ nix = { version = "0.32.0", features = ["signal", "process"] }
 tokio = { version = "1.54.1", features = ["macros", "process", "io-util", "time", "sync", "rt"] }
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { version = "1.54.1", features = ["net", "rt-multi-thread"] }
 
 [lints]

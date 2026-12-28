@@ -11,28 +11,22 @@ use crate::{
     lifecycle::secrets::GITHUB_TOKENS,
     settings::{AgentSettings, DriverKind},
 };
+use amaru_support::terminal::{News, Tell, Terminal, View, clean};
+pub(crate) use amaru_support::terminal::{Then, program};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    process::{ExitStatus, Stdio},
+    process::Stdio,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::{Child, ChildStdin, Command},
-    sync::Notify,
-};
+use tokio::process::Command;
 
 mod identity;
 pub use identity::account_status;
 
-/// Output kept for each sign-in, from the end.
-const MAX_OUTPUT: usize = 32 * 1024;
-/// A sign-in still running after this long is stopped.
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// How long the status command may take.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -68,73 +62,17 @@ impl LoginStatus {
     }
 }
 
-#[derive(Debug)]
-struct Progress {
-    output: Vec<u8>,
-    exit: Option<String>,
-    started_at: String,
-    /// The API key passed to the sign-in, masked wherever the CLI echoes it.
-    secret: Option<String>,
-}
-
-/// Tells the open web pages about one command: its output, and its end,
-/// which also shows in the settings `list`.
-#[derive(Debug)]
-struct Tell {
-    changes: Arc<Changes>,
-    notice: Notice,
-    list: Config,
-}
-
-impl Tell {
-    fn output(&self) {
-        self.changes.publish(self.notice.clone());
-    }
-
-    fn ended(&self) {
-        self.output();
-        self.changes.publish(Notice::Config { what: self.list });
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct Login {
-    progress: Mutex<Progress>,
-    tell: Option<Tell>,
-    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
-    stop: Notify,
-}
-
-impl Login {
-    fn progress(&self) -> std::sync::MutexGuard<'_, Progress> {
-        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(crate) fn append(&self, bytes: &[u8]) {
-        {
-            let mut p = self.progress();
-            p.output.extend_from_slice(bytes);
-            if p.output.len() > MAX_OUTPUT {
-                let cut = p.output.len() - MAX_OUTPUT;
-                p.output.drain(..cut);
-            }
-        }
-        if let Some(tell) = &self.tell {
-            tell.output();
-        }
-    }
-
-    pub(crate) fn view(&self) -> LoginView {
-        let p = self.progress();
-        let hide = |text: String| match p.secret.as_deref().filter(|s| !s.is_empty()) {
-            Some(secret) => text.replace(secret, "[key hidden]"),
-            None => text,
-        };
-        LoginView {
-            running: p.exit.is_none(),
-            output: hide(clean(&String::from_utf8_lossy(&p.output))),
-            exit: p.exit.clone().map(hide),
-            started_at: p.started_at.clone(),
+impl From<View> for LoginView {
+    fn from(view: View) -> Self {
+        let exit = view.end.map(|(end, note)| match note.as_str() {
+            "" => end.to_string(),
+            note => format!("{end}, {note}"),
+        });
+        Self {
+            running: exit.is_none(),
+            output: view.output,
+            exit,
+            started_at: view.started_at,
         }
     }
 }
@@ -151,7 +89,7 @@ pub enum Of {
 /// The sign-ins started from the page, one at most per agent.
 #[derive(Debug, Default)]
 pub struct Logins {
-    by_agent: Mutex<HashMap<String, Arc<Login>>>,
+    by_agent: Mutex<HashMap<String, Arc<Terminal>>>,
     /// Where to tell of their progress.
     tell: Option<(Arc<Changes>, Of)>,
 }
@@ -172,18 +110,21 @@ impl Logins {
             Of::SignIns => (Notice::SignIn { account: name }, Config::Accounts),
             Of::Installs => (Notice::Install { runtime: name }, Config::Runtimes),
         };
-        Some(Tell {
-            changes: Arc::clone(changes),
-            notice,
-            list,
-        })
+        let changes = Arc::clone(changes);
+        Some(Box::new(move |news| {
+            changes.publish(notice.clone());
+            if news == News::Ended {
+                // It also shows in the list of the settings.
+                changes.publish(Notice::Config { what: list });
+            }
+        }))
     }
 
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Login>>> {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Terminal>>> {
         self.by_agent.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn find(&self, name: &str) -> Option<Arc<Login>> {
+    fn find(&self, name: &str) -> Option<Arc<Terminal>> {
         self.map().get(name).cloned()
     }
 
@@ -212,14 +153,14 @@ impl Logins {
         }
         let login = self.run_then(name, command(agent, &args).stdin(Stdio::piped()), then)?;
         if let Some(key) = key {
-            send_key(&login, key).await?;
+            login.secret(key).await?;
         }
-        Ok(login.view())
+        Ok(login.view().into())
     }
 
     /// Run `cmd` for `name`, stopping the command already running for it, and
     /// keep its output for the page.
-    pub(crate) fn run(&self, name: &str, cmd: &mut Command) -> Result<Arc<Login>> {
+    pub(crate) fn run(&self, name: &str, cmd: &mut Command) -> Result<Arc<Terminal>> {
         self.run_then(name, cmd, None)
     }
 
@@ -231,54 +172,34 @@ impl Logins {
         name: &str,
         cmd: &mut Command,
         then: Option<Then>,
-    ) -> Result<Arc<Login>> {
-        let line = format!("{cmd:?}");
-        let child = cmd.spawn().with_context(|| format!("cannot run {line}"))?;
-        let login = watch(child, then, self.tell(name));
+    ) -> Result<Arc<Terminal>> {
+        let login = Terminal::start(cmd, then, self.tell(name))?;
         if let Some(old) = self.map().insert(name.to_owned(), Arc::clone(&login)) {
-            old.stop.notify_one();
+            old.stop();
         }
-        if let Some(tell) = &login.tell {
-            tell.output();
+        if let Some(tell) = self.tell(name) {
+            tell(News::Output);
         }
         Ok(login)
     }
 
     /// The latest sign-in for `name`, if any.
     pub fn get(&self, name: &str) -> Option<LoginView> {
-        self.find(name).map(|l| l.view())
+        self.find(name).map(|l| l.view().into())
     }
 
     /// Send one line to the running sign-in, such as a pasted code.
     pub async fn input(&self, name: &str, text: &str) -> Result<()> {
         let login = self.find(name).context("no sign-in is running")?;
-        let mut stdin = login.stdin.lock().await;
-        let pipe = stdin.as_mut().context("the sign-in has ended")?;
-        let line = format!("{}\n", text.trim_end_matches(['\r', '\n']));
-        pipe.write_all(line.as_bytes()).await?;
-        pipe.flush().await?;
-        Ok(())
+        login.input(text).await
     }
 
     /// Stop the running sign-in for `name`.
     pub fn cancel(&self, name: &str) -> Result<()> {
         let login = self.find(name).context("no sign-in is running")?;
-        login.stop.notify_one();
+        login.stop();
         Ok(())
     }
-}
-
-/// Write the key and close stdin, so that the CLI sees the end of input.
-async fn send_key(login: &Login, key: &str) -> Result<()> {
-    login.progress().secret = Some(key.trim().to_owned());
-    let pipe = login.stdin.lock().await.take();
-    let mut pipe = pipe.context("the sign-in has no input")?;
-    let line = format!("{}\n", key.trim());
-    pipe.write_all(line.as_bytes())
-        .await
-        .context("cannot pass the key to the sign-in")?;
-    pipe.shutdown().await.ok();
-    Ok(())
 }
 
 /// Run the agent's status command.
@@ -902,147 +823,6 @@ impl SignIns {
 
 fn command(agent: &AgentSettings, args: &[String]) -> Command {
     program(&agent.command, args, &agent.env)
-}
-
-/// A command for the page to run: its output piped, in its own process group.
-pub(crate) fn program(program: &str, args: &[String], env: &BTreeMap<String, String>) -> Command {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .envs(crate::process::child_env())
-        .envs(env)
-        .env("NO_COLOR", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
-    cmd
-}
-
-/// Collect the child's output and wait for it to end, be stopped or time out.
-fn watch(mut child: Child, then: Option<Then>, tell: Option<Tell>) -> Arc<Login> {
-    let login = Arc::new(Login {
-        tell,
-        progress: Mutex::new(Progress {
-            output: Vec::new(),
-            exit: None,
-            started_at: crate::db::now(),
-            secret: None,
-        }),
-        stdin: tokio::sync::Mutex::new(child.stdin.take()),
-        stop: Notify::new(),
-    });
-    let readers = [
-        child
-            .stdout
-            .take()
-            .map(|o| tokio::spawn(collect(o, Arc::clone(&login)))),
-        child
-            .stderr
-            .take()
-            .map(|e| tokio::spawn(collect(e, Arc::clone(&login)))),
-    ];
-    tokio::spawn(finish(child, Arc::clone(&login), readers, then));
-    login
-}
-
-/// Work to do after a command has finished well, given its output to add to.
-pub(crate) type Then =
-    Box<dyn FnOnce(Arc<Login>) -> std::pin::Pin<Box<dyn Future<Output = String> + Send>> + Send>;
-
-type Reader = Option<tokio::task::JoinHandle<()>>;
-
-/// Record how the sign-in ended once its output is read.
-async fn finish(mut child: Child, login: Arc<Login>, readers: [Reader; 2], then: Option<Then>) {
-    let mut exit = wait(&mut child, &login).await;
-    for reader in readers.into_iter().flatten() {
-        // A process the CLI left behind may hold the pipes open.
-        let abort = reader.abort_handle();
-        if tokio::time::timeout(Duration::from_secs(2), reader)
-            .await
-            .is_err()
-        {
-            abort.abort();
-        }
-    }
-    *login.stdin.lock().await = None;
-    if let Some(then) = then.filter(|_| exit == "finished") {
-        let note = then(Arc::clone(&login)).await;
-        if !note.is_empty() {
-            exit = format!("{exit}, {note}");
-        }
-    }
-    login.progress().exit = Some(exit);
-    if let Some(tell) = &login.tell {
-        tell.ended();
-    }
-}
-
-/// Wait for the child to end, be stopped or time out, and say which.
-async fn wait(child: &mut Child, login: &Login) -> String {
-    let stopped = tokio::select! {
-        status = child.wait() => return status.map_or_else(|e| format!("failed: {e}"), describe),
-        () = login.stop.notified() => "stopped",
-        () = tokio::time::sleep(LOGIN_TIMEOUT) => "timed out",
-    };
-    crate::process::kill_group(child);
-    let _ = child.kill().await;
-    stopped.to_owned()
-}
-
-async fn collect(mut from: impl AsyncRead + Unpin, login: Arc<Login>) {
-    let mut buf = [0u8; 4096];
-    while let Ok(n) = from.read(&mut buf).await {
-        if n == 0 {
-            break;
-        }
-        login.append(&buf[..n]);
-    }
-}
-
-fn describe(status: ExitStatus) -> String {
-    match status.code() {
-        Some(0) => "finished".to_owned(),
-        Some(code) => format!("failed with exit code {code}"),
-        None => "ended by a signal".to_owned(),
-    }
-}
-
-/// Drop terminal escape sequences and carriage returns.
-fn clean(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => skip_escape(&mut chars),
-            '\r' if chars.peek() != Some(&'\n') => out.push('\n'),
-            '\r' => {}
-            c if c.is_control() && c != '\n' && c != '\t' => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    match chars.next() {
-        // CSI: parameters, then one final byte from @ to ~.
-        Some('[') => {
-            for c in chars.by_ref() {
-                if ('@'..='~').contains(&c) {
-                    break;
-                }
-            }
-        }
-        // OSC, such as a hyperlink: up to BEL or ESC \.
-        Some(']') => {
-            while let Some(c) = chars.next() {
-                if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
-                    break;
-                }
-            }
-        }
-        _ => {}
-    }
 }
 
 /// The last `limit` bytes of `text`, cut at a character boundary.

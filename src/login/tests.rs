@@ -239,9 +239,7 @@ fn opencode_endpoint_trusts_the_install() {
 }
 
 #[test]
-fn cleans_terminal_output() {
-    let raw = "\u{1b}[1;32mOpen\u{1b}[0m \u{1b}]8;;https://x\u{7}link\u{1b}]8;;\u{1b}\\ now\r\nspin\rdone";
-    assert_eq!(clean(raw), "Open link now\nspin\ndone");
+fn keeps_the_end_of_a_text() {
     assert_eq!(tail("héllo", 4), "llo");
 }
 
