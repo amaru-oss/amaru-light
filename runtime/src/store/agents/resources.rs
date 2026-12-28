@@ -3,7 +3,7 @@
 use crate::{
     domain::{
         Answer, Command, NewResource, Refusal, Render, Resource, ResourceEdit, ResourceVersion,
-        Resources, same_revision,
+        Resources, check_source, same_revision,
     },
     store::{
         Begun, Change, Database, StoreError, as_limit, commands::in_change, database::with_pool,
@@ -167,9 +167,10 @@ async fn edit(
     change: &mut Change,
     resource: &mut Resource,
     edit: ResourceEdit<'_>,
-) -> Result<(), StoreError> {
+) -> Result<(), Refusal> {
     let old = &resource.current;
     let source = edit.source.unwrap_or(old.source.as_deref());
+    check_source(&resource.kind, source)?;
     if edit.content != old.content || source != old.source.as_deref() {
         let next = version(old.version + 1, edit.content, source, edit.note);
         add_version(change, &resource.id, &next).await?;
@@ -183,7 +184,7 @@ async fn edit(
     }
     resource.revision += 1;
     resource.updated_at = Utc::now();
-    write(change, resource).await
+    Ok(write(change, resource).await?)
 }
 
 impl Resources for Database {
@@ -218,6 +219,7 @@ impl Resources for Database {
         answer: Render<'a, Resource>,
     ) -> Answer<'a, String> {
         Box::pin(async move {
+            check_source(new.kind, new.source)?;
             let mut work = match self.begin(command).await? {
                 Begun::Again(answer) => return Ok(answer),
                 Begun::First(work) => work,

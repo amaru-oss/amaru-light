@@ -11,6 +11,7 @@ mod workflow;
 
 pub use agent::{
     NewResource, Resource, ResourceEdit, ResourceVersion, Resources, Role, RoleText, Roles,
+    check_source,
 };
 pub use health::{Health, Phase};
 pub use operator::{Answer, Caller, New, Operators, Record, Session, Token};

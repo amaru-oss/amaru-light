@@ -1,6 +1,6 @@
 //! Resources and roles: what an agent knows, and what it is responsible for.
 
-use super::{Answer, Command, Render};
+use super::{Answer, Command, Named, Refusal, Render};
 use chrono::{DateTime, Utc};
 
 /// A skill, a set of instructions, a playbook or a knowledge base.
@@ -17,12 +17,21 @@ pub struct Resource {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Refuse a source for a resource that is not a knowledge base.
+pub fn check_source(kind: &str, source: Option<&str>) -> Result<(), Refusal> {
+    if source.is_some() && kind != "knowledge" {
+        let why = "only a knowledge base has a source";
+        return Err(Refusal::Unfit(Named::Source, why));
+    }
+    Ok(())
+}
+
 /// A saved content of a resource. It never changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceVersion {
     pub version: i64,
     pub content: String,
-    /// Where a knowledge base comes from.
+    /// Where a knowledge base comes from. Other kinds have none.
     pub source: Option<String>,
     /// What changed.
     pub note: Option<String>,

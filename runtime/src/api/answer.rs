@@ -102,6 +102,7 @@ fn refused(refusal: Refusal) -> Response {
             let at = match named {
                 Named::Project => "/projectId".to_owned(),
                 Named::Copied => "/copyFrom".to_owned(),
+                Named::Source => "/source".to_owned(),
                 Named::Resource(at) => format!("/resourceIds/{at}"),
                 Named::Row(row) => format!("/items/{row}/workflowId"),
             };

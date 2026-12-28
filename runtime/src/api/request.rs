@@ -74,13 +74,7 @@ impl<T: Document + DeserializeOwned> FromRequest<Arc<Api>> for Body<T> {
         }
         let path = request.uri().path().to_owned();
         let caller = request.extensions().get().map(Caller::name);
-        let body = to_bytes(request.into_body(), BODY_LIMIT).await;
-        let body = body.map_err(|_| {
-            let limit = format!("the body is not whole, or has more than {BODY_LIMIT} bytes");
-            invalid(limit, "maxLength@/")
-        })?;
-        let document: Value = serde_json::from_slice(&body)
-            .map_err(|e| invalid(format!("the body is not JSON: {e}"), "malformed"))?;
+        let document = document(request).await?;
         let key = document["idempotencyKey"].as_str().map(ToOwned::to_owned);
         let command = match (key, caller) {
             (Some(key), Some(by)) => Some((key, digest_of(&by, &path, &document)?)),
@@ -94,6 +88,46 @@ impl<T: Document + DeserializeOwned> FromRequest<Arc<Api>> for Body<T> {
         })?;
         Ok(Self { value, command })
     }
+}
+
+/// The JSON of a request.
+async fn document(request: Request) -> Result<Value, Failure> {
+    let body = to_bytes(request.into_body(), BODY_LIMIT).await;
+    let body = body.map_err(|_| {
+        let limit = format!("the body is not whole, or has more than {BODY_LIMIT} bytes");
+        invalid(limit, "maxLength@/")
+    })?;
+    let document: Value = serde_json::from_slice(&body)
+        .map_err(|e| invalid(format!("the body is not JSON: {e}"), "malformed"))?;
+    if let Some(at) = nul(&document) {
+        let message = "a text has a NUL, which cannot be stored";
+        let at = if at.is_empty() { "/" } else { &at };
+        return Err(invalid(message, &format!("pattern@{at}")));
+    }
+    Ok(document)
+}
+
+/// Where a text or a name of `document` has a NUL. PostgreSQL stores none, and
+/// SQLite would.
+fn nul(document: &Value) -> Option<String> {
+    let mut left = vec![(String::new(), document)];
+    while let Some((at, value)) = left.pop() {
+        match value {
+            Value::String(text) if text.contains('\0') => return Some(at),
+            Value::Array(items) => {
+                let items = items.iter().enumerate();
+                left.extend(items.map(|(n, item)| (format!("{at}/{n}"), item)));
+            }
+            Value::Object(fields) => {
+                if fields.keys().any(|key| key.contains('\0')) {
+                    return Some(at);
+                }
+                left.extend(fields.iter().map(|(key, v)| (format!("{at}/{key}"), v)));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Of the caller and everything that they ask for. The order of the fields and the

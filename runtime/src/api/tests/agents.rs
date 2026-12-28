@@ -118,6 +118,54 @@ async fn a_source_is_in_the_repository_or_on_the_web() {
     }
 }
 
+#[tokio::test]
+async fn only_a_knowledge_base_has_a_source() {
+    let fixture = Fixture::new();
+    let router = fixture.real().await.router;
+    for kind in ["skill", "instructions", "playbook"] {
+        let mut new = json!({
+            "idempotencyKey": kind,
+            "kind": kind,
+            "name": kind,
+            "content": "",
+            "source": "docs/a.md",
+        });
+        let found = problems(&router, "createResource", post(RESOURCES, &new)).await;
+        assert_eq!(found, json!(["condition@/source"]));
+        new.as_object_mut().unwrap().remove("source");
+        let made = done(&router, "createResource", post(RESOURCES, &new)).await;
+        let path = format!("{RESOURCES}/{}", made["id"].as_str().unwrap());
+        let change = json!({ "expectedRevision": 1, "content": "", "source": "docs/a.md" });
+        let found = problems(&router, "updateResource", put(&path, &change)).await;
+        assert_eq!(found, json!(["condition@/source"]));
+        assert_eq!(done(&router, "getResource", read(&path)).await, made);
+    }
+}
+
+#[tokio::test]
+async fn a_text_has_no_nul() {
+    let fixture = Fixture::new();
+    let router = fixture.real().await.router;
+    let resource = json!({
+        "idempotencyKey": "k",
+        "kind": "skill",
+        "name": "Design",
+        "content": "a\0b",
+    });
+    let found = problems(&router, "createResource", post(RESOURCES, &resource)).await;
+    assert_eq!(found, json!(["pattern@/content"]));
+    let role = json!({
+        "idempotencyKey": "k",
+        "name": "Reviewer",
+        "evaluation": { "quality": ["Fine", "a\0b"] },
+    });
+    let found = problems(&router, "createRole", post(ROLES, &role)).await;
+    assert_eq!(found, json!(["pattern@/evaluation/quality/1"]));
+    let named = json!({ "idempotencyKey": "k", "na\0me": "Reviewer" });
+    let found = problems(&router, "createRole", post(ROLES, &named)).await;
+    assert_eq!(found, json!(["pattern@/"]));
+}
+
 /// A role with every field that the contract has for it.
 fn whole(resource: &str) -> Value {
     json!({
@@ -188,6 +236,7 @@ async fn a_role_starts_with_what_amaru_light_has() {
     let roles = roles["items"].as_array().unwrap();
     let light = include_str!("../../../../src/agents.rs");
     assert_eq!(roles.len(), 8);
+    assert!(light.contains("BUILT_IN_ROLES: [(&str, &str); 8]"));
     for role in roles {
         assert_eq!(role["builtin"], true);
         for key in ["name", "description"] {
@@ -209,6 +258,11 @@ async fn a_role_names_what_is_there() {
             json!([resource, "0f"]),
             "condition@/resourceIds/1",
         ),
+        (
+            "resourceIds",
+            json!([resource, resource]),
+            "uniqueItems@/resourceIds",
+        ),
         ("mcpServerIds", json!(["m"]), "condition@/mcpServerIds/0"),
     ] {
         let mut role = whole(&resource);
@@ -217,6 +271,14 @@ async fn a_role_names_what_is_there() {
         assert_eq!(found, json!([problem]));
     }
     // None of them was made, and their key is free.
+    done(&router, "createRole", post(ROLES, &whole(&resource))).await;
+}
+
+#[tokio::test]
+async fn a_resource_in_use_stays() {
+    let fixture = Fixture::new();
+    let router = fixture.real().await.router;
+    let resource = resource(&router, "Design").await;
     let made = done(&router, "createRole", post(ROLES, &whole(&resource))).await;
     let path = format!("{ROLES}/{}", made["id"].as_str().unwrap());
     let last = done(&router, "listRoles", read(&format!("{ROLES}?limit=9"))).await;
