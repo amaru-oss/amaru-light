@@ -1,6 +1,6 @@
 //! Accounts, and the projects that each is for.
 
-use super::drivers;
+use super::{RUNNING, drivers};
 use crate::{
     domain::{
         Account, AccountEdit, Accounts, Answer, Command, Named, NewAccount, Refusal, Render,
@@ -21,7 +21,11 @@ pub(super) const IN_USE: &str = "a profile has this account: give it another one
 pub(super) const NEEDED: &str = "a project names a profile with this account, which would not be \
     for that project any more: change the project first";
 
-/// An account with one of its projects, or with none.
+pub(in crate::store) const BUSY: &str =
+    "an operation runs for this account: wait for its end, or cancel it";
+
+/// An account with one of its projects, or with none, and the last operation
+/// for it when that ended well.
 type Row = (
     String,
     String,
@@ -31,12 +35,13 @@ type Row = (
     DateTime<Utc>,
     DateTime<Utc>,
     Option<String>,
+    Option<String>,
 );
 
 /// The accounts of `rows`, where those of one account follow each other.
 fn accounts(rows: Vec<Row>) -> Vec<Account> {
     let mut accounts: Vec<Account> = Vec::new();
-    for (id, driver, name, method, revision, created_at, updated_at, project) in rows {
+    for (id, driver, name, method, revision, created_at, updated_at, project, last) in rows {
         match accounts.last_mut() {
             Some(last) if last.id == id => last.projects.extend(project),
             _ => accounts.push(Account {
@@ -45,6 +50,7 @@ fn accounts(rows: Vec<Row>) -> Vec<Account> {
                 name,
                 method,
                 projects: project.into_iter().collect(),
+                signed_in: last.map(|kind| kind == "account_sign_in"),
                 revision,
                 created_at,
                 updated_at,
@@ -61,7 +67,9 @@ macro_rules! accounts {
     ($found:literal) => {
         concat!(
             "SELECT a.id, a.driver_id, a.name, a.method, a.revision, a.created_at, \
-             a.updated_at, p.project_id FROM (SELECT * FROM accounts ",
+             a.updated_at, p.project_id, (SELECT CASE WHEN o.state = 'succeeded' THEN o.kind END \
+             FROM operations o WHERE o.subject = a.id AND o.state <> 'running' \
+             ORDER BY o.ended_at DESC, o.id DESC LIMIT 1) FROM (SELECT * FROM accounts ",
             $found,
             ") a LEFT JOIN account_projects p ON p.account_id = a.id ORDER BY a.id, p.project_id"
         )
@@ -146,6 +154,7 @@ async fn make(change: &mut Change, new: NewAccount<'_>) -> Result<Account, Refus
         name: new.name.to_owned(),
         method: new.method.to_owned(),
         projects: Vec::new(),
+        signed_in: None,
         revision: 1,
         created_at: now,
         updated_at: now,
@@ -234,6 +243,7 @@ impl Accounts for Database {
             let mut change = self.change().await?;
             lock_at(&mut change, id, expected).await?;
             unused(&mut change, id, PROFILES, IN_USE).await?;
+            unused(&mut change, id, RUNNING, BUSY).await?;
             in_change!(&mut change, connection => {
                 let delete = sqlx::query(DELETE).bind(id).execute(connection).await;
                 delete.map_err(StoreError::from)?;

@@ -126,7 +126,7 @@ fn api_of(
     phase: watch::Receiver<Phase>,
 ) -> Result<(Api, Programs)> {
     let code = SignInCode::new(folder.path());
-    let programs = programs_of(database, secrets.clone());
+    let programs = programs_of(folder, database, secrets.clone());
     let api = Api {
         operations: Arc::new(programs.clone()),
         schemas: Schemas::new()?,
@@ -150,7 +150,7 @@ fn api_of(
 }
 
 /// Runs the programs of operations, with the secrets that they need.
-fn programs_of(database: &Database, secrets: Secrets) -> Programs {
+fn programs_of(folder: &StateFolder, database: &Database, secrets: Secrets) -> Programs {
     let secrets = Arc::new(secrets);
     let find: FindSecret = Arc::new(move |name| {
         let secrets = Arc::clone(&secrets);
@@ -159,7 +159,9 @@ fn programs_of(database: &Database, secrets: Secrets) -> Programs {
             found.map_err(|e| Refusal::Failed(e.into()))
         })
     });
-    Programs::new(Arc::new(database.clone()), find, Arc::new(log_failure))
+    let accounts = folder.path().join("accounts");
+    let records = Arc::new(database.clone());
+    Programs::new(records, accounts, find, Arc::new(log_failure))
 }
 
 /// Show a code in the log until someone signed in for the first time.

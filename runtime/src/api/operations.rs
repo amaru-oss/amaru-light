@@ -128,6 +128,8 @@ fn sign_in_records() -> Vec<Operation> {
     const UNINSTALL: &str = "/agent-drivers/{driverId}/uninstall";
     const ACCOUNTS: &str = "/accounts";
     const ACCOUNT: &str = "/accounts/{accountId}";
+    const SIGN_IN: &str = "/accounts/{accountId}/sign-in";
+    const SIGN_OUT: &str = "/accounts/{accountId}/sign-out";
     vec![
         signed_in("listAgentDrivers", DRIVERS, get(drivers::list)),
         signed_in("createAgentDriver", DRIVERS, post(drivers::create)),
@@ -141,6 +143,8 @@ fn sign_in_records() -> Vec<Operation> {
         signed_in("getAccount", ACCOUNT, get(accounts::get)),
         signed_in("updateAccount", ACCOUNT, put(accounts::update)),
         signed_in("deleteAccount", ACCOUNT, delete(accounts::delete)),
+        signed_in("signInAccount", SIGN_IN, post(accounts::sign_in)),
+        signed_in("signOutAccount", SIGN_OUT, post(accounts::sign_out)),
     ]
 }
 
@@ -148,9 +152,11 @@ fn sign_in_records() -> Vec<Operation> {
 fn long_actions() -> Vec<Operation> {
     const ONE: &str = "/operations/{operationId}";
     const CANCEL: &str = "/operations/{operationId}/cancel";
+    const INPUT: &str = "/operations/{operationId}/input";
     vec![
         signed_in("getOperation", ONE, get(progress::get)),
         signed_in("cancelOperation", CANCEL, post(progress::cancel)),
+        signed_in("sendOperationInput", INPUT, post(progress::input)),
     ]
 }
 

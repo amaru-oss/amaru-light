@@ -1,6 +1,9 @@
-use super::{super::agents::BUSY, *};
+use super::{
+    super::agents::{ACCOUNT_BUSY, BUSY},
+    *,
+};
 use crate::{
-    domain::{AgentDrivers, DriverSettings},
+    domain::{Accounts, AgentDrivers, DriverSettings, NewAccount},
     store::database::tests::Place,
 };
 
@@ -27,12 +30,19 @@ async fn driver(db: &Database, name: &str) -> String {
 }
 
 async fn begin(db: &Database, key: &str, subject: &str) -> Result<Begin, Refusal> {
-    let command = command("installAgentDriver", key);
-    let of = Subject {
-        kind: OperationKind::Install,
-        id: subject,
-    };
-    OperationRecords::begin(db, command, of, &id).await
+    begin_a(db, key, OperationKind::Install, subject).await
+}
+
+async fn begin_a(
+    db: &Database,
+    key: &str,
+    kind: OperationKind,
+    id: &str,
+) -> Result<Begin, Refusal> {
+    let command = command("start", key);
+    let of = Subject { kind, id };
+    let id = &self::id;
+    OperationRecords::begin(db, command, of, id).await
 }
 
 async fn get(db: &Database, id: &str) -> Operation {
@@ -129,12 +139,51 @@ async fn a_start_ends_what_was_cut_off(db: &Database) {
     assert_eq!(db.end_all(reason()).await.unwrap(), 0);
 }
 
+/// What the last operation said counts, and one that runs says nothing yet.
+async fn an_account_is_as_its_last_operation_left_it(db: &Database) {
+    let new = NewAccount {
+        driver: &driver(db, "signs").await,
+        name: "Work",
+        method: "browser",
+        projects: &[],
+    };
+    let made = |made: crate::domain::Account| Ok(made.id);
+    let made = Accounts::create(db, command("createAccount", "work"), new, &made).await;
+    let account = &made.unwrap();
+    let signed_in = async || Accounts::get(db, account).await.unwrap().signed_in;
+    assert_eq!(signed_in().await, None);
+    let failed = || Outcome {
+        state: OperationState::Failed,
+        ..done("")
+    };
+    for (key, kind, outcome, left) in [
+        ("in", OperationKind::SignIn, done(""), Some(true)),
+        ("out", OperationKind::SignOut, done(""), Some(false)),
+        ("again", OperationKind::SignIn, done(""), Some(true)),
+        ("failed", OperationKind::SignIn, failed(), None),
+    ] {
+        let before = signed_in().await;
+        let id = begin_a(db, key, kind, account).await.unwrap().answer;
+        assert_eq!(signed_in().await, before, "{key}");
+        let busy = Accounts::delete(db, account, 1).await;
+        assert!(is_conflict(&busy, ACCOUNT_BUSY), "{busy:?}");
+        db.end(&id, outcome).await.unwrap();
+        assert_eq!(signed_in().await, left, "{key}");
+        let all = Accounts::list(db, None, 10).await.unwrap();
+        assert_eq!(all[0].signed_in, left, "{key}");
+    }
+    Accounts::delete(db, account, 1).await.unwrap();
+    let gone = begin_a(db, "gone", OperationKind::SignIn, account).await;
+    assert!(matches!(gone, Err(Refusal::NotFound)));
+}
+
 async fn keeps_operations(place: Place) {
     let db = Box::pin(place.open(&[])).await.unwrap();
     one_runs_at_a_time_for_a_driver(&db).await;
     an_end_stays(&db).await;
     a_driver_stays_while_something_runs_for_it(&db).await;
     a_start_ends_what_was_cut_off(&db).await;
+    an_account_is_as_its_last_operation_left_it(&db).await;
     db.close().await;
 }
 

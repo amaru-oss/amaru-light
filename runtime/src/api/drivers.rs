@@ -13,7 +13,8 @@ use super::{
     stored,
 };
 use crate::domain::{
-    AgentDriver, DriverSettings, OperationKind, Program, Refusal, SecretName, Subject, Variable,
+    AgentDriver, DriverSettings, Input, OperationKind, Program, Proof, Refusal, SecretName,
+    Subject, Variable,
 };
 use amaru_agent_cli::Cli;
 use amaru_contracts::types::{
@@ -29,7 +30,7 @@ use std::{collections::BTreeMap, sync::Arc};
 /// The endings of the names of variables that hold a credential.
 const CREDENTIALS: [&str; 5] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIALS"];
 
-fn cli(kind: &str) -> Result<&'static Cli, Refusal> {
+pub(super) fn cli(kind: &str) -> Result<&'static Cli, Refusal> {
     let found = amaru_agent_cli::ALL
         .into_iter()
         .find(|cli| cli.kind == kind);
@@ -37,13 +38,15 @@ fn cli(kind: &str) -> Result<&'static Cli, Refusal> {
 }
 
 /// The command that starts the CLI.
-fn command_of<'a>(settings: &'a Map<String, Value>, cli: &'static Cli) -> &'a str {
+pub(super) fn command_of<'a>(settings: &'a Map<String, Value>, cli: &'static Cli) -> &'a str {
     let command = settings.get("command").and_then(Value::as_str);
     command.unwrap_or(cli.name)
 }
 
 /// The variables that the operator set for the CLI.
-fn variables(settings: &Map<String, Value>) -> Result<BTreeMap<String, Variable>, Refusal> {
+pub(super) fn variables(
+    settings: &Map<String, Value>,
+) -> Result<BTreeMap<String, Variable>, Refusal> {
     let all = settings.get("environment").and_then(Value::as_object);
     let all = all.into_iter().flatten().map(|(name, variable)| {
         let secret = variable["secretRef"].as_str().map(|name| {
@@ -225,20 +228,21 @@ async fn run(
     let driver = api.drivers.get(id).await?;
     let settings: Map<String, Value> = serde_json::from_str(&driver.settings).map_err(broken)?;
     let cli = cli(&driver.kind)?;
-    let (operation, line, leaves) = match kind {
-        OperationKind::Install => {
-            let command = command_of(&settings, cli).to_owned();
-            let line = npm::install(cli.package);
-            ("installAgentDriver", line, Some(command))
-        }
-        OperationKind::Uninstall => ("uninstallAgentDriver", npm::uninstall(cli.package), None),
+    let (command, line, proof) = if kind == OperationKind::Install {
+        let proof = Proof::Command(command_of(&settings, cli).to_owned());
+        let command = body.command("installAgentDriver")?;
+        (command, npm::install(cli.package), Some(proof))
+    } else {
+        let command = body.command("uninstallAgentDriver")?;
+        (command, npm::uninstall(cli.package), None)
     };
-    let command = body.command(operation)?;
     let variables = variables(&settings)?;
     let program = Program {
         line,
         variables,
-        leaves,
+        input: Input::Nothing,
+        folder: None,
+        proof,
     };
     let render = |one| progress::answer(&one);
     let of = Subject { kind, id };

@@ -7,13 +7,17 @@ use super::{
 };
 use std::{fs, os::unix::fs::PermissionsExt as _};
 
-/// A folder with an `npm` that runs `script`.
-fn npm(script: &str) -> tempfile::TempDir {
+/// A folder with a program `name` that runs `script`.
+pub fn program(name: &str, script: &str) -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
-    let file = folder.path().join("npm");
+    let file = folder.path().join(name);
     fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
     folder
+}
+
+fn npm(script: &str) -> tempfile::TempDir {
+    program("npm", script)
 }
 
 /// Puts the CLI next to itself.
@@ -39,7 +43,7 @@ async fn set_secret(router: &Router) {
     done(router, "setSecret", secret).await;
 }
 
-fn command(path: &str, key: &str) -> Request {
+pub fn command(path: &str, key: &str) -> Request {
     post(path, &json!({ "idempotencyKey": key }))
 }
 
@@ -48,7 +52,7 @@ fn install(driver: &str, key: &str) -> Request {
 }
 
 /// Start an operation, and return its path.
-async fn start(router: &Router, id: &str, request: Request) -> String {
+pub async fn start(router: &Router, id: &str, request: Request) -> String {
     let (status, _, answer) = ask(router, id, request).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
     assert_eq!(answer["state"], "running");
@@ -56,7 +60,7 @@ async fn start(router: &Router, id: &str, request: Request) -> String {
 }
 
 /// Read an operation until `there` says so.
-async fn until(router: &Router, path: &str, there: impl Fn(&Value) -> bool) -> Value {
+pub async fn until(router: &Router, path: &str, there: impl Fn(&Value) -> bool) -> Value {
     let read = async {
         loop {
             let now = done(router, "getOperation", read(path)).await;
@@ -70,7 +74,7 @@ async fn until(router: &Router, path: &str, there: impl Fn(&Value) -> bool) -> V
     found.expect("it did not get there")
 }
 
-async fn ended(router: &Router, path: &str) -> Value {
+pub async fn ended(router: &Router, path: &str) -> Value {
     until(router, path, |now| now["state"] != "running").await
 }
 

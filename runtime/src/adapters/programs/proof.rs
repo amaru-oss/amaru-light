@@ -1,0 +1,84 @@
+//! Whether a program that ended well did what it was for.
+
+use super::{OWN, has_command};
+use crate::domain::Proof;
+use amaru_support::{
+    process::{self, Spec},
+    terminal::{Then, clean},
+};
+use anyhow::{Context, Result};
+use std::{collections::BTreeMap, time::Duration};
+
+/// How long the command may take that tells who is signed in.
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The code of the error when `proof` does not hold.
+pub const fn code(proof: &Proof) -> &'static str {
+    match proof {
+        Proof::Command(_) => "not_on_path",
+        Proof::SignedIn { .. } => "not_signed_in",
+    }
+}
+
+/// Find out what is wrong, with the variables that the program had. A stop of
+/// the program ends this too.
+pub fn after(proof: Proof, variables: BTreeMap<String, String>) -> Then {
+    Box::new(move |_| {
+        Box::pin(async move {
+            match proof {
+                Proof::Command(command) => missing(&command, &variables),
+                Proof::SignedIn { line, signed_out } => {
+                    let found = is_signed_in(line, signed_out, variables).await;
+                    found.map_or_else(|e| format!("{e:#}"), nobody)
+                }
+            }
+        })
+    })
+}
+
+fn nobody(signed_in: bool) -> String {
+    match signed_in {
+        true => String::new(),
+        false => "it ended well, and the agent CLI says that nobody is signed in".to_owned(),
+    }
+}
+
+fn missing(command: &str, variables: &BTreeMap<String, String>) -> String {
+    if has_command(command, variables.get("PATH").map(String::as_str)) {
+        return String::new();
+    }
+    format!(
+        "it ended well, and there is no {command} on the PATH: add the folder that it was \
+         installed in, or give the agent driver the path as its command"
+    )
+}
+
+/// Ask the agent CLI.
+async fn is_signed_in(
+    line: Vec<String>,
+    signed_out: Option<&str>,
+    env: BTreeMap<String, String>,
+) -> Result<bool> {
+    let mut words = line.into_iter();
+    let spec = Spec {
+        program: words.next().context("there is no command")?,
+        args: words.collect(),
+        env,
+        without: OWN.map(ToOwned::to_owned).to_vec(),
+        cwd: "/".into(),
+        timeout: TIMEOUT,
+        lossy: true,
+        ..Spec::default()
+    };
+    let mut said = String::new();
+    let mut keep = |line: &str| {
+        said.push_str(line);
+        said.push('\n');
+    };
+    let output = process::run(&spec, None, &mut keep)
+        .await
+        .context("cannot ask the agent CLI whether someone is signed in")?;
+    said.push_str(&output.stderr);
+    let said = clean(&said).to_lowercase();
+    Ok(output.success() && signed_out.is_none_or(|text| !said.contains(text)))
+}

@@ -35,7 +35,12 @@ async fn started() -> Started {
     let find: FindSecret = Arc::new(|_| Box::pin(async { Ok(None) }));
     let report = |of: &str, why: &str| unreachable!("{of}: {why}");
     Started {
-        programs: Programs::new(Arc::new(database.clone()), find, Arc::new(report)),
+        programs: Programs::new(
+            Arc::new(database.clone()),
+            home.path().join("accounts"),
+            find,
+            Arc::new(report),
+        ),
         driver: driver.unwrap(),
         _home: home,
         _folder: folder,
@@ -52,7 +57,9 @@ impl Started {
         let program = Program {
             line: ["sh", "-c", script].map(ToOwned::to_owned).to_vec(),
             variables,
-            leaves: None,
+            input: Input::Nothing,
+            folder: None,
+            proof: None,
         };
         let id = |one: Operation| Ok(one.id);
         let of = Subject {

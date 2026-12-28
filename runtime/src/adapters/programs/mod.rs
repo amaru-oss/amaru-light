@@ -2,8 +2,9 @@
 
 use crate::{
     domain::{
-        Answer, Begin, Command, Operation, OperationRecords, OperationState, Operations, Outcome,
-        Program, Reason, Render, SecretName, SecretValue, Subject, Variable,
+        Answer, Begin, Command, Input, Operation, OperationRecords, OperationState, Operations,
+        Outcome, Program, Proof, Reason, Refusal, Render, SecretName, SecretValue, Subject,
+        Variable,
     },
     settings::{DATABASE_URL_ENV, KEY_FILE_ENV},
 };
@@ -16,13 +17,27 @@ use std::{
     collections::{BTreeMap, HashMap},
     env,
     ffi::OsString,
+    fs, io,
+    os::unix::fs::DirBuilderExt as _,
+    path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex},
 };
 use tokio::{sync::Notify, task::JoinSet};
 
+mod proof;
 #[cfg(test)]
 mod tests;
+
+const NO_INPUT: &str = "this operation takes no input";
+
+/// The least characters of a line that is hidden in the output. To hide a
+/// shorter one, such as a choice in a menu, would leave nothing to read.
+const HIDDEN: usize = 4;
+
+/// The variables of Runtime that no program gets, as it keeps its secrets with
+/// them.
+const OWN: [&str; 2] = [DATABASE_URL_ENV, KEY_FILE_ENV];
 
 /// Finds the value of a secret; `None` when there is none with that name.
 pub type FindSecret =
@@ -31,9 +46,16 @@ pub type FindSecret =
 /// Gets what went wrong with a record: the operation, and why.
 pub type Report = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
+/// A program that runs.
+#[derive(Clone)]
+struct Live {
+    terminal: Arc<Terminal>,
+    input: Input,
+}
+
 #[derive(Default)]
 struct Running {
-    by_id: HashMap<String, Arc<Terminal>>,
+    by_id: HashMap<String, Live>,
     /// Each waits for the end of one program, and stores it.
     ends: JoinSet<()>,
     stopping: bool,
@@ -43,15 +65,23 @@ struct Running {
 #[derive(Clone)]
 pub struct Programs {
     records: Arc<dyn OperationRecords>,
+    /// The folder with a folder for each account.
+    accounts: PathBuf,
     secret: FindSecret,
     report: Report,
     running: Arc<Mutex<Running>>,
 }
 
 impl Programs {
-    pub fn new(records: Arc<dyn OperationRecords>, secret: FindSecret, report: Report) -> Self {
+    pub fn new(
+        records: Arc<dyn OperationRecords>,
+        accounts: PathBuf,
+        secret: FindSecret,
+        report: Report,
+    ) -> Self {
         Self {
             records,
+            accounts,
             secret,
             report,
             running: Arc::default(),
@@ -64,7 +94,7 @@ impl Programs {
         let mut ends = {
             let mut running = lock(&self.running);
             running.stopping = true;
-            running.by_id.values().for_each(|program| program.stop());
+            running.by_id.values().for_each(|one| one.terminal.stop());
             std::mem::take(&mut running.ends)
         };
         while ends.join_next().await.is_some() {}
@@ -83,14 +113,20 @@ impl Programs {
     }
 
     async fn launch(&self, program: &Program, ended: &Arc<Notify>) -> Result<Arc<Terminal>> {
-        let (variables, secrets) = self.variables(&program.variables).await?;
+        let (mut variables, secrets) = self.variables(&program.variables).await?;
+        if let Some(folder) = &program.folder {
+            let path = self.folder(&folder.account)?;
+            variables.insert(folder.variable.clone(), path);
+        }
         let (command, arguments) = program.line.split_first().context("there is no command")?;
         let mut command = terminal::program(command, arguments, &variables);
-        command.stdin(Stdio::null());
-        // What Runtime keeps its secrets with is not for others.
-        command
-            .env_remove(DATABASE_URL_ENV)
-            .env_remove(KEY_FILE_ENV);
+        command.stdin(match program.input {
+            Input::Nothing => Stdio::null(),
+            Input::Lines | Input::Secret => Stdio::piped(),
+        });
+        for name in OWN {
+            command.env_remove(name);
+        }
         // Only npm reads it.
         if let Some(prefix) = npm::prefix(|name| variable(&variables, name)) {
             command.env(npm::PREFIX_VARIABLE, prefix);
@@ -101,9 +137,29 @@ impl Programs {
                 ended.notify_one();
             }
         };
-        let terminal = Terminal::start(&mut command, None, Some(Box::new(tell)))?;
+        let then = program
+            .proof
+            .clone()
+            .map(|proof| proof::after(proof, variables));
+        let terminal = Terminal::start(&mut command, then, Some(Box::new(tell)))?;
         terminal.hide(secrets.iter().map(SecretValue::reveal));
         Ok(terminal)
+    }
+
+    fn live(&self, id: &str) -> Option<Live> {
+        lock(&self.running).by_id.get(id).cloned()
+    }
+
+    /// The folder of an account, for the owner of Runtime only.
+    fn folder(&self, account: &str) -> Result<String> {
+        let folder = self.accounts.join(account);
+        let made = fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder);
+        made.with_context(|| format!("cannot make {}", folder.display()))?;
+        let path = folder.to_str().map(ToOwned::to_owned);
+        path.context("the path of the state folder is not UTF-8")
     }
 
     /// The values of `given`, and which of them are secret.
@@ -136,29 +192,28 @@ impl Programs {
         let mut running = lock(&self.running);
         // Forget the tasks that are done.
         while running.ends.try_join_next().is_some() {}
-        running.by_id.insert(id.clone(), Arc::clone(&terminal));
+        let live = Live {
+            terminal: Arc::clone(&terminal),
+            input: program.input,
+        };
+        running.by_id.insert(id.clone(), live);
         let programs = self.clone();
         running.ends.spawn(async move {
             ended.notified().await;
             let view = terminal.view();
-            let end = view.end.map_or(End::Finished, |(end, _)| end);
-            let outcome = programs.outcome(&end, &program);
+            let (end, why) = view.end.unwrap_or((End::Finished, String::new()));
+            let outcome = programs.outcome(&end, why, program.proof.as_ref());
             programs.end(&id, outcome, view.output).await;
             // Later than the record, so that it is always in one of the two.
             lock(&programs.running).by_id.remove(&id);
         });
     }
 
-    fn outcome(&self, end: &End, program: &Program) -> Ended {
+    /// How it ended. `why` is what its proof found wrong.
+    fn outcome(&self, end: &End, why: String, proof: Option<&Proof>) -> Ended {
         match end {
-            End::Finished => match &program.leaves {
-                Some(command) if !leaves(command, &program.variables) => failed(
-                    "not_on_path",
-                    format!(
-                        "it ended well, and there is no {command} on the PATH: add the folder \
-                         that it was installed in, or give the agent driver the path as its command"
-                    ),
-                ),
+            End::Finished => match proof {
+                Some(proof) if !why.is_empty() => failed(proof::code(proof), why),
                 _ => (OperationState::Succeeded, None),
             },
             End::Stopped if lock(&self.running).stopping => interrupted(),
@@ -207,15 +262,6 @@ fn variable(given: &BTreeMap<String, String>, name: &str) -> Option<OsString> {
     found.filter(|value| !value.is_empty())
 }
 
-/// Whether `command` can be started with these variables.
-fn leaves(command: &str, variables: &BTreeMap<String, Variable>) -> bool {
-    let path = match variables.get("PATH") {
-        Some(Variable::Plain(path)) => Some(path.as_str()),
-        _ => None,
-    };
-    has_command(command, path)
-}
-
 /// Whether `command`, a name or a path, is a program that can start with the
 /// PATH `path`, or else that of Runtime.
 pub fn has_command(command: &str, path: Option<&str>) -> bool {
@@ -244,10 +290,11 @@ impl Operations for Programs {
     fn get<'a>(&'a self, id: &'a str) -> Answer<'a, Operation> {
         Box::pin(async move {
             // Before the record: when it ends in between, that has the output.
-            let live = lock(&self.running).by_id.get(id).map(|one| one.view());
+            let live = self.live(id);
             let mut found = self.records.get(id).await?;
-            if let Some(view) = live.filter(|_| found.state == OperationState::Running) {
-                found.output = view.output;
+            if let Some(live) = live.filter(|_| found.state == OperationState::Running) {
+                found.output = live.terminal.view().output;
+                found.takes_input = live.terminal.takes_input();
             }
             Ok(found)
         })
@@ -261,10 +308,39 @@ impl Operations for Programs {
     ) -> Answer<'a, String> {
         Box::pin(async move {
             let answer = self.records.cancel(command, id, answer).await?;
-            if let Some(program) = lock(&self.running).by_id.get(id) {
-                program.stop();
+            if let Some(live) = self.live(id) {
+                live.terminal.stop();
             }
             Ok(answer)
+        })
+    }
+
+    fn input<'a>(&'a self, id: &'a str, line: &'a str) -> Answer<'a, ()> {
+        Box::pin(async move {
+            let live = self.live(id).filter(|live| live.terminal.takes_input());
+            let Some(Live { terminal, input }) = live else {
+                self.records.get(id).await?;
+                return Err(Refusal::Conflict(NO_INPUT));
+            };
+            let given = if input == Input::Secret {
+                terminal.secret(line).await
+            } else {
+                if line.trim().chars().count() >= HIDDEN {
+                    terminal.hide([line]);
+                }
+                terminal.input(line).await
+            };
+            // It ended, or closed its input.
+            given.map_err(|_| Refusal::Conflict(NO_INPUT))
+        })
+    }
+
+    fn forget<'a>(&'a self, account: &'a str) -> Answer<'a, ()> {
+        Box::pin(async move {
+            match fs::remove_dir_all(self.accounts.join(account)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Refusal::Failed(e.into())),
+                _ => Ok(()),
+            }
         })
     }
 }

@@ -8,6 +8,7 @@ mod profiles;
 mod projects;
 mod secrets;
 mod sign_in;
+mod sign_ins;
 mod workflows;
 
 use super::*;
@@ -65,18 +66,24 @@ fn operations(contract: &Value) -> Vec<(Method, String, Value)> {
 type Reports = Arc<Mutex<Vec<String>>>;
 
 /// Runs programs, with the secrets in `secrets`.
-fn programs(database: &Database, secrets: &Secrets) -> Programs {
+fn programs(folder: &StateFolder, database: &Database, secrets: &Secrets) -> Programs {
     let secrets = secrets.clone();
     let find: FindSecret = Arc::new(move |name| {
         let secrets = secrets.clone();
         Box::pin(async move { Ok(secrets.value(name).await.unwrap()) })
     });
     let report = |of: &str, why: &str| unreachable!("{of}: {why}");
-    Programs::new(Arc::new(database.clone()), find, Arc::new(report))
+    let accounts = folder.path().join("accounts");
+    Programs::new(Arc::new(database.clone()), accounts, find, Arc::new(report))
 }
 
 /// An API with its reports.
-fn api(access: &Access, database: &Database, secrets: Secrets) -> (Arc<Api>, Reports) {
+fn api(
+    access: &Access,
+    folder: &StateFolder,
+    database: &Database,
+    secrets: Secrets,
+) -> (Arc<Api>, Reports) {
     let reports = Reports::default();
     let seen = Arc::clone(&reports);
     let api = Api {
@@ -90,7 +97,7 @@ fn api(access: &Access, database: &Database, secrets: Secrets) -> (Arc<Api>, Rep
             seen.lock().unwrap().push(format!("{operation}: {error}"));
         }),
         operators: Arc::new(access.clone()),
-        operations: Arc::new(programs(database, &secrets)),
+        operations: Arc::new(programs(folder, database, &secrets)),
         secrets: Arc::new(secrets),
         projects: Arc::new(database.clone()),
         workflows: Arc::new(database.clone()),
@@ -473,7 +480,7 @@ impl Fixture {
         let secrets = Secrets::open(&database, &key).await.unwrap();
         let built_in = graph::built_in().unwrap();
         Box::pin(database.bring_built_in(&built_in)).await.unwrap();
-        let (api, reports) = api(&access, &database, secrets);
+        let (api, reports) = api(&access, &folder, &database, secrets);
         let changes = api.changes.clone();
         let bare = serve(api, operations(&database));
         let operator = As::operator(&access, &code).await;

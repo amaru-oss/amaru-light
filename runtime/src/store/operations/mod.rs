@@ -34,6 +34,8 @@ const fn kind_word(kind: OperationKind) -> &'static str {
     match kind {
         OperationKind::Install => "driver_install",
         OperationKind::Uninstall => "driver_uninstall",
+        OperationKind::SignIn => "account_sign_in",
+        OperationKind::SignOut => "account_sign_out",
     }
 }
 
@@ -51,7 +53,12 @@ fn unknown(word: &str) -> Refusal {
 }
 
 fn kind_of(word: &str) -> Result<OperationKind, Refusal> {
-    let all = [OperationKind::Install, OperationKind::Uninstall];
+    let all = [
+        OperationKind::Install,
+        OperationKind::Uninstall,
+        OperationKind::SignIn,
+        OperationKind::SignOut,
+    ];
     let found = all.into_iter().find(|kind| kind_word(*kind) == word);
     found.ok_or_else(|| unknown(word))
 }
@@ -80,7 +87,20 @@ fn operation(
         reason: code
             .zip(message)
             .map(|(code, message)| Reason { code, message }),
+        takes_input: false,
     })
+}
+
+/// Lock the record that an operation is for; false when it is not there.
+async fn lock_subject(change: &mut Change, of: Subject<'_>) -> Result<bool, StoreError> {
+    match of.kind {
+        OperationKind::Install | OperationKind::Uninstall => {
+            agents::lock_driver(change, of.id).await
+        }
+        OperationKind::SignIn | OperationKind::SignOut => {
+            Ok(agents::lock_account(change, of.id).await?.is_some())
+        }
+    }
 }
 
 /// Add an operation that runs; false when another one runs for `subject`.
@@ -120,7 +140,7 @@ impl OperationRecords for Database {
                 Begun::First(work) => work,
             };
             // So that nobody deletes it before the operation is there.
-            if !agents::lock_driver(work.change(), of.id).await? {
+            if !lock_subject(work.change(), of).await? {
                 return Err(Refusal::NotFound);
             }
             let now = Utc::now();
@@ -132,6 +152,7 @@ impl OperationRecords for Database {
                 ended_at: None,
                 output: String::new(),
                 reason: None,
+                takes_input: false,
             };
             if !add(work.change(), &one, of.id).await? {
                 return Err(Refusal::Conflict(RUNS));

@@ -21,8 +21,8 @@ pub use agent::{
 };
 pub use health::{Health, Phase};
 pub use operation::{
-    Begin, Operation, OperationKind, OperationRecords, OperationState, Operations, Outcome,
-    Program, Reason, Subject, Variable,
+    AccountFolder, Begin, Input, Operation, OperationKind, OperationRecords, OperationState,
+    Operations, Outcome, Program, Proof, Reason, Subject, Variable,
 };
 pub use operator::{Answer, Caller, New, Operators, Record, Session, Token};
 pub use profile::{Choice, Profile, ProfileText, Profiles};

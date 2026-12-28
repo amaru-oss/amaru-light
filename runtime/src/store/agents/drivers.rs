@@ -1,5 +1,6 @@
 //! Agent drivers.
 
+use super::RUNNING;
 use crate::{
     domain::{
         AgentDriver, AgentDrivers, Answer, Command, DriverSettings, Refusal, Render, same_revision,
@@ -20,7 +21,6 @@ pub(in crate::store) const BUSY: &str =
 pub(super) const IN_USE: &str = "a profile runs on this agent driver: give it another one first";
 const ACCOUNTS: &str = "SELECT count(*) FROM accounts WHERE driver_id = $1";
 const PROFILES: &str = "SELECT count(*) FROM profiles WHERE driver_id = $1";
-const RUNNING: &str = "SELECT count(*) FROM operations WHERE subject = $1 AND state = 'running'";
 
 type Row = (
     String,
