@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest'
-import { describe, ordinal, outcome } from './events'
+import * as events from './events'
+import type { TicketEvent } from './api/types'
+
+const { ordinal, outcome } = events
+const describe = (e: TicketEvent) => events.describe(e, 'America/Sao_Paulo')
 
 const event = (kind: string, payload: Record<string, unknown>) => ({
   id: 1,
@@ -111,6 +115,12 @@ it('says when an account out of usage goes on', () => {
   expect(describe(event('AGENT_LIMITED', { ...limited, resets_at: at, until: at })).text).toContain(
     'Claude (account default) hit its usage limit; work resumes at',
   )
+  // Both the text and what the CLI said use the time zone of the page.
+  const told = { ...limited, message: "You've hit your limit · resets 8:40pm (UTC)" }
+  expect(describe(event('AGENT_LIMITED', { ...told, resets_at: at, until: at }))).toMatchObject({
+    text: 'Claude (account default) hit its usage limit; work resumes at 2026-01-01 17:40 (America/Sao_Paulo)',
+    detail: "You've hit your limit · resets 2026-01-01 17:40 (America/Sao_Paulo)",
+  })
   expect(describe(event('GUIDANCE_TAKEN_BACK', { ids: [1] })).tone).toBe('quiet')
 })
 

@@ -215,7 +215,7 @@ const jiraProject: Project = {
 const TERMINAL: TicketState[] = ['DONE', 'CANCELLED']
 const QUIET: TicketState[] = ['QUEUED', 'WAITING', 'AWAITING_REVIEW', 'BLOCKED', ...TERMINAL]
 
-const info: Info = {
+export const info: Info = {
   version: '0.0.0-screenshots',
   revision: '0123456789abcdef0123456789abcdef01234567',
   poll_interval_seconds: 60,
@@ -238,6 +238,7 @@ const info: Info = {
     gh: 'gh',
     github_host: 'github.com',
     bot_login: 'amaru-bot',
+    timezone: null,
     web: { enabled: true, listen: '127.0.0.1:8765' },
     guard: {
       enabled: false,
@@ -1908,6 +1909,7 @@ export const ANSWERS: Record<string, Answer> = {
       poll_interval: '1m',
       max_parallel: 2,
       bot_login: 'amaru-bot',
+      timezone: null,
       guard_enabled: false,
       guard_inputs: ['issue', 'review'],
       guard_on_error: 'block',

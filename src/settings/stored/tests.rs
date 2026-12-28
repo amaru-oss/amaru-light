@@ -190,3 +190,41 @@ fn policy_checks_its_values() {
     assert!(ok.validate().is_ok());
     assert_eq!(ok.set_keys(), ["max_parallel", "bot_login"]);
 }
+
+#[test]
+fn the_policy_takes_iana_time_zones_only() {
+    let read = |yaml: &str| serde_yaml::from_str::<Policy>(yaml);
+    let policy = read("timezone: America/Sao_Paulo").unwrap();
+    assert_eq!(policy.set_keys(), ["timezone"]);
+    assert_eq!(
+        policy.get("timezone").unwrap(),
+        Some("America/Sao_Paulo".into())
+    );
+    for bad in ["Mars/Olympus", "UTC-3", "''"] {
+        assert!(read(&format!("timezone: {bad}")).is_err(), "{bad}");
+    }
+}
+
+/// The offset is the time zone's at that time, not a fixed one.
+#[test]
+fn times_follow_the_time_zone_and_its_daylight_saving() {
+    let policy: Policy = serde_yaml::from_str("timezone: America/New_York").unwrap();
+    let all = Settings::empty(std::path::Path::new("/home/me")).compose(&Stored {
+        policy,
+        ..Stored::default()
+    });
+    let told = |at: &str| all.daemon.local_time(at.parse().unwrap());
+    // Clocks go forward on 2026-03-08 at 07:00 UTC, and back on 2026-11-01.
+    assert_eq!(
+        told("2026-03-08T06:59:00Z"),
+        "2026-03-08 01:59 (America/New_York)"
+    );
+    assert_eq!(
+        told("2026-03-08T07:00:00Z"),
+        "2026-03-08 03:00 (America/New_York)"
+    );
+    assert_eq!(
+        told("2026-12-01T02:00:00Z"),
+        "2026-11-30 21:00 (America/New_York)"
+    );
+}

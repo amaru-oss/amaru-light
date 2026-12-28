@@ -43,7 +43,7 @@ import type { Policy, PolicyChanges, PolicyView } from '@/lib/api/types'
 import { relative } from '@/lib/format'
 import { importedText } from '@/lib/settings'
 
-type Form = Required<Omit<Policy, 'bot_login'>> & { bot_login: string }
+type Form = Required<Omit<Policy, 'bot_login' | 'timezone'>> & { bot_login: string }
 
 function formOf(view: PolicyView): Form {
   const e = view.effective

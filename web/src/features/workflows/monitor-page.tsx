@@ -15,6 +15,7 @@ import { ApiError } from '@/lib/api/client'
 import { runQuery, useCancelRun } from '@/lib/api/workflow-queries'
 import type { Intervention, RunDetail, StepRun } from '@/lib/api/workflow-types'
 import { elapsed, hm, plainTitle, relative, stamp } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 import { slotText } from '@/lib/tickets'
 import { isActiveRun, latestSteps, toFlow } from '@/lib/workflows'
 import { RunStatusBadge, StepStatusBadge } from './run-status'
@@ -40,6 +41,7 @@ function StatusStrip({
   open: Intervention[]
   onOpen: (node: string) => void
 }) {
+  const zone = useTimeZone()
   const { run, graph, steps } = detail
   const latest = [...latestSteps(steps).values()]
   const done = latest.filter((s) => s.status === 'done').length
@@ -57,7 +59,7 @@ function StatusStrip({
             <button type="button" className="hover:underline" onClick={() => onOpen(first.node)}>
               {name(first.node)}
             </button>{' '}
-            · since {hm(first.created_at)}
+            · since {hm(first.created_at, zone)}
           </>
         ) : run.waits_for_slot ? (
           `${slotText(run.waits_for_slot)} · ${done} of ${graph.nodes.length} steps done`
@@ -67,7 +69,7 @@ function StatusStrip({
           `${done} of ${graph.nodes.length} steps done`
         )}
       </span>
-      <span className="text-label text-muted-foreground" title={stamp(run.updated_at)}>
+      <span className="text-label text-muted-foreground" title={stamp(run.updated_at, zone)}>
         Updated {relative(run.updated_at)}
       </span>
       {live ? (
@@ -82,6 +84,7 @@ function StatusStrip({
 
 /** Every attempt of every step, in order; a row opens its step. */
 function StepsCard({ steps, onOpen }: { steps: StepRun[]; onOpen: (node: string) => void }) {
+  const zone = useTimeZone()
   if (steps.length === 0) return null
   return (
     <Card>
@@ -105,8 +108,11 @@ function StepsCard({ steps, onOpen }: { steps: StepRun[]; onOpen: (node: string)
               <StepStatusBadge state={s.status} />
               <span className="min-w-0 flex-1 truncate font-mono text-code">{s.agent ?? ''}</span>
               <span className="text-muted-foreground">{elapsed(s.started_at, s.finished_at)}</span>
-              <span className="w-12 text-right text-muted-foreground" title={stamp(s.started_at)}>
-                {hm(s.started_at)}
+              <span
+                className="w-12 text-right text-muted-foreground"
+                title={stamp(s.started_at, zone)}
+              >
+                {hm(s.started_at, zone)}
               </span>
             </button>
           </li>
@@ -190,6 +196,7 @@ export function MonitorPage({
   view: MonitorView
   onView: (view: MonitorView) => void
 }) {
+  const zone = useTimeZone()
   const detail = useQuery(runQuery(id))
   const cancel = useCancelRun(id)
   const crumbs = [
@@ -256,8 +263,8 @@ export function MonitorPage({
             >
               {run.workflow_name} v{run.version}
             </Link>
-            <span title={stamp(run.started_at)}>
-              (pinned) · {run.reference} · started {hm(run.started_at)} ·{' '}
+            <span title={stamp(run.started_at, zone)}>
+              (pinned) · {run.reference} · started {hm(run.started_at, zone)} ·{' '}
               {elapsed(run.started_at, run.finished_at)}
             </span>
           </span>

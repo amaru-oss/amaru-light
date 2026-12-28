@@ -2,7 +2,7 @@
 // Timeline component draws it.
 
 import type { TicketEvent } from './api/types'
-import { DECISION, limitText, stateLabel } from './tickets'
+import { DECISION, limitMessage, limitText, stateLabel } from './tickets'
 
 export type EventTone =
   | 'state' // the ticket moved on
@@ -107,7 +107,7 @@ const GUARD_WHAT: Record<string, string> = {
 }
 
 // One switch over every event kind: long, but flat and easy to scan.
-export function describe(e: TicketEvent): EventView {
+export function describe(e: TicketEvent, zone: string): EventView {
   const p = e.payload ?? {}
   const kind = e.kind.toLowerCase().replace(/_/g, ' ')
   const v = (tone: EventTone, text: string, extra: Partial<EventView> = {}): EventView => ({
@@ -187,19 +187,18 @@ export function describe(e: TicketEvent): EventView {
       return v('bad', 'Waiting for the agent to be signed in', { detail: str(p.error) })
     case 'AGENT_SIGNED_OUT':
       return v('bad', `Agent ${str(p.agent)} is not signed in`, { detail: str(p.detail) })
-    case 'AGENT_LIMITED':
-      return v(
-        'state',
-        limitText(
-          {
-            name: str(p.account),
-            resets_at: p.resets_at ? str(p.resets_at) : null,
-            until: str(p.until),
-          },
-          Date.parse(e.at),
-        ),
-        { detail: str(p.message) || undefined },
-      )
+    case 'AGENT_LIMITED': {
+      const limit = {
+        name: str(p.account),
+        message: str(p.message),
+        resets_at: p.resets_at ? str(p.resets_at) : null,
+        until: str(p.until),
+      }
+      const at = Date.parse(e.at)
+      return v('state', limitText(limit, zone, at), {
+        detail: limitMessage(limit, zone, at) || undefined,
+      })
+    }
     case 'GUIDANCE_TAKEN_BACK':
       return v('quiet', 'The guidance waits for the next turn: the agent may not have acted on it')
     case 'CHECKS_SKIPPED':

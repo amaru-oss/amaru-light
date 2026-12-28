@@ -15,8 +15,10 @@ export function relative(iso: string | null | undefined, now: number = Date.now(
   return '1 min ago'
 }
 
-export function clock(iso: string): string {
+/** Hours, minutes and seconds of an instant in the time zone `zone`. */
+export function clock(iso: string, zone: string): string {
   return new Date(iso).toLocaleTimeString([], {
+    timeZone: zone,
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -24,15 +26,33 @@ export function clock(iso: string): string {
   })
 }
 
-/** "20:40 UTC", with the date when that is not today: "2026-12-16 20:40 UTC". */
-export function utcTime(iso: string, now: number = Date.now()): string {
-  const [day, time] = new Date(iso).toISOString().split('T') as [string, string]
-  const today = new Date(now).toISOString().startsWith(day)
-  return `${today ? '' : `${day} `}${time.slice(0, 5)} UTC`
+/** An instant in the time zone `zone`: its day, "2026-12-16", and time, "17:40". */
+function local(at: string | number, zone: string): { day: string; time: string } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(at))
+  const p = Object.fromEntries(parts.map(({ type, value }) => [type, value]))
+  return { day: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` }
 }
 
-export function stamp(iso: string | null | undefined): string {
-  return iso ? new Date(iso).toLocaleString() : ''
+/** "17:40 (America/Sao_Paulo)", with the date when that is not today in the
+ *  time zone `zone`: "2026-12-16 17:40 (America/Sao_Paulo)". */
+export function zonedTime(iso: string, zone: string, now: number = Date.now()): string {
+  const { day, time } = local(iso, zone)
+  return `${local(now, zone).day === day ? '' : `${day} `}${time} (${zone})`
+}
+
+/** The date and time of an instant with its time zone, in full. */
+export function stamp(iso: string | null | undefined, zone: string): string {
+  return iso
+    ? new Date(iso).toLocaleString(undefined, { timeZone: zone, timeZoneName: 'short' })
+    : ''
 }
 
 export function size(bytes: number): string {
@@ -95,10 +115,15 @@ export function elapsed(from: string | null | undefined, to?: string | null): st
   return duration(Math.max(0, Math.round((end - Date.parse(from)) / 1000)))
 }
 
-/** Hours and minutes of an instant, in local time: "10:45". */
-export function hm(iso: string | null | undefined): string {
+/** Hours and minutes of an instant in the time zone `zone`: "10:45". */
+export function hm(iso: string | null | undefined, zone: string): string {
   if (!iso) return ''
-  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  return new Date(iso).toLocaleTimeString([], {
+    timeZone: zone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
 }
 
 /**

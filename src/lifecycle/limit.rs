@@ -28,6 +28,8 @@ pub struct UsageLimited {
     /// The agent the turn was for.
     pub agent: String,
     pub limit: UsageLimit,
+    /// `limit.until`, in the time zone of the settings.
+    pub until: String,
     /// The session the turn worked in before it hit the limit, if it got to
     /// do anything.
     pub session: Option<String>,
@@ -47,9 +49,8 @@ pub struct LimitStop {
 
 impl fmt::Display for UsageLimited {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let UsageLimit { until, message, .. } = &self.limit;
+        let (until, message) = (&self.until, &self.limit.message);
         let name = self.limit.logged_name();
-        let until = until.format("%Y-%m-%d %H:%M UTC");
         write!(
             f,
             "{name} hit its usage limit; work goes on at {until}: {message}"
@@ -85,7 +86,7 @@ impl Services {
         crate::scheduler::log(&format!(
             "{} hit its usage limit: no turn starts on it before {}",
             limit.logged_name(),
-            limit.until.format("%Y-%m-%d %H:%M UTC")
+            self.settings.daemon.local_time(limit.until)
         ));
         Ok(limit)
     }
@@ -233,9 +234,11 @@ impl Job<'_> {
                      "until": limit.until, "message": limit.message, "started": started }),
         )?;
         let agent = agent.to_owned();
+        let until = self.svc.settings.daemon.local_time(limit.until);
         Err(UsageLimited {
             agent,
             limit,
+            until,
             session,
         }
         .into())

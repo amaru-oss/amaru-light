@@ -23,6 +23,7 @@ import {
 import type { Ticket } from '@/lib/api/types'
 import { firstLine, relative, stamp } from '@/lib/format'
 import { goalNote, isHeld, limitText, restText, slotText, type SortKey } from '@/lib/tickets'
+import { useTimeZone } from '@/lib/time-zone'
 import { cn } from '@/lib/utils'
 import { TicketLink } from './ticket-link'
 
@@ -39,6 +40,38 @@ const SORT_OF: Record<string, SortKey> = {
 const COLUMN_OF = Object.fromEntries(Object.entries(SORT_OF).map(([c, k]) => [k, c]))
 
 const column = createColumnHelper<typeof features, Ticket>()
+
+/** Until when a ticket waits for usage, or rests after an error. */
+function WaitsUntil({ ticket: t }: { ticket: Ticket }) {
+  const zone = useTimeZone()
+  return (
+    <>
+      {t.waits_for_limit ? (
+        <span className="line-clamp-1 text-label font-normal text-muted-foreground">
+          Waiting: {limitText(t.waits_for_limit, zone)}
+        </span>
+      ) : null}
+      {t.waits_after_error ? (
+        <span className="line-clamp-1 text-label font-normal text-muted-foreground">
+          {restText(t.waits_after_error, zone)}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+function Updated({ at }: { at: string }) {
+  const zone = useTimeZone()
+  return (
+    <time
+      dateTime={at}
+      title={stamp(at, zone)}
+      className="text-label font-normal whitespace-nowrap text-muted-foreground"
+    >
+      {relative(at)}
+    </time>
+  )
+}
 
 const columns = column.columns([
   column.accessor('id', {
@@ -70,16 +103,7 @@ const columns = column.columns([
             {firstLine(t.reason)}
           </span>
         ) : null}
-        {t.waits_for_limit ? (
-          <span className="line-clamp-1 text-label font-normal text-muted-foreground">
-            Waiting: {limitText(t.waits_for_limit)}
-          </span>
-        ) : null}
-        {t.waits_after_error ? (
-          <span className="line-clamp-1 text-label font-normal text-muted-foreground">
-            {restText(t.waits_after_error)}
-          </span>
-        ) : null}
+        <WaitsUntil ticket={t} />
         {t.waits_for_slot ? (
           <span className="line-clamp-1 text-label font-normal text-muted-foreground">
             {slotText(t.waits_for_slot)}
@@ -121,15 +145,7 @@ const columns = column.columns([
   }),
   column.accessor('updated_at', {
     header: 'Updated',
-    cell: (c) => (
-      <time
-        dateTime={c.getValue()}
-        title={stamp(c.getValue())}
-        className="text-label font-normal whitespace-nowrap text-muted-foreground"
-      >
-        {relative(c.getValue())}
-      </time>
-    ),
+    cell: (c) => <Updated at={c.getValue()} />,
   }),
 ])
 

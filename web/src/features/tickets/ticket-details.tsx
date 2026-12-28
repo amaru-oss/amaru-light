@@ -5,6 +5,7 @@ import { Card } from '@/components/ui/card'
 import { infoQuery, ticketCostsQuery } from '@/lib/api/queries'
 import type { Goal, Ticket } from '@/lib/api/types'
 import { duration, stamp, tokens, usd } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 import { failedBuild, projectOf, roundsText, stateLabel } from '@/lib/tickets'
 
 function Fact({ name, children }: { name: string; children: ReactNode }) {
@@ -37,6 +38,7 @@ const ORIGIN = {
 } as const
 
 export function TicketDetails({ ticket: t }: { ticket: Ticket }) {
+  const zone = useTimeZone()
   const { data: info } = useQuery(infoQuery)
   const project = projectOf(info?.projects, t.repo)
   return (
@@ -74,8 +76,8 @@ export function TicketDetails({ ticket: t }: { ticket: Ticket }) {
           <Fact name="Labels">{t.labels.length ? t.labels.join(', ') : null}</Fact>
           <Fact name="Worktree">{code(t.worktree)}</Fact>
           <Fact name="Agent session">{code(t.session_id)}</Fact>
-          <Fact name="Created">{stamp(t.created_at)}</Fact>
-          <Fact name="Updated">{stamp(t.updated_at)}</Fact>
+          <Fact name="Created">{stamp(t.created_at, zone)}</Fact>
+          <Fact name="Updated">{stamp(t.updated_at, zone)}</Fact>
         </dl>
       </Card>
       {t.summary ? (

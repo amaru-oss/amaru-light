@@ -27,6 +27,7 @@ import { toast } from '@/components/ui/toast'
 import { useAnswer, useRetryStep } from '@/lib/api/workflow-queries'
 import type { Field, Intervention } from '@/lib/api/workflow-types'
 import { relative, stamp } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 import { cn } from '@/lib/utils'
 
 const KIND: Record<Intervention['kind'], { icon: LucideIcon; label: string; tone: string }> = {
@@ -116,6 +117,7 @@ function FieldInput({
 
 /** What a person is asked, and the form to answer it. `name` is the step's name. */
 export function InterventionForm({ request: i, name }: { request: Intervention; name?: string }) {
+  const zone = useTimeZone()
   const answer = useAnswer()
   const retry = useRetryStep(i.run_id)
   const [comment, setComment] = useState('')
@@ -159,7 +161,10 @@ export function InterventionForm({ request: i, name }: { request: Intervention; 
         <span className={cn('text-caption font-semibold tracking-wide uppercase', kind.tone)}>
           {kind.label}
         </span>
-        <span className="ml-auto text-label text-muted-foreground" title={stamp(i.created_at)}>
+        <span
+          className="ml-auto text-label text-muted-foreground"
+          title={stamp(i.created_at, zone)}
+        >
           {relative(i.created_at)}
         </span>
       </div>

@@ -29,6 +29,7 @@ import type {
 } from '@/lib/api/workflow-types'
 import { describe } from '@/lib/events'
 import { elapsed, hm, stamp } from '@/lib/format'
+import { useTimeZone } from '@/lib/time-zone'
 import { KIND_LABEL } from '@/lib/workflows'
 import { Drawer } from './drawer'
 import { InterventionForm } from './intervention-form'
@@ -74,15 +75,16 @@ function Bullets({ title, items }: { title: string; items: ReactNode[] }) {
 
 /** The step's status, which attempt it is on, how long it took and when it ended. */
 function OutcomeStrip({ step, attempts }: { step: StepRun; attempts: number }) {
+  const zone = useTimeZone()
   const meta = [
     `attempt ${step.attempt} of ${Math.max(attempts, step.attempt)}`,
     elapsed(step.started_at, step.finished_at),
-    hm(step.finished_at ?? step.started_at),
+    hm(step.finished_at ?? step.started_at, zone),
   ].filter(Boolean)
   return (
     <div className="flex flex-wrap items-center gap-2">
       <StepStatusBadge state={step.status} />
-      <span className="text-label text-muted-foreground" title={stamp(step.finished_at)}>
+      <span className="text-label text-muted-foreground" title={stamp(step.finished_at, zone)}>
         {meta.join(' · ')}
       </span>
     </div>
@@ -169,6 +171,7 @@ function sessionOf(node: WorkflowNode) {
 
 /** Every attempt of this visit, newest first, with why one did not count. */
 function Attempts({ attempts, node }: { attempts: StepRun[]; node: WorkflowNode }) {
+  const zone = useTimeZone()
   // Implement and analyze steps take an agent turn too, with the ticket agent's settings.
   const builtIn =
     node.kind === 'system' && (node.action === 'implement' || node.action === 'analyze')
@@ -183,8 +186,8 @@ function Attempts({ attempts, node }: { attempts: StepRun[]; node: WorkflowNode 
               <StepStatusBadge state={a.status} />
               <span className="min-w-0 flex-1 truncate font-mono text-code">{a.agent ?? '—'}</span>
               <span className="text-muted-foreground">{elapsed(a.started_at, a.finished_at)}</span>
-              <span className="text-muted-foreground" title={stamp(a.started_at)}>
-                {hm(a.started_at)}
+              <span className="text-muted-foreground" title={stamp(a.started_at, zone)}>
+                {hm(a.started_at, zone)}
               </span>
             </div>
             {a.outcome?.error ? (
@@ -247,6 +250,7 @@ function HandoverChain({
   names: Map<string, string>
   onOpen: (node: string) => void
 }) {
+  const zone = useTimeZone()
   const name = (id: string) => names.get(id) ?? id
   return (
     <>
@@ -276,9 +280,9 @@ function HandoverChain({
                 </button>
                 <span
                   className="ml-auto text-label text-muted-foreground"
-                  title={stamp(s.finished_at)}
+                  title={stamp(s.finished_at, zone)}
                 >
-                  {hm(s.finished_at)}
+                  {hm(s.finished_at, zone)}
                 </span>
               </p>
               {h.reason ? (
@@ -327,6 +331,7 @@ export function StepDrawer({
   onOpen: (node: string) => void
   onClose: () => void
 }) {
+  const zone = useTimeZone()
   const detail = useQuery({
     ...stepQuery(runId, step?.id ?? 0),
     enabled: step !== undefined,
@@ -435,7 +440,7 @@ export function StepDrawer({
               detail.data.events.length ? (
                 <ol className="-mx-2">
                   {detail.data.events.map((e) => (
-                    <EventRow key={e.id} event={e} view={describe(e)} />
+                    <EventRow key={e.id} event={e} view={describe(e, zone)} />
                   ))}
                 </ol>
               ) : (

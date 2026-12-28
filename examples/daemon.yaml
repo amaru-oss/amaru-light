@@ -98,6 +98,9 @@ policy:
   poll_interval: 1m
   max_parallel: 2              # tickets in progress at once (1 to 4)
   bot_login: amaru-bot         # its own comments never count as review feedback
+  # The time zone people read times in, by its IANA name. Left out: the
+  # browser's on the web page, this machine's in the daemon's messages.
+  timezone: Europe/Paris
   # The prompt guard checks issue text and review comments with a local
   # classifier before an agent reads them. It is on unless turned off; the
   # first start downloads its model (about 300 MB) into ~/.cache/amaru-guard.

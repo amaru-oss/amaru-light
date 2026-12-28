@@ -15,6 +15,7 @@ import { setToken, token } from '@/lib/api/client'
 import { useTheme } from '@/lib/theme'
 import { ImportedBanner, PolicyCard, SecretsCard, SourcesCard } from './config-cards'
 import { DaemonSettingsCard } from './daemon-settings'
+import { TimeZoneCard } from './time-zone-card'
 
 function Row({ name, children }: { name: string; children: ReactNode }) {
   return (
@@ -178,6 +179,7 @@ export function SettingsPage() {
       <div className="grid items-start gap-4 xl:grid-cols-2">
         <div className="flex flex-col gap-4">
           <Appearance />
+          <TimeZoneCard />
           <Access />
           <Shortcuts />
         </div>
