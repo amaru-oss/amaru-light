@@ -29,6 +29,8 @@ macro_rules! in_change {
     };
 }
 
+pub(super) use in_change;
+
 #[cfg(test)]
 mod tests;
 

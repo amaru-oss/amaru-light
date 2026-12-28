@@ -2,6 +2,7 @@
 
 use anyhow::{Result, anyhow};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, Utc};
 use ring::{
     digest::{SHA256, digest},
     rand::{SecureRandom, SystemRandom},
@@ -16,6 +17,12 @@ pub fn random<const N: usize>() -> Result<[u8; N]> {
 
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The id of a record that is made `now`. Ids sort by that time.
+pub fn id(now: DateTime<Utc>) -> Result<String> {
+    let time = now.timestamp_millis();
+    Ok(format!("{time:012x}{}", hex(&random::<8>()?)))
 }
 
 /// A credential with 256 random bits.

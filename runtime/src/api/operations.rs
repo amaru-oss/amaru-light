@@ -1,6 +1,6 @@
 //! What is served.
 
-use super::{Api, auth, secrets};
+use super::{Api, auth, projects, secrets};
 use crate::domain::Phase;
 use amaru_contracts::types::{RuntimeHealth, RuntimeHealthStatus};
 use axum::{
@@ -47,6 +47,8 @@ pub fn all() -> Vec<Operation> {
     const SESSION: &str = "/auth/session";
     const TOKENS: &str = "/auth/tokens";
     const SECRET: &str = "/secrets/{secretName}";
+    const PROJECTS: &str = "/projects";
+    const PROJECT: &str = "/projects/{projectId}";
     let revoke = delete(auth::revoke_token);
     vec![
         open("getRuntimeHealth", "/health", get(get_health)),
@@ -59,6 +61,13 @@ pub fn all() -> Vec<Operation> {
         signed_in("listSecrets", "/secrets", get(secrets::list)),
         signed_in("setSecret", SECRET, put(secrets::set)),
         signed_in("deleteSecret", SECRET, delete(secrets::delete)),
+        signed_in("getPolicy", "/policy", get(projects::get_policy)),
+        signed_in("updatePolicy", "/policy", put(projects::update_policy)),
+        signed_in("listProjects", PROJECTS, get(projects::list)),
+        signed_in("createProject", PROJECTS, post(projects::create)),
+        signed_in("getProject", PROJECT, get(projects::get)),
+        signed_in("updateProject", PROJECT, put(projects::update)),
+        signed_in("deleteProject", PROJECT, delete(projects::delete)),
     ]
 }
 

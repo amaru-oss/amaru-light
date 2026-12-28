@@ -1,0 +1,86 @@
+# Where each setting of Amaru Light is in Amaru Runtime. A test compares the
+# left side with the files in examples/ and the right side with the contract.
+# The importer (#547) goes by this table.
+#
+#   project:  a field of ProjectSettings.json
+#   policy:   a field of the policy in UpdatePolicy.json
+#   other:    no setting of a project or the policy: who has it
+
+repo                          other: the repository of the project
+base_branch                   project: baseBranch
+fork                          project: fork
+branch_prefix                 project: branchPrefix
+delete_merged_branches        project: deleteMergedBranches
+attribution.author            project: attribution.author
+attribution.co_authors        project: attribution.coAuthors
+tickets_from                  project: tracker.repository
+tickets_work                  project: tracker.work
+jira.url                      project: tracker.url
+jira.project                  project: tracker.projectKey
+jira.user                     project: tracker.user
+jira.token_env                project: tracker.credentialRef
+jira.jql                      project: tracker.query
+jira.comment                  project: tracker.comment
+intake.labels                 project: intake.labels
+intake.assignee               project: intake.assignee
+intake.skip_labels            project: intake.skipLabels
+intake.priority_labels        project: intake.priorityLabels
+intake.analyze_label          project: intake.analyzeLabel
+intake.broken_builds          project: intake.brokenBuilds
+agent                         project: defaultProfileId
+step_timeout                  project: stepTimeout
+idle_timeout                  project: idleTimeout
+own_accounts_only             project: projectAccountsOnly
+checks.name                   project: checks.name
+checks.run                    project: checks.run
+checks.timeout                project: checks.timeout
+checks.remote                 project: checks.remote
+max_fix_rounds                project: maxFixRounds
+review.self                   project: review.selfReview
+review.reviewer_agent         project: review.reviewerProfileId
+review.respond                project: review.respond
+review.reviewers              project: review.reviewers
+review.max_rounds             project: review.maxRounds
+review.fix_ci                 project: review.fixCi
+review.resolve_threads        project: review.resolveThreads
+review.reaction               project: review.reaction
+review.rerequest              project: review.requestReviewAgain
+pr_review.enabled             project: pullRequestReview.enabled
+pr_review.labels              project: pullRequestReview.labels
+pr_review.requested_from      project: pullRequestReview.requestedFrom
+pr_review.agents              project: pullRequestReview.reviewerProfileIds
+pr_review.max_rounds          project: pullRequestReview.maxRounds
+pr_review.verdict             project: pullRequestReview.verdict
+pr_review.access              project: pullRequestReview.access
+pr_review.footers.approve     project: pullRequestReview.footers.approve
+pr_review.footers.request_changes  project: pullRequestReview.footers.requestChanges
+pr_review.footers.comment     project: pullRequestReview.footers.comment
+backport.enabled              project: backport.enabled
+backport.label_prefix         project: backport.labelPrefix
+workspace.keep_blocked        project: keepBlockedWorkspace
+plan                          project: plan
+effort.default                project: effort.default
+effort.max                    project: effort.max
+effort.triage                 project: effort.triageProfileId
+effort.escalate               project: effort.escalate
+effort.risk_paths             project: effort.riskPaths
+effort.agents                 project: effort.profiles
+
+policy.poll_interval          policy: pollInterval
+policy.max_parallel           policy: maxParallel
+policy.bot_login              policy: botLogin
+policy.guard_enabled          policy: guard.enabled
+policy.guard_inputs           policy: guard.inputs
+policy.guard_on_error         policy: guard.onError
+policy.guard_timeout          policy: guard.timeout
+
+state_dir                     other: the settings file of Runtime
+web.listen                    other: the settings file of Runtime
+runtimes                      other: agent drivers and accounts (#527)
+profiles                      other: profiles (#527)
+projects                      other: the project records
+gh                            other: the settings file of Runtime, with the GitHub adapter (#538)
+github_host                   other: the settings file of Runtime, with the GitHub adapter (#538)
+guard.command                 other: the settings file of Runtime, with the prompt guard (#530)
+guard.config                  other: the settings file of Runtime, with the prompt guard (#530)
+wanaku                        other: MCP servers (#543)

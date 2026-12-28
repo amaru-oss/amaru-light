@@ -8,7 +8,7 @@ use super::{
     Database, StoreError,
     database::with_pool,
     failed,
-    random::{credential, hash, hex, random},
+    random::{credential, hash, id},
 };
 use crate::domain::{Answer, New, Operators, Record, Refusal, Session, Token};
 use anyhow::Result;
@@ -127,7 +127,7 @@ impl Access {
         // The prefix lets a scan for leaked secrets find it.
         let value = format!("amr_{}", credential()?);
         let token = Token {
-            id: format!("{:012x}{}", now.timestamp_millis(), hex(&random::<8>()?)),
+            id: id(now)?,
             name: name.to_owned(),
             created_at: now,
             until,

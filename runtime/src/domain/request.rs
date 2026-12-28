@@ -19,6 +19,8 @@ pub enum Refusal {
     NotFound,
     /// The key was used for another request.
     KeyReused,
+    /// Another record has what has to be unique.
+    Exists(&'static str),
     /// The record is not at the revision that the caller read.
     Changed {
         current: i64,

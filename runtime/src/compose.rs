@@ -112,6 +112,7 @@ fn api_of(
         report: Arc::new(log_failure),
         operators: Arc::new(Access::new(database.clone(), code)),
         secrets: Arc::new(secrets),
+        projects: Arc::new(database.clone()),
         names: settings.names.clone(),
         tries: Tries::default(),
         changes: Changes::default(),
