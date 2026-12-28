@@ -203,7 +203,7 @@ export function McpCatalogDialog({
             onBack={() => setPicked(null)}
             onDone={(id) => {
               onOpenChange(false)
-              if (!role) void navigate({ to: '/agents/mcp/$id', params: { id } })
+              if (!role) void navigate({ to: '/mcp/servers/$id', params: { id } })
             }}
           />
         ) : (

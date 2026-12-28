@@ -62,11 +62,11 @@ fn event_payload(event: &AgentEvent) -> Option<(&'static str, serde_json::Value)
 fn mcp_failure(server: &str, status: &str) -> String {
     if server == crate::wanaku::GATEWAY_KEY {
         return format!(
-            "the agent's CLI reports the Wanaku gateway {status}: no MCP server reaches this turn; check that Wanaku is running (the Wanaku link on the web page opens its Admin UI)"
+            "the agent's CLI reports the Wanaku gateway {status}: no MCP server reaches this turn; check that Wanaku is running (the MCP page says whether it answers)"
         );
     }
     format!(
-        "the agent's CLI reports it {status}; open the server under Agents → MCP servers and press Test to see why"
+        "the agent's CLI reports it {status}; open the server on the MCP page and press Test to see why"
     )
 }
 

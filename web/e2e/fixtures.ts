@@ -34,6 +34,8 @@ import type {
   TicketState,
   UsageLimit,
   Worktrees,
+  WanakuEntry,
+  WanakuInventory,
 } from '@/lib/api/types'
 import type {
   Mapping,
@@ -1156,6 +1158,105 @@ const mcpServers: McpServer[] = [
   },
 ]
 
+/** A tool, a resource or a prompt Wanaku found behind `forward`. */
+function offer(name: string, forward: string, extra: Partial<WanakuEntry> = {}): WanakuEntry {
+  return {
+    name,
+    namespace: 'amaru',
+    description: '',
+    enabled: true,
+    forward,
+    uri: null,
+    mime_type: null,
+    input_schema: null,
+    arguments: [],
+    ...extra,
+  }
+}
+
+// Amaru's own forward, one added by hand, and one agents do not see whose server is down.
+const wanaku: WanakuInventory = {
+  namespace: 'amaru',
+  namespaces: ['amaru', 'default', 'staging'],
+  tools: [
+    offer('delete_page', 'widgets-docs', {
+      description: 'Deletes a page of the manual.',
+      enabled: false,
+    }),
+    offer('list_metrics', 'staging-metrics', {
+      namespace: 'staging',
+      description: 'Lists the metrics of the staging widgets.',
+    }),
+    offer('query-docs', 'context7', {
+      description: 'Answers a question from the documentation of a library.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          libraryId: {
+            type: 'string',
+            description: 'The library, as resolve-library-id gives it.',
+          },
+          query: { type: 'string', description: 'What to look for in its documentation.' },
+          tokens: { type: 'integer', description: 'The most tokens to answer with.' },
+        },
+        required: ['libraryId', 'query'],
+      },
+    }),
+    offer('resolve-library-id', 'context7', {
+      description: 'Finds the Context7 id of a library by its name.',
+    }),
+    offer('search_manual', 'widgets-docs', { description: 'Searches the widgets manual.' }),
+  ],
+  resources: [
+    offer('api-reference', 'widgets-docs', {
+      description: 'The HTTP API of widgets.',
+      uri: 'docs://widgets/api',
+      mime_type: 'text/markdown',
+    }),
+    offer('runbook', 'widgets-docs', {
+      description: 'How to run widgets in production.',
+      uri: 'docs://widgets/runbook',
+      mime_type: 'text/markdown',
+      enabled: false,
+    }),
+  ],
+  prompts: [
+    offer('explain-widget', 'widgets-docs', {
+      description: 'Explains one widget to a new contributor.',
+      arguments: [
+        { name: 'widget', description: 'Its name.', required: true },
+        { name: 'audience', description: '', required: false },
+      ],
+    }),
+  ],
+  forwards: [
+    {
+      name: 'context7',
+      address: 'https://mcp.context7.com/mcp',
+      namespace: 'amaru',
+      available: true,
+      status: null,
+      managed: true,
+    },
+    {
+      name: 'staging-metrics',
+      address: 'http://metrics.example.test:9100/mcp',
+      namespace: 'staging',
+      available: false,
+      status: 'discovery failed: connection refused',
+      managed: false,
+    },
+    {
+      name: 'widgets-docs',
+      address: 'http://docs.example.test:9000/mcp',
+      namespace: 'amaru',
+      available: true,
+      status: null,
+      managed: false,
+    },
+  ],
+}
+
 const mcpCatalog: McpCatalogEntry[] = [
   {
     key: 'context7',
@@ -1820,6 +1921,7 @@ export const ANSWERS: Record<string, Answer> = {
   '/api/mcp-servers': mcpServers,
   ...Object.fromEntries(mcpServers.map((s) => [`/api/mcp-servers/${s.id}`, s])),
   '/api/mcp-catalog': mcpCatalog,
+  '/api/wanaku': wanaku,
   '/api/roles': roles,
   ...Object.fromEntries(roles.map((r) => [`/api/roles/${r.id}`, r])),
   '/api/profiles': profiles,

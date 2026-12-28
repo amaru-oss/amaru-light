@@ -21,6 +21,7 @@ mod roles;
 mod runtimes;
 mod setup;
 mod token;
+mod wanaku;
 mod workflows;
 
 use crate::{
@@ -106,6 +107,7 @@ pub fn live_router(live: Arc<Live>, token: Option<String>) -> Router {
         .merge(accounts::routes())
         .merge(roles::routes())
         .merge(mcp::routes())
+        .merge(wanaku::routes())
         .merge(profiles::routes())
         .merge(workflows::routes())
         .merge(cron::routes())

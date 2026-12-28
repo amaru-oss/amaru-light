@@ -1130,6 +1130,51 @@ export interface WanakuUi {
   ui_url: string | null
 }
 
+/** What Wanaku found behind its forwards (src/wanaku/manage.rs). */
+export type WanakuKind = 'tools' | 'resources' | 'prompts'
+
+/** A tool, a resource or a prompt; its texts come from the server that has it. */
+export interface WanakuEntry {
+  name: string
+  namespace: string
+  description: string
+  /** Whether agents can see and use it. */
+  enabled: boolean
+  /** The forward it came from; null for one Wanaku has of its own. */
+  forward: string | null
+  /** The address of a resource. */
+  uri: string | null
+  mime_type: string | null
+  /** The JSON schema of a tool. */
+  input_schema: unknown
+  /** What a prompt asks for. */
+  arguments: { name: string; description: string; required: boolean }[]
+}
+
+/** An MCP server Wanaku passes calls on to. */
+export interface WanakuForward {
+  name: string
+  address: string
+  namespace: string
+  available: boolean
+  /** Why its server did not answer, or the names Wanaku skipped. */
+  status: string | null
+  /** Amaru made it from an MCP server, whose id is its name. */
+  managed: boolean
+}
+
+export type WanakuForwardSpec = Pick<WanakuForward, 'name' | 'address' | 'namespace'>
+
+export interface WanakuInventory {
+  /** The namespace the agents use; they see nothing of the others. */
+  namespace: string
+  namespaces: string[]
+  tools: WanakuEntry[]
+  resources: WanakuEntry[]
+  prompts: WanakuEntry[]
+  forwards: WanakuForward[]
+}
+
 /** What a notification asks of the user (src/notify.rs). */
 export type Severity = 'action_required' | 'error' | 'success' | 'info'
 

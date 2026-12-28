@@ -63,6 +63,7 @@ const SETTINGS: Stale[] = [
   keys.profiles,
   keys.mcpServers,
   keys.mcpCatalog,
+  keys.wanaku,
   configKeys.policy,
   configKeys.secrets,
   keys.tickets,

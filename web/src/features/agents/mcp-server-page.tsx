@@ -188,11 +188,7 @@ function McpServerEditor({ server: s }: { server: McpServer }) {
       <PageHeader
         title={s.name}
         documentTitle={s.name}
-        crumbs={[
-          { label: 'Agents', to: '/agents' },
-          { label: 'MCP servers', to: '/agents/mcp' },
-          { label: s.name },
-        ]}
+        crumbs={[{ label: 'MCP', to: '/mcp' }, { label: s.name }]}
         description={s.description || undefined}
         actions={
           <>
@@ -205,7 +201,7 @@ function McpServerEditor({ server: s }: { server: McpServer }) {
                 remove.mutate(undefined, {
                   onSuccess: () => {
                     toast.success(`Deleted ${s.name}`)
-                    void navigate({ to: '/agents/mcp' })
+                    void navigate({ to: '/mcp' })
                   },
                   onError: (e) => toast.error(`Could not delete ${s.name}`, errorText(e)),
                 })
@@ -279,14 +275,10 @@ function McpServerEditor({ server: s }: { server: McpServer }) {
   )
 }
 
-/** Agents → MCP servers → one server: its fields, test and roles. */
+/** MCP → one server: its fields, test and roles. */
 export function McpServerPage({ id }: { id: string }) {
   const server = useQuery(mcpServerQuery(id))
-  const crumbs = [
-    { label: 'Agents', to: '/agents' },
-    { label: 'MCP servers', to: '/agents/mcp' },
-    { label: id },
-  ]
+  const crumbs = [{ label: 'MCP', to: '/mcp' }, { label: id }]
   if (server.isPending) {
     return (
       <>
@@ -303,7 +295,7 @@ export function McpServerPage({ id }: { id: string }) {
         {missing ? (
           <Card>
             <EmptyState icon={Plug} title={`No MCP server ${id}`}>
-              <Link to="/agents/mcp" className="text-primary hover:underline">
+              <Link to="/mcp" className="text-primary hover:underline">
                 See the MCP servers
               </Link>
             </EmptyState>

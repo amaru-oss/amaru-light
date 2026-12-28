@@ -96,6 +96,7 @@ export const keys = {
   mcpServers: ['mcp-servers'] as const,
   mcpServer: (id: string) => ['mcp-servers', id] as const,
   mcpCatalog: ['mcp-catalog'] as const,
+  wanaku: ['wanaku'] as const,
   worktrees: ['worktrees'] as const,
   worktreeList: ['worktrees', 'list'] as const,
   worktreeSize: (path: string) => ['worktrees', 'size', path] as const,
@@ -590,6 +591,7 @@ function refreshAgents(client: QueryClient) {
     keys.runtimes,
     keys.mcpServers,
     keys.mcpCatalog,
+    keys.wanaku,
   ]) {
     void client.invalidateQueries({ queryKey: key })
   }
