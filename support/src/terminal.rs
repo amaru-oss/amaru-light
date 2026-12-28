@@ -87,10 +87,62 @@ pub struct View {
 #[derive(Debug)]
 struct Progress {
     output: Vec<u8>,
+    /// Whether the front of the output is gone.
+    cut: bool,
     end: Option<(End, String)>,
     started_at: String,
     /// Masked wherever the command shows one.
     secrets: Vec<String>,
+}
+
+impl Progress {
+    fn hide(&self, text: &str) -> String {
+        let secrets = self.secrets.iter();
+        secrets.fold(text.to_owned(), |text, secret| {
+            text.replace(secret, "[key hidden]")
+        })
+    }
+
+    /// The last part of the output, without the secrets and without a part of
+    /// one.
+    fn shown(&self) -> String {
+        let text = clean(&String::from_utf8_lossy(&self.output));
+        // Without its front, it can begin with the rest of a secret.
+        let longest = self.secrets.first().map_or(0, String::len);
+        let mut from = if self.cut { longest } else { 0 };
+        // Behind the secrets that begin before it.
+        while let Some(end) = self.secrets.iter().find_map(|s| end_of(&text, s, from)) {
+            from = end;
+        }
+        let shown = text.get(text.ceil_char_boundary(from)..);
+        let mut shown = shown.unwrap_or_default();
+        if self.end.is_none() {
+            // The rest of a secret can still come.
+            let begun = self.secrets.iter().filter_map(|s| begun(shown, s)).max();
+            shown = &shown[..shown.len() - begun.unwrap_or_default()];
+        }
+        // Longer than before, when the secrets are short.
+        process::tail(&self.hide(shown), MAX_OUTPUT)
+    }
+}
+
+/// The end of the `secret` in `text` that `at` is inside of.
+fn end_of(text: &str, secret: &str, at: usize) -> Option<usize> {
+    let first = text.floor_char_boundary((at + 1).saturating_sub(secret.len()));
+    let last = text.ceil_char_boundary(at + secret.len());
+    let near = text.get(first..last)?;
+    let mut ends = near
+        .match_indices(secret)
+        .map(|(start, _)| first + start)
+        .filter(|start| *start < at)
+        .map(|start| start + secret.len());
+    ends.find(|end| *end > at)
+}
+
+/// How many bytes at the end of `text` are the first part of `secret`.
+fn begun(text: &str, secret: &str) -> Option<usize> {
+    let mut parts = (1..secret.len()).rev();
+    parts.find(|at| secret.get(..*at).is_some_and(|part| text.ends_with(part)))
 }
 
 /// A command that runs, or ran.
@@ -141,6 +193,7 @@ impl Terminal {
             if p.output.len() > MAX_OUTPUT {
                 let cut = p.output.len() - MAX_OUTPUT;
                 p.output.drain(..cut);
+                p.cut = true;
             }
         }
         self.tell(News::Output);
@@ -148,13 +201,9 @@ impl Terminal {
 
     pub fn view(&self) -> View {
         let p = self.progress();
-        let hide = |text: String| {
-            let secrets = p.secrets.iter();
-            secrets.fold(text, |text, secret| text.replace(secret, "[key hidden]"))
-        };
         View {
-            output: hide(clean(&String::from_utf8_lossy(&p.output))),
-            end: p.end.clone().map(|(end, note)| (end, hide(note))),
+            output: p.shown(),
+            end: p.end.clone().map(|(end, note)| (end, p.hide(&note))),
             started_at: p.started_at.clone(),
         }
     }
@@ -223,6 +272,7 @@ fn watch(mut child: Child, then: Option<Then>, tell: Option<Tell>) -> Arc<Termin
         tell,
         progress: Mutex::new(Progress {
             output: Vec::new(),
+            cut: false,
             end: None,
             started_at: crate::now(),
             secrets: Vec::new(),

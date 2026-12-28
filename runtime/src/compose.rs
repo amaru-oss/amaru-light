@@ -191,7 +191,7 @@ async fn serve_until_stopped(
         .await
         .with_context(|| format!("cannot listen on {}", settings.listen))?;
     let address = listener.local_addr()?;
-    tasks.start(serve(listener, api, programs, phase.subscribe()));
+    tasks.start(serve(listener, api, programs.clone(), phase.subscribe()));
     phase.send_replace(Phase::Ok);
     log_start(settings, folder, address, database.schema_version().await?);
     invite(folder, database).await?;
@@ -201,6 +201,8 @@ async fn serve_until_stopped(
     };
     log::write(Level::Info, "stopping", &[("signal", signal.into())]);
     phase.send_replace(Phase::Stopping);
+    // Now, as a slow request can use up the time to finish.
+    programs.halt();
     tasks.drain(DRAIN_LIMIT).await
 }
 
@@ -233,15 +235,14 @@ async fn serve(
     phase: watch::Receiver<Phase>,
 ) -> Result<()> {
     let changes = api.changes.clone();
-    axum::serve(listener, api::router(api))
+    let served = axum::serve(listener, api::router(api))
         .with_graceful_shutdown(stopping(phase))
-        .await
-        .context("the HTTP server failed")?;
+        .await;
     // Those whose caller hung up, before the database closes.
     changes.finish().await;
     // Now nothing starts another one.
     programs.stop().await;
-    Ok(())
+    served.context("the HTTP server failed")
 }
 
 /// The health of a process that starts now.

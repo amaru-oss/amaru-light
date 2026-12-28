@@ -13,16 +13,20 @@ use amaru_support::{
 };
 use anyhow::{Context, Result, anyhow};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     env,
     ffi::OsString,
     process::Stdio,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::{sync::Notify, task::JoinSet};
 
 #[cfg(test)]
 mod tests;
+
+/// How long to wait before an end is stored again that could not be.
+const PAUSE: Duration = Duration::from_secs(1);
 
 /// Finds the value of a secret; `None` when there is none with that name.
 pub type FindSecret =
@@ -34,6 +38,8 @@ pub type Report = Arc<dyn Fn(&str, &str) + Send + Sync>;
 #[derive(Default)]
 struct Running {
     by_id: HashMap<String, Arc<Terminal>>,
+    /// Those that were cancelled before their program was there.
+    cancelled: HashSet<String>,
     /// Each waits for the end of one program, and stores it.
     ends: JoinSet<()>,
     stopping: bool,
@@ -58,15 +64,18 @@ impl Programs {
         }
     }
 
+    /// Ask every program to end, also those that start later.
+    pub fn halt(&self) {
+        let mut running = lock(&self.running);
+        running.stopping = true;
+        running.by_id.values().for_each(|program| program.stop());
+    }
+
     /// End every program, and wait until that is stored. Nothing may start
     /// another one.
     pub async fn stop(&self) {
-        let mut ends = {
-            let mut running = lock(&self.running);
-            running.stopping = true;
-            running.by_id.values().for_each(|program| program.stop());
-            std::mem::take(&mut running.ends)
-        };
+        self.halt();
+        let mut ends = std::mem::take(&mut lock(&self.running).ends);
         while ends.join_next().await.is_some() {}
     }
 
@@ -77,7 +86,9 @@ impl Programs {
             Ok(terminal) => self.follow(id, program, terminal, ended),
             Err(why) => {
                 let why = failed("not_started", format!("{why:#}"));
-                self.end(&id, why, String::new()).await;
+                let programs = self.clone();
+                let end = async move { programs.end(&id, why, String::new()).await };
+                lock(&self.running).ends.spawn(end);
             }
         }
     }
@@ -137,6 +148,9 @@ impl Programs {
         // Forget the tasks that are done.
         while running.ends.try_join_next().is_some() {}
         running.by_id.insert(id.clone(), Arc::clone(&terminal));
+        if running.stopping || running.cancelled.remove(&id) {
+            terminal.stop();
+        }
         let programs = self.clone();
         running.ends.spawn(async move {
             ended.notified().await;
@@ -174,9 +188,14 @@ impl Programs {
             output,
             reason,
         };
-        if let Err(e) = self.records.end(id, outcome).await {
-            // It stays as running until the next start ends it.
+        // Until it is stored, nothing else can run for the same record.
+        while let Err(e) = self.records.end(id, outcome.clone()).await {
             (self.report)("endOperation", &format!("{id}: {e:?}"));
+            if lock(&self.running).stopping {
+                // The next start ends it.
+                return;
+            }
+            tokio::time::sleep(PAUSE).await;
         }
     }
 }
@@ -261,9 +280,13 @@ impl Operations for Programs {
     ) -> Answer<'a, String> {
         Box::pin(async move {
             let answer = self.records.cancel(command, id, answer).await?;
-            if let Some(program) = lock(&self.running).by_id.get(id) {
+            let mut running = lock(&self.running);
+            if let Some(program) = running.by_id.get(id) {
                 program.stop();
+            } else {
+                running.cancelled.insert(id.to_owned());
             }
+            drop(running);
             Ok(answer)
         })
     }
