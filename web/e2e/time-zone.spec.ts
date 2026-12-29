@@ -19,6 +19,18 @@ test('uses the time zone of the browser until one is chosen', async ({ page }) =
   await expect(page.getByText('(UTC)')).toHaveCount(0)
 })
 
+test('names the time zone of the times of a scheduled job', async ({ page }) => {
+  await page.clock.setFixedTime(NOW)
+  await mockApi(page)
+  await page.goto('/#/cron/1')
+  // The next run and the last one, the run in the list and the one shown.
+  for (const label of ['Next run', 'Last run'])
+    await expect(page.locator('dl > div', { hasText: label })).toContainText('GMT+9')
+  await expect(page.getByRole('heading', { name: /^Run of .*GMT\+9$/ })).toBeVisible()
+  for (const run of await page.getByRole('list', { name: 'Runs' }).getByRole('button').all())
+    await expect(run).toContainText('GMT+9')
+})
+
 test('finds a time zone, saves it and shows times in it', async ({ page }) => {
   await page.clock.setFixedTime(NOW)
   await mockApi(page)

@@ -55,6 +55,18 @@ export function stamp(iso: string | null | undefined, zone: string): string {
     : ''
 }
 
+/** A short date and time of an instant with its time zone: "Dec 16, 05:40 PM GMT-3". */
+export function shortStamp(iso: string, zone: string): string {
+  return new Date(iso).toLocaleString(undefined, {
+    timeZone: zone,
+    timeZoneName: 'short',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
 export function size(bytes: number): string {
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   let n = bytes

@@ -90,6 +90,47 @@ fn resets_at(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     sensible(at?, now, within)
 }
 
+/// What a CLI said about a limit, without the part that says when it resets:
+/// `You've hit your 5-hour limit`. For messages that give the reset
+/// themselves, in the time zone of the settings and not in the CLI's.
+pub fn without_reset(message: &str) -> String {
+    // Keeps the byte positions, unlike `to_lowercase`.
+    let lower = message.to_ascii_lowercase();
+    let marks = ["resets", "try again at", "try again in"];
+    let epoch = lower
+        .find("limit reached|")
+        .map(|at| at + "limit reached".len());
+    let first = marks.iter().filter_map(|mark| lower.find(mark)).min();
+    let Some(start) = epoch.or(first) else {
+        return message.to_owned();
+    };
+    // It ends with its sentence, its line or before the next separator. The
+    // period in `1m30.5s` ends nothing.
+    let rest = &message[start..];
+    let end = ["\n", ". ", ".\n", " · ", " ∙ "]
+        .iter()
+        .filter_map(|mark| rest.find(mark))
+        .min()
+        .unwrap_or_else(|| rest.trim_end_matches('.').len());
+    let mut tail = &rest[end..];
+    let mut head = message[..start].trim_end_matches(SEPARATORS);
+    // `Upgrade to Pro or try again at …`, `Please try again in …`.
+    for word in [" or", " please"] {
+        let at = head.len().saturating_sub(word.len());
+        if head.get(at..).is_some_and(|w| w.eq_ignore_ascii_case(word)) {
+            head = head[..at].trim_end_matches(SEPARATORS);
+        }
+    }
+    // The whole sentence went: so does its period.
+    if head.ends_with('.') {
+        tail = tail.strip_prefix('.').unwrap_or(tail);
+    }
+    format!("{head}{tail}").trim().to_owned()
+}
+
+/// What may stand between a message and the time its limit resets.
+const SEPARATORS: [char; 8] = [' ', '·', '∙', '•', '|', ',', ';', '('];
+
 /// `4 days 3 hours 20 minutes`, `1h12m`, `11.054s`: how long until then.
 fn span(text: &str) -> Option<Duration> {
     let mut rest = text;
@@ -354,6 +395,39 @@ mod tests {
         let soon = now.with_timezone(&Utc) + Duration::seconds(91);
         assert_eq!(read(text), Some(soon));
         assert_eq!(read("You've hit your usage limit."), None);
+    }
+
+    #[test]
+    fn leaves_only_the_reset_out_of_what_claude_code_says() {
+        let said = |rest: &str| without_reset(&format!("You've hit your 5-hour limit{rest}"));
+        let hit = "You've hit your 5-hour limit";
+        assert_eq!(said(""), hit);
+        assert_eq!(said(" · resets 8:40pm (UTC)"), hit);
+        assert_eq!(said(" · resets Jan 2, 3pm (America/Sao_Paulo)"), hit);
+        let more = said(" · resets 8pm (UTC) · /upgrade for more");
+        assert_eq!(more, format!("{hit} · /upgrade for more"));
+        let more = said(" · resets 8pm (UTC)\n/upgrade for more");
+        assert_eq!(more, format!("{hit}\n/upgrade for more"));
+        // Older versions.
+        let old = without_reset("5-hour limit reached ∙ resets 20:15");
+        assert_eq!(old, "5-hour limit reached");
+        let old = without_reset("Claude AI usage limit reached|1749924000");
+        assert_eq!(old, "Claude AI usage limit reached");
+    }
+
+    #[test]
+    fn leaves_only_the_reset_out_of_what_codex_says() {
+        let said = |rest: &str| without_reset(&format!("You\u{2019}ve hit your limit. {rest}"));
+        let hit = "You\u{2019}ve hit your limit.";
+        assert_eq!(said("Try again at Dec 20th, 2026 9:05 AM."), hit);
+        assert_eq!(
+            said("Upgrade to Pro or try again at 3:45 PM."),
+            format!("{hit} Upgrade to Pro.")
+        );
+        assert_eq!(
+            said("Please try again in 1m30.5s. Visit x"),
+            format!("{hit} Visit x")
+        );
     }
 
     #[test]
