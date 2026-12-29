@@ -93,11 +93,13 @@ if (bad.length) {
 CHECK
             npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/'
 
-# 2. Build the page and take the screenshots, without network access.
+# 2. Build the page and take the screenshots, without network access. SCREENS
+#    is passed only when it names screens: the spec of an older commit takes
+#    an empty one for no screen at all.
 status=0
 # shellcheck disable=SC2086
 "$RUNTIME" run --rm --name "$name" $limits --network=none -v "$volume:/work" -w /work \
-    -e SCREENS="${SCREENS:-}" "$image" \
+    ${SCREENS:+-e "SCREENS=$SCREENS"} "$image" \
     sh -c 'npx vite build --logLevel warn && npx playwright test' || status=$?
 
 # 3. Copy out the screenshots: regular files with the names the spec
@@ -118,6 +120,9 @@ fi
         if [ -n "$OWNER" ]; then chown -R "$OWNER" /out; fi'
 
 [ "$status" -eq 0 ] || fail "the screenshots failed; the ones taken are in $out, but cannot be attached"
+# Playwright also passes when no test takes a screenshot.
+set -- "$out"/*.png
+[ -f "$1" ] || fail 'no screenshot was written'
 # The commit the screenshots show; attach-screenshots checks it.
 printf '%s\n' "$commit" >"$out/COMMIT"
 printf 'screenshots: %s, of %s\n' "$out" "$commit"

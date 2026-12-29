@@ -274,9 +274,9 @@ const VARIANTS = [
   { name: 'mobile', theme: 'light', viewport: { width: 390, height: 844 } },
 ]
 
-/** `SCREENS=tickets,ticket` limits the run to those screens. */
-const only = process.env.SCREENS?.split(',').filter(Boolean)
-const unknown = only?.filter((name) => !SCREENS.some((s) => s.name === name)) ?? []
+/** `SCREENS=tickets,ticket` limits the run to those screens; unset or empty means all. */
+const only = (process.env.SCREENS ?? '').split(',').filter(Boolean)
+const unknown = only.filter((name) => !SCREENS.some((s) => s.name === name))
 if (unknown.length) {
   throw new Error(`Unknown screens: ${unknown.join(', ')}; the screens are in SCREENS.`)
 }
@@ -381,7 +381,7 @@ async function openConditionEdge(page: Page) {
   await page.getByRole('textbox', { name: 'CEL expression' }).waitFor()
 }
 
-for (const screen of SCREENS.filter((s) => !only || only.includes(s.name))) {
+for (const screen of SCREENS.filter((s) => !only.length || only.includes(s.name))) {
   for (const variant of VARIANTS) {
     test(`${screen.name}-${variant.name}`, async ({ page }) => {
       await page.setViewportSize(variant.viewport)
