@@ -878,7 +878,7 @@ impl Job<'_> {
 
     /// The prompt that asks to fix `failure`. A fresh session, as after an
     /// escalation, also gets the issue and the branch so far, and the handover.
-    async fn fix_prompt(&self, failure: &checks::Failure) -> Result<String> {
+    async fn fix_prompt(&mut self, failure: &checks::Failure) -> Result<String> {
         let handover = self.escalation_handover()?;
         let vars = [
             ("check", failure.command.as_str()),

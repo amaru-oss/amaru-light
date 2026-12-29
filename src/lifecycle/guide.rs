@@ -210,7 +210,7 @@ impl Job<'_> {
     /// The prompt of a guidance turn. The first turn of the fresh session of
     /// an escalation (#31) also gets the issue, the branch so far and the
     /// handover note.
-    async fn guidance_prompt(&self, guidance: &[Guidance], notes: &str) -> Result<String> {
+    async fn guidance_prompt(&mut self, guidance: &[Guidance], notes: &str) -> Result<String> {
         let mut vars = self.issue_vars();
         vars.push(("guidance".into(), directions(guidance)));
         vars.push(("situation".into(), self.situation(guidance)));

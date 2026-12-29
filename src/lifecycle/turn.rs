@@ -8,6 +8,7 @@ use crate::{
     login,
     process::Exit,
     process::tail,
+    settings::GuardInput,
     ticket::Goal,
 };
 use anyhow::Result;
@@ -409,7 +410,7 @@ impl Job<'_> {
     /// `prompt` for a turn in the ticket's session, as it is when there is
     /// one. A fresh session, as after an escalation (#31), also gets the issue
     /// and the branch so far.
-    pub(super) async fn with_context(&self, prompt: String) -> Result<String> {
+    pub(super) async fn with_context(&mut self, prompt: String) -> Result<String> {
         if self.ticket.session_id.is_some() {
             return Ok(prompt);
         }
@@ -418,18 +419,32 @@ impl Job<'_> {
 
     /// [`Self::with_context`] with the handover note of an escalation, for a
     /// turn whose template has no place of its own for it.
-    pub(super) async fn fresh_prompt(&self, prompt: String) -> Result<String> {
+    pub(super) async fn fresh_prompt(&mut self, prompt: String) -> Result<String> {
         let handover = self.escalation_handover()?;
         self.with_context(prompt + &handover).await
     }
 
     /// The prompt that rebuilds context when a session cannot be resumed.
-    pub(super) async fn context_pack(&self, prompt: &str) -> Result<String> {
+    /// The commit subjects may be someone else's (a contributor's commits taken
+    /// in), so they are shown only when the prompt guard passes them.
+    pub(super) async fn context_pack(&mut self, prompt: &str) -> Result<String> {
         let (log, stat) = self
             .svc
             .workspace
             .summary(&self.worktree()?, &self.base_ref()?)
             .await?;
+        let shown = log.trim().is_empty()
+            || Box::pin(self.passes_optional(
+                GuardInput::Review,
+                "the commit subjects of the branch",
+                &log,
+            ))
+            .await?;
+        let log = if shown {
+            log
+        } else {
+            "(commit messages withheld by the prompt guard)".to_owned()
+        };
         let mut vars = self.issue_vars();
         vars.extend([("log".to_owned(), log), ("stat".to_owned(), stat)]);
         Ok(format!(

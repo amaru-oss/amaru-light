@@ -4433,6 +4433,25 @@ async fn a_later_fresh_step_is_not_told_of_the_handover() {
 }
 
 #[tokio::test]
+async fn the_agent_a_step_named_is_not_taken_for_a_lower_levels() {
+    // A lite ticket: the work step follows the level (claude), then a step
+    // names `other`, which then owns the session, and the checks never pass.
+    let fake = Fake::with_project("false", ESCALATE).await;
+    let flow = chain(vec![
+        agent("work", &json!({})),
+        agent("polish", &json!({"agent": "other"})),
+        system("run_checks"),
+    ]);
+    let ticket = run_flow(&fake, &flow).await;
+    let ticket = fake.drive(ticket).await;
+    // `other` is no lower level's agent: claude gets no fresh session at lite,
+    // and balanced, whose agent is `other` that just ran, is skipped.
+    assert_eq!(escalated(&fake, &ticket), 0, "{:?}", fake.turns());
+    // The ticket goes on to the second opinion, as at the ceiling.
+    assert!(review_prompts(&fake, "You are a second engineer") >= 1);
+}
+
+#[tokio::test]
 async fn an_agent_step_that_names_its_agent_never_escalates() {
     let (fake, ticket) = insisted_agent_step(&json!({"agent": "claude"})).await;
     assert_eq!(escalated(&fake, &ticket), 0);

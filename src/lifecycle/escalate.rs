@@ -8,7 +8,8 @@
 //! just struggled, and does not escalate when no level in reach has another:
 //! the same agent again would only repeat the attempt. When the review raised
 //! the level while the session kept a lower level's agent, the level's own
-//! agent first gets a fresh session at that level.
+//! agent first gets a fresh session at that level. An agent a workflow step
+//! named is never taken for a lower level's: the ticket climbs past it.
 //!
 //! The stronger agent starts from the branch as it is and a
 //! handover note of what was tried, kept in `.amaru/handover.md` (out of the
@@ -161,9 +162,10 @@ impl Job<'_> {
     /// apply: it is off, the ticket is terminal, a person chose its agent, the
     /// level was already left once, or no level in reach has another agent.
     ///
-    /// `to` is `from` itself when the agent that struggled is not the level's
-    /// own: the review raised the level and the session kept a lower level's
-    /// agent, so the level's agent gets its turn before the climb.
+    /// `to` is `from` itself when the agent that struggled is a lower level's
+    /// and not the level's own: the review raised the level and the session
+    /// kept the weaker agent, so the level's agent gets its turn before the
+    /// climb.
     fn escalation_target(&self) -> Result<Option<(Level, Level)>> {
         if !self.project.effort.escalate || self.ticket.state.is_terminal() {
             return Ok(None);
@@ -181,7 +183,7 @@ impl Job<'_> {
         }
         let from = self.ticket.effort_level(self.project);
         let ran = self.phase_agent(Phase::Implement)?;
-        if self.svc.level_agent(self.project, from)? != ran {
+        if self.ran_below(from, &ran)? {
             return Ok(Some((from, from)));
         }
         // At most once per level, so a hopeless ticket does not run every model.
@@ -194,6 +196,34 @@ impl Job<'_> {
             return Ok(None);
         }
         Ok(self.climb(from, &ran)?.map(|to| (from, to)))
+    }
+
+    /// Whether `ran` is the implement agent of a level below `from` and not
+    /// that of `from`: the review raised the level while the session stayed
+    /// with a weaker agent. An agent a workflow step named is not taken for a
+    /// weaker one: the ticket climbs past it instead.
+    fn ran_below(&self, from: Level, ran: &str) -> Result<bool> {
+        if self.svc.level_agent(self.project, from)? == ran || self.stayed_at(from)? {
+            return Ok(false);
+        }
+        for lower in [Level::Lite, Level::Balanced] {
+            if lower < from && self.svc.level_agent(self.project, lower)? == ran {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the ticket already had a fresh session at `from` without
+    /// leaving it: once per level, as for a climb, so a workflow that loops
+    /// back to a step naming a lower level's agent does not start one on every
+    /// pass. Read from the events only here, when a level struggles.
+    fn stayed_at(&self, from: Level) -> Result<bool> {
+        let level = serde_json::to_value(from)?;
+        let events = self.svc.store.events(self.ticket.id, 0)?;
+        Ok(events.iter().any(|e| {
+            e.kind == "EFFORT_ESCALATED" && e.payload["from"] == level && e.payload["to"] == level
+        }))
     }
 
     /// The first level above `from`, within the ceiling, whose agent is not
