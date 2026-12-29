@@ -25,11 +25,19 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener, sync::watch, time::sleep};
+use tokio::{
+    net::TcpListener,
+    sync::watch,
+    time::{sleep, timeout},
+};
 
 /// How long running requests and tasks may take to finish after a stop
 /// signal: less than the 10 seconds that `podman stop` waits before it kills.
 const DRAIN_LIMIT: Duration = Duration::from_secs(8);
+
+/// How long the database may take to close, after [`DRAIN_LIMIT`]: both together
+/// stay below those 10 seconds.
+const CLOSE_LIMIT: Duration = Duration::from_secs(1);
 
 /// How often to look for work that ran out of time.
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
@@ -52,10 +60,19 @@ pub async fn run(settings: &Settings) -> Result<()> {
         }
     };
     let result = serve_until_stopped(settings, &folder, &database, secrets, signals).await;
-    database.close().await;
+    close(&database).await;
     result?;
     log::write(Level::Info, "stopped", &[]);
     Ok(())
+}
+
+/// Close the database. One that does not answer is left as it is: it undoes a
+/// transaction that was not committed. A single statement that waits for a lock
+/// can still take effect later, as after a kill.
+async fn close(database: &Database) {
+    if timeout(CLOSE_LIMIT, database.close()).await.is_err() {
+        log::write(Level::Error, "database_not_closed", &[]);
+    }
 }
 
 /// Open what the store has, also the secrets: a missing key ends the start. Then
