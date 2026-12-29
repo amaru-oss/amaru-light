@@ -4,7 +4,7 @@ use crate::{
     app::{ParsedRef, RefHint, parse_reference},
     db::AgentScope,
     forge::Issue,
-    lifecycle::{BLOCKED_LABEL, ReviewEnd, Services, effort_assessed, unblock},
+    lifecycle::{BLOCKED_LABEL, ReviewEnd, Services, effort_assessed, start_run, unblock},
     settings::{Level, ProjectSettings, is_branch_name},
     ticket::{AdoptMode, Effort, EffortSource, Goal, Kind, Origin, State, Ticket},
 };
@@ -120,6 +120,9 @@ pub struct ClaimOpts<'a> {
     pub effort: Option<Level>,
     /// Whether the ticket plans before implementing (used from #29).
     pub plan: Option<bool>,
+    /// The workflow to run and its published version, instead of the one the
+    /// project assigns.
+    pub workflow: Option<(&'a str, i64)>,
 }
 
 /// Queue an issue or adopt a PR. Accepts `owner/name#42`, a GitHub issue
@@ -294,7 +297,7 @@ async fn claim_new(svc: &Services, r: &Ref<'_>, opts: &ClaimOpts<'_>) -> Result<
             return wake_on_queued(svc, pr_result);
         }
     }
-    let result = match try_issue(svc, r.project, r.number, opts, agent).await {
+    let result = match try_issue(svc, r.project, r.number, opts, agent).await? {
         IssueResult::Claimed(c) => Ok(*c),
         IssueResult::Closed => bail!("{} is closed", r.project.issue_name(r.number)),
         IssueResult::NotFound(_) if r.hint != RefHint::PullRequest => {
@@ -434,16 +437,15 @@ async fn try_issue(
     number: u64,
     opts: &ClaimOpts<'_>,
     agent: Option<&str>,
-) -> IssueResult {
+) -> Result<IssueResult> {
     let repo = &project.repo;
-    match svc.source.issue(repo, number).await {
+    Ok(match svc.source.issue(repo, number).await {
         Ok(issue) if !issue.open => IssueResult::Closed,
-        Ok(issue) => match enqueue(svc, project, &issue, opts, agent) {
-            Ok(c) => IssueResult::Claimed(Box::new(c)),
-            Err(e) => IssueResult::NotFound(e),
-        },
+        // An issue that is there but cannot be queued is not looked up as a
+        // pull request: that would hide why.
+        Ok(issue) => IssueResult::Claimed(Box::new(enqueue(svc, project, &issue, opts, agent)?)),
         Err(e) => IssueResult::NotFound(e),
-    }
+    })
 }
 
 fn is_not_found(result: &Result<Claimed>) -> bool {
@@ -630,11 +632,12 @@ fn enqueue(
 }
 
 /// Add the ticket that `claim` inserts together with the agent, effort and plan
-/// chosen for it, in one transaction: the scheduler may start a queued ticket
-/// as soon as it can read it, so it must never read one without them. `None`
-/// when `claim` finds that the item has a ticket already. The ticket is boxed
-/// at once, so the claim paths that build a `Claimed` keep their stack frames
-/// under the `large_stack_frames` threshold.
+/// chosen for it, and the run of the chosen workflow, in one transaction: the
+/// scheduler may start a queued ticket as soon as it can read it, so it must
+/// never read one without them. No ticket is added when the workflow cannot
+/// start. `None` when `claim` finds that the item has a ticket already. The
+/// ticket is boxed at once, so the claim paths that build a `Claimed` keep their
+/// stack frames under the `large_stack_frames` threshold.
 fn claim_with_choices(
     svc: &Services,
     opts: &ClaimOpts<'_>,
@@ -652,6 +655,9 @@ fn claim_with_choices(
             svc.store.event(ticket.id, "AGENT_CHOSEN", &details)?;
         }
         set_user_effort(svc, &mut ticket, "claim", opts.effort, opts.plan)?;
+        if let Some((workflow, version)) = opts.workflow {
+            start_run(svc, ticket.id, workflow, version)?;
+        }
         Ok(Some(ticket))
     })
 }
@@ -1299,6 +1305,7 @@ mod tests {
             adopt_mode,
             effort: None,
             plan: None,
+            workflow: None,
         }
     }
 
@@ -1350,6 +1357,7 @@ mod tests {
                 adopt_mode: None,
                 effort: None,
                 plan: None,
+                workflow: None,
             },
         )
         .await

@@ -304,6 +304,52 @@ async fn a_copy_of_review_names_a_reviewer_and_takes_no_issue() {
     let on_issue = r#"{"issue":"me/app#1","workflow":"review-flow"}"#;
     let (status, body) = call(&app, post("/api/runs", on_issue)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    let (_, tickets) = call(&app, get("/api/tickets")).await;
+    let why = body["error"].as_str().unwrap();
+    assert!(why.contains("this workflow reviews pull requests"), "{why}");
+    assert_no_tickets(&app).await;
+}
+
+async fn assert_no_tickets(app: &Router) {
+    let (_, tickets) = call(app, get("/api/tickets")).await;
     assert_eq!(tickets.as_array().map(Vec::len), Some(0), "{tickets}");
+}
+
+#[tokio::test]
+async fn claims_no_issue_for_a_workflow_without_a_published_version() {
+    let (_fake, app) = with_draft().await;
+    let body = r#"{"issue":"me/app#5","workflow":"review-flow"}"#;
+    let (status, body) = call(&app, post("/api/runs", body)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_no_tickets(&app).await;
+}
+
+/// The scheduler polls as soon as the claim first wrote to the store, and the
+/// ticket runs until it settles, before the request goes on: it still runs the
+/// chosen workflow, and no other.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chosen_workflow_runs_when_the_scheduler_starts_the_ticket_at_once() {
+    let (fake, app) = with_draft().await;
+    let (status, body) = call(&app, post(PUBLISH, "")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let scheduler = Arc::new(crate::scheduler::Scheduler::new(
+        Arc::clone(&fake.svc),
+        crate::scheduler::Intake::Manual,
+    ));
+    let runtime = tokio::runtime::Handle::current();
+    fake.svc.store.after_next_write(move || {
+        tokio::task::block_in_place(|| {
+            runtime.block_on(crate::scheduler::tests::settle(&scheduler));
+        });
+    });
+    let body = r#"{"issue":"me/app#5","workflow":"review-flow"}"#;
+    let (status, run) = call(&app, post("/api/runs", body)).await;
+    let (_, list) = call(&app, get("/api/runs?repo=me/app")).await;
+    assert_eq!(status, StatusCode::CREATED, "{run}\n{list}");
+    assert_eq!(run["workflow_id"], "review-flow", "{run}");
+    assert_eq!(list["total"], 1, "{list}");
+    assert_eq!(list["runs"][0]["id"], run["id"], "{list}");
+    let ticket = fake.svc.store.get(run["ticket_id"].as_i64().unwrap());
+    let ticket = ticket.unwrap().unwrap();
+    let state = crate::ticket::State::AwaitingReview;
+    assert_eq!(ticket.state, state, "{:?}", ticket.reason);
 }

@@ -351,4 +351,4 @@ pub use rest::{Errors, Resting};
 pub(crate) use slots::{Place, Slots};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
