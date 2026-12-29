@@ -19,6 +19,7 @@ import type { Read } from '@/lib/notifications'
 import type {
   Account,
   Claimed,
+  BuildFreed,
   Cleaned,
   CronJob,
   CronJobSpec,
@@ -816,6 +817,16 @@ export function useClean() {
   const client = useQueryClient()
   return useMutation({
     mutationFn: (blocked: boolean) => api.post<Cleaned>('/api/worktrees/clean', { blocked }),
+    onSettled: () => client.invalidateQueries({ queryKey: keys.worktrees }),
+  })
+}
+
+/** Free the build output of the worktrees kept for review or blocked. */
+export function useFreeBuild() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.post<BuildFreed>('/api/worktrees/clean', { build: true }),
+    // The sizes are under `keys.worktrees` too: they are measured again.
     onSettled: () => client.invalidateQueries({ queryKey: keys.worktrees }),
   })
 }

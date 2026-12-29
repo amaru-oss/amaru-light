@@ -867,6 +867,54 @@ async fn lists_and_cleans_worktrees() {
 }
 
 #[tokio::test]
+async fn a_dry_run_clean_deletes_nothing() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let mut ticket = fake.drive(fake.claim(1).await).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    ticket.state = crate::ticket::State::Cancelled;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let dry = r#"{"dry_run":true}"#;
+    let (status, body) = call(&app, post("/api/worktrees/clean", dry)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted"].as_array().unwrap().len(), 1);
+    assert_eq!(body["dry_run"], true);
+    assert!(worktree.exists());
+}
+
+#[tokio::test]
+async fn frees_the_build_output_of_reviewed_worktrees() {
+    let extra = "workspace:\n  clean: {run: \"rm -rf target\"}\n";
+    let fake = Fake::with_project("", extra).await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, crate::ticket::State::AwaitingReview);
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::create_dir_all(worktree.join("target")).unwrap();
+    std::fs::write(worktree.join("target/big"), vec![0u8; 8192]).unwrap();
+    let (_, body) = call(&app, get("/api/worktrees")).await;
+    assert_eq!(body["worktrees"][0]["build"]["cleanable"], true);
+    assert_eq!(body["worktrees"][0]["build"]["cleaned_at"], Value::Null);
+
+    let dry = r#"{"build":true,"dry_run":true}"#;
+    let (status, body) = call(&app, post("/api/worktrees/clean", dry)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["freed"].as_array().unwrap().len(), 1);
+    assert!(worktree.join("target/big").exists());
+
+    // `clean.after` is an hour, but a request does not wait for it.
+    let (status, body) = call(&app, post("/api/worktrees/clean", r#"{"build":true}"#)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["freed"][0]["ticket"], ticket.id);
+    assert_eq!(body["failed"].as_array().unwrap().len(), 0);
+    assert!(body["freed_bytes"].as_u64().unwrap() >= 8192);
+    assert!(worktree.exists() && !worktree.join("target").exists());
+    let (_, body) = call(&app, get("/api/worktrees")).await;
+    assert_eq!(body["worktrees"][0]["build"]["cleanable"], false);
+    assert!(body["worktrees"][0]["build"]["cleaned_at"].is_string());
+}
+
+#[tokio::test]
 async fn lists_what_the_agent_has_not_had_yet() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);
@@ -1950,4 +1998,46 @@ async fn shows_a_usage_limit_and_what_waits_for_it_until_it_is_cleared() {
     assert_eq!((status, left), (StatusCode::OK, json!([])));
     let (_, ticket) = call(&app, get(&format!("/api/tickets/{id}"))).await;
     assert_eq!(ticket["waits_for_limit"], json!(null));
+}
+
+/// Wait up to five seconds for `done`.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..100 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(done(), "{what} did not happen");
+}
+
+/// Closing the Disk page during a clean drops its request, not the pass:
+/// the ticket stays claimed until the command is done, and the build output
+/// is freed and recorded. Fails if the pass runs inside the request.
+#[tokio::test]
+async fn a_dropped_request_does_not_stop_freeing_build_output() {
+    let extra = "workspace:\n  clean: {run: \"sleep 1; rm -rf target\"}\n";
+    let fake = Fake::with_project("", extra).await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::create_dir_all(worktree.join("target")).unwrap();
+    let claimed = || crate::scheduler::lock(&fake.svc.cleaning).contains(&ticket.id);
+
+    let request =
+        tokio::spawn(
+            async move { call(&app, post("/api/worktrees/clean", r#"{"build":true}"#)).await },
+        );
+    until("the claim", claimed).await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    assert!(claimed(), "the claim went with the request");
+
+    until("the clean", || !worktree.join("target").exists()).await;
+    until("the release", || !claimed()).await;
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let cleaned = events
+        .iter()
+        .filter(|e| e.kind == crate::cleanup::BUILD_CLEANED);
+    assert_eq!(cleaned.count(), 1);
 }

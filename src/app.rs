@@ -51,11 +51,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
     let (file, store) = open(config)?;
     let web = file.daemon.github_url();
     let github = github(&file, &web);
-    let clients = Clients {
-        github: Arc::clone(&github),
-        http: Arc::new(Curl),
-    };
-    let make_source: MakeSource = Box::new(move |settings| Arc::new(trackers(settings, &clients)));
+    let make_source = make_source(&github);
     let svc = Services {
         store: Arc::new(store),
         workspace: Workspace::new(&file.state_dir()).with_url_base(&format!("{web}/")),
@@ -71,6 +67,7 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
         retries: Arc::default(),
         errors: Arc::default(),
         limit_stops: Arc::default(),
+        cleaning: Arc::default(),
         wake: Arc::default(),
         wake_ids: Arc::default(),
         slots: Arc::default(),
@@ -84,6 +81,15 @@ pub fn live(config: Option<&Path>) -> Result<Arc<Live>> {
 fn github(file: &Settings, web: &str) -> Arc<GitHub> {
     crate::process::share_github_host(&file.daemon.github_host);
     Arc::new(GitHub::new(file.daemon.gh.clone()).with_web(web.to_owned()))
+}
+
+/// Builds the ticket trackers again each time the settings change.
+fn make_source(github: &Arc<GitHub>) -> MakeSource {
+    let clients = Clients {
+        github: Arc::clone(github),
+        http: Arc::new(Curl),
+    };
+    Box::new(move |settings| Arc::new(trackers(settings, &clients)))
 }
 
 /// A daemon that already has projects needs no first setup.

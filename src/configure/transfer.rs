@@ -521,10 +521,8 @@ fn apply_project(store: &Store, project: &ProjectSettings, out: &mut Applied) ->
     {
         return warn_of_choice(store, stored, out);
     }
-    let project = super::adopt::without_unused_reviewer(store, project)?;
-    let project = over_stored(store, &project, stored.as_ref())?;
     let what = format!("project {}", project.repo);
-    let after = store.save_project(&project).with_context(|| what.clone())?;
+    let after = save_over(store, project, stored.as_ref()).with_context(|| what.clone())?;
     // As on the page: the agent chosen for the project wins over `agent`, so
     // keeping it would make the change do nothing.
     if stored.as_ref().is_some_and(|s| s.agent != after.agent) {
@@ -532,6 +530,17 @@ fn apply_project(store: &Store, project: &ProjectSettings, out: &mut Applied) ->
     }
     out.note(&what, stored.as_ref(), Some(&after))?;
     warn_of_choice(store, &after, out)
+}
+
+/// Save `project`, with what the document leaves out taken from `stored`.
+fn save_over(
+    store: &Store,
+    project: &ProjectSettings,
+    stored: Option<&ProjectSettings>,
+) -> Result<ProjectSettings> {
+    let project = super::adopt::without_unused_reviewer(store, project)?;
+    let project = over_stored(store, &project, stored)?;
+    store.save_project(&project)
 }
 
 /// Say so when new tickets of `project` get another agent than the document

@@ -3364,3 +3364,88 @@ async fn removing_a_blocked_worktree_publishes_a_notice() {
         "no worktrees notice after the removal: {notices:?}"
     );
 }
+
+#[tokio::test]
+async fn dispatch_skips_tickets_being_cleaned() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    let ticket = claim_in(&fake, 1, State::AddressingReview).await;
+    lock(&fake.svc.cleaning).insert(ticket.id);
+    scheduler.dispatch().unwrap();
+    assert!(!scheduler.is_running(ticket.id));
+    lock(&fake.svc.cleaning).remove(&ticket.id);
+    scheduler.dispatch().unwrap();
+    assert!(scheduler.is_running(ticket.id));
+    eventually(|| lock(&scheduler.running).is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_tick_frees_the_build_output_of_reviewed_worktrees() {
+    let extra = "workspace:\n  clean: {run: \"rm -rf target\", after: 0s}\n";
+    let fake = Fake::with_project("", extra).await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::create_dir_all(worktree.join("target")).unwrap();
+    std::fs::write(worktree.join("target/big"), vec![0u8; 4096]).unwrap();
+    std::fs::write(worktree.join("notes.txt"), "uncommitted").unwrap();
+    scheduler.tick().await.unwrap();
+    eventually(|| !worktree.join("target").exists()).await;
+    assert!(!worktree.join("target").exists());
+    assert!(worktree.join("notes.txt").exists());
+    eventually(|| !scheduler.freeing.load(Ordering::SeqCst)).await;
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == crate::cleanup::BUILD_CLEANED)
+    );
+}
+
+/// A tick, and the pass freeing build output that it spawns.
+async fn tick_and_free(scheduler: &Arc<Scheduler>) {
+    scheduler.tick().await.unwrap();
+    eventually(|| !scheduler.freeing.load(Ordering::SeqCst)).await;
+}
+
+/// A clean command that fails is not run again at every poll: the daemon
+/// waits for the ticket to move, while a person's request tries at once.
+/// Fails if each tick runs it again.
+#[tokio::test]
+async fn a_failing_clean_command_does_not_run_at_every_poll() {
+    let extra = "workspace:\n  clean: {run: \"echo run >> runs.log; exit 3\", after: 0s}\n";
+    let fake = Fake::with_project("", extra).await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    let ticket = fake.drive(fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let worktree = ticket.worktree.clone().unwrap();
+    let runs = || {
+        let log = std::fs::read_to_string(worktree.join("runs.log")).unwrap_or_default();
+        log.lines().count()
+    };
+    let failures = || events_of(&fake, ticket.id, crate::cleanup::BUILD_CLEAN_FAILED).len();
+    for _ in 0..4 {
+        tick_and_free(&scheduler).await;
+    }
+    assert_eq!((runs(), failures()), (1, 1));
+
+    // Something happens on the ticket: the daemon tries again, once.
+    let payload = serde_json::json!({ "text": "rebuild" });
+    fake.svc
+        .store
+        .event(ticket.id, "GUIDANCE", &payload)
+        .unwrap();
+    for _ in 0..3 {
+        tick_and_free(&scheduler).await;
+    }
+    assert_eq!((runs(), failures()), (2, 2));
+
+    // A person asks: it runs now.
+    let asked = crate::cleanup::Free {
+        idle: crate::cleanup::Idle::Ignore,
+        ..Default::default()
+    };
+    crate::cleanup::free_build(&fake.svc, &asked).await.unwrap();
+    assert_eq!(runs(), 3);
+}

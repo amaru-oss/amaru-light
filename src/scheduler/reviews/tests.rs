@@ -915,3 +915,72 @@ async fn a_signed_out_reviewer_stops_reviews_and_no_other_work() {
     let numbers: Vec<u64> = tickets.iter().map(|t| t.number).collect();
     assert_eq!(numbers, [1]);
 }
+
+/// A project that reviews pull requests over two rounds and frees build
+/// output with a script of the checkout, at once.
+async fn reviewing_and_cleaning() -> (Fake, Arc<Scheduler>) {
+    let project = "pr_review: {enabled: true, max_rounds: 2}\n\
+                   workspace:\n  clean: {run: \"sh clean.sh\", after: 0s}\n";
+    let fake = Fake::with_project("", project).await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    settle(&scheduler).await;
+    (fake, scheduler)
+}
+
+/// Until the scheduler's own pass freeing build output, spawned by a tick,
+/// has ended.
+async fn freed(scheduler: &Scheduler) {
+    for _ in 0..200 {
+        if !scheduler.freeing.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let ended = !scheduler.freeing.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(ended, "the pass freeing build output did not end");
+}
+
+/// A review resting after its first round, whose pull request brings a
+/// `clean.sh` that touches the returned trace file: the worktree is that
+/// checkout.
+async fn a_review_with_a_clean_script(
+    fake: &Fake,
+    scheduler: &Arc<Scheduler>,
+) -> std::path::PathBuf {
+    let trace = fake.dir.path().join("clean-ran");
+    let script = format!("touch '{}'\n", trace.display());
+    fake.push_pull(300, "clean.sh", script).await;
+    settle(scheduler).await;
+    let ticket = latest(fake);
+    assert_eq!(
+        (ticket.goal(), ticket.state),
+        (Goal::Review, State::AwaitingReview)
+    );
+    let worktree = ticket.worktree.unwrap();
+    assert!(worktree.join("clean.sh").exists(), "{}", worktree.display());
+    trace
+}
+
+/// The worktree of a review is the contributor's commit: neither the
+/// daemon's pass nor a person's request runs the clean command there, and
+/// the Disk page does not offer it. Fails if `clean.sh`, which the pull
+/// request brings, runs.
+#[tokio::test]
+async fn never_runs_the_clean_command_in_a_reviewed_pull_request() {
+    let (fake, scheduler) = reviewing_and_cleaning().await;
+    let trace = a_review_with_a_clean_script(&fake, &scheduler).await;
+    settle(&scheduler).await;
+    freed(&scheduler).await;
+    let asked = crate::cleanup::Free {
+        idle: crate::cleanup::Idle::Ignore,
+        ..Default::default()
+    };
+    let done = crate::cleanup::free_build(&fake.svc, &asked).await.unwrap();
+    assert!(done.is_empty(), "{done:?}");
+    assert!(!trace.exists(), "the pull request's clean.sh ran");
+    let shown = crate::cleanup::survey(&fake.svc).await.unwrap();
+    let offered = shown
+        .iter()
+        .any(|w| w.build.as_ref().is_some_and(|b| b.cleanable));
+    assert!(!offered, "{shown:?}");
+}

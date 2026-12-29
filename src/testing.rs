@@ -1448,6 +1448,12 @@ fn write_guard(path: &Path) {
     std::fs::set_permissions(path, mode).unwrap();
 }
 
+/// Worktrees of the repositories in `remotes` under `root`.
+fn workspace(root: &Path, settings: &Settings) -> Workspace {
+    let url_base = format!("file://{}/remotes/", root.display());
+    Workspace::new(&settings.state_dir()).with_url_base(&url_base)
+}
+
 impl Fake {
     pub async fn new(check: &str) -> Self {
         Self::with_project(check, "").await
@@ -1519,10 +1525,9 @@ impl Fake {
         let (store, settings) = adopted(&write_settings(dir.path(), check, extra, &guard));
         let forge = Arc::new(FakeForge::default());
         forge.state().remotes = Some(dir.path().join("remotes"));
-        let url_base = format!("file://{}/remotes/", dir.path().display());
         let svc = Arc::new(Services {
             store: Arc::new(store),
-            workspace: Workspace::new(&settings.state_dir()).with_url_base(&url_base),
+            workspace: workspace(dir.path(), &settings),
             settings: Arc::new(settings),
             source: forge.clone(),
             pulls: forge.clone(),
@@ -1535,6 +1540,7 @@ impl Fake {
             retries: Arc::default(),
             errors: Arc::default(),
             limit_stops: Arc::default(),
+            cleaning: Arc::default(),
             wake: Arc::default(),
             wake_ids: Arc::default(),
             slots: Arc::default(),
