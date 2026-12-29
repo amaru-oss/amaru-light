@@ -2,9 +2,6 @@
 # the issue that builds them. A test compares this list, and what is served,
 # with the contract.
 
-# R1, setup and diagnostics: #528
-getRuntimeInfo getSetup completeSetup
-
 # R1, what a project can reach: #525
 checkProjectAccess
 

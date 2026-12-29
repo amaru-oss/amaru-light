@@ -2,7 +2,7 @@
 
 use super::{
     Api, accounts, auth, diagnostics, drivers, profiles, progress, projects, resources, roles,
-    secrets, workflows,
+    secrets, setup, workflows,
 };
 use crate::domain::Phase;
 use amaru_contracts::types::{RuntimeHealth, RuntimeHealthStatus};
@@ -48,11 +48,7 @@ const fn open(id: &'static str, path: &'static str, handler: MethodRouter<Arc<Ap
 
 pub fn all() -> Vec<Operation> {
     let mut all = access();
-    all.push(signed_in(
-        "getDiagnostics",
-        "/diagnostics",
-        get(diagnostics::get),
-    ));
+    all.extend(installation());
     all.extend(records());
     all.extend(agent_records());
     all.extend(sign_in_records());
@@ -74,6 +70,16 @@ fn access() -> Vec<Operation> {
         signed_in("listOperatorTokens", TOKENS, get(auth::list_tokens)),
         signed_in("createOperatorToken", TOKENS, post(auth::create_token)),
         signed_in("revokeOperatorToken", "/auth/tokens/{tokenId}", revoke),
+    ]
+}
+
+/// What Runtime is, and what it needs.
+fn installation() -> Vec<Operation> {
+    vec![
+        signed_in("getRuntimeInfo", "/info", get(setup::info)),
+        signed_in("getDiagnostics", "/diagnostics", get(diagnostics::get)),
+        signed_in("getSetup", "/setup", get(setup::get)),
+        signed_in("completeSetup", "/setup/complete", post(setup::complete)),
     ]
 }
 

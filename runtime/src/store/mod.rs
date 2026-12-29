@@ -13,6 +13,7 @@ mod operators;
 mod projects;
 mod random;
 mod secrets;
+mod setup;
 mod workflows;
 
 pub use commands::{Begun, Change, Work};

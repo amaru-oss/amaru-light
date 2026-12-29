@@ -2,12 +2,13 @@
 
 use super::{api_of, cause, machine_of};
 use crate::{
+    adapters::signals::StopSignals,
     api,
     domain::{Diagnosis, Machine as _, Phase, Status},
     settings::{Database as Chosen, Settings},
     store::{Database, Looked, Secrets, StoreError},
 };
-use anyhow::Result;
+use anyhow::{Result, bail};
 use tokio::sync::watch;
 
 /// Check what Runtime needs. It opens the database only to look, so another
@@ -15,6 +16,16 @@ use tokio::sync::watch;
 /// date. An agent CLI that is asked who is signed in can write in the folder of
 /// that account, if it has one.
 pub async fn doctor(settings: &Settings) -> Result<Vec<Diagnosis>> {
+    let mut signals = StopSignals::listen()?;
+    // The programs that it asks do not get a Ctrl-C of the terminal: they end
+    // when the checks are dropped.
+    tokio::select! {
+        all = look_at_all(settings) => all,
+        signal = signals.next() => bail!("stopped by {signal}"),
+    }
+}
+
+async fn look_at_all(settings: &Settings) -> Result<Vec<Diagnosis>> {
     let database = match look(settings).await {
         Ok(Looked::Ready(database)) => database,
         Ok(Looked::New) => {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::EngineState;
 use std::{fs, os::unix::fs::PermissionsExt as _};
 use tempfile::TempDir;
 
@@ -170,4 +171,29 @@ async fn what_is_not_built_yet_is_off() {
     assert_eq!((of("forge"), of("guard")), (Status::Off, Status::Off));
     assert_ne!(of("disk"), Status::Off);
     assert_ne!(of("engine_disk"), Status::Off);
+}
+
+#[tokio::test]
+async fn an_engine_says_what_it_is_without_a_container() {
+    let ask = async |folder: &TempDir| {
+        let path = folder.path().to_str().unwrap();
+        engine::ask(Engine::Auto, Some(path)).await
+    };
+    let of = |state, name, version: &str| domain::Engine {
+        state,
+        name,
+        version: version.to_owned(),
+    };
+    let nothing = ask(&tempfile::tempdir().unwrap()).await;
+    assert_eq!(nothing, of(EngineState::Missing, None, ""));
+    let ran = tempfile::tempdir().unwrap();
+    let run = format!("touch {}/ran", ran.path().display());
+    let name = Some("podman");
+    let fine = ask(&podman(true, ALL, &run)).await;
+    assert_eq!(fine, of(EngineState::Ready, name, "5.8.1"));
+    assert!(!ran.path().join("ran").exists());
+    let unlimited = ask(&podman(true, "\"cpu\"", &run)).await;
+    assert_eq!(unlimited, of(EngineState::Unsupported, name, "5.8.1"));
+    let broken = ask(&engine("podman", "exit 1")).await;
+    assert_eq!(broken, of(EngineState::Unsupported, name, ""));
 }

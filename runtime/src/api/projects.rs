@@ -155,6 +155,13 @@ fn effective(api: &Api, policy: &Policy) -> Result<Json<RuntimePolicy>, Refusal>
     }))
 }
 
+/// How many tickets may run at the same time.
+pub async fn max_parallel(api: &Api) -> Result<serde_json::Value, Refusal> {
+    let Json(policy) = effective(api, &api.projects.policy().await?)?;
+    let all = serde_json::to_value(&policy.effective).map_err(broken)?;
+    Ok(all["maxParallel"].clone())
+}
+
 pub async fn get_policy(State(api): State<Arc<Api>>) -> Result<Json<RuntimePolicy>, Failure> {
     Ok(effective(&api, &api.projects.policy().await?)?)
 }

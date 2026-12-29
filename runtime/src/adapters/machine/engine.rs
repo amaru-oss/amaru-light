@@ -3,7 +3,7 @@
 
 use crate::{
     adapters::{programs::find_command, scratch::Scratch},
-    domain::{Diagnosis, Status},
+    domain::{self, Diagnosis, EngineState, Status},
     settings::Engine,
 };
 use amaru_support::process::{self, Exit, Output, Spec};
@@ -40,17 +40,47 @@ struct Facts {
     images: Option<PathBuf>,
 }
 
-pub async fn look(wanted: Engine, path: Option<&str>) -> Found {
-    let names: &[&'static str] = match wanted {
+const fn names(wanted: Engine) -> &'static [&'static str] {
+    match wanted {
         Engine::Auto => &["podman", "docker"],
         Engine::Podman => &["podman"],
         Engine::Docker => &["docker"],
-    };
+    }
+}
+
+/// The first of those wanted that is there.
+fn find(wanted: Engine, path: Option<&str>) -> Option<(&'static str, PathBuf)> {
     let find = |name: &&'static str| find_command(name, path).map(|place| (*name, place));
-    let Some((name, place)) = names.iter().find_map(find) else {
+    names(wanted).iter().find_map(find)
+}
+
+/// What the engine is, without a try to run a container.
+pub async fn ask(wanted: Engine, path: Option<&str>) -> domain::Engine {
+    let Some((name, place)) = find(wanted, path) else {
+        return domain::Engine {
+            state: EngineState::Missing,
+            name: None,
+            version: String::new(),
+        };
+    };
+    let facts = facts(name, &place.to_string_lossy()).await.ok();
+    let can_limit = facts.as_ref().is_some_and(|facts| facts.lacks.is_empty());
+    domain::Engine {
+        state: if can_limit {
+            EngineState::Ready
+        } else {
+            EngineState::Unsupported
+        },
+        name: Some(name),
+        version: facts.map_or_else(String::new, |facts| facts.version),
+    }
+}
+
+pub async fn look(wanted: Engine, path: Option<&str>) -> Found {
+    let Some((name, place)) = find(wanted, path) else {
         return only(format!(
             "there is no {} on the PATH: install Podman, which also runs without root",
-            names.join(" and no ")
+            names(wanted).join(" and no ")
         ));
     };
     let program = place.to_string_lossy().into_owned();

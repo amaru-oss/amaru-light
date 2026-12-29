@@ -21,11 +21,12 @@ mod resources;
 mod roles;
 mod secrets;
 mod settings;
+mod setup;
 mod workflows;
 
 use crate::domain::{
-    Accounts, AgentDrivers, Health, KeepsSecrets, Machine, Operations, Operators, Profiles,
-    Projects, Resources, Roles, Workflows,
+    Accounts, AgentDrivers, Health, KeepsSecrets, KeepsSetup, Machine, Operations, Operators,
+    Profiles, Projects, Refusal, Resources, Roles, Workflows,
 };
 use amaru_contracts::Schemas;
 use axum::{
@@ -64,6 +65,7 @@ pub struct Api {
     pub report: Reporter,
     pub operators: Arc<dyn Operators>,
     pub secrets: Arc<dyn KeepsSecrets>,
+    pub setup: Arc<dyn KeepsSetup>,
     pub projects: Arc<dyn Projects>,
     pub workflows: Arc<dyn Workflows>,
     pub resources: Arc<dyn Resources>,
@@ -79,6 +81,19 @@ pub struct Api {
     pub names: Vec<String>,
     pub tries: Tries,
     pub changes: Changes,
+}
+
+impl Api {
+    /// Do what can wait a long time for others. A stop does not wait for that.
+    async fn until_stopped<T>(
+        &self,
+        work: impl Future<Output = Result<T, Refusal>>,
+    ) -> Result<T, Refusal> {
+        tokio::select! {
+            done = work => done,
+            () = (self.stopped)() => Err(Refusal::Failed("Runtime is stopping".into())),
+        }
+    }
 }
 
 pub fn router(api: Api) -> Router {

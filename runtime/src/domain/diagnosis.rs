@@ -42,8 +42,29 @@ pub fn is_ready(all: &[Diagnosis]) -> bool {
     all.iter().all(|one| one.status != Status::Failed)
 }
 
+/// Whether containers can run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineState {
+    Ready,
+    Missing,
+    /// It is there, and does not answer or cannot limit a container.
+    Unsupported,
+}
+
+/// The container engine, without a try to run a container.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Engine {
+    pub state: EngineState,
+    /// `podman` or `docker`, when one is there.
+    pub name: Option<&'static str>,
+    /// Empty when it does not say it.
+    pub version: String,
+}
+
 /// The machine that Runtime runs on.
 pub trait Machine: Send + Sync {
     /// Look at everything that Runtime needs of it.
     fn look(&self) -> Answer<'_, Vec<Diagnosis>>;
+    /// Ask only the container engine what it is.
+    fn engine(&self) -> Answer<'_, Engine>;
 }

@@ -11,6 +11,7 @@ mod profile;
 mod project;
 mod request;
 mod secret;
+mod setup;
 mod workflow;
 
 pub use account::{
@@ -20,7 +21,7 @@ pub use agent::{
     NewResource, Resource, ResourceEdit, ResourceVersion, Resources, Role, RoleText, Roles,
     check_source,
 };
-pub use diagnosis::{Diagnosis, Machine, Status, is_ready};
+pub use diagnosis::{Diagnosis, Engine, EngineState, Machine, Status, is_ready};
 pub use health::{Health, Phase};
 pub use operation::{
     AccountFolder, Begin, Input, Operation, OperationKind, OperationRecords, OperationState,
@@ -31,6 +32,7 @@ pub use profile::{Choice, Profile, ProfileText, Profiles};
 pub use project::{Policy, Project, ProjectText, Projects};
 pub use request::{Command, Named, ProfileUse, Refusal, Render, same_revision};
 pub use secret::{KeepsSecrets, SecretInfo, SecretName, SecretValue};
+pub use setup::{KeepsSetup, Setup, SetupOutcome};
 pub use workflow::{
     BuiltIn, Check, Checked, Edit, Mappings, NewWorkflow, Published, Row, Version, Workflow,
     Workflows,

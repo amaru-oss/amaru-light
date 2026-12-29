@@ -8,6 +8,7 @@ mod named_profiles;
 mod profiles;
 mod projects;
 mod secrets;
+mod setup;
 mod sign_in;
 mod sign_ins;
 mod workflows;
@@ -15,7 +16,7 @@ mod workflows;
 use super::*;
 use crate::{
     adapters::programs::{FindSecret, Folders, Programs, has_command},
-    domain::{Answer, Diagnosis, Phase, Refusal, Status, same_revision},
+    domain::{Answer, Diagnosis, Engine, EngineState, Phase, Refusal, Status, same_revision},
     graph,
     store::{Access, Begun, Database, Secrets, SignInCode, StateFolder},
 };
@@ -86,6 +87,15 @@ impl Machine for Fine {
         let fine = Diagnosis::new("engine", "Container engine", Status::Ok, "podman 5");
         Box::pin(async move { Ok(vec![fine]) })
     }
+
+    fn engine(&self) -> Answer<'_, Engine> {
+        let fine = Engine {
+            state: EngineState::Ready,
+            name: Some("podman"),
+            version: "5.8.10".to_owned(),
+        };
+        Box::pin(async move { Ok(fine) })
+    }
 }
 
 fn health() -> Health {
@@ -125,6 +135,7 @@ fn api(
             path.map_or(command == "claude", |path| has_command(command, Some(path)))
         }),
         machine: Arc::new(Fine),
+        setup: Arc::new(database.clone()),
         stopped: Arc::new(|| Box::pin(std::future::pending())),
         names: vec!["amaru.example.org".into()],
         tries: Tries::default(),
