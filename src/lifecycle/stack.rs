@@ -614,8 +614,9 @@ impl Job<'_> {
     /// it, for a ticket that comes back from a terminal state (guidance, a
     /// retry): the branch was deleted when the ticket ended, or is gone for
     /// another reason. Parents that merged meanwhile leave the list; with
-    /// none left the ticket goes on from the project's base. Parents that now conflict block the ticket,
-    /// since a worktree cannot be made without its base.
+    /// none left the ticket goes on from the project's base. Parents that
+    /// conflict get a merge turn (`merge_all`); a conflict left unresolved
+    /// blocks the ticket, since a worktree cannot be made without its base.
     pub(super) async fn restore_integration(&mut self) -> Result<()> {
         // The branch the ticket's commits sit on, still in its local branch:
         // the fork point for the `--onto` rebase onto the new base, when no
