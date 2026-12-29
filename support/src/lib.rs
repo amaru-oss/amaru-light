@@ -5,6 +5,7 @@
 //! What the crates of Amaru Light share: child processes, commands that an
 //! operator follows, npm, HTTP, the log and locks.
 
+pub mod disk;
 pub mod http;
 pub mod npm;
 pub mod process;
@@ -20,6 +21,26 @@ pub fn now() -> String {
 /// Write one line to the daemon's log.
 pub fn log(message: &str) {
     eprintln!("{} {message}", now());
+}
+
+/// `text` with the email addresses taken out, for the log and for what a person
+/// may pass on: what an agent CLI says of its sign-in, and the name of an account,
+/// which can be its email.
+pub fn without_emails(text: &str) -> String {
+    let is_email = |word: &str| {
+        let parts = word.split_once('@');
+        parts.is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))
+    };
+    text.split_inclusive(char::is_whitespace)
+        .map(|part| {
+            let word = part.trim_end();
+            if is_email(word) {
+                format!("[email hidden]{}", &part[word.len()..])
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect()
 }
 
 /// Lock a mutex, taking it back from a holder that panicked: these hold

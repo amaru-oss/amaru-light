@@ -63,6 +63,40 @@ impl Place {
             }
         }
     }
+
+    /// Look at the database with `more` migrations than there are.
+    async fn look(&self, more: &[(i64, &'static str)]) -> Result<Looked, StoreError> {
+        match self {
+            Self::Sqlite(folder) => {
+                let file = folder.path().join(FILE);
+                Box::pin(Database::look_at_file(&file, &with(&SQLITE, more))).await
+            }
+            Self::Postgres(options) => {
+                Box::pin(Database::look_at_server(options, &with(&POSTGRES, more))).await
+            }
+        }
+    }
+}
+
+/// A look says what the next start would do, and does not do it.
+async fn is_looked_at_without_a_change(place: Place) {
+    for _ in 0..2 {
+        let found = place.look(&[]).await.unwrap();
+        assert!(matches!(found, Looked::New), "{found:?}");
+    }
+    place.open(&[]).await.unwrap().close().await;
+    let known = latest(&SQLITE);
+    let more = (known + 1, "CREATE TABLE added (id INTEGER)");
+    for _ in 0..2 {
+        let found = place.look(&[more]).await.unwrap();
+        assert!(matches!(found, Looked::Old), "{found:?}");
+    }
+    let found = place.look(&[]).await.unwrap();
+    assert!(matches!(found, Looked::Ready(_)), "{found:?}");
+    drop(found);
+    place.open(&[more]).await.unwrap().close().await;
+    let refused = place.look(&[]).await.unwrap_err();
+    assert!(matches!(refused, StoreError::NewerSchema { found, .. } if found == known + 1));
 }
 
 /// What both databases have to do.
@@ -103,6 +137,11 @@ async fn applies_a_migration_whole(place: Place) {
     db.close().await;
 }
 
+#[tokio::test]
+async fn sqlite_is_looked_at_without_a_change() {
+    is_looked_at_without_a_change(Place::sqlite()).await;
+}
+
 #[test]
 fn both_databases_have_the_same_migrations() {
     let of = |all: &Migrator| -> Vec<(i64, String)> {
@@ -122,6 +161,7 @@ async fn sqlite_keeps_its_schema() {
 #[ignore = "needs PostgreSQL: make test-postgres"]
 async fn postgres_keeps_its_schema() {
     keeps_its_schema(Place::postgres("schema").await).await;
+    is_looked_at_without_a_change(Place::postgres("look").await).await;
     applies_a_migration_whole(Place::postgres("half").await).await;
 }
 

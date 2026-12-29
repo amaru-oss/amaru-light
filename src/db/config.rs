@@ -251,7 +251,7 @@ impl UsageLimit {
 
     /// The account's name for the log and events, where no email belongs.
     pub fn logged_name(&self) -> String {
-        crate::login::without_emails(&self.name)
+        amaru_support::without_emails(&self.name)
     }
 }
 

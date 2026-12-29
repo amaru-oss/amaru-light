@@ -11,7 +11,7 @@ use serde_json::Value;
 /// Whose sign-in a CLI has, for display only: nothing may decide on access by
 /// it. These are the only facts of a sign-in that leave the daemon, and the
 /// email is personal data: it stays out of the log, events and prompts, also
-/// when an account is named after it (`login::without_emails`).
+/// when an account is named after it (`amaru_support::without_emails`).
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct Identity {
     #[serde(skip_serializing_if = "Option::is_none")]

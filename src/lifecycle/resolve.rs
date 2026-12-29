@@ -7,10 +7,10 @@
 use super::Services;
 use crate::{
     agents::{AgentKey, DEFAULT_ACCOUNT_PREFIX, Profile, Role, account_dir},
-    login::without_emails,
     settings::{AgentSettings, ProjectSettings},
     ticket::{SessionPin, Ticket},
 };
+use amaru_support::without_emails;
 use anyhow::{Context, Result, bail};
 
 /// What an agent key stands for.

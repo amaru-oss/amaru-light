@@ -11,8 +11,11 @@ use crate::{
     lifecycle::secrets::GITHUB_TOKENS,
     settings::{AgentSettings, DriverKind},
 };
-use amaru_support::terminal::{News, Tell, Terminal, View, clean};
 pub(crate) use amaru_support::terminal::{Then, program};
+use amaru_support::{
+    terminal::{News, Tell, Terminal, View, clean},
+    without_emails,
+};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::{
@@ -295,26 +298,6 @@ async fn installed_readiness(agent: &AgentSettings) -> (bool, String) {
         without_emails(&found.detail)
     };
     (found.signed_in == Some(true), detail)
-}
-
-/// `text` with the email addresses taken out, for what goes to the log, to
-/// events and to the reason of a stopped ticket: what a CLI says of its
-/// sign-in, and the name of an account, which can be its email.
-pub fn without_emails(text: &str) -> String {
-    let is_email = |word: &str| {
-        let parts = word.split_once('@');
-        parts.is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))
-    };
-    text.split_inclusive(char::is_whitespace)
-        .map(|part| {
-            let word = part.trim_end();
-            if is_email(word) {
-                format!("[email hidden]{}", &part[word.len()..])
-            } else {
-                part.to_owned()
-            }
-        })
-        .collect()
 }
 
 /// Whether a runtime pointed at a cloud back end (Vertex AI or Bedrock) has

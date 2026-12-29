@@ -323,6 +323,101 @@ async fn the_commands_for_secrets_need_a_stopped_runtime() {
     Program::start(dir.path(), SETTINGS).entry("started").await;
 }
 
+/// Run `doctor` with a Podman that works: its code, and what it says.
+async fn doctor(folder: &Path, address: &str, key: &str) -> (Option<i32>, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = folder.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let info = r#"{"host":{"cgroupControllers":["cpu","memory","pids"],
+        "security":{"rootless":true}},"version":{"Version":"5"}}"#;
+    let info = info.replace('\n', "");
+    let says = format!("#!/bin/sh\ntest \"$1\" = info || exit 127\necho '{info}'\n");
+    std::fs::write(bin.join("podman"), says).unwrap();
+    let executable = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(bin.join("podman"), executable).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
+        .args(["--config", "runtime.yaml", "doctor"])
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("AMARU_RUNTIME_DATABASE_URL", address)
+        .env("AMARU_RUNTIME_KEY_FILE", key)
+        .current_dir(folder)
+        .output();
+    let output = timeout(LIMIT, output).await.unwrap().unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let said = String::from_utf8(output.stdout).unwrap();
+    (output.status.code(), said)
+}
+
+#[tokio::test]
+async fn doctor_says_what_is_missing_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("runtime.yaml"), SETTINGS).unwrap();
+    let (code, said) = doctor(dir.path(), "", "").await;
+    assert!(
+        said.contains("Database: the first start makes it"),
+        "{said}"
+    );
+    assert!(!said.contains("FAIL"), "{said}");
+    assert_eq!(code, Some(0));
+    assert!(!dir.path().join("state").exists());
+
+    // While Runtime runs.
+    let mut running = Program::start(dir.path(), SETTINGS);
+    running.entry("started").await;
+    running.entry("sign_in").await;
+    let (code, said) = doctor(dir.path(), "", "").await;
+    assert!(said.contains("FAIL  Agent CLIs: there is none"), "{said}");
+    assert!(said.contains("ok    Database: it answers"), "{said}");
+    assert_eq!(said.matches("FAIL").count(), 1, "{said}");
+    assert_eq!(code, Some(1));
+    running.signal(Signal::SIGTERM);
+    assert_eq!(running.code().await, Some(0));
+}
+
+#[tokio::test]
+async fn doctor_names_a_database_that_does_not_open_without_its_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = "state_dir: state\ndatabase: postgres\n";
+    std::fs::write(dir.path().join("runtime.yaml"), settings).unwrap();
+    // Nothing listens on this port.
+    let (code, said) = doctor(dir.path(), "postgres://me:hush@127.0.0.1:1/x", "").await;
+    assert_eq!(code, Some(1));
+    assert!(said.contains("FAIL  Database: cannot open"), "{said}");
+    assert!(said.contains("PostgreSQL at 127.0.0.1"), "{said}");
+    assert!(!said.contains("hush"), "{said}");
+    // The rest is still looked at.
+    assert!(said.contains("ok    Running a container"), "{said}");
+}
+
+#[tokio::test]
+async fn doctor_says_that_the_key_of_the_secrets_is_lost() {
+    use sqlx::{Connection, Executor, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Program::start(dir.path(), SETTINGS);
+    first.entry("started").await;
+    first.entry("sign_in").await;
+    first.signal(Signal::SIGTERM);
+    assert_eq!(first.code().await, Some(0));
+    // A key file is not made: the next start would take it for the key.
+    let other = dir.path().join("other.key");
+    let (_, said) = doctor(dir.path(), "", other.to_str().unwrap()).await;
+    assert!(said.contains("ok    Database"), "{said}");
+    assert!(!other.exists());
+
+    let file = SqliteConnectOptions::new().filename(dir.path().join("state/runtime.db"));
+    let mut database = SqliteConnection::connect_with(&file).await.unwrap();
+    let secret = "INSERT INTO secrets (name, key_id, sealed, updated_at) \
+        VALUES ('KEY', 'another', x'00', '2026-01-01T00:00:00Z')";
+    database.execute(secret).await.unwrap();
+    database.close().await.unwrap();
+
+    let (code, said) = doctor(dir.path(), "", "").await;
+    assert_eq!(code, Some(1));
+    assert!(said.contains("FAIL  Secrets: the key file"), "{said}");
+    let (_, said) = doctor(dir.path(), "", other.to_str().unwrap()).await;
+    assert!(said.contains("other.key is missing"), "{said}");
+}
+
 #[tokio::test]
 async fn the_key_can_be_outside_the_state_folder() {
     let dir = tempfile::tempdir().unwrap();
@@ -464,6 +559,19 @@ impl Session {
         (operation, Pid::from_raw(pid.trim().parse().unwrap()))
     }
 
+    /// Add an account of the `codex` in `folder`.
+    async fn add_account(&self, folder: &Path) {
+        let driver = serde_json::json!({
+            "idempotencyKey": "a", "name": "codex", "driver": "codex",
+            "environment": { "PATH": { "value": format!("{}:/usr/bin:/bin", folder.display()) } }
+        });
+        let (_, driver) = self.ask("POST", "/v1/agent-drivers", &driver).await;
+        let account = serde_json::json!({
+            "idempotencyKey": "a", "name": "work", "driverId": driver["id"], "method": "browser"
+        });
+        self.ask("POST", "/v1/accounts", &account).await;
+    }
+
     async fn is_cut_off(&self, operation: &str) {
         let (_, end) = self.ask("GET", operation, &Value::Null).await;
         assert_eq!(end["state"], "failed", "{end}");
@@ -473,15 +581,27 @@ impl Session {
 
 /// An `npm` in `folder` that says what it has of Runtime and its own process.
 async fn slow_npm(folder: &Path) {
-    let npm = folder.join("npm");
     let script = "#!/bin/sh\n\
         echo ${AMARU_RUNTIME_DATABASE_URL-none} ${AMARU_RUNTIME_KEY_FILE-none} $$\n\
         exec sleep 60\n";
+    script_at(&folder.join("npm"), script).await;
+}
+
+/// A program at `place`.
+async fn script_at(place: &Path, script: &str) {
     // Written here, a program that another test starts meanwhile could hold it
     // open, and running it would fail with "Text file busy".
     let mut write = tokio::process::Command::new("sh");
     write.args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"]);
-    assert!(write.arg(npm).arg(script).status().await.unwrap().success());
+    assert!(
+        write
+            .arg(place)
+            .arg(script)
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
 }
 
 /// Start Runtime for the first time, and sign in.
@@ -523,6 +643,33 @@ async fn a_stop_ends_an_install() {
     let started = program.entry("started").await;
     session.address = started["listen"].as_str().unwrap().into();
     session.is_cut_off(&operation).await;
+}
+
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut program, session) = first_start(dir.path()).await;
+    let asked = dir.path().join("asked");
+    let script = format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", asked.display());
+    script_at(&dir.path().join("codex"), &script).await;
+    session.add_account(dir.path()).await;
+    let look = async {
+        let (head, _) = session.ask("GET", "/v1/diagnostics", &Value::Null).await;
+        head
+    };
+    let stop = async {
+        while std::fs::read_to_string(&asked).map_or(true, |said| said.is_empty()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        program.signal(Signal::SIGTERM);
+        program.code().await
+    };
+    let (head, code) = tokio::join!(look, stop);
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert_eq!(code, Some(0));
+    let pid = std::fs::read_to_string(asked).unwrap();
+    let pid = Pid::from_raw(pid.trim().parse().unwrap());
+    assert!(kill(pid, None).is_err(), "the check still runs");
 }
 
 #[tokio::test]

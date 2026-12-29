@@ -165,6 +165,25 @@ async fn run(
     Ok(stored(StatusCode::ACCEPTED, started.await?))
 }
 
+/// The command of the CLI with `arguments`.
+pub(super) fn line(
+    settings: &Map<String, Value>,
+    cli: &'static Cli,
+    arguments: &[&str],
+) -> Vec<String> {
+    let command = command_of(settings, cli);
+    [words(&[command]), words(arguments)].concat()
+}
+
+/// Where the CLI keeps the sign-in of `account`.
+pub(super) fn folder(cli: &Cli, account: String) -> AccountFolder {
+    AccountFolder {
+        account,
+        variable: cli.account_variable.to_owned(),
+        without: cli.account_without,
+    }
+}
+
 fn program(
     cli: &'static Cli,
     settings: &Map<String, Value>,
@@ -172,22 +191,14 @@ fn program(
     way: &Way,
     kind: OperationKind,
 ) -> Result<Program, Failure> {
-    let line = |arguments: &[&str]| {
-        let command = command_of(settings, cli);
-        [words(&[command]), words(arguments)].concat()
-    };
     let is_proven = kind == OperationKind::SignIn && !cli.status.is_empty();
     Ok(Program {
-        line: line(way.arguments),
+        line: line(settings, cli, way.arguments),
         variables: variables(settings)?,
         input: way.input,
-        folder: Some(AccountFolder {
-            account,
-            variable: cli.account_variable.to_owned(),
-            without: cli.account_without,
-        }),
+        folder: Some(folder(cli, account)),
         proof: is_proven.then(|| Proof::SignedIn {
-            line: line(cli.status),
+            line: line(settings, cli, cli.status),
             signed_out: cli.signed_out,
         }),
     })

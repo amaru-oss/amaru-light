@@ -21,6 +21,10 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+# Asks a few programs at the same time. Already in the tree through axum.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# Whether Runtime may write in a folder.
+nix = { version = "0.32.0", features = ["fs", "user"] }
 # Seals the secrets, and its digest tells requests apart. Already in the tree through sqlx.
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }

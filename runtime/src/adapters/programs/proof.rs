@@ -3,10 +3,10 @@
 use super::find_command;
 use crate::domain::Proof;
 use amaru_support::{
-    process::{self, Spec},
+    process::{self, Exit, Spec},
     terminal::{Then, clean},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::{collections::BTreeMap, time::Duration};
 
 /// How long the command may take that tells who is signed in.
@@ -68,8 +68,8 @@ fn left(command: &str, variables: &BTreeMap<String, String>) -> String {
     })
 }
 
-/// Ask the agent CLI.
-async fn is_signed_in(
+/// Ask the agent CLI. One that does not end by itself did not answer.
+pub async fn is_signed_in(
     line: Vec<String>,
     signed_out: Option<&str>,
     (env, without): (BTreeMap<String, String>, Vec<String>),
@@ -93,7 +93,19 @@ async fn is_signed_in(
     let output = process::run(&spec, None, &mut keep)
         .await
         .context("cannot ask the agent CLI whether someone is signed in")?;
+    answered(output.exit)?;
     said.push_str(&output.stderr);
     let said = clean(&said).to_lowercase();
     Ok(output.success() && signed_out.is_none_or(|text| !said.contains(text)))
+}
+
+fn answered(exit: Exit) -> Result<()> {
+    match exit {
+        Exit::Code(_) => Ok(()),
+        Exit::Signal => bail!("the agent CLI was killed when it was asked who is signed in"),
+        _ => bail!(
+            "the agent CLI did not say within {} seconds who is signed in",
+            TIMEOUT.as_secs()
+        ),
+    }
 }

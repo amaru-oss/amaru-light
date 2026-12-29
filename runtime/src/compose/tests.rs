@@ -62,14 +62,10 @@ async fn the_stop_waits_for_a_change_whose_caller_hung_up() {
     let phase = watch::Sender::new(Phase::Ok);
     let key = home.path().join("secret.key");
     let secrets = Secrets::open(&database, &key).await.unwrap();
-    let (mut api, programs) = api_of(
-        &Settings::load(None).unwrap(),
-        &folder,
-        &database,
-        secrets.clone(),
-        phase.subscribe(),
-    )
-    .unwrap();
+    let mut settings = Settings::load(None).unwrap();
+    settings.state_dir = folder.path().to_owned();
+    let (mut api, programs) =
+        api_of(&settings, &database, secrets.clone(), phase.subscribe()).unwrap();
     let slow = Arc::new(Slow::new(secrets.clone()));
     api.secrets = slow.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

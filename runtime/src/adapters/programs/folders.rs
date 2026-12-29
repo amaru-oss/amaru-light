@@ -26,7 +26,7 @@ impl Folders {
     }
 
     /// The folder of `account`, for the owner of Runtime only.
-    pub async fn make(&self, account: &str) -> Result<String> {
+    pub async fn make(&self, account: &str) -> Result<PathBuf> {
         let folder = self.0.join(account);
         let made = fs::DirBuilder::new()
             .recursive(true)
@@ -34,15 +34,20 @@ impl Folders {
             .create(&folder)
             .await;
         made.with_context(|| format!("cannot make {}", folder.display()))?;
-        let path = folder.to_str().map(ToOwned::to_owned);
-        path.context("the path of the state folder is not UTF-8")
+        Ok(folder)
+    }
+
+    /// The folder of `account`, when it is there.
+    pub async fn find(&self, account: &str) -> Result<Option<PathBuf>> {
+        let folder = self.0.join(account);
+        let is_there = fs::try_exists(&folder).await;
+        let is_there = is_there.with_context(|| format!("cannot look at {}", folder.display()))?;
+        Ok(is_there.then_some(folder))
     }
 
     /// Say that `account` is about to be deleted.
     pub async fn mark(&self, account: &str) -> Result<()> {
-        let folder = self.0.join(account);
-        let is_there = fs::try_exists(&folder).await;
-        if is_there.with_context(|| format!("cannot look at {}", folder.display()))? {
+        if self.find(account).await?.is_some() {
             let mark = self.mark_of(account);
             let marked = fs::write(&mark, "").await;
             marked.with_context(|| format!("cannot write {}", mark.display()))?;
@@ -53,7 +58,11 @@ impl Folders {
     /// Delete the folder of `account`, and then its mark.
     pub async fn forget(&self, account: &str) -> Result<()> {
         let folder = self.0.join(account);
-        gone(&folder, fs::remove_dir_all(&folder).await)?;
+        if let Err(why) = gone(&folder, fs::remove_dir_all(&folder).await) {
+            // A refused request to delete the same account can have taken it.
+            self.mark(account).await?;
+            return Err(why);
+        }
         self.unmark(account).await
     }
 

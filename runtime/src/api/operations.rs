@@ -1,8 +1,8 @@
 //! What is served.
 
 use super::{
-    Api, accounts, auth, drivers, profiles, progress, projects, resources, roles, secrets,
-    workflows,
+    Api, accounts, auth, diagnostics, drivers, profiles, progress, projects, resources, roles,
+    secrets, workflows,
 };
 use crate::domain::Phase;
 use amaru_contracts::types::{RuntimeHealth, RuntimeHealthStatus};
@@ -48,6 +48,11 @@ const fn open(id: &'static str, path: &'static str, handler: MethodRouter<Arc<Ap
 
 pub fn all() -> Vec<Operation> {
     let mut all = access();
+    all.push(signed_in(
+        "getDiagnostics",
+        "/diagnostics",
+        get(diagnostics::get),
+    ));
     all.extend(records());
     all.extend(agent_records());
     all.extend(sign_in_records());

@@ -3,6 +3,7 @@
 
 mod account;
 mod agent;
+mod diagnosis;
 mod health;
 mod operation;
 mod operator;
@@ -19,6 +20,7 @@ pub use agent::{
     NewResource, Resource, ResourceEdit, ResourceVersion, Resources, Role, RoleText, Roles,
     check_source,
 };
+pub use diagnosis::{Diagnosis, Machine, Status, is_ready};
 pub use health::{Health, Phase};
 pub use operation::{
     AccountFolder, Begin, Input, Operation, OperationKind, OperationRecords, OperationState,

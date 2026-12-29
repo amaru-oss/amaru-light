@@ -11,7 +11,9 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
-use std::{fs::OpenOptions, io, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
+use std::{
+    cmp::Ordering, fs::OpenOptions, io, os::unix::fs::OpenOptionsExt, path::Path, time::Duration,
+};
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -36,7 +38,70 @@ pub enum Database {
     Postgres(Pool<Postgres>),
 }
 
+/// A database that was opened to look at it.
+#[derive(Debug)]
+pub enum Looked {
+    /// The first start makes it.
+    New,
+    /// The next start brings its schema up to date.
+    Old,
+    Ready(Database),
+}
+
 impl Database {
+    /// Open the SQLite database in the state folder `folder` to look at it, also
+    /// while Runtime uses it. This changes nothing.
+    pub async fn look_at_sqlite(folder: &Path) -> Result<Looked, StoreError> {
+        Self::look_at_file(&folder.join(FILE), &SQLITE).await
+    }
+
+    async fn look_at_file(file: &Path, migrations: &Migrator) -> Result<Looked, StoreError> {
+        if !file.try_exists().map_err(sqlx::Error::Io)? {
+            return Ok(Looked::New);
+        }
+        let options = SqliteConnectOptions::new()
+            .filename(file)
+            .read_only(true)
+            .busy_timeout(PATIENCE);
+        let read = SqlitePoolOptions::new().connect_with(options).await?;
+        let write = read.clone();
+        Self::Sqlite { write, read }.looked(migrations).await
+    }
+
+    /// Open the PostgreSQL database at `address` to look at it. This changes
+    /// nothing.
+    pub async fn look_at_postgres(address: &DatabaseAddress) -> Result<Looked, StoreError> {
+        Box::pin(Self::look_at_server(address.options(), &POSTGRES)).await
+    }
+
+    async fn look_at_server(
+        options: &PgConnectOptions,
+        migrations: &Migrator,
+    ) -> Result<Looked, StoreError> {
+        let pool = PgPoolOptions::new().acquire_timeout(PATIENCE);
+        let pool = Box::pin(pool.connect_with(options.clone())).await?;
+        Self::Postgres(pool).looked(migrations).await
+    }
+
+    async fn looked(self, migrations: &Migrator) -> Result<Looked, StoreError> {
+        const SQLITE: &str = "SELECT count(*) FROM sqlite_master WHERE name = '_sqlx_migrations'";
+        const POSTGRES: &str = "SELECT count(*) FROM pg_tables \
+            WHERE tablename = '_sqlx_migrations' AND schemaname = current_schema()";
+        let made: i64 = match &self {
+            Self::Sqlite { read, .. } => sqlx::query_scalar(SQLITE).fetch_one(read).await?,
+            Self::Postgres(pool) => sqlx::query_scalar(POSTGRES).fetch_one(pool).await?,
+        };
+        if made == 0 {
+            return Ok(Looked::New);
+        }
+        let (found, known) = (self.schema_version().await?, latest(migrations));
+        match found.cmp(&known) {
+            Ordering::Less => Ok(Looked::Old),
+            Ordering::Equal => Ok(Looked::Ready(self)),
+            Ordering::Greater => Err(StoreError::NewerSchema { found, known }),
+        }
+    }
+
     /// Open the SQLite database in `folder`, and make it when it is not
     /// there. The lock that `folder` holds is what lets one process migrate
     /// it: SQLx takes no lock of its own for SQLite.
