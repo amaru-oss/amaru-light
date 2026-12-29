@@ -158,6 +158,62 @@ async fn a_project_shows_the_check_of_its_settings() {
     assert_eq!(shown().await, Value::Null);
 }
 
+/// It was made with the secrets and the bot login of then.
+#[tokio::test]
+async fn a_check_is_gone_after_a_change_of_what_it_was_made_with() {
+    let (fixture, _folder) = with_gh(GH).await;
+    let router = &fixture.real().await.router;
+    let id = project(router, "bot/app", &json!({})).await;
+    let path = format!("/v1/projects/{id}");
+    let policy = json!({ "expectedRevision": 1, "policy": { "botLogin": "someone" } });
+    let value = json!({ "value": TOKEN }).to_string();
+    let changes = [
+        ("setSecret", Method::PUT, "/v1/secrets/GH_TOKEN", value),
+        (
+            "deleteSecret",
+            Method::DELETE,
+            "/v1/secrets/GH_TOKEN",
+            String::new(),
+        ),
+        (
+            "updatePolicy",
+            Method::PUT,
+            "/v1/policy",
+            policy.to_string(),
+        ),
+    ];
+    for (operation, method, of, body) in changes {
+        let found = check(router, &id, operation).await;
+        let shown = done(router, "getProject", read(&path)).await;
+        assert_eq!(shown["access"], found);
+        let (status, ..) = ask(router, operation, request(&method, of, &body)).await;
+        assert!(status.is_success(), "{operation}: {status}");
+        let shown = done(router, "getProject", read(&path)).await;
+        assert_eq!(shown["access"], Value::Null, "{operation}");
+    }
+}
+
+/// The check asked with the old token, and ends after the change.
+#[tokio::test]
+async fn a_check_that_a_change_overtakes_is_not_kept() {
+    let waits = r#"until [ -e "${0%/*}/go" ]; do sleep 0.02; done"#;
+    let said = GH.split_once('\n').unwrap();
+    let (fixture, folder) = with_gh(&format!("{}\n{waits}\n{}", said.0, said.1)).await;
+    let router = &fixture.real().await.router;
+    let id = project(router, "bot/app", &json!({})).await;
+    let change = async {
+        while asked(&folder).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        set(router, "GH_TOKEN", TOKEN).await;
+        std::fs::write(folder.path().join("go"), "").unwrap();
+    };
+    let (found, ()) = tokio::join!(check(router, &id, "k"), change);
+    assert_eq!(found["ready"], true);
+    let shown = done(router, "getProject", read(&format!("/v1/projects/{id}"))).await;
+    assert_eq!(shown["access"], Value::Null);
+}
+
 #[tokio::test]
 async fn a_repository_that_cannot_be_seen_is_not_ready() {
     let (fixture, _folder) = with_gh(GH).await;
@@ -233,4 +289,29 @@ async fn without_a_sign_in_to_github_runtime_is_not_ready() {
     assert_eq!(found["status"], "failed");
     let why = found["detail"].as_str().unwrap();
     assert!(why.contains("set the secret GH_TOKEN"), "{why}");
+}
+
+#[tokio::test]
+async fn the_advice_fits_what_is_wrong_with_github() {
+    let said = async |gh: PathBuf| {
+        let mut fixture = Fixture::new();
+        fixture.gh = Some(gh);
+        let (ready, found) = diagnosis(&fixture.real().await.router, "forge").await;
+        assert!(!ready);
+        found["detail"].as_str().unwrap().to_owned()
+    };
+    let missing = said("/nowhere/gh".into()).await;
+    assert!(missing.contains("install the GitHub CLI"), "{missing}");
+    assert!(!missing.contains("GH_TOKEN"), "{missing}");
+    let limit = "gh: API rate limit exceeded (HTTP 403)";
+    for why in [
+        limit,
+        "gh: Bad Gateway (HTTP 502)",
+        "error connecting to api.github.com",
+    ] {
+        let folder = program("gh", &format!("echo '{why}' >&2; exit 1")).await;
+        let detail = said(folder.path().join("gh")).await;
+        assert!(detail.contains(why), "{detail}");
+        assert!(!detail.contains("GH_TOKEN"), "{detail}");
+    }
 }

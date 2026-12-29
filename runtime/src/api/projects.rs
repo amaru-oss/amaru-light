@@ -185,5 +185,6 @@ pub async fn update_policy(
     check_policy(&serde_json::to_value(&policy).map_err(broken)?)?;
     let values = text(&policy)?;
     let set = api.projects.set_policy(expected_revision, &values).await?;
+    api.checked.forget_all();
     Ok(effective(&api, &set)?)
 }

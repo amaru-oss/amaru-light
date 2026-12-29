@@ -194,7 +194,7 @@ fn pushable(to: &str, access: Access, fork: bool) -> Finding {
 }
 
 /// Whether the account is the configured bot.
-fn is_bot(bot: &str, login: Result<String>) -> Finding {
+pub fn is_bot(bot: &str, login: Result<String>) -> Finding {
     let (outcome, detail) = match login {
         Ok(login) if login.eq_ignore_ascii_case(bot) => (Outcome::Ok, login),
         Ok(login) => (
@@ -271,14 +271,13 @@ pub async fn tracker(source: &dyn TicketSource, repo: &str, account: &Account<'_
     Finding::new(account.id, account.label(), outcome, detail)
 }
 
-/// Whether GitHub knows the account at all.
-pub async fn signed_in(forge: &dyn Forge) -> Finding {
-    let (outcome, detail) = match forge.login().await {
+/// Whether GitHub knows the account at all: `login` is what it said.
+pub fn signed_in(login: Result<String>) -> Finding {
+    let (outcome, detail) = match login {
         Ok(login) => (Outcome::Ok, format!("signed in to GitHub as {login}")),
-        // GitHub answers this to the token of an app, which is no user.
-        Err(e) if is_forbidden(&e) => (
+        Err(e) if is_of_app(&e) => (
             Outcome::Warning,
-            "GitHub takes the token, and does not say whose it is, as for the token of an app"
+            "GitHub takes the token, which is that of an app, and does not say whose it is"
                 .to_owned(),
         ),
         Err(e) => (Outcome::Failed, format!("{e:#}")),
@@ -286,9 +285,14 @@ pub async fn signed_in(forge: &dyn Forge) -> Finding {
     Finding::new("github", "GitHub", outcome, detail)
 }
 
-fn is_forbidden(error: &anyhow::Error) -> bool {
+/// Whether GitHub took the token of an app, which is no user. It also answers
+/// 403 to a used up rate limit and to a suspended account.
+fn is_of_app(error: &anyhow::Error) -> bool {
     let refused = error.chain().find_map(|e| e.downcast_ref::<Refused>());
-    refused.is_some_and(|refused| refused.status == 403)
+    refused.is_some_and(|refused| {
+        let says = "Resource not accessible by integration";
+        refused.status == 403 && refused.message.contains(says)
+    })
 }
 
 #[cfg(test)]

@@ -367,10 +367,11 @@ async fn a_refused_basic_sign_in_hints_at_the_bearer_token() {
     // The hint goes on the first line, the one the checks show.
     let hinted = failed(denied, basic()).await;
     assert!(hinted.contains("403 AUTHENTICATION_DENIED (if the token"));
-    assert!(hinted.contains("remove jira.user"));
+    assert!(hinted.contains("remove the Jira user"));
     assert!(!hinted.contains('\n'));
     for refused in [(401, ""), (403, "Forbidden")] {
-        assert!(failed(refused, basic()).await.contains("jira.user"));
+        let said = failed(refused, basic()).await;
+        assert!(said.contains("remove the Jira user"));
     }
     // Any other error is left whole, and so is one of another sign-in.
     let url = "https://issues.example.org/jira/rest/api/2";

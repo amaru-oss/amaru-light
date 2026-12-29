@@ -95,14 +95,28 @@ async fn enough_rights_leave_nothing_to_say() {
     assert!(missing(&forge, &uses(), None).await.is_empty());
 }
 
-#[tokio::test]
-async fn a_token_is_refused_unknown_or_someones() {
-    let (forge, _) = github([user()]);
-    let found = signed_in(&forge).await;
+#[test]
+fn a_token_is_refused_unknown_or_someones() {
+    let found = signed_in(Ok("bot".into()));
     assert_eq!(found.outcome, Outcome::Ok);
     assert_eq!(found.detail, "signed in to GitHub as bot");
-    for (status, outcome) in [(403, Outcome::Warning), (401, Outcome::Failed)] {
-        let (forge, _) = github([("user", Err(status))]);
-        assert_eq!(signed_in(&forge).await.outcome, outcome, "{status}");
+    let limit = "gh: API rate limit exceeded for user ID 1. (HTTP 403)";
+    for (status, message, outcome) in [
+        (
+            403,
+            "gh: Resource not accessible by integration (HTTP 403)",
+            Outcome::Warning,
+        ),
+        (403, limit, Outcome::Failed),
+        (401, "gh: Bad credentials (HTTP 401)", Outcome::Failed),
+    ] {
+        let message = message.to_owned();
+        let found = signed_in(Err(Refused {
+            status,
+            message: message.clone(),
+        }
+        .into()));
+        assert_eq!(found.outcome, outcome, "{message}");
+        assert_eq!(found.detail == message, outcome == Outcome::Failed);
     }
 }

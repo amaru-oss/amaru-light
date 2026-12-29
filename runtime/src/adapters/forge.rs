@@ -6,13 +6,13 @@ use crate::domain::{
     Answer, Diagnosis, Forge, Issues, JiraProject, Needs, Refusal, SecretName, Status,
 };
 use amaru_forge::{
-    IssueProvider as _,
+    Forge as _, IssueProvider as _,
     access::{self, Finding, Outcome, Uses},
-    github::{GhCli, GitHub},
+    github::{GhCli, GitHub, Refused},
     jira::{Auth, Jira, JiraSettings},
     provider::JiraIssues,
 };
-use amaru_support::{http::HttpClient, without_emails};
+use amaru_support::{http::HttpClient, process, without_emails};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 /// The secret with the token for GitHub. Without it, `gh` signs in as it does
@@ -49,6 +49,22 @@ impl Forges {
             .with_env(BTreeMap::from_iter(env))
             .within(LIMIT);
         Ok(GitHub::with_api(Arc::new(gh)))
+    }
+
+    /// What a person can do when GitHub did not say who the account is. `None`
+    /// when that has nothing to do with the sign-in.
+    fn help(&self, error: &anyhow::Error) -> Option<String> {
+        if process::find(&self.gh, std::env::var_os("PATH").as_deref()).is_none() {
+            return Some("install the GitHub CLI, https://cli.github.com".to_owned());
+        }
+        let refused = error.chain().find_map(|e| e.downcast_ref::<Refused>());
+        let other = refused.is_some_and(|refused| refused.status != 401);
+        if other || process::is_unreachable(error) || process::is_out_of_time(error) {
+            return None;
+        }
+        Some(format!(
+            "set the secret {GITHUB_TOKEN}, or run `gh auth login` as the user that runs Runtime"
+        ))
     }
 
     /// Whether Jira answers, and to whom.
@@ -95,15 +111,12 @@ fn settings_of(project: &JiraProject) -> JiraSettings {
 impl Forge for Forges {
     fn signed_in(&self) -> Answer<'_, Diagnosis> {
         Box::pin(async move {
-            let found = access::signed_in(&self.github().await?).await;
-            let mut found = shown(&found);
+            let login = self.github().await?.login().await;
+            let help = login.as_ref().err().and_then(|e| self.help(e));
+            let mut found = shown(&access::signed_in(login));
             (found.id, found.label) = ("forge".to_owned(), "Forge access".to_owned());
-            if found.status == Status::Failed {
-                let how = format!(
-                    "set the secret {GITHUB_TOKEN}, or run `gh auth login` as the user that runs \
-                     Runtime"
-                );
-                found.detail = format!("{}: {how}", found.detail);
+            if let (Status::Failed, Some(help)) = (found.status, help) {
+                found.detail = format!("{}: {help}", found.detail);
             }
             Ok(found)
         })

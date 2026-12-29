@@ -4,7 +4,7 @@
 //! `amaru doctor` prints these checks; the web page's setup shows them.
 
 use crate::{
-    forge::{Clients, Forge as _, TicketSource, Trackers, github::GitHub},
+    forge::{Clients, Forge as _, TicketSource, Trackers, access::is_bot, github::GitHub},
     login, process,
     settings::Settings,
 };
@@ -110,12 +110,15 @@ async fn github(settings: &Settings) -> Vec<Check> {
     let login = probe(gh, &["api", "user", "--jq", ".login"]).await;
     let configured = settings.daemon.bot_login.as_deref();
     checks.push(match (login, configured) {
-        (Ok(login), Some(bot)) if !login.eq_ignore_ascii_case(bot) => {
-            let detail = format!("gh acts as {login}, but bot_login is {bot}");
-            Check::new("bot", "Bot account", Status::Warn, &detail)
+        (login, Some(bot)) => {
+            let found = is_bot(bot, login.map_err(anyhow::Error::msg));
+            Check {
+                id: "bot".into(),
+                ..found.into()
+            }
         }
-        (Ok(login), _) => Check::new("bot", "Bot account", Status::Ok, &login),
-        (Err(e), _) => Check::new("bot", "Bot account", Status::Warn, &e),
+        (Ok(login), None) => Check::new("bot", "Bot account", Status::Ok, &login),
+        (Err(e), None) => Check::new("bot", "Bot account", Status::Warn, &e),
     });
     checks
 }
