@@ -83,9 +83,14 @@ async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<(Datab
 async fn end_own_leases(database: &Database) -> Result<()> {
     let host = database.embedded_host().await.map_err(cause)?;
     let lost = database.end_lost(Lost::Host(&host), &graph::stored, Utc::now());
-    let lost = lost.await.map_err(cause)?;
-    if lost > 0 {
-        log::write(Level::Info, "steps_cut_off", &[("count", lost.into())]);
+    let ended = lost.await.map_err(cause)?;
+    if ended.count > 0 {
+        let count = ("count", ended.count.into());
+        log::write(Level::Info, "steps_cut_off", &[count]);
+    }
+    for (execution, problem) in ended.problems {
+        // The others go on. A Lease that is left ends when it runs out.
+        log_failure("endLease", &format!("Execution {execution}: {problem:?}"));
     }
     Ok(())
 }

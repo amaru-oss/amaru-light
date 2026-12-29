@@ -2,7 +2,7 @@
 //! with the current Lease can say how it went. It is the same for this machine
 //! and for a remote one.
 
-use super::{Answer, Kept, ReadGraph};
+use super::{Answer, Kept, ReadGraph, Refusal};
 use amaru_workflow::plan::Outcome;
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -43,6 +43,14 @@ pub enum Lost<'a> {
     Expired,
     /// All of this Host: it is gone, and its processes with it.
     Host(&'a str),
+}
+
+/// What became of the Leases that were lost.
+#[derive(Debug, Default)]
+pub struct Ended {
+    pub count: usize,
+    /// The Executions whose Lease is still there, and why.
+    pub problems: Vec<(String, Refusal)>,
 }
 
 /// Keeps the Leases. Each change of one is kept together with the change of the
@@ -87,7 +95,7 @@ pub trait Leases: Send + Sync {
         read: ReadGraph<'a>,
         now: DateTime<Utc>,
     ) -> Answer<'a, Reported>;
-    /// End the Leases of `lost`, and return how many. An attempt that did not
+    /// End the Leases of `lost`. An attempt that did not
     /// start goes back to wait for a Host. One that ran is interrupted, as nobody
     /// knows how far it came. One that fails does not keep the others.
     fn end_lost<'a>(
@@ -95,5 +103,5 @@ pub trait Leases: Send + Sync {
         lost: Lost<'a>,
         read: ReadGraph<'a>,
         now: DateTime<Utc>,
-    ) -> Answer<'a, usize>;
+    ) -> Answer<'a, Ended>;
 }

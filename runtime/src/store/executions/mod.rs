@@ -81,7 +81,7 @@ async fn add(change: &mut Change, id: &str, with: Pinned<'_>) -> Result<(), Stor
 
 /// Lock the row until the change ends. False when there is none.
 async fn lock(change: &mut Change, id: &str) -> Result<bool, StoreError> {
-    const LOCK: &str = "UPDATE executions SET revision = revision + 1 WHERE id = $1";
+    const LOCK: &str = "UPDATE executions SET revision = revision WHERE id = $1";
     let locked = in_change!(change, connection => {
         sqlx::query(LOCK).bind(id).execute(connection).await?.rows_affected()
     });
@@ -101,7 +101,7 @@ async fn load(change: &mut Change, id: &str) -> Result<Kept, Refusal> {
 
 async fn save(change: &mut Change, kept: &Kept) -> Result<(), Refusal> {
     const SET: &str = "UPDATE executions SET state = $1, ending = $2, ending_reason = $3, \
-        started_at = $4, ended_at = $5 WHERE id = $6";
+        started_at = $4, ended_at = $5, revision = $6 WHERE id = $7";
     let (span, ending) = (kept.header.span, kept.execution.ending.as_ref());
     let (state, why) = (
         ending.map(|ending| ending.state.as_str()),
@@ -110,7 +110,8 @@ async fn save(change: &mut Change, kept: &Kept) -> Result<(), Refusal> {
     in_change!(change, connection => {
         let set = sqlx::query(SET).bind(kept.execution.state.as_str());
         let set = set.bind(state).bind(why);
-        let set = set.bind(span.started_at).bind(span.ended_at).bind(&kept.header.id);
+        let set = set.bind(span.started_at).bind(span.ended_at);
+        let set = set.bind(kept.header.revision).bind(&kept.header.id);
         set.execute(connection).await.map_err(StoreError::from)?;
     });
     Ok(())
@@ -161,6 +162,7 @@ async fn replace(change: &mut Change, kept: &mut Kept, next: Execution) -> Resul
         }
     }
     kept.header.span = whole_span(kept.header.span, next.state, now);
+    kept.header.revision += 1;
     kept.execution = next;
     save(change, kept).await
 }

@@ -56,7 +56,9 @@ async fn report(db: &Database, claim: &Claim, summary: &str, seconds: i64) -> Re
 
 async fn end_lost(db: &Database, lost: Lost<'_>, seconds: i64) -> usize {
     let ended = db.end_lost(lost, &graph::stored, at(seconds)).await;
-    ended.unwrap()
+    let ended = ended.unwrap();
+    assert!(ended.problems.is_empty(), "{ended:?}");
+    ended.count
 }
 
 async fn state(db: &Database, id: &str, step: &str) -> StepState {
@@ -101,14 +103,87 @@ async fn an_old_result_changes_nothing(db: &Database, project: &str, here: &str)
     assert!(is_not_held(
         &db.release(&other, &graph::stored, at(2)).await
     ));
-    let after = get(db, &id).await;
-    assert_eq!(after.execution, before.execution);
+    assert_eq!(get(db, &id).await, before);
     let stale = stale(db).await;
     assert_eq!((stale.len(), stale[0].0), (1, 1));
     assert!(stale[0].1.contains("old"));
     assert_eq!(report(db, &new, "new", 2).await, Reported::Accepted);
     assert_eq!(report(db, &old, "new", 2).await, Reported::Stale);
     finish(db, &id).await;
+}
+
+async fn retry(db: &Database, id: &str, step: &str) {
+    let retry = |_: &Graph, it: &mut Execution| {
+        let done = it.retry_step(step);
+        done.map_err(|e: NotNow| Refusal::Failed(format!("{e:?}").into()))
+    };
+    let kept = Executions::change(db, id, &graph::stored, &retry).await;
+    kept.unwrap();
+}
+
+/// Another Host has the attempt now. The first one still ends its work.
+async fn a_result_after_another_host_took_over(db: &Database, project: &str, here: &str) {
+    let id = start(db, project).await;
+    let old = begun(db, &id, "a", "far").await;
+    // The numbers go on in the next attempt at the Step.
+    end_lost(db, Lost::Host("far"), 2).await;
+    retry(db, &id, "a").await;
+    let given = lease(db, &id, "a", "far", 3).await.claim;
+    db.release(&given, &graph::stored, at(3)).await.unwrap();
+    let new = lease(db, &id, "a", here, 3).await.claim;
+    db.started(&new, &graph::stored, at(3)).await.unwrap();
+    assert_eq!((old.fencing, given.fencing, new.fencing), (1, 2, 3));
+    let before = get(db, &id).await;
+    let known = stale(db).await.len();
+    assert_eq!(report(db, &old, "x", 4).await, Reported::Stale);
+    assert_eq!(report(db, &given, "x", 4).await, Reported::Stale);
+    assert_eq!(get(db, &id).await, before);
+    assert_eq!(report(db, &new, "x", 4).await, Reported::Accepted);
+    assert_eq!(report(db, &given, "x", 5).await, Reported::Stale);
+    assert_eq!(stale(db).await.len(), known + 2);
+    finish(db, &id).await;
+}
+
+/// Nobody gave out these, so there is nothing to keep.
+async fn a_made_up_lease_leaves_nothing(db: &Database, project: &str, here: &str) {
+    let id = start(db, project).await;
+    let claim = begun(db, &id, "a", here).await;
+    let known = stale(db).await.len();
+    for (host, fencing) in [(here, 7), ("far", claim.fencing), ("nobody", 1)] {
+        let made_up = Claim {
+            host: host.to_owned(),
+            fencing,
+            ..claim.clone()
+        };
+        let outcome = Outcome::of(OutcomeKind::Completed);
+        let reported = db.report(&made_up, &outcome, &graph::stored, at(2));
+        assert!(is_not_held(&reported.await));
+    }
+    assert_eq!(stale(db).await.len(), known);
+    finish(db, &id).await;
+}
+
+/// One that cannot be read does not keep the others.
+async fn a_broken_execution_is_named(db: &Database, project: &str, here: &str) {
+    const GRAPH: &str = "UPDATE executions SET graph = $1 WHERE id = $2";
+    let set = async |id: &str, graph: &str| {
+        with_pool!(db, write, pool => {
+            sqlx::query(GRAPH).bind(graph).bind(id).execute(pool).await.map(drop)
+        })
+        .unwrap();
+    };
+    let (broken, good) = (start(db, project).await, start(db, project).await);
+    let graph = get(db, &broken).await.graph;
+    begun(db, &broken, "a", here).await;
+    begun(db, &good, "a", here).await;
+    set(&broken, "{}").await;
+    let ended = db.end_lost(Lost::Host(here), &graph::stored, at(2)).await;
+    let ended = ended.unwrap();
+    assert_eq!((ended.count, ended.problems.len()), (1, 1));
+    assert_eq!(ended.problems[0].0, broken);
+    set(&broken, &graph).await;
+    finish(db, &broken).await;
+    finish(db, &good).await;
 }
 
 /// The Host did not hear that its result was taken, and sends it again.
@@ -205,7 +280,7 @@ async fn a_renewal_and_an_end_do_not_mix(db: &Database, project: &str, here: &st
             db.renew(&claim, minute(59)),
             db.end_lost(Lost::Expired, &graph::stored, at(60))
         );
-        assert_ne!(renewed.is_ok(), ended.unwrap() == 1);
+        assert_ne!(renewed.is_ok(), ended.unwrap().count == 1);
         end_lost(db, Lost::Host(here), 60).await;
         finish(db, &id).await;
     }
@@ -219,6 +294,9 @@ async fn keeps_leases(place: Place) {
     assert_eq!(db.embedded_host().await.unwrap(), here);
     remote(&db).await;
     an_old_result_changes_nothing(&db, &project, &here).await;
+    a_result_after_another_host_took_over(&db, &project, &here).await;
+    a_made_up_lease_leaves_nothing(&db, &project, &here).await;
+    a_broken_execution_is_named(&db, &project, &here).await;
     a_result_counts_once(&db, &project, &here).await;
     two_renewals_at_once_give_one_lease(&db, &project, &here).await;
     a_lease_that_ended_stays_so(&db, &project, &here).await;

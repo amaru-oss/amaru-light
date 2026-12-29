@@ -4,8 +4,8 @@
 use super::{alter, lock_one};
 use crate::{
     domain::{
-        Answer, Claim, Execution, Kept, Lease, Leases, Lost, NotNow, ReadGraph, Refusal, Reported,
-        Signal, StepState,
+        Answer, Claim, Ended, Execution, Kept, Lease, Leases, Lost, NotNow, ReadGraph, Refusal,
+        Reported, Signal, StepState,
     },
     store::{
         Change, Database, StoreError, commands::in_change, database::with_pool, failed, random,
@@ -49,15 +49,17 @@ async fn is_held(
     Ok(found > 0)
 }
 
-/// Whether `claim` was the last Lease of its attempt.
-async fn was_last(change: &mut Change, claim: &Claim) -> Result<bool, StoreError> {
-    const LAST: &str = "SELECT host_id, fencing FROM leases \
-        WHERE execution_id = $1 AND attempt = $2 ORDER BY fencing DESC LIMIT 1";
-    let last: Option<(String, i64)> = in_change!(change, connection => {
-        let last = sqlx::query_as(LAST).bind(&claim.execution).bind(claim.attempt);
-        last.fetch_optional(connection).await?
+/// How many Leases the attempt got after `claim`, or `None` when that is none of
+/// them.
+async fn later_ones(change: &mut Change, claim: &Claim) -> Result<Option<usize>, StoreError> {
+    const ALL: &str = "SELECT host_id, fencing FROM leases \
+        WHERE execution_id = $1 AND attempt = $2 ORDER BY fencing DESC";
+    let all: Vec<(String, i64)> = in_change!(change, connection => {
+        let all = sqlx::query_as(ALL).bind(&claim.execution).bind(claim.attempt);
+        all.fetch_all(connection).await?
     });
-    Ok(last.is_some_and(|(host, fencing)| host == claim.host && fencing == claim.fencing))
+    let is_it = |(host, fencing): &(String, i64)| *host == claim.host && *fencing == claim.fencing;
+    Ok(all.iter().position(is_it))
 }
 
 async fn add(change: &mut Change, lease: &Lease, step: &str) -> Result<i64, StoreError> {
@@ -133,12 +135,15 @@ async fn attempt_of(
     Ok(all.into_iter().find(|one| one.number == attempt))
 }
 
-/// Say what a result is that the holder did not send, and record a stale one.
+/// Say what a result is that the holder did not send, and record a stale one. Only
+/// who had a Lease of the attempt can have a result.
 async fn late(change: &mut Change, claim: &Claim, outcome: &Outcome) -> Result<Reported, Refusal> {
     let of = (claim.execution.as_str(), claim.attempt);
     let attempt = attempt_of(change, of).await?.ok_or(Refusal::NotFound)?;
+    let later = later_ones(change, claim).await?;
+    let later = later.ok_or(Refusal::Conflict(NOT_HELD))?;
     let is_known = attempt.state.is_over() && attempt.outcome.as_ref() == Some(outcome);
-    if is_known && was_last(change, claim).await? {
+    if is_known && later == 0 {
         return Ok(Reported::Again);
     }
     add_stale(change, claim, outcome).await?;
@@ -320,17 +325,17 @@ impl Leases for Database {
         lost: Lost<'a>,
         read: ReadGraph<'a>,
         now: DateTime<Utc>,
-    ) -> Answer<'a, usize> {
+    ) -> Answer<'a, Ended> {
         Box::pin(async move {
             let expired_at = (lost == Lost::Expired).then_some(now);
-            let (mut count, mut problem) = (0, None);
+            let mut all = Ended::default();
             for one in find_lost(self, lost, now).await? {
                 match end_one(self, &one, expired_at, read).await {
-                    Ok(ended) => count += usize::from(ended),
-                    Err(error) => problem = problem.or(Some(error)),
+                    Ok(ended) => all.count += usize::from(ended),
+                    Err(problem) => all.problems.push((one.0, problem)),
                 }
             }
-            problem.map_or(Ok(count), Err)
+            Ok(all)
         })
     }
 }

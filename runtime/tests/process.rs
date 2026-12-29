@@ -339,6 +339,25 @@ async fn a_step_that_ran_waits_for_a_person_after_a_restart() {
     assert_eq!(kept.execution.attempts[0].state, StepState::Interrupted);
 }
 
+/// Runtime has to start, so that a person can look at it.
+#[tokio::test]
+async fn an_execution_that_cannot_be_read_does_not_end_the_start() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let id = leave_a_running_step(&state).await;
+    let file = SqliteConnectOptions::new().filename(state.join("runtime.db"));
+    let mut other = SqliteConnection::connect_with(&file).await.unwrap();
+    let broken = sqlx::query("UPDATE executions SET graph = '{}'");
+    broken.execute(&mut other).await.unwrap();
+    other.close().await.unwrap();
+    let mut program = Program::start(dir.path(), SETTINGS);
+    let failed = program.entry("request_failed").await;
+    assert_eq!(failed["operation"], "endLease");
+    assert!(failed["error"].as_str().unwrap().contains(&id));
+    program.entry("started").await;
+}
+
 /// While another program holds the database, the start waits for it. A signal
 /// ends that wait.
 #[tokio::test]
