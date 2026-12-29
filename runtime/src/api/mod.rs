@@ -5,6 +5,7 @@
 //! schema, `Page` and `Revision` against the limits of the contract. Before that
 //! `gate` found out who sent it.
 
+mod access;
 mod accounts;
 mod answer;
 mod auth;
@@ -25,8 +26,8 @@ mod setup;
 mod workflows;
 
 use crate::domain::{
-    Accounts, AgentDrivers, Health, KeepsSecrets, KeepsSetup, Machine, Operations, Operators,
-    Profiles, Projects, Refusal, Resources, Roles, Workflows,
+    Accounts, AgentDrivers, Forge, Health, KeepsAnswers, KeepsSecrets, KeepsSetup, Machine,
+    Operations, Operators, Profiles, Projects, Refusal, Resources, Roles, Workflows,
 };
 use amaru_contracts::Schemas;
 use axum::{
@@ -39,6 +40,7 @@ use axum::{
 use operations::Operation;
 use std::{pin::Pin, sync::Arc};
 
+pub use access::Checked;
 pub use answer::{Failure, stored};
 pub use auth::Tries;
 pub use changes::Changes;
@@ -76,6 +78,9 @@ pub struct Api {
     pub operations: Arc<dyn Operations>,
     pub has_command: HasCommand,
     pub machine: Arc<dyn Machine>,
+    pub forge: Arc<dyn Forge>,
+    pub answers: Arc<dyn KeepsAnswers>,
+    pub checked: Checked,
     pub stopped: Stopped,
     /// The names that Runtime is reached by, besides `localhost` and addresses.
     pub names: Vec<String>,

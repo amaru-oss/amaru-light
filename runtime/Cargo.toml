@@ -12,6 +12,8 @@ license = "Apache-2.0"
 amaru-contracts = { git = "https://github.com/amaru-oss/amaru", tag = "contracts-v1.0.0-rc.6" }
 # The facts about each agent CLI, as the daemon has them too.
 amaru-agent-cli = { path = "../agent-cli" }
+# GitHub and the issue trackers, and what an account may do there.
+amaru-forge = { path = "../forge" }
 # Child processes, and what else the crates of the repository share.
 amaru-support = { path = "../support" }
 # Workflow graphs, as the daemon has them too. No I/O, so the domain may use it.
@@ -36,6 +38,8 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 
 [dev-dependencies]
+# What a stand-in for an HTTP client is written with.
+async-trait = "0.1.92"
 nix = { version = "0.32.0", features = ["signal", "process"] }
 tempfile = "3"
 tower = { version = "0.5", default-features = false, features = ["util"] }

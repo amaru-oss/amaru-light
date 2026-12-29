@@ -27,8 +27,9 @@ fn text(value: &impl Serialize) -> Result<String, Refusal> {
     serde_json::to_string(value).map_err(broken)
 }
 
-fn shown(project: Project) -> Result<RuntimeProject, Refusal> {
+fn shown(api: &Api, project: Project) -> Result<RuntimeProject, Refusal> {
     Ok(RuntimeProject {
+        access: api.checked.of(&project),
         settings: serde_json::from_str(&project.settings).map_err(broken)?,
         id: project.id,
         repository: project.repository,
@@ -39,7 +40,6 @@ fn shown(project: Project) -> Result<RuntimeProject, Refusal> {
         // signed in.
         source: RuntimeProjectSource::Stored,
         sign_in_needed: Vec::new(),
-        access: None,
     })
 }
 
@@ -91,7 +91,7 @@ pub async fn list(
 ) -> Result<Json<RuntimeProjectList>, Failure> {
     let found = api.projects.list(page.after.as_deref(), page.look_up());
     let (projects, next_cursor) = page.cut(found.await?, |project| &project.id);
-    let items: Result<Vec<_>, _> = projects.into_iter().map(shown).collect();
+    let items: Result<Vec<_>, _> = projects.into_iter().map(|one| shown(&api, one)).collect();
     Ok(Json(RuntimeProjectList {
         items: items?,
         next_cursor,
@@ -99,7 +99,7 @@ pub async fn list(
 }
 
 pub async fn get(State(api): State<Arc<Api>>, Id(id): Id) -> Result<Json<RuntimeProject>, Failure> {
-    Ok(Json(shown(api.projects.get(&id).await?)?))
+    Ok(Json(shown(&api, api.projects.get(&id).await?)?))
 }
 
 pub async fn create(
@@ -110,7 +110,7 @@ pub async fn create(
     let new = body.value;
     check_project(&api, &new.repository, &new.settings)?;
     let written = Written::new(&new.settings)?;
-    let answer = |project| text(&shown(project)?);
+    let answer = |project| text(&shown(&api, project)?);
     let created = api
         .projects
         .create(command, &new.repository, written.text(), &answer);
@@ -131,7 +131,7 @@ pub async fn update(
     check_project(&api, &repository, &settings)?;
     let written = Written::new(&settings)?;
     let project = api.projects.update(&id, expected_revision, written.text());
-    Ok(Json(shown(project.await?)?))
+    Ok(Json(shown(&api, project.await?)?))
 }
 
 pub async fn delete(
@@ -140,6 +140,7 @@ pub async fn delete(
     Revision(expected): Revision,
 ) -> Result<StatusCode, Failure> {
     api.projects.delete(&id, expected).await?;
+    api.checked.forget(&id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -160,6 +161,13 @@ pub async fn max_parallel(api: &Api) -> Result<serde_json::Value, Refusal> {
     let Json(policy) = effective(api, &api.projects.policy().await?)?;
     let all = serde_json::to_value(&policy.effective).map_err(broken)?;
     Ok(all["maxParallel"].clone())
+}
+
+/// The login that is meant to do the work, when the policy names one.
+pub async fn bot_login(api: &Api) -> Result<Option<String>, Refusal> {
+    let policy = api.projects.policy().await?;
+    let given: Value = serde_json::from_str(&policy.values).map_err(broken)?;
+    Ok(given["botLogin"].as_str().map(str::to_owned))
 }
 
 pub async fn get_policy(State(api): State<Arc<Api>>) -> Result<Json<RuntimePolicy>, Failure> {

@@ -9,7 +9,7 @@ use amaru_support::process::{self, Exit, OutOfTime, Unreachable, says_no_connect
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde_json::Value;
-use std::{fmt, time::Duration};
+use std::{collections::BTreeMap, fmt, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -147,18 +147,44 @@ pub trait GitHubApi: Send + Sync + fmt::Debug {
 
 /// GitHub's API through `gh api`, which finds the token and the instance in
 /// its environment.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GhCli {
     program: String,
+    /// Variables for `gh`, over those of this process.
+    env: BTreeMap<String, String>,
     timeout: Duration,
+}
+
+/// Its variables can hold a token.
+impl fmt::Debug for GhCli {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GhCli")
+            .field("program", &self.program)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GhCli {
     pub const fn new(program: String) -> Self {
         Self {
             program,
+            env: BTreeMap::new(),
             timeout: Duration::from_secs(120),
         }
+    }
+
+    /// Give `gh` these variables too, such as the token to sign in with.
+    #[must_use]
+    pub fn with_env(mut self, env: BTreeMap<String, String>) -> Self {
+        self.env = env;
+        self
+    }
+
+    /// Wait only this long for one answer.
+    #[must_use]
+    pub const fn within(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 }
 
@@ -309,6 +335,7 @@ impl GitHubApi for GhCli {
             program: self.program.clone(),
             args: args(request, stdin.is_some()),
             stdin,
+            env: self.env.clone(),
             cwd: std::env::temp_dir(),
             timeout: self.timeout,
             ..process::Spec::default()

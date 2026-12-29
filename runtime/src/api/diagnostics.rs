@@ -1,5 +1,5 @@
-//! The checks of what Runtime needs: the machine, and the agent CLIs with their
-//! accounts.
+//! The checks of what Runtime needs: the machine, GitHub, and the agent CLIs with
+//! their accounts.
 
 use super::{
     Api, Failure, accounts,
@@ -27,14 +27,17 @@ const DETAIL: usize = 2000;
 const AT_ONCE: usize = 4;
 
 pub async fn get(State(api): State<Arc<Api>>) -> Result<Json<RuntimeDiagnostics>, Failure> {
-    let all = look_until_stopped(&api).await?;
+    Ok(Json(report(&look_until_stopped(&api).await?)?))
+}
+
+/// Checks that were made now, as the contract has them.
+pub(super) fn report(all: &[Diagnosis]) -> Result<RuntimeDiagnostics, Refusal> {
     let shown: Vec<Value> = all.iter().map(shown).collect();
-    let answer = json!({
-        "ready": is_ready(&all),
+    typed(json!({
+        "ready": is_ready(all),
         "checkedAt": time(Utc::now()),
         "checks": shown,
-    });
-    Ok(Json(typed(answer)?))
+    }))
 }
 
 fn shown(one: &Diagnosis) -> Value {
@@ -58,7 +61,9 @@ pub(super) async fn look_until_stopped(api: &Api) -> Result<Vec<Diagnosis>, Refu
 
 /// Make every check. This takes a few seconds.
 pub async fn look(api: &Api) -> Result<Vec<Diagnosis>, Refusal> {
-    let mut all = api.machine.look().await?;
+    let (machine, forge) = tokio::join!(api.machine.look(), api.forge.signed_in());
+    let mut all = machine?;
+    all.push(forge?);
     // The store answers now, so it works.
     let drivers = api.drivers.list(None, usize::from(u16::MAX)).await?;
     let accounts = api.accounts.list(None, usize::from(u16::MAX)).await?;

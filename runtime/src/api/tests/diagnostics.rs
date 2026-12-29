@@ -26,7 +26,7 @@ async fn account(router: &Router, driver: &str, name: &str) -> String {
 }
 
 /// Whether it is ready, and the check `of` a record.
-async fn check(router: &Router, of: &str) -> (bool, Value) {
+pub async fn check(router: &Router, of: &str) -> (bool, Value) {
     let all = done(router, "getDiagnostics", read("/v1/diagnostics")).await;
     let checks = all["checks"].as_array().unwrap();
     let id = of.to_lowercase();

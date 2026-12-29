@@ -39,11 +39,8 @@ impl Machine for ThisMachine {
             if let Some(images) = engine.images {
                 all.push(disk("engine_disk", "Disk of the container engine", &images).await);
             }
-            let later = [("forge", "Forge access"), ("guard", "Prompt guard")];
-            let later = later.map(|(id, label)| {
-                Diagnosis::new(id, label, Status::Off, "this version does not use it yet")
-            });
-            all.extend(later);
+            let later = "this version does not use it yet";
+            all.push(Diagnosis::new("guard", "Prompt guard", Status::Off, later));
             Ok(all)
         })
     }
