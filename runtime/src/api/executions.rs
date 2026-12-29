@@ -5,7 +5,7 @@ use super::{
     Api, Body, Failure, Page,
     answer::{text, typed},
     auth::time,
-    request::{States, StepOf, Tickets, Ulid},
+    request::{States, StepOf, Tickets, Ulid, invalid},
     stored,
 };
 use crate::{
@@ -208,7 +208,7 @@ pub async fn attempts(
         return Err(Refusal::NotFound.into());
     }
     let after = page.after.as_deref().map(str::parse::<i64>).transpose();
-    let after = after.map_err(|_| Failure::NotFound("there is no such page".to_owned()))?;
+    let after = after.map_err(|_| invalid("cursor is not a nextCursor of this list", "cursor"))?;
     let all = kept.execution.attempts.iter().zip(&kept.spans);
     let of_step = all.filter(|(one, _)| one.step == step && Some(one.number) > after);
     let found = of_step.take(page.look_up());

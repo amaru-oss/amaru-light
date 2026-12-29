@@ -276,6 +276,10 @@ async fn has_three_attempts(router: &Router, id: &str) {
     let rest = attempts(router, id, &format!("cursor={next}")).await;
     assert_eq!(rest["items"].as_array().unwrap().len(), 1);
     assert_eq!(rest["items"][0]["attempt"], 3);
+    // The cursor of another list: it has no number in it.
+    let path = format!("{EXECUTIONS}/{id}/steps/work/attempts?cursor=MDFK");
+    let found = problems(router, "listStepAttempts", read(&path)).await;
+    assert_eq!(found, json!(["cursor"]));
 }
 
 #[tokio::test]
