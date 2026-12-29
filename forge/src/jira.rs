@@ -439,7 +439,7 @@ fn with_hint(error: &anyhow::Error) -> anyhow::Error {
     let error = format!("{error:#}");
     let first = error.lines().next().unwrap_or_default().trim();
     anyhow::anyhow!(
-        "{first} (if the token is a personal access token, remove jira.user: \
+        "{first} (if the token is a personal access token, remove the Jira user from the project's settings: \
          Jira Server and Data Center take it as a bearer token)"
     )
 }

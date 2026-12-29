@@ -2,12 +2,13 @@
 
 use crate::{
     adapters::{
+        forge::Forges,
         log::{self, Level},
         machine::ThisMachine,
         programs::{FindSecret, Folders, Programs, cut_off, has_command},
         signals::StopSignals,
     },
-    api::{self, Api, Changes, HealthSource, Tries},
+    api::{self, Api, Changes, Checked, HealthSource, Tries},
     domain::{Health, OperationRecords, Phase, Refusal},
     graph,
     scheduler::Tasks,
@@ -15,6 +16,7 @@ use crate::{
     store::{Access, Database, Secrets, SignInCode, StateFolder},
 };
 use amaru_contracts::Schemas;
+use amaru_support::http::Curl;
 use anyhow::{Context, Result, anyhow};
 use serde_json::json;
 use std::{
@@ -136,7 +138,9 @@ fn api_of(
     phase: watch::Receiver<Phase>,
 ) -> Result<(Api, Programs)> {
     let code = SignInCode::new(&settings.state_dir);
-    let programs = programs_of(settings, database, secrets.clone());
+    let find = find_in(secrets.clone());
+    let forge = forge_with(Arc::clone(&find));
+    let programs = programs_of(settings, database, find);
     let api = Api {
         operations: Arc::new(programs.clone()),
         schemas: Schemas::new()?,
@@ -154,6 +158,9 @@ fn api_of(
         profiles: Arc::new(database.clone()),
         has_command: Arc::new(has_command),
         machine: Arc::new(machine_of(settings)),
+        forge: Arc::new(forge),
+        answers: Arc::new(database.clone()),
+        checked: Checked::default(),
         stopped: Arc::new(move || Box::pin(stopping(phase.clone()))),
         names: settings.names.clone(),
         tries: Tries::default(),
@@ -170,16 +177,28 @@ fn machine_of(settings: &Settings) -> ThisMachine {
     }
 }
 
-/// Runs the programs of operations, with the secrets that they need.
-fn programs_of(settings: &Settings, database: &Database, secrets: Secrets) -> Programs {
+/// GitHub and the trackers, with the secrets that `secret` finds.
+fn forge_with(secret: FindSecret) -> Forges {
+    Forges {
+        gh: "gh".to_owned(),
+        http: Arc::new(Curl),
+        secret,
+    }
+}
+
+fn find_in(secrets: Secrets) -> FindSecret {
     let secrets = Arc::new(secrets);
-    let find: FindSecret = Arc::new(move |name| {
+    Arc::new(move |name| {
         let secrets = Arc::clone(&secrets);
         Box::pin(async move {
             let found = secrets.value(name).await;
             found.map_err(|e| Refusal::Failed(e.into()))
         })
-    });
+    })
+}
+
+/// Runs the programs of operations, with the secrets that they need.
+fn programs_of(settings: &Settings, database: &Database, find: FindSecret) -> Programs {
     let records = Arc::new(database.clone());
     Programs::new(records, folders_of(settings), find, Arc::new(log_failure))
 }

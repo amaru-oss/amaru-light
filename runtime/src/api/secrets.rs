@@ -47,11 +47,14 @@ pub async fn set(
     let value = SecretValue::new(body.value.value);
     let value =
         value.ok_or_else(|| invalid("the value is empty or too long", "maxLength@/value"))?;
-    Ok(Json(shown(&api.secrets.set(&name, &value).await?)))
+    let set = api.secrets.set(&name, &value).await?;
+    api.checked.forget_all();
+    Ok(Json(shown(&set)))
 }
 
 pub async fn delete(State(api): State<Arc<Api>>, path: Named) -> Result<StatusCode, Failure> {
     if api.secrets.delete(&name(path)?).await? {
+        api.checked.forget_all();
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(Refusal::NotFound.into())

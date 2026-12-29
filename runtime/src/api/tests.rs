@@ -1,5 +1,6 @@
 //! The router against the contract, and what every operation gets for free.
 
+mod access;
 mod accounts;
 mod agents;
 mod diagnostics;
@@ -16,7 +17,9 @@ mod workflows;
 use super::*;
 use crate::{
     adapters::programs::{FindSecret, Folders, Programs, has_command},
-    domain::{Answer, Diagnosis, Engine, EngineState, Phase, Refusal, Status, same_revision},
+    domain::{
+        Answer, Diagnosis, Engine, EngineState, Needs, Phase, Refusal, Status, same_revision,
+    },
     graph,
     store::{Access, Begun, Database, Secrets, SignInCode, StateFolder},
 };
@@ -32,6 +35,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
+    path::{Path as FilePath, PathBuf},
     sync::{LazyLock, Mutex},
     time::Duration,
 };
@@ -67,15 +71,20 @@ fn operations(contract: &Value) -> Vec<(Method, String, Value)> {
 
 type Reports = Arc<Mutex<Vec<String>>>;
 
-/// Runs programs, with the secrets in `secrets`.
-fn programs(folder: &StateFolder, database: &Database, secrets: &Secrets) -> Programs {
+/// Finds the secrets in `secrets`.
+fn finds(secrets: &Secrets) -> FindSecret {
     let secrets = secrets.clone();
-    let find: FindSecret = Arc::new(move |name| {
+    Arc::new(move |name| {
         let secrets = secrets.clone();
         Box::pin(async move { Ok(secrets.value(name).await.unwrap()) })
-    });
+    })
+}
+
+/// Runs programs, with the secrets in `secrets`.
+fn programs(folder: &StateFolder, database: &Database, secrets: &Secrets) -> Programs {
     let report = |of: &str, why: &str| unreachable!("{of}: {why}");
     let accounts = Folders::new(folder.path().join("accounts"));
+    let find = finds(secrets);
     Programs::new(Arc::new(database.clone()), accounts, find, Arc::new(report))
 }
 
@@ -98,6 +107,18 @@ impl Machine for Fine {
     }
 }
 
+/// GitHub knows Runtime, and nothing asks for more.
+impl Forge for Fine {
+    fn signed_in(&self) -> Answer<'_, Diagnosis> {
+        let fine = Diagnosis::new("forge", "Forge access", Status::Ok, "signed in");
+        Box::pin(async move { Ok(fine) })
+    }
+
+    fn reach<'a>(&'a self, needs: &'a Needs) -> Answer<'a, Vec<Diagnosis>> {
+        unreachable!("{needs:?}")
+    }
+}
+
 fn health() -> Health {
     Health {
         phase: Phase::Ok,
@@ -106,23 +127,36 @@ fn health() -> Health {
     }
 }
 
+fn forge(gh: Option<&FilePath>, secrets: &Secrets) -> Arc<dyn Forge> {
+    match gh {
+        Some(gh) => Arc::new(access::forges(gh, finds(secrets))),
+        None => Arc::new(Fine),
+    }
+}
+
+fn writes_to(reports: &Reports) -> Reporter {
+    let seen = Arc::clone(reports);
+    Arc::new(move |operation, error| {
+        seen.lock().unwrap().push(format!("{operation}: {error}"));
+    })
+}
+
 /// An API with its reports.
 fn api(
     access: &Access,
     folder: &StateFolder,
     database: &Database,
     secrets: Secrets,
+    gh: Option<&FilePath>,
 ) -> (Arc<Api>, Reports) {
     let reports = Reports::default();
-    let seen = Arc::clone(&reports);
     let api = Api {
         schemas: Schemas::new().unwrap(),
         health: Arc::new(health),
-        report: Arc::new(move |operation, error| {
-            seen.lock().unwrap().push(format!("{operation}: {error}"));
-        }),
+        report: writes_to(&reports),
         operators: Arc::new(access.clone()),
         operations: Arc::new(programs(folder, database, &secrets)),
+        forge: forge(gh, &secrets),
         secrets: Arc::new(secrets),
         projects: Arc::new(database.clone()),
         workflows: Arc::new(database.clone()),
@@ -135,6 +169,8 @@ fn api(
             path.map_or(command == "claude", |path| has_command(command, Some(path)))
         }),
         machine: Arc::new(Fine),
+        answers: Arc::new(database.clone()),
+        checked: Checked::default(),
         setup: Arc::new(database.clone()),
         stopped: Arc::new(|| Box::pin(std::future::pending())),
         names: vec!["amaru.example.org".into()],
@@ -461,6 +497,8 @@ async fn is_invalid(router: &Router, request: Request, problem: &str) {
 
 struct Fixture {
     folder: tempfile::TempDir,
+    /// The stand-in for `gh`. Without one, nothing asks GitHub.
+    gh: Option<PathBuf>,
     done: Arc<Mutex<u32>>,
     slow: Arc<Slow>,
 }
@@ -484,6 +522,7 @@ impl Fixture {
         let folder = tempfile::tempdir().unwrap();
         Self {
             folder,
+            gh: None,
             done: Arc::default(),
             slow: Arc::default(),
         }
@@ -508,7 +547,7 @@ impl Fixture {
         let secrets = Secrets::open(&database, &key).await.unwrap();
         let built_in = graph::built_in().unwrap();
         Box::pin(database.bring_built_in(&built_in)).await.unwrap();
-        let (api, reports) = api(&access, &folder, &database, secrets);
+        let (api, reports) = api(&access, &folder, &database, secrets, self.gh.as_deref());
         let changes = api.changes.clone();
         let bare = serve(api, operations(&database));
         let operator = As::operator(&access, &code).await;

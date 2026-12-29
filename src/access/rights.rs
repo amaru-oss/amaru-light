@@ -8,8 +8,7 @@
 //! event on every ticket.
 
 use crate::{
-    diagnostics::{Check, Status},
-    forge::{Forge, Rights},
+    forge::Rights,
     lifecycle::Services,
     scheduler::{lock, log},
     settings::ProjectSettings,
@@ -141,7 +140,7 @@ impl Services {
 }
 
 /// The repository of `project`'s issues, when it is another one on GitHub.
-pub(super) fn issues_elsewhere(project: &ProjectSettings) -> Option<String> {
+fn issues_elsewhere(project: &ProjectSettings) -> Option<String> {
     let provider = project.provider();
     let repo = provider.labels_in(&project.repo)?;
     (!repo.eq_ignore_ascii_case(&project.repo)).then(|| repo.to_owned())
@@ -153,50 +152,3 @@ pub(crate) fn uses_any(project: &ProjectSettings, repos: &HashSet<String>) -> bo
     repos.contains(&project.repo.to_lowercase())
         || issues_elsewhere(project).is_some_and(|repo| repos.contains(&repo.to_lowercase()))
 }
-
-/// The warning for a `project` whose account is below triage on its repository
-/// (`upstream`) or on the one its issues are in (`issues`), when Amaru needs
-/// more there. It names `account`, or asks `forge` who it acts as. `None` when
-/// nothing is missing.
-pub(super) async fn warning(
-    forge: &dyn Forge,
-    project: &ProjectSettings,
-    account: Option<String>,
-    upstream: Option<Rights>,
-    issues: Option<Rights>,
-) -> Option<Check> {
-    let below = |rights: Option<Rights>| rights.is_some_and(Rights::below_triage);
-    let elsewhere = issues_elsewhere(project).filter(|_| below(issues));
-    let own_issues = project.provider().labels_in(&project.repo) == Some(project.repo.as_str());
-    let own_labels = below(upstream) && (own_issues || project.pr_review.enabled);
-    let reviews = below(upstream) && project.review.respond && project.review.rerequest;
-    let labels = own_labels || elsewhere.is_some();
-    let what = match (labels, reviews) {
-        (true, true) => "adds no labels and does not ask reviewers to look again",
-        (true, false) => "adds no labels",
-        (false, true) => "does not ask reviewers to look again",
-        (false, false) => return None,
-    };
-    let own = (own_labels || reviews).then(|| project.repo.clone());
-    let repos: Vec<String> = own.into_iter().chain(elsewhere).collect();
-    let account = match account {
-        Some(known) => known,
-        // The warning is worth showing without the name.
-        None => forge
-            .login()
-            .await
-            .unwrap_or_else(|_| "the GitHub account".to_owned()),
-    };
-    let grant = if labels { GRANT_LABELS } else { GRANT };
-    let detail = format!(
-        "{account} has only read access to {}, so Amaru {what} there: {grant}",
-        repos.join(" and ")
-    );
-    let label = "Labels and review requests";
-    Some(Check::new("github:rights", label, Status::Warn, &detail))
-}
-
-const GRANT: &str = "grant it triage access";
-/// The labels too: creating one, as the first use of it does, needs write.
-const GRANT_LABELS: &str = "grant it triage access and create the labels amaru:working and \
-                            amaru:blocked, or grant it write access";

@@ -1,7 +1,6 @@
 //! Secrets go in, and only their names come out.
 
 use super::*;
-use std::path::Path as FilePath;
 
 const VALUE: &str = "ghp_a-value-that-is-easy-to-find";
 

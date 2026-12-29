@@ -2,9 +2,6 @@
 # the issue that builds them. A test compares this list, and what is served,
 # with the contract.
 
-# R1, what a project can reach: #525
-checkProjectAccess
-
 # R2, work
 resolveReference
 listTickets claimTicket getTicket updateTicket listTicketFeedback guideTicket unblockTicket

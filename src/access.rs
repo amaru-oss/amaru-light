@@ -17,7 +17,10 @@ pub(crate) use rights::uses_any;
 
 use crate::{
     diagnostics::{Check, Status},
-    forge::{Forge, Rights},
+    forge::{
+        Forge,
+        access::{self, Finding, Outcome, Uses},
+    },
     lifecycle::Services,
     settings::ProjectSettings,
 };
@@ -173,57 +176,41 @@ impl Reports {
     }
 }
 
-fn error_text(e: &anyhow::Error) -> String {
-    format!("{e:#}")
+/// What the project does on GitHub that needs rights there.
+fn uses(project: &ProjectSettings) -> Uses {
+    let issues = project
+        .provider()
+        .labels_in(&project.repo)
+        .map(str::to_owned);
+    Uses {
+        repo: project.repo.clone(),
+        fork: project.fork.clone(),
+        issues,
+        labels_pulls: project.pr_review.enabled,
+        asks_again: project.review.respond && project.review.rerequest,
+    }
 }
 
-/// What `forge` answered about the account's rights on a repository.
-type Access = anyhow::Result<Option<Rights>>;
+impl From<Finding> for Check {
+    fn from(found: Finding) -> Self {
+        let status = match found.outcome {
+            Outcome::Ok => Status::Ok,
+            Outcome::Warning => Status::Warn,
+            Outcome::Failed => Status::Fail,
+        };
+        Self::new(found.id, found.label, status, &found.detail)
+    }
+}
 
+/// What the project needs on GitHub. The rights it learns are kept for the calls
+/// that need more than read access.
 async fn github(svc: &Services, project: &ProjectSettings) -> Vec<Check> {
-    let forge = svc.forge.as_ref();
     let bot = svc.settings.daemon.bot_login.as_deref();
-    let upstream = learn(svc, &project.repo).await;
-    let own = known(&upstream);
-    let mut checks = vec![repo_check("github:repo", &project.repo, &upstream)];
-    let push = match (&project.fork, upstream) {
-        (None, Ok(Some(rights))) => Some(push_check(&project.repo, Ok(Some(rights)), false)),
-        (None, _) => None,
-        (Some(fork), _) => Some(push_check(fork, forge.repo_access(fork).await, true)),
-    };
-    checks.extend(push);
-    let mut account = bot.map(str::to_owned);
-    if let Some(bot) = bot {
-        let login = forge.login().await;
-        // The rights are those of the account `gh` acts as.
-        if let Ok(login) = &login {
-            account = Some(login.clone());
-        }
-        checks.push(bot_check(bot, login));
+    let found = access::check(svc.forge.as_ref(), &uses(project), bot).await;
+    for (repo, rights) in &found.rights {
+        svc.rights.learn(repo, *rights);
     }
-    let mut issues = None;
-    if let Some(repo) = rights::issues_elsewhere(project) {
-        let access = learn(svc, &repo).await;
-        issues = known(&access);
-        checks.push(repo_check("github:issues", &repo, &access));
-    }
-    checks.extend(rights::warning(forge, project, account, own, issues).await);
-    checks
-}
-
-/// Look up what the account may do on `repo`, and keep it for the calls that
-/// need more than read access.
-async fn learn(svc: &Services, repo: &str) -> Access {
-    let access = svc.forge.repo_access(repo).await;
-    if let Ok(Some(rights)) = access {
-        svc.rights.learn(repo, rights);
-    }
-    access
-}
-
-/// The rights in an answer; `None` when it gives none.
-fn known(access: &Access) -> Option<Rights> {
-    access.as_ref().ok().copied().flatten()
+    found.findings.into_iter().map(Check::from).collect()
 }
 
 /// The warning about what the account may not do on `project`'s repositories,
@@ -234,86 +221,16 @@ pub async fn rights_of(
     project: &ProjectSettings,
     account: Option<String>,
 ) -> Vec<Check> {
-    let mut answers = vec![(project.repo.clone(), forge.repo_access(&project.repo).await)];
-    if let Some(repo) = rights::issues_elsewhere(project) {
-        let access = forge.repo_access(&repo).await;
-        answers.push((repo, access));
-    }
-    let upstream = answers.first().and_then(|(_, a)| known(a));
-    let issues = answers.get(1).and_then(|(_, a)| known(a));
-    let mut checks: Vec<Check> = answers
-        .iter()
-        .map(|(repo, access)| repo_check("github:repo", repo, access))
-        .filter(|check| check.status != Status::Ok)
-        .collect();
-    checks.extend(rights::warning(forge, project, account, upstream, issues).await);
-    checks
-}
-
-/// Whether `gh` can read `repo`: the project's own (`github:repo`), or the one
-/// its issues are in (`github:issues`).
-fn repo_check(id: &str, repo: &str, access: &Access) -> Check {
-    let label = if id == "github:issues" {
-        "Issue repository"
-    } else {
-        "GitHub repository"
-    };
-    match access {
-        Ok(Some(_)) => Check::new(id, label, Status::Ok, repo),
-        Ok(None) => {
-            let detail = format!("{repo} not found, or the GitHub token cannot see it");
-            Check::new(id, label, Status::Fail, &detail)
-        }
-        Err(e) => Check::new(id, label, Status::Fail, &error_text(e)),
-    }
-}
-
-/// Whether the bot can push to `to`: the fork, or the repository itself.
-fn push_check(to: &str, access: Access, fork: bool) -> Check {
-    let (status, detail) = match access.map(|found| found.map(Rights::push)) {
-        Ok(Some(true)) => (Status::Ok, format!("can push to {to}")),
-        Ok(Some(false)) if fork => (Status::Fail, format!("cannot push to the fork {to}")),
-        Ok(Some(false)) => (
-            Status::Fail,
-            format!("cannot push to {to}: set a fork, or give the bot write access"),
-        ),
-        Ok(None) => (
-            Status::Warn,
-            format!("the fork {to} does not exist yet: it is created on the first ticket"),
-        ),
-        Err(e) => (Status::Fail, error_text(&e)),
-    };
-    Check::new("github:push", "Push access", status, &detail)
-}
-
-/// Whether `gh` acts as the configured bot account.
-fn bot_check(bot: &str, login: anyhow::Result<String>) -> Check {
-    let label = "Bot account";
-    match login {
-        Ok(login) if login.eq_ignore_ascii_case(bot) => {
-            Check::new("github:bot", label, Status::Ok, &login)
-        }
-        Ok(login) => {
-            let detail = format!("gh acts as {login}, but bot_login is {bot}");
-            Check::new("github:bot", label, Status::Warn, &detail)
-        }
-        Err(e) => Check::new("github:bot", label, Status::Warn, &error_text(&e)),
-    }
+    let missing = access::missing(forge, &uses(project), account).await;
+    missing.into_iter().map(Check::from).collect()
 }
 
 /// The tracker's own server, when it signs in to one apart from GitHub.
 async fn tracker(svc: &Services, project: &ProjectSettings) -> Option<Check> {
     let provider = project.provider();
     let account = provider.account()?;
-    let label = account.label();
-    Some(match svc.source.check_access(&project.repo).await {
-        Ok(Some(text)) => Check::new(account.id, label, Status::Ok, &text),
-        Ok(None) => {
-            let detail = format!("the {} tracker is not loaded", account.tracker);
-            Check::new(account.id, label, Status::Warn, &detail)
-        }
-        Err(e) => Check::new(account.id, label, Status::Fail, &error_text(&e)),
-    })
+    let found = access::tracker(svc.source.as_ref(), &project.repo, &account).await;
+    Some(found.into())
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 //! What is served.
 
 use super::{
-    Api, accounts, auth, diagnostics, drivers, profiles, progress, projects, resources, roles,
-    secrets, setup, workflows,
+    Api, access, accounts, auth, diagnostics, drivers, profiles, progress, projects, resources,
+    roles, secrets, setup, workflows,
 };
 use crate::domain::Phase;
 use amaru_contracts::types::{RuntimeHealth, RuntimeHealthStatus};
@@ -88,6 +88,7 @@ fn records() -> Vec<Operation> {
     const SECRET: &str = "/secrets/{secretName}";
     const PROJECTS: &str = "/projects";
     const PROJECT: &str = "/projects/{projectId}";
+    const CHECK: &str = "/projects/{projectId}/access-check";
     vec![
         signed_in("listSecrets", "/secrets", get(secrets::list)),
         signed_in("setSecret", SECRET, put(secrets::set)),
@@ -99,6 +100,7 @@ fn records() -> Vec<Operation> {
         signed_in("getProject", PROJECT, get(projects::get)),
         signed_in("updateProject", PROJECT, put(projects::update)),
         signed_in("deleteProject", PROJECT, delete(projects::delete)),
+        signed_in("checkProjectAccess", CHECK, post(access::check)),
     ]
 }
 

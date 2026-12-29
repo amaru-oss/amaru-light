@@ -7,6 +7,7 @@
 //! `TicketSource` and `Forge` are separate so a ticket from one system (for
 //! example Jira) can still end as a pull request on another (GitHub).
 
+pub mod access;
 pub mod github;
 mod issue;
 pub mod jira;

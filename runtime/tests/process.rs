@@ -21,6 +21,15 @@ struct Program {
     log: Lines<BufReader<ChildStderr>>,
 }
 
+/// Puts a `gh` that fails in `folder/bin`: no test asks GitHub as whoever runs it.
+fn without_github(folder: &Path) {
+    let gh = folder.join("bin/gh");
+    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    if !gh.exists() {
+        std::os::unix::fs::symlink("/bin/false", gh).unwrap();
+    }
+}
+
 impl Program {
     /// Start it with `settings` in a file in `folder`.
     fn start(folder: &Path, settings: &str) -> Self {
@@ -41,10 +50,12 @@ impl Program {
     /// Start it with the key of the secrets in the file `key`; empty for the
     /// default.
     fn with_key(folder: &Path, address: &str, command: &[&str], key: &str) -> Self {
+        without_github(folder);
         // A relative path, as a person gives it.
         let mut child = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
             .args(["--config", "runtime.yaml"])
             .args(command)
+            .env("PATH", format!("{}/bin:/usr/bin:/bin", folder.display()))
             .env("AMARU_RUNTIME_KEY_FILE", key)
             .env("AMARU_RUNTIME_DATABASE_URL", address)
             .current_dir(folder)
@@ -323,7 +334,24 @@ async fn the_commands_for_secrets_need_a_stopped_runtime() {
     Program::start(dir.path(), SETTINGS).entry("started").await;
 }
 
-/// Run `doctor` with a Podman that works: its code, and what it says.
+/// Put a Podman that works in `bin`, and a `gh` that is signed in.
+fn stand_ins(bin: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(bin).unwrap();
+    let podman = r#"test "$1" = info || exit 127
+echo '{"host":{"cgroupControllers":["cpu","memory","pids"],"security":{"rootless":true}},"version":{"Version":"5"}}'"#;
+    let gh = r#"echo '{"login":"amaru-bot"}'"#;
+    for (name, script) in [("podman", podman), ("gh", gh)] {
+        let file = bin.join(name);
+        // It can be a link to a program of the system.
+        let _ = std::fs::remove_file(&file);
+        std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let executable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&file, executable).unwrap();
+    }
+}
+
+/// Run `doctor` with those stand-ins: its code, and what it says.
 async fn doctor(folder: &Path, address: &str, key: &str) -> (Option<i32>, String) {
     doctor_with(folder, address, key, &std::env::temp_dir()).await
 }
@@ -335,19 +363,10 @@ async fn doctor_with(
     key: &str,
     temporary: &Path,
 ) -> (Option<i32>, String) {
-    use std::os::unix::fs::PermissionsExt;
-    let bin = folder.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let info = r#"{"host":{"cgroupControllers":["cpu","memory","pids"],
-        "security":{"rootless":true}},"version":{"Version":"5"}}"#;
-    let info = info.replace('\n', "");
-    let says = format!("#!/bin/sh\ntest \"$1\" = info || exit 127\necho '{info}'\n");
-    std::fs::write(bin.join("podman"), says).unwrap();
-    let executable = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(bin.join("podman"), executable).unwrap();
+    stand_ins(&folder.join("bin"));
     let output = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
         .args(["--config", "runtime.yaml", "doctor"])
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("PATH", format!("{}/bin:/usr/bin:/bin", folder.display()))
         .env("AMARU_RUNTIME_DATABASE_URL", address)
         .env("AMARU_RUNTIME_KEY_FILE", key)
         .env("TMPDIR", temporary)
@@ -379,6 +398,8 @@ async fn doctor_says_what_is_missing_and_changes_nothing() {
     let (code, said) = doctor(dir.path(), "", "").await;
     assert!(said.contains("FAIL  Agent CLIs: there is none"), "{said}");
     assert!(said.contains("ok    Database: it answers"), "{said}");
+    let github = "ok    Forge access: signed in to GitHub as amaru-bot";
+    assert!(said.contains(github), "{said}");
     assert_eq!(said.matches("FAIL").count(), 1, "{said}");
     assert_eq!(code, Some(1));
     running.signal(Signal::SIGTERM);
@@ -392,9 +413,11 @@ async fn doctor_ends_what_it_waits_for() {
     let asked = dir.path().join("asked");
     let script = format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", asked.display());
     script_at(&dir.path().join("podman"), &script).await;
+    without_github(dir.path());
+    let path = dir.path().display();
     let mut child = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
         .args(["--config", "runtime.yaml", "doctor"])
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+        .env("PATH", format!("{path}:{path}/bin:/usr/bin:/bin"))
         .current_dir(dir.path())
         .stderr(Stdio::null())
         .kill_on_drop(true)

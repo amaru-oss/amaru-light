@@ -168,7 +168,7 @@ async fn what_is_not_built_yet_is_off() {
     };
     let all = machine.look().await.unwrap();
     let of = |id: &str| all.iter().find(|one| one.id == id).unwrap().status;
-    assert_eq!((of("forge"), of("guard")), (Status::Off, Status::Off));
+    assert_eq!(of("guard"), Status::Off);
     assert_ne!(of("disk"), Status::Off);
     assert_ne!(of("engine_disk"), Status::Off);
 }

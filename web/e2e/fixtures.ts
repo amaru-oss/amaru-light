@@ -206,7 +206,7 @@ const jiraProject: Project = {
         label: 'Jira GADGET',
         status: 'fail',
         detail:
-          'https://issues.example.org/jira/rest/api/2/myself: curl: (22) The requested URL returned error: 403 (if the token is a personal access token, remove jira.user: Jira Server and Data Center take it as a bearer token)',
+          "https://issues.example.org/jira/rest/api/2/myself: curl: (22) The requested URL returned error: 403 (if the token is a personal access token, remove the Jira user from the project's settings: Jira Server and Data Center take it as a bearer token)",
       },
     ],
   },

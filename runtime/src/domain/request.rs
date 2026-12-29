@@ -1,5 +1,6 @@
 //! What a caller asks for, and why it is not done.
 
+use super::Answer;
 use std::error::Error;
 
 /// One request to change something. A caller that got no answer sends it again
@@ -11,6 +12,16 @@ pub struct Command {
     pub key: String,
     /// Of everything the caller asked for.
     pub digest: [u8; 32],
+}
+
+/// Keeps the answers of commands that change nothing here, such as a question to
+/// another server: each is asked once.
+pub trait KeepsAnswers: Send + Sync {
+    /// The answer of `command`, when it was done before.
+    fn find(&self, command: Command) -> Answer<'_, Option<String>>;
+    /// Keep `answer`. Returns the first one, when another request with the same
+    /// key was faster.
+    fn keep(&self, command: Command, answer: String) -> Answer<'_, String>;
 }
 
 /// Where a request names another record.

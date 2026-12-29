@@ -74,6 +74,9 @@ async fn with_machine(
     } else {
         "Database"
     };
+    // Its token can be a secret, which is in the database.
+    let later = "not looked at: it needs the database";
+    all.push(Diagnosis::new("forge", "Forge access", Status::Off, later));
     all.push(Diagnosis::new(id, label, status, detail));
     Ok(all)
 }

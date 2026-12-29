@@ -1,6 +1,7 @@
 //! What Runtime is about, without I/O: `tests/boundary.rs` compiles this
 //! module on its own.
 
+mod access;
 mod account;
 mod agent;
 mod diagnosis;
@@ -14,6 +15,7 @@ mod secret;
 mod setup;
 mod workflow;
 
+pub use access::{Forge, Issues, JiraProject, Needs};
 pub use account::{
     Account, AccountEdit, Accounts, AgentDriver, AgentDrivers, DriverSettings, NewAccount,
 };
@@ -30,7 +32,7 @@ pub use operation::{
 pub use operator::{Answer, Caller, New, Operators, Record, Session, Token};
 pub use profile::{Choice, Profile, ProfileText, Profiles};
 pub use project::{Policy, Project, ProjectText, Projects};
-pub use request::{Command, Named, ProfileUse, Refusal, Render, same_revision};
+pub use request::{Command, KeepsAnswers, Named, ProfileUse, Refusal, Render, same_revision};
 pub use secret::{KeepsSecrets, SecretInfo, SecretName, SecretValue};
 pub use setup::{KeepsSetup, Setup, SetupOutcome};
 pub use workflow::{
