@@ -369,6 +369,24 @@ export function describe(e: TicketEvent, zone: string): EventView {
       return v('bad', 'The dependencies it builds on conflict with each other', {
         detail: str(p.reason) || undefined,
       })
+    case 'PARENTS_MERGED': {
+      const files = Array.isArray(p.files) ? p.files.map((f) => `\`${str(f)}\``).join(', ') : ''
+      const how = p.by === 'memory' ? 'Git remembered the resolution' : 'the agent resolved them'
+      const text = `Merged the conflicting dependencies ${issues(p.parents)}: ${how}`
+      // The agent committed the merge but did not report it done.
+      const doubt = str(p.summary)
+      if (doubt) {
+        const status = str(p.status).replaceAll('_', ' ')
+        return v('agent', `${text}, and reported ${status || 'doubts'}`, {
+          detail: files ? `${doubt}\n\nFiles: ${files}` : doubt,
+        })
+      }
+      return v('quiet', text, { detail: files || undefined })
+    }
+    case 'MERGE_TURN_FAILED':
+      return v('bad', 'The agent could not merge the conflicting dependencies', {
+        detail: str(p.reason) || undefined,
+      })
     case 'INTEGRATION_REBUILT': {
       const tip = str(p.tip)
       const short = tip ? ` at ${tip.slice(0, 7)}` : ''

@@ -63,7 +63,7 @@ instruction you have about pushing or opening pull requests, so a branch that
 is not pushed yet, a pull request that is not open yet, or a check that only
 runs after the push is never a reason to report "blocked": report "done"."#;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Done,

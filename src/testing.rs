@@ -203,6 +203,14 @@ case "$prompt" in
       fi
     fi
     echo '{"status":"done","summary":"Caught up with the author"}' > .amaru/result.json ;;
+  *"You are merging the work"*) if [ -f "$dir/redo-merge" ]; then
+      c merge --abort; echo both > clash.txt; c add clash.txt; c commit -qm "by hand"
+    elif [ ! -f "$dir/leave-merge" ]; then
+      for f in $(c diff --name-only --diff-filter=U); do echo both > "$f"; c add "$f"; done
+      c commit -q --no-edit
+    fi
+    if [ -f "$dir/merge-doubt" ]; then echo '{"status":"blocked","summary":"The sides contradict each other; kept the first","blocker":{"kind":"decision","detail":"Check the merge","tried":["both"]}}' > .amaru/result.json
+    elif [ ! -f "$dir/merge-no-result" ]; then echo '{"status":"done","summary":"Merged the parents"}' > .amaru/result.json; fi ;;
   *"Rebase"*) cmd=$(printf '%s' "$prompt" | sed -n 's/.*run `git \([^`]*\)`.*/\1/p' | head -n1)
     [ -z "$cmd" ] && cmd="rebase upstream/main"
     if [ -f "$dir/merge-instead" ]; then c merge -q --no-edit upstream/main
@@ -405,6 +413,8 @@ pub struct ForgeState {
     pub login: Option<String>,
     /// Calls to `login`.
     pub login_calls: usize,
+    /// GitHub accounts that no longer exist, besides `nobody`.
+    pub gone_logins: Vec<String>,
     /// When set, `repo_access` waits for a permit before it answers, so a
     /// test can hold one access check while another runs.
     pub access_gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -906,10 +916,13 @@ impl Forge for FakeForge {
         state.in_time("login")?;
         state.login.clone().context("no login set")
     }
-    /// GitHub gives the account `login` the id 7; `nobody` does not exist.
+    /// GitHub gives the account `login` the id 7; `nobody` and the
+    /// `gone_logins` do not exist.
     async fn identity(&self, login: &str) -> Result<Option<Identity>> {
-        self.state().connected()?;
-        Ok((login != "nobody").then(|| Identity {
+        let state = self.state();
+        state.connected()?;
+        let gone = login == "nobody" || state.gone_logins.iter().any(|l| l == login);
+        Ok((!gone).then(|| Identity {
             name: format!("The {login}"),
             email: format!("7+{login}@users.noreply.github.com"),
         }))

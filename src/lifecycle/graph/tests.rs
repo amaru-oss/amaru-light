@@ -695,7 +695,7 @@ fn approval_beside_b() -> Value {
 /// Drive the ticket, blocking it on an error as the scheduler does.
 async fn drive_or_fail(fake: &Fake, ticket: Ticket) -> Ticket {
     let mut job = Job::new(&fake.svc, ticket, None).unwrap();
-    if let Err(e) = job.drive().await {
+    if let Err(e) = Box::pin(job.drive()).await {
         job.fail(&e).await.unwrap();
     }
     job.into_ticket()
@@ -4290,4 +4290,29 @@ async fn a_takeover_ends_with_the_pull_request_it_replaces_only_when_that_merged
     fake.forge.merge().await;
     let ended = crate::lifecycle::ended_pull(&fake.svc, &ticket).await;
     assert!(ended.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_workflow_driven_ticket_has_its_conflicting_parents_merged_by_the_agent() {
+    let fake = Fake::new("").await;
+    for (n, content) in [(1, "one\n"), (2, "two\n")] {
+        let parent = fake.drive(fake.claim(n).await).await;
+        fake.push_commit(parent.branch.as_deref().unwrap(), "clash.txt", content)
+            .await;
+    }
+    let graph = serde_json::to_value(crate::workflow::builtin::default_graph()).unwrap();
+    map(&fake, "", &publish(&fake, &graph));
+    fake.forge.set_blocked_by(3, vec![1, 2]);
+    let third = fake.drive(fake.claim(3).await).await;
+    assert_eq!(runs(&fake, &third).len(), 1, "it ran through the workflow");
+    let merges = fake.prompts();
+    let merges = merges
+        .iter()
+        .filter(|p| p.contains("You are merging the work"));
+    assert_eq!(merges.count(), 1);
+    let worktree = third.worktree.clone().unwrap();
+    let clash = std::fs::read_to_string(worktree.join("clash.txt")).unwrap();
+    assert_eq!(clash, "both\n");
+    let events = fake.svc.store.events(third.id, 0).unwrap();
+    assert!(events.iter().any(|e| e.kind == "PARENTS_MERGED"));
 }
