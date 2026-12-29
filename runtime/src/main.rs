@@ -27,7 +27,7 @@ enum Command {
     /// Print a code to sign in with. It works once, for 15 minutes
     SignIn,
     /// Check what Runtime needs, and say what to do about what is missing.
-    /// Changes nothing, and works also while Runtime runs
+    /// Runtime changes nothing for this, and can be running
     Doctor,
     /// Look after the stored secrets, while Runtime is stopped
     #[command(subcommand)]

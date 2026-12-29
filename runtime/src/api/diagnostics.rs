@@ -7,12 +7,15 @@ use super::{
     auth::time,
     drivers::{cli, command_of, installed, is_credential, variables},
 };
-use crate::domain::{Account, AgentDriver, Diagnosis, Input, Program, Refusal, Status, is_ready};
+use crate::domain::{
+    Account, AgentDriver, Answer, Diagnosis, Input, Program, Refusal, Status, is_ready,
+};
 use amaru_agent_cli::Cli;
 use amaru_contracts::types::RuntimeDiagnostics;
 use amaru_support::without_emails;
 use axum::{Json, extract::State};
 use chrono::Utc;
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use serde_json::{Map, Value, json};
 use std::{env, sync::Arc};
 
@@ -20,8 +23,15 @@ use std::{env, sync::Arc};
 const LABEL: usize = 200;
 const DETAIL: usize = 2000;
 
+/// How many agent CLIs are asked at the same time.
+const AT_ONCE: usize = 4;
+
 pub async fn get(State(api): State<Arc<Api>>) -> Result<Json<RuntimeDiagnostics>, Failure> {
-    let all = look(&api).await?;
+    // It can wait a long time for others, and a stop does not wait for that.
+    let all = tokio::select! {
+        all = look(&api) => all?,
+        () = (api.stopped)() => return Err(Refusal::Failed("Runtime is stopping".into()).into()),
+    };
     let shown: Vec<Value> = all.iter().map(shown).collect();
     let answer = json!({
         "ready": is_ready(&all),
@@ -62,19 +72,23 @@ pub async fn look(api: &Api) -> Result<Vec<Diagnosis>, Refusal> {
         let why = "there is none, so nothing can do the work: add an agent driver";
         all.push(Diagnosis::new("agents", "Agent CLIs", Status::Failed, why));
     }
+    // One slow agent CLI does not hold up the others.
+    let mut of_agents = Vec::new();
     for driver in &drivers {
         let of_driver = accounts.iter().filter(|one| one.driver == driver.id);
-        all.extend(agent(api, driver, of_driver.collect()).await?);
+        of_agents.extend(agent(api, driver, of_driver.collect())?);
     }
+    let of_agents = stream::iter(of_agents).buffered(AT_ONCE);
+    all.extend(of_agents.try_collect::<Vec<_>>().await?);
     Ok(all)
 }
 
 /// The checks of an agent CLI: whether it is there, and who is signed in.
-async fn agent(
-    api: &Api,
+fn agent<'a>(
+    api: &'a Api,
     driver: &AgentDriver,
-    accounts: Vec<&Account>,
-) -> Result<Vec<Diagnosis>, Refusal> {
+    accounts: Vec<&'a Account>,
+) -> Result<Vec<Answer<'a, Diagnosis>>, Refusal> {
     let settings: Map<String, Value> = serde_json::from_str(&driver.settings).map_err(broken)?;
     let cli = cli(&driver.kind)?;
     let (status, detail) = if installed(api, cli, &settings) {
@@ -86,12 +100,14 @@ async fn agent(
     };
     let id = format!("driver_{}", driver.id.to_lowercase());
     let label = format!("Agent driver {}", without_emails(&driver.name));
-    let mut all = vec![Diagnosis::new(&id, &label, status, detail)];
+    let found = Diagnosis::new(&id, &label, status, detail);
+    let mut all: Vec<Answer<'a, Diagnosis>> = vec![Box::pin(async { Ok(found) })];
     if status == Status::Failed || cloud(cli, &settings).is_some() {
         return Ok(all);
     }
     for one in accounts {
-        all.push(account(api, cli, &settings, one).await?);
+        let settings = settings.clone();
+        all.push(Box::pin(account(api, cli, settings, one)));
     }
     Ok(all)
 }
@@ -139,7 +155,7 @@ fn cloud(cli: &Cli, settings: &Map<String, Value>) -> Option<&'static str> {
 async fn account(
     api: &Api,
     cli: &'static Cli,
-    settings: &Map<String, Value>,
+    settings: Map<String, Value>,
     account: &Account,
 ) -> Result<Diagnosis, Refusal> {
     let (status, detail) = if cli.status.is_empty() {
@@ -147,8 +163,8 @@ async fn account(
         (Status::Off, why)
     } else {
         let program = Program {
-            line: accounts::line(settings, cli, cli.status),
-            variables: variables(settings)?,
+            line: accounts::line(&settings, cli, cli.status),
+            variables: variables(&settings)?,
             input: Input::Nothing,
             folder: Some(accounts::folder(cli, account.id.clone())),
             proof: None,

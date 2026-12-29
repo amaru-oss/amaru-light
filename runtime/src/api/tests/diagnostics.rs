@@ -83,6 +83,8 @@ async fn an_account_is_signed_in_when_its_cli_says_so() {
     assert_eq!(found["status"], "failed");
     // A person may pass this text on.
     assert_eq!(found["label"], "Account [email hidden]");
+    // Nobody signed it in, and to ask makes nothing.
+    assert!(!fixture.folder.path().join("state/accounts").exists());
 }
 
 #[tokio::test]
@@ -98,6 +100,52 @@ async fn a_signed_in_account_is_fine() {
     let (ready, found) = check(router, &format!("account_{one}")).await;
     assert!(ready);
     assert_eq!(found["status"], "ok");
+}
+
+#[tokio::test]
+async fn a_cli_that_does_not_answer_is_not_signed_out() {
+    let fixture = Fixture::new();
+    let router = &fixture.real().await.router;
+    let folder = program("codex", "kill -9 $$").await;
+    let driver = driver(router, "codex", &folder, json!({})).await;
+    let one = account(router, &driver, "work").await;
+    let (ready, found) = check(router, &format!("account_{one}")).await;
+    assert!(!ready);
+    let detail = found["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("cannot tell: the agent CLI was killed"),
+        "{detail}"
+    );
+}
+
+/// Each says that someone is signed in once the other is asked too.
+#[tokio::test]
+async fn accounts_are_asked_at_the_same_time() {
+    let fixture = Fixture::new();
+    let router = &fixture.real().await.router;
+    // Only what the shell has itself is on its PATH.
+    let script = "cd \"$CODEX_HOME/..\" && : > \"$CODEX_HOME/asked\"\n\
+        for i in 0 1 2 3 4 5 6 7 8 9; do\n\
+        for j in 0 1 2 3 4 5 6 7 8 9; do\n\
+        set -- */asked; test $# = 2 && exit 0; /bin/sleep 0.1\n\
+        done; done; exit 1";
+    let folder = program("codex", script).await;
+    let driver = driver(router, "codex", &folder, json!({})).await;
+    let mut both = Vec::new();
+    for name in ["one", "two"] {
+        let id = account(router, &driver, name).await;
+        let place = fixture.folder.path().join("state/accounts").join(&id);
+        std::fs::create_dir_all(place).unwrap();
+        both.push(format!("account_{}", id.to_lowercase()));
+    }
+    let all = done(router, "getDiagnostics", read("/v1/diagnostics")).await;
+    let checks = all["checks"].as_array().unwrap();
+    let last: Vec<_> = checks[checks.len() - 2..]
+        .iter()
+        .map(|one| &one["id"])
+        .collect();
+    assert_eq!(last, [&both[0], &both[1]]);
+    assert_eq!(all["ready"], true, "{all}");
 }
 
 /// #513: the status command of Claude Code only names the cloud, and ends well.

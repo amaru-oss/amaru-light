@@ -11,7 +11,9 @@ use anyhow::Result;
 use tokio::sync::watch;
 
 /// Check what Runtime needs. It opens the database only to look, so another
-/// process can be running, and nothing is made or brought up to date.
+/// process can be running, and Runtime makes nothing and brings nothing up to
+/// date. An agent CLI that is asked who is signed in can write in the folder of
+/// that account, if it has one.
 pub async fn doctor(settings: &Settings) -> Result<Vec<Diagnosis>> {
     let database = match look(settings).await {
         Ok(Looked::Ready(database)) => database,

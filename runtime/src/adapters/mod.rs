@@ -4,4 +4,5 @@
 pub mod log;
 pub mod machine;
 pub mod programs;
+mod scratch;
 pub mod signals;

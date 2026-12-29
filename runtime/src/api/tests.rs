@@ -125,6 +125,7 @@ fn api(
             path.map_or(command == "claude", |path| has_command(command, Some(path)))
         }),
         machine: Arc::new(Fine),
+        stopped: Arc::new(|| Box::pin(std::future::pending())),
         names: vec!["amaru.example.org".into()],
         tries: Tries::default(),
         changes: Changes::default(),

@@ -140,7 +140,7 @@ fn api_of(
     let api = Api {
         operations: Arc::new(programs.clone()),
         schemas: Schemas::new()?,
-        health: health_of(phase),
+        health: health_of(phase.clone()),
         report: Arc::new(log_failure),
         operators: Arc::new(Access::new(database.clone(), code)),
         secrets: Arc::new(secrets),
@@ -153,6 +153,7 @@ fn api_of(
         profiles: Arc::new(database.clone()),
         has_command: Arc::new(has_command),
         machine: Arc::new(machine_of(settings)),
+        stopped: Arc::new(move || Box::pin(stopping(phase.clone()))),
         names: settings.names.clone(),
         tries: Tries::default(),
         changes: Changes::default(),

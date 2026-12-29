@@ -559,6 +559,19 @@ impl Session {
         (operation, Pid::from_raw(pid.trim().parse().unwrap()))
     }
 
+    /// Add an account of the `codex` in `folder`.
+    async fn add_account(&self, folder: &Path) {
+        let driver = serde_json::json!({
+            "idempotencyKey": "a", "name": "codex", "driver": "codex",
+            "environment": { "PATH": { "value": format!("{}:/usr/bin:/bin", folder.display()) } }
+        });
+        let (_, driver) = self.ask("POST", "/v1/agent-drivers", &driver).await;
+        let account = serde_json::json!({
+            "idempotencyKey": "a", "name": "work", "driverId": driver["id"], "method": "browser"
+        });
+        self.ask("POST", "/v1/accounts", &account).await;
+    }
+
     async fn is_cut_off(&self, operation: &str) {
         let (_, end) = self.ask("GET", operation, &Value::Null).await;
         assert_eq!(end["state"], "failed", "{end}");
@@ -568,15 +581,27 @@ impl Session {
 
 /// An `npm` in `folder` that says what it has of Runtime and its own process.
 async fn slow_npm(folder: &Path) {
-    let npm = folder.join("npm");
     let script = "#!/bin/sh\n\
         echo ${AMARU_RUNTIME_DATABASE_URL-none} ${AMARU_RUNTIME_KEY_FILE-none} $$\n\
         exec sleep 60\n";
+    script_at(&folder.join("npm"), script).await;
+}
+
+/// A program at `place`.
+async fn script_at(place: &Path, script: &str) {
     // Written here, a program that another test starts meanwhile could hold it
     // open, and running it would fail with "Text file busy".
     let mut write = tokio::process::Command::new("sh");
     write.args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"]);
-    assert!(write.arg(npm).arg(script).status().await.unwrap().success());
+    assert!(
+        write
+            .arg(place)
+            .arg(script)
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
 }
 
 /// Start Runtime for the first time, and sign in.
@@ -618,6 +643,33 @@ async fn a_stop_ends_an_install() {
     let started = program.entry("started").await;
     session.address = started["listen"].as_str().unwrap().into();
     session.is_cut_off(&operation).await;
+}
+
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut program, session) = first_start(dir.path()).await;
+    let asked = dir.path().join("asked");
+    let script = format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", asked.display());
+    script_at(&dir.path().join("codex"), &script).await;
+    session.add_account(dir.path()).await;
+    let look = async {
+        let (head, _) = session.ask("GET", "/v1/diagnostics", &Value::Null).await;
+        head
+    };
+    let stop = async {
+        while std::fs::read_to_string(&asked).map_or(true, |said| said.is_empty()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        program.signal(Signal::SIGTERM);
+        program.code().await
+    };
+    let (head, code) = tokio::join!(look, stop);
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert_eq!(code, Some(0));
+    let pid = std::fs::read_to_string(asked).unwrap();
+    let pid = Pid::from_raw(pid.trim().parse().unwrap());
+    assert!(kill(pid, None).is_err(), "the check still runs");
 }
 
 #[tokio::test]

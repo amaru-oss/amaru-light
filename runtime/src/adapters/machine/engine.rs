@@ -2,16 +2,14 @@
 //! and limit a container?
 
 use crate::{
-    adapters::programs::find_command,
+    adapters::{programs::find_command, scratch::Scratch},
     domain::{Diagnosis, Status},
     settings::Engine,
 };
 use amaru_support::process::{self, Exit, Output, Spec};
-use anyhow::{Context, Result};
-use ring::rand::{SecureRandom, SystemRandom};
+use anyhow::Result;
 use serde_json::Value;
-use std::{env, os::unix::fs::DirBuilderExt as _, path::PathBuf, time::Duration};
-use tokio::fs;
+use std::{path::PathBuf, time::Duration};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -209,22 +207,12 @@ async fn container(program: &str) -> (Status, String) {
 }
 
 async fn empty_and_limited(program: &str) -> Result<(Output, String)> {
-    let mut random = [0; 8];
-    let filled = SystemRandom::new().fill(&mut random);
-    filled.ok().context("the system gives no random numbers")?;
-    let name = format!("amaru-check-{:016x}", u64::from_ne_bytes(random));
-    let files = env::temp_dir().join(name);
-    // Fails when it is there: anyone can make something in that place.
-    let made = std::fs::DirBuilder::new().mode(0o700).create(&files);
-    made.with_context(|| format!("cannot make {}", files.display()))?;
-    let place = files.to_string_lossy().into_owned();
+    let files = Scratch::new()?;
+    let place = files.path().to_string_lossy();
     let limits = ["--memory=64m", "--pids-limit=16", "--cpus=0.5"];
     let start = ["run", "--rm", "--network=none"].into_iter().chain(limits);
     let arguments: Vec<&str> = start.chain(["--rootfs", &place, PROGRAM]).collect();
-    let output = run(program, &arguments).await;
-    let removed = fs::remove_dir_all(&files).await;
-    removed.with_context(|| format!("cannot delete {place}"))?;
-    output
+    run(program, &arguments).await
 }
 
 async fn run(program: &str, arguments: &[&str]) -> Result<(Output, String)> {

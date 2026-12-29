@@ -36,7 +36,7 @@ use axum::{
     response::Response,
 };
 use operations::Operation;
-use std::sync::Arc;
+use std::{pin::Pin, sync::Arc};
 
 pub use answer::{Failure, stored};
 pub use auth::Tries;
@@ -53,6 +53,9 @@ pub type Reporter = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// Whether a command is there to start, with this `PATH` or that of Runtime.
 pub type HasCommand = Arc<dyn Fn(&str, Option<&str>) -> bool + Send + Sync>;
+
+/// Ends when Runtime is asked to stop.
+pub type Stopped = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// What the operations need.
 pub struct Api {
@@ -71,6 +74,7 @@ pub struct Api {
     pub operations: Arc<dyn Operations>,
     pub has_command: HasCommand,
     pub machine: Arc<dyn Machine>,
+    pub stopped: Stopped,
     /// The names that Runtime is reached by, besides `localhost` and addresses.
     pub names: Vec<String>,
     pub tries: Tries,

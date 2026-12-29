@@ -1,6 +1,7 @@
 //! Runs the programs of operations, and stores how each ended.
 
 use crate::{
+    adapters::scratch::Scratch,
     domain::{
         Answer, Begin, Command, Input, Operation, OperationRecords, OperationState, Operations,
         Outcome, Program, Proof, Reason, Refusal, Render, SecretName, SecretValue, Subject,
@@ -17,7 +18,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env,
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
@@ -143,12 +144,15 @@ impl Programs {
         }
     }
 
-    async fn surroundings(&self, program: &Program) -> Result<Surroundings> {
+    /// The variables of `program`, whose account has its sign-in in `place`.
+    async fn surroundings(&self, program: &Program, place: Option<&Path>) -> Result<Surroundings> {
         let (mut variables, secrets) = self.variables(&program.variables).await?;
         let mut without = OWN.to_vec();
-        if let Some(folder) = &program.folder {
-            let path = self.accounts.make(&folder.account).await?;
-            variables.insert(folder.variable.clone(), path);
+        if let (Some(folder), Some(place)) = (&program.folder, place) {
+            let path = place
+                .to_str()
+                .context("the path of the state folder is not UTF-8")?;
+            variables.insert(folder.variable.clone(), path.to_owned());
             without.extend(folder.without);
         }
         Ok(Surroundings {
@@ -159,11 +163,15 @@ impl Programs {
     }
 
     async fn launch(&self, program: &Program, ended: &Arc<Notify>) -> Result<Arc<Terminal>> {
+        let place = match &program.folder {
+            Some(folder) => Some(self.accounts.make(&folder.account).await?),
+            None => None,
+        };
         let Surroundings {
             variables,
             without,
             secrets,
-        } = self.surroundings(program).await?;
+        } = self.surroundings(program, place.as_deref()).await?;
         let (command, arguments) = program.line.split_first().context("there is no command")?;
         let mut command = terminal::program(command, arguments, &variables);
         command.stdin(match program.input {
@@ -182,6 +190,20 @@ impl Programs {
         let terminal = Terminal::start(&mut command, then, Some(tell(ended)))?;
         terminal.hide(secrets.iter().map(SecretValue::reveal));
         Ok(terminal)
+    }
+
+    /// Ask an agent CLI who is signed in. An account that never signed in has no
+    /// folder, and does not get one by this.
+    async fn ask(&self, program: Program, signed_out: Option<&'static str>) -> Result<bool> {
+        let own = match &program.folder {
+            Some(folder) => self.accounts.find(&folder.account).await?,
+            None => None,
+        };
+        let empty = Scratch::new()?;
+        let place = own.as_deref().unwrap_or(empty.path());
+        let around = self.surroundings(&program, Some(place)).await?;
+        let without = around.without.into_iter().map(ToOwned::to_owned).collect();
+        proof::is_signed_in(program.line, signed_out, (around.variables, without)).await
     }
 
     fn live(&self, id: &str) -> Option<Live> {
@@ -382,10 +404,7 @@ impl Operations for Programs {
         signed_out: Option<&'static str>,
     ) -> Answer<'a, bool> {
         Box::pin(async move {
-            let around = self.surroundings(&program).await.map_err(broken)?;
-            let without = around.without.into_iter().map(ToOwned::to_owned).collect();
-            let around = (around.variables, without);
-            let found = proof::is_signed_in(program.line, signed_out, around).await;
+            let found = self.ask(program, signed_out).await;
             found.map_err(broken)
         })
     }

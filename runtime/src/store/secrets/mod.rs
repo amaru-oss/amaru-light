@@ -20,6 +20,8 @@ pub struct Secrets {
     database: Database,
     file: KeyFile,
     key: Key,
+    /// Those of a change that was cut off, when nobody finished it.
+    older: Vec<Key>,
 }
 
 impl Secrets {
@@ -27,9 +29,10 @@ impl Secrets {
     /// the file is made. When secrets are there and their key is not, this
     /// fails and changes nothing.
     pub async fn open(database: &Database, file: &Path) -> Result<Self> {
-        let (secrets, keys) = Self::with_keys(database, file, KeyFile::create).await?;
+        let (mut secrets, keys) = Self::with_keys(database, file, KeyFile::create).await?;
         if keys.len() > 1 {
             secrets.finish_change(&keys).await?;
+            secrets.older.clear();
         }
         Ok(secrets)
     }
@@ -66,11 +69,12 @@ impl Secrets {
                 "has another key than the secrets in the database",
             ));
         }
-        let key = keys.first().context("the key file is empty")?.clone();
+        let (key, older) = keys.split_first().context("the key file is empty")?;
         let secrets = Self {
             database: database.clone(),
             file,
-            key,
+            key: key.clone(),
+            older: older.to_vec(),
         };
         Ok((secrets, keys))
     }
@@ -118,14 +122,16 @@ impl Secrets {
     /// The value of a secret, to deliver it to what may have it. No part of
     /// the API answers with it.
     pub async fn value(&self, name: &SecretName) -> Result<Option<SecretValue>> {
-        const VALUE: &str = "SELECT sealed FROM secrets WHERE name = $1";
-        let sealed: Option<Vec<u8>> = with_pool!(&self.database, read, pool => {
-            let value = sqlx::query_scalar(VALUE).bind(name.as_str());
+        const VALUE: &str = "SELECT key_id, sealed FROM secrets WHERE name = $1";
+        let found: Option<(String, Vec<u8>)> = with_pool!(&self.database, read, pool => {
+            let value = sqlx::query_as(VALUE).bind(name.as_str());
             value.fetch_optional(pool).await.map_err(StoreError::from)?
         });
-        sealed
-            .map(|sealed| self.key.open(name, &sealed))
-            .transpose()
+        let open = |(id, sealed): (String, Vec<u8>)| {
+            let older = self.older.iter().find(|key| key.id() == id);
+            older.unwrap_or(&self.key).open(name, &sealed)
+        };
+        found.map(open).transpose()
     }
 
     /// Seal every secret with a new key and delete the old one. When one of

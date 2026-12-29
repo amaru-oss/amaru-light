@@ -6,10 +6,12 @@ use std::{path::Path, time::Duration};
 /// The size and the free space, in bytes, of the file system that `place` is
 /// on, or would be made on. `None` when `df` cannot tell.
 pub async fn space(place: &Path) -> Option<(u64, u64)> {
+    let place = std::path::absolute(place).ok()?;
     let folder = place.ancestors().find(|folder| folder.is_dir())?;
-    // Run in the folder itself: a relative path is relative to this process,
-    // not to `folder`.
-    let out = process::capture("df", &["-Pk", "."], folder, Duration::from_secs(10))
+    // By its path and not from inside: the folder of a container engine can be
+    // one that this user may not enter.
+    let line = ["-Pk", "--", folder.to_str()?];
+    let out = process::capture("df", &line, Path::new("/"), Duration::from_secs(10))
         .await
         .ok()?;
     read(&out)
@@ -58,6 +60,17 @@ mod tests {
                    /dev/sda1 1000 400 600 40% /home\n";
         assert_eq!(read(out), Some((1000 * 1024, 600 * 1024)));
         assert_eq!(read("df: cannot"), None);
+    }
+
+    /// Such as `/var/lib/docker` for a user of the `docker` group.
+    #[tokio::test]
+    async fn a_folder_that_this_user_may_not_enter_has_a_disk() {
+        use std::{fs, os::unix::fs::PermissionsExt as _};
+        let dir = tempfile::tempdir().unwrap();
+        let closed = dir.path().join("closed");
+        fs::create_dir(&closed).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(space(&closed).await.is_some());
     }
 
     #[tokio::test]

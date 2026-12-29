@@ -195,6 +195,11 @@ async fn a_change_of_the_key_can_stop_after_each_step() {
     // Both keys are on the disk, and every record has the old one.
     let keys = fixture.open().await.unwrap().begin_change().unwrap();
     assert_eq!(keys_used(&fixture.database).await.unwrap(), [old.id()]);
+    // A look opens them all, and leaves the rest of the change to the start.
+    let look = Secrets::look(&fixture.database, &fixture.file()).await;
+    let found = look.unwrap().value(&name("A")).await.unwrap();
+    assert_eq!(found, Some(value("a")));
+    assert_eq!(keys_used(&fixture.database).await.unwrap(), [old.id()]);
     let new = fixture.is_whole().await;
     assert_eq!(new, keys[0]);
     old = new;
