@@ -1,4 +1,5 @@
 use super::*;
+use amaru_workflow::builtin;
 use chrono::TimeDelta;
 use std::collections::BTreeMap;
 
@@ -39,12 +40,16 @@ fn one_at_a_time(ready: Vec<Ready<u32>>) -> Vec<u32> {
     choose(one, one, ready).start
 }
 
-/// A ticket of the Default workflow that was at `steps`, and is ready at the last.
-fn at_step(id: u32, steps: &[&str], since: i64) -> Ready<u32> {
-    let graph = amaru_workflow::builtin::default_graph();
+/// A ticket that was at `steps` of a workflow, and is ready at the last.
+fn at_step_of(graph: &Graph, id: u32, steps: &[&str], since: i64) -> Ready<u32> {
     assert!(steps.iter().all(|step| graph.node(step).is_some()));
-    let left = nearest(&graph, steps.iter().copied());
+    let (now, before) = steps.split_last().unwrap();
+    let left = nearest(graph, now, before.iter().copied());
     ready(id, Some(left), since)
+}
+
+fn at_step(id: u32, steps: &[&str], since: i64) -> Ready<u32> {
+    at_step_of(&builtin::default_graph(), id, steps, since)
 }
 
 #[test]
@@ -73,6 +78,23 @@ fn a_review_round_goes_before_a_new_ticket() {
         let rest = order[first..].iter().rev().cloned().collect();
         assert_eq!(one_at_a_time(rest), [order[first].id]);
     }
+}
+
+#[test]
+fn an_early_end_that_was_missed_does_not_count() {
+    let (backport, fix) = (builtin::backport_graph(), builtin::fix_build_graph());
+    let publish = ["plan", "implement", "run_checks", "self_review", "publish"];
+    let publish = at_step(1, &publish, 90);
+    for late in [
+        at_step_of(&backport, 2, &["cherry_pick", "picked", "adapt"], 0),
+        at_step_of(&fix, 2, &["retry_build", "implement"], 0),
+        // It can fail, and the way from there to a good end is short.
+        at_step_of(&fix, 2, &["implement"], 0),
+        at_step_of(&fix, 2, &["implement", "run_checks"], 0),
+    ] {
+        assert_eq!(one_at_a_time(vec![late, publish.clone()]), [1]);
+    }
+    assert_eq!(steps_left(&fix, "report_build"), 1);
 }
 
 #[test]
@@ -175,7 +197,7 @@ fn the_reason_names_what_is_missing() {
 
 #[test]
 fn the_way_to_the_end_is_the_shortest_one() {
-    let graph = amaru_workflow::builtin::default_graph();
+    let graph = builtin::default_graph();
     let left = |step: &str| steps_left(&graph, step);
     let start = left(&graph.start);
     for edge in &graph.edges {
@@ -188,7 +210,7 @@ fn the_way_to_the_end_is_the_shortest_one() {
 
 #[test]
 fn an_end_that_is_not_good_is_not_done() {
-    let mut graph = amaru_workflow::builtin::default_graph();
+    let mut graph = builtin::default_graph();
     for node in &mut graph.nodes {
         if let NodeKind::Terminal(end) = &mut node.kind {
             end.result = TerminalResult::Failure;

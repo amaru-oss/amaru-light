@@ -6,9 +6,13 @@
 //! smaller one that goes after it. One that goes before it, and gets ready later,
 //! still takes the room: this ends, as no new work starts meanwhile.
 
-use amaru_workflow::model::{Graph, NodeKind, TerminalResult};
+use amaru_workflow::model::{EdgeOn, Graph, NodeKind, TerminalResult};
 use chrono::{DateTime, Utc};
-use std::fmt;
+use std::{
+    cmp::min,
+    collections::{BTreeMap, VecDeque, btree_map::Entry},
+    fmt,
+};
 
 /// What a Host has, or what a Step needs of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,12 +202,15 @@ pub fn choose<I: Ord>(all: Room, mut free: Room, mut ready: Vec<Ready<I>>) -> Ch
     Choice { start, wait }
 }
 
-/// The nearest to done that an Execution came which was at `steps`, the one that is
-/// ready included. Work that a review sends back keeps its place this way: its
-/// Steps are further from the end again, but someone waits for it.
-pub fn nearest<'a>(graph: &Graph, steps: impl IntoIterator<Item = &'a str>) -> usize {
-    let all = steps.into_iter().map(|step| steps_left(graph, step));
-    all.min().unwrap_or(graph.nodes.len())
+/// The nearest to done that an Execution came which is ready at `now` and was at
+/// `before`. Work that a review sends back keeps its place this way: its Steps are
+/// further from the end again, but someone waits for it. A Step that it cannot come
+/// back to does not count, as the way from there is not open any more.
+pub fn nearest<'a>(graph: &Graph, now: &str, before: impl IntoIterator<Item = &'a str>) -> usize {
+    let ahead = steps_to(graph, now);
+    let before = before.into_iter().filter(|step| ahead.contains_key(step));
+    let left = steps_left(graph, now);
+    before.map(|step| steps_left(graph, step)).fold(left, min)
 }
 
 /// The fewest Steps from `step` to a good end of `graph`, or as many as it has
@@ -213,24 +220,26 @@ pub fn steps_left(graph: &Graph, step: &str) -> usize {
         let kind = graph.node(id).map(|node| &node.kind);
         matches!(kind, Some(NodeKind::Terminal(end)) if end.result == TerminalResult::Success)
     };
-    let mut seen = vec![step];
-    let mut edge = vec![step];
-    for count in 0..graph.nodes.len() {
-        if edge.iter().any(|id| is_done(id)) {
-            return count;
+    let all = steps_to(graph, step).into_iter();
+    let ends = all.filter_map(|(id, count)| is_done(id).then_some(count));
+    ends.min().unwrap_or(graph.nodes.len())
+}
+
+/// How many Steps it takes from `step` to each one that can follow, when none
+/// fails: the way out of a failure is short, but not the one that is meant.
+fn steps_to<'a>(graph: &'a Graph, step: &'a str) -> BTreeMap<&'a str, usize> {
+    let mut all = BTreeMap::from([(step, 0)]);
+    let mut next = VecDeque::from([(step, 0)]);
+    while let Some((from, count)) = next.pop_front() {
+        let edges = graph.outgoing(from);
+        for edge in edges.filter(|edge| !matches!(edge.on, EdgeOn::Failed | EdgeOn::Blocked)) {
+            if let Entry::Vacant(new) = all.entry(edge.to.as_str()) {
+                new.insert(count + 1);
+                next.push_back((&edge.to, count + 1));
+            }
         }
-        let next = graph
-            .edges
-            .iter()
-            .filter(|one| edge.contains(&one.from.as_str()));
-        let mut next: Vec<_> = next.map(|one| one.to.as_str()).collect();
-        next.retain(|id| !seen.contains(id));
-        next.sort_unstable();
-        next.dedup();
-        seen.extend(&next);
-        edge = next;
     }
-    graph.nodes.len()
+    all
 }
 
 #[cfg(test)]
