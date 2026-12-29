@@ -53,7 +53,7 @@ jobs:
       - name: Test
         run: make test
 
-  # The store of amaru-runtime on its second database.
+  # The tests of amaru-runtime that need PostgreSQL, its second database.
   postgres:
     runs-on: ubuntu-latest
     services:
