@@ -2,10 +2,12 @@
 //! only record of how far work is. The planner of `amaru-workflow` says what
 //! follows a Step, and this says which changes of state there are.
 
+use super::{Answer, Refusal};
 use amaru_workflow::{
     model::{Graph, NodeKind},
     plan::{self, Advance, NewStep, Outcome, OutcomeKind, RunStatus, StepStatus},
 };
+use chrono::{DateTime, Utc};
 
 /// Where an attempt at a Step is, in the words of the contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +31,38 @@ pub enum StepState {
 }
 
 impl StepState {
+    pub const ALL: [Self; 12] = [
+        Self::Pending,
+        Self::Skipped,
+        Self::Refused,
+        Self::AwaitingApproval,
+        Self::Queued,
+        Self::Leased,
+        Self::Running,
+        Self::Succeeded,
+        Self::Failed,
+        Self::TimedOut,
+        Self::Interrupted,
+        Self::Cancelled,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Skipped => "skipped",
+            Self::Refused => "refused",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::Queued => "queued",
+            Self::Leased => "leased",
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::TimedOut => "timed_out",
+            Self::Interrupted => "interrupted",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
     /// Whether a Host has the attempt.
     pub const fn is_held(self) -> bool {
         matches!(self, Self::Leased | Self::Running)
@@ -108,6 +142,26 @@ pub enum ExecutionState {
 }
 
 impl ExecutionState {
+    pub const ALL: [Self; 6] = [
+        Self::Queued,
+        Self::Running,
+        Self::Waiting,
+        Self::Succeeded,
+        Self::Failed,
+        Self::Cancelled,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Waiting => "waiting",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
     pub const fn is_over(self) -> bool {
         matches!(self, Self::Succeeded | Self::Failed | Self::Cancelled)
     }
@@ -156,6 +210,60 @@ pub struct Execution {
     pub state: ExecutionState,
     pub attempts: Vec<Attempt>,
     pub ending: Option<Ending>,
+}
+
+/// What an Execution starts with, and keeps.
+#[derive(Clone, Copy, Debug)]
+pub struct Pinned<'a> {
+    pub project: &'a str,
+    pub workflow: &'a str,
+    pub version: i64,
+    /// JSON of the contract.
+    pub graph: &'a str,
+    pub graph_digest: &'a str,
+    /// JSON, with every default.
+    pub settings: &'a str,
+    pub settings_digest: &'a str,
+}
+
+/// When something began and ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// An Execution as it is kept.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kept {
+    pub id: String,
+    pub project: String,
+    pub workflow: String,
+    pub version: i64,
+    pub graph: String,
+    /// Goes up with each change.
+    pub revision: i64,
+    pub created_at: DateTime<Utc>,
+    pub span: Span,
+    /// Of each attempt, in their order.
+    pub spans: Vec<Span>,
+    pub execution: Execution,
+}
+
+/// Changes an Execution. After an error nothing is kept.
+pub type Step<'a> = &'a (dyn Fn(&Graph, &mut Execution) -> Result<(), Refusal> + Send + Sync);
+
+/// Reads the graph of a stored document.
+pub type ReadGraph<'a> = &'a (dyn Fn(&str) -> Result<Graph, Refusal> + Send + Sync);
+
+/// Keeps the Executions. A change and all that follows from it are kept
+/// together, or not at all.
+pub trait Executions: Send + Sync {
+    /// Start one, and return its id.
+    fn start<'a>(&'a self, with: Pinned<'a>, read: ReadGraph<'a>) -> Answer<'a, String>;
+    fn get<'a>(&'a self, id: &'a str) -> Answer<'a, Kept>;
+    /// Make one change after another, also when they arrive together.
+    fn change<'a>(&'a self, id: &'a str, read: ReadGraph<'a>, step: Step<'a>) -> Answer<'a, Kept>;
 }
 
 /// What a Host or a person says about an attempt.

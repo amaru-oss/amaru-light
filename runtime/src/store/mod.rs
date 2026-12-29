@@ -1,13 +1,14 @@
 //! What Runtime keeps between two starts: the folder it lives in and its
 //! database, with the secrets sealed in it, the commands it did,
-//! the projects, the policy and the workflows, what ran on this machine, and who
-//! may act for the operator.
+//! the projects, the policy and the workflows, what ran on this machine, the
+//! executions, and who may act for the operator.
 
 mod agents;
 mod answers;
 mod commands;
 mod database;
 mod error;
+mod executions;
 mod folder;
 mod operations;
 mod operators;

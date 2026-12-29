@@ -248,7 +248,7 @@ async fn the_database_stays_for_the_next_start() {
         let mut program = Program::start(dir.path(), SETTINGS);
         let started = program.entry("started").await;
         assert_eq!(started["database"], "sqlite");
-        assert_eq!(started["schemaVersion"], 13);
+        assert_eq!(started["schemaVersion"], 14);
         // Nobody signed in yet, so each start shows a code.
         program.entry("sign_in").await;
         program.signal(Signal::SIGTERM);
