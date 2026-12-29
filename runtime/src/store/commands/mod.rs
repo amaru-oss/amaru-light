@@ -95,6 +95,15 @@ impl Database {
         Ok(Begun::Again(answer))
     }
 
+    /// Begin a transaction that only reads. All it reads is of one moment.
+    pub(super) async fn look(&self) -> Result<Change, StoreError> {
+        const ONE_MOMENT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+        Ok(match self {
+            Self::Sqlite { read, .. } => Change::Sqlite(read.begin().await?),
+            Self::Postgres(pool) => Change::Postgres(pool.begin_with(ONE_MOMENT).await?),
+        })
+    }
+
     /// Begin a transaction for a change that is no command.
     pub(super) async fn change(&self) -> Result<Change, StoreError> {
         Ok(match self {

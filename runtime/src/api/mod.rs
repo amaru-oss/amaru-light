@@ -12,6 +12,7 @@ mod auth;
 mod changes;
 mod diagnostics;
 mod drivers;
+mod executions;
 mod gate;
 mod operations;
 mod profiles;
@@ -26,8 +27,8 @@ mod setup;
 mod workflows;
 
 use crate::domain::{
-    Accounts, AgentDrivers, Forge, Health, KeepsAnswers, KeepsSecrets, KeepsSetup, Machine,
-    Operations, Operators, Profiles, Projects, Refusal, Resources, Roles, Workflows,
+    Accounts, AgentDrivers, Executions, Forge, Health, KeepsAnswers, KeepsSecrets, KeepsSetup,
+    Machine, Operations, Operators, Profiles, Projects, Refusal, Resources, Roles, Workflows,
 };
 use amaru_contracts::Schemas;
 use axum::{
@@ -76,6 +77,7 @@ pub struct Api {
     pub accounts: Arc<dyn Accounts>,
     pub profiles: Arc<dyn Profiles>,
     pub operations: Arc<dyn Operations>,
+    pub executions: Arc<dyn Executions>,
     pub has_command: HasCommand,
     pub machine: Arc<dyn Machine>,
     pub forge: Arc<dyn Forge>,

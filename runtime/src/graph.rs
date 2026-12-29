@@ -145,6 +145,11 @@ pub fn profiles_of(graph: &str) -> Result<BTreeSet<String>, Refusal> {
     Ok(profiles(&serde_json::from_str(graph).map_err(broken)?))
 }
 
+/// The graph of a stored version that was published.
+pub fn stored(graph: &str) -> Result<Graph, Refusal> {
+    Ok(read(serde_json::from_str(graph).map_err(broken)?)?.0)
+}
+
 /// Everything that keeps `document` from running, when the profiles `there` are
 /// all that it can name. It has to follow the schema.
 pub fn issues(document: Value, there: &BTreeSet<String>) -> Result<Vec<Issue>, Refusal> {

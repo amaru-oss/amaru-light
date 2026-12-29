@@ -24,6 +24,8 @@ pub(super) const HAS_WORKFLOWS: &str = "this project has workflows of its own: d
 pub(super) const HAS_ACCOUNTS: &str =
     "an account is only for some projects, and this is one: change the account first";
 
+pub(super) const HAS_WORK: &str = "work of this project is not finished: cancel it first";
+
 pub(super) const HAS_PROFILES: &str =
     "a profile chooses a resource for this project: change the profile first";
 
@@ -125,10 +127,13 @@ async fn delete_locked(change: &mut Change, id: &str) -> Result<(), Refusal> {
     const OWN: &str = "SELECT count(*) FROM workflows WHERE project_id = $1";
     const ACCOUNTS: &str = "SELECT count(*) FROM account_projects WHERE project_id = $1";
     const PROFILES: &str = "SELECT count(*) FROM profile_projects WHERE project_id = $1";
+    const WORK: &str = "SELECT count(*) FROM executions WHERE project_id = $1 \
+        AND state IN ('queued', 'running', 'waiting')";
     const DELETE: &str = "DELETE FROM projects WHERE id = $1";
     unused(change, id, OWN, HAS_WORKFLOWS).await?;
     unused(change, id, ACCOUNTS, HAS_ACCOUNTS).await?;
     unused(change, id, PROFILES, HAS_PROFILES).await?;
+    unused(change, id, WORK, HAS_WORK).await?;
     in_change!(change, connection => {
         let delete = sqlx::query(DELETE).bind(id).execute(connection).await;
         delete.map_err(StoreError::from)?;

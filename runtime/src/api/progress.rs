@@ -4,7 +4,7 @@ use super::{
     Api, Body, Failure,
     answer::{text, typed},
     auth::time,
-    request::{OperationId, invalid},
+    request::{Ulid, invalid},
     stored,
 };
 use crate::domain::{Operation, OperationKind, OperationState, Refusal};
@@ -48,14 +48,14 @@ pub(super) fn answer(operation: &Operation) -> Result<String, Refusal> {
 
 pub async fn get(
     State(api): State<Arc<Api>>,
-    OperationId(id): OperationId,
+    Ulid(id): Ulid,
 ) -> Result<Json<RuntimeOperation>, Failure> {
     Ok(Json(shown(&api.operations.get(&id).await?)?))
 }
 
 pub async fn cancel(
     State(api): State<Arc<Api>>,
-    OperationId(id): OperationId,
+    Ulid(id): Ulid,
     body: Body<RuntimeCommand>,
 ) -> Result<Response, Failure> {
     let command = body.command("cancelOperation")?;
@@ -67,7 +67,7 @@ pub async fn cancel(
 /// No command, as a digest of the text would be stored.
 pub async fn input(
     State(api): State<Arc<Api>>,
-    OperationId(id): OperationId,
+    Ulid(id): Ulid,
     body: Body<RuntimeOperationInput>,
 ) -> Result<StatusCode, Failure> {
     let line = body.value.text.trim_end_matches(['\r', '\n']);

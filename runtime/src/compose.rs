@@ -139,8 +139,7 @@ fn api_of(
 ) -> Result<(Api, Programs)> {
     let code = SignInCode::new(&settings.state_dir);
     let find = find_in(secrets.clone());
-    let forge = forge_with(Arc::clone(&find));
-    let programs = programs_of(settings, database, find);
+    let programs = programs_of(settings, database, Arc::clone(&find));
     let api = Api {
         operations: Arc::new(programs.clone()),
         schemas: Schemas::new()?,
@@ -156,9 +155,10 @@ fn api_of(
         drivers: Arc::new(database.clone()),
         accounts: Arc::new(database.clone()),
         profiles: Arc::new(database.clone()),
+        executions: Arc::new(database.clone()),
         has_command: Arc::new(has_command),
         machine: Arc::new(machine_of(settings)),
-        forge: Arc::new(forge),
+        forge: Arc::new(forge_with(find)),
         answers: Arc::new(database.clone()),
         checked: Checked::default(),
         stopped: Arc::new(move || Box::pin(stopping(phase.clone()))),

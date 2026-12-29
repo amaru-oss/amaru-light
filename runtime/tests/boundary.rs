@@ -82,8 +82,12 @@ fn the_domain_uses_no_io_and_no_framework() {
     let domain = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/domain");
     let files = sources(&domain);
     assert!(files.len() > 1);
-    for (file, text) in files {
-        let names = used(&text, &outside);
+    // Its tests may build a graph from JSON.
+    let code = files
+        .iter()
+        .filter(|(file, _)| !file.ends_with("/tests.rs"));
+    for (file, text) in code {
+        let names = used(text, &outside);
         assert!(names.is_empty(), "{file} uses {names:?}");
     }
 }

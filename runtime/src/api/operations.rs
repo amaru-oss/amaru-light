@@ -1,8 +1,8 @@
 //! What is served.
 
 use super::{
-    Api, access, accounts, auth, diagnostics, drivers, profiles, progress, projects, resources,
-    roles, secrets, setup, workflows,
+    Api, access, accounts, auth, diagnostics, drivers, executions, profiles, progress, projects,
+    resources, roles, secrets, setup, workflows,
 };
 use crate::domain::Phase;
 use amaru_contracts::types::{RuntimeHealth, RuntimeHealthStatus};
@@ -53,6 +53,7 @@ pub fn all() -> Vec<Operation> {
     all.extend(agent_records());
     all.extend(sign_in_records());
     all.extend(long_actions());
+    all.extend(executions());
     all.extend(workflow_records());
     all.extend(workflow_versions());
     all
@@ -170,6 +171,24 @@ fn long_actions() -> Vec<Operation> {
         signed_in("getOperation", ONE, get(progress::get)),
         signed_in("cancelOperation", CANCEL, post(progress::cancel)),
         signed_in("sendOperationInput", INPUT, post(progress::input)),
+    ]
+}
+
+/// The runs of workflows.
+fn executions() -> Vec<Operation> {
+    const ALL: &str = "/executions";
+    const ONE: &str = "/executions/{executionId}";
+    const WORKFLOW: &str = "/executions/{executionId}/workflow";
+    const CANCEL: &str = "/executions/{executionId}/cancel";
+    const ATTEMPTS: &str = "/executions/{executionId}/steps/{stepId}/attempts";
+    const RETRY: &str = "/executions/{executionId}/steps/{stepId}/retry";
+    vec![
+        signed_in("listExecutions", ALL, get(executions::list)),
+        signed_in("getExecution", ONE, get(executions::get)),
+        signed_in("getExecutionWorkflow", WORKFLOW, get(executions::workflow)),
+        signed_in("cancelExecution", CANCEL, post(executions::cancel)),
+        signed_in("listStepAttempts", ATTEMPTS, get(executions::attempts)),
+        signed_in("retryStep", RETRY, post(executions::retry)),
     ]
 }
 

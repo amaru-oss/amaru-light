@@ -1,7 +1,7 @@
 //! What a handler gets of a request, checked against the contract.
 
 use super::{Api, Failure};
-use crate::domain::{Caller, Command, Refusal};
+use crate::domain::{Caller, Command, ExecutionState, Refusal};
 use amaru_contracts::{Document, Error, Problems, signature};
 use axum::{
     body::to_bytes,
@@ -229,11 +229,11 @@ impl<S: Send + Sync> FromRequestParts<S> for Id {
     }
 }
 
-/// The id of an operation in the path. The contract has another form for these.
+/// An id in the path that is a ULID: that of an operation or an Execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OperationId(pub String);
+pub struct Ulid(pub String);
 
-impl<S: Send + Sync> FromRequestParts<S> for OperationId {
+impl<S: Send + Sync> FromRequestParts<S> for Ulid {
     type Rejection = Failure;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Failure> {
@@ -241,6 +241,66 @@ impl<S: Send + Sync> FromRequestParts<S> for OperationId {
         let id = id.filter(|Path(id)| id.chars().all(|c| c.is_ascii_alphanumeric()));
         id.map(|Path(id)| Self(id))
             .ok_or_else(|| Refusal::NotFound.into())
+    }
+}
+
+/// The id of an Execution and of one of its Steps in the path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepOf(pub String, pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for StepOf {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Failure> {
+        let path = Path::<(String, String)>::from_request_parts(parts, state).await;
+        let path = path.ok().map(|Path(path)| path);
+        let path = path.filter(|(id, _)| id.chars().all(|c| c.is_ascii_alphanumeric()));
+        path.map(|(id, step)| Self(id, step))
+            .ok_or_else(|| Refusal::NotFound.into())
+    }
+}
+
+/// `projectId` and `ticketId` in the query of a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tickets {
+    pub project: Option<String>,
+    pub ticket: Option<String>,
+}
+
+impl<S: Sync> FromRequestParts<S> for Tickets {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Failure> {
+        let mut query = query(parts)?;
+        // PostgreSQL refuses a NUL.
+        let mut id = |name| match query.remove(name) {
+            Some(id) if id.contains('\0') => Err(invalid("this is no id", name)),
+            id => Ok(id),
+        };
+        Ok(Self {
+            project: id("projectId")?,
+            ticket: id("ticketId")?,
+        })
+    }
+}
+
+/// Every `state` in the query of a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct States(pub Vec<ExecutionState>);
+
+impl<S: Sync> FromRequestParts<S> for States {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Failure> {
+        let query = Query::<Vec<(String, String)>>::try_from_uri(&parts.uri);
+        let query = query.map_err(|_| invalid("the query cannot be read", "malformed"))?;
+        let given = query.0.into_iter().filter(|(name, _)| name == "state");
+        let state = |(_, word): (_, String)| {
+            let known = ExecutionState::ALL.into_iter();
+            let found = known.into_iter().find(|one| one.as_str() == word);
+            found.ok_or_else(|| invalid("there is no such state of an Execution", "state"))
+        };
+        Ok(Self(given.map(state).collect::<Result<_, _>>()?))
     }
 }
 
