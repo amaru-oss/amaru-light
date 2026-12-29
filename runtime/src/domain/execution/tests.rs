@@ -209,6 +209,36 @@ fn a_stuck_step_waits_for_a_person() {
     }
 }
 
+/// The join went on without it, so what comes after must not run twice.
+#[test]
+fn a_stuck_step_of_a_branch_that_is_not_needed_stays_over() {
+    let graph = race();
+    let mut it = Execution::start(&graph).unwrap();
+    ends(&mut it, &graph, "a", OutcomeKind::Blocked);
+    assert!(it.attempts.iter().any(|one| one.step == "a" && one.stuck));
+    ends(&mut it, &graph, "b", OutcomeKind::Completed);
+    assert_eq!(state(&it, "last"), S::Queued);
+    let number = last(&it, "a");
+    let again = it.clone().take(&graph, number, Signal::Retry);
+    assert_eq!(again, Err(NotNow::State(S::Failed)));
+    assert_eq!(it.retry_step("a"), Err(NotNow::State(S::Failed)));
+}
+
+/// It did not do its work, so it is not shown as if it did.
+#[test]
+fn a_step_that_was_told_to_stop_can_end_without_success() {
+    let graph = line();
+    for kind in [OutcomeKind::Blocked, OutcomeKind::NeedsInput] {
+        let mut it = Execution::start(&graph).unwrap();
+        run(&mut it, &graph, &graph.start);
+        it.cancel().unwrap();
+        let number = last(&it, &graph.start);
+        it.take(&graph, number, of(kind)).unwrap();
+        assert_eq!(state(&it, &graph.start), S::Failed);
+        assert_eq!(it.state, E::Cancelled);
+    }
+}
+
 /// It can have had effects, so it is never started again on its own. Going on
 /// does not use up an attempt.
 #[test]
@@ -415,8 +445,8 @@ fn check_state(it: &Execution) {
     assert!(is_held || is_ready || person, "{it:?}");
 }
 
-/// One Execution under random events, and how it ended if it did.
-fn play(graph: &Graph, dice: &mut Dice) -> E {
+/// One Execution under random events, as it is after them.
+fn play(graph: &Graph, dice: &mut Dice) -> Execution {
     let mut it = Execution::start(graph).unwrap();
     check(&it, &it);
     for _ in 0..500 {
@@ -436,7 +466,7 @@ fn play(graph: &Graph, dice: &mut Dice) -> E {
             it = next;
         }
     }
-    it.state
+    it
 }
 
 #[test]
@@ -456,10 +486,12 @@ fn random_events_never_reach_a_forbidden_state() {
     for (number, graph) in graphs.iter().enumerate() {
         let mut ends = Vec::new();
         for seed in 1..=300 {
-            ends.push(play(
-                graph,
-                &mut Dice(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed)),
-            ));
+            let seed = 0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed);
+            let it = play(graph, &mut Dice(seed));
+            // The first four have no loop, so nothing in them comes twice.
+            let is_twice = it.attempts.iter().any(|one| one.visit > 1);
+            assert!(number > 3 || !is_twice, "graph {number}: {it:?}");
+            ends.push(it.state);
         }
         // It would prove little if none of them got to an end.
         assert!(ends.contains(&E::Succeeded), "graph {number}");

@@ -339,6 +339,8 @@ impl Execution {
             OutcomeKind::Cancelled => StepState::Cancelled,
             OutcomeKind::Failed => StepState::Failed,
             _ if next.suspend => StepState::Failed,
+            // It stopped as it was told, without its work done.
+            OutcomeKind::Blocked | OutcomeKind::NeedsInput if !goes_on => StepState::Failed,
             _ => StepState::Succeeded,
         };
         self.go(number, ended)?;
@@ -392,6 +394,10 @@ impl Execution {
 
     fn call_off(&mut self, number: i64) -> Result<(), NotNow> {
         let one = self.attempt(number)?;
+        if one.stuck {
+            one.stuck = false;
+            return Ok(());
+        }
         if one.state.is_held() {
             one.stopping = true;
             return Ok(());
@@ -479,7 +485,11 @@ fn planned(one: &Attempt) -> plan::Step {
         node: one.step.clone(),
         visit: one.visit,
         attempt: one.attempt,
-        status: one.state.planned(),
+        // A person can still go on from it, so a join has to call it off.
+        status: match one.stuck {
+            true => StepStatus::Waiting,
+            false => one.state.planned(),
+        },
         outcome: one.outcome.clone(),
         from_step: one.follows,
     }

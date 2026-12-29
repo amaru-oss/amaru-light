@@ -24,9 +24,9 @@ use axum::{Json, extract::State, http::StatusCode, response::Response};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
-/// The most characters of a summary, and of a file's name, that the contract
+/// The most characters of a summary or an error, and of a file's name, that the contract
 /// has room for, and the most files, questions and outputs.
-const SUMMARY: usize = 20_000;
+const TEXT: usize = 20_000;
 const FILE: usize = 1000;
 const QUESTION: usize = 4000;
 const FILES: usize = 1000;
@@ -63,7 +63,7 @@ fn header(header: &Header, state: ExecutionState, ending: Option<&Ending>) -> Va
         let why = ending.and_then(|ending| ending.why.as_deref());
         let why = why.filter(|why| !why.is_empty());
         let why = why.unwrap_or("The workflow ended as failed.");
-        shown["error"] = json!({ "code": "workflow_failed", "message": why });
+        shown["error"] = json!({ "code": "workflow_failed", "message": cut(why, TEXT) });
     }
     shown
 }
@@ -75,7 +75,7 @@ fn error(one: &Attempt) -> Option<Value> {
     let said = said.or_else(|| outcome.map(|outcome| outcome.summary.as_str()));
     let said = said.filter(|said| !said.is_empty());
     let message = said.unwrap_or("The Step failed and did not say why.");
-    let error = json!({ "code": "step_failed", "message": message });
+    let error = json!({ "code": "step_failed", "message": cut(message, TEXT) });
     (one.state == StepState::Failed).then_some(error)
 }
 
@@ -125,7 +125,7 @@ fn outcome(outcome: &Outcome) -> Value {
     let outputs = outcome.outputs.iter().take(OUTPUTS);
     json!({
         "kind": outcome.kind,
-        "summary": cut(&outcome.summary, SUMMARY),
+        "summary": cut(&outcome.summary, TEXT),
         "outputs": outputs.map(|(name, value)| (name.clone(), value.clone())).collect::<Map<_, _>>(),
         "files": files.collect::<Vec<_>>(),
         "questions": questions.collect::<Vec<_>>(),

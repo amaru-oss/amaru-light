@@ -302,6 +302,22 @@ async fn what_is_not_there_is_not_found() {
     }
 }
 
+#[tokio::test]
+async fn long_errors_are_cut() {
+    let fixture = Fixture::new();
+    let (router, db, id) = begun(&fixture).await;
+    let mut long = Outcome::of(OutcomeKind::Failed);
+    long.error = Some("é".repeat(20_001));
+    let end = Signal::End(Box::new(long));
+    say(&db, &id, &[Signal::Lease, Signal::Begin, end]).await;
+    let step = one(&router, &id).await["steps"][0].clone();
+    let attempt = attempts(&router, &id, "").await["items"][0].clone();
+    for shown in [step, attempt] {
+        let message = shown["error"]["message"].as_str().unwrap();
+        assert_eq!(message.chars().count(), 20_000);
+    }
+}
+
 /// The longest texts that a Step can leave still fit the contract.
 #[tokio::test]
 async fn long_results_are_cut_to_the_contract() {
