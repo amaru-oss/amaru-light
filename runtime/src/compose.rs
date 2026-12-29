@@ -9,7 +9,7 @@ use crate::{
         signals::StopSignals,
     },
     api::{self, Api, Changes, Checked, HealthSource, Tries},
-    domain::{Health, OperationRecords, Phase, Refusal},
+    domain::{Health, Leases, Lost, OperationRecords, Phase, Refusal},
     graph,
     scheduler::Tasks,
     settings::{Database as Chosen, Settings},
@@ -18,6 +18,7 @@ use crate::{
 use amaru_contracts::Schemas;
 use amaru_support::http::Curl;
 use anyhow::{Context, Result, anyhow};
+use chrono::Utc;
 use serde_json::json;
 use std::{
     net::SocketAddr,
@@ -69,12 +70,24 @@ async fn start_store(settings: &Settings, folder: &StateFolder) -> Result<(Datab
     if left > 0 {
         log::write(Level::Info, "operations_cut_off", &[("count", left.into())]);
     }
+    end_own_leases(&database).await?;
     let marked = folders_of(settings).forget_marked(&database).await?;
     for problem in marked {
         // The next start tries again.
         log_failure("deleteAccount", &problem);
     }
     Ok((database, secrets))
+}
+
+/// This machine lost what it ran when Runtime stopped, whatever its Leases say.
+async fn end_own_leases(database: &Database) -> Result<()> {
+    let host = database.embedded_host().await.map_err(cause)?;
+    let lost = database.end_lost(Lost::Host(&host), &graph::stored, Utc::now());
+    let lost = lost.await.map_err(cause)?;
+    if lost > 0 {
+        log::write(Level::Info, "steps_cut_off", &[("count", lost.into())]);
+    }
+    Ok(())
 }
 
 /// Where the agent CLIs keep the sign-ins of the accounts.

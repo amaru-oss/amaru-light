@@ -4,7 +4,7 @@ use super::{
     Api, Body, Failure, Id, Page, Revision,
     answer::{text, typed},
     auth::time,
-    request::{before, invalid, named},
+    request::{invalid, named, number_in},
     stored,
 };
 use crate::domain::{NewResource, Refusal, Resource, ResourceEdit, ResourceVersion};
@@ -140,7 +140,9 @@ pub async fn versions(
     Id(id): Id,
     page: Page,
 ) -> Result<Json<RuntimeResourceVersionList>, Failure> {
-    let found = api.resources.versions(&id, before(&page)?, page.look_up());
+    let found = api
+        .resources
+        .versions(&id, number_in(&page)?, page.look_up());
     let found = found.await?.into_iter().map(|v| (v.version.to_string(), v));
     let (found, next_cursor) = page.cut(found.collect(), |(number, _)| number);
     let items = found.into_iter().map(|(_, version)| version_shown(version));

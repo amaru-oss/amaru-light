@@ -1,6 +1,7 @@
 //! The Executions with their attempts. Every change locks the row of the
 //! Execution first, so two changes come one after the other.
 
+mod leases;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -151,6 +152,9 @@ async fn replace(change: &mut Change, kept: &mut Kept, next: Execution) -> Resul
         let before = kept.spans.get(index).copied().unwrap_or_default();
         let span = attempt_span(before, one.state, now);
         save_attempt(change, &kept.header.id, one, span).await?;
+        if !one.state.is_held() {
+            leases::end(change, &kept.header.id, one.number, now).await?;
+        }
         match kept.spans.get_mut(index) {
             Some(known) => *known = span,
             None => kept.spans.push(span),
@@ -161,15 +165,20 @@ async fn replace(change: &mut Change, kept: &mut Kept, next: Execution) -> Resul
     save(change, kept).await
 }
 
-/// Lock the Execution `id`, change it and keep that in `change`.
+/// Lock the Execution `id`, or refuse when there is none.
+async fn lock_one(change: &mut Change, id: &str) -> Result<(), Refusal> {
+    match lock(change, id).await? {
+        true => Ok(()),
+        false => Err(Refusal::NotFound),
+    }
+}
+
+/// Change the Execution `id`, which is locked, and keep that in `change`.
 async fn alter(
     change: &mut Change,
     id: &str,
     (read, step): (ReadGraph<'_>, Step<'_>),
 ) -> Result<Kept, Refusal> {
-    if !lock(change, id).await? {
-        return Err(Refusal::NotFound);
-    }
     let mut kept = load(change, id).await?;
     let mut next = kept.execution.clone();
     step(&read(&kept.graph)?, &mut next)?;
@@ -217,6 +226,7 @@ impl Executions for Database {
     fn change<'a>(&'a self, id: &'a str, read: ReadGraph<'a>, step: Step<'a>) -> Answer<'a, Kept> {
         Box::pin(async move {
             let mut change = Self::change(self).await?;
+            lock_one(&mut change, id).await?;
             let kept = Box::pin(alter(&mut change, id, (read, step))).await?;
             change.commit().await?;
             Ok(kept)
@@ -247,6 +257,7 @@ impl Executions for Database {
                 Begun::Again(answer) => return Ok(answer),
                 Begun::First(work) => work,
             };
+            lock_one(work.change(), id).await?;
             let kept = Box::pin(alter(work.change(), id, by)).await?;
             work.finish(answer(kept)?).await
         })

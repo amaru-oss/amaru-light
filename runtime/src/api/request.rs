@@ -34,10 +34,10 @@ pub(super) fn named(name: &str) -> Result<&str, Failure> {
     Ok(name)
 }
 
-/// The version that a page of versions ends before.
-pub(super) fn before(page: &Page) -> Result<Option<i64>, Failure> {
-    let before = page.after.as_deref().map(str::parse).transpose();
-    before.map_err(|_| invalid("cursor is not a nextCursor of this list", "cursor"))
+/// The number that a page starts from, in a list that is in the order of one.
+pub(super) fn number_in(page: &Page) -> Result<Option<i64>, Failure> {
+    let number = page.after.as_deref().map(str::parse).transpose();
+    number.map_err(|_| invalid("cursor is not a nextCursor of this list", "cursor"))
 }
 
 /// The body of a request that follows the schema of `T`.
