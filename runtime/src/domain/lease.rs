@@ -41,6 +41,8 @@ pub enum Reported {
 pub enum Lost<'a> {
     /// Those that were not renewed in time.
     Expired,
+    /// Those of an attempt that takes longer than it may.
+    Overdue,
     /// All of this Host: it is gone, and its processes with it.
     Host(&'a str),
 }
@@ -67,12 +69,13 @@ pub trait Leases: Send + Sync {
         read: ReadGraph<'a>,
         until: (DateTime<Utc>, TimeDelta),
     ) -> Answer<'a, Lease>;
-    /// The Host starts to work.
+    /// The Host starts to work. It has to be done within the limit, if there is
+    /// one, however often it renews.
     fn started<'a>(
         &'a self,
         claim: &'a Claim,
         read: ReadGraph<'a>,
-        now: DateTime<Utc>,
+        until: (DateTime<Utc>, Option<TimeDelta>),
     ) -> Answer<'a, Kept>;
     /// The Host gives it back, and did not start.
     fn release<'a>(
@@ -97,7 +100,8 @@ pub trait Leases: Send + Sync {
     ) -> Answer<'a, Reported>;
     /// End the Leases of `lost`. An attempt that did not
     /// start goes back to wait for a Host. One that ran is interrupted, as nobody
-    /// knows how far it came. One that fails does not keep the others.
+    /// knows how far it came, or timed out when it is overdue. One that fails does
+    /// not keep the others.
     fn end_lost<'a>(
         &'a self,
         lost: Lost<'a>,

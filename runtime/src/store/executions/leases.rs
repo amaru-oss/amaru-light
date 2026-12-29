@@ -1,7 +1,7 @@
 //! The Leases of the attempts. A Lease ends in the change that takes the attempt
 //! from its Host, whatever made that change.
 
-use super::{alter, lock_one};
+use super::{alter, lock, lock_one};
 use crate::{
     domain::{
         Answer, Claim, Ended, Execution, Kept, Lease, Leases, Lost, NotNow, ReadGraph, Refusal,
@@ -111,20 +111,31 @@ async fn say(
 
 /// Take `signal` from the Host that holds the attempt.
 async fn say_as_holder(
-    db: &Database,
+    change: &mut Change,
     claim: &Claim,
     (read, now): (ReadGraph<'_>, DateTime<Utc>),
     signal: Signal,
 ) -> Result<Kept, Refusal> {
-    let mut change = db.change().await?;
-    lock_one(&mut change, &claim.execution).await?;
-    if !is_held(&mut change, claim, now).await? {
+    lock_one(change, &claim.execution).await?;
+    if !is_held(change, claim, now).await? {
         return Err(Refusal::Conflict(NOT_HELD));
     }
     let of = (claim.execution.as_str(), claim.attempt);
-    let kept = say(&mut change, of, read, signal).await?;
-    change.commit().await?;
-    Ok(kept)
+    say(change, of, read, signal).await
+}
+
+async fn set_deadline(
+    change: &mut Change,
+    claim: &Claim,
+    deadline: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    const SET: &str = "UPDATE leases SET deadline = $1 \
+        WHERE execution_id = $2 AND attempt = $3 AND ended_at IS NULL";
+    in_change!(change, connection => {
+        let set = sqlx::query(SET).bind(deadline).bind(&claim.execution);
+        set.bind(claim.attempt).execute(connection).await?;
+    });
+    Ok(())
 }
 
 async fn attempt_of(
@@ -158,10 +169,13 @@ async fn find_lost(
 ) -> Result<Vec<(String, i64, String)>, StoreError> {
     const EXPIRED: &str = "SELECT execution_id, attempt, id FROM leases \
         WHERE ended_at IS NULL AND expires_at <= $1 ORDER BY expires_at";
+    const OVERDUE: &str = "SELECT execution_id, attempt, id FROM leases \
+        WHERE ended_at IS NULL AND deadline <= $1 ORDER BY deadline";
     const OF_HOST: &str = "SELECT execution_id, attempt, id FROM leases \
         WHERE ended_at IS NULL AND host_id = $1 ORDER BY id";
     Ok(with_pool!(db, read, pool => match lost {
         Lost::Expired => sqlx::query_as(EXPIRED).bind(now).fetch_all(pool).await?,
+        Lost::Overdue => sqlx::query_as(OVERDUE).bind(now).fetch_all(pool).await?,
         Lost::Host(host) => sqlx::query_as(OF_HOST).bind(host).fetch_all(pool).await?,
     }))
 }
@@ -171,14 +185,21 @@ async fn find_lost(
 async fn is_lost(
     change: &mut Change,
     id: &str,
-    expired_at: Option<DateTime<Utc>>,
+    lost: Lost<'_>,
+    now: DateTime<Utc>,
 ) -> Result<bool, StoreError> {
-    // Locks the row, so that no renewal comes in between.
-    const LOCK: &str = "UPDATE leases SET ended_at = ended_at \
-        WHERE id = $1 AND ended_at IS NULL AND (expires_at <= $2 OR $3)";
+    // Lock the row, so that no renewal comes in between.
+    const OPEN: &str = "UPDATE leases SET ended_at = ended_at \
+        WHERE id = $1 AND ended_at IS NULL";
+    const EXPIRED: &str = "UPDATE leases SET ended_at = ended_at \
+        WHERE id = $1 AND ended_at IS NULL AND expires_at <= $2";
     let found = in_change!(change, connection => {
-        let lock = sqlx::query(LOCK).bind(id).bind(expired_at.unwrap_or_default());
-        lock.bind(expired_at.is_none()).execute(connection).await?.rows_affected()
+        let lock = match lost {
+            Lost::Expired => sqlx::query(EXPIRED).bind(id).bind(now),
+            // Neither the Host nor the deadline of a Lease changes.
+            Lost::Overdue | Lost::Host(_) => sqlx::query(OPEN).bind(id),
+        };
+        lock.execute(connection).await?.rows_affected()
     });
     Ok(found > 0)
 }
@@ -186,19 +207,20 @@ async fn is_lost(
 async fn end_one(
     db: &Database,
     (execution, attempt, id): &(String, i64, String),
-    expired_at: Option<DateTime<Utc>>,
+    (lost, now): (Lost<'_>, DateTime<Utc>),
     read: ReadGraph<'_>,
 ) -> Result<bool, Refusal> {
     let mut change = db.change().await?;
     let of = (execution.as_str(), *attempt);
-    lock_one(&mut change, execution).await?;
-    if !is_lost(&mut change, id, expired_at).await? {
+    // It can be gone since it was found, with its Lease.
+    if !lock(&mut change, execution).await? || !is_lost(&mut change, id, lost, now).await? {
         return Ok(false);
     }
     let state = attempt_of(&mut change, of).await?.map(|one| one.state);
-    let signal = match state {
-        Some(StepState::Leased) => Signal::Release,
-        _ => Signal::Interrupt,
+    let signal = match (state, lost) {
+        (Some(StepState::Leased), _) => Signal::Release,
+        (_, Lost::Overdue) => Signal::TimeOut,
+        (_, Lost::Expired | Lost::Host(_)) => Signal::Interrupt,
     };
     say(&mut change, of, read, signal).await?;
     change.commit().await?;
@@ -260,9 +282,17 @@ impl Leases for Database {
         &'a self,
         claim: &'a Claim,
         read: ReadGraph<'a>,
-        now: DateTime<Utc>,
+        (now, limit): (DateTime<Utc>, Option<TimeDelta>),
     ) -> Answer<'a, Kept> {
-        Box::pin(say_as_holder(self, claim, (read, now), Signal::Begin))
+        Box::pin(async move {
+            let mut change = self.change().await?;
+            let kept = say_as_holder(&mut change, claim, (read, now), Signal::Begin).await?;
+            if let Some(limit) = limit {
+                set_deadline(&mut change, claim, now + limit).await?;
+            }
+            change.commit().await?;
+            Ok(kept)
+        })
     }
 
     fn release<'a>(
@@ -271,7 +301,12 @@ impl Leases for Database {
         read: ReadGraph<'a>,
         now: DateTime<Utc>,
     ) -> Answer<'a, Kept> {
-        Box::pin(say_as_holder(self, claim, (read, now), Signal::Release))
+        Box::pin(async move {
+            let mut change = self.change().await?;
+            let kept = say_as_holder(&mut change, claim, (read, now), Signal::Release).await?;
+            change.commit().await?;
+            Ok(kept)
+        })
     }
 
     fn renew<'a>(
@@ -327,10 +362,9 @@ impl Leases for Database {
         now: DateTime<Utc>,
     ) -> Answer<'a, Ended> {
         Box::pin(async move {
-            let expired_at = (lost == Lost::Expired).then_some(now);
             let mut all = Ended::default();
             for one in find_lost(self, lost, now).await? {
-                match end_one(self, &one, expired_at, read).await {
+                match end_one(self, &one, (lost, now), read).await {
                     Ok(ended) => all.count += usize::from(ended),
                     Err(problem) => all.problems.push((one.0, problem)),
                 }
