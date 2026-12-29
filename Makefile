@@ -77,7 +77,7 @@ test:
 ## The store of amaru-runtime on PostgreSQL: a server at AMARU_TEST_POSTGRES,
 ## whose user may create databases (it makes some named amaru_test_*).
 test-postgres:
-	$(CARGO) test --locked -p amaru-runtime --lib postgres -- --ignored
+	$(CARGO) test --locked -p amaru-runtime postgres -- --ignored
 
 ## `amaru serve` end to end against simhub and simhub-agent (needs gh and Git 2.38 or later).
 itest:

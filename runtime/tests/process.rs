@@ -12,8 +12,15 @@ use nix::{
     unistd::Pid,
 };
 use serde_json::Value;
-use sqlx::{Connection, Executor, SqliteConnection, sqlite::SqliteConnectOptions};
-use std::{path::Path, process::Stdio, time::Duration};
+use sqlx::{
+    AssertSqlSafe, ConnectOptions, Connection, Executor, PgConnection, SqliteConnection,
+    postgres::PgConnectOptions, sqlite::SqliteConnectOptions,
+};
+use std::{
+    path::Path,
+    process::Stdio,
+    time::{Duration, Instant},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     net::TcpStream,
@@ -361,24 +368,63 @@ async fn wait_for_state(db: &mut SqliteConnection, id: &str, state: &str) {
 #[tokio::test]
 async fn a_lease_that_runs_out_is_ended_while_it_runs() {
     const FAR: &str = "INSERT INTO hosts SELECT 'far', 'Far', 0, created_at FROM hosts";
-    const SET: &str = "UPDATE leases SET host_id = 'far', expires_at = $1";
+    const GIVE: &str = "UPDATE leases SET host_id = 'far'";
+    const SET: &str = "UPDATE leases SET expires_at = $1";
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     let id = leave_a_running_step(&state).await;
     let file = SqliteConnectOptions::new().filename(state.join("runtime.db"));
     let mut db = SqliteConnection::connect_with(&file).await.unwrap();
-    sqlx::query(FAR).execute(&mut db).await.unwrap();
+    for change in [FAR, GIVE] {
+        sqlx::query(change).execute(&mut db).await.unwrap();
+    }
     let mut program = Program::start(dir.path(), SETTINGS);
+    program.entry("started").await;
     let soon = Utc::now() + TimeDelta::seconds(3);
     let set = sqlx::query(SET).bind(soon);
     set.execute(&mut db).await.unwrap();
-    program.entry("started").await;
     wait_for_state(&mut db, &id, "running").await;
     wait_for_state(&mut db, &id, "interrupted").await;
     assert!(Utc::now() >= soon);
     db.close().await.unwrap();
     program.signal(Signal::SIGTERM);
     assert_eq!(program.code().await, Some(0));
+}
+
+/// A database of its own on the test server.
+async fn own_postgres(name: &str) -> PgConnectOptions {
+    let url = std::env::var("AMARU_TEST_POSTGRES").expect("AMARU_TEST_POSTGRES");
+    let server: PgConnectOptions = url.parse().unwrap();
+    let mut db = PgConnection::connect_with(&server).await.unwrap();
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+        format!("CREATE DATABASE {name}"),
+    ] {
+        db.execute(AssertSqlSafe(sql)).await.unwrap();
+    }
+    server.database(name)
+}
+
+/// Another session holds what the program looks at each second, so a statement of
+/// it waits.
+#[tokio::test]
+#[ignore = "needs PostgreSQL: make test-postgres"]
+async fn a_statement_that_waits_in_postgres_does_not_hold_up_the_stop() {
+    let own = own_postgres("amaru_test_stop").await;
+    let dir = tempfile::tempdir().unwrap();
+    let settings = format!("{SETTINGS}database: postgres\n");
+    std::fs::write(dir.path().join("runtime.yaml"), settings).unwrap();
+    let mut program = Program::start_again(dir.path(), own.to_url_lossy().as_str());
+    program.entry("started").await;
+    let mut other = PgConnection::connect_with(&own).await.unwrap();
+    let hold = "BEGIN; LOCK TABLE leases IN ACCESS EXCLUSIVE MODE";
+    other.execute(hold).await.unwrap();
+    sleep(Duration::from_millis(1500)).await;
+    let before = Instant::now();
+    program.signal(Signal::SIGTERM);
+    assert_eq!(program.code().await, Some(0));
+    // `podman stop` kills after 10 seconds.
+    assert!(before.elapsed() < Duration::from_secs(10));
 }
 
 /// Runtime has to start, so that a person can look at it.
