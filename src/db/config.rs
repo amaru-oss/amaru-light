@@ -253,6 +253,15 @@ impl UsageLimit {
     pub fn logged_name(&self) -> String {
         amaru_support::without_emails(&self.name)
     }
+
+    /// What the CLI said, for a message that gives the reset itself. A reset
+    /// that could not be read stays: nothing else tells it.
+    pub fn message_without_reset(&self) -> String {
+        match self.resets_at {
+            Some(_) => crate::agent::without_reset(&self.message),
+            None => self.message.clone(),
+        }
+    }
 }
 
 /// Whether the web page shows the setting `key`.

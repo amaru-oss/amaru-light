@@ -4,6 +4,7 @@ import {
   linkParts,
   plainTitle,
   relative,
+  shortStamp,
   size,
   titleParts,
   tokens,
@@ -41,6 +42,13 @@ it('follows the daylight saving of the time zone', () => {
   // The hour that comes twice says which one it is.
   expect(stamp('2026-11-01T05:30:00Z', zone)).not.toBe(stamp('2026-11-01T06:30:00Z', zone))
   expect(stamp(null, zone)).toBe('')
+})
+
+it('names the time zone of a short date and time', () => {
+  const at = '2026-12-01T20:40:00Z'
+  expect(shortStamp(at, 'UTC')).toMatch(/40.*UTC/)
+  // The same instant, ahead by five and a half hours.
+  expect(shortStamp(at, 'Asia/Kolkata')).toMatch(/10.*GMT\+5:30/)
 })
 
 it('formats relative times', () => {

@@ -213,11 +213,14 @@ fn refused(turn: &Value) -> Result<bool> {
 fn refuse(secs: i64) -> Result<()> {
     let session = "sess-refused";
     let init = json!({ "type": "system", "subtype": "init", "session_id": session });
-    let info = json!({ "status": "rejected", "resetsAt": now()? + secs });
+    let resets = now()? + secs;
+    let info = json!({ "status": "rejected", "resetsAt": resets });
+    let (hour, minute) = (resets / 3600 % 24, resets / 60 % 60);
+    let said = format!("You've hit your 5-hour limit · resets {hour:02}:{minute:02} (UTC)");
     let event = json!({ "type": "rate_limit_event", "rate_limit_info": info });
     let result = json!({
         "type": "result", "subtype": "success", "is_error": true, "session_id": session,
-        "result": "You've hit your limit", "num_turns": 1, "total_cost_usd": 0.0,
+        "result": said, "num_turns": 1, "total_cost_usd": 0.0,
     });
     for line in [init, event, result] {
         println!("{line}");

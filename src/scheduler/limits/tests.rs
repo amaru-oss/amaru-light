@@ -263,6 +263,27 @@ async fn an_email_as_the_accounts_name_stays_on_the_page() {
     assert_eq!(limited.payload["account"], "[email hidden]");
 }
 
+/// The log says which limit it was, and its reset once: not in the CLI's time
+/// zone too.
+#[tokio::test]
+async fn the_error_of_a_limited_turn_has_the_reset_once() {
+    let fake = Fake::new("").await;
+    let agent = work_profile(&fake);
+    claim_for(&fake, 1, &agent).await;
+    let resets = chrono::Utc::now() + chrono::Duration::hours(2);
+    let hit = crate::agent::Limit {
+        message: "You've hit your 5-hour limit · resets 5:01am (Asia/Tokyo)".into(),
+        resets_at: Some(resets),
+    };
+    let resolved = fake.svc.resolve(&agent).unwrap();
+    fake.svc.record_limit(&resolved, &hit).unwrap();
+    let mut job = crate::lifecycle::Job::new(&fake.svc, ticket(&fake), None).unwrap();
+    let error = Box::pin(job.drive()).await.unwrap_err().to_string();
+    let until = fake.svc.settings.daemon.local_time(resets);
+    let end = format!("goes on at {until}: You've hit your 5-hour limit");
+    assert!(error.ends_with(&end), "{error}");
+}
+
 /// Nor is it in the reason a ticket is blocked for, which the issue shows.
 #[tokio::test]
 async fn an_email_as_the_accounts_name_is_not_in_a_refusal() {

@@ -437,12 +437,26 @@ impl DaemonSettings {
     }
 }
 
-/// This machine's time zone; UTC when it has none that is known by name.
+/// This machine's time zone, which `TZ` overrides, as it does for
+/// `chrono::Local`; UTC when it has none that is known by name.
 fn system_timezone() -> Tz {
-    iana_time_zone::get_timezone()
-        .ok()
-        .and_then(|name| name.parse().ok())
-        .unwrap_or(Tz::UTC)
+    let tz = std::env::var("TZ").ok();
+    tz.as_deref().and_then(named_by_tz).unwrap_or_else(|| {
+        iana_time_zone::get_timezone()
+            .ok()
+            .and_then(|name| name.parse().ok())
+            .unwrap_or(Tz::UTC)
+    })
+}
+
+/// The time zone a value of `TZ` names, with or without the `:` it may start
+/// with. An empty one means UTC. None for a rule such as `<-03>3` or the path
+/// of a file, which have no name to show.
+fn named_by_tz(value: &str) -> Option<Tz> {
+    if value.is_empty() {
+        return Some(Tz::UTC);
+    }
+    value.strip_prefix(':').unwrap_or(value).parse().ok()
 }
 
 impl Default for DaemonSettings {
@@ -1635,6 +1649,18 @@ mod tests {
         std::fs::write(dir.path().join("daemon.yaml"), daemon)?;
         std::fs::write(dir.path().join("demo.yaml"), project)?;
         Settings::load_declared(&dir.path().join("daemon.yaml"))
+    }
+
+    #[test]
+    fn tz_names_the_time_zone_of_the_machine() {
+        let zone = Some(Tz::America__Sao_Paulo);
+        assert_eq!(named_by_tz("America/Sao_Paulo"), zone);
+        assert_eq!(named_by_tz(":America/Sao_Paulo"), zone);
+        assert_eq!(named_by_tz(""), Some(Tz::UTC));
+        // Without a name: the machine's own files are asked instead.
+        for other in ["<-03>3", ":/etc/localtime", ":", "Mars/Olympus"] {
+            assert_eq!(named_by_tz(other), None, "{other}");
+        }
     }
 
     #[test]
