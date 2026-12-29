@@ -1,7 +1,10 @@
 //! Leases, with a clock that the tests set.
 
 use super::*;
-use crate::domain::{Claim, Lease, Leases, Lost, Reported};
+use crate::{
+    domain::{Claim, Lease, Leases, Lost, Reported},
+    scheduler::Sweep,
+};
 use chrono::TimeDelta;
 
 const NOT_HELD: &str = "this Host does not hold the attempt any more";
@@ -41,7 +44,9 @@ async fn lease(db: &Database, id: &str, step: &str, host: &str, seconds: i64) ->
 
 async fn begun(db: &Database, id: &str, step: &str, host: &str) -> Claim {
     let claim = lease(db, id, step, host, 0).await.claim;
-    db.started(&claim, &graph::stored, at(1)).await.unwrap();
+    db.started(&claim, &graph::stored, (at(1), None))
+        .await
+        .unwrap();
     claim
 }
 
@@ -94,7 +99,9 @@ async fn an_old_result_changes_nothing(db: &Database, project: &str, here: &str)
     assert_eq!(lease(db, &id, "b", here, 0).await.claim.fencing, 1);
     let before = get(db, &id).await;
     assert_eq!(report(db, &old, "old", 2).await, Reported::Stale);
-    assert!(is_not_held(&db.started(&old, &graph::stored, at(2)).await));
+    assert!(is_not_held(
+        &db.started(&old, &graph::stored, (at(2), None)).await
+    ));
     // The right number does not help another Host.
     let other = Claim {
         host: "far".to_owned(),
@@ -131,7 +138,9 @@ async fn a_result_after_another_host_took_over(db: &Database, project: &str, her
     let given = lease(db, &id, "a", "far", 3).await.claim;
     db.release(&given, &graph::stored, at(3)).await.unwrap();
     let new = lease(db, &id, "a", here, 3).await.claim;
-    db.started(&new, &graph::stored, at(3)).await.unwrap();
+    db.started(&new, &graph::stored, (at(3), None))
+        .await
+        .unwrap();
     assert_eq!((old.fencing, given.fencing, new.fencing), (1, 2, 3));
     let before = get(db, &id).await;
     let known = stale(db).await.len();
@@ -163,25 +172,27 @@ async fn a_made_up_lease_leaves_nothing(db: &Database, project: &str, here: &str
     finish(db, &id).await;
 }
 
+async fn set_graph(db: &Database, id: &str, graph: &str) {
+    const SET: &str = "UPDATE executions SET graph = $1 WHERE id = $2";
+    with_pool!(db, write, pool => {
+        sqlx::query(SET).bind(graph).bind(id).execute(pool).await.map(drop)
+    })
+    .unwrap();
+}
+
 /// One that cannot be read does not keep the others.
 async fn a_broken_execution_is_named(db: &Database, project: &str, here: &str) {
-    const GRAPH: &str = "UPDATE executions SET graph = $1 WHERE id = $2";
-    let set = async |id: &str, graph: &str| {
-        with_pool!(db, write, pool => {
-            sqlx::query(GRAPH).bind(graph).bind(id).execute(pool).await.map(drop)
-        })
-        .unwrap();
-    };
     let (broken, good) = (start(db, project).await, start(db, project).await);
     let graph = get(db, &broken).await.graph;
     begun(db, &broken, "a", here).await;
-    begun(db, &good, "a", here).await;
-    set(&broken, "{}").await;
+    // Its id is later, so the broken one comes first.
+    lease(db, &good, "a", here, 1).await;
+    set_graph(db, &broken, "{}").await;
     let ended = db.end_lost(Lost::Host(here), &graph::stored, at(2)).await;
     let ended = ended.unwrap();
     assert_eq!((ended.count, ended.problems.len()), (1, 1));
     assert_eq!(ended.problems[0].0, broken);
-    set(&broken, &graph).await;
+    set_graph(db, &broken, &graph).await;
     finish(db, &broken).await;
     finish(db, &good).await;
 }
@@ -230,7 +241,7 @@ async fn a_lease_that_ended_stays_so(db: &Database, project: &str, here: &str) {
     // And the clock goes back.
     assert!(is_not_held(&db.renew(&ran, minute(5)).await));
     assert!(is_not_held(
-        &db.started(&waited, &graph::stored, at(5)).await
+        &db.started(&waited, &graph::stored, (at(5), None)).await
     ));
     finish(db, &id).await;
 }
@@ -286,6 +297,49 @@ async fn a_renewal_and_an_end_do_not_mix(db: &Database, project: &str, here: &st
     }
 }
 
+/// Renewing does not help, and a Step without a limit goes on.
+async fn a_step_that_takes_too_long_times_out(db: &Database, project: &str, here: &str) {
+    let id = start(db, project).await;
+    let claim = lease(db, &id, "a", here, 0).await.claim;
+    let limit = (at(1), Some(TimeDelta::seconds(50)));
+    db.started(&claim, &graph::stored, limit).await.unwrap();
+    let free = begun(db, &id, "b", here).await;
+    for one in [&claim, &free] {
+        db.renew(one, minute(40)).await.unwrap();
+    }
+    assert_eq!(end_lost(db, Lost::Overdue, 50).await, 0);
+    assert_eq!(end_lost(db, Lost::Overdue, 51).await, 1);
+    assert_eq!(state(db, &id, "a").await, StepState::TimedOut);
+    assert_eq!(state(db, &id, "b").await, StepState::Running);
+    assert!(is_not_held(&db.renew(&claim, minute(51)).await));
+    finish(db, &id).await;
+}
+
+/// Runtime was off for a day. What was due is ended once, and a problem is said
+/// once, not on every look.
+async fn a_day_later_all_is_ended_once(db: &Database, project: &str, here: &str) {
+    const DAY: i64 = 24 * 60 * 60;
+    let (id, broken) = (start(db, project).await, start(db, project).await);
+    begun(db, &id, "a", "far").await;
+    lease(db, &id, "b", "far", 0).await;
+    begun(db, &broken, "a", here).await;
+    let graph = get(db, &broken).await.graph;
+    set_graph(db, &broken, "{}").await;
+    let mut sweep = Sweep::default();
+    let problems = sweep.run(db, &graph::stored, at(DAY)).await;
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains(&broken));
+    let once = get(db, &id).await;
+    assert_eq!(state(db, &id, "a").await, StepState::Interrupted);
+    assert_eq!(state(db, &id, "b").await, StepState::Queued);
+    let none: [&str; 0] = [];
+    assert_eq!(sweep.run(db, &graph::stored, at(DAY + 1)).await, none);
+    assert_eq!(get(db, &id).await, once);
+    set_graph(db, &broken, &graph).await;
+    finish(db, &broken).await;
+    finish(db, &id).await;
+}
+
 /// What both databases have to do.
 async fn keeps_leases(place: Place) {
     let db = Box::pin(place.open(&[])).await.unwrap();
@@ -303,6 +357,8 @@ async fn keeps_leases(place: Place) {
     a_lost_host_loses_only_its_own(&db, &project, &here).await;
     a_cancelled_step_keeps_its_lease(&db, &project, &here).await;
     a_step_that_is_out_of_time_has_no_lease(&db, &project, &here).await;
+    a_step_that_takes_too_long_times_out(&db, &project, &here).await;
+    a_day_later_all_is_ended_once(&db, &project, &here).await;
     a_renewal_and_an_end_do_not_mix(&db, &project, &here).await;
     Projects::delete(&db, &project, 1).await.unwrap();
 }

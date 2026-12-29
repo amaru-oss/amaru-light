@@ -1,5 +1,9 @@
 //! The tasks of the process, and how they end.
 
+mod sweep;
+
+pub use sweep::Sweep;
+
 use anyhow::{Context, Result, bail};
 use std::{future::Future, time::Duration};
 use tokio::{task::JoinSet, time::timeout};

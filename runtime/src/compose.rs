@@ -11,7 +11,7 @@ use crate::{
     api::{self, Api, Changes, Checked, HealthSource, Tries},
     domain::{Health, Leases, Lost, OperationRecords, Phase, Refusal},
     graph,
-    scheduler::Tasks,
+    scheduler::{Sweep, Tasks},
     settings::{Database as Chosen, Settings},
     store::{Access, Database, Secrets, SignInCode, StateFolder},
 };
@@ -25,11 +25,14 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener, sync::watch};
+use tokio::{net::TcpListener, sync::watch, time::timeout};
 
 /// How long running requests and tasks may take to finish after a stop
 /// signal: less than the 10 seconds that `podman stop` waits before it kills.
 const DRAIN_LIMIT: Duration = Duration::from_secs(8);
+
+/// How often to look for work that ran out of time.
+const SWEEP_EVERY: Duration = Duration::from_secs(1);
 
 /// Run until a signal says to stop, then finish what is running.
 pub async fn run(settings: &Settings) -> Result<()> {
@@ -89,10 +92,24 @@ async fn end_own_leases(database: &Database) -> Result<()> {
         log::write(Level::Info, "steps_cut_off", &[count]);
     }
     for (execution, problem) in ended.problems {
-        // The others go on. A Lease that is left ends when it runs out.
+        // The others go on. The next start tries this one again.
         log_failure("endLease", &format!("Execution {execution}: {problem:?}"));
     }
     Ok(())
+}
+
+/// End what ran out of time, until the process stops.
+async fn end_due(database: Database, mut phase: watch::Receiver<Phase>) -> Result<()> {
+    let mut sweep = Sweep::default();
+    loop {
+        for problem in sweep.run(&database, &graph::stored, Utc::now()).await {
+            log_failure("endLease", &problem);
+        }
+        let stop = phase.wait_for(|phase| *phase == Phase::Stopping);
+        if timeout(SWEEP_EVERY, stop).await.is_ok() {
+            return Ok(());
+        }
+    }
 }
 
 /// Where the agent CLIs keep the sign-ins of the accounts.
@@ -251,6 +268,7 @@ async fn serve_until_stopped(
         .with_context(|| format!("cannot listen on {}", settings.listen))?;
     let address = listener.local_addr()?;
     tasks.start(serve(listener, api, programs.clone(), phase.subscribe()));
+    tasks.start(end_due(database.clone(), phase.subscribe()));
     phase.send_replace(Phase::Ok);
     log_start(settings, folder, address, database.schema_version().await?);
     invite(folder, database).await?;

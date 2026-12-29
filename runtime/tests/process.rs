@@ -263,7 +263,7 @@ async fn the_database_stays_for_the_next_start() {
         let mut program = Program::start(dir.path(), SETTINGS);
         let started = program.entry("started").await;
         assert_eq!(started["database"], "sqlite");
-        assert_eq!(started["schemaVersion"], 15);
+        assert_eq!(started["schemaVersion"], 16);
         // Nobody signed in yet, so each start shows a code.
         program.entry("sign_in").await;
         program.signal(Signal::SIGTERM);
@@ -316,7 +316,7 @@ async fn leave_a_running_step(state: &Path) -> String {
     let hour = (Utc::now(), TimeDelta::hours(1));
     let lease = db.lease((&id, 1), &host, &graph::stored, hour).await;
     let claim = lease.unwrap().claim;
-    let started = db.started(&claim, &graph::stored, Utc::now()).await;
+    let started = db.started(&claim, &graph::stored, (Utc::now(), None)).await;
     started.unwrap();
     db.close().await;
     id
@@ -330,6 +330,30 @@ async fn a_step_that_ran_waits_for_a_person_after_a_restart() {
     let id = leave_a_running_step(&state).await;
     let mut program = Program::start(dir.path(), SETTINGS);
     assert_eq!(program.entry("steps_cut_off").await["count"], 1);
+    program.entry("started").await;
+    program.signal(Signal::SIGTERM);
+    assert_eq!(program.code().await, Some(0));
+    let folder = StateFolder::open(&state).unwrap();
+    let db = Database::sqlite(&folder).await.unwrap();
+    let kept = Executions::get(&db, &id).await.unwrap();
+    assert_eq!(kept.execution.attempts[0].state, StepState::Interrupted);
+}
+
+/// The Host is another one, so the start leaves its Lease alone. That ran out
+/// while Runtime was off.
+#[tokio::test]
+async fn a_lease_that_ran_out_is_ended_while_it_runs() {
+    use sqlx::{Connection, Executor, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let id = leave_a_running_step(&state).await;
+    let file = SqliteConnectOptions::new().filename(state.join("runtime.db"));
+    let mut other = SqliteConnection::connect_with(&file).await.unwrap();
+    let far = "INSERT INTO hosts SELECT 'far', 'Far', 0, created_at FROM hosts;
+        UPDATE leases SET host_id = 'far', expires_at = '2026-01-01T00:00:00+00:00'";
+    other.execute(far).await.unwrap();
+    other.close().await.unwrap();
+    let mut program = Program::start(dir.path(), SETTINGS);
     program.entry("started").await;
     program.signal(Signal::SIGTERM);
     assert_eq!(program.code().await, Some(0));
