@@ -199,7 +199,7 @@ fn is_bot(bot: &str, login: Result<String>) -> Finding {
         Ok(login) if login.eq_ignore_ascii_case(bot) => (Outcome::Ok, login),
         Ok(login) => (
             Outcome::Warning,
-            format!("gh acts as {login}, but bot_login is {bot}"),
+            format!("gh acts as {login}, but the bot login is set to {bot}"),
         ),
         Err(e) => (Outcome::Warning, format!("{e:#}")),
     };
