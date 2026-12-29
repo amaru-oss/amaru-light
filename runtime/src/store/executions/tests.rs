@@ -45,10 +45,12 @@ async fn project(db: &Database, repository: &str) -> String {
 async fn start(db: &Database, project: &str) -> String {
     let with = Pinned {
         project,
+        ticket: "t1",
         workflow: "w",
         version: 3,
         graph: PARALLEL,
         graph_digest: "sha256:0",
+        published_at: DateTime::UNIX_EPOCH,
         settings: "{}",
         settings_digest: "0",
     };
@@ -87,19 +89,25 @@ fn end(kind: OutcomeKind) -> Signal {
 
 async fn two_steps_run_at_once(db: &Database, id: &str) {
     let first = get(db, id).await;
-    assert_eq!((first.version, first.graph.as_str()), (3, PARALLEL));
+    assert_eq!((first.header.version, first.graph.as_str()), (3, PARALLEL));
     assert_eq!(first.execution.state, ExecutionState::Queued);
-    assert_eq!((first.span, first.revision), (Span::default(), 0));
+    assert_eq!(
+        (first.header.span, first.header.revision),
+        (Span::default(), 0)
+    );
     let one = run(db, id, "a").await;
     let both = run(db, id, "b").await;
-    assert!(one.span.started_at.is_some());
-    assert_eq!((both.span, both.spans[1]), (one.span, one.spans[1]));
+    assert!(one.header.span.started_at.is_some());
+    assert_eq!(
+        (both.header.span, both.spans[1]),
+        (one.header.span, one.spans[1])
+    );
     assert!(both.spans[2].started_at >= both.spans[1].started_at);
     let running = both.execution.attempts.iter();
     let running = running.filter(|one| one.state == StepState::Running);
     assert_eq!(running.count(), 2);
-    assert!(both.span.ended_at.is_none());
-    assert_eq!(both.revision, 4);
+    assert!(both.header.span.ended_at.is_none());
+    assert_eq!(both.header.revision, 4);
 }
 
 /// Both reach the join. Were one lost, it would wait for ever.
@@ -110,9 +118,9 @@ async fn two_ends_at_once_both_count(db: &Database, id: &str) {
     );
     let kept = get(db, id).await;
     let last = [one.unwrap(), two.unwrap()].into_iter();
-    assert_eq!(last.max_by_key(|one| one.revision).unwrap(), kept);
+    assert_eq!(last.max_by_key(|one| one.header.revision).unwrap(), kept);
     assert_eq!(kept.execution.state, ExecutionState::Succeeded);
-    assert!(kept.span.ended_at.is_some());
+    assert!(kept.header.span.ended_at.is_some());
     let steps: Vec<&str> = kept
         .execution
         .attempts
@@ -146,6 +154,18 @@ async fn cancel(db: &Database, id: &str) -> Kept {
     kept.unwrap()
 }
 
+/// Out of time is an end that a later start knows. One that went back to wait
+/// has none.
+async fn the_times_follow_the_state(db: &Database, project: &str) {
+    let id = start(db, project).await;
+    run(db, &id, "a").await;
+    let out = say_and_read(db, &id, "a", Signal::TimeOut).await;
+    assert!(out.spans[1].ended_at.is_some());
+    let back = say_and_read(db, &id, "a", Signal::Resume).await;
+    assert_eq!(back.spans[1], Span::default());
+    cancel(db, &id).await;
+}
+
 async fn a_project_with_work_stays(db: &Database, project: &str) {
     let id = start(db, project).await;
     run(db, &id, "a").await;
@@ -172,6 +192,7 @@ async fn keeps_executions(place: Place) {
     two_steps_run_at_once(&db, &id).await;
     two_ends_at_once_both_count(&db, &id).await;
     a_refused_change_leaves_nothing(&db, &id).await;
+    the_times_follow_the_state(&db, &project).await;
     a_project_with_work_stays(&db, &project).await;
 }
 

@@ -3,11 +3,14 @@
 CREATE TABLE executions (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    -- There is no table of tickets yet.
+    ticket_id TEXT NOT NULL,
     workflow_id TEXT NOT NULL,
     workflow_version INTEGER NOT NULL,
     -- JSON of the contract, and its digest.
     graph TEXT NOT NULL,
     graph_digest TEXT NOT NULL,
+    published_at TEXT NOT NULL,
     settings TEXT NOT NULL,
     settings_digest TEXT NOT NULL,
     -- Goes up with each change.
@@ -23,8 +26,7 @@ CREATE TABLE executions (
 ) STRICT;
 
 CREATE INDEX executions_project ON executions (project_id, id);
-CREATE INDEX executions_state ON executions (state, id);
-CREATE INDEX executions_workflow ON executions (workflow_id);
+CREATE INDEX executions_ticket ON executions (ticket_id, id);
 
 -- The attempts at its Steps, in the order in which they came.
 CREATE TABLE attempts (

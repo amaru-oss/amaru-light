@@ -6,8 +6,7 @@
 resolveReference
 listTickets claimTicket getTicket updateTicket listTicketFeedback guideTicket unblockTicket
 retryTicket cancelTicket publishTicket skipTicketChecks
-listExecutions startExecution getExecution getExecutionWorkflow cancelExecution
-listStepAttempts retryStep
+startExecution
 listInterventions answerIntervention
 listEvents streamEvents
 listSchedules createSchedule getSchedule updateSchedule deleteSchedule runSchedule listScheduleRuns

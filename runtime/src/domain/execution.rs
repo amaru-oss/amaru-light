@@ -2,12 +2,14 @@
 //! only record of how far work is. The planner of `amaru-workflow` says what
 //! follows a Step, and this says which changes of state there are.
 
-use super::{Answer, Refusal};
 use amaru_workflow::{
     model::{Graph, NodeKind},
     plan::{self, Advance, NewStep, Outcome, OutcomeKind, RunStatus, StepStatus},
 };
-use chrono::{DateTime, Utc};
+
+mod kept;
+
+pub use kept::{Executions, Filter, Header, Kept, Listed, Pinned, ReadGraph, Span, Step};
 
 /// Where an attempt at a Step is, in the words of the contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,60 +214,6 @@ pub struct Execution {
     pub ending: Option<Ending>,
 }
 
-/// What an Execution starts with, and keeps.
-#[derive(Clone, Copy, Debug)]
-pub struct Pinned<'a> {
-    pub project: &'a str,
-    pub workflow: &'a str,
-    pub version: i64,
-    /// JSON of the contract.
-    pub graph: &'a str,
-    pub graph_digest: &'a str,
-    /// JSON, with every default.
-    pub settings: &'a str,
-    pub settings_digest: &'a str,
-}
-
-/// When something began and ended.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Span {
-    pub started_at: Option<DateTime<Utc>>,
-    pub ended_at: Option<DateTime<Utc>>,
-}
-
-/// An Execution as it is kept.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Kept {
-    pub id: String,
-    pub project: String,
-    pub workflow: String,
-    pub version: i64,
-    pub graph: String,
-    /// Goes up with each change.
-    pub revision: i64,
-    pub created_at: DateTime<Utc>,
-    pub span: Span,
-    /// Of each attempt, in their order.
-    pub spans: Vec<Span>,
-    pub execution: Execution,
-}
-
-/// Changes an Execution. After an error nothing is kept.
-pub type Step<'a> = &'a (dyn Fn(&Graph, &mut Execution) -> Result<(), Refusal> + Send + Sync);
-
-/// Reads the graph of a stored document.
-pub type ReadGraph<'a> = &'a (dyn Fn(&str) -> Result<Graph, Refusal> + Send + Sync);
-
-/// Keeps the Executions. A change and all that follows from it are kept
-/// together, or not at all.
-pub trait Executions: Send + Sync {
-    /// Start one, and return its id.
-    fn start<'a>(&'a self, with: Pinned<'a>, read: ReadGraph<'a>) -> Answer<'a, String>;
-    fn get<'a>(&'a self, id: &'a str) -> Answer<'a, Kept>;
-    /// Make one change after another, also when they arrive together.
-    fn change<'a>(&'a self, id: &'a str, read: ReadGraph<'a>, step: Step<'a>) -> Answer<'a, Kept>;
-}
-
 /// What a Host or a person says about an attempt.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Signal {
@@ -333,6 +281,28 @@ impl Execution {
             return Err(NotNow::Ending);
         }
         self.stop(ExecutionState::Cancelled, None)?;
+        self.settle();
+        Ok(())
+    }
+
+    /// Run the Step `step`, that stopped, again as a new attempt.
+    pub fn retry_step(&mut self, step: &str) -> Result<(), NotNow> {
+        let of_step = self.attempts.iter().rev().filter(|one| one.step == step);
+        let last = of_step.clone().next().ok_or(NotNow::Unknown)?;
+        let stopped = of_step
+            .clone()
+            .find(|one| one.stuck || one.state.is_cut_off());
+        let (number, state) = stopped.map_or((0, last.state), |one| (one.number, one.state));
+        if self.ending.is_some() {
+            return Err(NotNow::Ending);
+        }
+        if number == 0 {
+            return Err(NotNow::State(state));
+        }
+        if state.is_cut_off() {
+            self.abandon(number)?;
+        }
+        self.retry(number)?;
         self.settle();
         Ok(())
     }

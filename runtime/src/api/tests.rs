@@ -4,6 +4,7 @@ mod access;
 mod accounts;
 mod agents;
 mod diagnostics;
+mod executions;
 mod installs;
 mod named_profiles;
 mod profiles;
@@ -141,6 +142,11 @@ fn writes_to(reports: &Reports) -> Reporter {
     })
 }
 
+/// Only the command `claude` is on the path of this machine.
+fn is_there(command: &str, path: Option<&str>) -> bool {
+    path.map_or(command == "claude", |path| has_command(command, Some(path)))
+}
+
 /// An API with its reports.
 fn api(
     access: &Access,
@@ -165,9 +171,8 @@ fn api(
         drivers: Arc::new(database.clone()),
         accounts: Arc::new(database.clone()),
         profiles: Arc::new(database.clone()),
-        has_command: Arc::new(|command, path| {
-            path.map_or(command == "claude", |path| has_command(command, Some(path)))
-        }),
+        executions: Arc::new(database.clone()),
+        has_command: Arc::new(is_there),
         machine: Arc::new(Fine),
         answers: Arc::new(database.clone()),
         checked: Checked::default(),

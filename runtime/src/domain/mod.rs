@@ -26,8 +26,8 @@ pub use agent::{
 };
 pub use diagnosis::{Diagnosis, Engine, EngineState, Machine, Status, is_ready};
 pub use execution::{
-    Attempt, Ending, Execution, ExecutionState, Executions, Kept, NotNow, Pinned, ReadGraph,
-    Signal, Span, Step, StepState,
+    Attempt, Ending, Execution, ExecutionState, Executions, Filter, Header, Kept, Listed, NotNow,
+    Pinned, ReadGraph, Signal, Span, Step, StepState,
 };
 pub use health::{Health, Phase};
 pub use operation::{
