@@ -39,15 +39,40 @@ fn one_at_a_time(ready: Vec<Ready<u32>>) -> Vec<u32> {
     choose(one, one, ready).start
 }
 
+/// A ticket of the Default workflow that was at `steps`, and is ready at the last.
+fn at_step(id: u32, steps: &[&str], since: i64) -> Ready<u32> {
+    let graph = amaru_workflow::builtin::default_graph();
+    assert!(steps.iter().all(|step| graph.node(step).is_some()));
+    let left = nearest(&graph, steps.iter().copied());
+    ready(id, Some(left), since)
+}
+
 #[test]
 fn a_review_round_goes_before_a_new_ticket() {
-    // The new one waited for a day, and this does not help it (#462).
-    let new = ready(1, None, 0);
-    let review = ready(2, Some(2), 24 * 60);
-    let checks = ready(3, Some(3), 60);
-    let all = vec![new.clone(), checks.clone(), review];
-    assert_eq!(one_at_a_time(all), [2]);
-    assert_eq!(one_at_a_time(vec![new, checks]), [3]);
+    const PUBLISHED: [&str; 6] = [
+        "plan",
+        "implement",
+        "run_checks",
+        "self_review",
+        "publish",
+        "await_review",
+    ];
+    // The first two came equally near, so the older one goes first. All others waited
+    // longer, and this does not help them (#462).
+    let round = [&PUBLISHED[..], &["address_review"]].concat();
+    let order = [
+        at_step(1, &round, 90),
+        at_step(2, &[&round[..], &["run_checks"]].concat(), 91),
+        at_step(3, &PUBLISHED[..5], 80),
+        at_step(4, &PUBLISHED[..4], 70),
+        at_step(5, &PUBLISHED[..3], 60),
+        at_step(6, &PUBLISHED[..2], 50),
+        ready(7, None, 0),
+    ];
+    for first in 0..order.len() {
+        let rest = order[first..].iter().rev().cloned().collect();
+        assert_eq!(one_at_a_time(rest), [order[first].id]);
+    }
 }
 
 #[test]
@@ -76,6 +101,26 @@ fn a_big_step_is_not_passed_by_small_ones() {
     let next = Wait::Next { part, need, free };
     let wait = [(1, next), (2, Wait::Behind(1)), (3, Wait::Behind(2))];
     assert_eq!(choice.wait, wait);
+}
+
+#[test]
+fn the_reason_never_says_that_there_is_as_much_as_it_needs() {
+    let (part, need, free) = (Part::Memory, GIB, GIB - 1);
+    let text = Wait::Next { part, need, free }.to_string();
+    let ends = "needs 1024 MiB of memory, and 1023 MiB of memory is free.";
+    assert!(text.ends_with(ends), "{text}");
+}
+
+#[test]
+fn the_reason_is_the_part_that_a_small_step_does_not_free() {
+    let free = Room {
+        steps: 0,
+        memory_bytes: 0,
+        ..ALL
+    };
+    let choice = choose(ALL, free, vec![ready(1, None, 0)]);
+    let (part, need, free) = (Part::Memory, GIB, 0);
+    assert_eq!(choice.wait, [(1, Wait::Next { part, need, free })]);
 }
 
 #[test]
@@ -119,7 +164,7 @@ fn the_reason_names_what_is_missing() {
         ),
         (
             next(Part::Steps, 1, 0),
-            "It is next, and starts when a running Step ends.",
+            "It is next, and waits for a running Step to end.",
         ),
         (Wait::Behind(1), "One Step goes before it."),
         (Wait::Behind(3), "3 Steps go before it."),
@@ -152,10 +197,12 @@ fn an_end_that_is_not_good_is_not_done() {
     assert_eq!(steps_left(&graph, &graph.start), graph.nodes.len());
 }
 
-/// A ticket of the simulation: implement, checks, review, publish, and up to
-/// three rounds back from the review.
+/// A ticket of the simulation: implement, checks, review by an agent, publish.
+/// Then a person reviews it, and up to three times sends it back.
 struct Ticket {
     left: usize,
+    /// The least that `left` was.
+    nearest: usize,
     rounds: u32,
     has_begun: bool,
     since: i64,
@@ -185,6 +232,10 @@ struct Simulation {
     waiting: BTreeMap<u32, Ticket>,
     /// By when it ends, and its id.
     running: BTreeMap<(i64, u32), Ticket>,
+    /// With a person, by when they answer, and its id.
+    away: BTreeMap<(i64, u32), Ticket>,
+    /// The longest that work which began waited for room.
+    longest: i64,
     /// When each one was done, in order.
     done: Vec<i64>,
 }
@@ -194,7 +245,8 @@ impl Simulation {
         let mut dice = Dice(7);
         let ticket = |id| {
             let new = Ticket {
-                left: 4,
+                left: 5,
+                nearest: 5,
                 rounds: 0,
                 has_begun: false,
                 since: 0,
@@ -208,6 +260,8 @@ impl Simulation {
             dice,
             waiting,
             running: BTreeMap::new(),
+            away: BTreeMap::new(),
+            longest: 0,
             done: Vec::new(),
         }
     }
@@ -217,7 +271,7 @@ impl Simulation {
             id: *id,
             need: one.need,
             has_begun: one.has_begun,
-            left: one.left,
+            left: one.nearest,
             since: at(one.since),
             hold: None,
         });
@@ -226,6 +280,9 @@ impl Simulation {
         let free = self.running.values().fold(ALL, used);
         for id in choose(ALL, free, ready).start {
             let mut one = self.waiting.remove(&id).unwrap();
+            if one.has_begun {
+                self.longest = self.longest.max(self.now - one.since);
+            }
             one.has_begun = true;
             let end = self.now + 1 + i64::from(self.dice.roll(60));
             self.running.insert((end, id), one);
@@ -236,18 +293,38 @@ impl Simulation {
         assert!(self.running.len() <= 4);
     }
 
-    fn end_one(&mut self) {
-        let ((end, id), mut one) = self.running.pop_first().unwrap();
-        self.now = end;
-        one.left -= 1;
-        if one.left == 1 && one.rounds < 3 && self.dice.roll(2) == 0 {
-            (one.left, one.rounds) = (4, one.rounds + 1);
+    /// Go on to when the next Step ends or the next person answers.
+    fn go_on(&mut self) {
+        let answer = self.away.first_key_value().map(|(key, _)| *key);
+        let end = self.running.first_key_value().map(|(key, _)| *key);
+        if end.is_none() || answer.is_some_and(|answer| Some(answer) < end) {
+            let ((now, id), one) = self.away.pop_first().unwrap();
+            return self.answered(now, id, one);
         }
-        if one.left == 0 {
-            self.done.push(end);
+        let ((now, id), mut one) = self.running.pop_first().unwrap();
+        self.now = now;
+        one.left -= 1;
+        one.nearest = one.nearest.min(one.left);
+        if one.left == 1 {
+            let answer = now + i64::from(self.dice.roll(24 * 60));
+            self.away.insert((answer, id), one);
+        } else {
+            self.wait(id, one);
+        }
+    }
+
+    fn answered(&mut self, now: i64, id: u32, mut one: Ticket) {
+        self.now = now;
+        if one.rounds == 3 || self.dice.roll(2) == 0 {
+            self.done.push(now);
             return;
         }
-        (one.since, one.need) = (end, self.dice.need());
+        (one.left, one.rounds) = (5, one.rounds + 1);
+        self.wait(id, one);
+    }
+
+    fn wait(&mut self, id: u32, mut one: Ticket) {
+        (one.since, one.need) = (self.now, self.dice.need());
         self.waiting.insert(id, one);
     }
 }
@@ -257,11 +334,10 @@ fn a_thousand_tickets_all_end() {
     let mut all = Simulation::new(1000);
     while all.done.len() < 1000 {
         all.start();
-        all.end_one();
-        // Work is finished, not only begun: as many are open as can run, and those
-        // that a big Step keeps waiting.
-        let open = all.waiting.values().filter(|one| one.has_begun).count();
-        assert!(open + all.running.len() <= 4, "{open}");
+        all.go_on();
     }
-    assert!(all.waiting.is_empty() && all.running.is_empty());
+    assert!(all.waiting.is_empty() && all.running.is_empty() && all.away.is_empty());
+    // Work comes back from people all the time and can go first, but not for ever: of
+    // the 143 days that this takes, no Step that began waits for more than two.
+    assert!(all.longest < 2 * 24 * 60, "{} minutes", all.longest);
 }

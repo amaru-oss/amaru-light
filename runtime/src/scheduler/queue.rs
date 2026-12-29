@@ -1,9 +1,10 @@
 //! Which Steps start next on a Host, and why the others wait.
 //!
-//! Work that began goes before work that did not, and what is nearest to done
+//! Work that began goes before work that did not, and what came nearest to done
 //! goes first. So nothing starves: new work starts, the oldest first, only when
 //! nothing that began waits. A Step that does not fit yet is not passed by a
-//! smaller one, which could go on for ever.
+//! smaller one that goes after it. One that goes before it, and gets ready later,
+//! still takes the room: this ends, as no new work starts meanwhile.
 
 use amaru_workflow::model::{Graph, NodeKind, TerminalResult};
 use chrono::{DateTime, Utc};
@@ -37,7 +38,8 @@ impl Room {
 
     /// What `need` lacks here, if it does not fit.
     fn lacks(self, need: Self) -> Option<Part> {
-        let all = [Part::Steps, Part::Cpu, Part::Memory];
+        // The number of Steps last: a Step that ends always helps with that one.
+        let all = [Part::Cpu, Part::Memory, Part::Steps];
         all.into_iter()
             .find(|part| need.part(*part) > self.part(*part))
     }
@@ -70,7 +72,7 @@ pub struct Ready<I> {
     pub need: Room,
     /// Whether a Step of its Execution ran before.
     pub has_begun: bool,
-    /// The fewest Steps until its Execution can be done ([`steps_left`]).
+    /// The nearest that its Execution came to done ([`nearest`]).
     pub left: usize,
     /// When it became ready.
     pub since: DateTime<Utc>,
@@ -98,13 +100,21 @@ pub enum Wait {
 }
 
 impl Part {
-    fn say(self, amount: u64) -> String {
+    /// What is needed is rounded up and what there is down, so that the two differ
+    /// when it does not fit.
+    fn say(self, need: u64, have: u64) -> (String, String) {
         const MIB: u64 = 1024 * 1024;
+        match self {
+            Self::Memory => (self.amount(need.div_ceil(MIB)), self.amount(have / MIB)),
+            Self::Steps | Self::Cpu => (self.amount(need), self.amount(have)),
+        }
+    }
+
+    fn amount(self, amount: u64) -> String {
         match self {
             Self::Steps => format!("room for {amount} Steps"),
             Self::Cpu => format!("{}.{:03} processors", amount / 1000, amount % 1000),
-            // Rounded up: a need is never said to be smaller than it is.
-            Self::Memory => format!("{} MiB of memory", amount.div_ceil(MIB)),
+            Self::Memory => format!("{amount} MiB of memory"),
         }
     }
 }
@@ -123,16 +133,16 @@ impl fmt::Display for Wait {
                 }
             }
             Self::TooBig { part, need, all } => {
-                let (need, all) = (part.say(*need), part.say(*all));
+                let (need, all) = part.say(*need, *all);
                 write!(f, "It needs {need}, and this Host has {all} in all.")
             }
             Self::Next {
                 part: Part::Steps, ..
             } => {
-                write!(f, "It is next, and starts when a running Step ends.")
+                write!(f, "It is next, and waits for a running Step to end.")
             }
             Self::Next { part, need, free } => {
-                let (need, free) = (part.say(*need), part.say(*free));
+                let (need, free) = part.say(*need, *free);
                 write!(f, "It is next. It needs {need}, and {free} is free.")
             }
             Self::Behind(1) => write!(f, "One Step goes before it."),
@@ -148,7 +158,7 @@ pub struct Choice<I> {
     pub wait: Vec<(I, Wait)>,
 }
 
-/// How near to done it is. New work is as far as its graph is long, which is no
+/// How near to done it came. New work is as far as its graph is long, which is no
 /// reason to put it off: only its age counts.
 const fn place<I>(one: &Ready<I>) -> usize {
     if one.has_begun { one.left } else { 0 }
@@ -186,6 +196,14 @@ pub fn choose<I: Ord>(all: Room, mut free: Room, mut ready: Vec<Ready<I>>) -> Ch
         wait.push((one.id, reason));
     }
     Choice { start, wait }
+}
+
+/// The nearest to done that an Execution came which was at `steps`, the one that is
+/// ready included. Work that a review sends back keeps its place this way: its
+/// Steps are further from the end again, but someone waits for it.
+pub fn nearest<'a>(graph: &Graph, steps: impl IntoIterator<Item = &'a str>) -> usize {
+    let all = steps.into_iter().map(|step| steps_left(graph, step));
+    all.min().unwrap_or(graph.nodes.len())
 }
 
 /// The fewest Steps from `step` to a good end of `graph`, or as many as it has

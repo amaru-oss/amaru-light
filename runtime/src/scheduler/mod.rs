@@ -3,7 +3,7 @@
 mod queue;
 mod sweep;
 
-pub use queue::{Choice, Hold, Part, Ready, Room, Wait, choose, steps_left};
+pub use queue::{Choice, Hold, Part, Ready, Room, Wait, choose, nearest, steps_left};
 pub use sweep::Sweep;
 
 use anyhow::{Context, Result, bail};
