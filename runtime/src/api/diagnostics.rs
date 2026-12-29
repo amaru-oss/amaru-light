@@ -27,11 +27,7 @@ const DETAIL: usize = 2000;
 const AT_ONCE: usize = 4;
 
 pub async fn get(State(api): State<Arc<Api>>) -> Result<Json<RuntimeDiagnostics>, Failure> {
-    // It can wait a long time for others, and a stop does not wait for that.
-    let all = tokio::select! {
-        all = look(&api) => all?,
-        () = (api.stopped)() => return Err(Refusal::Failed("Runtime is stopping".into()).into()),
-    };
+    let all = look_until_stopped(&api).await?;
     let shown: Vec<Value> = all.iter().map(shown).collect();
     let answer = json!({
         "ready": is_ready(&all),
@@ -54,6 +50,10 @@ fn shown(one: &Diagnosis) -> Value {
         },
         "detail": cut(&one.detail, DETAIL),
     })
+}
+
+pub(super) async fn look_until_stopped(api: &Api) -> Result<Vec<Diagnosis>, Refusal> {
+    api.until_stopped(look(api)).await
 }
 
 /// Make every check. This takes a few seconds.

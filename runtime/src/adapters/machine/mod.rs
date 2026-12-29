@@ -5,7 +5,7 @@ mod engine;
 mod tests;
 
 use crate::{
-    domain::{Answer, Diagnosis, Machine, Status},
+    domain::{self, Answer, Diagnosis, Machine, Status},
     settings::Engine,
 };
 use amaru_support::disk::{human, space};
@@ -46,6 +46,10 @@ impl Machine for ThisMachine {
             all.extend(later);
             Ok(all)
         })
+    }
+
+    fn engine(&self) -> Answer<'_, domain::Engine> {
+        Box::pin(async move { Ok(engine::ask(self.engine, self.path.as_deref()).await) })
     }
 }
 

@@ -145,6 +145,7 @@ fn api_of(
         operators: Arc::new(Access::new(database.clone(), code)),
         secrets: Arc::new(secrets),
         projects: Arc::new(database.clone()),
+        setup: Arc::new(database.clone()),
         workflows: Arc::new(database.clone()),
         resources: Arc::new(database.clone()),
         roles: Arc::new(database.clone()),

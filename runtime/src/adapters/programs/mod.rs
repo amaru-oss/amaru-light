@@ -199,9 +199,12 @@ impl Programs {
             Some(folder) => self.accounts.find(&folder.account).await?,
             None => None,
         };
-        let empty = Scratch::new()?;
-        let place = own.as_deref().unwrap_or(empty.path());
-        let around = self.surroundings(&program, Some(place)).await?;
+        let empty = match own {
+            None => Some(Scratch::new()?),
+            Some(_) => None,
+        };
+        let place = own.as_deref().or(empty.as_ref().map(Scratch::path));
+        let around = self.surroundings(&program, place).await?;
         let without = around.without.into_iter().map(ToOwned::to_owned).collect();
         proof::is_signed_in(program.line, signed_out, (around.variables, without)).await
     }

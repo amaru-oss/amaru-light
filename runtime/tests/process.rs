@@ -237,7 +237,7 @@ async fn the_database_stays_for_the_next_start() {
         let mut program = Program::start(dir.path(), SETTINGS);
         let started = program.entry("started").await;
         assert_eq!(started["database"], "sqlite");
-        assert_eq!(started["schemaVersion"], 12);
+        assert_eq!(started["schemaVersion"], 13);
         // Nobody signed in yet, so each start shows a code.
         program.entry("sign_in").await;
         program.signal(Signal::SIGTERM);
@@ -372,6 +372,53 @@ async fn doctor_says_what_is_missing_and_changes_nothing() {
     assert_eq!(code, Some(1));
     running.signal(Signal::SIGTERM);
     assert_eq!(running.code().await, Some(0));
+}
+
+#[tokio::test]
+async fn doctor_ends_what_it_waits_for() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("runtime.yaml"), SETTINGS).unwrap();
+    let asked = dir.path().join("asked");
+    let script = format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", asked.display());
+    script_at(&dir.path().join("podman"), &script).await;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
+        .args(["--config", "runtime.yaml", "doctor"])
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+        .current_dir(dir.path())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = written(&asked).await;
+    let doctor = Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap());
+    kill(doctor, Signal::SIGINT).unwrap();
+    let end = timeout(LIMIT, child.wait()).await.unwrap().unwrap();
+    assert_eq!(end.code(), Some(1));
+    is_gone(pid).await;
+}
+
+/// A process that was killed is gone a moment later.
+async fn is_gone(pid: Pid) {
+    let gone = async {
+        while kill(pid, None).is_ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let gone = timeout(Duration::from_secs(4), gone).await;
+    assert!(gone.is_ok(), "{pid} still runs");
+}
+
+/// The id of a process, once it is in `file`.
+async fn written(file: &Path) -> Pid {
+    let start = std::time::Instant::now();
+    loop {
+        let said = std::fs::read_to_string(file).unwrap_or_default();
+        if let Some(pid) = said.strip_suffix('\n') {
+            return Pid::from_raw(pid.parse().unwrap());
+        }
+        assert!(start.elapsed() < LIMIT, "it did not start");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
@@ -630,13 +677,7 @@ async fn a_stop_ends_an_install() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     program.signal(Signal::SIGTERM);
     program.entry("stopping").await;
-    let gone = async {
-        while kill(pid, None).is_ok() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    let gone = timeout(Duration::from_secs(4), gone).await;
-    assert!(gone.is_ok(), "the install still runs");
+    is_gone(pid).await;
     program.code().await;
 
     let mut program = Program::start_again(dir.path(), "");
@@ -658,18 +699,14 @@ async fn a_stop_does_not_wait_for_a_check() {
         head
     };
     let stop = async {
-        while std::fs::read_to_string(&asked).map_or(true, |said| said.is_empty()) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        let pid = written(&asked).await;
         program.signal(Signal::SIGTERM);
-        program.code().await
+        (pid, program.code().await)
     };
-    let (head, code) = tokio::join!(look, stop);
+    let (head, (pid, code)) = tokio::join!(look, stop);
     assert!(head.starts_with("HTTP/1.1 500"), "{head}");
     assert_eq!(code, Some(0));
-    let pid = std::fs::read_to_string(asked).unwrap();
-    let pid = Pid::from_raw(pid.trim().parse().unwrap());
-    assert!(kill(pid, None).is_err(), "the check still runs");
+    is_gone(pid).await;
 }
 
 #[tokio::test]
