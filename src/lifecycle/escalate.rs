@@ -4,14 +4,20 @@
 //! opinion.
 //!
 //! The level only ever goes up, at most once per level, and never past the
-//! project's ceiling. The stronger agent starts from the branch as it is and a
+//! project's ceiling. It skips a level whose implement agent is the one that
+//! just struggled, and does not escalate when no level in reach has another:
+//! the same agent again would only repeat the attempt. When the review raised
+//! the level while the session kept a lower level's agent, the level's own
+//! agent first gets a fresh session at that level.
+//!
+//! The stronger agent starts from the branch as it is and a
 //! handover note of what was tried, kept in `.amaru/handover.md` (out of the
 //! branch, like the plan). The first turn whose prompt carries it removes it
 //! once it ends with a report, so no later step reads it. A ticket whose agent
 //! a person chose, a workflow step with an explicit agent, a terminal ticket,
 //! or a level a person set are never escalated: the choice wins.
 
-use super::{Job, guide::directions};
+use super::{Job, Phase, guide::directions};
 use crate::{
     checks::Failure,
     db::{AgentScope, Note},
@@ -78,17 +84,13 @@ impl Job<'_> {
             return Ok(None);
         };
         let signal = why.signal;
-        let reason = format!("escalated: {signal} at {from}");
-        // `raise_effort` refuses to touch a person's level; that keeps a
-        // person's choice final here too.
-        if !self
-            .ticket
-            .raise_effort(to, EffortSource::Escalated, false, vec![reason.clone()])
-        {
+        let reason = if to == from {
+            format!("escalated: {signal} at {from}, before the agent of {from} had tried")
+        } else {
+            format!("escalated: {signal} at {from}")
+        };
+        if !self.move_to(from, to, &reason) {
             return Ok(None);
-        }
-        if let Some(effort) = self.ticket.effort.as_mut() {
-            effort.escalations.push(from);
         }
         self.start_fresh_session();
         let give_back = std::mem::take(&mut self.guiding);
@@ -103,6 +105,29 @@ impl Job<'_> {
         } else {
             State::Implementing
         }))
+    }
+
+    /// Put the ticket at `to`, and record that it left `from`. Returns false
+    /// when a person set the level: their choice is final here too.
+    /// `raise_effort` refuses to touch it; a fresh session at the same level
+    /// keeps the level and does not count as leaving it, so that its agent can
+    /// still climb.
+    fn move_to(&mut self, from: Level, to: Level, reason: &str) -> bool {
+        if to == from {
+            let source = self.ticket.effort.as_ref().map(|e| e.source);
+            return source != Some(EffortSource::User);
+        }
+        let why = vec![reason.to_owned()];
+        if !self
+            .ticket
+            .raise_effort(to, EffortSource::Escalated, false, why)
+        {
+            return false;
+        }
+        if let Some(effort) = self.ticket.effort.as_mut() {
+            effort.escalations.push(from);
+        }
+        true
     }
 
     /// Save the escalated ticket, its `EFFORT_ESCALATED` event and the guidance
@@ -124,7 +149,7 @@ impl Job<'_> {
     /// Clear the session so the next turn starts afresh with the stronger
     /// agent — a session cannot change its model or runtime — and reset the fix
     /// budget and the second opinion. The branch and its commits are kept.
-    fn start_fresh_session(&mut self) {
+    pub(super) fn start_fresh_session(&mut self) {
         self.ticket.session_id = None;
         self.ticket.session_agent = None;
         self.ticket.session_pin = None;
@@ -134,7 +159,11 @@ impl Job<'_> {
 
     /// The levels to escalate from and to, or `None` when escalation does not
     /// apply: it is off, the ticket is terminal, a person chose its agent, the
-    /// level was already left once, or there is no higher level in reach.
+    /// level was already left once, or no level in reach has another agent.
+    ///
+    /// `to` is `from` itself when the agent that struggled is not the level's
+    /// own: the review raised the level and the session kept a lower level's
+    /// agent, so the level's agent gets its turn before the climb.
     fn escalation_target(&self) -> Result<Option<(Level, Level)>> {
         if !self.project.effort.escalate || self.ticket.state.is_terminal() {
             return Ok(None);
@@ -151,6 +180,10 @@ impl Job<'_> {
             return Ok(None);
         }
         let from = self.ticket.effort_level(self.project);
+        let ran = self.phase_agent(Phase::Implement)?;
+        if self.svc.level_agent(self.project, from)? != ran {
+            return Ok(Some((from, from)));
+        }
         // At most once per level, so a hopeless ticket does not run every model.
         if self
             .ticket
@@ -160,7 +193,21 @@ impl Job<'_> {
         {
             return Ok(None);
         }
-        Ok(next_level(from, self.project.effort.max).map(|to| (from, to)))
+        Ok(self.climb(from, &ran)?.map(|to| (from, to)))
+    }
+
+    /// The first level above `from`, within the ceiling, whose agent is not
+    /// `ran`: a fresh session of the same agent, with the same settings, would
+    /// only repeat the attempt at the cost of another set of fix rounds.
+    fn climb(&self, from: Level, ran: &str) -> Result<Option<Level>> {
+        let mut level = from;
+        while let Some(next) = next_level(level, self.project.effort.max) {
+            if self.svc.level_agent(self.project, next)? != ran {
+                return Ok(Some(next));
+            }
+            level = next;
+        }
+        Ok(None)
     }
 
     /// Write the handover note the stronger agent reads: why it was escalated,
@@ -174,9 +221,10 @@ impl Job<'_> {
         let dir = self.worktree()?.join(".amaru");
         std::fs::create_dir_all(&dir)?;
         let note = format!(
-            "# Handover to a stronger agent\n\nThe implementation at a lower effort level did not \
-             succeed ({}). Amaru raised the level and started this fresh session. The branch \
-             is kept as it is, with its commits: build on it, or reset it, as you judge best.\n\n\
+            "# Handover from an earlier attempt\n\nAnother agent worked on this before you, and \
+             did not succeed ({}). Amaru gave the work to you in this fresh session. The branch \
+             is kept as it is, with its commits: build on it, and undo what is wrong with new \
+             commits. Never reset it or drop commits: some may be someone else's.\n\n\
              ## Why it was escalated\n\n- {reason}\n{}",
             why.signal,
             self.attempt_details(why, again)?

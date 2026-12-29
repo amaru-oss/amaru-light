@@ -809,7 +809,8 @@ impl Job<'_> {
             ("branch", branch),
         ];
         let prompt = self.svc.prompts.render("catch_up", &vars);
-        let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
+        let prompt = self.fresh_prompt(prompt).await?;
+        let report = self.turn(&self.worker()?, &prompt, Session::Ticket).await?;
         // Only a turn that ran counts, as in `rebase_turn`.
         self.ticket.rebase_turns += 1;
         self.accept(report).await?;
@@ -877,11 +878,12 @@ impl Job<'_> {
             ("command", command.as_str()),
         ];
         let prompt = self.svc.prompts.render("rebase", &vars);
+        let prompt = self.fresh_prompt(prompt).await?;
         // Owed from before the turn: one that stops, or a daemon that does,
         // after the rebase would leave a branch that looks up to date.
         self.ticket.recheck = Owed::Due;
         self.save()?;
-        let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
+        let report = self.turn(&self.worker()?, &prompt, Session::Ticket).await?;
         // Only a turn that ran counts: one that failed, as at a usage limit, did
         // not try the rebase.
         self.ticket.rebase_turns += 1;
@@ -1002,7 +1004,8 @@ impl Job<'_> {
             ("branch", branch.as_str()),
         ];
         let prompt = self.svc.prompts.render("repair", &vars);
-        let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
+        let prompt = self.fresh_prompt(prompt).await?;
+        let report = self.turn(&self.worker()?, &prompt, Session::Ticket).await?;
         self.accept(report).await.map(|_| ())
     }
 }

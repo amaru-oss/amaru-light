@@ -117,6 +117,7 @@ workspace:
 #   max: max               # the ceiling the daemon never raises past on its own
 #   triage: profile:triage # the agent that triages effort and the plan (required for adaptive)
 #   escalate: false        # let a ticket raise its own effort when it struggles (#31)
+#                          #   only onto a level whose `agents.implement` agent is another one
 #   risk_paths:            # globs that force a `max` review when the change touches them
 #     - src/db/migrate.rs  #   an exact path
 #     - src/lifecycle/**   #   everything under a directory

@@ -8099,12 +8099,23 @@ async fn escalates_a_lite_ticket_out_of_fix_rounds() {
     // The self review ran at the escalated level; the second opinion did not.
     assert!(ticket.self_reviewed);
     assert_eq!(prompt_count(&fake, "You are a second engineer"), 0);
-    // A handover note went to the stronger agent's first turn, and is gone
-    // since that turn ended with a report.
-    let prompt = first_stronger_prompt(&fake);
-    assert!(prompt.contains("Earlier attempt (handover)"), "{prompt}");
-    assert!(!worktree.join(".amaru/handover.md").exists());
+    handed_over(&fake, &worktree);
     assert!(!fake.upstream_has("amaru/1-add-a-feature").await || ticket.pr_number.is_some());
+}
+
+/// A handover note went to the stronger agent's first turn, and is gone since
+/// that turn ended with a report.
+fn handed_over(fake: &Fake, worktree: &std::path::Path) {
+    let prompt = first_stronger_prompt(fake);
+    assert!(prompt.contains("Earlier attempt (handover)"), "{prompt}");
+    // The branch may hold someone else's commits (an adopted pull request, a
+    // contributor's): the note never offers a reset, which the push would ship.
+    assert!(
+        prompt.contains("Never reset it or drop commits"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("or reset it"), "{prompt}");
+    assert!(!worktree.join(".amaru/handover.md").exists());
 }
 
 #[tokio::test]
@@ -8375,12 +8386,14 @@ async fn escalate_stops_at_the_ceiling_a_person_and_off() {
     let fake = Fake::with_project("", ESCALATE).await;
     let base = drive(&fake, fake.claim(1).await).await;
 
-    // At the ceiling there is nowhere to climb.
+    // At the ceiling, once the level's own agent has tried (no session
+    // left from the lite agent), there is nowhere to climb.
     let ceiling = Effort {
         level: Level::Balanced,
         ..Effort::default()
     };
     let mut job = escalation_job(&fake, &base, State::Checking, ceiling);
+    job.start_fresh_session();
     assert!(!escalates(&mut job).await);
 
     // A person's level is final.
@@ -8401,4 +8414,101 @@ async fn escalate_stops_at_the_ceiling_a_person_and_off() {
     };
     let mut job = escalation_job(&off, &obase, State::Checking, lite);
     assert!(!escalates(&mut job).await);
+}
+
+/// The `EFFORT_ESCALATED` events of a ticket, as `(from, to)`.
+fn escalation_moves(fake: &Fake, ticket: &Ticket) -> Vec<(String, String)> {
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    events
+        .iter()
+        .filter(|e| e.kind == "EFFORT_ESCALATED")
+        .map(|e| (e.payload["from"].to_string(), e.payload["to"].to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_level_the_review_raised_gives_its_own_agent_a_fresh_session_first() {
+    let fake = Fake::with_project("test -f fixed.txt", ESCALATE).await;
+    std::fs::write(fake.dir.path().join("agent/weak-cannot-fix"), "").unwrap();
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    Box::pin(job.stop_at("run_checks")).await;
+    let mut ticket = job.into_ticket();
+    assert!(ticket.session_id.is_some(), "the lite agent has a session");
+    // The review raises the level and keeps the session, as `apply_review`
+    // does with `review.self: adaptive`: the lite agent goes on fixing.
+    assert!(ticket.raise_effort(Level::Balanced, EffortSource::Rules, false, vec![]));
+    fake.svc.store.save(&mut ticket).unwrap();
+
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    // Out of fix rounds at balanced (the ceiling), the balanced agent, which
+    // never tried, gets a fresh session at that level before the second opinion.
+    let balanced = "\"balanced\"".to_owned();
+    assert_eq!(
+        escalation_moves(&fake, &ticket),
+        vec![(balanced.clone(), balanced)]
+    );
+    let effort = ticket.effort.as_ref().unwrap();
+    assert_eq!(effort.level, Level::Balanced);
+    assert!(effort.escalations.is_empty(), "the level was not left");
+    assert!(first_stronger_prompt(&fake).contains("Earlier attempt (handover)"));
+    assert!(worktree_has(&ticket, "fixed.txt"));
+    assert_eq!(prompt_count(&fake, "You are a second engineer"), 0);
+}
+
+/// Whether the ticket's worktree has `name`.
+fn worktree_has(ticket: &Ticket, name: &str) -> bool {
+    ticket.worktree.as_ref().unwrap().join(name).exists()
+}
+
+#[tokio::test]
+async fn no_escalation_when_every_level_runs_the_same_agent() {
+    // Only `escalate` is set: every level runs the default agent, so a fresh
+    // session would repeat the attempt. The second opinion runs, as before.
+    let same = "max_fix_rounds: 1\neffort:\n  escalate: true\n  default: lite\n  max: max\n";
+    let fake = Fake::with_project("test -f fixed.txt", same).await;
+    std::fs::write(fake.dir.path().join("agent/weak-cannot-fix"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    assert_eq!(escalations(&fake, &ticket), 0);
+    assert!(prompt_count(&fake, "You are a second engineer") >= 1);
+}
+
+#[tokio::test]
+async fn escalate_skips_a_level_with_the_same_agent() {
+    let skip = "effort:\n  escalate: true\n  default: lite\n  max: max\n  agents:\n    implement: {balanced: \"profile:claude\", max: other}\n";
+    let fake = Fake::with_project("", skip).await;
+    let base = drive(&fake, fake.claim(1).await).await;
+    let lite = Effort {
+        level: Level::Lite,
+        source: EffortSource::Triage,
+        ..Effort::default()
+    };
+    let mut job = escalation_job(&fake, &base, State::Checking, lite);
+    assert!(escalates(&mut job).await);
+    let effort = job.ticket().effort.as_ref().unwrap();
+    assert_eq!(effort.level, Level::Max, "balanced runs claude too");
+    assert_eq!(effort.escalations, vec![Level::Lite]);
+}
+
+#[tokio::test]
+async fn a_turn_without_a_session_runs_the_levels_implement_agent() {
+    let fake = Fake::with_project("", ESCALATE).await;
+    let base = drive(&fake, fake.claim(1).await).await;
+    let balanced = Effort {
+        level: Level::Balanced,
+        source: EffortSource::Escalated,
+        ..Effort::default()
+    };
+    let mut job = escalation_job(&fake, &base, State::Checking, balanced);
+    // With the lite agent's session, the session's agent (the project's
+    // default) goes on.
+    let default = job.agent().unwrap();
+    assert_ne!(default, "other");
+    assert_eq!(job.worker().unwrap(), default);
+    // Right after an escalation there is no session: a scope, rebase,
+    // catch-up or repair turn runs the balanced agent, not the default.
+    job.start_fresh_session();
+    assert_eq!(job.worker().unwrap(), "other");
+    assert_eq!(job.agent().unwrap(), default, "the project's default");
 }

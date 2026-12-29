@@ -406,6 +406,23 @@ impl Job<'_> {
         }
     }
 
+    /// `prompt` for a turn in the ticket's session, as it is when there is
+    /// one. A fresh session, as after an escalation (#31), also gets the issue
+    /// and the branch so far.
+    pub(super) async fn with_context(&self, prompt: String) -> Result<String> {
+        if self.ticket.session_id.is_some() {
+            return Ok(prompt);
+        }
+        self.context_pack(&prompt).await
+    }
+
+    /// [`Self::with_context`] with the handover note of an escalation, for a
+    /// turn whose template has no place of its own for it.
+    pub(super) async fn fresh_prompt(&self, prompt: String) -> Result<String> {
+        let handover = self.escalation_handover()?;
+        self.with_context(prompt + &handover).await
+    }
+
     /// The prompt that rebuilds context when a session cannot be resumed.
     pub(super) async fn context_pack(&self, prompt: &str) -> Result<String> {
         let (log, stat) = self

@@ -136,7 +136,8 @@ impl Job<'_> {
         let what = json!({ "committed": committed, "untracked": untracked });
         self.event("SCOPE_CHECK", &what)?;
         let prompt = self.scope_prompt(unlisted, &self.own_base().await?)?;
-        let report = self.turn(&self.agent()?, &prompt, Session::Ticket).await?;
+        let prompt = self.fresh_prompt(prompt).await?;
+        let report = self.turn(&self.worker()?, &prompt, Session::Ticket).await?;
         // Only an answer counts: a turn that failed, as at a usage limit, says
         // nothing about the files.
         self.ticket.scope.turns += 1;

@@ -1109,6 +1109,7 @@ pub struct EffortSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triage: Option<String>,
     /// Let a ticket escalate its own effort when it struggles (#31).
+    /// It moves only onto a level whose implement agent is another one.
     #[serde(default)]
     pub escalate: bool,
     /// Globs that force the maximum effort when the change touches them (#30).

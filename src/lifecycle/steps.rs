@@ -886,10 +886,7 @@ impl Job<'_> {
             ("handover", handover.as_str()),
         ];
         let prompt = self.svc.prompts.render("fix_checks", &vars);
-        if self.ticket.session_id.is_some() {
-            return Ok(prompt);
-        }
-        self.context_pack(&prompt).await
+        self.with_context(prompt).await
     }
 
     /// An independent reviewer session looks at the change before it is
@@ -936,6 +933,7 @@ impl Job<'_> {
             .svc
             .prompts
             .render("address_self_review", &[("findings", &review.summary)]);
+        let prompt = self.fresh_prompt(prompt).await?;
         let agent = self.phase_agent(Phase::Implement)?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         self.accept(report).await?;
