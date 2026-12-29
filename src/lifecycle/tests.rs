@@ -3371,6 +3371,29 @@ async fn an_opencode_account_ignores_xdg_variables_of_the_runtime() {
 }
 
 #[tokio::test]
+async fn an_omp_account_ignores_a_profile_variable_of_the_runtime() {
+    use crate::agents::{AccountSpec, SignInMethod};
+    let fake = Fake::new("").await;
+    let spec = AccountSpec {
+        name: "Work".into(),
+        driver: crate::settings::DriverKind::Omp,
+        method: SignInMethod::Browser,
+    };
+    fake.svc.store.create_account(&spec).unwrap();
+    // A runtime (or the daemon's environment) that names an omp profile: it
+    // would move every account's sign-in to that one profile's directory.
+    let mut settings = fake.svc.settings.agent("claude").unwrap().clone();
+    settings.driver = crate::settings::DriverKind::Omp;
+    settings.env.insert("OMP_PROFILE".into(), "shared".into());
+    fake.svc.use_account(&mut settings, "work").unwrap();
+    assert_eq!(
+        settings.env["OMP_PROFILE"], "",
+        "a named profile must not override the account's own directory"
+    );
+    assert!(settings.env["PI_CODING_AGENT_DIR"].ends_with("accounts/work"));
+}
+
+#[tokio::test]
 async fn two_opencode_accounts_keep_separate_sign_ins_under_shared_xdg() {
     use crate::agents::{AccountSpec, SignInMethod};
     let fake = Fake::new("").await;

@@ -144,6 +144,30 @@ fn lines(out: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the worktree at `cwd` already holds `path` as the repository's own:
+/// git tracks the file itself, or a parent directory it tracks as a symbolic
+/// link (git lists the link, not what is under it, and writing `path` would
+/// follow the link out of the worktree). An error here is returned, not taken
+/// for "untracked", so a failed check never leads to overwriting the file.
+pub(crate) async fn tracks(cwd: &Path, path: &str) -> Result<bool> {
+    if !git(cwd, &["ls-files", "--", path]).await?.trim().is_empty() {
+        return Ok(true);
+    }
+    let mut parent = Path::new(path).parent();
+    while let Some(dir) = parent {
+        if !dir.as_os_str().is_empty() {
+            let linked = tokio::fs::symlink_metadata(cwd.join(dir))
+                .await
+                .is_ok_and(|m| m.file_type().is_symlink());
+            if linked {
+                return Ok(true);
+            }
+        }
+        parent = dir.parent();
+    }
+    Ok(false)
+}
+
 /// What `Workspace::commit_leftovers` did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Leftovers {
@@ -970,7 +994,7 @@ async fn start_over(worktree: &Path, head: &str) -> Result<()> {
 /// how to show a change: `* -diff` in `.gitattributes` hides the changed lines,
 /// and `ignore = all` in `.gitmodules` a changed submodule.
 fn steers_a_review(path: &str) -> bool {
-    const NAMES: [&str; 16] = [
+    const NAMES: [&str; 18] = [
         "agents.md",
         "agents.override.md",
         "claude.md",
@@ -978,12 +1002,14 @@ fn steers_a_review(path: &str) -> bool {
         ".mcp.json",
         ".claude",
         ".codex",
+        ".agent",
         ".agents",
         ".opencode",
         "opencode.json",
         "opencode.jsonc",
         ".bob",
         ".bobrules",
+        ".omp",
         ".amaru",
         ".gitattributes",
         ".gitmodules",
@@ -1165,21 +1191,32 @@ async fn ensure_comment_char(mirror: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Keep the agent's result file out of commits in every worktree.
+/// Paths Amaru writes into a worktree that must never land in a commit: the
+/// agent's result directory, and omp's MCP file, which sits in the worktree
+/// (not under `.amaru/`) and is written and removed around each omp turn.
+/// Not all of `.omp/`, since a repository may track its own omp config.
+const EXCLUDED: [&str; 2] = [".amaru/", ".omp/mcp.json"];
+
+/// Keep Amaru's own files out of commits in every worktree.
 async fn exclude_amaru(mirror: &Path) -> Result<()> {
     let file = mirror.join(".git/info/exclude");
     // Only a missing file starts empty: one that cannot be read must not
-    // be overwritten with `.amaru/` alone.
+    // be overwritten with the excludes alone.
     let current = match tokio::fs::read_to_string(&file).await {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
     };
-    if !current.lines().any(|l| l.trim() == ".amaru/") {
+    let missing: Vec<&str> = EXCLUDED
+        .iter()
+        .copied()
+        .filter(|entry| !current.lines().any(|l| l.trim() == *entry))
+        .collect();
+    if !missing.is_empty() {
         if let Some(dir) = file.parent() {
             tokio::fs::create_dir_all(dir).await?;
         }
-        tokio::fs::write(&file, format!("{current}\n.amaru/\n")).await?;
+        tokio::fs::write(&file, format!("{current}\n{}\n", missing.join("\n"))).await?;
     }
     Ok(())
 }

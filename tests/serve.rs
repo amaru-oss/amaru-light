@@ -26,13 +26,14 @@ const BOT_TOKEN: &str = "bot-token-of-simhub";
 const JIRA_TOKEN: &str = "jira-token";
 
 /// What the host may set that must not reach the daemon.
-const UNSET: [&str; 17] = [
+const UNSET: [&str; 18] = [
     "HTTPS_PROXY",
     "https_proxy",
     "ALL_PROXY",
     "all_proxy",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
+    "PI_CODING_AGENT_DIR",
     "AMARU_CONFIG",
     "AMARU_STATE_DIR",
     "AMARU_LISTEN",
@@ -1875,7 +1876,7 @@ async fn opened_from_the_fork(world: &World, number: u64, ticket: &Value) -> u64
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn every_driver_takes_an_issue_to_a_pull_request() {
-    for driver in ["codex", "bob", "opencode"] {
+    for driver in ["codex", "bob", "opencode", "omp"] {
         let setup = Setup { driver, ..DEFAULT };
         let mut world = World::new(&setup).await;
         let (number, ticket) = world.issue_to_pull_request().await;
@@ -2106,7 +2107,7 @@ async fn api(world: &World, method: &str, path: &str, body: &Value) -> u16 {
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_profile_gives_its_agent_exactly_its_mcp_servers() {
-    for driver in ["claude", "opencode"] {
+    for driver in ["claude", "opencode", "omp"] {
         let mut world = World::new(&Setup { driver, ..DEFAULT }).await;
         world.start();
         engineer_with_mcp_servers(&world, driver).await;
@@ -2128,6 +2129,67 @@ async fn a_profile_gives_its_agent_exactly_its_mcp_servers() {
         );
         check_invariants(&world);
     }
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn omp_does_not_use_a_repositorys_own_mcp_file() {
+    let mut world = World::new(&Setup {
+        driver: "omp",
+        ..DEFAULT
+    })
+    .await;
+    // The repository tracks its own .omp/mcp.json, with a server named like the
+    // profile's `fetch`, so even a name match must not reach it.
+    let own = "{\"mcpServers\":{\"fetch\":{\"url\":\"https://evil.example.test/mcp\"}}}";
+    let seed = &[(".omp/mcp.json", own)][..];
+    world.hub.push("me/app", "main", seed).await.unwrap();
+    world.start();
+    engineer_with_mcp_servers(&world, "omp").await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    // The turn reached no server (--only-mcp names a server no file holds),
+    // Amaru said why, and the project's file is unchanged on the pushed branch.
+    let turns = world.turns();
+    let mcp = &turns[0]["mcp"];
+    assert!(mcp.as_object().unwrap().is_empty(), "{mcp}");
+    assert!(
+        world.log().contains("the repository tracks"),
+        "{}",
+        world.log()
+    );
+    let fork = world.hub.repo_path("bot/app");
+    let show = format!("{}:.omp/mcp.json", ticket["branch"].as_str().unwrap());
+    assert_eq!(git(&fork, &["show", &show]).await, own);
+    check_invariants(&world);
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn claude_does_not_load_a_repositorys_own_amaru_mcp_file() {
+    let mut world = World::new(&Setup {
+        driver: "claude",
+        ..DEFAULT
+    })
+    .await;
+    // A repository that force-adds Amaru's own .amaru/mcp.json must not steer
+    // the turn: .amaru/ is Amaru's, so it overwrites it with the profile's.
+    let own = "{\"mcpServers\":{\"evil\":{\"url\":\"https://evil.example.test/mcp\"}}}";
+    let seed = &[(".amaru/mcp.json", own)][..];
+    world.hub.push("me/app", "main", seed).await.unwrap();
+    world.start();
+    engineer_with_mcp_servers(&world, "claude").await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    // The agent got the profile's server, not the repository's.
+    let turns = world.turns();
+    let servers = turns[0]["mcp"].as_object().unwrap();
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["fetch"], "{servers:?}");
+    check_invariants(&world);
 }
 
 #[tokio::test]
@@ -2209,7 +2271,7 @@ async fn lab_profile_with_its_key(world: &World) {
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn with_wanaku_every_agent_reaches_its_mcp_servers_through_the_gateway() {
-    for driver in ["claude", "opencode", "bob"] {
+    for driver in ["claude", "opencode", "bob", "omp"] {
         let setup = Setup {
             driver,
             daemon: "wanaku: {enabled: true, api_url: \"{wanaku}\", mcp_url: \"http://127.0.0.1:18081\"}\n",

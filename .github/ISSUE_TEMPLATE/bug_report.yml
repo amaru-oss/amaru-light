@@ -52,6 +52,7 @@ body:
         - Codex
         - IBM Bob
         - OpenCode
+        - oh-my-pi
         - Not related to an agent
   - type: dropdown
     id: tracker

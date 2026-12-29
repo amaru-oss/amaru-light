@@ -3,8 +3,9 @@
     allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)
 )]
 //! What the crates of Amaru Light share: child processes, commands that an
-//! operator follows, npm, HTTP, the log and locks.
+//! operator follows, npm, bun, HTTP, the log and locks.
 
+pub mod bun;
 pub mod disk;
 pub mod http;
 pub mod npm;

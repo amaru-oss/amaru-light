@@ -76,12 +76,15 @@ async fn commits_leftovers_and_pushes_to_the_fork() {
     std::fs::write(wt.join("fix.txt"), "fixed\n").unwrap();
     std::fs::create_dir_all(wt.join(".amaru")).unwrap();
     std::fs::write(wt.join(".amaru/result.json"), "{}").unwrap();
+    // omp's MCP file sits in the worktree, not under .amaru/; it stays out.
+    std::fs::create_dir_all(wt.join(".omp")).unwrap();
+    std::fs::write(wt.join(".omp/mcp.json"), "{}").unwrap();
     assert!(commit_everything(&ws, &wt, "fix").await);
     assert!(!commit_everything(&ws, &wt, "again").await);
     assert_eq!(ws.ahead(&wt, "upstream/main").await.unwrap(), 1);
     let (log, stat) = ws.summary(&wt, "upstream/main").await.unwrap();
     assert_eq!(log.trim(), "- fix");
-    assert!(stat.contains("fix.txt") && !stat.contains(".amaru"));
+    assert!(stat.contains("fix.txt") && !stat.contains(".amaru") && !stat.contains(".omp"));
     ws.push(&wt, &target, "amaru/1-fix").await.unwrap();
     let remotes = dir.path().join("remotes");
     assert!(
@@ -1080,7 +1083,13 @@ fn ours(wt: &Path) {
     let settings = wt.join(".claude/settings.json");
     assert_eq!(std::fs::read_to_string(settings).unwrap(), "{}\n");
     assert!(!wt.join(".claude").is_symlink() && !wt.join(".amaru").is_symlink());
-    for gone in ["docs/.codex/config.toml", "docs/Claude.md", ".mcp.json"] {
+    for gone in [
+        "docs/.codex/config.toml",
+        "docs/Claude.md",
+        ".mcp.json",
+        ".omp/mcp.json",
+        ".agent/SYSTEM.md",
+    ] {
         assert!(!wt.join(gone).exists(), "{gone}");
     }
     assert!(wt.join("docs/guide.md").exists());
@@ -1094,6 +1103,8 @@ async fn a_pull_request_to_read_configures_no_agent() {
     std::fs::create_dir_all(&elsewhere).unwrap();
     let change = format!(
         "echo theirs > AGENTS.md; mkdir -p docs/.codex; echo x > docs/.codex/config.toml
+         mkdir -p .omp; echo x > .omp/mcp.json
+         mkdir -p .agent; echo x > .agent/SYSTEM.md
          echo x > docs/Claude.md; echo x > .mcp.json; echo x > docs/guide.md
          mkdir -p 'a\"b'; echo x > 'a\"b/CLAUDE.md'
          mkdir -p hooks; echo 'touch hooked' > hooks/post-checkout; chmod +x hooks/post-checkout
@@ -1186,4 +1197,32 @@ fn only_gits_own_words_tell_that_a_remote_is_unreachable() {
     ] {
         assert!(!unreachable(stderr), "{stderr}");
     }
+}
+
+#[tokio::test]
+async fn tracks_a_file_under_a_linked_parent_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    run(root, &["init", "--quiet", "-b", "main"]).await;
+    // `.omp` is a symbolic link to a tracked directory, so Git lists the link,
+    // not `.omp/mcp.json` under it: the file is the repository's own, and
+    // writing it would follow the link out of the worktree.
+    std::fs::create_dir(root.join("real")).unwrap();
+    std::fs::write(root.join("real/keep"), "x\n").unwrap();
+    std::os::unix::fs::symlink("real", root.join(".omp")).unwrap();
+    run(root, &["add", "real", ".omp"]).await;
+    run(
+        root,
+        &[&ID[..], &["commit", "--quiet", "-m", "init"]].concat(),
+    )
+    .await;
+    assert!(tracks(root, ".omp/mcp.json").await.unwrap());
+}
+
+#[tokio::test]
+async fn tracks_returns_the_error_when_git_cannot_run() {
+    // Not a Git repository: the check fails rather than reporting "not tracked",
+    // so a failed check never leads to overwriting the file.
+    let dir = tempfile::tempdir().unwrap();
+    assert!(tracks(dir.path(), ".omp/mcp.json").await.is_err());
 }
