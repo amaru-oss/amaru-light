@@ -54,8 +54,9 @@ fn claude_server(spec: &McpServerSpec) -> Value {
 /// Git itself (`worktree::exclude`), and the turn removes it afterwards.
 pub const OMP_FILE: &str = ".omp/mcp.json";
 
-/// oh-my-pi: a `.omp/mcp.json` holding every server, with `--only-mcp` so the
-/// agent gets exactly these servers by name and none of the user's own. omp is
+/// oh-my-pi: a `.omp/mcp.json` holding every server it takes, with `--only-mcp`
+/// so the agent gets exactly these servers by name and none of the user's own.
+/// Playwright and Exa are left out, with why (`omp_refusal`). omp is
 /// always strict this way, unlike Claude Code's `exclusive`-only
 /// `--strict-mcp-config`: it must never reach a server around the Wanaku
 /// gateway's audit. Unlike Claude Code, omp finds `.omp/mcp.json` by itself, so
@@ -70,6 +71,50 @@ pub const OMP_FILE: &str = ".omp/mcp.json";
 /// place. omp expands `${NAME}` from its environment, so references stay as
 /// written, as for Claude Code; the server shape is the common `mcpServers` one.
 pub fn omp(servers: &[McpLaunch]) -> McpArgs {
+    let mut kept = Vec::new();
+    let mut skipped = Vec::new();
+    for s in servers {
+        match omp_refusal(&s.spec) {
+            Some(why) => skipped.push((s.key.clone(), why.to_owned())),
+            None => kept.push(s),
+        }
+    }
+    McpArgs {
+        skipped,
+        ..omp_kept(&kept)
+    }
+}
+
+/// Why omp takes no server of this spec: it drops Playwright for its own
+/// browser and Exa for its own search, by name and by package
+/// (`mcp/config.ts`, `sdk.ts`), so the server would vanish without a word.
+fn omp_refusal(spec: &McpServerSpec) -> Option<&'static str> {
+    if matches!(spec.transport, McpTransport::Stdio) && spec.args.iter().any(|a| is_playwright(a)) {
+        return Some("omp uses its own browser instead of Playwright");
+    }
+    if matches!(spec.transport, McpTransport::Http)
+        && url_host(&spec.url).is_some_and(|h| h.eq_ignore_ascii_case("mcp.exa.ai"))
+    {
+        return Some("omp uses its own Exa search instead");
+    }
+    None
+}
+
+/// Whether an argument names the Playwright MCP package, with or without a version.
+fn is_playwright(arg: &str) -> bool {
+    arg == "@playwright/mcp" || arg.starts_with("@playwright/mcp@")
+}
+
+/// The host of an URL, without its port, user or path.
+fn url_host(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    host.split(':').next()
+}
+
+/// omp's servers, `servers` as they are kept.
+fn omp_kept(servers: &[&McpLaunch]) -> McpArgs {
     if servers.is_empty() {
         return McpArgs {
             args: vec!["--only-mcp".to_owned(), no_server_name()],
