@@ -153,7 +153,9 @@ case "$prompt" in
       elif [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
       else echo '{"contract":2,"outcome":"completed","summary":"Did the step"}' > .amaru/result.json; fi
     fi ;;
-  *"did not accept your report"*) if weak weak-insists; then cp "$dir/weak-insists" .amaru/result.json
+  *"did not accept your report"*) answer=$(ls "$dir"/challenge-* 2>/dev/null | sort | head -n 1)
+    if [ -n "$answer" ]; then cp "$answer" .amaru/result.json; rm "$answer"
+    elif weak weak-insists; then cp "$dir/weak-insists" .amaru/result.json
     elif [ -f "$dir/insist" ]; then cp "$dir/block" .amaru/result.json
     else echo '{"status":"done","summary":"Continued"}' > .amaru/result.json; fi ;;
   *"cannot push the branch"*) if [ ! -f "$dir/stubborn" ]; then c rebase --abort 2>/dev/null; c merge --abort 2>/dev/null
@@ -1745,8 +1747,11 @@ impl Fake {
         git(&work, &["fetch", "-q", "origin"]).await;
         let track = format!("origin/{branch}");
         git(&work, &["checkout", "-q", "-B", branch, &track]).await;
+        if let Some(dir) = work.join(file).parent() {
+            std::fs::create_dir_all(dir).unwrap();
+        }
         std::fs::write(work.join(file), content).unwrap();
-        git(&work, &["add", file]).await;
+        git(&work, &["add", "-f", file]).await;
         let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
         git(
             &work,

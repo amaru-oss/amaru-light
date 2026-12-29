@@ -267,7 +267,7 @@ impl Job<'_> {
         let agent = self.step_agent(t.node)?.context("the step has no agent")?;
         let mode = session(spec.session);
         Box::pin(self.prepare_agent_input()).await?;
-        let prompt = self.step_prompt(t, spec)?;
+        let prompt = self.step_prompt(t, spec).await?;
         let prompt = self.with_guidance(prompt)?;
         let report = self.step_turn(&agent, &prompt, mode).await?;
         let (report, invalid) = Box::pin(self.challenge((t, spec), &agent, report)).await?;
@@ -373,7 +373,7 @@ impl Job<'_> {
         self.svc.comment(&self.ticket, &body).await
     }
 
-    fn step_prompt(&self, t: &Task<'_>, spec: &AgentStep) -> Result<String> {
+    async fn step_prompt(&self, t: &Task<'_>, spec: &AgentStep) -> Result<String> {
         let mut vars = self.issue_vars();
         vars.push(("workflow".into(), t.run.workflow_name.clone()));
         vars.push(("step".into(), t.node.name.clone()));
@@ -383,7 +383,11 @@ impl Job<'_> {
         // note the stronger agent reads (#31).
         vars.push((
             "handover".into(),
-            format!("{}{}", self.handed_over(t)?, self.escalation_handover()?),
+            format!(
+                "{}{}",
+                self.handed_over(t)?,
+                self.escalation_handover().await?
+            ),
         ));
         vars.push(("answers".into(), self.answers(t)?));
         vars.push(("plan".into(), self.plan_section()));

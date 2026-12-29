@@ -959,7 +959,7 @@ impl Job<'_> {
     /// when it stops the ticket, the feedback has no reaction yet. The round
     /// counts once the agent went through it (`count_round`): a turn that
     /// failed, stalled or hit a usage limit is the same round when it runs
-    /// again.
+    /// again. A fresh session's prompt also gets the context pack.
     async fn start_round(
         &mut self,
         pr: &PullRequest,
@@ -982,7 +982,9 @@ impl Job<'_> {
             assumptions: Vec::new(),
         }));
         self.save()?;
-        Ok(format!("{note}{prompt}"))
+        // The first turn of a fresh session, as after an escalation (#31),
+        // also gets the issue, the branch so far and the handover note.
+        self.fresh_prompt(format!("{note}{prompt}")).await
     }
 
     /// Write the review feedback and the branch's diff for the agent, after

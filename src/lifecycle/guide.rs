@@ -215,7 +215,7 @@ impl Job<'_> {
         vars.push(("guidance".into(), directions(guidance)));
         vars.push(("situation".into(), self.situation(guidance)));
         let prompt = self.svc.prompts.render("guide", &as_refs(&vars)) + notes;
-        let handover = self.escalation_handover()?;
+        let handover = self.escalation_handover().await?;
         if handover.is_empty() {
             return Ok(prompt);
         }

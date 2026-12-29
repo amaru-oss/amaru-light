@@ -32,6 +32,9 @@ use serde_json::json;
 /// read the note.
 pub(super) const HANDOVER_HEADING: &str = "## Earlier attempt (handover)";
 
+/// The handover note, in the worktree but outside the branch, like the plan.
+const HANDOVER_FILE: &str = ".amaru/handover.md";
+
 /// What made the level struggle, for the handover note.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Struggle<'a> {
@@ -95,7 +98,7 @@ impl Job<'_> {
         }
         self.start_fresh_session();
         let give_back = std::mem::take(&mut self.guiding);
-        self.write_handover(why, &reason, &give_back)?;
+        self.write_handover(why, &reason, &give_back).await?;
         let payload = json!({ "from": from, "to": to, "signal": signal, "reason": reason });
         self.save_escalation(&payload, &give_back)?;
         self.log(&format!("escalating from {from} to {to}: {signal}"));
@@ -247,9 +250,13 @@ impl Job<'_> {
     /// ships. The caller passes only a failure the guard has already passed.
     /// `again` is the guidance that waits for the stronger agent again, which
     /// gets it in its prompt, not in the note.
-    fn write_handover(&self, why: Struggle<'_>, reason: &str, again: &[i64]) -> Result<()> {
-        let dir = self.worktree()?.join(".amaru");
-        std::fs::create_dir_all(&dir)?;
+    async fn write_handover(&self, why: Struggle<'_>, reason: &str, again: &[i64]) -> Result<()> {
+        let Some(path) = self.handover_file().await? else {
+            return Ok(());
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         let note = format!(
             "# Handover from an earlier attempt\n\nAnother agent worked on this before you, and \
              did not succeed ({}). Amaru gave the work to you in this fresh session. The branch \
@@ -259,8 +266,23 @@ impl Job<'_> {
             why.signal,
             self.attempt_details(why, again)?
         );
-        std::fs::write(dir.join("handover.md"), note)?;
+        std::fs::write(path, note)?;
         Ok(())
+    }
+
+    /// Where the handover note lives, or `None` when the branch has that path
+    /// as its own: a tracked file, or a parent directory linked elsewhere, as
+    /// a pull request someone else wrote can have. That file is not Amaru's
+    /// note: it is never read into a prompt, written or removed.
+    async fn handover_file(&self) -> Result<Option<std::path::PathBuf>> {
+        let worktree = self.worktree()?;
+        if crate::worktree::tracks(&worktree, HANDOVER_FILE).await? {
+            self.log(&format!(
+                "the branch has its own {HANDOVER_FILE}: no handover note"
+            ));
+            return Ok(None);
+        }
+        Ok(Some(worktree.join(HANDOVER_FILE)))
     }
 
     /// What the earlier attempt reported and decided, the check that kept
@@ -335,13 +357,14 @@ impl Job<'_> {
     /// prompt after an escalation: only for a turn without a session, as a
     /// resumed one already has it, and only until a turn that had it ends with
     /// a report ([`Self::drop_handover`]). Empty otherwise, or when there is no
-    /// handover note. Distinct from
-    /// `plan::handover_section` (the plan-handover instruction, #29).
-    pub(super) fn escalation_handover(&self) -> Result<String> {
+    /// handover note.
+    pub(super) async fn escalation_handover(&self) -> Result<String> {
         if self.ticket.session_id.is_some() {
             return Ok(String::new());
         }
-        let path = self.worktree()?.join(".amaru/handover.md");
+        let Some(path) = self.handover_file().await? else {
+            return Ok(String::new());
+        };
         let note = match std::fs::read_to_string(&path) {
             Ok(note) => note,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -364,11 +387,13 @@ impl Job<'_> {
     /// Remove the handover note once a turn whose prompt had it ended with a
     /// report: that session has it now, and a later step must not be told that
     /// the work failed. A turn that fails keeps it for its retry.
-    pub(super) fn drop_handover(&self, prompt: &str) -> Result<()> {
+    pub(super) async fn drop_handover(&self, prompt: &str) -> Result<()> {
         if !prompt.contains(HANDOVER_HEADING) {
             return Ok(());
         }
-        let path = self.worktree()?.join(".amaru/handover.md");
+        let Some(path) = self.handover_file().await? else {
+            return Ok(());
+        };
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

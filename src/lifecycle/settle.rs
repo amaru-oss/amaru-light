@@ -199,15 +199,24 @@ impl Job<'_> {
         self.verdict(report, challenges).await
     }
 
-    /// An implement turn challenged to exhaustion is a struggling level: redo
-    /// it at a stronger one before blocking (#31). Only while implementing or
-    /// fixing checks, not during a review.
-    async fn escalate_challenged(&mut self, challenges: u32) -> Result<Option<State>> {
+    /// An implement turn challenged to exhaustion, whose last report is still
+    /// not one Amaru accepts, is a struggling level: redo it at a stronger one
+    /// before blocking (#31). A report that became valid on the last challenge
+    /// (a proper block, a real question) goes to the person as before. Only
+    /// while implementing or fixing checks, not during a review.
+    async fn escalate_challenged(
+        &mut self,
+        report: &Report,
+        challenges: u32,
+    ) -> Result<Option<State>> {
         if challenges < MAX_CHALLENGES
             || !matches!(self.ticket.state, State::Implementing | State::Checking)
         {
             return Ok(None);
         }
+        let Some(objection) = objection(report, self.project.tests_for()) else {
+            return Ok(None);
+        };
         // Within the fix loop the failure on the ticket is the one `fix_checks`
         // screened before the turn; while implementing there is none to hand
         // over.
@@ -216,6 +225,7 @@ impl Job<'_> {
             .flatten();
         let why = Struggle {
             failure: failure.as_ref(),
+            refused: Some((&report.summary, &objection)),
             ..Struggle::new("challenged to exhaustion")
         };
         Box::pin(self.escalate(why)).await
@@ -232,12 +242,18 @@ impl Job<'_> {
         match report.status {
             Status::Done => Ok(None),
             Status::Blocked => {
-                if let Some(next) = Box::pin(self.escalate_challenged(challenges)).await? {
+                if let Some(next) = Box::pin(self.escalate_challenged(&report, challenges)).await? {
                     return Ok(Some(next));
                 }
                 Err(blocked(reason(&report, challenges)))
             }
             Status::NeedsClarification => {
+                // A question that is still no real one after the challenges
+                // ("should I push?") is the level struggling too, as for an
+                // agent step: it is not posted on the issue.
+                if let Some(next) = Box::pin(self.escalate_challenged(&report, challenges)).await? {
+                    return Ok(Some(next));
+                }
                 let question = report.question.clone().unwrap_or(report.summary);
                 let body =
                     format!("Amaru needs clarification before it can continue:\n\n{question}");

@@ -420,30 +420,33 @@ impl Job<'_> {
     /// [`Self::with_context`] with the handover note of an escalation, for a
     /// turn whose template has no place of its own for it.
     pub(super) async fn fresh_prompt(&mut self, prompt: String) -> Result<String> {
-        let handover = self.escalation_handover()?;
+        let handover = self.escalation_handover().await?;
         self.with_context(prompt + &handover).await
     }
 
     /// The prompt that rebuilds context when a session cannot be resumed.
-    /// The commit subjects may be someone else's (a contributor's commits taken
-    /// in), so they are shown only when the prompt guard passes them.
+    /// The commit subjects and file names may be someone else's (an adopted
+    /// branch, a contributor's commits taken in), so they are shown only when
+    /// the prompt guard passes them.
     pub(super) async fn context_pack(&mut self, prompt: &str) -> Result<String> {
         let (log, stat) = self
             .svc
             .workspace
             .summary(&self.worktree()?, &self.base_ref()?)
             .await?;
-        let shown = log.trim().is_empty()
+        let both = format!("{log}\n{stat}");
+        let shown = both.trim().is_empty()
             || Box::pin(self.passes_optional(
                 GuardInput::Review,
-                "the commit subjects of the branch",
-                &log,
+                "the commit subjects and changed files of the branch",
+                &both,
             ))
             .await?;
-        let log = if shown {
-            log
+        let (log, stat) = if shown {
+            (log, stat)
         } else {
-            "(commit messages withheld by the prompt guard)".to_owned()
+            let withheld = "(withheld by the prompt guard)".to_owned();
+            (withheld.clone(), withheld)
         };
         let mut vars = self.issue_vars();
         vars.extend([("log".to_owned(), log), ("stat".to_owned(), stat)]);
@@ -874,7 +877,7 @@ impl Job<'_> {
     ) -> Result<T> {
         let ran = self.turn_and_read(agent, prompt, mode, read).await;
         match &ran {
-            Ok(_) => self.drop_handover(prompt)?,
+            Ok(_) => self.drop_handover(prompt).await?,
             Err(e) => match e.downcast_ref::<UsageLimited>() {
                 Some(limited) => self.keep_after_limit(agent, mode, limited)?,
                 None => self.take_back_guidance()?,

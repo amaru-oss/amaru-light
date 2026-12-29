@@ -564,7 +564,7 @@ impl Job<'_> {
     /// The implement, continue or test prompt, with the plan and, after an
     /// escalation, the note the stronger agent reads (#31); the workflow's
     /// step-to-step notes ride in `brief.notes`.
-    fn implement_prompt(&mut self, brief: &Brief, resumed: bool) -> Result<String> {
+    async fn implement_prompt(&mut self, brief: &Brief, resumed: bool) -> Result<String> {
         let mut vars = self.issue_vars();
         let name = match (resumed, self.tested_repo().is_some()) {
             (true, _) => "continue",
@@ -576,7 +576,7 @@ impl Job<'_> {
             self.ticket.summary.clone().unwrap_or_default(),
         ));
         vars.push(("plan".into(), self.plan_section()));
-        vars.push(("handover".into(), self.escalation_handover()?));
+        vars.push(("handover".into(), self.escalation_handover().await?));
         let prompt = self.svc.prompts.render(name, &as_refs(&vars)) + &brief.notes;
         self.with_guidance(prompt)
     }
@@ -588,7 +588,7 @@ impl Job<'_> {
         let resumed =
             !brief.first && self.ticket.session_id.is_some() && self.ticket.summary.is_some();
         Box::pin(self.prepare_agent_input()).await?;
-        let prompt = self.implement_prompt(brief, resumed)?;
+        let prompt = self.implement_prompt(brief, resumed).await?;
         self.assess_default_effort()?;
         let agent = self.phase_agent(Phase::Implement)?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
@@ -879,7 +879,7 @@ impl Job<'_> {
     /// The prompt that asks to fix `failure`. A fresh session, as after an
     /// escalation, also gets the issue and the branch so far, and the handover.
     async fn fix_prompt(&mut self, failure: &checks::Failure) -> Result<String> {
-        let handover = self.escalation_handover()?;
+        let handover = self.escalation_handover().await?;
         let vars = [
             ("check", failure.command.as_str()),
             ("output", failure.output.as_str()),
