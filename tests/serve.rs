@@ -360,6 +360,8 @@ fn isolate(command: &mut Command, root: &Path, hub: &Simhub) {
     let set = [
         ("HOME", home.as_str()),
         ("SIMHUB_AGENT", agent.as_str()),
+        // No machine that tests is there: the daemon's times must follow it.
+        ("TZ", ":Asia/Kolkata"),
         ("GH_TOKEN", BOT_TOKEN),
         ("JIRA_TOKEN", JIRA_TOKEN),
         // A password, not a token simhub knows: Basic auth takes it.
@@ -2692,6 +2694,9 @@ async fn a_usage_limit_in_a_review_waits_for_the_reset() {
     let pr = opened_from_the_fork(&world, number, &ticket).await;
     review(&world, pr);
     waits_in_its_session(&world, number).await;
+    // The log says which limit it was, and the reset once, in the zone of TZ.
+    logged_at(&world, "(Asia/Kolkata): You've hit your 5-hour limit").await;
+    assert!(!world.log().contains("(UTC)"), "{}", world.log());
     world.kill().await;
     world.start();
     world.answered(pr).await;

@@ -49,7 +49,7 @@ pub struct LimitStop {
 
 impl fmt::Display for UsageLimited {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (until, message) = (&self.until, &self.limit.message);
+        let (until, message) = (&self.until, self.limit.message_without_reset());
         let name = self.limit.logged_name();
         write!(
             f,
