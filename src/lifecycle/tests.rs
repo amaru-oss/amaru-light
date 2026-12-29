@@ -6572,6 +6572,36 @@ async fn a_merge_the_agent_redoes_by_hand_leaves_the_ticket_waiting() {
     assert!(!merge_dir(&fake, &third).exists());
 }
 
+/// A merge the agent committed counts though it wrote no result: the
+/// timeline says it merged, not that it failed.
+#[tokio::test]
+async fn a_merge_committed_without_a_result_counts() {
+    let fake = Fake::new("").await;
+    let (_, third) = Box::pin(clashing_parents_and_a_child(&fake)).await;
+    std::fs::write(fake.dir.path().join("agent/merge-no-result"), "").unwrap();
+    let third = drive(&fake, third).await;
+    assert_eq!(merged_by(&fake, &third), ["agent"]);
+    assert!(!has_event(&fake, &third, "MERGE_TURN_FAILED"));
+    assert!(third.stack_conflict.is_none());
+    let worktree = third.worktree.clone().unwrap();
+    assert_eq!(file(&worktree, "clash.txt"), "both\n");
+}
+
+/// The agent's doubts about a merge it committed go on the timeline with it.
+#[tokio::test]
+async fn the_agent_s_doubts_about_its_merge_reach_the_timeline() {
+    let fake = Fake::new("").await;
+    let (_, third) = Box::pin(clashing_parents_and_a_child(&fake)).await;
+    std::fs::write(fake.dir.path().join("agent/merge-doubt"), "").unwrap();
+    let third = drive(&fake, third).await;
+    let events = fake.svc.store.events(third.id, 0).unwrap();
+    let merged = events.iter().find(|e| e.kind == "PARENTS_MERGED").unwrap();
+    assert_eq!(merged.payload["by"], "agent");
+    assert_eq!(merged.payload["status"], "blocked");
+    let summary = merged.payload["summary"].as_str().unwrap_or_default();
+    assert!(summary.contains("kept the first"), "{summary}");
+}
+
 #[tokio::test]
 async fn a_merge_turn_that_fails_leaves_a_published_ticket_in_review() {
     let fake = Fake::new("").await;

@@ -209,7 +209,8 @@ case "$prompt" in
       for f in $(c diff --name-only --diff-filter=U); do echo both > "$f"; c add "$f"; done
       c commit -q --no-edit
     fi
-    if [ ! -f "$dir/merge-no-result" ]; then echo '{"status":"done","summary":"Merged the parents"}' > .amaru/result.json; fi ;;
+    if [ -f "$dir/merge-doubt" ]; then echo '{"status":"blocked","summary":"The sides contradict each other; kept the first","blocker":{"kind":"decision","detail":"Check the merge","tried":["both"]}}' > .amaru/result.json
+    elif [ ! -f "$dir/merge-no-result" ]; then echo '{"status":"done","summary":"Merged the parents"}' > .amaru/result.json; fi ;;
   *"Rebase"*) cmd=$(printf '%s' "$prompt" | sed -n 's/.*run `git \([^`]*\)`.*/\1/p' | head -n1)
     [ -z "$cmd" ] && cmd="rebase upstream/main"
     if [ -f "$dir/merge-instead" ]; then c merge -q --no-edit upstream/main

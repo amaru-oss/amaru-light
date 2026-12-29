@@ -409,6 +409,20 @@ it('describes how a ticket on several dependencies follows them', () => {
     'Merged the conflicting dependencies #1 and #2: Git remembered the resolution',
   )
   expect(remembered.detail).toBeUndefined()
+  const doubted = describe(
+    event('PARENTS_MERGED', {
+      parents: [1, 2],
+      files: ['a.txt'],
+      by: 'agent',
+      status: 'needs_clarification',
+      summary: 'Kept the first side',
+    }),
+  )
+  expect(doubted.tone).toBe('agent')
+  expect(doubted.text).toBe(
+    'Merged the conflicting dependencies #1 and #2: the agent resolved them, and reported needs clarification',
+  )
+  expect(doubted.detail).toBe('Kept the first side\n\nFiles: `a.txt`')
   const failed = describe(event('MERGE_TURN_FAILED', { reason: 'no result' }))
   expect(failed.text).toBe('The agent could not merge the conflicting dependencies')
   expect(failed.detail).toBe('no result')

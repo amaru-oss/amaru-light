@@ -1215,7 +1215,9 @@ const RERERE_DAYS: &str = "365";
 /// continued for the daemon. Kept for a year rather than Git's 60 days, so
 /// that an integration branch rebuilt months later still finds it.
 async fn ensure_rerere(mirror: &Path) -> Result<()> {
-    let kept = git(mirror, &["config", "--get", "gc.rerereResolved"]).await;
+    // The clone's own setting only: one in the user's or the system's
+    // configuration says nothing of whether the clone was set up.
+    let kept = git(mirror, &["config", "--local", "--get", "gc.rerereResolved"]).await;
     if kept.is_ok_and(|days| days.trim() == RERERE_DAYS) {
         return Ok(());
     }

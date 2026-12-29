@@ -21,6 +21,23 @@ use anyhow::Result;
 use serde_json::json;
 use std::{future::Future, path::Path, pin::Pin};
 
+/// Who resolved a clash between two parents.
+enum Resolver {
+    /// Git, replaying a resolution it remembers.
+    Memory,
+    /// The agent, with its doubts when it did not report the merge `done`.
+    Agent(Option<Doubt>),
+}
+
+/// What the agent reported on a merge it did not call `done`.
+struct Doubt {
+    status: Status,
+    summary: String,
+}
+
+/// The merge turn's future, boxed.
+type MergeTurn<'a> = Pin<Box<dyn Future<Output = Result<Option<Doubt>>> + Send + 'a>>;
+
 /// What building the integration branch came to.
 enum Build {
     /// The integration commit.
@@ -358,67 +375,88 @@ impl Job<'_> {
         let files = ws.conflicting_files(target, &clash.onto, parent).await?;
         let started = ws.start_merge(target, dir, &clash.onto, (branch, parent));
         if let Started::Committed(commit) = started.await? {
-            self.parents_merged(clash, &files, "memory")?;
+            self.parents_merged(clash, &files, Resolver::Memory)?;
             return Ok(Some(commit));
         }
-        // Before the turn, and outside the handling of its stops below: a
-        // refusal (an account this project may not use, an `attribution`
-        // login that does not exist, remotes that cannot be set) blocks the
-        // ticket as any turn's does; it is no conflict.
-        let agent = self.agent()?;
-        Box::pin(self.can_turn_in(dir, &agent)).await?;
-        // Boxed as `dyn`: the turn's future nests deep under the job's, and
-        // checking that the whole job is `Send` would otherwise go past the
-        // compiler's recursion limit.
-        let turn: Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> =
-            Box::pin(self.merge_turn(dir, &pairs[clash.with].0, branch, clash));
-        if let Err(e) = turn.await {
-            // A turn the agent did not finish, that ran out of time or wrote
-            // no result, leaves the merge unresolved instead of blocking the
-            // ticket: the conflict is recorded as when the agent stops early,
-            // and a published ticket stays in review. A refusal before the
-            // agent ran (account, attribution, remotes) was checked above. Other errors (a cancel, a
-            // signed-out agent, a crash the scheduler retries) go on up.
-            let Some(why) = e.downcast_ref::<super::Blocked>() else {
-                return Err(e);
-            };
-            self.log(&format!("the merge turn stopped: {why}"));
-            self.note_event("MERGE_TURN_FAILED", &json!({ "reason": why.0 }));
-        }
+        let (doubt, stopped) = self.run_merge_turn(dir, pairs, clash).await?;
         let finished = ws.finished_merge(dir, &clash.onto, (branch, parent), &files);
         let Some(commit) = finished.await? else {
             self.log(&format!(
                 "the agent did not finish the merge of {branch}: it is left unresolved"
             ));
+            if let Some(reason) = stopped {
+                self.log(&format!("the merge turn stopped: {reason}"));
+                self.note_event("MERGE_TURN_FAILED", &json!({ "reason": reason }));
+            }
             return Ok(None);
         };
-        self.parents_merged(clash, &files, "agent")?;
+        self.parents_merged(clash, &files, Resolver::Agent(doubt))?;
         Ok(Some(commit))
+    }
+
+    /// Run the merge turn of `clash` in `dir`: the agent's doubts when it
+    /// reported anything but `done`, or why the turn stopped. A turn the
+    /// agent did not finish, that ran out of time or wrote no result, leaves
+    /// the merge unresolved instead of blocking the ticket: the conflict is
+    /// recorded as when the agent stops early, and a published ticket stays
+    /// in review, unless the agent committed the merge before it stopped.
+    /// Other errors (a cancel, a signed-out agent, a crash the scheduler
+    /// retries) go on up.
+    async fn run_merge_turn(
+        &mut self,
+        dir: &Path,
+        pairs: &[(String, String)],
+        clash: &Clash,
+    ) -> Result<(Option<Doubt>, Option<String>)> {
+        // Before the turn, and outside the handling of its stops: a refusal
+        // (an account this project may not use, an `attribution` login that
+        // does not exist, remotes that cannot be set) blocks the ticket as
+        // any turn's does; it is no conflict.
+        let agent = self.agent()?;
+        Box::pin(self.can_turn_in(dir, &agent)).await?;
+        // Boxed as `dyn`: the turn's future nests deep under the job's, and
+        // checking that the whole job is `Send` would otherwise go past the
+        // compiler's recursion limit.
+        let turn: MergeTurn<'_> =
+            Box::pin(self.merge_turn(dir, &pairs[clash.with].0, &pairs[clash.at].0, clash));
+        match turn.await {
+            Ok(doubt) => Ok((doubt, None)),
+            Err(e) => match e.downcast::<super::Blocked>() {
+                Ok(why) => Ok((None, Some(why.0))),
+                Err(e) => Err(e),
+            },
+        }
     }
 
     /// The agent's turn on a merge of two parents that Git could not resolve
     /// from memory: a session of its own, in the temporary worktree `dir`.
-    /// The prompt names branches and issues only, no text of theirs.
+    /// The prompt names branches and issues only, no text of theirs. Gives
+    /// back the agent's report when it is not `done`: its doubts about the
+    /// merge, which go on the timeline with it.
     async fn merge_turn(
         &mut self,
         dir: &Path,
         ours: &str,
         theirs: &str,
         clash: &Clash,
-    ) -> Result<()> {
+    ) -> Result<Option<Doubt>> {
         self.log(&format!(
             "{theirs} conflicts with {ours}: the agent merges them"
         ));
         let prompt = self.merge_prompt(ours, theirs, clash);
         let agent = self.agent()?;
         let report = self.turn_in(dir.to_path_buf(), &agent, &prompt).await?;
-        if report.status != Status::Done {
-            self.log(&format!(
-                "the agent reported {:?} on the merge: {}",
-                report.status, report.summary
-            ));
+        if report.status == Status::Done {
+            return Ok(None);
         }
-        Ok(())
+        self.log(&format!(
+            "the agent reported {:?} on the merge: {}",
+            report.status, report.summary
+        ));
+        Ok(Some(Doubt {
+            status: report.status,
+            summary: report.summary,
+        }))
     }
 
     /// The prompt of the merge turn: branch names and issue numbers only.
@@ -444,19 +482,25 @@ impl Job<'_> {
 
     /// Record that the parents of `clash` were merged, and how: `memory`
     /// when Git replayed resolutions it had recorded, `agent` otherwise.
-    fn parents_merged(&self, clash: &Clash, files: &[String], by: &str) -> Result<()> {
+    fn parents_merged(&self, clash: &Clash, files: &[String], by: Resolver) -> Result<()> {
         let on = &self.ticket.stacked_on;
         let parents: Vec<u64> = [clash.with, clash.at]
             .iter()
             .filter_map(|&i| on.get(i).copied())
             .collect();
+        let (name, doubt) = match by {
+            Resolver::Memory => ("memory", None),
+            Resolver::Agent(doubt) => ("agent", doubt),
+        };
         self.log(&format!(
-            "merged the conflicting parents {parents:?}, resolved by {by}"
+            "merged the conflicting parents {parents:?}, resolved by {name}"
         ));
-        self.event(
-            "PARENTS_MERGED",
-            &json!({ "parents": parents, "files": files, "by": by }),
-        )
+        let mut payload = json!({ "parents": parents, "files": files, "by": name });
+        if let Some(doubt) = doubt {
+            payload["status"] = json!(doubt.status);
+            payload["summary"] = json!(doubt.summary);
+        }
+        self.event("PARENTS_MERGED", &payload)
     }
 
     fn integration_branch(&self) -> Result<String> {
