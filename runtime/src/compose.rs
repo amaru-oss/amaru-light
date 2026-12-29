@@ -25,7 +25,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener, sync::watch, time::timeout};
+use tokio::{net::TcpListener, sync::watch, time::sleep};
 
 /// How long running requests and tasks may take to finish after a stop
 /// signal: less than the 10 seconds that `podman stop` waits before it kills.
@@ -92,24 +92,29 @@ async fn end_own_leases(database: &Database) -> Result<()> {
         log::write(Level::Info, "steps_cut_off", &[count]);
     }
     for (execution, problem) in ended.problems {
-        // The others go on. The next start tries this one again.
+        // The others go on. The sweep tries this one again when it runs out.
         log_failure("endLease", &format!("Execution {execution}: {problem:?}"));
     }
     Ok(())
 }
 
-/// End what ran out of time, until the process stops.
+/// End what ran out of time, until the process stops. A stop does not wait for a
+/// look: each Lease ends in a transaction, and the next start finds the others.
 async fn end_due(database: Database, mut phase: watch::Receiver<Phase>) -> Result<()> {
-    let mut sweep = Sweep::default();
-    loop {
-        for problem in sweep.run(&database, &graph::stored, Utc::now()).await {
-            log_failure("endLease", &problem);
+    let looks = async {
+        let mut sweep = Sweep::default();
+        loop {
+            for problem in sweep.run(&database, &graph::stored, Utc::now()).await {
+                log_failure("endLease", &problem);
+            }
+            sleep(SWEEP_EVERY).await;
         }
-        let stop = phase.wait_for(|phase| *phase == Phase::Stopping);
-        if timeout(SWEEP_EVERY, stop).await.is_ok() {
-            return Ok(());
-        }
+    };
+    tokio::select! {
+        () = looks => {}
+        _ = phase.wait_for(|phase| *phase == Phase::Stopping) => {}
     }
+    Ok(())
 }
 
 /// Where the agent CLIs keep the sign-ins of the accounts.

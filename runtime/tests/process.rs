@@ -12,12 +12,13 @@ use nix::{
     unistd::Pid,
 };
 use serde_json::Value;
+use sqlx::{Connection, Executor, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     net::TcpStream,
     process::{Child, ChildStderr, Command as Process},
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -339,34 +340,50 @@ async fn a_step_that_ran_waits_for_a_person_after_a_restart() {
     assert_eq!(kept.execution.attempts[0].state, StepState::Interrupted);
 }
 
-/// The Host is another one, so the start leaves its Lease alone. That ran out
-/// while Runtime was off.
+/// Wait until the first attempt of the Execution has this state.
+async fn wait_for_state(db: &mut SqliteConnection, id: &str, state: &str) {
+    const GET: &str = "SELECT state FROM attempts WHERE execution_id = $1 AND number = 1";
+    let is_there = async {
+        loop {
+            let get = sqlx::query_scalar(GET).bind(id);
+            let found: String = get.fetch_one(&mut *db).await.unwrap();
+            if found == state {
+                return;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(LIMIT, is_there).await.unwrap();
+}
+
+/// The Host is another one, so the start leaves its Lease alone. That runs out
+/// after the first look, so one look is not enough.
 #[tokio::test]
-async fn a_lease_that_ran_out_is_ended_while_it_runs() {
-    use sqlx::{Connection, Executor, SqliteConnection, sqlite::SqliteConnectOptions};
+async fn a_lease_that_runs_out_is_ended_while_it_runs() {
+    const FAR: &str = "INSERT INTO hosts SELECT 'far', 'Far', 0, created_at FROM hosts";
+    const SET: &str = "UPDATE leases SET host_id = 'far', expires_at = $1";
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     let id = leave_a_running_step(&state).await;
     let file = SqliteConnectOptions::new().filename(state.join("runtime.db"));
-    let mut other = SqliteConnection::connect_with(&file).await.unwrap();
-    let far = "INSERT INTO hosts SELECT 'far', 'Far', 0, created_at FROM hosts;
-        UPDATE leases SET host_id = 'far', expires_at = '2026-01-01T00:00:00+00:00'";
-    other.execute(far).await.unwrap();
-    other.close().await.unwrap();
+    let mut db = SqliteConnection::connect_with(&file).await.unwrap();
+    sqlx::query(FAR).execute(&mut db).await.unwrap();
     let mut program = Program::start(dir.path(), SETTINGS);
+    let soon = Utc::now() + TimeDelta::seconds(3);
+    let set = sqlx::query(SET).bind(soon);
+    set.execute(&mut db).await.unwrap();
     program.entry("started").await;
+    wait_for_state(&mut db, &id, "running").await;
+    wait_for_state(&mut db, &id, "interrupted").await;
+    assert!(Utc::now() >= soon);
+    db.close().await.unwrap();
     program.signal(Signal::SIGTERM);
     assert_eq!(program.code().await, Some(0));
-    let folder = StateFolder::open(&state).unwrap();
-    let db = Database::sqlite(&folder).await.unwrap();
-    let kept = Executions::get(&db, &id).await.unwrap();
-    assert_eq!(kept.execution.attempts[0].state, StepState::Interrupted);
 }
 
 /// Runtime has to start, so that a person can look at it.
 #[tokio::test]
 async fn an_execution_that_cannot_be_read_does_not_end_the_start() {
-    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     let id = leave_a_running_step(&state).await;
@@ -386,7 +403,6 @@ async fn an_execution_that_cannot_be_read_does_not_end_the_start() {
 /// ends that wait.
 #[tokio::test]
 async fn a_stop_does_not_wait_for_the_database() {
-    use sqlx::{Connection, Executor, SqliteConnection, sqlite::SqliteConnectOptions};
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -400,7 +416,7 @@ async fn a_stop_does_not_wait_for_the_database() {
     // It listens for signals before it takes the lock of the folder.
     timeout(LIMIT, async {
         while !state.join("lock").exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -558,7 +574,7 @@ async fn doctor_ends_what_it_waits_for() {
 async fn is_gone(pid: Pid) {
     let gone = async {
         while kill(pid, None).is_ok() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            sleep(Duration::from_millis(20)).await;
         }
     };
     let gone = timeout(Duration::from_secs(4), gone).await;
@@ -574,7 +590,7 @@ async fn written(file: &Path) -> Pid {
             return Pid::from_raw(pid.parse().unwrap());
         }
         assert!(start.elapsed() < LIMIT, "it did not start");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -595,7 +611,6 @@ async fn doctor_names_a_database_that_does_not_open_without_its_password() {
 
 #[tokio::test]
 async fn doctor_says_that_the_key_of_the_secrets_is_lost() {
-    use sqlx::{Connection, Executor, SqliteConnection, sqlite::SqliteConnectOptions};
     let dir = tempfile::tempdir().unwrap();
     let mut first = Program::start(dir.path(), SETTINGS);
     first.entry("started").await;
@@ -756,7 +771,7 @@ impl Session {
             if output.ends_with('\n') {
                 break output;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            sleep(Duration::from_millis(20)).await;
         };
         // Runtime's own variables are not for the program.
         let pid = output.strip_prefix("none none ").unwrap();
@@ -832,7 +847,7 @@ async fn a_stop_ends_an_install() {
         session.address
     );
     slow.write_all(head.as_bytes()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    sleep(Duration::from_millis(200)).await;
     program.signal(Signal::SIGTERM);
     program.entry("stopping").await;
     is_gone(pid).await;

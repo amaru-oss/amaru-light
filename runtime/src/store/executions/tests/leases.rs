@@ -315,6 +315,26 @@ async fn a_step_that_takes_too_long_times_out(db: &Database, project: &str, here
     finish(db, &id).await;
 }
 
+/// `a` renews and takes too long. `b` does not renew either: nobody knows whether
+/// it still ran when its time was over.
+async fn the_sweep_ends_what_is_overdue(db: &Database, project: &str, here: &str) {
+    let id = start(db, project).await;
+    let limit = (at(1), Some(TimeDelta::seconds(50)));
+    for step in ["a", "b"] {
+        let claim = lease(db, &id, step, here, 0).await.claim;
+        db.started(&claim, &graph::stored, limit).await.unwrap();
+        if step == "a" {
+            db.renew(&claim, minute(30)).await.unwrap();
+        }
+    }
+    let none: [&str; 0] = [];
+    let mut sweep = Sweep::default();
+    assert_eq!(sweep.run(db, &graph::stored, at(70)).await, none);
+    assert_eq!(state(db, &id, "a").await, StepState::TimedOut);
+    assert_eq!(state(db, &id, "b").await, StepState::Interrupted);
+    finish(db, &id).await;
+}
+
 /// Runtime was off for a day. What was due is ended once, and a problem is said
 /// once, not on every look.
 async fn a_day_later_all_is_ended_once(db: &Database, project: &str, here: &str) {
@@ -358,6 +378,7 @@ async fn keeps_leases(place: Place) {
     a_cancelled_step_keeps_its_lease(&db, &project, &here).await;
     a_step_that_is_out_of_time_has_no_lease(&db, &project, &here).await;
     a_step_that_takes_too_long_times_out(&db, &project, &here).await;
+    the_sweep_ends_what_is_overdue(&db, &project, &here).await;
     a_day_later_all_is_ended_once(&db, &project, &here).await;
     a_renewal_and_an_end_do_not_mix(&db, &project, &here).await;
     Projects::delete(&db, &project, 1).await.unwrap();
