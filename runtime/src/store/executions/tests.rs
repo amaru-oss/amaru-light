@@ -1,3 +1,5 @@
+mod leases;
+
 use super::*;
 use crate::{
     domain::{Command, NotNow, Project, Projects, Signal},
@@ -93,7 +95,7 @@ async fn two_steps_run_at_once(db: &Database, id: &str) {
     assert_eq!(first.execution.state, ExecutionState::Queued);
     assert_eq!(
         (first.header.span, first.header.revision),
-        (Span::default(), 0)
+        (Span::default(), 1)
     );
     let one = run(db, id, "a").await;
     let both = run(db, id, "b").await;
@@ -107,7 +109,7 @@ async fn two_steps_run_at_once(db: &Database, id: &str) {
     let running = running.filter(|one| one.state == StepState::Running);
     assert_eq!(running.count(), 2);
     assert!(both.header.span.ended_at.is_none());
-    assert_eq!(both.header.revision, 4);
+    assert_eq!(both.header.revision, 5);
 }
 
 /// Both reach the join. Were one lost, it would wait for ever.

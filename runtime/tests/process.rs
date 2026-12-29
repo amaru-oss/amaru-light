@@ -1,6 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! The program itself: it starts, answers, stops, and says why it cannot.
 
+use amaru_runtime::{
+    domain::{Command, Executions, Leases, Pinned, Project, ProjectText, Projects, StepState},
+    graph,
+    store::{Database, StateFolder},
+};
+use chrono::{TimeDelta, Utc};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -10,11 +16,20 @@ use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     net::TcpStream,
-    process::{Child, ChildStderr, Command},
+    process::{Child, ChildStderr, Command as Process},
     time::timeout,
 };
 
 const LIMIT: Duration = Duration::from_secs(20);
+
+const GRAPH: &str = r#"{
+    "schemaVersion": 1, "start": "work",
+    "nodes": [
+        {"id": "work", "name": "Work", "kind": "agent", "contract": {"objective": "Do it"}},
+        {"id": "done", "name": "Done", "kind": "terminal", "result": "success"}
+    ],
+    "edges": [{"id": "1", "from": "work", "to": "done", "on": "completed"}]
+}"#;
 
 struct Program {
     child: Child,
@@ -52,7 +67,7 @@ impl Program {
     fn with_key(folder: &Path, address: &str, command: &[&str], key: &str) -> Self {
         without_github(folder);
         // A relative path, as a person gives it.
-        let mut child = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
+        let mut child = Process::new(env!("CARGO_BIN_EXE_amaru-runtime"))
             .args(["--config", "runtime.yaml"])
             .args(command)
             .env("PATH", format!("{}/bin:/usr/bin:/bin", folder.display()))
@@ -248,7 +263,7 @@ async fn the_database_stays_for_the_next_start() {
         let mut program = Program::start(dir.path(), SETTINGS);
         let started = program.entry("started").await;
         assert_eq!(started["database"], "sqlite");
-        assert_eq!(started["schemaVersion"], 14);
+        assert_eq!(started["schemaVersion"], 15);
         // Nobody signed in yet, so each start shows a code.
         program.entry("sign_in").await;
         program.signal(Signal::SIGTERM);
@@ -257,6 +272,90 @@ async fn the_database_stays_for_the_next_start() {
         // Closed in order: nothing is left in the log of SQLite.
         assert!(!dir.path().join("state/runtime.db-wal").exists());
     }
+}
+
+async fn add_project(db: &Database) -> String {
+    let command = Command {
+        operation: "createProject",
+        key: "k".into(),
+        digest: [0; 32],
+    };
+    let text = ProjectText {
+        json: "{}",
+        profiles: &[],
+        own_accounts: false,
+    };
+    let answer = |project: Project| Ok(project.id);
+    let added = Projects::create(db, command, "acme/app", text, &answer);
+    added.await.unwrap()
+}
+
+async fn start_execution(db: &Database) -> String {
+    let project = add_project(db).await;
+    let with = Pinned {
+        project: &project,
+        ticket: "t",
+        workflow: "w",
+        version: 1,
+        graph: GRAPH,
+        graph_digest: "",
+        published_at: Utc::now(),
+        settings: "{}",
+        settings_digest: "",
+    };
+    let started = Executions::start(db, with, &graph::stored).await;
+    started.unwrap()
+}
+
+/// Leave a Step that this machine runs in the database, as a kill does.
+async fn leave_a_running_step(state: &Path) -> String {
+    let folder = StateFolder::open(state).unwrap();
+    let db = Database::sqlite(&folder).await.unwrap();
+    let id = start_execution(&db).await;
+    let host = db.embedded_host().await.unwrap();
+    let hour = (Utc::now(), TimeDelta::hours(1));
+    let lease = db.lease((&id, 1), &host, &graph::stored, hour).await;
+    let claim = lease.unwrap().claim;
+    let started = db.started(&claim, &graph::stored, Utc::now()).await;
+    started.unwrap();
+    db.close().await;
+    id
+}
+
+/// Its Lease is good for an hour, but the process that ran it is gone.
+#[tokio::test]
+async fn a_step_that_ran_waits_for_a_person_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let id = leave_a_running_step(&state).await;
+    let mut program = Program::start(dir.path(), SETTINGS);
+    assert_eq!(program.entry("steps_cut_off").await["count"], 1);
+    program.entry("started").await;
+    program.signal(Signal::SIGTERM);
+    assert_eq!(program.code().await, Some(0));
+    let folder = StateFolder::open(&state).unwrap();
+    let db = Database::sqlite(&folder).await.unwrap();
+    let kept = Executions::get(&db, &id).await.unwrap();
+    assert_eq!(kept.execution.attempts[0].state, StepState::Interrupted);
+}
+
+/// Runtime has to start, so that a person can look at it.
+#[tokio::test]
+async fn an_execution_that_cannot_be_read_does_not_end_the_start() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let id = leave_a_running_step(&state).await;
+    let file = SqliteConnectOptions::new().filename(state.join("runtime.db"));
+    let mut other = SqliteConnection::connect_with(&file).await.unwrap();
+    let broken = sqlx::query("UPDATE executions SET graph = '{}'");
+    broken.execute(&mut other).await.unwrap();
+    other.close().await.unwrap();
+    let mut program = Program::start(dir.path(), SETTINGS);
+    let failed = program.entry("request_failed").await;
+    assert_eq!(failed["operation"], "endLease");
+    assert!(failed["error"].as_str().unwrap().contains(&id));
+    program.entry("started").await;
 }
 
 /// While another program holds the database, the start waits for it. A signal
@@ -364,7 +463,7 @@ async fn doctor_with(
     temporary: &Path,
 ) -> (Option<i32>, String) {
     stand_ins(&folder.join("bin"));
-    let output = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
+    let output = Process::new(env!("CARGO_BIN_EXE_amaru-runtime"))
         .args(["--config", "runtime.yaml", "doctor"])
         .env("PATH", format!("{}/bin:/usr/bin:/bin", folder.display()))
         .env("AMARU_RUNTIME_DATABASE_URL", address)
@@ -415,7 +514,7 @@ async fn doctor_ends_what_it_waits_for() {
     script_at(&dir.path().join("podman"), &script).await;
     without_github(dir.path());
     let path = dir.path().display();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
+    let mut child = Process::new(env!("CARGO_BIN_EXE_amaru-runtime"))
         .args(["--config", "runtime.yaml", "doctor"])
         .env("PATH", format!("{path}:{path}/bin:/usr/bin:/bin"))
         .current_dir(dir.path())
@@ -529,7 +628,7 @@ async fn a_person_signs_in_with_a_code() {
     assert_eq!(sign_in(first).await, "HTTP/1.1 201 Created");
     assert_eq!(sign_in(first).await, "HTTP/1.1 401 Unauthorized");
 
-    let made = Command::new(env!("CARGO_BIN_EXE_amaru-runtime"))
+    let made = Process::new(env!("CARGO_BIN_EXE_amaru-runtime"))
         .args(["--config", "runtime.yaml", "sign-in"])
         .current_dir(dir.path())
         .output();
@@ -673,7 +772,7 @@ async fn slow_npm(folder: &Path) {
 async fn script_at(place: &Path, script: &str) {
     // Written here, a program that another test starts meanwhile could hold it
     // open, and running it would fail with "Text file busy".
-    let mut write = tokio::process::Command::new("sh");
+    let mut write = Process::new("sh");
     write.args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"]);
     assert!(
         write

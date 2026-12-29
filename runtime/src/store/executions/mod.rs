@@ -1,6 +1,7 @@
 //! The Executions with their attempts. Every change locks the row of the
 //! Execution first, so two changes come one after the other.
 
+mod leases;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -80,7 +81,7 @@ async fn add(change: &mut Change, id: &str, with: Pinned<'_>) -> Result<(), Stor
 
 /// Lock the row until the change ends. False when there is none.
 async fn lock(change: &mut Change, id: &str) -> Result<bool, StoreError> {
-    const LOCK: &str = "UPDATE executions SET revision = revision + 1 WHERE id = $1";
+    const LOCK: &str = "UPDATE executions SET revision = revision WHERE id = $1";
     let locked = in_change!(change, connection => {
         sqlx::query(LOCK).bind(id).execute(connection).await?.rows_affected()
     });
@@ -100,7 +101,7 @@ async fn load(change: &mut Change, id: &str) -> Result<Kept, Refusal> {
 
 async fn save(change: &mut Change, kept: &Kept) -> Result<(), Refusal> {
     const SET: &str = "UPDATE executions SET state = $1, ending = $2, ending_reason = $3, \
-        started_at = $4, ended_at = $5 WHERE id = $6";
+        started_at = $4, ended_at = $5, revision = $6 WHERE id = $7";
     let (span, ending) = (kept.header.span, kept.execution.ending.as_ref());
     let (state, why) = (
         ending.map(|ending| ending.state.as_str()),
@@ -109,7 +110,8 @@ async fn save(change: &mut Change, kept: &Kept) -> Result<(), Refusal> {
     in_change!(change, connection => {
         let set = sqlx::query(SET).bind(kept.execution.state.as_str());
         let set = set.bind(state).bind(why);
-        let set = set.bind(span.started_at).bind(span.ended_at).bind(&kept.header.id);
+        let set = set.bind(span.started_at).bind(span.ended_at);
+        let set = set.bind(kept.header.revision).bind(&kept.header.id);
         set.execute(connection).await.map_err(StoreError::from)?;
     });
     Ok(())
@@ -151,25 +153,34 @@ async fn replace(change: &mut Change, kept: &mut Kept, next: Execution) -> Resul
         let before = kept.spans.get(index).copied().unwrap_or_default();
         let span = attempt_span(before, one.state, now);
         save_attempt(change, &kept.header.id, one, span).await?;
+        if !one.state.is_held() {
+            leases::end(change, &kept.header.id, one.number, now).await?;
+        }
         match kept.spans.get_mut(index) {
             Some(known) => *known = span,
             None => kept.spans.push(span),
         }
     }
     kept.header.span = whole_span(kept.header.span, next.state, now);
+    kept.header.revision += 1;
     kept.execution = next;
     save(change, kept).await
 }
 
-/// Lock the Execution `id`, change it and keep that in `change`.
+/// Lock the Execution `id`, or refuse when there is none.
+async fn lock_one(change: &mut Change, id: &str) -> Result<(), Refusal> {
+    match lock(change, id).await? {
+        true => Ok(()),
+        false => Err(Refusal::NotFound),
+    }
+}
+
+/// Change the Execution `id`, which is locked, and keep that in `change`.
 async fn alter(
     change: &mut Change,
     id: &str,
     (read, step): (ReadGraph<'_>, Step<'_>),
 ) -> Result<Kept, Refusal> {
-    if !lock(change, id).await? {
-        return Err(Refusal::NotFound);
-    }
     let mut kept = load(change, id).await?;
     let mut next = kept.execution.clone();
     step(&read(&kept.graph)?, &mut next)?;
@@ -217,6 +228,7 @@ impl Executions for Database {
     fn change<'a>(&'a self, id: &'a str, read: ReadGraph<'a>, step: Step<'a>) -> Answer<'a, Kept> {
         Box::pin(async move {
             let mut change = Self::change(self).await?;
+            lock_one(&mut change, id).await?;
             let kept = Box::pin(alter(&mut change, id, (read, step))).await?;
             change.commit().await?;
             Ok(kept)
@@ -247,6 +259,7 @@ impl Executions for Database {
                 Begun::Again(answer) => return Ok(answer),
                 Begun::First(work) => work,
             };
+            lock_one(work.change(), id).await?;
             let kept = Box::pin(alter(work.change(), id, by)).await?;
             work.finish(answer(kept)?).await
         })

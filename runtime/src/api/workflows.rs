@@ -7,7 +7,7 @@ use super::{
     Api, Body, Failure, Id, Page, Revision,
     answer::{broken, text, typed},
     auth::time,
-    request::{before, invalid, named},
+    request::{invalid, named, number_in},
     stored,
 };
 use crate::{
@@ -193,7 +193,9 @@ pub async fn versions(
     Id(id): Id,
     page: Page,
 ) -> Result<Json<RuntimeWorkflowVersionList>, Failure> {
-    let found = api.workflows.versions(&id, before(&page)?, page.look_up());
+    let found = api
+        .workflows
+        .versions(&id, number_in(&page)?, page.look_up());
     let found = found.await?.into_iter().map(|v| (v.version.to_string(), v));
     let (found, next_cursor) = page.cut(found.collect(), |(number, _)| number);
     let mut items = Vec::new();

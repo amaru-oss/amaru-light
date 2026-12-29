@@ -7,6 +7,7 @@ mod agent;
 mod diagnosis;
 mod execution;
 mod health;
+mod lease;
 mod operation;
 mod operator;
 mod profile;
@@ -30,6 +31,7 @@ pub use execution::{
     Pinned, ReadGraph, Signal, Span, Step, StepState,
 };
 pub use health::{Health, Phase};
+pub use lease::{Claim, Ended, Lease, Leases, Lost, Reported};
 pub use operation::{
     AccountFolder, Begin, Input, Operation, OperationKind, OperationRecords, OperationState,
     Operations, Outcome, Program, Proof, Reason, Subject, Variable,
