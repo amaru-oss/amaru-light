@@ -68,14 +68,26 @@ fn claude_with_no_servers_still_leaves_out_the_users_own() {
     assert_eq!(out.files[0].1, r#"{"mcpServers":{}}"#);
 }
 
+fn local(key: &str, package: &str) -> McpLaunch {
+    McpLaunch {
+        key: key.into(),
+        spec: McpServerSpec {
+            name: key.into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), package.into()],
+            ..McpServerSpec::default()
+        },
+    }
+}
+
 #[test]
 fn omp_writes_its_file_and_restricts_to_the_set() {
     let out = omp(&[
-        stdio("playwright", &[("DEBUG", "1")]),
+        local("docs", "@example/docs-mcp"),
         http("github", &[("Authorization", "Bearer ${GH_TOKEN}")]),
     ]);
     // Exactly these servers, named for `--only-mcp`, and nothing else.
-    assert_eq!(out.args, ["--only-mcp", "playwright,github"]);
+    assert_eq!(out.args, ["--only-mcp", "docs,github"]);
     let (path, content) = &out.files[0];
     assert_eq!(path, OMP_FILE);
     let config: Value = serde_json::from_str(content).unwrap();
@@ -85,11 +97,44 @@ fn omp_writes_its_file_and_restricts_to_the_set() {
         config["mcpServers"]["github"]["headers"]["Authorization"],
         "Bearer ${GH_TOKEN}"
     );
-    assert_eq!(
-        config["mcpServers"]["playwright"]["args"][1],
-        "@playwright/mcp"
-    );
+    assert_eq!(config["mcpServers"]["docs"]["args"][1], "@example/docs-mcp");
     assert!(out.env.is_empty() && out.skipped.is_empty());
+}
+
+#[test]
+fn omp_leaves_out_playwright_and_exa_and_says_why() {
+    // omp replaces Playwright with its own browser and Exa with its own search,
+    // so it must not get either server; the operator is told, not left guessing.
+    let exa = McpLaunch {
+        key: "exa".into(),
+        spec: McpServerSpec {
+            name: "exa".into(),
+            transport: McpTransport::Http,
+            url: "https://mcp.exa.ai/mcp".into(),
+            ..McpServerSpec::default()
+        },
+    };
+    let out = omp(&[
+        stdio("playwright", &[]),
+        exa,
+        local("docs", "@example/docs-mcp"),
+    ]);
+    let keys: Vec<&str> = out.skipped.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["playwright", "exa"]);
+    assert!(
+        out.skipped[0].1.contains("own browser"),
+        "{:?}",
+        out.skipped
+    );
+    assert!(
+        out.skipped[1].1.contains("own Exa search"),
+        "{:?}",
+        out.skipped
+    );
+    assert_eq!(out.args, ["--only-mcp", "docs"]);
+    let config: Value = serde_json::from_str(&out.files[0].1).unwrap();
+    assert_eq!(config["mcpServers"].as_object().map(|m| m.len()), Some(1));
+    assert!(config["mcpServers"]["docs"].is_object());
 }
 
 #[test]
