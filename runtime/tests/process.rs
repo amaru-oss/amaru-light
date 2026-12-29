@@ -325,6 +325,16 @@ async fn the_commands_for_secrets_need_a_stopped_runtime() {
 
 /// Run `doctor` with a Podman that works: its code, and what it says.
 async fn doctor(folder: &Path, address: &str, key: &str) -> (Option<i32>, String) {
+    doctor_with(folder, address, key, &std::env::temp_dir()).await
+}
+
+/// The same with the folder `temporary` for temporary files.
+async fn doctor_with(
+    folder: &Path,
+    address: &str,
+    key: &str,
+    temporary: &Path,
+) -> (Option<i32>, String) {
     use std::os::unix::fs::PermissionsExt;
     let bin = folder.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -340,6 +350,7 @@ async fn doctor(folder: &Path, address: &str, key: &str) -> (Option<i32>, String
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .env("AMARU_RUNTIME_DATABASE_URL", address)
         .env("AMARU_RUNTIME_KEY_FILE", key)
+        .env("TMPDIR", temporary)
         .current_dir(folder)
         .output();
     let output = timeout(LIMIT, output).await.unwrap().unwrap();
@@ -606,8 +617,8 @@ impl Session {
         (operation, Pid::from_raw(pid.trim().parse().unwrap()))
     }
 
-    /// Add an account of the `codex` in `folder`.
-    async fn add_account(&self, folder: &Path) {
+    /// Add an account of the `codex` in `folder`; its id.
+    async fn add_account(&self, folder: &Path) -> String {
         let driver = serde_json::json!({
             "idempotencyKey": "a", "name": "codex", "driver": "codex",
             "environment": { "PATH": { "value": format!("{}:/usr/bin:/bin", folder.display()) } }
@@ -616,7 +627,8 @@ impl Session {
         let account = serde_json::json!({
             "idempotencyKey": "a", "name": "work", "driverId": driver["id"], "method": "browser"
         });
-        self.ask("POST", "/v1/accounts", &account).await;
+        let (_, account) = self.ask("POST", "/v1/accounts", &account).await;
+        account["id"].as_str().unwrap().to_owned()
     }
 
     async fn is_cut_off(&self, operation: &str) {
@@ -684,6 +696,24 @@ async fn a_stop_ends_an_install() {
     let started = program.entry("started").await;
     session.address = started["listen"].as_str().unwrap().into();
     session.is_cut_off(&operation).await;
+}
+
+#[tokio::test]
+async fn an_account_with_a_folder_needs_no_temporary_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut program, session) = first_start(dir.path()).await;
+    script_at(&dir.path().join("codex"), "#!/bin/sh\n").await;
+    let account = session.add_account(dir.path()).await;
+    program.signal(Signal::SIGTERM);
+    assert_eq!(program.code().await, Some(0));
+    let nowhere = dir.path().join("nowhere");
+    let (_, said) = doctor_with(dir.path(), "", "", &nowhere).await;
+    assert!(said.contains("FAIL  Account work: cannot tell"), "{said}");
+
+    let own = dir.path().join("state/accounts").join(account);
+    std::fs::create_dir_all(own).unwrap();
+    let (_, said) = doctor_with(dir.path(), "", "", &nowhere).await;
+    assert!(said.contains("ok    Account work: signed in"), "{said}");
 }
 
 #[tokio::test]

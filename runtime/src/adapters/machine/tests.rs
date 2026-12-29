@@ -196,4 +196,8 @@ async fn an_engine_says_what_it_is_without_a_container() {
     assert_eq!(unlimited, of(EngineState::Unsupported, name, "5.8.1"));
     let broken = ask(&engine("podman", "exit 1")).await;
     assert_eq!(broken, of(EngineState::Unsupported, name, ""));
+    let start = std::time::Instant::now();
+    let hangs = ask(&engine("podman", "exec /bin/sleep 25")).await;
+    assert_eq!(hangs, of(EngineState::Unsupported, name, ""));
+    assert!(start.elapsed().as_secs() < 15);
 }
