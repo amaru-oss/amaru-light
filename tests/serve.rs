@@ -95,11 +95,42 @@ const DEFAULT: Setup = Setup {
     fork: "bot/app",
 };
 
+/// A running `amaru serve` that ends with this process, however that ends:
+/// `kill_on_drop` does nothing for a process that is killed itself.
+struct Daemon {
+    /// Kills the daemon once its input closes. Only this process has the other
+    /// end, which the system closes for it. Before `child`, so that it is
+    /// dropped first and never kills by an id that is free again.
+    _watcher: Child,
+    child: Child,
+}
+
+impl Daemon {
+    fn spawn(command: &mut Command) -> Self {
+        let child = command.spawn().unwrap();
+        let watcher = Command::new("sh")
+            .args(["-c", "read -r _; kill -9 \"$1\"", "watcher"])
+            .arg(child.id().unwrap().to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // Ctrl-C and a kill of the test's process group do not reach it.
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        Self {
+            _watcher: watcher,
+            child,
+        }
+    }
+}
+
 /// A running `amaru serve`, the simhub it talks to and the scripted agent.
 struct World {
     dir: tempfile::TempDir,
     hub: Simhub,
-    daemon: Option<Child>,
+    daemon: Option<Daemon>,
     /// The servers the daemon reaches without the proxy to simhub.
     direct: &'static str,
 }
@@ -185,13 +216,13 @@ impl World {
             ("NO_PROXY", self.direct),
             ("no_proxy", self.direct),
         ]);
-        self.daemon = Some(command.spawn().unwrap());
+        self.daemon = Some(Daemon::spawn(&mut command));
     }
 
     /// Stop the daemon at once, as a crash or a killed container would.
     async fn kill(&mut self) {
         let mut daemon = self.daemon.take().unwrap();
-        daemon.kill().await.unwrap();
+        daemon.child.kill().await.unwrap();
     }
 
     /// Wait until `done` holds; `what` names it when it never does.
@@ -798,12 +829,80 @@ async fn command_line_cancel(world: &World, id: &Value) {
 /// Stop the daemon as `podman stop` does, with the stream `live` open.
 async fn stop(world: &mut World, mut live: Live) {
     let mut daemon = world.daemon.take().unwrap();
-    let pid = daemon.id().unwrap().to_string();
+    let pid = daemon.child.id().unwrap().to_string();
     let killed = Command::new("kill").arg(&pid).status().await.unwrap();
     assert!(killed.success());
-    let ended = async { (daemon.wait().await, live.curl.wait().await) };
+    let ended = async { (daemon.child.wait().await, live.curl.wait().await) };
     let ended = tokio::time::timeout(Duration::from_secs(15), ended).await;
     assert!(ended.is_ok(), "the daemon does not stop: {}", world.log());
+}
+
+/// The file in which `a_daemon_until_the_kill` writes its daemon's id.
+const DAEMON_ID: &str = "AMARU_TEST_DAEMON_ID";
+
+/// Not a test: the process that the next test kills.
+#[tokio::test]
+#[ignore = "started by a_killed_test_process_leaves_no_daemon"]
+async fn a_daemon_until_the_kill() {
+    let Some(file) = std::env::var_os(DAEMON_ID) else {
+        return;
+    };
+    let mut world = World::new(&DEFAULT).await;
+    world.start();
+    world.url("/").await;
+    let id = world.daemon.as_ref().unwrap().child.id().unwrap();
+    std::fs::write(file, format!("{id}\n")).unwrap();
+    std::future::pending::<()>().await;
+}
+
+/// The id of the daemon, once it is in `file`.
+async fn daemon_id(file: &Path) -> String {
+    loop {
+        let said = std::fs::read_to_string(file).unwrap_or_default();
+        if let Some(id) = said.strip_suffix('\n') {
+            return id.to_owned();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Whether process `id` runs. One that ended can stay listed as a zombie until
+/// its new parent asks for it.
+async fn runs(id: &str) -> bool {
+    let ps = Command::new("ps").args(["-o", "stat=", "-p", id]).output();
+    let state = String::from_utf8(ps.await.unwrap().stdout).unwrap();
+    !matches!(state.trim().chars().next(), None | Some('Z'))
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_killed_test_process_leaves_no_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("id");
+    let mut test = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "a_daemon_until_the_kill"])
+        .env(DAEMON_ID, &file)
+        // The killed process does not remove its folder; `dir` does.
+        .env("TMPDIR", dir.path())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let id = tokio::time::timeout(Duration::from_secs(120), daemon_id(&file)).await;
+    let id = id.expect("the daemon does not start");
+    assert!(runs(&id).await, "the daemon ended before the kill");
+
+    test.kill().await.unwrap();
+    let ended = async {
+        while runs(&id).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+    if ended.is_err() {
+        let _ = Command::new("kill").args(["-9", &id]).status().await;
+        panic!("daemon {id} outlives the test process");
+    }
 }
 
 /// Take what the database holds now out of the daemon file.
