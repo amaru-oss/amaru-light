@@ -8,7 +8,8 @@ use amaru_runtime::{
 };
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use std::{io::Write as _, path::PathBuf, process::ExitCode};
+use std::{io::Write as _, path::PathBuf, process::ExitCode, time::Duration};
+use tokio::runtime::Runtime;
 
 /// Amaru Runtime. A preview: it reports its health and does no work yet.
 #[derive(Parser)]
@@ -83,17 +84,25 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run(Cli::parse()).await {
-        Ok(code) => code,
-        Err(e) => {
-            log::write(
-                Level::Error,
-                "failed",
-                &[("error", format!("{e:#}").into())],
-            );
-            ExitCode::FAILURE
-        }
-    }
+/// How long to wait at the end for what cannot be cancelled, such as the lookup of a
+/// host name. A stop takes at most 9 seconds before this, and `podman stop` kills
+/// after 10.
+const EXIT_LIMIT: Duration = Duration::from_millis(500);
+
+fn failed(error: &anyhow::Error) -> ExitCode {
+    let error = format!("{error:#}").into();
+    log::write(Level::Error, "failed", &[("error", error)]);
+    ExitCode::FAILURE
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let runtime = match Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(e) => return failed(&e.into()),
+    };
+    let code = runtime.block_on(run(cli));
+    let code = code.unwrap_or_else(|e| failed(&e));
+    runtime.shutdown_timeout(EXIT_LIMIT);
+    code
 }

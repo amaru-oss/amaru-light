@@ -66,8 +66,9 @@ pub async fn run(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-/// Close the database. One that does not answer is left as it is: it undoes what
-/// was not committed.
+/// Close the database. One that does not answer is left as it is: it undoes a
+/// transaction that was not committed. A single statement that waits for a lock
+/// can still take effect later, as after a kill.
 async fn close(database: &Database) {
     if timeout(CLOSE_LIMIT, database.close()).await.is_err() {
         log::write(Level::Error, "database_not_closed", &[]);

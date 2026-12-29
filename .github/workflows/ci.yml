@@ -73,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - name: Store tests on PostgreSQL
+      - name: Tests of amaru-runtime that need PostgreSQL
         run: make test-postgres
 
   # `amaru serve` end to end against simhub, a stand-in for GitHub, with the

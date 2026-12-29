@@ -425,6 +425,9 @@ async fn a_statement_that_waits_in_postgres_does_not_hold_up_the_stop() {
     assert_eq!(program.code().await, Some(0));
     // `podman stop` kills after 10 seconds.
     assert!(before.elapsed() < Duration::from_secs(10));
+    for event in ["sign_in", "stopping", "database_not_closed", "stopped"] {
+        program.entry(event).await;
+    }
 }
 
 /// Runtime has to start, so that a person can look at it.
