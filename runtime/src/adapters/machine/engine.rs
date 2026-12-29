@@ -10,8 +10,11 @@ use amaru_support::process::{self, Exit, Output, Spec};
 use anyhow::Result;
 use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
+use tokio::time::timeout;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a page waits to learn what the engine is.
+const BRIEF: Duration = Duration::from_secs(5);
 
 /// The most characters of what an engine says that a check repeats.
 const MOST: usize = 300;
@@ -63,7 +66,9 @@ pub async fn ask(wanted: Engine, path: Option<&str>) -> domain::Engine {
             version: String::new(),
         };
     };
-    let facts = facts(name, &place.to_string_lossy()).await.ok();
+    let program = place.to_string_lossy();
+    let facts = timeout(BRIEF, facts(name, &program)).await;
+    let facts = facts.ok().and_then(Result::ok);
     let can_limit = facts.as_ref().is_some_and(|facts| facts.lacks.is_empty());
     domain::Engine {
         state: if can_limit {
