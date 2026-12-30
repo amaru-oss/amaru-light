@@ -394,6 +394,16 @@ export function describe(e: TicketEvent, zone: string): EventView {
     }
     case 'PARENT_MERGED':
       return v('quiet', `${issues(p.merged)} merged; still builds on ${issues(p.left)}`)
+    case 'PARENTS_CHANGED': {
+      const added = issues(p.added)
+      const removed = issues(p.removed)
+      const changes = [added && `added ${added}`, removed && `removed ${removed}`].filter(Boolean)
+      const now = issues(p.parents)
+      return v(
+        'quiet',
+        `The issue's dependencies changed (${changes.join(', ')}); ${now ? `now builds on ${now}` : 'no dependency is left to build on'}`,
+      )
+    }
     case 'PARENT_TIP':
       return v('quiet', `Builds on commit ${str(p.tip).slice(0, 7)} of ${str(p.base)}`)
     case 'RETARGETED':
