@@ -168,8 +168,9 @@ fn same_parents(numbers: &[u64], branches: &[String], parents: &[(u64, String)])
 /// None when nothing changed, or for any other ticket, which reads nothing.
 /// None too when no parent would be left but a dependency still waits for
 /// its pull request (`pending`): the parents stay until it has one, since a
-/// ticket that left its integration branch never comes back to it. Store
-/// reads only.
+/// ticket that left its integration branch never comes back to it. A
+/// dependency that would make a cycle is never wanted (`without_cycles`).
+/// Store reads only.
 pub(super) fn parents_wanted(
     svc: &Services,
     project: &ProjectSettings,
@@ -189,7 +190,13 @@ pub(super) fn parents_wanted(
             kept.push((*number, branch));
         }
     }
-    let wanted = stackable_parents(svc, project, blocked_by)?;
+    let report = ticket.dependencies() != Some(blocked_by);
+    let wanted = without_cycles(
+        svc,
+        ticket,
+        stackable_parents(svc, project, blocked_by)?,
+        report,
+    )?;
     let (mut a, mut b) = (kept, wanted.clone());
     a.sort();
     b.sort();
@@ -199,24 +206,84 @@ pub(super) fn parents_wanted(
     Ok(Some(wanted))
 }
 
-/// Whether one of `blocked_by` waits for its pull request: its ticket is
-/// open without one, or it has no ticket yet and none that merged or was
-/// cancelled.
-fn pending(svc: &Services, project: &ProjectSettings, blocked_by: &[u64]) -> Result<bool> {
-    let (repo, kind) = (&project.repo, project.provider().kind());
-    for &dependency in blocked_by {
-        let waits = match svc.store.open_ticket(repo, &kind, dependency)? {
-            Some(ticket) => ticket.pr_number.is_none(),
-            None => {
-                !svc.store.was_done(repo, &kind, dependency)?
-                    && !svc.store.was_cancelled(repo, &kind, dependency)?
-            }
+/// `wanted` without the parents that would make a cycle: the ticket itself,
+/// which an issue that names its own number finds, and any parent whose
+/// stack reaches it. On such a parent each branch would lack the other's
+/// new tip after every rebuild, and both would republish without end.
+/// `report` logs what is left out, once per change of the issue's list.
+fn without_cycles(
+    svc: &Services,
+    ticket: &Ticket,
+    wanted: Vec<(u64, String)>,
+    report: bool,
+) -> Result<Vec<(u64, String)>> {
+    let mut kept = Vec::new();
+    for (number, branch) in wanted {
+        if !reaches(svc, &ticket.repo, (number, &branch), ticket.id)? {
+            kept.push((number, branch));
+        } else if report {
+            crate::scheduler::log(&format!(
+                "{}: #{number} is left out of its parents: it is this ticket, or stacked on it",
+                ticket.reference()
+            ));
+        }
+    }
+    Ok(kept)
+}
+
+/// Whether the ticket `id` is the parent `number` on `branch`, or one that
+/// parent's stack sits on, walked through `stacked_on` as `sits_elsewhere`
+/// does.
+fn reaches(svc: &Services, repo: &str, (number, branch): (u64, &str), id: i64) -> Result<bool> {
+    let mut seen = Vec::new();
+    let mut stack = vec![(number, branch.to_owned())];
+    while let Some((number, branch)) = stack.pop() {
+        let Some(below) = svc.store.stack_parent(repo, number, &branch)? else {
+            continue;
         };
-        if waits {
+        if below.id == id {
+            return Ok(true);
+        }
+        if !seen.contains(&below.id) {
+            seen.push(below.id);
+            stack.extend(
+                below
+                    .stacked_on
+                    .iter()
+                    .copied()
+                    .zip(below.parent_branches()),
+            );
+        }
+    }
+    Ok(false)
+}
+
+/// Whether one of `blocked_by` waits for its pull request (`waits_for_pull`).
+fn pending(svc: &Services, project: &ProjectSettings, blocked_by: &[u64]) -> Result<bool> {
+    for &dependency in blocked_by {
+        if waits_for_pull(svc, project, dependency)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether `dependency` waits for its pull request: its ticket, found by its
+/// issue or its pull request as `parent_ticket` does, is open without one,
+/// or it has no ticket yet and none that merged or was cancelled. In a
+/// GitHub project, a number that a ticket had as its pull request names one,
+/// so it never waits for one.
+fn waits_for_pull(svc: &Services, project: &ProjectSettings, dependency: u64) -> Result<bool> {
+    if let Some(ticket) = parent_ticket(svc, project, dependency)? {
+        return Ok(ticket.pr_number.is_none());
+    }
+    let (repo, kind) = (&project.repo, project.provider().kind());
+    if svc.store.was_done(repo, &kind, dependency)?
+        || svc.store.was_cancelled(repo, &kind, dependency)?
+    {
+        return Ok(false);
+    }
+    Ok(kind != Kind::GitHub || !svc.store.had_pull(repo, dependency)?)
 }
 
 /// The numbers in `a` that are not in `b`.

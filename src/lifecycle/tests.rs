@@ -8942,6 +8942,95 @@ async fn a_cancelled_parent_leaves_the_branch() {
     );
 }
 
+/// Issue 3 integrates #1 and #2, and issue 4 integrates #1 and #3. Then #3
+/// is made to depend on itself, and on #4: neither may become its parent,
+/// or each rebuild would leave the other behind, and the two would
+/// republish without end.
+#[tokio::test]
+async fn a_dependency_that_would_make_a_cycle_is_left_out() {
+    let fake = Fake::new("").await;
+    let third = Box::pin(an_integrating_ticket(&fake)).await;
+    let fourth = integrating(&fake, 4, vec![1, 3]).await;
+    assert_eq!(fourth.state, State::AwaitingReview, "{:?}", fourth.reason);
+    assert_eq!(fourth.stacked_on, [1, 3]);
+    for deps in [vec![1, 2, 3], vec![1, 2, 4]] {
+        fake.forge.set_blocked_by(3, deps.clone());
+        let polled = poll(&fake, stored_ticket(&fake, third.id)).await;
+        assert_eq!(
+            polled.state,
+            State::AwaitingReview,
+            "republished on {deps:?}"
+        );
+        assert_eq!(polled.stacked_on, [1, 2]);
+    }
+    let fourth = poll(&fake, stored_ticket(&fake, fourth.id)).await;
+    assert_eq!(fourth.state, State::AwaitingReview);
+}
+
+/// The ticket of `id` as stored.
+fn stored_ticket(fake: &Fake, id: i64) -> Ticket {
+    fake.svc.store.get(id).unwrap().unwrap()
+}
+
+/// The issue names its parents by their pull requests. Once both tickets
+/// are cancelled, the dependencies are not taken for ones still waiting for
+/// a pull request: the parents leave, and the ticket, which has nothing of
+/// its own, blocks.
+#[tokio::test]
+async fn cancelled_parents_named_by_their_pull_requests_leave_the_branch() {
+    let fake = Fake::new("").await;
+    let third = Box::pin(an_integrating_ticket(&fake)).await;
+    let kind = crate::ticket::Kind::GitHub;
+    let parents: Vec<Ticket> = [1, 2]
+        .iter()
+        .map(|&n| {
+            fake.svc
+                .store
+                .open_ticket("me/app", &kind, n)
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    let prs: Vec<u64> = parents.iter().map(|p| p.pr_number.unwrap()).collect();
+    assert!(prs.iter().all(|pr| ![1, 2, 3].contains(pr)), "{prs:?}");
+    fake.forge.set_blocked_by(3, prs);
+    let third = poll(&fake, third).await;
+    assert_eq!(third.state, State::AwaitingReview, "the same parents");
+    for parent in parents {
+        crate::actions::cancel(&fake.svc, parent.id).await.unwrap();
+    }
+    let third = poll(&fake, stored_ticket(&fake, third.id)).await;
+    assert_eq!(third.state, State::Publishing, "{:?}", third.reason);
+    // With nothing of its own, nothing is left to integrate.
+    let third = drive(&fake, third).await;
+    assert!(third.stacked_on.is_empty());
+    assert_eq!(third.state, State::Blocked);
+    let reason = third.reason.unwrap_or_default();
+    assert!(reason.contains("nothing is left to integrate"), "{reason}");
+}
+
+/// A person closes the pull request opened on the base, and the ticket is
+/// retried, then commits a change of its own: its new pull request goes on
+/// its integration branch, and does not say it is not meant to be merged.
+#[tokio::test]
+async fn a_pull_request_after_a_closed_one_on_the_base_goes_on_the_integration_branch() {
+    let fake = Fake::new("").await;
+    let third = Box::pin(an_integrating_ticket(&fake)).await;
+    assert!(third.pr_on_base());
+    crate::actions::cancel(&fake.svc, third.id).await.unwrap();
+    fake.forge.close();
+    let retried = crate::actions::retry(&fake.svc, third.id).await.unwrap();
+    assert_eq!(retried.pr_number, None);
+    let third = drive(&fake, retried).await;
+    assert_eq!(third.state, State::AwaitingReview, "{:?}", third.reason);
+    assert!(own_commits(&fake, &third).await > 0);
+    assert!(!third.pr_on_base());
+    let pr = fake.forge.state().prs.last().unwrap().clone();
+    assert_eq!(Some(pr.base.as_str()), third.base.as_deref());
+    assert_ne!(pr.base, "main");
+    assert!(!pr.body.contains("not meant to be merged"), "{}", pr.body);
+}
+
 #[tokio::test]
 async fn a_fix_commit_survives_a_change_of_the_list() {
     let fake = Fake::new("").await;

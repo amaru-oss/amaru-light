@@ -978,6 +978,18 @@ impl Store {
         })
     }
 
+    /// Whether a ticket of `repo`, finished or not, had pull request `pr`.
+    pub fn had_pull(&self, repo: &str, pr: u64) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 COLLATE NOCASE
+                 AND json_extract(data, '$.pr_number') = ?2)",
+                params![repo, pr],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     /// The latest ticket for the item that is DONE with a pull request, which a
     /// workflow of the project's own can leave open. An unsettled ticket matches
     /// any kind, as in [`Store::open_ticket`].

@@ -270,11 +270,21 @@ fn resolving_threads(round: &ReviewRound) -> Vec<&str> {
 /// same head commit does not undo the addressing round the poll started.
 ///
 /// None for a pull request opened on the project's base by a ticket on an
-/// integration branch (`PrTarget::Base`): the branch is rebuilt from the
-/// base and its parents, so a conflict with the base is a parent's, for its
-/// own ticket to rebase, and a rebase of this branch would not help.
+/// integration branch (`PrTarget::Base`): the feedback would ask for a
+/// rebase onto the integration branch, which does not help. Most often the
+/// conflict is a parent's, for its own ticket to rebase. It can also be the
+/// ticket's own, from a later commit or from the agent's merge of two
+/// parents, when the base moved alone: nothing rebuilds the branch then
+/// until a parent moves, so the conflict is logged.
 fn conflict(ticket: &Ticket, project_base: &str, pr: &PullRequest) -> Option<Feedback> {
     if ticket.pr_on_base() && ticket.on_integration() {
+        if pr.mergeable == Some(false) {
+            crate::scheduler::log(&format!(
+                "{}: PR #{} on {project_base} conflicts with it; its branch is rebuilt when a parent moves",
+                ticket.reference(),
+                pr.number
+            ));
+        }
         return None;
     }
     conflict_with_base(ticket, project_base, pr)
@@ -1535,7 +1545,7 @@ mod tests {
             conflict(&ticket, "main", &pr).is_some(),
             "its own pull request"
         );
-        ticket.open_pr_on_base();
+        ticket.set_pr_target(crate::ticket::PrTarget::Base);
         assert!(conflict(&ticket, "main", &pr).is_none());
     }
 

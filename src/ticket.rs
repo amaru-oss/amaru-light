@@ -1153,9 +1153,15 @@ impl Ticket {
             .is_some_and(|i| i.pr_target == PrTarget::Base)
     }
 
-    /// Keep the pull request on the project's base for good.
-    pub fn open_pr_on_base(&mut self) {
-        self.integrating.get_or_insert_with(Box::default).pr_target = PrTarget::Base;
+    /// Where the pull request about to be opened points, chosen afresh for
+    /// each new one: the choice made for a pull request that a person closed
+    /// does not carry over to the next. Nothing to keep for `Stack` on a
+    /// ticket that holds no integration state.
+    pub fn set_pr_target(&mut self, target: PrTarget) {
+        if target == PrTarget::Stack && self.integrating.is_none() {
+            return;
+        }
+        self.integrating.get_or_insert_with(Box::default).pr_target = target;
     }
 
     /// Stop being stacked: no parents, no integration branch to follow, no
@@ -1628,7 +1634,7 @@ mod tests {
         assert!(ticket.dependencies().is_none());
         let saved = serde_json::to_value(&ticket).unwrap();
         assert!(saved.get("integrating").is_none());
-        ticket.open_pr_on_base();
+        ticket.set_pr_target(PrTarget::Base);
         ticket.follow(&[1, 2, 5]);
         let saved = serde_json::to_value(&ticket).unwrap();
         assert_eq!(saved["integrating"]["pr_target"], "base");

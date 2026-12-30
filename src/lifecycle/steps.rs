@@ -16,7 +16,10 @@ use crate::{
     forge::{NewPullRequest, PullRequest, RefKind, Target, notice},
     lifecycle::risk::RiskAssessment,
     settings::{CheckSettings, GuardInput, Level, SelfReview, span_text},
-    ticket::{Effort, EffortSource, Goal, Kind, Origin, Owed, ReviewEffort, State, Subject, slug},
+    ticket::{
+        Effort, EffortSource, Goal, Kind, Origin, Owed, PrTarget, ReviewEffort, State, Subject,
+        slug,
+    },
 };
 use anyhow::{Context, Result};
 
@@ -653,17 +656,23 @@ impl Job<'_> {
         )))
     }
 
-    /// Before the pull request is first opened: a ticket on an integration
-    /// branch with no commit of its own opens it on the project's base, for
-    /// good, since GitHub refuses one with no commits against the
-    /// integration branch.
+    /// Before a pull request is opened, the first one or one after a person
+    /// closed the last: a ticket on an integration branch with no commit of
+    /// its own opens it on the project's base, for as long as it is open,
+    /// since GitHub refuses one with no commits against the integration
+    /// branch. Any other opens it on the branch it sits on, whatever an
+    /// earlier pull request was opened on.
     async fn choose_pr_target(&mut self) -> Result<()> {
-        if self.ticket.pr_number.is_none()
-            && self.ticket.on_integration()
-            && self.own_commits().await? == 0
-        {
-            self.ticket.open_pr_on_base();
+        if self.ticket.pr_number.is_some() {
+            return Ok(());
         }
+        let on_base = self.ticket.on_integration() && self.own_commits().await? == 0;
+        let target = if on_base {
+            PrTarget::Base
+        } else {
+            PrTarget::Stack
+        };
+        self.ticket.set_pr_target(target);
         Ok(())
     }
 
