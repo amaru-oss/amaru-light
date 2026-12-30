@@ -49,7 +49,9 @@ fn without_github(folder: &Path) {
     let gh = folder.join("bin/gh");
     std::fs::create_dir_all(folder.join("bin")).unwrap();
     if !gh.exists() {
-        std::os::unix::fs::symlink("/bin/false", gh).unwrap();
+        // A script, not a link to `false`: macOS has no `/bin/false`.
+        std::fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
 }
 
