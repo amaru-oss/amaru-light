@@ -1,15 +1,15 @@
 //! What the agents of a ticket must not have, and what a review must not say.
 //!
-//! Every coding turn reads text that anyone can write, so no turn gets the
+//! A ticket's turn reads text that anyone can write, so no such turn gets the
 //! tokens the daemon signs in with (`own_tokens`); the one exception is a turn
 //! that writes tests for another repository, whose prompt drives `gh`, and it
 //! keeps only the GitHub tokens (`GITHUB_TOKENS`), not the web page's own token
-//! or other projects' tracker tokens. On top
-//! of that, nothing a review agent writes goes out while it holds a secret the
-//! daemon knows (the check for secrets in outgoing text still applies to
-//! reviews only). Neither is a sandbox: an agent runs as the daemon's user and
-//! can read what that user can, and the project's checks run with the daemon's
-//! own environment.
+//! or other projects' tracker tokens. Scheduled agent jobs (`cron`) run a
+//! prompt of the operator and keep all of them. On top of that, nothing a review
+//! agent writes goes out while it holds a secret the daemon knows (the check for
+//! secrets in outgoing text still applies to reviews only). Neither is a
+//! sandbox: an agent runs as the daemon's user and can read what that user can,
+//! and the project's checks run with the daemon's own environment.
 
 use super::Services;
 use crate::{

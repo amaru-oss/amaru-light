@@ -233,7 +233,9 @@ fn resolve_agent(svc: &Services, repo: &str) -> Result<CronAgent, Output> {
     }
     within_limit(svc, &resolved)?;
     let agent = Agent::new(resolved.settings.clone());
-    // The servers a ticket's turn would get.
+    // A job keeps the daemon's tokens, unlike a ticket's turn: Amaru makes no
+    // GitHub call for it, so its prompt may use `gh`. A server that names one of
+    // them is therefore not left out here.
     let choice = svc
         .mcp_choice(&resolved, &agent, repo, &[])
         .map_err(|e| fail(format!("{e:#}")))?;

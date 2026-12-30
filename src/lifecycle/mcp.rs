@@ -6,7 +6,8 @@
 //! A turn takes the servers as they are when it starts, so a server added,
 //! changed or disabled on the page counts from the next turn on, also in a
 //! ticket already running. Cron agent jobs get their profile's servers the
-//! same way.
+//! same way, except that no token is withheld from them, so a server that names
+//! one of the daemon's own is not left out.
 
 use super::{Job, Resolved, Services};
 use crate::{
