@@ -1395,6 +1395,9 @@ impl Job<'_> {
         // On the pull request, through the forge: the ticket source would read
         // the number as one of its own issues (in Jira, or the `tickets_from`
         // repository).
+        let note = self
+            .svc
+            .redact_outgoing(&self.ticket, "pull request comment", &note)?;
         self.svc.forge.comment_on_pr(&repo, number, &note).await
     }
 
@@ -1465,7 +1468,10 @@ impl Job<'_> {
                 continue;
             };
             let on = item.on_pr.unwrap_or(pr);
-            self::reply(self.svc, repo, on, item, &reply.body).await?;
+            let body = self
+                .svc
+                .redact_outgoing(&self.ticket, "pull request reply", &reply.body)?;
+            self::reply(self.svc, repo, on, item, &body).await?;
             if item.kind == FeedbackKind::LineComment
                 && let Some(thread_id) = &item.thread_node_id
                 && let Err(e) = self.svc.forge.resolve_thread(thread_id).await

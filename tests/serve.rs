@@ -7216,6 +7216,104 @@ async fn a_review_neither_gets_nor_tells_the_bots_token() {
     check_invariants(&world);
 }
 
+/// A secret the agent writes into its summary is taken out of the pull request
+/// that Amaru opens.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_secret_the_agent_writes_is_kept_out_of_the_pull_request() {
+    let mut world = World::new(&DEFAULT).await;
+    let summary = format!("Done. (debug: {BOT_TOKEN})");
+    world.scenario(&json!({ "turns": [
+        { "when": "implement", "summary": summary, "files": { "feature.txt": "done\n" } }
+    ] }));
+    let n = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    world.start();
+    world.wait_for(n, "AWAITING_REVIEW").await;
+    let pr = &world.hub.pulls("me/app")[0];
+    assert!(
+        !pr.body.contains(BOT_TOKEN),
+        "token in the PR body: {}",
+        pr.body
+    );
+    assert!(pr.body.contains("[redacted secret]"), "{}", pr.body);
+    check_invariants(&world);
+}
+
+/// The places where ticket `id` had a secret taken out of what it posted.
+async fn redacted_in(world: &World, id: &Value) -> Vec<String> {
+    let path = format!("/api/tickets/{id}/events?after=0");
+    let (_, log) = api_json(world, "GET", &path).await;
+    let events = log["events"].as_array().unwrap().iter();
+    let ours = events.filter(|e| e["kind"] == "SECRET_REDACTED");
+    ours.map(|e| {
+        let secrets = e["payload"]["secrets"].as_array().unwrap();
+        assert!(secrets.contains(&json!("GH_TOKEN")), "{e}");
+        e["payload"]["where"].as_str().unwrap().to_owned()
+    })
+    .collect()
+}
+
+/// The note about a review round and the replies in its threads are screened
+/// like the pull request itself, and the ticket records each.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_secret_the_agent_writes_is_kept_out_of_notes_and_replies() {
+    let mut world = World::new(&DEFAULT).await;
+    world.scenario(&json!({ "turns": [
+        { "when": "address_review", "files": { "docs.txt": "docs\n" },
+          "summary": format!("Summary {BOT_TOKEN}"), "reply": format!("Reply {BOT_TOKEN}") }
+    ] }));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    let (_, on_line) = review(&world, pr);
+    world.answered(pr).await;
+    world.wait_for(number, "AWAITING_REVIEW").await;
+
+    let item = world.hub.item("me/app", pr).unwrap();
+    let notes: Vec<&str> = bot_comments(&item).collect();
+    let note = |text: &str| notes.iter().any(|n| n.contains(text));
+    assert!(note("Summary [redacted secret]"), "{notes:#?}");
+    assert!(!note(BOT_TOKEN), "{notes:#?}");
+    let lines = &item.pr.as_ref().unwrap().line_comments;
+    let mut replies = lines
+        .iter()
+        .filter(|c| c.user == "bot" && c.in_reply_to == Some(on_line));
+    assert_eq!(replies.next().unwrap().body, "Reply [redacted secret]");
+    let places = redacted_in(&world, &ticket["id"]).await;
+    for place in ["pull request comment", "pull request reply"] {
+        assert!(places.iter().any(|p| p == place), "{place}: {places:?}");
+    }
+    check_invariants(&world);
+}
+
+/// So is the comment on the issue that says why the agent stopped.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_secret_the_agent_writes_is_kept_out_of_the_issue() {
+    let mut world = World::new(&DEFAULT).await;
+    let blocker = json!({ "kind": "decision", "detail": format!("Which one? {BOT_TOKEN}") });
+    world.scenario(&json!({ "turns": [{ "when": "implement", "result": {
+        "status": "blocked", "summary": "Stuck", "complete": false, "blocker": blocker } }] }));
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    world.start();
+    let ticket = world.wait_for(number, "BLOCKED").await;
+    let asked = |w: &World| {
+        let item = w.hub.item("me/app", number).unwrap();
+        bot_comments(&item).any(|c| c.contains("Which one? [redacted secret]"))
+    };
+    world.until("the issue has the question", asked).await;
+    let item = world.hub.item("me/app", number).unwrap();
+    assert!(!bot_comments(&item).any(|c| c.contains(BOT_TOKEN)));
+    assert_eq!(redacted_in(&world, &ticket["id"]).await, ["comment"]);
+    check_invariants(&world);
+}
+
 /// An implementing agent runs without the daemon's tokens: Amaru pushes the
 /// branch and opens the pull request itself, so an ordinary coding turn does
 /// not need them. Without the fix the implement turn inherits the daemon's

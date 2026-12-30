@@ -788,7 +788,10 @@ impl Job<'_> {
     async fn comment_instead(&self, body: &str, marker: &str) -> Result<()> {
         self.event(POSTING, &json!({ "marker": marker, "comment": true }))?;
         let (repo, number) = (&self.ticket.repo, self.ticket.number);
-        self.svc.forge.comment_on_pr(repo, number, body).await
+        let body = self
+            .svc
+            .redact_outgoing(&self.ticket, "pull request comment", body)?;
+        self.svc.forge.comment_on_pr(repo, number, &body).await
     }
 
     /// The verdict of this round's review when a try the daemon did not hear

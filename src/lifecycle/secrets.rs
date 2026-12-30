@@ -1,15 +1,17 @@
-//! What the agents of a ticket must not have, and what a review must not say.
+//! What the agents of a ticket must not have, and what no agent must say.
 //!
 //! A ticket's turn reads text that anyone can write, so no such turn gets the
 //! tokens the daemon signs in with (`own_tokens`); the one exception is a turn
 //! that writes tests for another repository, whose prompt drives `gh`, and it
 //! keeps only the GitHub tokens (`GITHUB_TOKENS`), not the web page's own token
 //! or other projects' tracker tokens. Scheduled agent jobs (`cron`) run a
-//! prompt of the operator and keep all of them. On top of that, nothing a review
-//! agent writes goes out while it holds a secret the daemon knows (the check for
-//! secrets in outgoing text still applies to reviews only). Neither is a
-//! sandbox: an agent runs as the daemon's user and can read what that user can,
-//! and the project's checks run with the daemon's own environment.
+//! prompt of the operator and keep all of them.
+//!
+//! On top of that, a review that holds a secret the daemon knows is not posted
+//! at all, and in everything else Amaru posts for a ticket such a secret is cut
+//! out (`redact_secrets`). The commits an agent makes are not screened. Neither
+//! is a sandbox: an agent runs as the daemon's user and can read what that user
+//! can, and the project's checks run with the daemon's own environment.
 
 use super::Services;
 use crate::{
@@ -59,10 +61,10 @@ impl Services {
         names
     }
 
-    /// The name of a secret whose value is in `text`: one of the daemon's
-    /// environment or a runtime's own, one stored on the web page, or the web
-    /// page's own token.
-    pub(super) fn secret_in(&self, text: &str) -> Result<Option<String>> {
+    /// The installation's known secrets, each by the variable that holds it:
+    /// one of the daemon's environment or a runtime's own, one stored on the
+    /// web page, or the web page's own token.
+    fn known_secrets(&self) -> Result<Vec<(String, String)>> {
         let mut known: Vec<(String, String)> = self.store.secret_values()?.into_iter().collect();
         for name in self.own_tokens() {
             known.extend(process::env_var(&name).map(|value| (name, value)));
@@ -73,7 +75,44 @@ impl Services {
         let own = own.chain(runtimes.flat_map(|a| a.env.clone()));
         known.extend(own.filter(|(name, _)| names_a_secret(name)));
         known.extend(self.web_token()?.map(|token| (TOKEN_ENV.to_owned(), token)));
-        Ok(holds(text, &known))
+        Ok(known)
+    }
+
+    /// The name of a secret whose value is in `text`, in the clear or base64
+    /// encoded.
+    pub(super) fn secret_in(&self, text: &str) -> Result<Option<String>> {
+        Ok(holds(text, &self.known_secrets()?))
+    }
+
+    /// `text` with every known secret value taken out, in the clear or base64
+    /// encoded, and the names of the secrets removed. Amaru screens the text
+    /// it posts itself — pull request descriptions, comments, review replies —
+    /// so an agent cannot disclose a secret by writing it into one; the guard
+    /// keeps most untrusted text from the agent, and this is the backstop for
+    /// what the agent asks Amaru to post.
+    pub(crate) fn redact_secrets(&self, text: &str) -> Result<(String, Vec<String>)> {
+        let mut forms: Vec<(String, String)> = Vec::new();
+        for (name, value) in self.known_secrets()? {
+            for form in secret_forms(&value) {
+                forms.push((form, name.clone()));
+            }
+        }
+        // Longest first: when one secret's text contains another's, replacing
+        // the shorter first would break up the longer so it no longer matched,
+        // and part of it would go out. The same holds for one secret's padded
+        // base64 and its unpadded prefix.
+        forms.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
+        let mut out = text.to_owned();
+        let mut removed: Vec<String> = Vec::new();
+        for (form, name) in forms {
+            if out.contains(&form) {
+                out = out.replace(&form, REDACTED);
+                if !removed.iter().any(|n| n == &name) {
+                    removed.push(name);
+                }
+            }
+        }
+        Ok((out, removed))
     }
 
     /// The web page's token that the daemon made up itself, if it did.
@@ -92,12 +131,58 @@ fn names_a_secret(name: &str) -> bool {
     SECRET_NAMES.iter().any(|end| name.ends_with(end))
 }
 
-/// The name of the first of the `known` secrets whose value is in `text`.
+/// What is put in place of a secret taken out of outgoing text.
+const REDACTED: &str = "[redacted secret]";
+
+/// The forms of a secret to look for in text: the value itself and its base64
+/// encodings (standard, unpadded and URL-safe), so that a value the agent
+/// base64-encodes is caught too. The standard encoding is also wrapped at 76
+/// and 64 columns, the line widths `base64` and `openssl base64` use by
+/// default, as it is and in the quotes that Amaru puts around an agent's words.
+/// Base64 wrapped at another width is not caught. A short value is skipped, as
+/// it is in too many ordinary texts to match on.
+fn secret_forms(value: &str) -> Vec<String> {
+    use base64::Engine;
+    let value = value.trim();
+    if value.len() < SHORTEST {
+        return Vec::new();
+    }
+    let standard = base64::engine::general_purpose::STANDARD.encode(value);
+    let nopad = base64::engine::general_purpose::STANDARD_NO_PAD.encode(value);
+    let url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value);
+    // A file with several lines, as it is and in the quotes that Amaru makes.
+    let mut forms = vec![value.to_owned(), value.replace('\n', "\n> "), url];
+    // `echo` adds a line break to what it encodes, which takes the place of the
+    // padding: the unpadded text is the part that stays the same.
+    for text in [standard, nopad] {
+        for width in [76, 64] {
+            for end in ["\n", "\n> "] {
+                forms.push(wrapped(&text, width, end));
+            }
+        }
+        forms.push(text);
+    }
+    forms.sort();
+    forms.dedup();
+    forms
+}
+
+/// `text` with `end` after every `width` characters, as `base64` wraps it.
+/// Base64 is ASCII, so bytes and characters are the same here.
+fn wrapped(text: &str, width: usize, end: &str) -> String {
+    text.as_bytes()
+        .chunks(width)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join(end)
+}
+
+/// The name of the first of the `known` secrets whose value is in `text`, in
+/// the clear or base64 encoded.
 fn holds(text: &str, known: &[(String, String)]) -> Option<String> {
-    let found = known.iter().find(|(_, value)| {
-        let value = value.trim();
-        value.len() >= SHORTEST && text.contains(value)
-    });
+    let found = known
+        .iter()
+        .find(|(_, value)| secret_forms(value).iter().any(|form| text.contains(form)));
     found.map(|(name, _)| name.clone())
 }
 
@@ -152,6 +237,87 @@ mod tests {
         assert!(!tests.iter().any(|n| n == "GH_TOKEN"), "{tests:?}");
         assert!(tests.iter().any(|n| n == TOKEN_ENV), "{tests:?}");
         assert!(tests.contains(&jira), "{tests:?}");
+    }
+
+    #[test]
+    fn finds_a_base64_encoded_secret() {
+        use base64::Engine;
+        let known = [("GH_TOKEN".to_owned(), "made-up-token-1".to_owned())];
+        let encoded = base64::engine::general_purpose::STANDARD.encode("made-up-token-1");
+        assert_eq!(
+            holds(&format!("blob: {encoded}"), &known),
+            Some("GH_TOKEN".into())
+        );
+        assert_eq!(holds("blob: bWFkZS11cC10b2tlbg", &known), None);
+    }
+
+    #[tokio::test]
+    async fn redacts_a_secret_in_the_clear_and_base64_encoded() {
+        use base64::Engine;
+        let fake = crate::testing::Fake::new("").await;
+        let secret = "made-up-token";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(secret);
+        let text = format!("here {secret} and base64 {encoded}, but short `none` stays");
+        let (out, removed) = fake.svc.redact_secrets(&text).unwrap();
+        assert!(!out.contains(secret), "{out}");
+        assert!(!out.contains(&encoded), "{out}");
+        assert!(out.contains("[redacted secret]"), "{out}");
+        assert!(out.contains("short `none` stays"), "{out}");
+        assert!(removed.contains(&"GH_TOKEN".to_owned()), "{removed:?}");
+    }
+
+    #[tokio::test]
+    async fn redacts_the_longer_of_two_overlapping_secrets_whole() {
+        let fake = crate::testing::Fake::new("").await;
+        let store = &fake.svc.store;
+        store.set_secret("A_KEY", "abcdefghijkl").unwrap();
+        store.set_secret("B_KEY", "abcdefghijklmnopqrst").unwrap();
+        let (out, removed) = fake.svc.redact_secrets("x abcdefghijklmnopqrst y").unwrap();
+        assert_eq!(out, "x [redacted secret] y");
+        assert_eq!(removed, ["B_KEY"]);
+    }
+
+    #[tokio::test]
+    async fn redacts_base64_whole_with_its_padding_and_line_breaks() {
+        use base64::Engine;
+        let fake = crate::testing::Fake::new("").await;
+        // As long as a fine-grained GitHub token.
+        let secret = "made-up-long-value-".repeat(5)[..93].to_owned() + "x";
+        fake.svc.store.set_secret("LONG_KEY", &secret).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&secret);
+        assert!(encoded.ends_with('=') && encoded.len() > 76, "{encoded}");
+        for text in [
+            encoded.clone(),
+            wrapped(&encoded, 76, "\n"),
+            wrapped(&encoded, 64, "\n"),
+            wrapped(&encoded, 76, "\n> "),
+        ] {
+            let (out, removed) = fake.svc.redact_secrets(&text).unwrap();
+            assert_eq!(out, "[redacted secret]");
+            assert_eq!(removed, ["LONG_KEY"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn redacts_what_echo_encodes_and_a_quoted_key_of_several_lines() {
+        use base64::Engine;
+        let fake = crate::testing::Fake::new("").await;
+        let long = "made-up-long-value-".repeat(9)[..164].to_owned();
+        fake.svc.store.set_secret("LONG_KEY", &long).unwrap();
+        let echoed = base64::engine::general_purpose::STANDARD.encode(format!("{long}\n"));
+        let (out, removed) = fake
+            .svc
+            .redact_secrets(&wrapped(&echoed, 76, "\n"))
+            .unwrap();
+        // Only what encodes the line break is left.
+        assert!(out.len() < "[redacted secret]".len() + 4, "{out}");
+        assert_eq!(removed, ["LONG_KEY"]);
+
+        let lines = "made-up first line\nmade-up second line";
+        fake.svc.store.set_secret("FILE_KEY", lines).unwrap();
+        let quoted = "> made-up first line\n> made-up second line";
+        let (out, _) = fake.svc.redact_secrets(quoted).unwrap();
+        assert_eq!(out, "> [redacted secret]");
     }
 
     #[test]
