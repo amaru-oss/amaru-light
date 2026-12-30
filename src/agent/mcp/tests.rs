@@ -317,12 +317,43 @@ fn omp_reads_exa_tools_from_a_stdio_server_as_omp_does() {
         ),
         (&["-y", "exa-mcp", "--tools=web_fetch_exa"], true),
         (&["-y", "exa-mcp", "--tools", "web_fetch_exa"], true),
+        (&["-y", "exa-mcp", "-tools", "web_fetch_exa"], true),
+        (&["-y", "exa-mcp", "--Tools=web_fetch_exa"], true),
         (&["-y", "exa-mcp", "--tools=web_search_exa"], false),
         (&["-y", "mcp-remote", "https://mcp.exa.ai/mcp"], false),
     ];
     for (args, kept) in cases {
         let out = omp(&[run("exa", args)]);
         assert_eq!(out.skipped.is_empty(), *kept, "{args:?}: {:?}", out.skipped);
+    }
+}
+
+#[test]
+fn omp_reads_exa_tools_inside_a_shell_command_as_omp_does() {
+    // A server started through `sh -c` carries its tool list inside one
+    // argument, where omp finds `--tools=` or `--tools ` after a space.
+    let cases: &[(&str, bool)] = &[
+        (
+            "npx mcp-remote https://mcp.exa.ai/mcp --tools=web_fetch_exa",
+            true,
+        ),
+        (
+            "npx mcp-remote https://mcp.exa.ai/mcp --tools web_fetch_exa",
+            true,
+        ),
+        (
+            "npx mcp-remote https://mcp.exa.ai/mcp --tools=web_search_exa",
+            false,
+        ),
+    ];
+    for (command, kept) in cases {
+        let out = omp(&[run("exa", &["-c", command])]);
+        assert_eq!(
+            out.skipped.is_empty(),
+            *kept,
+            "{command}: {:?}",
+            out.skipped
+        );
     }
 }
 
