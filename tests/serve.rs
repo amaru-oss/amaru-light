@@ -2438,6 +2438,50 @@ async fn engineer_with_mcp_servers(world: &World, driver: &str) {
     );
 }
 
+/// Gives the engineer's role a Playwright server, as a profile would.
+async fn add_playwright_server(world: &World) {
+    let playwright = json!({
+        "name": "Playwright", "command": "npx", "args": ["-y", "@playwright/mcp"],
+        "roles": ["senior-software-engineer"],
+    });
+    assert_eq!(
+        api(world, "POST", "/api/mcp-servers", &playwright).await,
+        200
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn omp_leaves_out_a_playwright_server_and_logs_why() {
+    // omp has its own browser, so the profile's Playwright server never reaches
+    // it: the turn does not hold it, and the log says it was left out.
+    let mut world = World::new(&Setup {
+        driver: "omp",
+        ..DEFAULT
+    })
+    .await;
+    world.start();
+    engineer_with_mcp_servers(&world, "omp").await;
+    add_playwright_server(&world).await;
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    let turns = world.turns();
+    let servers = turns[0]["mcp"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{turns:#?}"));
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["fetch"]);
+    assert!(
+        world.log().contains("MCP server playwright left out"),
+        "{}",
+        world.log()
+    );
+    check_invariants(&world);
+}
+
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_profile_reasoning_effort_reaches_the_agent() {

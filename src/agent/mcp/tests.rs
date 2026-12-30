@@ -240,6 +240,111 @@ fn omp_with_no_servers_restricts_to_a_name_no_server_has() {
     assert_ne!(omp(&[]).args[1], out.args[1]);
 }
 
+/// A stdio server running `args` under `key`.
+fn run(key: &str, args: &[&str]) -> McpLaunch {
+    McpLaunch {
+        key: key.into(),
+        spec: McpServerSpec {
+            name: key.into(),
+            command: "npx".into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            ..McpServerSpec::default()
+        },
+    }
+}
+
+/// An HTTP server at `url` under `key`.
+fn at(key: &str, url: &str) -> McpLaunch {
+    McpLaunch {
+        key: key.into(),
+        spec: McpServerSpec {
+            name: key.into(),
+            transport: McpTransport::Http,
+            url: url.into(),
+            ..McpServerSpec::default()
+        },
+    }
+}
+
+#[test]
+fn omp_drops_every_browser_package_under_any_key() {
+    // omp matches its browser packages in the command or an argument, whatever
+    // the key, so a server running one of them is dropped and must be reported.
+    let out = omp(&[
+        run("web", &["-y", "@browserbasehq/mcp-server-browserbase"]),
+        run("pages", &["-y", "@agent-infra/mcp-server-browser"]),
+        run("scrape", &["pptr-mcp"]),
+        run("use", &["mcp-browser-use"]),
+        run("docs", &["-y", "@example/docs-mcp"]),
+    ]);
+    let keys: Vec<&str> = out.skipped.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["web", "pages", "scrape", "use"]);
+    assert_eq!(out.args, ["--only-mcp", "docs"]);
+}
+
+#[test]
+fn omp_keeps_a_server_that_names_a_browser_only_in_a_path_or_a_url() {
+    // omp checks the browser names as packages, and the two hosts only in an
+    // HTTP server's URL, so a word such as `playwright` in a path is not a browser.
+    let out = omp(&[
+        run(
+            "files",
+            &["-y", "@example/fs-mcp", "/work/playwright-tests"],
+        ),
+        at("docs", "https://docs.example.com/playwright/mcp"),
+        run(
+            "links",
+            &["-y", "@example/docs-mcp", "https://browserbase.com/x"],
+        ),
+    ]);
+    assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+    assert_eq!(out.args, ["--only-mcp", "files,docs,links"]);
+}
+
+#[test]
+fn omp_reads_exa_tools_from_a_stdio_server_as_omp_does() {
+    // The first argument that names a tool list decides: a stdio Exa server
+    // asking for a tool omp's search lacks is kept, one asking for nothing more
+    // is left out.
+    let cases: &[(&[&str], bool)] = &[
+        (
+            &[
+                "-y",
+                "mcp-remote",
+                "https://mcp.exa.ai/mcp?tools=web_fetch_exa",
+            ],
+            true,
+        ),
+        (&["-y", "exa-mcp", "--tools=web_fetch_exa"], true),
+        (&["-y", "exa-mcp", "--tools", "web_fetch_exa"], true),
+        (&["-y", "exa-mcp", "--tools=web_search_exa"], false),
+        (&["-y", "mcp-remote", "https://mcp.exa.ai/mcp"], false),
+    ];
+    for (args, kept) in cases {
+        let out = omp(&[run("exa", args)]);
+        assert_eq!(out.skipped.is_empty(), *kept, "{args:?}: {:?}", out.skipped);
+    }
+}
+
+#[test]
+fn omp_reads_only_the_first_tools_parameter_of_an_exa_url() {
+    // omp reads the first `tools` parameter (`searchParams.get`): with
+    // `web_search_exa` first the server asks for nothing more, so it is left out.
+    let out = omp(&[
+        at(
+            "first",
+            "https://mcp.exa.ai/mcp?tools=web_search_exa&tools=web_fetch_exa",
+        ),
+        at(
+            "second",
+            "https://mcp.exa.ai/mcp?tools=web_fetch_exa&tools=web_search_exa",
+        ),
+    ]);
+    let keys: Vec<&str> = out.skipped.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["first"]);
+    assert_eq!(out.args, ["--only-mcp", "second"]);
+}
+
 #[test]
 fn opencode_gets_its_env_reference_syntax() {
     let out = opencode(&[
