@@ -20,6 +20,7 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::{fmt, sync::Arc, time::Duration};
+use tokio::sync::OnceCell;
 
 mod settings;
 mod wiki;
@@ -143,6 +144,8 @@ pub struct Jira {
     settings: JiraSettings,
     auth: Auth,
     http: Arc<dyn HttpClient>,
+    /// The account the token belongs to, once Jira told.
+    account: OnceCell<Option<String>>,
 }
 
 impl Jira {
@@ -164,6 +167,7 @@ impl Jira {
             settings,
             auth,
             http,
+            account: OnceCell::const_new(),
         }
     }
 
@@ -378,7 +382,11 @@ impl TicketSource for Jira {
         if self.auth == Auth::Anonymous {
             return Ok(None);
         }
-        Ok(user(&self.get(&self.api("myself")).await?))
+        let ask = async || {
+            let me = self.get(&self.api("myself")).await?;
+            anyhow::Ok(user(&me))
+        };
+        self.account.get_or_try_init(ask).await.cloned()
     }
 
     async fn comment(&self, _: &str, number: u64, body: &str) -> Result<()> {

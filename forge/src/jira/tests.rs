@@ -202,8 +202,12 @@ async fn knows_its_own_account_only_with_a_token() {
     assert_eq!(source.signed_in_as("apache/camel").await.unwrap(), None);
     assert!(http.gets.lock().unwrap().is_empty());
     let source = jira(&http, Auth::Bearer("t".into()));
-    let account = source.signed_in_as("apache/camel").await.unwrap();
-    assert_eq!(account.as_deref(), Some("amaru-bot"));
+    // The account of a token stays the same: one request is enough.
+    for _ in 0..2 {
+        let account = source.signed_in_as("apache/camel").await.unwrap();
+        assert_eq!(account.as_deref(), Some("amaru-bot"));
+    }
+    assert_eq!(http.gets.lock().unwrap().len(), 1);
 }
 
 /// The guard would reject a notice that quotes what it stopped.

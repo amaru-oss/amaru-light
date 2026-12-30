@@ -32,9 +32,7 @@ impl Job<'_> {
     /// and in workflow agent steps. A rejected issue stops the
     /// ticket, as on every other path. A comment or referenced issue that
     /// is rejected, or that the guard cannot check, is left out, so that a
-    /// third party cannot stop the work with a comment on GitHub. A Jira
-    /// issue's body carries its comments, so there a rejected comment is
-    /// part of the issue and stops the ticket.
+    /// third party cannot stop the work with a comment.
     pub(super) async fn prepare_agent_input(&mut self) -> Result<()> {
         Box::pin(self.follow_build()).await?;
         let pr = self.context_pr().await?;

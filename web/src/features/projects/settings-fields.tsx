@@ -496,7 +496,7 @@ export function SourceFields({
               <Field
                 id="settings-jira-trusted"
                 label="Trusted Jira users"
-                hint="Their comments reach the agent, next to those of the reporter, the assignee and Amaru. User names on this server, comma separated."
+                hint="Their comments reach the agent, next to those of the reporter, the assignee and Amaru. User names on this server (account ids on Jira Cloud), comma separated."
               >
                 <ListInput
                   id="settings-jira-trusted"
