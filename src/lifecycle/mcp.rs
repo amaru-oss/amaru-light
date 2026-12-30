@@ -176,7 +176,9 @@ fn runtime_takes(mut choice: McpChoice, agent: &Agent) -> Option<McpChoice> {
 fn missing_secret(spec: &McpServerSpec, withheld: &[String]) -> Option<String> {
     let kept = spec.missing(&|n| !withheld.iter().any(|w| w == n));
     if let Some(name) = kept.first() {
-        return Some(format!("a pull request review does not get {name}"));
+        return Some(format!(
+            "the agent does not get the daemon's own {name}: store a token for this server under another name"
+        ));
     }
     let missing = spec.missing(&|n| process::env_var(n).is_some());
     missing
@@ -318,6 +320,9 @@ mod tests {
             ..McpServerSpec::default()
         };
         let why = missing_secret(&spec, &["GH_TOKEN".into()]).unwrap();
-        assert_eq!(why, "a pull request review does not get GH_TOKEN");
+        assert_eq!(
+            why,
+            "the agent does not get the daemon's own GH_TOKEN: store a token for this server under another name"
+        );
     }
 }

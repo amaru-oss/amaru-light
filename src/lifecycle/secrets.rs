@@ -1,9 +1,13 @@
-//! What the agents of a pull request review must not have, and must not say.
+//! What the agents of a ticket must not have, and what a review must not say.
 //!
-//! They read code that anyone can write, so they get none of the tokens the
-//! daemon signs in with, and nothing they wrote goes out while it holds a
-//! secret the daemon knows. Neither is a sandbox: an agent runs as the daemon's
-//! user, and can read what that user can.
+//! Every coding turn reads text that anyone can write, so no turn gets the
+//! tokens the daemon signs in with (`own_tokens`); the one exception is a turn
+//! that writes tests for another repository, whose prompt drives `gh`. On top
+//! of that, nothing a review agent writes goes out while it holds a secret the
+//! daemon knows (the check for secrets in outgoing text still applies to
+//! reviews only). Neither is a sandbox: an agent runs as the daemon's user and
+//! can read what that user can, and the project's checks run with the daemon's
+//! own environment.
 
 use super::Services;
 use crate::{

@@ -7102,6 +7102,55 @@ async fn an_implementing_agent_runs_without_the_daemons_tokens() {
     check_invariants(&world);
 }
 
+/// Open a labelled pull request in `repo` for a tests project to pick up.
+async fn labelled_source_pr(world: &World, repo: &str) -> u64 {
+    world
+        .hub
+        .create_repo(repo, &[("README", "code\n")])
+        .await
+        .unwrap();
+    let pull = Item {
+        title: "Add a feature".into(),
+        user: "me".into(),
+        ..Item::default()
+    };
+    let files = [("feature.txt", "done\n")];
+    let n = world
+        .hub
+        .open_pull(repo, (repo, UPSTREAM_BRANCH), pull, &files)
+        .await
+        .unwrap();
+    world.hub.add_label(repo, n, "amaru").unwrap();
+    n
+}
+
+/// A turn that writes tests for another repository keeps the daemon's tokens:
+/// its prompt drives `gh pr diff` against that repository to read the change
+/// under test, so unlike an ordinary coding turn it needs them. Without the
+/// exception the test-writing turn loses `GH_TOKEN` and cannot read the PR.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_test_writing_agent_keeps_the_daemons_tokens() {
+    let mut world = World::new(&Setup {
+        project: "tickets_from: me/code\n",
+        ..DEFAULT
+    })
+    .await;
+    let seen = world.root().join("seen");
+    let run = format!("echo \"${{GH_TOKEN:-none}}\" > {}", seen.display());
+    world.scenario(&json!({ "turns": [
+        { "when": "tests", "run": [run], "files": { "feature.txt": "done\n" } }
+    ] }));
+    let n = labelled_source_pr(&world, "me/code").await;
+    world.start();
+    world.wait_for(n, "AWAITING_REVIEW").await;
+    assert_eq!(
+        std::fs::read_to_string(seen).unwrap(),
+        format!("{BOT_TOKEN}\n")
+    );
+    check_invariants(&world);
+}
+
 /// The reason of the review of a new pull request, which blocks.
 async fn blocked_review(world: &mut World) -> String {
     let pr = me_opens_a_pull_request(world).await;
