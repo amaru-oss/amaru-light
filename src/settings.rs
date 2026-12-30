@@ -857,8 +857,9 @@ impl SelfReview {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CommentTrust {
-    /// On an issue: the reporter, the assignees, `reviewers` and Amaru. On the
-    /// pull request: `reviewers` only.
+    /// On an issue: the reporter, the assignees, `reviewers` (for Jira, its
+    /// `trusted_users` instead) and Amaru. On the pull request: `reviewers`
+    /// only.
     #[default]
     Trusted,
     /// On an issue: everyone. On the pull request: everyone too, but only as
@@ -1189,7 +1190,7 @@ pub struct ProjectSettings {
     pub delete_merged_branches: bool,
     /// Take this project's tickets from Jira instead of GitHub issues.
     #[serde(default)]
-    pub jira: Option<JiraSettings>,
+    pub jira: Option<Box<JiraSettings>>,
     /// Take this project's tickets from the issues and pull requests of
     /// another GitHub repository, `owner/name`, and do their work here.
     #[serde(default)]

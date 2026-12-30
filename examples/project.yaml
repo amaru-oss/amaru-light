@@ -25,6 +25,7 @@ delete_merged_branches: true  # delete the pushed branch once its pull request m
 #   user: amaru-bot           # sign in with this name, and the token as its password
 #   jql: labels = amaru       # pick up the issues that match this too
 #   comment: true             # comment when work starts, stops or has a pull request
+#   trusted_users: [ann]      # Jira users whose comments reach the agent, next to the reporter, the assignee and Amaru
 
 intake:
   labels: [amaru]          # issues with any of these labels are eligible
@@ -57,7 +58,7 @@ review:
   respond: true            # act on reviews received on the pull request; notes in an approval only become possible follow-ups on the ticket page
   reviewers: [my-user]     # only these logins' feedback on the pull request starts a review round
   # Whose comments the agent reads as context (trusted | anyone); all of them still pass the guard.
-  # With `trusted`, on an issue the reporter, the assignees, the reviewers and Amaru; on the pull request the reviewers.
+  # With `trusted`, on an issue the reporter, the assignees, the reviewers (for Jira, `jira.trusted_users`) and Amaru; on the pull request the reviewers.
   # With `anyone`, on an issue everyone; on the pull request everyone, but only when it carries out guidance.
   # When Amaru reviews somebody's pull request (`pr_review`), it reads all comments on that one either way.
   comments: trusted

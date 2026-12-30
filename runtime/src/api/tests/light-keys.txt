@@ -25,6 +25,7 @@ jira.user                     project: tracker.user
 jira.token_env                project: tracker.credentialRef
 jira.jql                      project: tracker.query
 jira.comment                  project: tracker.comment
+jira.trusted_users            dropped: Runtime has no comment-author trust setting yet
 intake.labels                 project: intake.labels
 intake.assignee               project: intake.assignee
 intake.skip_labels            project: intake.skipLabels

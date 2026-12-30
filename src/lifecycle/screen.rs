@@ -175,12 +175,12 @@ impl Job<'_> {
     /// Check the issue's title and body, as the prompt gives them to the
     /// agent and as `issue`, just fetched, reads in its context files. The
     /// ticket takes the fetched title and body, which the prompt then
-    /// gives, only once they pass: for Jira, whose body carries the
-    /// comments, on every turn; otherwise after a human unblocked the
-    /// ticket the guard stopped, maybe after editing the issue.
+    /// gives, only once they pass: for Jira on every turn
+    /// (`follows_issue_text`); otherwise after a human unblocked the ticket
+    /// the guard stopped, maybe after editing the issue.
     pub(super) async fn screen_issue(&mut self, issue: &Issue) -> Result<()> {
         let refresh =
-            self.ticket.subject().body_has_comments() || !self.ticket.guard_allowed.is_empty();
+            self.ticket.subject().follows_issue_text() || !self.ticket.guard_allowed.is_empty();
         let now = format!("{}\n\n{}", issue.title, issue.body);
         if self.svc.settings.daemon.guard.checks(GuardInput::Issue) {
             let text = format!("{}\n\n{}", self.ticket.title, self.ticket.body);

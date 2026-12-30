@@ -493,6 +493,18 @@ export function SourceFields({
                 disabled={disabled}
                 onChange={(comment) => setJira({ comment })}
               />
+              <Field
+                id="settings-jira-trusted"
+                label="Trusted Jira users"
+                hint="Their comments reach the agent, next to those of the reporter, the assignee and Amaru. User names on this server (account ids on Jira Cloud), comma separated."
+              >
+                <ListInput
+                  id="settings-jira-trusted"
+                  value={jira.trusted_users}
+                  disabled={disabled}
+                  onChange={(trusted_users) => setJira({ trusted_users })}
+                />
+              </Field>
             </>
           )}
         </>
@@ -860,7 +872,7 @@ export function ReviewFields({
             <Field
               id="settings-comments"
               label="Whose comments the agent reads"
-              hint="Trusted: the reporter, assignees, reviewers and Amaru on an issue, only reviewers on the pull request. Anyone: everyone on an issue, and on the pull request when the agent follows guidance. Only reviewers start a review round. When Amaru reviews somebody's pull request, it reads all comments on it. The guard screens them all."
+              hint="Trusted: the reporter, assignees, reviewers (on Jira, its trusted users) and Amaru on an issue, only reviewers on the pull request. Anyone: everyone on an issue, and on the pull request when the agent follows guidance. Only reviewers start a review round. When Amaru reviews somebody's pull request, it reads all comments on it. The guard screens them all."
             >
               <Choice
                 id="settings-comments"

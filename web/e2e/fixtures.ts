@@ -174,6 +174,7 @@ const gadgetsJira = {
   user: 'amaru-bot',
   jql: null,
   comment: true,
+  trusted_users: [],
 }
 /** Its Jira refuses the token sent with `jira.user` as Basic auth. */
 const jiraProject: Project = {

@@ -79,6 +79,18 @@ pub trait IssueProvider: Send + Sync + fmt::Debug {
     /// The account the tracker needs of its own.
     fn account(&self) -> Option<Account<'_>>;
 
+    /// Whether the settings name `user` as somebody whose comments on any
+    /// issue are trusted. The project's `reviewers` are GitHub logins, so
+    /// they only count where the tracker's users are GitHub's too.
+    fn trusts(&self, user: &str, reviewers: &[String]) -> bool {
+        reviewers.iter().any(|r| r.eq_ignore_ascii_case(user))
+    }
+
+    /// The setting [`Self::trusts`] goes by.
+    fn trusted_in(&self) -> &'static str {
+        "review.reviewers"
+    }
+
     /// Send the ticket calls of the project `repo` to this tracker. The
     /// issues of the project's own repository need nothing: they are what
     /// `trackers` reads by default.
@@ -190,6 +202,15 @@ impl IssueProvider for JiraIssues<'_> {
             project: &self.0.project,
             token_env: &self.0.token_env,
         })
+    }
+
+    fn trusts(&self, user: &str, _reviewers: &[String]) -> bool {
+        let mut trusted = self.0.trusted_users.iter();
+        trusted.any(|t| t.eq_ignore_ascii_case(user))
+    }
+
+    fn trusted_in(&self) -> &'static str {
+        "jira.trusted_users"
     }
 
     fn connect(&self, trackers: Trackers, repo: &str, clients: &Clients) -> Trackers {

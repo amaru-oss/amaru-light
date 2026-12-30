@@ -287,9 +287,10 @@ impl Subject {
         })
     }
 
-    /// Whether the ticket's body already holds the issue's comments, as
-    /// Jira's does. For the others, the agent reads them from files.
-    pub fn body_has_comments(&self) -> bool {
+    /// Whether the ticket takes over its issue's title and body on every turn
+    /// that prepares the issue's context, as Jira's do. That also replaces the
+    /// body that an older version of Amaru stored, which held the comments.
+    pub fn follows_issue_text(&self) -> bool {
         self.jira_key().is_some()
     }
 
@@ -1440,7 +1441,7 @@ mod tests {
         assert_eq!(subject.pr_title("Fix it"), "APP-12: Fix it");
         assert_eq!(subject.pr_title("APP-12 Fix it"), "APP-12 Fix it");
         assert!(subject.commit_rule().unwrap().contains("`APP-12: `"));
-        assert!(subject.body_has_comments());
+        assert!(subject.follows_issue_text());
     }
 
     #[test]

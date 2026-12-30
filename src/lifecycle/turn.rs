@@ -966,14 +966,14 @@ impl Job<'_> {
         }
     }
 
-    /// Where the agent reads the issue as it is now. For Jira, the body
-    /// already contains comments; for GitHub, the manifest in
-    /// `{{context_manifest}}` tells the agent what files to read.
+    /// The issue as it is now, for a ticket that follows its text. For the
+    /// others, the manifest in `{{context_manifest}}` tells the agent what
+    /// files to read. Comments are in those files for every tracker.
     fn latest(&self) -> String {
         let t = &self.ticket;
-        if t.subject().body_has_comments() {
+        if t.subject().follows_issue_text() {
             return format!(
-                "The issue as it reads now, with its comments:\n\n{}",
+                "The issue's description as it reads now (the comments for you to read, if any, are in `.amaru/context/`):\n\n{}",
                 t.body
             );
         }

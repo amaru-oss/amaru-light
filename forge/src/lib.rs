@@ -554,6 +554,12 @@ pub trait TicketSource: Send + Sync {
     async fn all_comments(&self, _repo: &str, _number: u64) -> Result<Vec<IssueComment>> {
         Ok(Vec::new())
     }
+    /// The account Amaru comments as, for a tracker it signs in to by itself
+    /// ([`IssueProvider::account`]); `None` when it does not sign in. The
+    /// default is for the trackers that are the forge's.
+    async fn signed_in_as(&self, _repo: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
     /// Comments on the issue made or updated at or after `since`, an RFC
     /// 3339 time, oldest first: the comment at `since` itself is included,
     /// as GitHub's `since` does. Callers filter on `created_at` themselves,
@@ -955,6 +961,10 @@ impl TicketSource for Trackers {
     async fn all_comments(&self, repo: &str, number: u64) -> Result<Vec<IssueComment>> {
         let (source, repo) = self.of(repo);
         source.all_comments(repo, number).await
+    }
+    async fn signed_in_as(&self, repo: &str) -> Result<Option<String>> {
+        let (source, repo) = self.of(repo);
+        source.signed_in_as(repo).await
     }
     async fn comments_since(
         &self,

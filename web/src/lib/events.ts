@@ -255,11 +255,12 @@ export function describe(e: TicketEvent, zone: string): EventView {
       })
     }
     case 'ISSUE_COMMENTS_IGNORED': {
+      const list = str(p.list) || 'review.reviewers'
       const who =
         Array.isArray(p.authors) && p.authors.length ? logins(p.authors) : 'a deleted account'
       return v(
         'quiet',
-        `Left comments from ${who} on ${str(p.on)} out of the agent's context: not the reporter or an assignee of the ticket's issue, or in review.reviewers`,
+        `Left comments from ${who} on ${str(p.on)} out of the agent's context: not the reporter or an assignee of the ticket's issue, or in ${list}`,
         { detail: Array.isArray(p.comments) ? p.comments.map(str).join(', ') : undefined },
       )
     }

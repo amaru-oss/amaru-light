@@ -96,8 +96,8 @@ pub struct NewBot {
     /// The GitHub login of your bot account.
     #[arg(long)]
     pub bot_login: Option<String>,
-    /// A login whose reviews reach the agent (repeatable; default: the
-    /// repository's owner).
+    /// A login whose feedback on a pull request the bot acts on (repeatable;
+    /// default: the repository's owner).
     #[arg(long = "reviewer")]
     pub reviewers: Vec<String>,
     /// The Amaru Light image to build on (default: this version's release,
