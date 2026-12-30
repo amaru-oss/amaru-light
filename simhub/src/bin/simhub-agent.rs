@@ -489,6 +489,18 @@ fn reviewed(turn: &Value, summary: Option<&str>) -> Value {
                          "comments": turn["comments"] } })
 }
 
+/// Every feedback item answered, with the turn's `reply` if it has one.
+fn addressed(turn: &Value, prompt: &str, summary: Option<&str>) -> Value {
+    let body = |id| match turn["reply"].as_str() {
+        Some(reply) => reply.to_owned(),
+        None => format!("Addressed {id}"),
+    };
+    let replies: Vec<Value> = feedback_ids(prompt)
+        .map(|id| json!({ "thread_id": id, "body": body(id) }))
+        .collect();
+    json!({ "status": "done", "summary": summary.unwrap_or("Addressed the feedback"), "complete": true, "replies": replies })
+}
+
 fn default_result(kind: &str, turn: &Value, prompt: &str) -> Value {
     // A turn may set `summary` to tell its rounds apart, since a scenario can
     // run the same kind more than once.
@@ -511,12 +523,7 @@ fn default_result(kind: &str, turn: &Value, prompt: &str) -> Value {
             "summary": summary.unwrap_or("Judged the review effort"),
             "level": turn["level"].as_str().unwrap_or("balanced"),
             "reasons": ["a normal change"] }),
-        "address_review" => {
-            let replies: Vec<Value> = feedback_ids(prompt)
-                .map(|id| json!({ "thread_id": id, "body": format!("Addressed {id}") }))
-                .collect();
-            json!({ "status": "done", "summary": summary.unwrap_or("Addressed the feedback"), "complete": true, "replies": replies })
-        }
+        "address_review" => addressed(turn, prompt, summary),
         _ => {
             let did = format!("Did the {kind} turn");
             json!({ "status": "done", "summary": summary.unwrap_or(&did), "complete": true })

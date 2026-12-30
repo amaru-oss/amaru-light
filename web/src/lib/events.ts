@@ -460,6 +460,14 @@ export function describe(e: TicketEvent, zone: string): EventView {
         'bad',
         `${str(p.name)}'s review holds the value of ${str(p.secret)}, so it was not posted: replace that secret`,
       )
+    case 'SECRET_REDACTED': {
+      const names = Array.isArray(p.secrets) ? p.secrets.map(str) : []
+      const which = names.length > 1 ? 'those secrets' : 'that secret'
+      return v(
+        'bad',
+        `Kept the value of ${names.join(', ')} out of what it posted (${str(p.where)}): replace ${which}`,
+      )
+    }
     case 'REVIEW_VERDICT_REFUSED':
       return v('quiet', 'GitHub did not take the verdict; posted the review as a comment', {
         detail: str(p.error) || undefined,

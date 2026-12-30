@@ -485,6 +485,11 @@ it('tells what each reviewer said and what was posted', () => {
   const held = describe(event('REVIEW_HELD_BACK', { name: 'Architect', secret: 'GH_TOKEN' }))
   expect(held).toMatchObject({ tone: 'bad' })
   expect(held.text).toContain('holds the value of GH_TOKEN')
+  const cut = describe(
+    event('SECRET_REDACTED', { where: 'pull request reply', secrets: ['GH_TOKEN', 'JIRA_TOKEN'] }),
+  )
+  expect(cut).toMatchObject({ tone: 'bad' })
+  expect(cut.text).toContain('GH_TOKEN, JIRA_TOKEN out of what it posted (pull request reply)')
 })
 
 it('shows what a plugin logged and sent', () => {

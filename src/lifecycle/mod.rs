@@ -139,13 +139,46 @@ impl Services {
         }
     }
 
+    /// Take any known secret out of text Amaru is about to post for `ticket`,
+    /// and note on the ticket that it did. `where_` names what is being posted,
+    /// for the log and the event.
+    pub(crate) fn redact_outgoing(
+        &self,
+        ticket: &Ticket,
+        where_: &str,
+        text: &str,
+    ) -> Result<String> {
+        let (out, removed) = self.redact_secrets(text)?;
+        if !removed.is_empty() {
+            crate::scheduler::log(&format!(
+                "{}: held a secret out of a {where_} before posting it: {}",
+                ticket.reference(),
+                removed.join(", ")
+            ));
+            if let Err(e) = self.store.event(
+                ticket.id,
+                "SECRET_REDACTED",
+                &serde_json::json!({ "where": where_, "secrets": removed }),
+            ) {
+                crate::scheduler::log(&format!(
+                    "{}: cannot record the SECRET_REDACTED event: {e:#}",
+                    ticket.reference()
+                ));
+            }
+        }
+        Ok(out)
+    }
+
     /// Comment on what `ticket` works on. A failed build that no issue reports
     /// has no place for it: the ticket's page says the same.
     pub(crate) async fn comment(&self, ticket: &Ticket, body: &str) -> Result<()> {
         let Some(number) = ticket.item() else {
             return Ok(());
         };
-        self.items(ticket).comment(&ticket.repo, number, body).await
+        let body = self.redact_outgoing(ticket, "comment", body)?;
+        self.items(ticket)
+            .comment(&ticket.repo, number, &body)
+            .await
     }
 
     /// The issue `ticket` works on, as it is now. For a failed build that no

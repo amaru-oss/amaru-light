@@ -1447,11 +1447,14 @@ impl Job<'_> {
             .workspace
             .summary(&worktree, &self.base_ref()?)
             .await?;
+        let body = self
+            .svc
+            .redact_outgoing(&self.ticket, "pull request", &self.pr_body(&log))?;
         Ok(NewPullRequest {
             branch: branch.to_owned(),
             base: base.unwrap_or_else(|| self.project.base_branch.clone()),
             title: self.pr_title(),
-            body: self.pr_body(&log),
+            body,
         })
     }
 

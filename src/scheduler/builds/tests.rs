@@ -177,6 +177,40 @@ async fn an_issue_says_why_amaru_cannot_fix_a_build() {
     assert!(!fake.forge.lookup(number).open, "it passes again");
 }
 
+/// What the agent wrote and what the job logged are both in the issue.
+#[tokio::test]
+async fn an_issue_about_a_build_holds_no_secret() {
+    let (fake, scheduler) = watching().await;
+    let secret = "made-up-stored-secret";
+    fake.svc.store.set_secret("BUILD_KEY", secret).unwrap();
+    let blocked = format!(
+        r#"{{"status":"blocked","summary":"Stuck","blocker":{{"kind":"decision","detail":"Agent saw {secret}"}}}}"#
+    );
+    std::fs::write(fake.dir.path().join("agent/block"), blocked).unwrap();
+    fake.forge.state().failed_jobs = vec![FailedJob {
+        name: "clippy".into(),
+        url: "https://github.com/me/app/actions/runs/1/job/2".into(),
+        log: format!("2026-12-27T07:00:00.0000000Z ##[error]job saw {secret}\n"),
+    }];
+    newest(&fake, build(1, 2, BuildResult::Failed));
+    settle(&scheduler).await;
+    let body = fake.forge.lookup(opened(&fake)[0]).body;
+    assert!(!body.contains(secret), "{body}");
+    for said in [
+        "Agent saw [redacted secret]",
+        "job saw [redacted secret]",
+        "<!-- amaru broken build",
+    ] {
+        assert!(body.contains(said), "{said}: {body}");
+    }
+    let events = fake.svc.store.events(tickets(&fake)[0].id, 0).unwrap();
+    let noted = events.iter().find(|e| e.kind == "SECRET_REDACTED").unwrap();
+    assert_eq!(
+        noted.payload,
+        serde_json::json!({ "where": "issue", "secrets": ["BUILD_KEY"] })
+    );
+}
+
 #[tokio::test]
 async fn a_report_with_the_intakes_label_is_fixed_by_a_ticket_of_its_own() {
     let (fake, scheduler) = watching().await;

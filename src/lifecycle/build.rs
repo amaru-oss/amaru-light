@@ -223,6 +223,7 @@ impl Job<'_> {
         let (repo, title) = (&self.ticket.repo, &self.ticket.title);
         let mark = mark(self.ticket.build().map_or(0, |b| b.workflow));
         let text = format!("{}\n{end}\n\n{mark}\n", self.ticket.body);
+        let text = self.svc.redact_outgoing(&self.ticket, "issue", &text)?;
         let issue = (title.as_str(), text.as_str());
         let number = self.svc.forge.open_issue(repo, issue, &mark).await?;
         // Before the ticket names the issue: a restart between the two finds it
