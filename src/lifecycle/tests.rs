@@ -357,7 +357,9 @@ async fn a_new_session_of_a_discussion_gets_the_conversation_so_far() {
         "{fresh}"
     );
     assert!(fresh.contains("**You replied:**"), "{fresh}");
-    assert!(fresh.contains("and the TTLs?"), "{fresh}");
+    // The message to answer now is in the directions only, not also among
+    // the earlier conversation.
+    assert_eq!(fresh.matches("and the TTLs?").count(), 1, "{fresh}");
     // A resumed session has the conversation already.
     assert!(
         !prompts[1].contains("## The conversation so far"),

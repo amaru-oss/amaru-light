@@ -472,6 +472,9 @@ impl Job<'_> {
         let mut said: Vec<(String, String)> = store
             .delivered_guidance(self.ticket.id)?
             .into_iter()
+            // Without the messages this turn's prompt gives as directions:
+            // they are marked as delivered already.
+            .filter(|g| !self.delivered.contains(&g.id))
             .map(|g| (g.at, format!("**The person:** {}", g.text.trim())))
             .collect();
         said.extend(self.replies_so_far()?);
