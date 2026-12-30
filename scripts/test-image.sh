@@ -32,6 +32,12 @@ for tool in "git --version" "gh --version" "curl --version" "patch --version" "r
         || fail "'$tool' does not run in the image"
 done
 
+# Kimi Code has the highest requirement of the agent CLIs.
+"$RUNTIME" run --rm --entrypoint "" "$image" node -e '
+    const [major, minor] = process.versions.node.split(".").map(Number);
+    process.exit(major > 24 || (major === 24 && minor >= 15) ? 0 : 1)' \
+    || fail "Node.js is older than 24.15, which Kimi Code needs"
+
 # Start the daemon on the example settings, with the state on /data. With no
 # token every poll fails, which the daemon must survive.
 "$RUNTIME" run -d --name "$name" --entrypoint /bin/sh "$image" -c '

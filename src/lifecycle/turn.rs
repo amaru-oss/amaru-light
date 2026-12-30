@@ -716,6 +716,12 @@ impl Job<'_> {
     fn judge(&self, result: &TurnResult) -> Result<()> {
         match result.exit {
             Some(Exit::Cancelled) => Err(Cancelled.into()),
+            // Kimi Code names its session only at the end of a turn.
+            Some(Exit::TimedOut) if result.session_id.is_none() => Err(blocked(format!(
+                "the agent did not finish within {}, and could not be resumed: its CLI had not named a session yet{}",
+                self.project.step_timeout,
+                last_notice(result)
+            ))),
             Some(Exit::TimedOut) => Err(blocked(format!(
                 "the agent did not finish within {}, even after being resumed {MAX_TIMEOUT_RESUMES} times{}",
                 self.project.step_timeout,

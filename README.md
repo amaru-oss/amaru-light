@@ -39,7 +39,8 @@ In the container, agents reach their HTTP MCP servers through a bundled
 [Wanaku](https://github.com/wanaku-ai/wanaku) gateway, which records every
 call in an audit log; `AMARU_WANAKU=0` turns it off. While it is on, every
 agent gets every enabled HTTP server, whatever its role links: the links
-narrow a turn's servers only with Wanaku off.
+narrow a turn's servers only with Wanaku off. Kimi Code gets no MCP servers
+from Amaru yet.
 
 ```text
 claim → QUEUED → PREPARING → IMPLEMENTING → CHECKING → SELF_REVIEW → PUBLISHING

@@ -65,9 +65,9 @@ RUN set -eu; \
 
 # Wanaku (https://github.com/wanaku-ai/wanaku), the MCP gateway every agent
 # reaches its MCP servers through. The binary embeds its Admin UI. Its image
-# is built on fedora-minimal:44 and this one on 45: the libraries it links
-# (glibc, OpenSSL, libstdc++) keep their sonames, and scripts/test-image.sh
-# checks that it runs.
+# is built on fedora-minimal:44 and this one on 45: glibc and libstdc++ keep
+# their sonames, OpenSSL 3 is installed below as `openssl3-libs` (45 has
+# OpenSSL 4), and scripts/test-image.sh checks that it runs.
 # Its symbols are stripped here, on an image that has `strip` already.
 FROM quay.io/wanaku/wanaku-server:${WANAKU_VERSION} AS wanaku-release
 
@@ -81,9 +81,11 @@ FROM registry.fedoraproject.org/fedora-minimal:45
 # `ps`, `less`, `tar`, `gzip` and `unzip`.
 # Jira projects are read with `curl`; the minimal image may already have it.
 # Node.js and npm install the agent CLIs from the web page's Agents page:
-# Amaru does not ship the CLIs themselves.
+# Amaru does not ship the CLIs themselves. Kimi Code needs Node.js 24.15 or
+# later, and Fedora's unversioned `nodejs` is still 22.
+# `wanaku-server` links OpenSSL 3 (`openssl3-libs`).
 RUN microdnf install -y --setopt=install_weak_deps=0 ca-certificates gh git-core openssh-clients shadow-utils \
-        bash diffutils libstdc++ nodejs npm \
+        bash diffutils libstdc++ openssl3-libs nodejs24 nodejs24-npm nodejs24-npm-bin \
         patch ripgrep findutils jq which procps-ng less tar gzip unzip \
     && { command -v curl >/dev/null || microdnf install -y --setopt=install_weak_deps=0 curl; } \
     && microdnf clean all \
