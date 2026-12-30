@@ -8,6 +8,7 @@ mod backport;
 mod branch;
 mod build;
 pub(crate) mod context;
+mod escalate;
 mod graph;
 mod guide;
 mod history;
@@ -40,7 +41,7 @@ use crate::{
     process::Cancel,
     prompts::Prompts,
     scheduler::Slots,
-    settings::{ProjectSettings, SelfReview, Settings},
+    settings::{Level, ProjectSettings, SelfReview, Settings},
     ticket::{Goal, State, Ticket},
     workflow::{model::SystemAction, records::Intervention},
     worktree::Workspace,
@@ -328,31 +329,25 @@ impl Services {
         phase: Phase,
     ) -> Result<String> {
         let level = ticket.effort_level(project);
-        let map = match phase {
-            Phase::Plan => &project.effort.agents.plan,
-            Phase::Implement => &project.effort.agents.implement,
-            Phase::Review => &project.effort.agents.review,
-        };
-        let mapped = map.get(&level).cloned();
+        let agents = &project.effort.agents;
         match phase {
-            Phase::Implement => self.implement_agent(project, ticket, mapped),
-            Phase::Review => match mapped {
+            Phase::Implement => self.implement_agent(project, ticket),
+            Phase::Review => match agents.review.get(&level).cloned() {
                 Some(agent) => Ok(agent),
                 None => self.review_agent(project, ticket),
             },
-            Phase::Plan => mapped.map_or_else(|| self.ticket_agent(project, ticket), Ok),
+            Phase::Plan => agents
+                .plan
+                .get(&level)
+                .cloned()
+                .map_or_else(|| self.ticket_agent(project, ticket), Ok),
         }
     }
 
     /// The implement agent: a person's choice for the ticket wins, then a
     /// running session keeps its agent so a profile change does not break
     /// `--resume`; only an escalation (#31) starts a new session.
-    fn implement_agent(
-        &self,
-        project: &ProjectSettings,
-        ticket: &Ticket,
-        mapped: Option<String>,
-    ) -> Result<String> {
+    fn implement_agent(&self, project: &ProjectSettings, ticket: &Ticket) -> Result<String> {
         let chosen = self.store.chosen_agent(&AgentScope::Ticket(ticket.id))?;
         if let Some(agent) = self.defined(chosen)? {
             return Ok(agent);
@@ -363,6 +358,13 @@ impl Services {
                 .defined(owner)?
                 .unwrap_or_else(|| project.agent.clone()));
         }
+        self.level_agent(project, ticket.effort_level(project))
+    }
+
+    /// The agent a fresh implement session gets at `level`:
+    /// `effort.agents.implement[level]`, else the project's default.
+    pub fn level_agent(&self, project: &ProjectSettings, level: Level) -> Result<String> {
+        let mapped = project.effort.agents.implement.get(&level).cloned();
         mapped.map_or_else(|| self.default_agent(project), Ok)
     }
 
@@ -547,6 +549,9 @@ pub struct Job<'a> {
     /// Where the agent's turn runs instead of the ticket's worktree: the
     /// temporary worktree of a merge of the ticket's parents (`turn_in`).
     turn_dir: Option<PathBuf>,
+    /// The guidance the guidance turn under way follows: an escalation gives
+    /// it back to the stronger agent (#31).
+    guiding: Vec<i64>,
 }
 
 /// The role text and resource versions a profile's turn used.
@@ -574,6 +579,7 @@ impl<'a> Job<'a> {
             delivered: Vec::new(),
             context_files: Vec::new(),
             turn_dir: None,
+            guiding: Vec::new(),
         })
     }
 
@@ -618,6 +624,13 @@ impl<'a> Job<'a> {
     /// The agent for `phase` of this ticket.
     fn phase_agent(&self, phase: Phase) -> Result<String> {
         self.svc.phase_agent(self.project, &self.ticket, phase)
+    }
+
+    /// The agent that works on the ticket's branch in its session: the
+    /// implement agent, so that a turn without a session, as right after an
+    /// escalation (#31), runs the level's agent and not the project's default.
+    fn worker(&self) -> Result<String> {
+        self.phase_agent(Phase::Implement)
     }
 
     fn target(&self) -> Target {

@@ -4316,3 +4316,145 @@ async fn a_workflow_driven_ticket_has_its_conflicting_parents_merged_by_the_agen
     let events = fake.svc.store.events(third.id, 0).unwrap();
     assert!(events.iter().any(|e| e.kind == "PARENTS_MERGED"));
 }
+
+// --- Escalation on the workflow path (#31). ---
+
+/// A project whose Default workflow lets a ticket climb from `lite` to
+/// `balanced`, where the stronger agent is the second runtime.
+const ESCALATE: &str = "review:\n  self: on\n  reviewers: [me]\nmax_fix_rounds: 1\neffort:\n  escalate: true\n  default: lite\n  max: balanced\n  agents:\n    implement: {balanced: other}\n    review: {balanced: other}\n";
+
+#[tokio::test]
+async fn the_default_workflow_escalates_out_of_fix_rounds() {
+    let fake = Fake::with_project("test -f fixed.txt", ESCALATE).await;
+    map(&fake, "", DEFAULT_ID);
+    // The lite agent keeps failing the check; the balanced one writes the file.
+    std::fs::write(fake.dir.path().join("agent/weak-cannot-fix"), "").unwrap();
+    let ticket = fake.drive(fake.claim(1).await).await;
+
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let escalated = fake
+        .svc
+        .store
+        .events(ticket.id, 0)
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == "EFFORT_ESCALATED")
+        .count();
+    assert_eq!(escalated, 1, "escalated exactly once");
+    let effort = ticket.effort.as_ref().unwrap();
+    assert_eq!(effort.level, crate::settings::Level::Balanced);
+    assert_eq!(effort.source, crate::ticket::EffortSource::Escalated);
+
+    // The balanced fix ran the second runtime in a fresh session on the branch,
+    // and the second opinion was not reached before the ceiling.
+    let turns = fake.turns();
+    assert!(
+        turns
+            .iter()
+            .any(|t| t.starts_with("other") && !t.contains("--resume")),
+        "a fresh balanced session: {turns:?}"
+    );
+    assert!(ticket.worktree.as_ref().unwrap().join("fixed.txt").exists());
+}
+
+/// A contract-2 block the weaker agent insists on, step after step.
+const INSISTED_STEP_BLOCK: &str = r#"{"contract":2,"outcome":"blocked","summary":"Cannot push","blocker":{"kind":"access","detail":"No push access","tried":["git push"]}}"#;
+
+/// One agent step, with `extra` on its node, under the escalating project.
+async fn insisted_agent_step(extra: &Value) -> (Fake, Ticket) {
+    let fake = Fake::with_project("", ESCALATE).await;
+    let agent_dir = fake.dir.path().join("agent");
+    std::fs::write(agent_dir.join("weak-insists-step"), INSISTED_STEP_BLOCK).unwrap();
+    let graph = json!({"start": "a", "nodes": [agent("a", extra), end("done", "success")],
+                       "edges": [edge("a", "done")]});
+    let ticket = run_flow(&fake, &graph).await;
+    // A step that escalates gives its slot back, and the scheduler starts it
+    // again; one that cannot has ended already.
+    let ticket = fake.drive(ticket).await;
+    (fake, ticket)
+}
+
+/// How many times the ticket escalated.
+fn escalated(fake: &Fake, ticket: &Ticket) -> usize {
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    events
+        .iter()
+        .filter(|e| e.kind == "EFFORT_ESCALATED")
+        .count()
+}
+
+#[tokio::test]
+async fn an_agent_step_that_follows_the_level_escalates_when_challenged_to_exhaustion() {
+    let (fake, ticket) = insisted_agent_step(&json!({})).await;
+    assert_eq!(escalated(&fake, &ticket), 1);
+    let effort = ticket.effort.as_ref().unwrap();
+    assert_eq!(effort.level, crate::settings::Level::Balanced);
+    // The step ran again with the stronger agent, in a fresh session, and passed.
+    let turns = fake.turns();
+    let stronger = turns.iter().find(|t| t.starts_with("other "));
+    assert!(
+        stronger.is_some_and(|t| !t.contains("--resume")),
+        "{turns:?}"
+    );
+    let run = last_run(&fake, &ticket);
+    assert_eq!(run.status, RunStatus::Succeeded, "{:?}", ticket.reason);
+    // Its note told what the refused attempt reported and why it was refused.
+    let first = fake
+        .turns()
+        .into_iter()
+        .zip(fake.prompts())
+        .find(|(args, _)| args.starts_with("other "))
+        .map(|(_, p)| p)
+        .unwrap();
+    assert!(first.contains("Cannot push"), "{first}");
+    assert!(
+        first.contains("Why Amaru did not accept its report"),
+        "{first}"
+    );
+}
+
+#[tokio::test]
+async fn a_later_fresh_step_is_not_told_of_the_handover() {
+    let fake = Fake::with_project("", ESCALATE).await;
+    let agent_dir = fake.dir.path().join("agent");
+    std::fs::write(agent_dir.join("weak-insists-step"), INSISTED_STEP_BLOCK).unwrap();
+    let fresh = json!({"session": "fresh"});
+    let graph = json!({"start": "a",
+        "nodes": [agent("a", &fresh), agent("b", &fresh), end("done", "success")],
+        "edges": [edge("a", "b"), edge("b", "done")]});
+    let ticket = run_flow(&fake, &graph).await;
+    let ticket = fake.drive(ticket).await;
+    assert_eq!(escalated(&fake, &ticket), 1);
+    let prompts = fake.prompts();
+    let heading = "Earlier attempt (handover)";
+    assert_eq!(prompts.iter().filter(|p| p.contains(heading)).count(), 1);
+    let last = prompts.iter().rfind(|p| p.contains("Do b")).unwrap();
+    assert!(!last.contains(heading), "{last}");
+}
+
+#[tokio::test]
+async fn the_agent_a_step_named_is_not_taken_for_a_lower_levels() {
+    // A lite ticket: the work step follows the level (claude), then a step
+    // names `other`, which then owns the session, and the checks never pass.
+    let fake = Fake::with_project("false", ESCALATE).await;
+    let flow = chain(vec![
+        agent("work", &json!({})),
+        agent("polish", &json!({"agent": "other"})),
+        system("run_checks"),
+    ]);
+    let ticket = run_flow(&fake, &flow).await;
+    let ticket = fake.drive(ticket).await;
+    // `other` is no lower level's agent: claude gets no fresh session at lite,
+    // and balanced, whose agent is `other` that just ran, is skipped.
+    assert_eq!(escalated(&fake, &ticket), 0, "{:?}", fake.turns());
+    // The ticket goes on to the second opinion, as at the ceiling.
+    assert!(review_prompts(&fake, "You are a second engineer") >= 1);
+}
+
+#[tokio::test]
+async fn an_agent_step_that_names_its_agent_never_escalates() {
+    let (fake, ticket) = insisted_agent_step(&json!({"agent": "claude"})).await;
+    assert_eq!(escalated(&fake, &ticket), 0);
+    assert!(fake.turns().iter().all(|t| !t.starts_with("other ")));
+    assert_ne!(last_run(&fake, &ticket).status, RunStatus::Succeeded);
+}

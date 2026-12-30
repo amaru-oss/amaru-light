@@ -1412,6 +1412,71 @@ async fn the_effort_map_runs_the_phase_with_its_runtime() {
     check_invariants(&world);
 }
 
+/// Lite runs the project's agent (claude); balanced, the next level up, the
+/// second runtime (codex). One fix round, then the ticket escalates (#31).
+const ESCALATES: Setup = Setup {
+    check: "test -f fixed.txt",
+    project: "max_fix_rounds: 1\neffort:\n  escalate: true\n  default: lite\n  max: balanced\n  agents:\n    implement: {balanced: other}\n",
+    extra_agents: "  other: {driver: codex, command: \"{bin}\"}\n",
+    ..DEFAULT
+};
+
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn escalates_a_ticket_that_lite_cannot_fix() {
+    let mut world = World::new(&ESCALATES).await;
+    // The lite agent's fix does not make the check pass; the balanced one's does.
+    let tried = json!({"status": "done", "summary": "Tried, the check still fails"});
+    world.scenario(&json!({"turns": [
+        {"when": "fix_checks", "run": ["true"], "result": tried},
+        {"when": "fix_checks", "files": {"fixed.txt": "fixed\n"}},
+    ]}));
+    let (number, ticket) = world.issue_to_pull_request().await;
+    let pr = opened_from_the_fork(&world, number, &ticket).await;
+    the_stronger_agent_fixed_it(&world);
+    escalated_once(&world, &ticket).await;
+
+    // A person merges the pull request with both agents' work.
+    world.hub.merge("me/app", pr).await.unwrap();
+    world.wait_for(number, "DONE").await;
+    let upstream = world.hub.repo_path("me/app");
+    assert_eq!(git(&upstream, &["show", "main:fixed.txt"]).await, "fixed");
+    assert_eq!(git(&upstream, &["show", "main:feature.txt"]).await, "done");
+    check_invariants(&world);
+}
+
+/// The lite agent implemented and tried a fix; the balanced one fixed the
+/// check in a session of its own, told what the work is and what the earlier
+/// attempt left. No second opinion was asked for.
+fn the_stronger_agent_fixed_it(world: &World) {
+    let turns = world.turns();
+    assert_eq!(kinds(world), ["implement", "fix_checks", "fix_checks"]);
+    let drivers: Vec<&str> = turns
+        .iter()
+        .map(|t| t["driver"].as_str().unwrap())
+        .collect();
+    assert_eq!(drivers, ["claude", "claude", "codex"], "{turns:#?}");
+    let prompt = turns[2]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Add a feature"), "{prompt}");
+    assert!(prompt.contains("Earlier attempt (handover)"), "{prompt}");
+}
+
+/// The ticket recorded one escalation, from lite to balanced.
+async fn escalated_once(world: &World, ticket: &Value) {
+    let events = format!("/api/tickets/{}/events", ticket["id"]);
+    let (_, page) = call(world, "GET", &events, &Value::Null).await;
+    let escalated: Vec<&Value> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "EFFORT_ESCALATED")
+        .map(|e| &e["payload"])
+        .collect();
+    assert_eq!(escalated.len(), 1, "{escalated:#?}");
+    let climb = (&escalated[0]["from"], &escalated[0]["to"]);
+    assert_eq!(climb, (&json!("lite"), &json!("balanced")));
+}
+
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn plans_a_vague_issue_before_implementing() {

@@ -3,8 +3,11 @@
 //! agent can handle itself (pushing, pull requests, rebases, conflicts,
 //! checks) is challenged in the same session before the ticket stops.
 
-use super::{Job, blocked, turn::Session};
-use crate::contract::{Blocker, Report, Status};
+use super::{Job, blocked, escalate::Struggle, turn::Session};
+use crate::{
+    contract::{Blocker, Report, Status},
+    ticket::State,
+};
 use anyhow::Result;
 use serde_json::json;
 
@@ -138,9 +141,10 @@ fn reason(report: &Report, challenges: u32) -> String {
 }
 
 impl Job<'_> {
-    /// Act on the agent's report: go on when it is done, else the stop it
-    /// asks for.
-    pub(super) async fn accept(&mut self, report: Report) -> Result<()> {
+    /// Act on the agent's report: `None` to go on to the step's normal next
+    /// state, `Some(state)` when a struggling level escalated and the ticket
+    /// resumes there (#31), else the stop it asks for.
+    pub(super) async fn accept(&mut self, report: Report) -> Result<Option<State>> {
         let (report, challenges) = self.settle(report).await?;
         self.conclude(report, challenges).await
     }
@@ -171,8 +175,14 @@ impl Job<'_> {
         Ok((report, challenges))
     }
 
-    /// Record the report; an error when its status stops the ticket.
-    pub(super) async fn conclude(&mut self, report: Report, challenges: u32) -> Result<()> {
+    /// Record the report; `Some(state)` when a struggling level escalated and
+    /// the ticket resumes there (#31), `None` when it is done, an error when
+    /// its status stops the ticket.
+    pub(super) async fn conclude(
+        &mut self,
+        report: Report,
+        challenges: u32,
+    ) -> Result<Option<State>> {
         self.ticket.summary = Some(report.summary.clone());
         self.ticket.complete = report.complete;
         // Only `true` counts here: a turn that fixes a check or answers a
@@ -189,12 +199,61 @@ impl Job<'_> {
         self.verdict(report, challenges).await
     }
 
-    /// An error when the report's status stops the ticket.
-    pub(super) async fn verdict(&self, report: Report, challenges: u32) -> Result<()> {
+    /// An implement turn challenged to exhaustion, whose last report is still
+    /// not one Amaru accepts, is a struggling level: redo it at a stronger one
+    /// before blocking (#31). A report that became valid on the last challenge
+    /// (a proper block, a real question) goes to the person as before. Only
+    /// while implementing or fixing checks, not during a review.
+    async fn escalate_challenged(
+        &mut self,
+        report: &Report,
+        challenges: u32,
+    ) -> Result<Option<State>> {
+        if challenges < MAX_CHALLENGES
+            || !matches!(self.ticket.state, State::Implementing | State::Checking)
+        {
+            return Ok(None);
+        }
+        let Some(objection) = objection(report, self.project.tests_for()) else {
+            return Ok(None);
+        };
+        // Within the fix loop the failure on the ticket is the one `fix_checks`
+        // screened before the turn; while implementing there is none to hand
+        // over.
+        let failure = (self.ticket.state == State::Checking)
+            .then(|| self.ticket.checks.as_ref().and_then(|c| c.failure.clone()))
+            .flatten();
+        let why = Struggle {
+            failure: failure.as_ref(),
+            refused: Some((&report.summary, &objection)),
+            ..Struggle::new("challenged to exhaustion")
+        };
+        Box::pin(self.escalate(why)).await
+    }
+
+    /// `Some(state)` when a struggling level escalated and the ticket resumes
+    /// there (#31), `None` when the report is done, an error when its status
+    /// stops the ticket.
+    pub(super) async fn verdict(
+        &mut self,
+        report: Report,
+        challenges: u32,
+    ) -> Result<Option<State>> {
         match report.status {
-            Status::Done => Ok(()),
-            Status::Blocked => Err(blocked(reason(&report, challenges))),
+            Status::Done => Ok(None),
+            Status::Blocked => {
+                if let Some(next) = Box::pin(self.escalate_challenged(&report, challenges)).await? {
+                    return Ok(Some(next));
+                }
+                Err(blocked(reason(&report, challenges)))
+            }
             Status::NeedsClarification => {
+                // A question that is still no real one after the challenges
+                // ("should I push?") is the level struggling too, as for an
+                // agent step: it is not posted on the issue.
+                if let Some(next) = Box::pin(self.escalate_challenged(&report, challenges)).await? {
+                    return Ok(Some(next));
+                }
                 let question = report.question.clone().unwrap_or(report.summary);
                 let body =
                     format!("Amaru needs clarification before it can continue:\n\n{question}");

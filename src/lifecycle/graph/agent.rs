@@ -11,6 +11,7 @@ use crate::{
     contract::{StepOutcome, StepReport},
     lifecycle::{
         Brief, Job,
+        escalate::Struggle,
         settle::{MAX_CHALLENGES, objection},
         turn::{LEFT_OUT, Session, as_refs},
     },
@@ -251,6 +252,13 @@ const fn session(mode: SessionMode) -> Session {
     }
 }
 
+/// Whether a step's agent follows the ticket's effort level: an agent step with
+/// no explicit `agent`. A step that names its agent is the author's choice, and
+/// never escalates onto another one (#31).
+fn follows_level(node: &Node) -> bool {
+    matches!(&node.kind, NodeKind::Agent(a) if a.agent.is_empty())
+}
+
 impl Job<'_> {
     pub(super) async fn agent_step(&mut self, t: &Task<'_>, spec: &AgentStep) -> Result<Exec> {
         self.timeout = spec
@@ -259,13 +267,26 @@ impl Job<'_> {
         let agent = self.step_agent(t.node)?.context("the step has no agent")?;
         let mode = session(spec.session);
         Box::pin(self.prepare_agent_input()).await?;
-        let prompt = self.step_prompt(t, spec)?;
+        let prompt = self.step_prompt(t, spec).await?;
         let prompt = self.with_guidance(prompt)?;
         let report = self.step_turn(&agent, &prompt, mode).await?;
         let (report, invalid) = Box::pin(self.challenge((t, spec), &agent, report)).await?;
         self.commit_leftovers("Complete the agent's changes")
             .await?;
         if let Some(why) = invalid {
+            // A step whose agent follows the level, challenged to exhaustion, is
+            // a struggling level: redo it at a stronger one, retrying this step
+            // with the new agent in a fresh session (#31). A step with an
+            // explicit agent keeps it, and fails as before.
+            // The refused report is not on the ticket: `record_report` keeps
+            // only an accepted one.
+            let struggle = Struggle {
+                refused: Some((&report.summary, &why)),
+                ..Struggle::new("challenged to exhaustion")
+            };
+            if follows_level(t.node) && Box::pin(self.escalate(struggle)).await?.is_some() {
+                return Ok(Exec::Yield);
+            }
             let error = format!("the agent's result was not valid: {why}");
             return Ok(Exec::Ended(Box::new(Outcome::failed(error))));
         }
@@ -352,13 +373,22 @@ impl Job<'_> {
         self.svc.comment(&self.ticket, &body).await
     }
 
-    fn step_prompt(&self, t: &Task<'_>, spec: &AgentStep) -> Result<String> {
+    async fn step_prompt(&self, t: &Task<'_>, spec: &AgentStep) -> Result<String> {
         let mut vars = self.issue_vars();
         vars.push(("workflow".into(), t.run.workflow_name.clone()));
         vars.push(("step".into(), t.node.name.clone()));
         vars.extend(contract_vars(&spec.contract));
         vars.push(("before".into(), self.before(t)?));
-        vars.push(("handover".into(), self.handed_over(t)?));
+        // Both the step-to-step handover context and, after an escalation, the
+        // note the stronger agent reads (#31).
+        vars.push((
+            "handover".into(),
+            format!(
+                "{}{}",
+                self.handed_over(t)?,
+                self.escalation_handover().await?
+            ),
+        ));
         vars.push(("answers".into(), self.answers(t)?));
         vars.push(("plan".into(), self.plan_section()));
         // Last, so a prior output that happens to contain a `{{...}}` of its

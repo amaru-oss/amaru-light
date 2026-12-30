@@ -3,6 +3,7 @@
 
 use super::{Job, Phase, turn::Session, turn::as_refs};
 use crate::{
+    contract::Report,
     db::Guidance,
     forge::{Feedback, FeedbackKind},
     settings::GuardInput,
@@ -85,7 +86,10 @@ impl Job<'_> {
         if !self.wants_guidance_turn()? {
             return Ok(false);
         }
-        Box::pin(self.follow_guidance(notes)).await?;
+        // An agent that cannot follow the guidance may move the ticket up an
+        // effort level (#31): the stronger agent then gets the same guidance,
+        // in a fresh session. The level only climbs, so this ends.
+        while Box::pin(self.follow_guidance(notes)).await? {}
         Ok(true)
     }
 
@@ -179,13 +183,12 @@ impl Job<'_> {
 
     /// Resume the agent's session with the operator's guidance, then verify
     /// the result as after any other change: the checks run again.
-    async fn follow_guidance(&mut self, notes: &str) -> Result<()> {
+    /// True when the agent could not follow it and the ticket escalated (#31):
+    /// the guidance waits for the stronger agent again.
+    async fn follow_guidance(&mut self, notes: &str) -> Result<bool> {
         let guidance = self.pending_guidance()?;
         Box::pin(self.prepare_guidance_context()).await?;
-        let mut vars = self.issue_vars();
-        vars.push(("guidance".into(), directions(&guidance)));
-        vars.push(("situation".into(), self.situation(&guidance)));
-        let prompt = self.svc.prompts.render("guide", &as_refs(&vars)) + notes;
+        let prompt = Box::pin(self.guidance_prompt(&guidance, notes)).await?;
         self.log("giving the agent the operator's guidance");
         // Saved before the guidance counts as delivered: a restart in the
         // middle of the turn must not take the branch as checked.
@@ -196,6 +199,28 @@ impl Job<'_> {
         self.ticket.fix_rounds = 0;
         let agent = self.phase_agent(Phase::Implement)?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
+        // An escalation of this turn gives this guidance back, with the new
+        // level, for the stronger agent.
+        self.guiding = guidance.iter().map(|g| g.id).collect();
+        let escalated = Box::pin(self.after_guidance(report)).await;
+        self.guiding.clear();
+        escalated
+    }
+
+    /// The prompt of a guidance turn. A turn that starts a session, as the
+    /// first of an escalation's fresh session (#31), also gets the issue, the
+    /// branch so far and the handover note, if there is one.
+    async fn guidance_prompt(&mut self, guidance: &[Guidance], notes: &str) -> Result<String> {
+        let mut vars = self.issue_vars();
+        vars.push(("guidance".into(), directions(guidance)));
+        vars.push(("situation".into(), self.situation(guidance)));
+        let prompt = self.svc.prompts.render("guide", &as_refs(&vars)) + notes;
+        self.fresh_prompt(prompt).await
+    }
+
+    /// Settle and record the report of a guidance turn, and keep what it did;
+    /// true when the agent could not follow it and the ticket escalated.
+    async fn after_guidance(&mut self, report: Report) -> Result<bool> {
         self.forget_check_failure();
         let (report, challenges) = self.settle(report).await?;
         if let Some(round) = self.ticket.review.as_mut() {
@@ -204,9 +229,15 @@ impl Job<'_> {
             }
             round.assumptions.extend(report.assumptions.iter().cloned());
         }
-        self.conclude(report, challenges).await?;
+        let escalated = self.conclude(report, challenges).await?.is_some();
         self.commit_leftovers("Follow the operator's guidance")
             .await?;
-        self.require_commits().await
+        if escalated {
+            // The report is no finished work: the stronger agent follows the
+            // guidance next.
+            return Ok(true);
+        }
+        self.require_commits().await?;
+        Ok(false)
     }
 }

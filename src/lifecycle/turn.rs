@@ -8,6 +8,7 @@ use crate::{
     login,
     process::Exit,
     process::tail,
+    settings::GuardInput,
     ticket::Goal,
 };
 use anyhow::Result;
@@ -406,19 +407,65 @@ impl Job<'_> {
         }
     }
 
+    /// `prompt` for a turn in the ticket's session, as it is when there is
+    /// one. A turn that starts a session, as after an escalation (#31), also
+    /// gets the issue and the branch so far, and the escalation's handover
+    /// note. Appended, so that an installation's own template carries it too.
+    pub(super) async fn fresh_prompt(&mut self, prompt: String) -> Result<String> {
+        if self.ticket.session_id.is_some() {
+            return Ok(prompt);
+        }
+        let handover = self.escalation_handover().await?;
+        self.context_pack(&(prompt + &handover)).await
+    }
+
     /// The prompt that rebuilds context when a session cannot be resumed.
-    async fn context_pack(&self, prompt: &str) -> Result<String> {
+    /// The commit subjects and file names may be someone else's (an adopted
+    /// branch, a contributor's commits taken in), so they are shown only when
+    /// the prompt guard passes them.
+    pub(super) async fn context_pack(&mut self, prompt: &str) -> Result<String> {
+        Box::pin(self.screen_subject()).await?;
         let (log, stat) = self
             .svc
             .workspace
             .summary(&self.worktree()?, &self.base_ref()?)
             .await?;
+        let both = format!("{log}\n{stat}");
+        let shown = both.trim().is_empty()
+            || Box::pin(self.passes_optional(
+                GuardInput::Review,
+                "the commit subjects and changed files of the branch",
+                &both,
+            ))
+            .await?;
+        let (log, stat) = if shown {
+            (log, stat)
+        } else {
+            let withheld = "(withheld by the prompt guard)".to_owned();
+            (withheld.clone(), withheld)
+        };
         let mut vars = self.issue_vars();
         vars.extend([("log".to_owned(), log), ("stat".to_owned(), stat)]);
         Ok(format!(
             "{}{prompt}",
             self.svc.prompts.text("context", &as_refs(&vars))
         ))
+    }
+
+    /// Screen the title and body the context pack shows, as `prepare_input`
+    /// does: not every turn that starts a session ran it first, such as the
+    /// first fix turn of an adopted pull request. A pull request's text, also
+    /// a backport's, is review text; an issue's is issue text. Text it passed
+    /// already is remembered and costs no second guard run.
+    async fn screen_subject(&mut self) -> Result<()> {
+        let input = if self.ticket.on_pull() {
+            GuardInput::Review
+        } else {
+            GuardInput::Issue
+        };
+        let text = format!("{}\n\n{}", self.ticket.title, self.ticket.body);
+        self.screen_or_block(input, "what the ticket works on", &text)
+            .await
     }
 
     /// After a failed turn, ask the CLI whether it is still signed in. A
@@ -841,11 +888,12 @@ impl Job<'_> {
         read: fn(&std::path::Path) -> Result<T>,
     ) -> Result<T> {
         let ran = self.turn_and_read(agent, prompt, mode, read).await;
-        if let Err(e) = &ran {
-            match e.downcast_ref::<UsageLimited>() {
+        match &ran {
+            Ok(_) => self.drop_handover(prompt).await?,
+            Err(e) => match e.downcast_ref::<UsageLimited>() {
                 Some(limited) => self.keep_after_limit(agent, mode, limited)?,
                 None => self.take_back_guidance()?,
-            }
+            },
         }
         self.delivered.clear();
         ran

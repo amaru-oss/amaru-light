@@ -87,10 +87,17 @@ if [ -f "$dir/limit" ] && [ -z "${CLAUDE_CONFIG_DIR:-}" ] && [ "$(date +%s)" -lt
   if [ ! -f "$dir/limit-untold" ]; then echo "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":$(cat "$dir/limit")}}"; fi
   echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"You've hit your limit\",\"session_id\":\"$s\"}"; exit 1
 fi
+# The first turn of the second runtime fails before it does anything: once.
+if [ -f "$dir/fail-other" ] && [ "${FAKE_AGENT:-claude}" = other ]; then
+  rm "$dir/fail-other"; echo '{"type":"result","is_error":true,"result":"API overloaded"}'; exit 2
+fi
 if [ -f "$dir/fail" ]; then
   echo '{"type":"result","is_error":true,"result":"API overloaded","session_id":"sess-1"}'; exit 2
 fi
 c() { git -c user.name=agent -c user.email=agent@example.com "$@"; }
+# Whether the sentinel file `$1` is there for a runtime other than `other`: the
+# weaker agent of an effort climb (#31) insists where the stronger one does not.
+weak() { [ -f "$dir/$1" ] && [ "${FAKE_AGENT:-claude}" != other ]; }
 # Which diff trigger (if any) a review test asked the implement turn to make.
 which_diff() { for k in docs migrate spread; do [ -f "$dir/diff-$k" ] && { echo "$k"; return; }; done; }
 # Make the change for a diff trigger and echo the JSON list of its files (#30).
@@ -142,10 +149,14 @@ case "$prompt" in
       echo "{\"contract\":2,\"outcome\":\"completed\",\"summary\":\"Made the change\",\"files\":$files}" > .amaru/result.json
     else echo step >> feature.txt; c add feature.txt; c commit -qm step
       next=$(ls "$dir"/step-* 2>/dev/null | sort | head -n 1)
-      if [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
+      if weak weak-insists-step; then cp "$dir/weak-insists-step" .amaru/result.json
+      elif [ -n "$next" ]; then cp "$next" .amaru/result.json; rm "$next"
       else echo '{"contract":2,"outcome":"completed","summary":"Did the step"}' > .amaru/result.json; fi
     fi ;;
-  *"did not accept your report"*) if [ -f "$dir/insist" ]; then cp "$dir/block" .amaru/result.json
+  *"did not accept your report"*) answer=$(ls "$dir"/challenge-* 2>/dev/null | sort | head -n 1)
+    if [ -n "$answer" ]; then cp "$answer" .amaru/result.json; rm "$answer"
+    elif weak weak-insists; then cp "$dir/weak-insists" .amaru/result.json
+    elif [ -f "$dir/insist" ]; then cp "$dir/block" .amaru/result.json
     else echo '{"status":"done","summary":"Continued"}' > .amaru/result.json; fi ;;
   *"cannot push the branch"*) if [ ! -f "$dir/stubborn" ]; then c rebase --abort 2>/dev/null; c merge --abort 2>/dev/null
       if ! c rebase -q upstream/main >/dev/null 2>&1; then echo both > feature.txt; c add feature.txt; GIT_EDITOR=true c rebase --continue >/dev/null; fi
@@ -156,7 +167,8 @@ case "$prompt" in
   *"You are a second engineer"*) echo "${FAKE_AGENT:-claude}" > second.txt; c add second.txt; c commit -qm second
     echo '{"status":"done","summary":"Looked again"}' > .amaru/result.json ;;
   *"stepped in on your work"*) touch guided.txt; c add guided.txt; c commit -qm guided
-    if [ -f "$dir/guided-result" ]; then cp "$dir/guided-result" .amaru/result.json; rm "$dir/guided-result"
+    if weak weak-insists; then cp "$dir/weak-insists" .amaru/result.json
+    elif [ -f "$dir/guided-result" ]; then cp "$dir/guided-result" .amaru/result.json; rm "$dir/guided-result"
     else echo '{"status":"done","summary":"Followed the guidance"}' > .amaru/result.json; fi ;;
   *"You are analyzing issue"*) if [ ! -f "$dir/no-analysis" ]; then printf 'Root cause: the parser.\n' > .amaru/analysis.md; fi
     echo '{"status":"done","summary":"Analyzed"}' > .amaru/result.json ;;
@@ -171,6 +183,7 @@ case "$prompt" in
       if [ ! -f "$dir/no-commit" ]; then echo done >> feature.txt; c add feature.txt; c commit -qm feature; fi
       if [ -f "$dir/mute" ]; then rm "$dir/mute"
       elif [ -f "$dir/report-blocked" ]; then echo '{"status":"blocked","summary":"Needs a product decision","blocker":{"kind":"decision","detail":"Choose the API"}}' > .amaru/result.json
+      elif weak weak-insists; then cp "$dir/weak-insists" .amaru/result.json
       elif [ -f "$dir/block" ]; then cp "$dir/block" .amaru/result.json
       else echo '{"status":"done","summary":"Added the feature","complete":true,"assumptions":["Kept the old name"]}' > .amaru/result.json; fi
     fi ;;
@@ -182,9 +195,12 @@ case "$prompt" in
     fi
     touch second.txt; c add second.txt; c commit -qm address
     echo '{"status":"done","summary":"Addressed"}' > .amaru/result.json ;;
-  *"project check"*) touch fixed.txt; c add fixed.txt; c commit -qm fix
-    if [ -f "$dir/fix-result" ]; then cp "$dir/fix-result" .amaru/result.json; rm "$dir/fix-result"
-    else echo '{"status":"done","summary":"Fixed"}' > .amaru/result.json; fi ;;
+  *"project check"*) if [ -f "$dir/weak-cannot-fix" ] && [ "${FAKE_AGENT:-claude}" != other ]; then
+      echo '{"status":"done","summary":"Tried but could not fix the check"}' > .amaru/result.json
+    else touch fixed.txt; c add fixed.txt; c commit -qm fix
+      if [ -f "$dir/fix-result" ]; then cp "$dir/fix-result" .amaru/result.json; rm "$dir/fix-result"
+      else echo '{"status":"done","summary":"Fixed"}' > .amaru/result.json; fi
+    fi ;;
   *"pushed new commits to the branch"*) c rebase --abort 2>/dev/null; c cherry-pick --abort 2>/dev/null
     if [ ! -f "$dir/drop-contributor" ]; then
       cmd=$(printf '%s' "$prompt" | sed -n 's/.*run `git \([^`]*\)`.*/\1/p' | head -n1)
@@ -662,6 +678,20 @@ impl FakeForge {
             requested_reviewers: pull.requested_reviewers,
         })
     }
+    /// A pull request someone opened (`push_pull`), with the title its author
+    /// wrote, as GitHub resolves it.
+    fn their_ref(&self, number: u64) -> Option<ResolvedRef> {
+        let state = self.state();
+        let p = state.pulls.iter().find(|p| p.number == number)?;
+        Some(ResolvedRef {
+            kind: RefKind::PullRequest,
+            title: p.title.clone(),
+            author: p.author.clone(),
+            open: p.open,
+            ..Default::default()
+        })
+    }
+
     fn resolve_ref(&self, number: u64) -> ResolvedRef {
         let state = self.state();
         let pr_index = number
@@ -808,7 +838,9 @@ impl TicketSource for FakeForge {
         Ok(on.map(|(_, c)| c.clone()).collect())
     }
     async fn resolve(&self, _: &str, number: u64) -> Result<ResolvedRef> {
-        Ok(self.resolve_ref(number))
+        Ok(self
+            .their_ref(number)
+            .unwrap_or_else(|| self.resolve_ref(number)))
     }
 }
 
@@ -1731,8 +1763,11 @@ impl Fake {
         git(&work, &["fetch", "-q", "origin"]).await;
         let track = format!("origin/{branch}");
         git(&work, &["checkout", "-q", "-B", branch, &track]).await;
+        if let Some(dir) = work.join(file).parent() {
+            std::fs::create_dir_all(dir).unwrap();
+        }
         std::fs::write(work.join(file), content).unwrap();
-        git(&work, &["add", file]).await;
+        git(&work, &["add", "-f", file]).await;
         let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
         git(
             &work,

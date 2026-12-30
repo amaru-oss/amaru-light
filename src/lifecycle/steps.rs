@@ -2,7 +2,7 @@
 
 use super::{
     Blocked, Brief, Cancelled, Job, Phase, StepEnd, WORKING_LABEL, blocked, ended_pull,
-    plan::LEVELS, risk, try_label, turn::Session, turn::as_refs,
+    escalate::Struggle, plan::LEVELS, risk, try_label, turn::Session, turn::as_refs,
 };
 use crate::workflow::{
     builtin,
@@ -561,11 +561,10 @@ impl Job<'_> {
         Ok(worktree)
     }
 
-    /// Have the agent work on the issue, in its session when it already began.
-    pub(super) async fn implement(&mut self, brief: &Brief) -> Result<()> {
-        let resumed =
-            !brief.first && self.ticket.session_id.is_some() && self.ticket.summary.is_some();
-        Box::pin(self.prepare_agent_input()).await?;
+    /// The implement, continue or test prompt, with the plan and, after an
+    /// escalation, the note the stronger agent reads (#31); the workflow's
+    /// step-to-step notes ride in `brief.notes`.
+    async fn implement_prompt(&mut self, brief: &Brief, resumed: bool) -> Result<String> {
         let mut vars = self.issue_vars();
         let name = match (resumed, self.tested_repo().is_some()) {
             (true, _) => "continue",
@@ -577,15 +576,34 @@ impl Job<'_> {
             self.ticket.summary.clone().unwrap_or_default(),
         ));
         vars.push(("plan".into(), self.plan_section()));
-        let prompt = self.svc.prompts.render(name, &as_refs(&vars)) + &brief.notes;
-        let prompt = self.with_guidance(prompt)?;
+        let prompt = self.svc.prompts.render(name, &as_refs(&vars));
+        // Appended, not a placeholder, so that an installation's own template
+        // still carries the escalation's note (#31).
+        let prompt = prompt + &self.escalation_handover().await? + &brief.notes;
+        self.with_guidance(prompt)
+    }
+
+    /// Have the agent work on the issue, in its session when it already began.
+    /// `true` when a struggling level was escalated (#31): the caller redoes the
+    /// implementation step with the stronger agent in a fresh session.
+    pub(super) async fn implement(&mut self, brief: &Brief) -> Result<bool> {
+        let resumed =
+            !brief.first && self.ticket.session_id.is_some() && self.ticket.summary.is_some();
+        Box::pin(self.prepare_agent_input()).await?;
+        let prompt = self.implement_prompt(brief, resumed).await?;
         self.assess_default_effort()?;
         let agent = self.phase_agent(Phase::Implement)?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
-        self.accept(report).await?;
+        // `accept` escalates a struggling level challenged to exhaustion; the
+        // step then redoes the implementation with the stronger agent.
+        let escalated = self.accept(report).await?.is_some();
         self.commit_leftovers("Complete the agent's changes")
             .await?;
-        self.require_commits().await
+        if escalated {
+            return Ok(true);
+        }
+        self.require_commits().await?;
+        Ok(false)
     }
 
     /// Stop the ticket when its branch has nothing on top of the base, with
@@ -825,22 +843,50 @@ impl Job<'_> {
     /// Resume the session to fix a failing check, whose fix round is
     /// counted already.
     async fn fix_checks(&mut self, failure: &checks::Failure) -> Result<StepEnd> {
-        if self.out_of_fix_rounds() {
-            return Box::pin(self.second_opinion(failure)).await;
-        }
+        // Screened first: the escalation's handover note and the second
+        // opinion's prompt carry this output too.
         let what = format!("the output of `{}`", failure.name);
         Box::pin(self.screen_or_block(GuardInput::Checks, &what, &failure.output)).await?;
+        if self.out_of_fix_rounds() {
+            // Redo the implementation at a stronger level first; the second
+            // opinion stays as the last resort at the ceiling (#31). Escalation
+            // resumes the fix loop (State::Checking) with the stronger agent.
+            if Box::pin(self.escalate(Struggle {
+                failure: Some(failure),
+                ..Struggle::new("the fix rounds ran out")
+            }))
+            .await?
+            .is_some()
+            {
+                return Ok(StepEnd::NeedsFix);
+            }
+            return Box::pin(self.second_opinion(failure)).await;
+        }
+        let prompt = self.fix_prompt(failure).await?;
+        let agent = self.phase_agent(Phase::Implement)?;
+        let report = self.turn(&agent, &prompt, Session::Ticket).await?;
+        // Accepted before the failure is forgotten: an escalation there hands
+        // the failing check over to the stronger agent.
+        let accepted = self.accept(report).await;
+        self.forget_check_failure();
+        let escalated = accepted?.is_some();
+        self.commit_leftovers("Fix the project checks").await?;
+        Ok(if escalated {
+            StepEnd::NeedsFix
+        } else {
+            StepEnd::Changed
+        })
+    }
+
+    /// The prompt that asks to fix `failure`. A fresh session, as after an
+    /// escalation, also gets the issue and the branch so far, and the handover.
+    async fn fix_prompt(&mut self, failure: &checks::Failure) -> Result<String> {
         let vars = [
             ("check", failure.command.as_str()),
             ("output", failure.output.as_str()),
         ];
         let prompt = self.svc.prompts.render("fix_checks", &vars);
-        let agent = self.phase_agent(Phase::Implement)?;
-        let report = self.turn(&agent, &prompt, Session::Ticket).await?;
-        self.forget_check_failure();
-        self.accept(report).await?;
-        self.commit_leftovers("Fix the project checks").await?;
-        Ok(StepEnd::Changed)
+        self.fresh_prompt(prompt).await
     }
 
     /// An independent reviewer session looks at the change before it is
@@ -887,6 +933,7 @@ impl Job<'_> {
             .svc
             .prompts
             .render("address_self_review", &[("findings", &review.summary)]);
+        let prompt = self.fresh_prompt(prompt).await?;
         let agent = self.phase_agent(Phase::Implement)?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         self.accept(report).await?;

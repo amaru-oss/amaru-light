@@ -111,7 +111,7 @@ export function EffortFields({
       <SwitchRow
         id="settings-escalate"
         label="Raise the effort when a ticket struggles"
-        hint="Up to the highest effort."
+        hint="Up to the highest effort, onto a level whose implement agent is another one."
         checked={e.escalate}
         disabled={disabled}
         onChange={(escalate) => set({ escalate })}
