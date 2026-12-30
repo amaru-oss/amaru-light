@@ -53,6 +53,7 @@ body:
         - IBM Bob
         - OpenCode
         - oh-my-pi
+        - Kimi Code
         - Not related to an agent
   - type: dropdown
     id: tracker

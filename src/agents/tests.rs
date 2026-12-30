@@ -37,6 +37,7 @@ fn account_dirs_stay_under_the_state_dir() {
         DriverKind::Omp.cli().account_variable,
         "PI_CODING_AGENT_DIR"
     );
+    assert_eq!(DriverKind::Kimi.cli().account_variable, "KIMI_CODE_HOME");
 }
 
 #[test]

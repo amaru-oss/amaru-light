@@ -385,15 +385,18 @@ pub enum DriverKind {
     /// oh-my-pi, the `omp` CLI.
     #[serde(rename = "omp")]
     Omp,
+    /// Kimi Code, the `kimi` CLI.
+    Kimi,
 }
 
 impl DriverKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Claude,
         Self::Codex,
         Self::Bob,
         Self::OpenCode,
         Self::Omp,
+        Self::Kimi,
     ];
 }
 

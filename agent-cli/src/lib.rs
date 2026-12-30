@@ -86,8 +86,9 @@ pub struct Refusal {
     pub advice: &'static str,
 }
 
-/// Every agent CLI the Runtime contract offers. omp ([`OMP`]) is a daemon-only
-/// driver until the contract names it, so it is not in this list.
+/// Every agent CLI the Runtime contract offers. omp ([`OMP`]) and Kimi Code
+/// ([`KIMI`]) are daemon-only drivers until the contract names them, so they are
+/// not in this list.
 pub const ALL: [&Cli; 4] = [&CLAUDE, &CODEX, &BOB, &OPENCODE];
 
 pub const CLAUDE: Cli = Cli {
@@ -287,4 +288,41 @@ pub const OMP: Cli = Cli {
     cloud: &[],
     // omp's npm bin is a `#!/usr/bin/env bun` script, so it installs with bun.
     installer: Installer::Bun,
+};
+
+/// Kimi Code. A daemon-only driver like [`OMP`]: the Runtime contract has no
+/// `kimi` kind yet, so this is kept out of [`ALL`].
+pub const KIMI: Cli = Cli {
+    kind: "kimi",
+    name: "kimi",
+    vendor: "Moonshot AI",
+    // Not `kimi-code`: that is someone else's package, which also installs a
+    // `kimi`.
+    package: "@moonshot-ai/kimi-code",
+    // Kimi Code is MIT, plainly open source.
+    notice: None,
+    // The device flow: it prints a URL and a code, and waits.
+    login: &["login"],
+    // API keys are part of the providers in its config.toml.
+    key_login: &[],
+    // No command reports the sign-in, so readiness trusts the install and a
+    // missing sign-in surfaces on the first turn.
+    status: &[],
+    signed_out: None,
+    // Signing out is a command of its terminal UI only.
+    logout: &[],
+    // Its configuration, credentials and sessions.
+    account_variable: "KIMI_CODE_HOME",
+    account_without: &[],
+    instructions: Instructions {
+        variable: Some("KIMI_CODE_HOME"),
+        dir: ".kimi-code",
+        file: "AGENTS.md",
+    },
+    reasoning_effort: false,
+    endpoint: false,
+    // Its plan mode cannot be combined with print mode, which runs every tool.
+    read_only: None,
+    cloud: &[],
+    installer: Installer::Npm,
 };

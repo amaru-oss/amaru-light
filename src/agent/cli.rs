@@ -2,7 +2,7 @@
 //! `amaru-agent-cli` holds for Runtime too, and the code that runs it. The
 //! daemon asks [`DriverKind::cli`] instead of telling the drivers apart.
 
-use super::{Driver, bob, claude, codex, omp, opencode};
+use super::{Driver, bob, claude, codex, kimi, omp, opencode};
 use crate::settings::DriverKind;
 use amaru_agent_cli::Cli;
 use serde::Serialize;
@@ -77,6 +77,7 @@ impl DriverKind {
             Self::Bob => &amaru_agent_cli::BOB,
             Self::OpenCode => &amaru_agent_cli::OPENCODE,
             Self::Omp => &amaru_agent_cli::OMP,
+            Self::Kimi => &amaru_agent_cli::KIMI,
         }
     }
 
@@ -86,8 +87,8 @@ impl DriverKind {
             Self::Claude => Some(&claude::IDENTITY),
             Self::Codex => Some(&codex::IDENTITY),
             // Bob does not say, OpenCode lists the integrations, not whose
-            // they are, and omp has no command to report the account.
-            Self::Bob | Self::OpenCode | Self::Omp => None,
+            // they are, and omp and Kimi have no command to report the account.
+            Self::Bob | Self::OpenCode | Self::Omp | Self::Kimi => None,
         }
     }
 
@@ -99,6 +100,7 @@ impl DriverKind {
             Self::Bob => Box::<bob::Bob>::default(),
             Self::OpenCode => Box::new(opencode::OpenCode),
             Self::Omp => Box::new(omp::Omp),
+            Self::Kimi => Box::new(kimi::Kimi),
         }
     }
 }
@@ -118,13 +120,14 @@ mod tests {
             DriverKind::Codex => Some(DriverKind::Bob),
             DriverKind::Bob => Some(DriverKind::OpenCode),
             DriverKind::OpenCode => Some(DriverKind::Omp),
-            DriverKind::Omp => None,
+            DriverKind::Omp => Some(DriverKind::Kimi),
+            DriverKind::Kimi => None,
         }
     }
 
     /// Runtime takes the CLIs from the list, the daemon from the drivers. Every
-    /// listed CLI has a driver; omp is the one driver the daemon has on its own,
-    /// until the Runtime contract names it.
+    /// listed CLI has a driver; omp and Kimi are the drivers the daemon has on
+    /// its own, until the Runtime contract names them.
     #[test]
     fn every_listed_cli_has_a_driver() {
         let drivers: Vec<&str> = DriverKind::ALL.iter().map(|d| d.cli().kind).collect();
@@ -136,7 +139,10 @@ mod tests {
             .into_iter()
             .filter(|k| !listed.contains(k))
             .collect();
-        assert_eq!(extra, [amaru_agent_cli::OMP.kind]);
+        assert_eq!(
+            extra,
+            [amaru_agent_cli::OMP.kind, amaru_agent_cli::KIMI.kind]
+        );
     }
 
     /// The name is the runtime's `driver` in an export and on the page.

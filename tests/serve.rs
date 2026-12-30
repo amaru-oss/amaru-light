@@ -26,7 +26,7 @@ const BOT_TOKEN: &str = "bot-token-of-simhub";
 const JIRA_TOKEN: &str = "jira-token";
 
 /// What the host may set that must not reach the daemon.
-const UNSET: [&str; 18] = [
+const UNSET: [&str; 19] = [
     "HTTPS_PROXY",
     "https_proxy",
     "ALL_PROXY",
@@ -34,6 +34,7 @@ const UNSET: [&str; 18] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "PI_CODING_AGENT_DIR",
+    "KIMI_CODE_HOME",
     "AMARU_CONFIG",
     "AMARU_STATE_DIR",
     "AMARU_LISTEN",
@@ -1941,7 +1942,7 @@ async fn opened_from_the_fork(world: &World, number: u64, ticket: &Value) -> u64
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn every_driver_takes_an_issue_to_a_pull_request() {
-    for driver in ["codex", "bob", "opencode", "omp"] {
+    for driver in ["codex", "bob", "opencode", "omp", "kimi"] {
         let setup = Setup { driver, ..DEFAULT };
         let mut world = World::new(&setup).await;
         let (number, ticket) = world.issue_to_pull_request().await;
@@ -1972,6 +1973,64 @@ async fn fixes_a_failing_check_in_the_same_session() {
     let pushed = git(&fork, &["show", &format!("{branch}:fixed.txt")]).await;
     assert_eq!(pushed, "fixed");
     check_invariants(&world);
+}
+
+/// Kimi Code names its session only at the end of a turn: the next turn goes on
+/// in it, with the profile's model, and the ticket shows what the agent did.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn kimi_fixes_a_failing_check_in_its_session_with_the_profiles_model() {
+    let mut world = World::new(&Setup {
+        driver: "kimi",
+        check: "test -f fixed.txt",
+        ..DEFAULT
+    })
+    .await;
+    let fix = json!({ "when": "fix_checks", "files": { "fixed.txt": "fixed\n" } });
+    world.scenario(&json!({ "turns": [fix] }));
+    world.start();
+    let model = "kimi-code/kimi-for-coding";
+    coder_with_model(&world, "kimi", model).await;
+    let labelled = issue("Add a feature", &["amaru"]);
+    let number = world.hub.open_issue("me/app", labelled).unwrap();
+    let ticket = world.wait_for(number, "AWAITING_REVIEW").await;
+    opened_from_the_fork(&world, number, &ticket).await;
+    assert_eq!(kinds(&world), ["implement", "fix_checks"]);
+    let turns = world.turns();
+    let print = ["-p", "--stdin", "--output-format", "stream-json"];
+    let first = [&print[..], &["-m", model]].concat();
+    assert_eq!(turns[0]["args"], json!(first));
+    let resumed = [&first[..], &["-S", "sess-1"]].concat();
+    assert_eq!(turns[1]["args"], json!(resumed));
+
+    shows_what_kimi_did(&world, &ticket).await;
+    check_invariants(&world);
+}
+
+/// Make a profile with `model` on `runtime` the project's agent.
+async fn coder_with_model(world: &World, runtime: &str, model: &str) {
+    let profile = json!({ "name": "Coder", "role": "senior-software-engineer",
+                          "runtime": runtime, "model": model });
+    assert_eq!(api(world, "POST", "/api/profiles", &profile).await, 200);
+    let default = json!({ "repo": "me/app", "agent": "profile:coder" });
+    let path = "/api/projects/agent";
+    assert_eq!(api(world, "POST", path, &default).await, 200);
+}
+
+/// The ticket of two Kimi turns has their texts, and each tool call with its
+/// output, which came on a line of its own.
+async fn shows_what_kimi_did(world: &World, ticket: &Value) {
+    let path = format!("/api/tickets/{}/events?after=0", ticket["id"]);
+    let (_, log) = api_json(world, "GET", &path).await;
+    let events = log["events"].as_array().unwrap();
+    let of = |kind: &str| -> Vec<String> {
+        let events = events.iter().filter(|e| e["kind"] == kind);
+        events.map(Value::to_string).collect()
+    };
+    let (texts, tools) = (of("AGENT_TEXT"), of("AGENT_TOOL"));
+    assert_eq!((texts.len(), tools.len()), (4, 2), "{events:#?}");
+    assert!(texts[0].contains("Let me look.") && texts[1].contains("Done."));
+    assert!(tools[0].contains("Bash") && tools[0].contains("README.md"));
 }
 
 /// A check that runs into its limit is not the agent's to fix: the ticket stops

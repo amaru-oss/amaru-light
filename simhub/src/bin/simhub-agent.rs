@@ -3,7 +3,7 @@
 //!
 //! The daemon runs it as the `command` of an agent. It answers like the CLI
 //! of its driver, which it tells from its arguments (Claude Code, Codex,
-//! IBM Bob, OpenCode or oh-my-pi): sign-in checks, the event stream and
+//! IBM Bob, OpenCode, oh-my-pi or Kimi Code): sign-in checks, the event stream and
 //! session ids.
 //! What it does on each turn comes from `scenario.json` in the folder named
 //! by `SIMHUB_AGENT`; turns the scenario leaves out get a default.
@@ -42,6 +42,7 @@ enum Driver {
     Bob,
     OpenCode,
     Omp,
+    Kimi,
 }
 
 impl Driver {
@@ -52,6 +53,8 @@ impl Driver {
             Some("run") => Self::Bob,
             // omp always leads with `--mode json`.
             Some("--mode") => Self::Omp,
+            // Claude Code has a `-p` too, but not `--stdin` after it.
+            Some("-p") if args.get(1).is_some_and(|a| a == "--stdin") => Self::Kimi,
             _ => Self::Claude,
         }
     }
@@ -63,6 +66,7 @@ impl Driver {
             Self::Bob => "bob",
             Self::OpenCode => "opencode",
             Self::Omp => "omp",
+            Self::Kimi => "kimi",
         }
     }
 
@@ -72,6 +76,7 @@ impl Driver {
             Self::Claude | Self::Bob | Self::Omp => "--resume",
             Self::Codex => "resume",
             Self::OpenCode => "--session",
+            Self::Kimi => "-S",
         };
         let at = args.iter().position(|a| a == flag)?;
         args.get(at + 1).cloned()
@@ -287,7 +292,7 @@ fn mcp_servers(driver: Driver, args: &[String]) -> Value {
         Driver::Bob => std::env::var("HOME")
             .ok()
             .and_then(|h| std::fs::read_to_string(format!("{h}/.bob/settings/mcp.json")).ok()),
-        Driver::Codex => None,
+        Driver::Codex | Driver::Kimi => None,
     };
     let Some(config) = config.and_then(|c| serde_json::from_str::<Value>(&c).ok()) else {
         return Value::Null;
@@ -560,6 +565,8 @@ fn emit_start(driver: Driver, session: &str) {
         }
         Driver::Bob => json!({ "type": "message", "role": "assistant", "content": "Working." }),
         Driver::Omp => json!({ "type": "session", "id": session }),
+        // The session comes only at the end of the turn.
+        Driver::Kimi => json!({ "role": "meta", "type": "system.version", "version": "2.11.1" }),
     };
     println!("{line}");
     if driver == Driver::Claude {
@@ -613,6 +620,7 @@ fn emit(out: &Out<'_>, error: Option<&str>) {
             },
         ],
         Driver::Omp => omp_end(text, error.is_some()),
+        Driver::Kimi => kimi_end(session, error),
     };
     for line in lines {
         println!("{line}");
@@ -633,6 +641,27 @@ fn omp_end(text: &str, failed: bool) -> Vec<Value> {
         json!({ "type": "message_end", "message": message }),
         json!({ "type": "agent_end" }),
     ]
+}
+
+/// A tool call with its output, the last message and the session of a Kimi
+/// turn. A failed one says why on stderr, and names no session.
+fn kimi_end(session: &str, error: Option<&str>) -> Vec<Value> {
+    let call = json!({ "type": "function", "id": "look",
+                       "function": { "name": "Bash", "arguments": "{\"command\":\"ls\"}" } });
+    let mut lines = vec![
+        json!({ "role": "assistant", "content": "Let me look.", "tool_calls": [call] }),
+        json!({ "role": "tool", "tool_call_id": "look", "content": "README.md\n" }),
+    ];
+    if let Some(error) = error {
+        eprintln!("error: failed to run prompt: {error}");
+        return lines;
+    }
+    lines.extend([
+        json!({ "role": "assistant", "content": "Done." }),
+        json!({ "role": "meta", "type": "session.resume_hint", "session_id": session,
+                "command": format!("kimi -r {session}") }),
+    ]);
+    lines
 }
 
 #[cfg(test)]

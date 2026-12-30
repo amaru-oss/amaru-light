@@ -3394,6 +3394,29 @@ async fn an_omp_account_ignores_a_profile_variable_of_the_runtime() {
 }
 
 #[tokio::test]
+async fn two_kimi_accounts_keep_separate_data_directories() {
+    use crate::agents::{AccountSpec, SignInMethod};
+    let fake = Fake::new("").await;
+    for name in ["Work", "Home"] {
+        let spec = AccountSpec {
+            name: name.into(),
+            driver: crate::settings::DriverKind::Kimi,
+            method: SignInMethod::Browser,
+        };
+        fake.svc.store.create_account(&spec).unwrap();
+        // The runtime's own directory gives way to the account's.
+        let mut settings = fake.svc.settings.agent("claude").unwrap().clone();
+        settings.driver = crate::settings::DriverKind::Kimi;
+        let shared = ("KIMI_CODE_HOME".to_owned(), "/shared".to_owned());
+        settings.env.extend([shared]);
+        let id = name.to_lowercase();
+        fake.svc.use_account(&mut settings, &id).unwrap();
+        let own = format!("accounts/{id}");
+        assert!(settings.env["KIMI_CODE_HOME"].ends_with(&own));
+    }
+}
+
+#[tokio::test]
 async fn two_opencode_accounts_keep_separate_sign_ins_under_shared_xdg() {
     use crate::agents::{AccountSpec, SignInMethod};
     let fake = Fake::new("").await;

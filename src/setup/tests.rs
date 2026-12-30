@@ -134,6 +134,25 @@ async fn installs_omp_instructions_in_its_agent_dir() {
     assert_eq!(read(agent_dir.join("AGENTS.md")), "Open the PR.\n");
 }
 
+#[tokio::test]
+async fn installs_kimi_instructions_in_its_data_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("kimi");
+    std::fs::write(dir.path().join("kimi.md"), "Open the PR.\n").unwrap();
+    let default = agent("one", "kimi", &home, "    instructions: kimi.md\n");
+    let moved = format!(
+        "{}      KIMI_CODE_HOME: {}\n    instructions: kimi.md\n",
+        agent("two", "kimi", &home, ""),
+        data.display()
+    );
+    let s = services(dir.path(), &format!("{default}{moved}"));
+    assert_eq!(prepare(&s).await, 0);
+    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
+    assert_eq!(read(home.join(".kimi-code/AGENTS.md")), "Open the PR.\n");
+    assert_eq!(read(data.join("AGENTS.md")), "Open the PR.\n");
+}
+
 #[test]
 fn a_missing_instructions_file_or_empty_step_fails_at_load() {
     let dir = tempfile::tempdir().unwrap();

@@ -93,6 +93,16 @@ runtimes:
   #   command: omp
   #   env:
   #     ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+  # Kimi Code. The npm package is `@moonshot-ai/kimi-code` (`kimi-code` is
+  # someone else's) and needs Node.js 24.15 or later. The daemon itself passes
+  # `-p --stdin --output-format stream-json`, `-m` and `-S`; that mode asks for
+  # no approval, so it needs no unattended flags. Sign in on the Agents page;
+  # an API key goes in a provider of Kimi's own config.toml (`kimi provider`),
+  # not in `env`. Profiles pick a model by its alias in that file, such as
+  # kimi-code/kimi-for-coding. It takes no MCP servers from Amaru yet.
+  # kimi:
+  #   driver: kimi
+  #   command: kimi
 
 # The profiles the projects name, by id: a role on a runtime, with an optional
 # model, reasoning effort and account. The role and the account must exist
