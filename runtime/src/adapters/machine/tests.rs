@@ -142,10 +142,16 @@ fn a_state_folder_needs_a_place_to_write() {
     assert_eq!(found.status, Status::Failed);
     assert!(found.detail.contains("a is not a folder"));
 
-    // Nobody can write there, not even root.
-    let found = state_folder(Path::new("/proc/amaru"));
+    // Nobody can write there, not even root: `/proc` on Linux, and on macOS,
+    // which has no `/proc`, its read-only system volume at `/`.
+    let (path, parent) = if cfg!(target_os = "macos") {
+        ("/amaru/state", "cannot write in /:")
+    } else {
+        ("/proc/amaru", "cannot write in /proc")
+    };
+    let found = state_folder(Path::new(path));
     assert_eq!(found.status, Status::Failed);
-    assert!(found.detail.contains("cannot write in /proc"), "{found:?}");
+    assert!(found.detail.contains(parent), "{found:?}");
 }
 
 #[test]
