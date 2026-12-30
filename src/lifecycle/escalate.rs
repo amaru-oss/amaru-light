@@ -223,10 +223,13 @@ impl Job<'_> {
     /// pass. Read from the events only here, when a level struggles.
     fn stayed_at(&self, from: Level) -> Result<bool> {
         let level = serde_json::to_value(from)?;
-        let events = self.svc.store.events(self.ticket.id, 0)?;
-        Ok(events.iter().any(|e| {
-            e.kind == "EFFORT_ESCALATED" && e.payload["from"] == level && e.payload["to"] == level
-        }))
+        let events = self
+            .svc
+            .store
+            .events_of_kind(self.ticket.id, "EFFORT_ESCALATED")?;
+        Ok(events
+            .iter()
+            .any(|e| e.payload["from"] == level && e.payload["to"] == level))
     }
 
     /// The first level above `from`, within the ceiling, whose agent is not
@@ -264,7 +267,7 @@ impl Job<'_> {
              commits. Never reset it or drop commits: some may be someone else's.\n\n\
              ## Why it was escalated\n\n- {reason}\n{}",
             why.signal,
-            self.attempt_details(why, again)?
+            self.attempt_details(why, again).await?
         );
         std::fs::write(path, note)?;
         Ok(())
@@ -288,7 +291,7 @@ impl Job<'_> {
     /// What the earlier attempt reported and decided, the check that kept
     /// failing, the operator's directions, and the plan if there is one, for
     /// the handover note.
-    fn attempt_details(&self, why: Struggle<'_>, again: &[i64]) -> Result<String> {
+    async fn attempt_details(&self, why: Struggle<'_>, again: &[i64]) -> Result<String> {
         let mut note = self.what_it_reported(why);
         if let Some(f) = why.failure {
             let output = f.output.trim();
@@ -298,7 +301,14 @@ impl Job<'_> {
             ));
         }
         note.push_str(&self.directions_given(again)?);
-        let plan = self.read_plan();
+        // A plan the branch tracks is someone else's file, not Amaru's plan:
+        // it never goes into the note as Amaru's own text.
+        let tracked = crate::worktree::tracks(&self.worktree()?, super::plan::PLAN_FILE).await?;
+        let plan = if tracked {
+            String::new()
+        } else {
+            self.read_plan()
+        };
         if !plan.trim().is_empty() {
             note.push_str(&format!("\n## The plan\n\n{}\n", plan.trim()));
         }

@@ -678,6 +678,20 @@ impl FakeForge {
             requested_reviewers: pull.requested_reviewers,
         })
     }
+    /// A pull request someone opened (`push_pull`), with the title its author
+    /// wrote, as GitHub resolves it.
+    fn their_ref(&self, number: u64) -> Option<ResolvedRef> {
+        let state = self.state();
+        let p = state.pulls.iter().find(|p| p.number == number)?;
+        Some(ResolvedRef {
+            kind: RefKind::PullRequest,
+            title: p.title.clone(),
+            author: p.author.clone(),
+            open: p.open,
+            ..Default::default()
+        })
+    }
+
     fn resolve_ref(&self, number: u64) -> ResolvedRef {
         let state = self.state();
         let pr_index = number
@@ -824,7 +838,9 @@ impl TicketSource for FakeForge {
         Ok(on.map(|(_, c)| c.clone()).collect())
     }
     async fn resolve(&self, _: &str, number: u64) -> Result<ResolvedRef> {
-        Ok(self.resolve_ref(number))
+        Ok(self
+            .their_ref(number)
+            .unwrap_or_else(|| self.resolve_ref(number)))
     }
 }
 

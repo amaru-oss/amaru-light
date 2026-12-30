@@ -424,6 +424,7 @@ impl Job<'_> {
     /// branch, a contributor's commits taken in), so they are shown only when
     /// the prompt guard passes them.
     pub(super) async fn context_pack(&mut self, prompt: &str) -> Result<String> {
+        Box::pin(self.screen_subject()).await?;
         let (log, stat) = self
             .svc
             .workspace
@@ -449,6 +450,21 @@ impl Job<'_> {
             "{}{prompt}",
             self.svc.prompts.text("context", &as_refs(&vars))
         ))
+    }
+
+    /// Screen the title and body the context pack shows, as `prepare_input`
+    /// does: not every turn that starts a session ran it first, such as the
+    /// first fix turn of an adopted pull request. Text it passed already is
+    /// remembered and costs no second guard run.
+    async fn screen_subject(&mut self) -> Result<()> {
+        let input = if self.ticket.number_is_pr() {
+            GuardInput::Review
+        } else {
+            GuardInput::Issue
+        };
+        let text = format!("{}\n\n{}", self.ticket.title, self.ticket.body);
+        self.screen_or_block(input, "what the ticket works on", &text)
+            .await
     }
 
     /// After a failed turn, ask the CLI whether it is still signed in. A
