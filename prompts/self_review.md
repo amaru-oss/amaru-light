@@ -2,6 +2,8 @@ Review the changes on branch `{{branch}}` against `{{base}}` for {{work}} of {{r
 
 {{body}}{{compared_with}}
 
+When `.amaru/context/issue-comments.md` exists, it has the comments on the issue, which can clarify what is asked.
+
 Use `git diff {{base}}...HEAD` and read the surrounding code. Look for bugs, missing tests, unmet
 requirements and violations of the repository's conventions. Do not modify any file
 and do not commit.

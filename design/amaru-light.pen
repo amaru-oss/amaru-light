@@ -86312,6 +86312,24 @@
                                                       }
                                                     }
                                                   ]
+                                                },
+                                                {
+                                                  "id": "jTu1a",
+                                                  "type": "ref",
+                                                  "ref": "N2Gvn",
+                                                  "width": "fill_container",
+                                                  "name": "FieldTrustedJirausers",
+                                                  "descendants": {
+                                                    "mrFek": {
+                                                      "content": "Trusted Jira users"
+                                                    },
+                                                    "Ufqbm": {
+                                                      "content": "ann"
+                                                    },
+                                                    "q5SnxY": {
+                                                      "content": "Their comments reach the agent, next to those of the reporter, the assignee and Amaru. User names on this server (account ids on Jira Cloud), comma separated."
+                                                    }
+                                                  }
                                                 }
                                               ]
                                             },
@@ -87670,7 +87688,7 @@
                                                           "content": "alice, bob"
                                                         },
                                                         "q5SnxY": {
-                                                          "content": "Only their reviews reach the agent. Empty: anyone with write access."
+                                                          "content": "Only their feedback starts a review round. Empty: nobody's does."
                                                         }
                                                       }
                                                     },
@@ -87691,6 +87709,47 @@
                                                           "content": "Then the ticket waits for you."
                                                         }
                                                       }
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "wC1fr",
+                                                  "name": "SelectComments",
+                                                  "width": "fill_container",
+                                                  "layout": "vertical",
+                                                  "gap": 6,
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "wC1la",
+                                                      "fill": "$foreground",
+                                                      "content": "Whose comments the agent reads",
+                                                      "fontFamily": "$font-sans",
+                                                      "fontSize": 13,
+                                                      "fontWeight": "500"
+                                                    },
+                                                    {
+                                                      "id": "wC1se",
+                                                      "type": "ref",
+                                                      "ref": "f0kh2",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "r9TDW": {
+                                                          "content": "Trusted authors only"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "wC1hi",
+                                                      "fill": "$muted-foreground",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Trusted: the reporter, assignees, reviewers (on Jira, its trusted users) and Amaru on an issue, only reviewers on the pull request. Anyone: everyone on an issue, and on the pull request when the agent follows guidance. Only reviewers start a review round. When Amaru reviews somebody's pull request, it reads all comments on it. The guard screens them all.",
+                                                      "fontFamily": "$font-sans",
+                                                      "fontSize": 12,
+                                                      "fontWeight": "normal"
                                                     }
                                                   ]
                                                 },
@@ -89108,6 +89167,24 @@
                                                       }
                                                     }
                                                   ]
+                                                },
+                                                {
+                                                  "id": "jTu2b",
+                                                  "type": "ref",
+                                                  "ref": "N2Gvn",
+                                                  "width": "fill_container",
+                                                  "name": "FieldTrustedJirausers",
+                                                  "descendants": {
+                                                    "mrFek": {
+                                                      "content": "Trusted Jira users"
+                                                    },
+                                                    "Ufqbm": {
+                                                      "content": "ann"
+                                                    },
+                                                    "q5SnxY": {
+                                                      "content": "Their comments reach the agent, next to those of the reporter, the assignee and Amaru. User names on this server (account ids on Jira Cloud), comma separated."
+                                                    }
+                                                  }
                                                 }
                                               ]
                                             },
@@ -90468,7 +90545,7 @@
                                                           "content": "alice, bob"
                                                         },
                                                         "q5SnxY": {
-                                                          "content": "Only their reviews reach the agent. Empty: anyone with write access."
+                                                          "content": "Only their feedback starts a review round. Empty: nobody's does."
                                                         }
                                                       }
                                                     },
@@ -90489,6 +90566,47 @@
                                                           "content": "Then the ticket waits for you."
                                                         }
                                                       }
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "wC2fr",
+                                                  "name": "SelectComments",
+                                                  "width": "fill_container",
+                                                  "layout": "vertical",
+                                                  "gap": 6,
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "wC2la",
+                                                      "fill": "$foreground",
+                                                      "content": "Whose comments the agent reads",
+                                                      "fontFamily": "$font-sans",
+                                                      "fontSize": 13,
+                                                      "fontWeight": "500"
+                                                    },
+                                                    {
+                                                      "id": "wC2se",
+                                                      "type": "ref",
+                                                      "ref": "f0kh2",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "r9TDW": {
+                                                          "content": "Trusted authors only"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "wC2hi",
+                                                      "fill": "$muted-foreground",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Trusted: the reporter, assignees, reviewers (on Jira, its trusted users) and Amaru on an issue, only reviewers on the pull request. Anyone: everyone on an issue, and on the pull request when the agent follows guidance. Only reviewers start a review round. When Amaru reviews somebody's pull request, it reads all comments on it. The guard screens them all.",
+                                                      "fontFamily": "$font-sans",
+                                                      "fontSize": 12,
+                                                      "fontWeight": "normal"
                                                     }
                                                   ]
                                                 },
@@ -91988,6 +92106,24 @@
                                                       }
                                                     }
                                                   ]
+                                                },
+                                                {
+                                                  "id": "jTu3c",
+                                                  "type": "ref",
+                                                  "ref": "N2Gvn",
+                                                  "width": "fill_container",
+                                                  "name": "FieldTrustedJirausers",
+                                                  "descendants": {
+                                                    "mrFek": {
+                                                      "content": "Trusted Jira users"
+                                                    },
+                                                    "Ufqbm": {
+                                                      "content": "ann"
+                                                    },
+                                                    "q5SnxY": {
+                                                      "content": "Their comments reach the agent, next to those of the reporter, the assignee and Amaru. User names on this server (account ids on Jira Cloud), comma separated."
+                                                    }
+                                                  }
                                                 }
                                               ]
                                             },
@@ -93348,7 +93484,7 @@
                                                           "content": "alice, bob"
                                                         },
                                                         "q5SnxY": {
-                                                          "content": "Only their reviews reach the agent. Empty: anyone with write access."
+                                                          "content": "Only their feedback starts a review round. Empty: nobody's does."
                                                         }
                                                       }
                                                     },
@@ -93369,6 +93505,47 @@
                                                           "content": "Then the ticket waits for you."
                                                         }
                                                       }
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "wC3fr",
+                                                  "name": "SelectComments",
+                                                  "width": "fill_container",
+                                                  "layout": "vertical",
+                                                  "gap": 6,
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "wC3la",
+                                                      "fill": "$foreground",
+                                                      "content": "Whose comments the agent reads",
+                                                      "fontFamily": "$font-sans",
+                                                      "fontSize": 13,
+                                                      "fontWeight": "500"
+                                                    },
+                                                    {
+                                                      "id": "wC3se",
+                                                      "type": "ref",
+                                                      "ref": "f0kh2",
+                                                      "width": "fill_container",
+                                                      "descendants": {
+                                                        "r9TDW": {
+                                                          "content": "Trusted authors only"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "wC3hi",
+                                                      "fill": "$muted-foreground",
+                                                      "textGrowth": "fixed-width",
+                                                      "width": "fill_container",
+                                                      "content": "Trusted: the reporter, assignees, reviewers (on Jira, its trusted users) and Amaru on an issue, only reviewers on the pull request. Anyone: everyone on an issue, and on the pull request when the agent follows guidance. Only reviewers start a review round. When Amaru reviews somebody's pull request, it reads all comments on it. The guard screens them all.",
+                                                      "fontFamily": "$font-sans",
+                                                      "fontSize": 12,
+                                                      "fontWeight": "normal"
                                                     }
                                                   ]
                                                 },

@@ -2,7 +2,8 @@
 review:
   self: same_agent                  # the ticket's own session reviews its diff first
   respond: true
-  # Only these people's reviews and comments reach the agent.
+  # Only these people's feedback on the pull request starts a review round;
+  # their comments on the issue are read too.
   reviewers: {{reviewers}}
   max_rounds: 5
   fix_ci: true

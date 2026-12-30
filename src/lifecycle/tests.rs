@@ -4129,6 +4129,29 @@ async fn a_strangers_comment_is_reported_once() {
     assert!(left.next().is_none());
 }
 
+/// The people of the ticket's own issue count on an issue it references, its
+/// assignees too, and not whoever opened that one.
+#[tokio::test]
+async fn a_referenced_issue_goes_by_the_people_of_the_tickets_issue() {
+    let fake = Fake::new("").await;
+    fake.forge.update_issue(1, |i| {
+        i.body = "Please add it, like #2.".into();
+        i.assignees = vec!["carol".into()];
+    });
+    fake.forge.update_issue(2, |i| i.author = "mallory".into());
+    for who in ["alice", "carol", "mallory"] {
+        let note = comment(who, who, &format!("A note by {who}"));
+        fake.forge.state().issue_comments.push((2, note));
+    }
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let worktree = ticket.worktree.clone().unwrap();
+    let referenced = file(&worktree, ".amaru/context/referenced-issues/2.md");
+    assert!(referenced.contains("A note by alice"), "{referenced}");
+    assert!(referenced.contains("A note by carol"), "{referenced}");
+    assert!(!referenced.contains("A note by mallory"), "{referenced}");
+}
+
 #[tokio::test]
 async fn comments_anyone_lets_a_strangers_comment_reach_the_agent() {
     let fake = Fake::with_project("", "review:\n  comments: anyone\n").await;

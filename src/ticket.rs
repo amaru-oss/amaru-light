@@ -287,9 +287,9 @@ impl Subject {
         })
     }
 
-    /// Whether the ticket takes over its issue's title and body on every turn,
-    /// as Jira's do. That also replaces the body that an older version of
-    /// Amaru stored, which held the comments of everyone.
+    /// Whether the ticket takes over its issue's title and body on every turn
+    /// that prepares the issue's context, as Jira's do. That also replaces the
+    /// body that an older version of Amaru stored, which held the comments.
     pub fn follows_issue_text(&self) -> bool {
         self.jira_key().is_some()
     }

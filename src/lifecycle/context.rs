@@ -70,8 +70,7 @@ impl Job<'_> {
             Some(number) => self.svc.source.all_comments(&repo, number).await?,
             None => Vec::new(),
         };
-        let comments =
-            Box::pin(self.keep_passed_comments("the issue", Some(&issue), comments)).await?;
+        let comments = Box::pin(self.keep_passed_comments("the issue", &issue, comments)).await?;
         let refs = find_references(&issue.body, &comments, issue.number);
         let referenced = Box::pin(self.referenced(&repo, &refs, Some(&issue))).await?;
         let dir = fresh_dir(worktree)?;
@@ -177,13 +176,13 @@ impl Job<'_> {
     async fn keep_passed_comments(
         &mut self,
         on: &str,
-        ticket_issue: Option<&Issue>,
+        people: &Issue,
         mut comments: Vec<IssueComment>,
     ) -> Result<Vec<IssueComment>> {
         let bot = self.svc.settings.daemon.bot_login.as_deref();
         comments.retain(|c| !crate::forge::notice::is_notice(c, bot));
         if !self.project.review.comments.trusts_anyone() {
-            comments = self.keep_trusted(on, ticket_issue, comments).await?;
+            comments = self.keep_trusted(on, people, comments).await?;
         }
         let what = |c: &IssueComment| format!("comment {} by {} on {on}", c.id, c.author);
         self.keep_passed(GuardInput::Issue, comments, what, |c| c.body.as_str())
@@ -196,10 +195,10 @@ impl Job<'_> {
     async fn keep_trusted(
         &self,
         on: &str,
-        ticket_issue: Option<&Issue>,
+        people: &Issue,
         comments: Vec<IssueComment>,
     ) -> Result<Vec<IssueComment>> {
-        let trusted = |c: &IssueComment| self.trusts_author(ticket_issue, &c.author);
+        let trusted = |c: &IssueComment| self.trusts_author(people, &c.author);
         if comments.iter().all(trusted) {
             return Ok(comments);
         }
@@ -247,17 +246,17 @@ impl Job<'_> {
     }
 
     /// Whether `author` is someone the ticket trusts to add context through a
-    /// comment: the reporter of the ticket's own issue or one of its assignees
-    /// (`ticket_issue`), or somebody the settings name (`IssueProvider::trusts`).
-    /// For a referenced
-    /// issue the trusted set is still the ticket's own, so a stranger who
-    /// opened `#N` is not trusted by that alone. An empty author never matches.
-    fn trusts_author(&self, ticket_issue: Option<&Issue>, author: &str) -> bool {
+    /// comment: the reporter or an assignee of `people`, or somebody the
+    /// settings name (`IssueProvider::trusts`). `people` is the ticket's own
+    /// issue, also for the comments on an issue it references; only the review
+    /// of a pull request, which has no issue, passes the referenced one itself.
+    /// An empty author never matches.
+    fn trusts_author(&self, people: &Issue, author: &str) -> bool {
         if author.is_empty() {
             return false;
         }
         let eq = |a: &str| a.eq_ignore_ascii_case(author);
-        ticket_issue.is_some_and(|i| eq(&i.author) || i.assignees.iter().any(|a| eq(a))) || {
+        eq(&people.author) || people.assignees.iter().any(|a| eq(a)) || {
             let reviewers = &self.project.review.reviewers;
             self.project.provider().trusts(author, reviewers)
         }
@@ -340,7 +339,7 @@ impl Job<'_> {
         // The review of a pull request has no issue of its own: there, the
         // people of each issue it names count on that issue.
         let people = ticket_issue.unwrap_or(&issue);
-        let comments = Box::pin(self.keep_passed_comments(&what, Some(people), comments)).await?;
+        let comments = Box::pin(self.keep_passed_comments(&what, people, comments)).await?;
         Ok(Some(Referenced {
             number,
             issue,
