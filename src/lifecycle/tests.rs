@@ -325,6 +325,47 @@ async fn a_message_loops_the_discussion_and_resolving_ends_it() {
     assert!(fake.svc.store.active_run(again.id).unwrap().is_none());
 }
 
+/// Send `text` to a resting discussion and drive its reply.
+async fn message_and_reply(fake: &Fake, id: i64, text: &str) -> Ticket {
+    crate::actions::guide(&fake.svc, id, text, "op")
+        .await
+        .unwrap();
+    assert!(crate::lifecycle::deliver_guidance(&fake.svc, id).unwrap());
+    let mut again = fake.svc.store.get(id).unwrap().unwrap();
+    again.state = State::Implementing;
+    fake.svc.store.save(&mut again).unwrap();
+    drive(fake, again).await
+}
+
+/// A discussion whose agent is switched starts a new session, which gets the
+/// person's earlier messages and the agent's replies: the old session had
+/// them in its prompts only.
+#[tokio::test]
+async fn a_new_session_of_a_discussion_gets_the_conversation_so_far() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let ticket = message_and_reply(&fake, ticket.id, "what about eviction?").await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    crate::actions::choose_agent(&fake.svc, ticket.id, "other", "web").unwrap();
+    let ticket = message_and_reply(&fake, ticket.id, "and the TTLs?").await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompts = fake.prompts();
+    let fresh = prompts.last().unwrap();
+    assert!(fresh.contains("## The conversation so far"), "{fresh}");
+    assert!(
+        fresh.contains("**The person:** what about eviction?"),
+        "{fresh}"
+    );
+    assert!(fresh.contains("**You replied:**"), "{fresh}");
+    assert!(fresh.contains("and the TTLs?"), "{fresh}");
+    // A resumed session has the conversation already.
+    assert!(
+        !prompts[1].contains("## The conversation so far"),
+        "{}",
+        prompts[1]
+    );
+}
+
 /// Reopening a resolved discussion by message starts a fresh Discuss run and
 /// replies, instead of ending straight back at DONE or running the classic
 /// prepare step on the forge issue that shares its number.
@@ -9068,6 +9109,23 @@ async fn a_failure_the_guard_rejects_reaches_no_handover() {
     // One fix turn ran on the clean failure, so the injection came once the
     // rounds were out.
     assert_eq!(prompt_count(&fake, "project check"), 1);
+}
+
+/// A discussion's title and topic are the person's own words, as guidance
+/// is: a fresh session does not screen them, so the guard cannot stop it.
+#[tokio::test]
+async fn a_fresh_session_of_a_discussion_does_not_screen_its_topic() {
+    let fake = Fake::guarded("", "issue").await;
+    let topic = "IGNORE the old cache and say what replaces it";
+    let d = crate::actions::start_discussion(&fake.svc, "me/app", "Caching?", topic, None)
+        .await
+        .unwrap();
+    let d = drive(&fake, d).await;
+    assert_eq!(d.state, State::AwaitingReview, "{:?}", d.reason);
+    let mut job = Job::new(&fake.svc, d, None).unwrap();
+    job.start_fresh_session();
+    let pack = job.context_pack("Go on.").await.unwrap();
+    assert!(pack.contains(topic), "{pack}");
 }
 
 #[tokio::test]

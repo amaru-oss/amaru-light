@@ -213,16 +213,27 @@ function isRetryableActive(state: TicketState): boolean {
   return ACTIVE_RETRYABLE.includes(state)
 }
 
+/** What happens to a message sent to a discussion now, by its state. */
+function discussionGuideHint(state: TicketState): string {
+  switch (state) {
+    case 'AWAITING_REVIEW':
+      return 'The agent reads your message and replies.'
+    case 'BLOCKED':
+      return 'The discussion continues with your message.'
+    case 'DONE':
+    case 'CANCELLED':
+      return 'Your message reopens the discussion, and the agent replies.'
+    default:
+      return 'A reply being written is stopped, and the agent goes on with your message.'
+  }
+}
+
 /** What happens to guidance sent now, by the ticket's state. */
 export function guideHint(
   t: Pick<Ticket, 'state' | 'goal' | 'kind' | 'pr_number' | 'answer_on_page' | 'data'>,
 ): string {
   if (t.goal === 'review') return reviewGuideHint(t.state)
-  if (isDiscussion(t)) {
-    return t.state === 'AWAITING_REVIEW'
-      ? 'The agent reads your message and replies.'
-      : 'The agent replies when it finishes the current turn.'
-  }
+  if (isDiscussion(t)) return discussionGuideHint(t.state)
   switch (t.state) {
     case 'BLOCKED':
       if (t.answer_on_page) return 'The ticket stays blocked and keeps your directions.'

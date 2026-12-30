@@ -2132,6 +2132,25 @@ mod tests {
         assert_eq!(found("#1"), both);
     }
 
+    /// Filtering by the goal `implement` lists the issue, not the discussion
+    /// that keeps the default payload.
+    #[test]
+    fn the_implement_filter_leaves_discussions_out() {
+        let (_dir, store) = store();
+        let issue = store
+            .claim("me/app", 1, "Issue one", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        store.test_discussion("First").unwrap();
+        let query = page::TicketQuery {
+            goal: Some("implement".into()),
+            ..page::TicketQuery::default()
+        };
+        let found = store.tickets_page(&query, 10, 0).unwrap();
+        let ids: Vec<i64> = found.iter().map(|l| l.ticket.id).collect();
+        assert_eq!(ids, [issue.id]);
+    }
+
     #[test]
     fn keeps_the_jira_key_of_a_claimed_issue() {
         let (_dir, store) = store();

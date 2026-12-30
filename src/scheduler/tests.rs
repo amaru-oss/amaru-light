@@ -2188,8 +2188,6 @@ async fn guidance_for_a_workflow_ticket_in_review_runs_a_turn_and_pushes() {
     assert_eq!(nodes[9..], ["self_review", "publish", "await_review"]);
 }
 
-/// A discussion rests at `await_guidance`; a message settles that wait and the
-/// scheduler moves it onto a worker slot for another reply. Its synthetic
 /// Resolve during the agent's turn stops the turn: the job lets go of its
 /// slot at once, the discussion stays DONE, and nothing starts it again.
 #[tokio::test]
@@ -2244,6 +2242,8 @@ async fn a_blocked_discussion_lets_its_worktree_go() {
     assert_eq!(fake.svc.store.get(d.id).unwrap().unwrap().worktree, None);
 }
 
+/// A discussion rests at `await_guidance`; a message settles that wait and the
+/// scheduler moves it onto a worker slot for another reply. Its synthetic
 /// number is never looked up as a forge issue (which would 404).
 #[tokio::test]
 async fn a_message_wakes_a_waiting_discussion() {

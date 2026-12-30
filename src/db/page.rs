@@ -127,8 +127,11 @@ fn facets(query: &TicketQuery, clauses: &mut Vec<String>, args: &mut Vec<Sql>) {
         // The goal is the tag of the ticket's payload; a ticket without one
         // implements its issue, as `TicketData::default` does.
         let p = bind(args, Sql::Text(goal.clone()));
+        // A discussion keeps the default payload but has no goal: it is found
+        // by its kind. Older rows can have no kind.
         clauses.push(format!(
-            "coalesce(json_extract(data, '$.data.goal'), 'implement') = {p}"
+            "coalesce(json_extract(data, '$.data.goal'), 'implement') = {p}
+             AND coalesce(kind, '') <> 'discussion'"
         ));
     }
     if let Some(decision) = query.decision {

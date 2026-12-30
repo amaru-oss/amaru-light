@@ -240,10 +240,16 @@ group('discussions', () => {
     expect(guideHint(ticket({ kind: 'discussion', state: 'AWAITING_REVIEW' }))).toMatch(
       /reads your message/,
     )
-    expect(guideHint(ticket({ kind: 'discussion', state: 'IMPLEMENTING' }))).toMatch(/replies when/)
+    // A message stops the reply being written; the agent goes on with it.
+    expect(guideHint(ticket({ kind: 'discussion', state: 'IMPLEMENTING' }))).toMatch(
+      /stopped, and the agent goes on/,
+    )
     // A discussion never waits for a workflow request on the page.
     const blocked = ticket({ kind: 'discussion', state: 'BLOCKED', answer_on_page: true })
-    expect(guideHint(blocked)).toMatch(/replies when/)
+    expect(guideHint(blocked)).toMatch(/continues with your message/)
+    for (const state of ['DONE', 'CANCELLED'] as const) {
+      expect(guideHint(ticket({ kind: 'discussion', state }))).toMatch(/reopens the discussion/)
+    }
   })
   it('reopens a discussion by message, never by retry', () => {
     expect(canRetry(ticket({ kind: 'discussion', state: 'CANCELLED' }))).toBe(false)
