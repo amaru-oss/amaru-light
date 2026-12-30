@@ -174,34 +174,81 @@ fn http_tools(url: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-/// The tool list of a stdio server: `--tools <list>`, `--tools=<list>`, or a
-/// `tools=<list>` inside an argument (a URL's query, for `mcp-remote`).
+/// The tool list of a stdio server, as omp finds it (`getRequestedExaMcpTools`):
+/// an argument that is `--tools` or `-tools` (any case) takes the next argument
+/// as the list; otherwise the first argument that carries one does, see
+/// `tools_in_text`.
 fn stdio_tools(args: &[String]) -> Option<String> {
     args.iter().enumerate().find_map(|(i, arg)| {
-        if arg == "--tools" {
+        if arg.eq_ignore_ascii_case("--tools") || arg.eq_ignore_ascii_case("-tools") {
             return args.get(i + 1).cloned();
-        }
-        if let Some(list) = arg.strip_prefix("--tools=") {
-            return Some(list.to_owned());
         }
         tools_in_text(arg)
     })
 }
 
-/// The value of a `tools=` that starts the text or follows a space, `?` or `&`,
-/// up to the next `&` or space.
+/// The tool list inside one argument: a `tools=<list>` that starts the text or
+/// follows a space, `?` or `&` (up to the next `&` or space), or else a
+/// `-tools=<list>`, `--tools=<list>` or `-tools <list>` (a space, not only `=`,
+/// separates the flag from its list, up to the next space). Case does not
+/// matter, as in omp's patterns.
 fn tools_in_text(text: &str) -> Option<String> {
+    tools_param(text).or_else(|| tools_flag(text))
+}
+
+/// The value of a `tools=` parameter, as `(?:^|[\s?&])tools=([^&\s]+)` reads it.
+fn tools_param(text: &str) -> Option<String> {
     const KEY: &str = "tools=";
+    // ASCII lowercasing keeps byte offsets, so positions found in the copy
+    // index the original text too.
+    let lower = text.to_ascii_lowercase();
     let mut from = 0;
-    while let Some(at) = text[from..].find(KEY) {
+    while let Some(at) = lower[from..].find(KEY) {
         let start = from + at;
         let value_start = start + KEY.len();
-        let starts_param = start == 0 || matches!(text.as_bytes()[start - 1], b' ' | b'?' | b'&');
-        if starts_param {
-            let value = text[value_start..].split(['&', ' ']).next().unwrap_or("");
+        from = value_start;
+        let starts_param = start == 0 || {
+            let before = text.as_bytes()[start - 1];
+            before.is_ascii_whitespace() || before == b'?' || before == b'&'
+        };
+        if !starts_param {
+            continue;
+        }
+        let value = text[value_start..]
+            .split(|c: char| c == '&' || c.is_whitespace())
+            .next()
+            .unwrap_or("");
+        if !value.is_empty() {
             return Some(value.to_owned());
         }
-        from = value_start;
+    }
+    None
+}
+
+/// The value of a `-tools` or `--tools` flag, as `--?tools[=\s]([^\s]+)` reads it.
+fn tools_flag(text: &str) -> Option<String> {
+    const WORD: &str = "tools";
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(WORD) {
+        let word = from + at;
+        let after = word + WORD.len();
+        from = after;
+        if word == 0 || text.as_bytes()[word - 1] != b'-' {
+            continue;
+        }
+        match text.as_bytes().get(after) {
+            Some(b'=') => {}
+            Some(b) if b.is_ascii_whitespace() => {}
+            _ => continue,
+        }
+        let value = text[after + 1..]
+            .split(char::is_whitespace)
+            .next()
+            .unwrap_or("");
+        if !value.is_empty() {
+            return Some(value.to_owned());
+        }
     }
     None
 }
