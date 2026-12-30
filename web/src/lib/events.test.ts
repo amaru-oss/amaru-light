@@ -429,6 +429,12 @@ it('describes how a ticket on several dependencies follows them', () => {
   expect(describe(event('PARENT_MERGED', { merged: [1], left: [2] })).text).toBe(
     '#1 merged; still builds on #2',
   )
+  expect(
+    describe(event('PARENTS_CHANGED', { added: [4], removed: [1], parents: [2, 4] })).text,
+  ).toBe("The issue's dependencies changed (added #4, removed #1); now builds on #2 and #4")
+  expect(describe(event('PARENTS_CHANGED', { added: [], removed: [1, 2], parents: [] })).text).toBe(
+    "The issue's dependencies changed (removed #1 and #2); no dependency is left to build on",
+  )
   const moved = describe(
     event('RETARGETED', { from: 'amaru/3-base', to: 'main', because: '#1 and #2 merged' }),
   )
