@@ -1075,12 +1075,19 @@ async fn filters_tickets_by_goal_and_names_it() {
     let mut ticket = fake.svc.store.get(2).unwrap().unwrap();
     ticket.set_analyze();
     fake.svc.store.save(&mut ticket).unwrap();
+    let mut ticket = fake.svc.store.get(3).unwrap().unwrap();
+    ticket.data = crate::ticket::TicketData::Backport;
+    fake.svc.store.save(&mut ticket).unwrap();
     let (_, page) = call(&app, get("/api/tickets?page=1&goal=analyze")).await;
     assert_eq!(page["total"], 1);
     assert_eq!(page["tickets"][0]["number"], 2);
     assert_eq!(page["tickets"][0]["goal"], "analyze");
+    let (_, page) = call(&app, get("/api/tickets?page=1&goal=backport")).await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["tickets"][0]["number"], 3);
+    assert_eq!(page["tickets"][0]["goal"], "backport");
     let (_, page) = call(&app, get("/api/tickets?page=1&goal=implement")).await;
-    assert_eq!(page["total"], 2);
+    assert_eq!(page["total"], 1);
     assert_eq!(page["tickets"][0]["goal"], "implement");
     let (_, list) = call(&app, get("/api/tickets")).await;
     let goals: Vec<_> = list
@@ -1090,6 +1097,7 @@ async fn filters_tickets_by_goal_and_names_it() {
         .map(|t| t["goal"].clone())
         .collect();
     assert_eq!(goals.len(), 3);
+    assert!(goals.contains(&json!("backport")), "{goals:?}");
     assert!(goals.contains(&json!("analyze")), "{goals:?}");
 }
 

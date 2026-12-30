@@ -24,7 +24,7 @@ pub struct TicketQuery {
     pub states: Vec<State>,
     /// `manual`, `milestone` or `autonomous`.
     pub origin: Option<String>,
-    /// `implement` or `analyze`.
+    /// `implement`, `analyze`, `review` or `backport`.
     pub goal: Option<String>,
     /// Text found in the reference, title, branch or reason; a number
     /// matches the ticket id or the issue number.
