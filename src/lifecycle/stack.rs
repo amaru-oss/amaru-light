@@ -9,7 +9,7 @@
 //! worktree, by the agent the first time; Git remembers the resolution
 //! (`git rerere`, set on the clone) and replays it at the next rebuilds.
 
-use super::{Job, Services, blocked};
+use super::{Job, Phase, Services, blocked};
 use crate::{
     contract::Status,
     forge::Target,
@@ -547,14 +547,15 @@ impl Job<'_> {
         // Before the turn, and outside the handling of its stops: a refusal
         // (an account this project may not use, an `attribution` login that
         // does not exist, remotes that cannot be set) blocks the ticket as
-        // any turn's does; it is no conflict.
-        let agent = self.agent()?;
+        // any turn's does; it is no conflict. The merge runs on the agent
+        // that implements the ticket, worked out once so that the check and
+        // the turn agree.
+        let agent = self.phase_agent(Phase::Implement)?;
         Box::pin(self.can_turn_in(dir, &agent)).await?;
         // Boxed as `dyn`: the turn's future nests deep under the job's, and
         // checking that the whole job is `Send` would otherwise go past the
         // compiler's recursion limit.
-        let turn: MergeTurn<'_> =
-            Box::pin(self.merge_turn(dir, &pairs[clash.with].0, &pairs[clash.at].0, clash));
+        let turn: MergeTurn<'_> = Box::pin(self.merge_turn(dir, &agent, pairs, clash));
         match turn.await {
             Ok(doubt) => Ok((doubt, None)),
             Err(e) => match e.downcast::<super::Blocked>() {
@@ -565,23 +566,24 @@ impl Job<'_> {
     }
 
     /// The agent's turn on a merge of two parents that Git could not resolve
-    /// from memory: a session of its own, in the temporary worktree `dir`.
-    /// The prompt names branches and issues only, no text of theirs. Gives
-    /// back the agent's report when it is not `done`: its doubts about the
-    /// merge, which go on the timeline with it.
+    /// from memory: a session of its own of `agent`, the ticket's implement
+    /// agent, in the temporary worktree `dir`. The prompt names branches and
+    /// issues only, no text of theirs. Gives back the agent's report when it
+    /// is not `done`: its doubts about the merge, which go on the timeline
+    /// with it.
     async fn merge_turn(
         &mut self,
         dir: &Path,
-        ours: &str,
-        theirs: &str,
+        agent: &str,
+        pairs: &[(String, String)],
         clash: &Clash,
     ) -> Result<Option<Doubt>> {
+        let (ours, theirs) = (&pairs[clash.with].0, &pairs[clash.at].0);
         self.log(&format!(
             "{theirs} conflicts with {ours}: the agent merges them"
         ));
         let prompt = self.merge_prompt(ours, theirs, clash);
-        let agent = self.agent()?;
-        let report = self.turn_in(dir.to_path_buf(), &agent, &prompt).await?;
+        let report = self.turn_in(dir.to_path_buf(), agent, &prompt).await?;
         if report.status == Status::Done {
             return Ok(None);
         }

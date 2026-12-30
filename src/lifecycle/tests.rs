@@ -6631,6 +6631,66 @@ async fn the_agent_merges_conflicting_parents_once_and_git_remembers() {
     assert_eq!(own_commits(&fake, &third).await, 1);
 }
 
+/// A project whose implementation runs the profile `Merger`, which names
+/// the model `sonnet`, at the balanced level.
+async fn implement_on_a_profile() -> Fake {
+    use crate::agents::ProfileSpec;
+    let extra = "effort:\n  agents:\n    implement: {balanced: \"profile:merger\"}\n";
+    let fake = Fake::with_project("", extra).await;
+    fake.svc
+        .store
+        .create_profile(&ProfileSpec {
+            name: "Merger".into(),
+            role: "senior-software-engineer".into(),
+            runtime: "claude".into(),
+            model: Some("sonnet".into()),
+            ..ProfileSpec::default()
+        })
+        .unwrap();
+    fake
+}
+
+/// The arguments of the agent's turn on the merge of the parents.
+fn merge_turn_args(fake: &Fake) -> String {
+    let prompts = fake.prompts();
+    let at = prompts
+        .iter()
+        .position(|p| p.contains("You are merging the work"))
+        .unwrap();
+    fake.turns()[at].clone()
+}
+
+/// The merge of two conflicting parents runs on the agent that implements
+/// the ticket, the profile of its effort level with its model, and not on
+/// the project's default.
+#[tokio::test]
+async fn the_merge_of_conflicting_parents_runs_the_implement_profile() {
+    let fake = implement_on_a_profile().await;
+    let (_, third) = Box::pin(clashing_parents_and_a_child(&fake)).await;
+    let third = drive(&fake, third).await;
+    assert_eq!(third.state, State::AwaitingReview, "{:?}", third.reason);
+    assert_eq!(merge_turns(&fake), 1);
+    assert_eq!(merged_by(&fake, &third), ["agent"]);
+    let args = merge_turn_args(&fake);
+    assert!(args.contains("--model sonnet"), "{args}");
+    assert_eq!(third.session_agent.as_deref(), Some("profile:merger"));
+}
+
+/// An agent a person chose for the ticket still merges its parents, over
+/// the profile of the effort map.
+#[tokio::test]
+async fn a_chosen_agent_still_merges_the_conflicting_parents() {
+    let fake = implement_on_a_profile().await;
+    let (_, third) = Box::pin(clashing_parents_and_a_child(&fake)).await;
+    crate::actions::choose_agent(&fake.svc, third.id, "profile:claude", "test").unwrap();
+    let third = drive(&fake, third).await;
+    assert_eq!(third.state, State::AwaitingReview, "{:?}", third.reason);
+    assert_eq!(merge_turns(&fake), 1);
+    let args = merge_turn_args(&fake);
+    assert!(!args.contains("--model sonnet"), "{args}");
+    assert_eq!(third.session_agent.as_deref(), Some("profile:claude"));
+}
+
 #[tokio::test]
 async fn an_unfinished_merge_of_the_parents_leaves_the_ticket_waiting() {
     let fake = Fake::new("").await;

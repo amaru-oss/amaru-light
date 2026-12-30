@@ -16,19 +16,35 @@ pub(super) fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
     Arc::new(scheduler)
 }
 
-/// Run one poll and wait for the tickets it started.
+/// Run one poll and wait for the tickets it started. The poll fails when its
+/// tickets do not move for 10 s, or run for more than a minute in all: a
+/// poll that runs tickets one after the other for a worker slot may take
+/// longer than 10 s on a busy machine while each of them goes on.
 pub(crate) async fn settle(scheduler: &Arc<Scheduler>) {
+    const LOOK: Duration = Duration::from_millis(50);
+    const STILL: u32 = 200;
+    const ALL: u32 = 1_200;
     scheduler.tick().await.unwrap();
-    for _ in 0..200 {
-        if lock(&scheduler.running).is_empty() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut seen = progress(scheduler);
+    let (mut still, mut all) = (0, 0);
+    while !lock(&scheduler.running).is_empty() {
+        assert!(still < STILL && all < ALL, "tickets did not settle");
+        tokio::time::sleep(LOOK).await;
+        let now = progress(scheduler);
+        still = if now == seen { still + 1 } else { 0 };
+        seen = now;
+        all += 1;
     }
-    assert!(
-        lock(&scheduler.running).is_empty(),
-        "tickets did not settle"
-    );
+}
+
+/// The running tickets, each with how many events it has so far.
+fn progress(scheduler: &Arc<Scheduler>) -> Vec<(i64, usize)> {
+    let svc = scheduler.svc();
+    let mut ids: Vec<i64> = lock(&scheduler.running).keys().copied().collect();
+    ids.sort_unstable();
+    ids.into_iter()
+        .map(|id| (id, svc.store.events(id, 0).unwrap().len()))
+        .collect()
 }
 
 /// The unfinished ticket for issue `number` of `me/app`.

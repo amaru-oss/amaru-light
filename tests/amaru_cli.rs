@@ -163,9 +163,13 @@ fn reviewed_with_build_output(dir: &tempfile::TempDir) -> std::path::PathBuf {
     std::fs::write(&project, text).unwrap();
     let (ok, text) = amaru(dir.path(), &APPLY);
     assert!(ok, "{text}");
-    // As the daemon records it: under the state directory, which is absolute.
+    // As the daemon records it: under the state directory, which is absolute
+    // and, made from the current directory, has its links resolved (on macOS
+    // the temporary directory is under `/var`, a link to `/private/var`).
     let worktree = dir
         .path()
+        .canonicalize()
+        .unwrap()
         .join("data/repos/my-user/my-project/worktrees/amaru-1-review");
     std::fs::create_dir_all(worktree.join("target")).unwrap();
     std::fs::write(worktree.join("target/big"), vec![0u8; 4096]).unwrap();

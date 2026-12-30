@@ -49,7 +49,9 @@ fn without_github(folder: &Path) {
     let gh = folder.join("bin/gh");
     std::fs::create_dir_all(folder.join("bin")).unwrap();
     if !gh.exists() {
-        std::os::unix::fs::symlink("/bin/false", gh).unwrap();
+        // A script, not a link to `false`: macOS has no `/bin/false`.
+        std::fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
 }
 
@@ -531,7 +533,7 @@ echo '{"host":{"cgroupControllers":["cpu","memory","pids"],"security":{"rootless
     let gh = r#"echo '{"login":"amaru-bot"}'"#;
     for (name, script) in [("podman", podman), ("gh", gh)] {
         let file = bin.join(name);
-        // It can be a link to a program of the system.
+        // `without_github` may have put its failing `gh` there already.
         let _ = std::fs::remove_file(&file);
         std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
         let executable = std::fs::Permissions::from_mode(0o755);

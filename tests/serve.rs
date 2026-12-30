@@ -5551,6 +5551,33 @@ async fn files_on(world: &World, branch: &str) -> Vec<String> {
     files
 }
 
+/// The merge of conflicting parents runs on the agent that implements the
+/// ticket: the runtime the effort map names for its level, not the
+/// project's default.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn the_merge_of_conflicting_parents_runs_the_effort_map_agent() {
+    let setup = Setup {
+        project: "effort:\n  agents:\n    implement: {balanced: other}\n",
+        extra_agents: "  other: {driver: codex, command: \"{bin}\"}\n",
+        ..NO_FORK
+    };
+    let mut world = World::new(&setup).await;
+    world.hub.grant("me/app", "bot").unwrap();
+    let [first, second, third] = two_clashing_parents_and_a_child(&world);
+    world.start();
+    let one = world.wait_for(first, "AWAITING_REVIEW").await;
+    let two = world.wait_for(second, "AWAITING_REVIEW").await;
+    let ticket = world.wait_for(third, "AWAITING_REVIEW").await;
+    assert_eq!(merge_turns(&world), 1, "{:?}", kinds(&world));
+    let turns = world.turns();
+    let merge = turns.iter().find(|t| t["kind"] == "merge_parents").unwrap();
+    assert_eq!(merge["driver"], "codex", "{turns:#?}");
+    let integration = format!("{}-base", ticket["branch"].as_str().unwrap());
+    holds_both_parents(&world, &integration, [&one, &two]).await;
+    check_invariants(&world);
+}
+
 /// The branch `integration` holds both `parents`' branches, and `README`
 /// as the agent resolved it.
 async fn holds_both_parents(world: &World, integration: &str, parents: [&Value; 2]) {
