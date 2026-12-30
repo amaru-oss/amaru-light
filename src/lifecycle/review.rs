@@ -519,7 +519,9 @@ pub(super) async fn release(svc: &Services, ticket: &mut Ticket) -> Result<()> {
 pub async fn new_reviews(svc: &Services, ticket: &Ticket) -> Result<Vec<String>> {
     let project = svc.settings.project(&ticket.repo);
     let project = project.context("unknown project")?;
-    let item = ticket.forge_item().filter(|i| i.pull);
+    // Only a ticket whose number is the pull request follows it: a backport
+    // that has not opened its own yet has nothing to hear.
+    let item = ticket.forge_item().filter(|_| ticket.number_is_pr());
     let own = item.map(|i| PrRef {
         repo: i.repo,
         number: i.number,
@@ -1495,9 +1497,11 @@ impl Job<'_> {
 
 /// The pull request a reply to `item` goes to: the ticket's own, or for
 /// feedback carried over from the pull request a takeover supersedes
-/// (`on_pr`), that one.
+/// (`on_pr`), that one. Feedback from what is now the ticket's own pull
+/// request, as after a takeover went back to babysitting the original,
+/// belongs there.
 fn reply_target(ticket: &Ticket, own: &PrRef, item: &Feedback) -> Result<PrRef> {
-    let Some(on) = item.on_pr else {
+    let Some(on) = item.on_pr.filter(|n| *n != own.number) else {
         return Ok(own.clone());
     };
     ticket
@@ -1560,6 +1564,22 @@ mod tests {
         );
         feedback.on_pr = Some(60);
         assert!(reply_target(&ticket, &own, &feedback).is_err());
+    }
+
+    #[test]
+    fn replies_from_the_own_pull_request_go_there_after_a_takeover_ends() {
+        let mut ticket = Ticket::new(
+            1,
+            "me/app".into(),
+            7,
+            "t".into(),
+            crate::ticket::Origin::Adopted,
+        );
+        ticket.work_on_pull(50);
+        let own = ticket.pr().unwrap();
+        let mut feedback = item("c1", FeedbackKind::Comment, "rev", false);
+        feedback.on_pr = Some(50);
+        assert_eq!(reply_target(&ticket, &own, &feedback).unwrap(), own);
     }
 
     fn round(feedback: Vec<Feedback>, replied: &[&str]) -> ReviewRound {

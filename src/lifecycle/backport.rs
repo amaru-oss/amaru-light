@@ -9,7 +9,7 @@ use super::{
 use crate::{
     forge::MAX_PULL_COMMITS,
     settings::GuardInput,
-    ticket::State,
+    ticket::{ForgeItem, State},
     worktree::{Change, Picked, Workspace},
 };
 use anyhow::{Context, Result};
@@ -35,7 +35,7 @@ impl Job<'_> {
     /// Read the merged pull request and pick the branches.
     pub(super) async fn prepare_backport(&mut self) -> Result<State> {
         let onto = self.onto()?.to_owned();
-        let (repo, number) = (self.ticket.repo.clone(), self.ticket.number);
+        let ForgeItem { repo, number, .. } = self.merged_pull()?;
         let pull = self.svc.forge.pull(&repo, number).await?;
         if pull.merged.is_none() {
             return Err(blocked(format!("#{number} is not merged")));
@@ -51,6 +51,13 @@ impl Job<'_> {
         self.ticket.base = Some(onto);
         self.start_mapped(&labels)?;
         Ok(State::Preparing)
+    }
+
+    /// The merged pull request the ticket backports: its own forge item.
+    fn merged_pull(&self) -> Result<ForgeItem> {
+        self.ticket
+            .forge_item()
+            .context("the ticket has no pull request to backport")
     }
 
     fn onto(&self) -> Result<&str> {
@@ -76,7 +83,8 @@ impl Job<'_> {
     /// What the pull request put on its base branch. Two requests, which GitHub
     /// answers from its cache as long as nobody touches the pull request.
     async fn change_to_backport(&self) -> Result<Change> {
-        let (repo, number) = (&self.ticket.repo, self.ticket.number);
+        let ForgeItem { repo, number, .. } = self.merged_pull()?;
+        let repo = &repo;
         let pull = self.svc.forge.pull(repo, number).await?;
         let merged = pull
             .merged
