@@ -121,7 +121,11 @@ fn ticket_query(q: &ListQuery) -> Result<TicketQuery, ApiError> {
             q.origin.as_ref(),
             &["manual", "milestone", "autonomous"],
         )?,
-        goal: one_of("goal", q.goal.as_ref(), &["implement", "analyze", "review"])?,
+        goal: one_of(
+            "goal",
+            q.goal.as_ref(),
+            &["implement", "analyze", "review", "backport"],
+        )?,
         q: given(q.q.as_ref()),
         waiting: q.waiting,
         decision: decision(q.decision.as_ref())?,
