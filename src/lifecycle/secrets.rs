@@ -1,9 +1,15 @@
-//! What the agents of a pull request review must not have, and must not say.
+//! What the agents of a ticket must not have, and what a review must not say.
 //!
-//! They read code that anyone can write, so they get none of the tokens the
-//! daemon signs in with, and nothing they wrote goes out while it holds a
-//! secret the daemon knows. Neither is a sandbox: an agent runs as the daemon's
-//! user, and can read what that user can.
+//! A ticket's turn reads text that anyone can write, so no such turn gets the
+//! tokens the daemon signs in with (`own_tokens`); the one exception is a turn
+//! that writes tests for another repository, whose prompt drives `gh`, and it
+//! keeps only the GitHub tokens (`GITHUB_TOKENS`), not the web page's own token
+//! or other projects' tracker tokens. Scheduled agent jobs (`cron`) run a
+//! prompt of the operator and keep all of them. On top of that, nothing a review
+//! agent writes goes out while it holds a secret the daemon knows (the check for
+//! secrets in outgoing text still applies to reviews only). Neither is a
+//! sandbox: an agent runs as the daemon's user and can read what that user can,
+//! and the project's checks run with the daemon's own environment.
 
 use super::Services;
 use crate::{
@@ -36,6 +42,20 @@ impl Services {
         let mut names: Vec<String> = GITHUB_TOKENS.map(String::from).to_vec();
         names.push(TOKEN_ENV.to_owned());
         names.extend(trackers);
+        names
+    }
+
+    /// The daemon's own tokens that a coding turn must not get (`own_tokens`).
+    /// A turn that writes tests for another repository is the exception: its
+    /// prompt drives `gh` against that repository, so it keeps the GitHub
+    /// tokens, and only those. The web page's own token and other projects'
+    /// tracker tokens stay withheld even then, since the test-writing prompt
+    /// does not need them.
+    pub(super) fn withheld_tokens(&self, writes_tests: bool) -> Vec<String> {
+        let mut names = self.own_tokens();
+        if writes_tests {
+            names.retain(|n| !GITHUB_TOKENS.contains(&n.as_str()));
+        }
         names
     }
 
@@ -111,6 +131,27 @@ mod tests {
         // A token that cannot be read is not taken for none.
         std::fs::create_dir(&file).unwrap();
         assert!(found("nothing").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_test_writing_turn_keeps_only_the_github_tokens() {
+        // A Jira project so `own_tokens` holds a non-GitHub tracker token too.
+        let fake = crate::testing::Fake::jira().await;
+        let coding = fake.svc.withheld_tokens(false);
+        // An ordinary coding turn withholds every one of the daemon's tokens.
+        assert!(coding.iter().any(|n| n == "GH_TOKEN"), "{coding:?}");
+        assert!(coding.iter().any(|n| n == TOKEN_ENV), "{coding:?}");
+        let jira = coding
+            .iter()
+            .find(|n| n.contains("JIRA"))
+            .expect("a Jira tracker token")
+            .clone();
+        // A test-writing turn keeps the GitHub tokens, and only those: the web
+        // page's own token and the Jira token stay withheld.
+        let tests = fake.svc.withheld_tokens(true);
+        assert!(!tests.iter().any(|n| n == "GH_TOKEN"), "{tests:?}");
+        assert!(tests.iter().any(|n| n == TOKEN_ENV), "{tests:?}");
+        assert!(tests.contains(&jira), "{tests:?}");
     }
 
     #[test]

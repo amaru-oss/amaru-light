@@ -85,9 +85,9 @@ const ENTRIES: [CatalogEntry; 4] = [
         address: GITHUB_URL,
         docs_url: "https://github.com/github/github-mcp-server",
         secrets: &[CatalogSecret {
-            name: "GH_TOKEN",
+            name: "GITHUB_MCP_TOKEN",
             required: true,
-            help: "A GitHub token with the scopes the agent needs.",
+            help: "A GitHub token with the scopes the agent needs. Keep it separate from the daemon's own GH_TOKEN, which coding agents do not get.",
         }],
     },
     CatalogEntry {
@@ -120,7 +120,10 @@ pub fn entry(key: &str) -> Option<CatalogEntry> {
 pub fn spec(entry: &CatalogEntry, has: &dyn Fn(&str) -> bool) -> McpServerSpec {
     let mut spec = match entry.key {
         "context7" => http(CONTEXT7_URL, &[("CONTEXT7_API_KEY", "${CONTEXT7_API_KEY}")]),
-        "github" => http(GITHUB_URL, &[("Authorization", "Bearer ${GH_TOKEN}")]),
+        "github" => http(
+            GITHUB_URL,
+            &[("Authorization", "Bearer ${GITHUB_MCP_TOKEN}")],
+        ),
         "playwright" => stdio("npx", &["-y", "@playwright/mcp@latest"], &[]),
         _ => stdio("uvx", &["mcp-server-fetch"], &[]),
     };

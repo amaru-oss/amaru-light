@@ -6,7 +6,8 @@
 //! A turn takes the servers as they are when it starts, so a server added,
 //! changed or disabled on the page counts from the next turn on, also in a
 //! ticket already running. Cron agent jobs get their profile's servers the
-//! same way.
+//! same way, except that no token is withheld from them, so a server that names
+//! one of the daemon's own is not left out.
 
 use super::{Job, Resolved, Services};
 use crate::{
@@ -176,7 +177,9 @@ fn runtime_takes(mut choice: McpChoice, agent: &Agent) -> Option<McpChoice> {
 fn missing_secret(spec: &McpServerSpec, withheld: &[String]) -> Option<String> {
     let kept = spec.missing(&|n| !withheld.iter().any(|w| w == n));
     if let Some(name) = kept.first() {
-        return Some(format!("a pull request review does not get {name}"));
+        return Some(format!(
+            "the agent does not get the daemon's own {name}: store a token for this server under another name, and use that name in its headers or variables"
+        ));
     }
     let missing = spec.missing(&|n| process::env_var(n).is_some());
     missing
@@ -318,6 +321,9 @@ mod tests {
             ..McpServerSpec::default()
         };
         let why = missing_secret(&spec, &["GH_TOKEN".into()]).unwrap();
-        assert_eq!(why, "a pull request review does not get GH_TOKEN");
+        assert_eq!(
+            why,
+            "the agent does not get the daemon's own GH_TOKEN: store a token for this server under another name, and use that name in its headers or variables"
+        );
     }
 }
