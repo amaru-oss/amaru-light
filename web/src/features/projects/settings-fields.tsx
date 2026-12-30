@@ -838,7 +838,7 @@ export function ReviewFields({
             <Field
               id="settings-reviewers"
               label="Reviewers"
-              hint="Only their reviews reach the agent. Empty: anyone with write access."
+              hint="Only their feedback starts a review round. Empty: nobody's does."
             >
               <ListInput
                 id="settings-reviewers"
@@ -860,7 +860,7 @@ export function ReviewFields({
             <Field
               id="settings-comments"
               label="Whose comments the agent reads"
-              hint="Trusted: the reporter, assignees, reviewers and Amaru on an issue, only reviewers on the pull request. Anyone: everyone on an issue, and on the pull request when the agent follows guidance. Only reviewers start a review round. The guard screens them all."
+              hint="Trusted: the reporter, assignees, reviewers and Amaru on an issue, only reviewers on the pull request. Anyone: everyone on an issue, and on the pull request when the agent follows guidance. Only reviewers start a review round. When Amaru reviews somebody's pull request, it reads all comments on it. The guard screens them all."
             >
               <Choice
                 id="settings-comments"

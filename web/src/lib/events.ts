@@ -259,7 +259,7 @@ export function describe(e: TicketEvent, zone: string): EventView {
         Array.isArray(p.authors) && p.authors.length ? logins(p.authors) : 'a deleted account'
       return v(
         'quiet',
-        `Left comments from ${who} on ${str(p.on)} out of the agent's context: not the reporter, an assignee or in review.reviewers`,
+        `Left comments from ${who} on ${str(p.on)} out of the agent's context: not the reporter or an assignee of the ticket's issue, or in review.reviewers`,
         { detail: Array.isArray(p.comments) ? p.comments.map(str).join(', ') : undefined },
       )
     }

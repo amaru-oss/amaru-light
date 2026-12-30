@@ -241,7 +241,7 @@ impl Job<'_> {
             &json!({ "on": on, "authors": authors, "comments": ids }),
         )?;
         self.log(&format!(
-            "left {} comment(s) on {on} out of the agent's context: not from the reporter, an assignee or a reviewer",
+            "left {} comment(s) on {on} out of the agent's context: not from the reporter or an assignee of the ticket's issue, or a reviewer",
             ids.len()
         ));
         Ok(())
@@ -281,7 +281,8 @@ impl Job<'_> {
     }
 
     /// The issues mentioned as `#N`, each with its comments, that the guard
-    /// lets through. One that cannot be fetched is left out.
+    /// lets through. One that cannot be fetched is left out. `ticket_issue` is
+    /// the issue the ticket works on, if it works on one.
     async fn referenced(
         &mut self,
         repo: &str,
@@ -318,7 +319,10 @@ impl Job<'_> {
                 Vec::new()
             }
         };
-        let comments = Box::pin(self.keep_passed_comments(&what, ticket_issue, comments)).await?;
+        // The review of a pull request has no issue of its own: there, the
+        // people of each issue it names count on that issue.
+        let people = ticket_issue.unwrap_or(&issue);
+        let comments = Box::pin(self.keep_passed_comments(&what, Some(people), comments)).await?;
         Ok(Some(Referenced {
             number,
             issue,

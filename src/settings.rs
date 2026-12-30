@@ -852,7 +852,8 @@ impl SelfReview {
 
 /// Whose comments the agent reads as context. Either way they still pass the
 /// prompt guard. A review round is not affected: it only ever acts on the
-/// feedback of `reviewers`.
+/// feedback of `reviewers`. Neither are the comments on somebody's pull request
+/// that Amaru reviews (`pr_review`): its reviewers read them all.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CommentTrust {

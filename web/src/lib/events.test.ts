@@ -331,7 +331,7 @@ it('names whose issue comments are left out', () => {
   const left = { on: 'the issue', authors: ['mallory'], comments: ['c2'] }
   expect(describe(event('ISSUE_COMMENTS_IGNORED', left))).toMatchObject({
     tone: 'quiet',
-    text: "Left comments from @mallory on the issue out of the agent's context: not the reporter, an assignee or in review.reviewers",
+    text: "Left comments from @mallory on the issue out of the agent's context: not the reporter or an assignee of the ticket's issue, or in review.reviewers",
     detail: 'c2',
   })
 })
