@@ -339,10 +339,10 @@ async fn discovers_known_runtimes_and_reports_missing_ones() {
     let fake = Fake::new("").await;
     let app = router(Arc::clone(&fake.svc), None);
     let (_, list) = call(&app, get("/api/runtimes")).await;
-    // Codex, Bob, OpenCode and omp are known but have no runtime.
+    // Codex, Bob, OpenCode, omp and Kimi are known but have no runtime.
     let available = list["available"].as_array().unwrap();
     let names: Vec<_> = available.iter().map(|a| &a["name"]).collect();
-    assert_eq!(names, ["codex", "bob", "opencode", "omp"]);
+    assert_eq!(names, ["codex", "bob", "opencode", "omp", "kimi"]);
     let (status, _) = call(&app, get("/api/runtimes/nope")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = call(&app, get("/api/runtimes/claude/install")).await;
@@ -366,6 +366,21 @@ async fn lists_omp_as_an_available_cli_installed_with_bun() {
             .unwrap()
             .starts_with("bun install --global")
     );
+}
+
+#[tokio::test]
+async fn lists_kimi_as_an_available_cli_with_its_makers_package() {
+    let fake = Fake::new("").await;
+    let app = router(Arc::clone(&fake.svc), None);
+    let (_, list) = call(&app, get("/api/runtimes")).await;
+    let kimi = &list["available"].as_array().unwrap()[4];
+    assert_eq!(kimi["name"], "kimi");
+    assert_eq!(kimi["provider"], "Moonshot AI");
+    // `kimi-code` on npm is another program that installs a `kimi` too.
+    assert_eq!(kimi["package"], "@moonshot-ai/kimi-code");
+    let install = kimi["install_command"].as_str().unwrap();
+    assert!(install.starts_with("npm install --global"), "{install}");
+    assert!(install.ends_with("@moonshot-ai/kimi-code"), "{install}");
 }
 
 #[tokio::test]

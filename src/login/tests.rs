@@ -194,6 +194,12 @@ fn defaults_follow_the_driver() {
     assert_eq!(agent.login_args(), ["login", "anthropic"]);
     assert!(agent.key_login_args().is_empty());
     assert!(agent.status_args().is_empty());
+    // Kimi has a device flow, and no command that tells who is signed in.
+    agent.driver = DriverKind::Kimi;
+    assert_eq!(agent.login_args(), ["login"]);
+    assert!(agent.key_login_args().is_empty());
+    assert!(agent.status_args().is_empty());
+    assert!(agent.logout_args().is_empty());
 }
 
 #[test]

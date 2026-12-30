@@ -80,6 +80,7 @@ export const DRIVERS: { value: Driver; label: string }[] = [
   { value: 'codex', label: 'Codex' },
   { value: 'opencode', label: 'OpenCode' },
   { value: 'omp', label: 'oh-my-pi' },
+  { value: 'kimi', label: 'Kimi Code' },
   { value: 'bob', label: 'IBM Bob' },
 ]
 

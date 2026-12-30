@@ -1125,7 +1125,7 @@ export function PrReviewFields({
       <SwitchRow
         id="settings-pr-read-only"
         label="Read-only reviewers"
-        hint="They read the pull request, write only their review, and reach no network but the model's. Claude Code, Codex and OpenCode can; IBM Bob and oh-my-pi cannot. Off, they have all the rights of their runtime on code nobody has checked yet."
+        hint="They read the pull request, write only their review, and reach no network but the model's. Claude Code, Codex and OpenCode can; IBM Bob, oh-my-pi and Kimi Code cannot. Off, they have all the rights of their runtime on code nobody has checked yet."
         checked={r.access === 'read_only'}
         disabled={disabled}
         onChange={(on) => set({ access: on ? 'read_only' : 'full' })}
