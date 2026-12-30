@@ -334,6 +334,8 @@ it('names whose issue comments are left out', () => {
     text: "Left comments from @mallory on the issue out of the agent's context: not the reporter or an assignee of the ticket's issue, or in review.reviewers",
     detail: 'c2',
   })
+  const jira = { ...left, list: 'jira.trusted_users' }
+  expect(describe(event('ISSUE_COMMENTS_IGNORED', jira)).text).toMatch(/or in jira.trusted_users$/)
 })
 
 it('names whose feedback is ignored', () => {

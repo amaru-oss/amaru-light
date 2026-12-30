@@ -105,6 +105,7 @@ fn settings_of(project: &JiraProject) -> JiraSettings {
         user: project.user.clone(),
         jql: None,
         comment: project.comments,
+        trusted_users: Vec::new(),
     }
 }
 

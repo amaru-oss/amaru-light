@@ -25,6 +25,8 @@ pub struct JiraIssue {
     pub summary: String,
     pub description: String,
     pub labels: Vec<String>,
+    /// The user name of whoever opened it.
+    pub reporter: String,
     /// In a status of the "done" category.
     pub done: bool,
     /// The keys of the issues it is blocked by, as issue links.
@@ -70,6 +72,7 @@ fn issue_json(all: &[JiraIssue], issue: &JiraIssue) -> Value {
             "summary": issue.summary,
             "description": issue.description,
             "labels": issue.labels,
+            "reporter": { "name": issue.reporter, "displayName": issue.reporter },
             "assignee": null,
             "fixVersions": [],
             "created": CREATED,
@@ -141,6 +144,7 @@ fn create(hub: &Hub, req: &Req) -> Answer {
         key: key.clone(),
         summary,
         description: given(&fields["description"]),
+        reporter: req.login.clone(),
         ..JiraIssue::default()
     });
     (StatusCode::CREATED, json!({ "key": key }))

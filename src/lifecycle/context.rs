@@ -218,7 +218,7 @@ impl Job<'_> {
 
     /// Say once, on the ticket and in the daemon's log, whose comments on `on`
     /// the agent does not get, so that the operator can add them to
-    /// `review.reviewers`. The events tell what was said before.
+    /// the project's trusted people. The events tell what was said before.
     fn report_left_out(&self, on: &str, left: &[IssueComment]) -> Result<()> {
         const KIND: &str = "ISSUE_COMMENTS_IGNORED";
         let events = self.svc.store.events_of_kind(self.ticket.id, KIND)?;
@@ -236,12 +236,13 @@ impl Job<'_> {
         // A deleted account has no login to name.
         let named = new.iter().map(|c| c.author.as_str());
         let authors: BTreeSet<&str> = named.filter(|a| !a.is_empty()).collect();
+        let list = self.project.provider().trusted_in();
         self.event(
             KIND,
-            &json!({ "on": on, "authors": authors, "comments": ids }),
+            &json!({ "on": on, "authors": authors, "comments": ids, "list": list }),
         )?;
         self.log(&format!(
-            "left {} comment(s) on {on} out of the agent's context: not from the reporter or an assignee of the ticket's issue, or a reviewer",
+            "left {} comment(s) on {on} out of the agent's context: not from the reporter or an assignee of the ticket's issue, or somebody in `{list}`",
             ids.len()
         ));
         Ok(())
@@ -249,7 +250,8 @@ impl Job<'_> {
 
     /// Whether `author` is someone the ticket trusts to add context through a
     /// comment: the reporter of the ticket's own issue or one of its assignees
-    /// (`ticket_issue`), or a reviewer in `review.reviewers`. For a referenced
+    /// (`ticket_issue`), or somebody the settings name (`IssueProvider::trusts`).
+    /// For a referenced
     /// issue the trusted set is still the ticket's own, so a stranger who
     /// opened `#N` is not trusted by that alone. An empty author never matches.
     fn trusts_author(&self, ticket_issue: Option<&Issue>, author: &str) -> bool {
@@ -257,14 +259,20 @@ impl Job<'_> {
             return false;
         }
         let eq = |a: &str| a.eq_ignore_ascii_case(author);
-        ticket_issue.is_some_and(|i| eq(&i.author) || i.assignees.iter().any(|a| eq(a)))
-            || self.project.review.reviewers.iter().any(|r| eq(r))
+        ticket_issue.is_some_and(|i| eq(&i.author) || i.assignees.iter().any(|a| eq(a))) || {
+            let reviewers = &self.project.review.reviewers;
+            self.project.provider().trusts(author, reviewers)
+        }
     }
 
-    /// Amaru's own login: `bot_login`, or else the account it acts as. Going on
+    /// Amaru's own login in the tracker: the one of the tracker's own account,
+    /// or else `bot_login`, or else the account Amaru acts as on GitHub. Going on
     /// without it is safe: only Amaru's own comments are then missing from the
     /// context, and the log says what to set.
     async fn own_account(&self) -> Option<String> {
+        if self.project.provider().account().is_some() {
+            return self.tracker_account().await;
+        }
         if let Some(login) = &self.svc.settings.daemon.bot_login {
             return Some(login.clone());
         }
@@ -278,6 +286,18 @@ impl Job<'_> {
                 None
             }
         }
+    }
+
+    /// Amaru's login on a tracker with accounts of its own, where `bot_login`,
+    /// a GitHub login, may be somebody else.
+    async fn tracker_account(&self) -> Option<String> {
+        let account = self.svc.source.signed_in_as(&self.ticket.repo).await;
+        account.unwrap_or_else(|e| {
+            self.log(&format!(
+                "cannot tell which comments are Amaru's own, so the agent does not get them ({e:#})"
+            ));
+            None
+        })
     }
 
     /// The issues mentioned as `#N`, each with its comments, that the guard

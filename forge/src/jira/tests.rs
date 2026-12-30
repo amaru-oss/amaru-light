@@ -60,6 +60,7 @@ fn raw_issue() -> Value {
             "summary": "camel-kafka: support headers",
             "description": "Please add it.",
             "labels": ["kafka"],
+            "reporter": { "name": "ann", "displayName": "Ann" },
             "assignee": { "name": "orpiske", "displayName": "Otavio" },
             "fixVersions": [{ "name": "4.10.0", "releaseDate": "2026-12-01" }],
             "created": "2026-11-01T10:00:00.000+0000",
@@ -77,7 +78,7 @@ fn raw_issue() -> Value {
                   "inwardIssue": { "key": "KAFKA-1", "fields": { "status": status("new") } } }
             ],
             "comment": { "comments": [
-                { "author": { "name": "davsclaus", "displayName": "Claus" },
+                { "id": "7", "author": { "name": "davsclaus", "displayName": "Claus" },
                   "created": "2026-11-02T10:00:00.000+0000", "body": "Use the existing mapper." }
             ] }
         }
@@ -113,7 +114,7 @@ async fn opens_a_task_only_with_a_token() {
 }
 
 #[tokio::test]
-async fn reads_an_issue_with_its_comments_and_blockers() {
+async fn reads_an_issue_with_its_people_and_blockers() {
     let http = Arc::new(FakeHttp {
         answers: vec![("issue/CAMEL-42", raw_issue())],
         ..FakeHttp::default()
@@ -130,9 +131,9 @@ async fn reads_an_issue_with_its_comments_and_blockers() {
     assert_eq!(issue.assignees, ["orpiske"]);
     assert_eq!(issue.milestone.as_deref(), Some("4.10.0"));
     assert_eq!(issue.blocked_by, [40, 41]);
-    assert!(issue.body.starts_with("Please add it."));
-    assert!(issue.body.contains("**Claus** (2026-11-02"));
-    assert!(issue.body.contains("Use the existing mapper."));
+    assert_eq!(issue.author, "ann");
+    // The comments are not part of it: `all_comments` gives them, by author.
+    assert_eq!(issue.body, "Please add it.");
     let request = http.gets.lock().unwrap()[0].clone();
     let url = request.url;
     assert!(url.starts_with("https://issues.example.org/jira/rest/api/2/issue/CAMEL-42?fields="));
@@ -151,21 +152,63 @@ async fn reads_wiki_markup_as_markdown() {
         answers: vec![("issue/CAMEL-42", raw)],
         ..FakeHttp::default()
     });
-    let issue = jira(&http, Auth::Anonymous)
-        .issue("apache/camel", 42)
-        .await
-        .unwrap();
+    let source = jira(&http, Auth::Anonymous);
+    let issue = source.issue("apache/camel", 42).await.unwrap();
     assert_eq!(
         issue.body,
-        "## Cause\nThe **mapper** drops `kafka.HEADERS`.\n```java\nmap(*h*);\n```\n\n\
-         ## Comments on CAMEL-42\n\n**Claus** (2026-11-02T10:00:00.000+0000):\n\n\
-         1. Keep [the API](https://example.org/api)\n1. Add a *test*\n"
+        "## Cause\nThe **mapper** drops `kafka.HEADERS`.\n```java\nmap(*h*);\n```"
     );
+    let comments = source.all_comments("apache/camel", 42).await.unwrap();
+    let expected = IssueComment {
+        id: "7".into(),
+        author: "davsclaus".into(),
+        body: "1. Keep [the API](https://example.org/api)\n1. Add a *test*".into(),
+        created_at: "2026-11-02T10:00:00.000+0000".into(),
+        author_is_bot: false,
+    };
+    assert_eq!(comments, [expected]);
 }
 
-/// The guard reads the body as a whole: a notice in it would stop the ticket.
+/// Jira Cloud has account ids, and nobody wrote an anonymous comment. A display
+/// name is never taken for either: everybody chooses their own.
 #[tokio::test]
-async fn leaves_amarus_notices_out_of_the_body() {
+async fn names_people_by_what_they_cannot_choose() {
+    let mut raw = raw_issue();
+    raw["fields"]["reporter"] = json!({ "accountId": "5b10a", "displayName": "orpiske" });
+    raw["fields"]["comment"]["comments"] = json!([
+        { "id": "1", "author": { "accountId": "5b10b", "displayName": "ann" }, "body": "a" },
+        { "id": "2", "author": { "displayName": "ann" }, "body": "b" },
+        { "id": "3", "body": "c" }
+    ]);
+    let http = Arc::new(FakeHttp {
+        answers: vec![("issue/CAMEL-42", raw)],
+        ..FakeHttp::default()
+    });
+    let source = jira(&http, Auth::Anonymous);
+    let issue = source.issue("apache/camel", 42).await.unwrap();
+    assert_eq!(issue.author, "5b10a");
+    let comments = source.all_comments("apache/camel", 42).await.unwrap();
+    let authors: Vec<_> = comments.iter().map(|c| c.author.as_str()).collect();
+    assert_eq!(authors, ["5b10b", "", ""]);
+}
+
+#[tokio::test]
+async fn knows_its_own_account_only_with_a_token() {
+    let http = Arc::new(FakeHttp {
+        answers: vec![("myself", json!({ "name": "amaru-bot" }))],
+        ..FakeHttp::default()
+    });
+    let source = jira(&http, Auth::Anonymous);
+    assert_eq!(source.signed_in_as("apache/camel").await.unwrap(), None);
+    assert!(http.gets.lock().unwrap().is_empty());
+    let source = jira(&http, Auth::Bearer("t".into()));
+    let account = source.signed_in_as("apache/camel").await.unwrap();
+    assert_eq!(account.as_deref(), Some("amaru-bot"));
+}
+
+/// The guard would reject a notice that quotes what it stopped.
+#[tokio::test]
+async fn leaves_amarus_notices_out_of_the_comments() {
     let mut raw = raw_issue();
     raw["fields"]["comment"]["comments"][0]["body"] =
         json!("Amaru stopped working on this issue:\n\nbq. the agent failed");
@@ -174,8 +217,8 @@ async fn leaves_amarus_notices_out_of_the_body() {
         ..FakeHttp::default()
     });
     let source = jira(&http, Auth::Anonymous);
-    let issue = source.issue("apache/camel", 42).await.unwrap();
-    assert!(!issue.body.contains("stopped working"), "{}", issue.body);
+    let comments = source.all_comments("apache/camel", 42).await.unwrap();
+    assert!(comments.is_empty(), "{comments:?}");
 }
 
 #[tokio::test]

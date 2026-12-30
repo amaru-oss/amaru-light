@@ -81,6 +81,7 @@ export const emptyJira = (): JiraSettings => ({
   user: null,
   jql: null,
   comment: true,
+  trusted_users: [],
 })
 
 /** What a project without `pr_review` settings has: it reviews none. */

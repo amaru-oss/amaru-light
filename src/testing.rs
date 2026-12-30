@@ -425,6 +425,8 @@ pub struct ForgeState {
     /// Repos the bot cannot see, as GitHub answers 404: `repo_access` gives
     /// `None` for them.
     pub unreadable_repos: Vec<String>,
+    /// The account on a tracker of its own, such as Jira.
+    pub tracker_login: Option<String>,
     /// The login the forge acts as; `login` fails without one.
     pub login: Option<String>,
     /// Calls to `login`.
@@ -834,6 +836,9 @@ impl TicketSource for FakeForge {
         }
         let on = state.issue_comments.iter().filter(|(n, _)| *n == number);
         Ok(on.map(|(_, c)| c.clone()).collect())
+    }
+    async fn signed_in_as(&self, _: &str) -> Result<Option<String>> {
+        Ok(self.state().tracker_login.clone())
     }
     async fn comments_since(&self, _: &str, number: u64, _: &str) -> Result<Vec<IssueComment>> {
         let state = self.state();

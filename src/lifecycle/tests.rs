@@ -4124,7 +4124,7 @@ async fn a_strangers_comment_is_reported_once() {
     let mut left = events.iter().filter(|e| e.kind == "ISSUE_COMMENTS_IGNORED");
     assert_eq!(
         left.next().unwrap().payload,
-        serde_json::json!({ "on": "the issue", "authors": ["mallory"], "comments": ["c2"] })
+        serde_json::json!({ "on": "the issue", "authors": ["mallory"], "comments": ["c2"], "list": "review.reviewers" })
     );
     assert!(left.next().is_none());
 }

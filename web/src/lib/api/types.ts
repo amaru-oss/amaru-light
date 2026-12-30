@@ -331,6 +331,8 @@ export interface JiraSettings {
   user: string | null
   jql: string | null
   comment: boolean
+  /** Jira users whose comments reach the agent; `review.reviewers` are GitHub's. */
+  trusted_users: string[]
 }
 
 /** How a project reviews the pull requests people open (`PrReviewSettings`). */

@@ -7352,6 +7352,55 @@ async fn a_review_reads_the_reporters_comments_on_the_issue_it_names() {
     check_invariants(&world);
 }
 
+/// Jira's comments go through the same filter, by Jira's own user names: a
+/// reviewer's GitHub login says nothing about who has that name on Jira.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_strangers_jira_comment_is_kept_from_the_agent() {
+    let setup = Setup {
+        project: "jira: {url: \"{jira}\", project: APP, trusted_users: [Ann]}\n",
+        ..DEFAULT
+    };
+    let mut world = World::new(&setup).await;
+    let seen = world.root().join("seen.md");
+    let run = format!("cat .amaru/context/*.md > {}", seen.display());
+    world.scenario(&json!({ "turns": [
+        { "when": "implement", "run": [run], "files": { "feature.txt": "done\n" } }
+    ] }));
+    let by = |id: u64, user: &str| Comment {
+        id,
+        user: user.into(),
+        body: format!("A note by {user}."),
+        ..Comment::default()
+    };
+    // `me` is the project's reviewer on GitHub.
+    let users = ["octo", "ann", "jira-bot", "me", "mallory"];
+    world.hub.add_jira_issue(JiraIssue {
+        key: "APP-1".into(),
+        summary: "Add a feature".into(),
+        labels: vec!["amaru".into()],
+        reporter: "octo".into(),
+        comments: (900..).zip(users).map(|(id, u)| by(id, u)).collect(),
+        ..JiraIssue::default()
+    });
+    world.start();
+    world.wait_for(1, "AWAITING_REVIEW").await;
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    for user in ["octo", "ann", "jira-bot"] {
+        assert!(
+            seen.contains(&format!("A note by {user}.")),
+            "{user}: {seen}"
+        );
+    }
+    for user in ["me", "mallory"] {
+        assert!(
+            !seen.contains(&format!("A note by {user}.")),
+            "{user}: {seen}"
+        );
+    }
+    check_invariants(&world);
+}
+
 /// The reason of the review of a new pull request, which blocks.
 async fn blocked_review(world: &mut World) -> String {
     let pr = me_opens_a_pull_request(world).await;

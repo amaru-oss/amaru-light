@@ -27,6 +27,13 @@ pub struct JiraSettings {
     /// request. Needs the token.
     #[serde(default = "yes")]
     pub comment: bool,
+    /// Jira users whose comments reach the agent, next to the reporter, the
+    /// assignee and Amaru, when `review.comments` is `trusted`. They are user
+    /// names of this server (account ids on Jira Cloud): somebody else may
+    /// have the name here that a reviewer has on GitHub, so
+    /// `review.reviewers` does not count for Jira.
+    #[serde(default)]
+    pub trusted_users: Vec<String>,
 }
 
 impl JiraSettings {

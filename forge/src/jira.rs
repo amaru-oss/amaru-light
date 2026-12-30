@@ -11,7 +11,7 @@
 //! bot may not write to must not stop the work. Jira issues are never
 //! labelled.
 
-use super::{Issue, OpenedIssue, Selector, TicketSource, notice::begins_like_one};
+use super::{Issue, IssueComment, OpenedIssue, Selector, TicketSource, notice::begins_like_one};
 use amaru_support::{
     http::{HttpClient, Request, encode},
     process,
@@ -28,7 +28,7 @@ use wiki::from_wiki;
 
 /// The fields the daemon reads from an issue.
 const FIELDS: &str =
-    "summary,description,labels,assignee,fixVersions,created,status,issuelinks,comment";
+    "summary,description,labels,reporter,assignee,fixVersions,created,status,issuelinks";
 
 /// How long one request may take.
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -257,22 +257,14 @@ impl Jira {
             number,
             key: Some(key.clone()),
             title: text(&fields["summary"]),
-            body: body(&key, fields),
+            body: from_wiki(&text(&fields["description"])),
             labels: items(&fields["labels"]).iter().map(text).collect(),
-            assignees: fields["assignee"]["name"]
-                .as_str()
-                .map(str::to_owned)
-                .into_iter()
-                .collect(),
+            assignees: user(&fields["assignee"]).into_iter().collect(),
             milestone: version.map(|v| text(&v["name"])),
             milestone_due: version.and_then(|v| v["releaseDate"].as_str().map(str::to_owned)),
             open: is_open(fields),
             created_at: text(&fields["created"]),
-            // Left empty on Jira: its comments are embedded in the body by
-            // `body()`, not returned by `all_comments`, so the author filter
-            // in the lifecycle does not reach them. Filtering them needs a
-            // trusted-author set for Jira, which does not exist yet.
-            author: String::new(),
+            author: user(&fields["reporter"]).unwrap_or_default(),
             blocked_by: self.blockers(fields),
         })
     }
@@ -317,31 +309,22 @@ impl Jira {
     }
 }
 
-/// The description followed by the discussion, as the agent reads it: in
-/// Markdown, which the prompts and the ticket page expect, rather than the
-/// wiki markup Jira gives. Amaru's own notices are left out: the prompt guard
-/// reads the body as a whole, and would stop the ticket over one.
-fn body(key: &str, fields: &Value) -> String {
-    let mut body = from_wiki(&text(&fields["description"]));
-    let comments: Vec<_> = items(&fields["comment"]["comments"])
-        .iter()
-        .filter(|c| !begins_like_one(&text(&c["body"])))
-        .collect();
-    if !comments.is_empty() {
-        body.push_str(&format!("\n\n## Comments on {key}\n"));
+/// Who a user is on this server: the user name, or the account id on Jira
+/// Cloud, which has no user names. Not the display name: anybody can choose
+/// that freely. `None` for nobody, such as the author of an anonymous comment.
+fn user(raw: &Value) -> Option<String> {
+    let id = raw["name"].as_str().or_else(|| raw["accountId"].as_str());
+    id.filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
+fn to_comment(raw: &Value) -> IssueComment {
+    IssueComment {
+        id: text(&raw["id"]),
+        author: user(&raw["author"]).unwrap_or_default(),
+        body: from_wiki(text(&raw["body"]).trim()),
+        created_at: text(&raw["created"]),
+        author_is_bot: false,
     }
-    for c in comments {
-        let author = c["author"]["displayName"]
-            .as_str()
-            .or_else(|| c["author"]["name"].as_str())
-            .unwrap_or("someone");
-        body.push_str(&format!(
-            "\n**{author}** ({}):\n\n{}\n",
-            text(&c["created"]),
-            from_wiki(text(&c["body"]).trim())
-        ));
-    }
-    body
 }
 
 #[async_trait]
@@ -375,6 +358,27 @@ impl TicketSource for Jira {
         let url = self.api(&format!("issue/{key}?fields={FIELDS}"));
         let raw = self.get(&url).await?;
         self.to_issue(&raw)
+    }
+
+    /// The discussion in Markdown, which the prompts and the ticket page
+    /// expect, rather than the wiki markup Jira gives. Amaru's own notices are
+    /// left out here: only Jira knows under which name Amaru wrote them.
+    async fn all_comments(&self, _: &str, number: u64) -> Result<Vec<IssueComment>> {
+        let key = self.settings.key(number);
+        let url = self.api(&format!("issue/{key}?fields=comment"));
+        let raw = self.get(&url).await?;
+        let all = items(&raw["fields"]["comment"]["comments"]).iter();
+        Ok(all
+            .map(to_comment)
+            .filter(|c| !begins_like_one(&c.body))
+            .collect())
+    }
+
+    async fn signed_in_as(&self, _: &str) -> Result<Option<String>> {
+        if self.auth == Auth::Anonymous {
+            return Ok(None);
+        }
+        Ok(user(&self.get(&self.api("myself")).await?))
     }
 
     async fn comment(&self, _: &str, number: u64, body: &str) -> Result<()> {
