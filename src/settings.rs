@@ -850,6 +850,28 @@ impl SelfReview {
     }
 }
 
+/// Whose comments the agent reads as context. Either way they still pass the
+/// prompt guard. A review round is not affected: it only ever acts on the
+/// feedback of `reviewers`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentTrust {
+    /// On an issue: the reporter, the assignees, `reviewers` and Amaru. On the
+    /// pull request: `reviewers` only.
+    #[default]
+    Trusted,
+    /// On an issue: everyone. On the pull request: everyone too, but only as
+    /// context for a turn that carries out guidance.
+    Anyone,
+}
+
+impl CommentTrust {
+    /// Whether every author's comments are offered, trusted or not.
+    pub const fn trusts_anyone(self) -> bool {
+        matches!(self, Self::Anyone)
+    }
+}
+
 // Each bool is an independent on/off YAML field (`respond`, `fix_ci`,
 // `resolve_threads`, `rerequest`); folding them into enums would change the
 // config format, and would not read naturally in it.
@@ -867,9 +889,13 @@ pub struct ReviewSettings {
     /// kept as possible follow-ups instead.
     #[serde(default = "yes")]
     pub respond: bool,
-    /// Only these logins' reviews and comments reach the agent.
+    /// The logins whose reviews and comments on the pull request start a review
+    /// round. Their comments on the issue reach the agent too (see `comments`).
     #[serde(default)]
     pub reviewers: Vec<String>,
+    /// Whose comments the agent reads as context.
+    #[serde(default)]
+    pub comments: CommentTrust,
     #[serde(default = "default_review_rounds")]
     pub max_rounds: u32,
     /// Treat failing check runs on the pull request as review feedback. The
@@ -898,6 +924,7 @@ impl Default for ReviewSettings {
             reviewer_agent: None,
             respond: true,
             reviewers: Vec::new(),
+            comments: CommentTrust::default(),
             max_rounds: default_review_rounds(),
             fix_ci: true,
             resolve_threads: false,
@@ -1808,6 +1835,20 @@ mod tests {
         let other = format!("{PROJECT}review:\n  self: other_agent\n  reviewer_agent: other\n");
         let project = load(&daemon, &other).unwrap().projects.remove(0);
         assert_eq!(project.agents(), vec!["claude", "other"]);
+    }
+
+    #[test]
+    fn comment_trust_defaults_to_trusted_and_reads_anyone() {
+        let project = load(DAEMON, PROJECT).unwrap().projects.remove(0);
+        assert_eq!(project.review.comments, CommentTrust::Trusted);
+        assert!(!project.review.comments.trusts_anyone());
+
+        let anyone = format!("{PROJECT}review:\n  comments: anyone\n");
+        let project = load(DAEMON, &anyone).unwrap().projects.remove(0);
+        assert!(project.review.comments.trusts_anyone());
+
+        let bad = format!("{PROJECT}review:\n  comments: everybody\n");
+        assert!(load(DAEMON, &bad).is_err());
     }
 
     #[test]

@@ -49,6 +49,7 @@ review.fix_ci                 project: review.fixCi
 review.resolve_threads        project: review.resolveThreads
 review.reaction               project: review.reaction
 review.rerequest              project: review.requestReviewAgain
+review.comments               dropped: Runtime has no comment-author trust setting yet
 pr_review.enabled             project: pullRequestReview.enabled
 pr_review.labels              project: pullRequestReview.labels
 pr_review.requested_from      project: pullRequestReview.requestedFrom

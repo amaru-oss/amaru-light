@@ -291,6 +291,9 @@ export interface Pending {
 
 export type SelfReview = 'off' | 'same_agent' | 'other_agent' | 'on' | 'adaptive'
 
+/** Whose comments the agent reads as context; review rounds only ever act on the reviewers (`CommentTrust` in src/settings.rs). */
+export type CommentTrust = 'trusted' | 'anyone'
+
 /** Whether a phase runs: `Adaptive` in src/settings.rs. */
 export type PlanMode = 'off' | 'on' | 'adaptive'
 /** How much effort a ticket is worth, lowest first. */
@@ -403,6 +406,7 @@ export interface ProjectSettings {
     reviewer_agent: string | null
     respond: boolean
     reviewers: string[]
+    comments: CommentTrust
     max_rounds: number
     fix_ci: boolean
     resolve_threads: boolean

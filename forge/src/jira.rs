@@ -268,6 +268,11 @@ impl Jira {
             milestone_due: version.and_then(|v| v["releaseDate"].as_str().map(str::to_owned)),
             open: is_open(fields),
             created_at: text(&fields["created"]),
+            // Left empty on Jira: its comments are embedded in the body by
+            // `body()`, not returned by `all_comments`, so the author filter
+            // in the lifecycle does not reach them. Filtering them needs a
+            // trusted-author set for Jira, which does not exist yet.
+            author: String::new(),
             blocked_by: self.blockers(fields),
         })
     }

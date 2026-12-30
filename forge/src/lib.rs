@@ -40,6 +40,9 @@ pub struct Issue {
     pub milestone_due: Option<String>,
     pub open: bool,
     pub created_at: String,
+    /// The login of whoever opened the issue; empty when the source does not
+    /// say. The reporter is trusted with their own issue's comments.
+    pub author: String,
     /// Open issues this one depends on.
     pub blocked_by: Vec<u64>,
 }

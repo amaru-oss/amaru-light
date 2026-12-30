@@ -184,6 +184,7 @@ fn to_issue(raw: &Value, pull_requests: bool) -> Option<Issue> {
         milestone_due: raw["milestone"]["due_on"].as_str().map(str::to_owned),
         open: raw["state"] == "open",
         created_at: text(&raw["created_at"]),
+        author: text(&raw["user"]["login"]),
         blocked_by: Vec::new(),
     })
 }
