@@ -94,20 +94,23 @@ pub fn omp(servers: &[McpLaunch]) -> McpArgs {
 fn omp_refusal(launch: &McpLaunch) -> Option<&'static str> {
     let spec = &launch.spec;
     let key = launch.key.to_ascii_lowercase();
-    let texts = std::iter::once(spec.command.as_str())
+    let texts: Vec<String> = std::iter::once(spec.command.as_str())
         .chain(spec.args.iter().map(String::as_str))
-        .chain(std::iter::once(spec.url.as_str()))
-        .map(str::to_ascii_lowercase);
-    let texts: Vec<String> = texts.collect();
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let url = spec.url.to_ascii_lowercase();
     let browser = BROWSER_KEYS.contains(&key.as_str())
         || texts
             .iter()
-            .any(|t| BROWSER_PACKAGES.iter().any(|p| t.contains(p)));
+            .any(|t| BROWSER_PACKAGES.iter().any(|p| t.contains(p)))
+        || BROWSER_URLS.iter().any(|h| url.contains(h));
     if browser {
         return Some("omp has its own browser, so Amaru leaves this browser server out");
     }
-    let exa = key == "exa" || texts.iter().any(|t| t.contains("mcp.exa.ai"));
-    if exa && !exa_asks_for_other_tool(&spec.url) {
+    let exa = key == "exa"
+        || texts.iter().any(|t| t.contains("mcp.exa.ai"))
+        || url.contains("mcp.exa.ai");
+    if exa && !exa_asks_for_other_tool(spec) {
         return Some(
             "omp uses its own Exa search instead; set EXA_API_KEY in the runtime's env to give it a key",
         );
@@ -125,30 +128,82 @@ const BROWSER_KEYS: &[&str] = &[
     "browser-use",
 ];
 
-/// Packages and hosts, in lowercase, by which omp recognises a browser server.
+/// Packages by which omp recognises a browser server (`BROWSER_MCP_PKG_PATTERN`,
+/// omp 19.8.2): matched in lowercase in the command or an argument of a stdio
+/// server, so a server keyed anything runs one of them and is dropped.
 const BROWSER_PACKAGES: &[&str] = &[
-    "playwright",
-    "puppeteer",
-    "browserbase.com",
-    "browser-use.com",
+    "@modelcontextprotocol/server-puppeteer",
+    "@playwright/mcp",
+    "@browserbasehq/mcp-server-browserbase",
+    "@agentdeskai/browser-tools-mcp",
+    "@agent-infra/mcp-server-browser",
+    "puppeteer-mcp",
+    "playwright-mcp",
+    "pptr-mcp",
+    "browser-use-mcp",
+    "mcp-browser-use",
 ];
 
-/// Whether an Exa URL names a `tools` other than omp's own `web_search_exa`:
-/// omp keeps such a server, so Amaru must too. A URL that does not parse, or
-/// one with no `tools` parameter, asks for nothing more.
-fn exa_asks_for_other_tool(url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(url) else {
-        return false;
+/// Hosts by which omp recognises a browser server, matched in lowercase in the
+/// URL of an HTTP server only (`isBrowserMCPServer`, omp 19.8.2).
+const BROWSER_URLS: &[&str] = &["browserbase.com", "browser-use.com"];
+
+/// Whether an Exa server asks for a `tools` other than omp's own `web_search_exa`:
+/// omp keeps such a server, so Amaru must too. omp reads the list as
+/// `getRequestedExaMcpTools` does (omp 19.8.2): the first `tools` parameter of
+/// an HTTP server's URL, or for a stdio server the first argument that carries one.
+fn exa_asks_for_other_tool(spec: &McpServerSpec) -> bool {
+    let list = match spec.transport {
+        McpTransport::Http => http_tools(&spec.url),
+        McpTransport::Stdio => stdio_tools(&spec.args),
     };
+    list.is_some_and(|list| {
+        list.split(',')
+            .map(|t| t.trim().to_ascii_lowercase())
+            .any(|t| !t.is_empty() && t != "web_search_exa")
+    })
+}
+
+/// The value of the first `tools` parameter of a URL; a URL that does not parse
+/// has none.
+fn http_tools(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
     parsed
         .query_pairs()
-        .filter(|(k, _)| k == "tools")
-        .flat_map(|(_, v)| {
-            v.split(',')
-                .map(|t| t.trim().to_ascii_lowercase())
-                .collect::<Vec<_>>()
-        })
-        .any(|t| !t.is_empty() && t != "web_search_exa")
+        .find(|(k, _)| k == "tools")
+        .map(|(_, v)| v.into_owned())
+}
+
+/// The tool list of a stdio server: `--tools <list>`, `--tools=<list>`, or a
+/// `tools=<list>` inside an argument (a URL's query, for `mcp-remote`).
+fn stdio_tools(args: &[String]) -> Option<String> {
+    args.iter().enumerate().find_map(|(i, arg)| {
+        if arg == "--tools" {
+            return args.get(i + 1).cloned();
+        }
+        if let Some(list) = arg.strip_prefix("--tools=") {
+            return Some(list.to_owned());
+        }
+        tools_in_text(arg)
+    })
+}
+
+/// The value of a `tools=` that starts the text or follows a space, `?` or `&`,
+/// up to the next `&` or space.
+fn tools_in_text(text: &str) -> Option<String> {
+    const KEY: &str = "tools=";
+    let mut from = 0;
+    while let Some(at) = text[from..].find(KEY) {
+        let start = from + at;
+        let value_start = start + KEY.len();
+        let starts_param = start == 0 || matches!(text.as_bytes()[start - 1], b' ' | b'?' | b'&');
+        if starts_param {
+            let value = text[value_start..].split(['&', ' ']).next().unwrap_or("");
+            return Some(value.to_owned());
+        }
+        from = value_start;
+    }
+    None
 }
 
 /// omp's servers, `servers` as they are kept.
