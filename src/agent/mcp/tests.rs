@@ -133,7 +133,7 @@ fn omp_leaves_out_playwright_and_exa_and_says_why() {
     );
     assert_eq!(out.args, ["--only-mcp", "docs"]);
     let config: Value = serde_json::from_str(&out.files[0].1).unwrap();
-    assert_eq!(config["mcpServers"].as_object().map(|m| m.len()), Some(1));
+    assert_eq!(config["mcpServers"].as_object().map(Map::len), Some(1));
     assert!(config["mcpServers"]["docs"].is_object());
 }
 
