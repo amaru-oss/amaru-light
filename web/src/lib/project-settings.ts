@@ -46,6 +46,7 @@ export function newProject(agent: string): ProjectSettings {
       reviewer_agent: null,
       respond: true,
       reviewers: [],
+      comments: 'trusted',
       max_rounds: 5,
       fix_ci: true,
       resolve_threads: false,

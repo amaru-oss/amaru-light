@@ -327,6 +327,15 @@ it('says what a skipped notice is', () => {
   })
 })
 
+it('names whose issue comments are left out', () => {
+  const left = { on: 'the issue', authors: ['mallory'], comments: ['c2'] }
+  expect(describe(event('ISSUE_COMMENTS_IGNORED', left))).toMatchObject({
+    tone: 'quiet',
+    text: "Left comments from @mallory on the issue out of the agent's context: not the reporter or an assignee of the ticket's issue, or in review.reviewers",
+    detail: 'c2',
+  })
+})
+
 it('names whose feedback is ignored', () => {
   const v = describe(
     event('FEEDBACK_IGNORED', { authors: ['coderabbitai[bot]', 'you'], feedback: ['line-8'] }),

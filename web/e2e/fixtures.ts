@@ -127,6 +127,7 @@ const project: Project = {
       reviewer_agent: null,
       respond: true,
       reviewers: ['octocat'],
+      comments: 'anyone',
       max_rounds: 5,
       fix_ci: true,
       resolve_threads: true,

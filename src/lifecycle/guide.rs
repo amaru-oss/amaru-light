@@ -1,7 +1,7 @@
 //! Guidance from the operator: free-form directions that a ticket's agent
 //! receives in its own session, to get it past a point where it is stuck.
 
-use super::{Job, Phase, turn::Session, turn::as_refs};
+use super::{Job, Phase, review::by_reviewer, turn::Session, turn::as_refs};
 use crate::{
     contract::Report,
     db::Guidance,
@@ -170,10 +170,18 @@ impl Job<'_> {
         };
         Box::pin(self.prepare_input(Some(&pr))).await?;
         let feedback = self.svc.forge.feedback(&repo, &pr).await?.feedback;
-        // Failed checks are not written for the agent.
+        // Failed checks are not written for the agent, and unless the project
+        // trusts anyone's comments, neither are comments or reviews from
+        // outside `review.reviewers`: like a review round, a guidance turn
+        // must not take a stranger's pull request comment as context. Amaru's
+        // own conflict notes stay.
+        let trust_all = self.project.review.comments.trusts_anyone();
         let feedback: Vec<Feedback> = feedback
             .into_iter()
             .filter(|f| f.kind != FeedbackKind::FailedCheck)
+            .filter(|f| {
+                trust_all || f.kind == FeedbackKind::Conflict || by_reviewer(self.project, f)
+            })
             .collect();
         let what = |f: &Feedback| format!("{:?} `{}` by {}", f.kind, f.id, f.author);
         let feedback =

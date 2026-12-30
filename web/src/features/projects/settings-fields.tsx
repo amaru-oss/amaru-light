@@ -26,6 +26,7 @@ import type {
   AgentOption,
   AttributionSettings,
   BackportSettings,
+  CommentTrust,
   PrReviewSettings,
   ProjectSettings,
   Reaction,
@@ -761,6 +762,11 @@ const SELF: { value: SelfReview; label: string }[] = [
 /** Self-reviews that go by the project's effort settings, which the wizard does not show. */
 const PHASED: SelfReview[] = ['on', 'adaptive']
 
+const COMMENTS: { value: CommentTrust; label: string }[] = [
+  { value: 'trusted', label: 'Trusted authors only' },
+  { value: 'anyone', label: 'Anyone' },
+]
+
 const REACTIONS: { value: Reaction; label: string }[] = [
   { value: 'thumbs_up', label: '👍 thumbs up' },
   { value: 'eyes', label: '👀 eyes' },
@@ -832,7 +838,7 @@ export function ReviewFields({
             <Field
               id="settings-reviewers"
               label="Reviewers"
-              hint="Only their reviews reach the agent. Empty: anyone with write access."
+              hint="Only their feedback starts a review round. Empty: nobody's does."
             >
               <ListInput
                 id="settings-reviewers"
@@ -847,6 +853,22 @@ export function ReviewFields({
                 value={r.max_rounds}
                 disabled={disabled}
                 onChange={(max_rounds) => set({ max_rounds })}
+              />
+            </Field>
+          </Pair>
+          <Pair>
+            <Field
+              id="settings-comments"
+              label="Whose comments the agent reads"
+              hint="Trusted: the reporter, assignees, reviewers and Amaru on an issue, only reviewers on the pull request. Anyone: everyone on an issue, and on the pull request when the agent follows guidance. Only reviewers start a review round. When Amaru reviews somebody's pull request, it reads all comments on it. The guard screens them all."
+            >
+              <Choice
+                id="settings-comments"
+                label="Whose comments the agent reads"
+                value={r.comments}
+                choices={COMMENTS}
+                disabled={disabled}
+                onChange={(comments) => set({ comments })}
               />
             </Field>
           </Pair>

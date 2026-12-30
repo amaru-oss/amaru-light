@@ -10,7 +10,10 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use super::profile::CONTEXT_DIR;
 
@@ -56,6 +59,12 @@ impl Job<'_> {
             self.context_files.clear();
             return self.write_context_pr(&dir, pr);
         }
+        self.write_issue_input(&worktree, pr).await
+    }
+
+    /// The context for a ticket that works from an issue: the issue itself,
+    /// the comments the agent may read and the issues they reference.
+    async fn write_issue_input(&mut self, worktree: &Path, pr: Option<&PullRequest>) -> Result<()> {
         let repo = self.ticket.repo.clone();
         let issue = self.svc.issue_of(&self.ticket).await?;
         Box::pin(self.screen_issue(&issue)).await?;
@@ -63,10 +72,11 @@ impl Job<'_> {
             Some(number) => self.svc.source.all_comments(&repo, number).await?,
             None => Vec::new(),
         };
-        let comments = Box::pin(self.keep_passed_comments("the issue", comments)).await?;
+        let comments =
+            Box::pin(self.keep_passed_comments("the issue", Some(&issue), comments)).await?;
         let refs = find_references(&issue.body, &comments, issue.number);
-        let referenced = Box::pin(self.referenced(&repo, &refs)).await?;
-        let dir = fresh_dir(&worktree)?;
+        let referenced = Box::pin(self.referenced(&repo, &refs, Some(&issue))).await?;
+        let dir = fresh_dir(worktree)?;
         self.context_files.clear();
         self.write_issue_context(&dir, &issue, &comments, &referenced)?;
         self.write_context_pr(&dir, pr)
@@ -97,7 +107,7 @@ impl Job<'_> {
         refs: &[u64],
     ) -> Result<()> {
         let repo = self.ticket.repo.clone();
-        let referenced = Box::pin(self.referenced(&repo, refs)).await?;
+        let referenced = Box::pin(self.referenced(&repo, refs, None)).await?;
         let dir = fresh_dir(&self.worktree()?)?;
         self.context_files.clear();
         self.write_context_pr(&dir, Some(pr))?;
@@ -161,32 +171,139 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// The comments the guard lets through, without Amaru's own notices.
+    /// The comments the guard lets through, without Amaru's own notices and,
+    /// unless `review.comments` is `anyone`, without those of strangers. They
+    /// are left out before the guard sees them, so that a third party cannot
+    /// steer the work, or pull in a referenced issue, by commenting on a
+    /// labelled issue.
     async fn keep_passed_comments(
         &mut self,
         on: &str,
+        ticket_issue: Option<&Issue>,
         mut comments: Vec<IssueComment>,
     ) -> Result<Vec<IssueComment>> {
         let bot = self.svc.settings.daemon.bot_login.as_deref();
         comments.retain(|c| !crate::forge::notice::is_notice(c, bot));
+        if !self.project.review.comments.trusts_anyone() {
+            comments = self.keep_trusted(on, ticket_issue, comments).await?;
+        }
         let what = |c: &IssueComment| format!("comment {} by {} on {on}", c.id, c.author);
         self.keep_passed(GuardInput::Issue, comments, what, |c| c.body.as_str())
             .await
     }
 
+    /// The comments of the people the ticket trusts (`trusts_author`) and of
+    /// Amaru itself. Its login is only looked up when a comment is about to be
+    /// left out.
+    async fn keep_trusted(
+        &self,
+        on: &str,
+        ticket_issue: Option<&Issue>,
+        comments: Vec<IssueComment>,
+    ) -> Result<Vec<IssueComment>> {
+        let trusted = |c: &IssueComment| self.trusts_author(ticket_issue, &c.author);
+        if comments.iter().all(trusted) {
+            return Ok(comments);
+        }
+        let bot = self.own_account().await;
+        let own = |c: &IssueComment| {
+            let is_own = |b: &str| b.eq_ignore_ascii_case(&c.author);
+            !c.author.is_empty() && bot.as_deref().is_some_and(is_own)
+        };
+        let (kept, left): (Vec<_>, Vec<_>) =
+            comments.into_iter().partition(|c| trusted(c) || own(c));
+        self.report_left_out(on, &left)?;
+        Ok(kept)
+    }
+
+    /// Say once, on the ticket and in the daemon's log, whose comments on `on`
+    /// the agent does not get, so that the operator can add them to
+    /// `review.reviewers`. The events tell what was said before.
+    fn report_left_out(&self, on: &str, left: &[IssueComment]) -> Result<()> {
+        const KIND: &str = "ISSUE_COMMENTS_IGNORED";
+        let events = self.svc.store.events_of_kind(self.ticket.id, KIND)?;
+        let said = |id: &str| {
+            let mut ids = events
+                .iter()
+                .filter_map(|e| e.payload["comments"].as_array());
+            ids.any(|ids| ids.iter().any(|i| i == id))
+        };
+        let new: Vec<&IssueComment> = left.iter().filter(|c| !said(&c.id)).collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<&str> = new.iter().map(|c| c.id.as_str()).collect();
+        // A deleted account has no login to name.
+        let named = new.iter().map(|c| c.author.as_str());
+        let authors: BTreeSet<&str> = named.filter(|a| !a.is_empty()).collect();
+        self.event(
+            KIND,
+            &json!({ "on": on, "authors": authors, "comments": ids }),
+        )?;
+        self.log(&format!(
+            "left {} comment(s) on {on} out of the agent's context: not from the reporter or an assignee of the ticket's issue, or a reviewer",
+            ids.len()
+        ));
+        Ok(())
+    }
+
+    /// Whether `author` is someone the ticket trusts to add context through a
+    /// comment: the reporter of the ticket's own issue or one of its assignees
+    /// (`ticket_issue`), or a reviewer in `review.reviewers`. For a referenced
+    /// issue the trusted set is still the ticket's own, so a stranger who
+    /// opened `#N` is not trusted by that alone. An empty author never matches.
+    fn trusts_author(&self, ticket_issue: Option<&Issue>, author: &str) -> bool {
+        if author.is_empty() {
+            return false;
+        }
+        let eq = |a: &str| a.eq_ignore_ascii_case(author);
+        ticket_issue.is_some_and(|i| eq(&i.author) || i.assignees.iter().any(|a| eq(a)))
+            || self.project.review.reviewers.iter().any(|r| eq(r))
+    }
+
+    /// Amaru's own login: `bot_login`, or else the account it acts as. Going on
+    /// without it is safe: only Amaru's own comments are then missing from the
+    /// context, and the log says what to set.
+    async fn own_account(&self) -> Option<String> {
+        if let Some(login) = &self.svc.settings.daemon.bot_login {
+            return Some(login.clone());
+        }
+        match self.svc.forge.login().await {
+            Ok(login) => Some(login),
+            // An app's token cannot ask who it is.
+            Err(e) => {
+                self.log(&format!(
+                    "cannot tell which comments are Amaru's own, so the agent does not get them: set `bot_login` ({e:#})"
+                ));
+                None
+            }
+        }
+    }
+
     /// The issues mentioned as `#N`, each with its comments, that the guard
-    /// lets through. One that cannot be fetched is left out.
-    async fn referenced(&mut self, repo: &str, refs: &[u64]) -> Result<Vec<Referenced>> {
+    /// lets through. One that cannot be fetched is left out. `ticket_issue` is
+    /// the issue the ticket works on, if it works on one.
+    async fn referenced(
+        &mut self,
+        repo: &str,
+        refs: &[u64],
+        ticket_issue: Option<&Issue>,
+    ) -> Result<Vec<Referenced>> {
         let mut found = Vec::with_capacity(refs.len());
         for &number in refs {
-            if let Some(r) = Box::pin(self.one_referenced(repo, number)).await? {
+            if let Some(r) = Box::pin(self.one_referenced(repo, number, ticket_issue)).await? {
                 found.push(r);
             }
         }
         Ok(found)
     }
 
-    async fn one_referenced(&mut self, repo: &str, number: u64) -> Result<Option<Referenced>> {
+    async fn one_referenced(
+        &mut self,
+        repo: &str,
+        number: u64,
+        ticket_issue: Option<&Issue>,
+    ) -> Result<Option<Referenced>> {
         let what = format!("referenced issue #{number}");
         let Some(issue) = self.fetch_referenced(repo, number, &what).await? else {
             return Ok(None);
@@ -202,7 +319,10 @@ impl Job<'_> {
                 Vec::new()
             }
         };
-        let comments = Box::pin(self.keep_passed_comments(&what, comments)).await?;
+        // The review of a pull request has no issue of its own: there, the
+        // people of each issue it names count on that issue.
+        let people = ticket_issue.unwrap_or(&issue);
+        let comments = Box::pin(self.keep_passed_comments(&what, Some(people), comments)).await?;
         Ok(Some(Referenced {
             number,
             issue,
@@ -286,6 +406,27 @@ pub fn ensure_dir(worktree: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// What a context file holds, for the manifest; empty when it has no short
+/// description.
+fn file_desc(f: &str) -> &'static str {
+    match f {
+        "issue.md" => "issue title, body, labels, assignees",
+        "issue-comments.md" => "issue comments, without those Amaru left out",
+        "pr.md" => "pull request metadata",
+        "pr-reviews.md" => "reviews and comments on the pull request",
+        "pr-diff.md" => "current diff",
+        SINCE_FILE => "what changed since the last review",
+        "pr-commits.md" => "its commits and changed files",
+        "source-pr.md" => "the merged pull request to backport",
+        "source-diff.md" => "what it changed on the branch it merged into",
+        "branch-differences.md" => {
+            "how the files it changed differed there from the branch to backport to"
+        }
+        other if other.starts_with("referenced-issues/") => "referenced issue",
+        _ => "",
+    }
+}
+
 /// Format the manifest of written files for the prompt.
 pub fn manifest(files: &[String]) -> String {
     if files.is_empty() {
@@ -294,22 +435,7 @@ pub fn manifest(files: &[String]) -> String {
     let mut out =
         String::from("`.amaru/context/` contains the pre-fetched issue context for this work:\n");
     for f in files {
-        let desc = match f.as_str() {
-            "issue.md" => "issue title, body, labels, assignees",
-            "issue-comments.md" => "all issue comments",
-            "pr.md" => "pull request metadata",
-            "pr-reviews.md" => "reviews and comments on the pull request",
-            "pr-diff.md" => "current diff",
-            SINCE_FILE => "what changed since the last review",
-            "pr-commits.md" => "its commits and changed files",
-            "source-pr.md" => "the merged pull request to backport",
-            "source-diff.md" => "what it changed on the branch it merged into",
-            "branch-differences.md" => {
-                "how the files it changed differed there from the branch to backport to"
-            }
-            other if other.starts_with("referenced-issues/") => "referenced issue",
-            _ => "",
-        };
+        let desc = file_desc(f);
         if desc.is_empty() {
             out.push_str(&format!("- {f}\n"));
         } else {
@@ -643,7 +769,7 @@ mod tests {
         ];
         let m = manifest(&files);
         assert!(m.contains("- issue.md — issue title"));
-        assert!(m.contains("- issue-comments.md — all issue comments"));
+        assert!(m.contains("- issue-comments.md — issue comments, without those Amaru left out"));
         assert!(m.contains("- referenced-issues/42.md — referenced issue"));
         assert!(m.contains("- pr.md — pull request metadata"));
         assert!(m.contains("Read these files instead of fetching"));

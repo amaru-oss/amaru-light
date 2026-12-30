@@ -171,7 +171,7 @@ fn reviewers(settings: &Settings) -> Option<Check> {
         return None;
     }
     let detail = format!(
-        "review.reviewers is empty, so no review or comment reaches the agent: {}",
+        "review.reviewers is empty, so no review or comment on a pull request starts a review round: {}",
         unheard.join(", ")
     );
     Some(Check::new("reviewers", "Reviewers", Status::Warn, &detail))

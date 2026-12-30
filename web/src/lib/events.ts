@@ -254,6 +254,15 @@ export function describe(e: TicketEvent, zone: string): EventView {
         detail: ids.join(', '),
       })
     }
+    case 'ISSUE_COMMENTS_IGNORED': {
+      const who =
+        Array.isArray(p.authors) && p.authors.length ? logins(p.authors) : 'a deleted account'
+      return v(
+        'quiet',
+        `Left comments from ${who} on ${str(p.on)} out of the agent's context: not the reporter or an assignee of the ticket's issue, or in review.reviewers`,
+        { detail: Array.isArray(p.comments) ? p.comments.map(str).join(', ') : undefined },
+      )
+    }
     case 'WAITING':
       return v('state', str(p.reason), { markdown: true })
     case 'AGENT_TEXT':

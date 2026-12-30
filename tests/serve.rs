@@ -7263,6 +7263,95 @@ async fn a_test_writing_agent_keeps_the_github_tokens() {
     check_invariants(&world);
 }
 
+/// Only the reporter, an assignee or a reviewer can add a comment the agent
+/// sees: a stranger's comment on a labelled issue is left out of the context,
+/// so a third party cannot steer the work with a comment. Without the fix every
+/// commenter's text reached the agent.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_strangers_comment_is_kept_from_the_agent() {
+    let mut world = World::new(&DEFAULT).await;
+    world.hub.add_user("octo", "octo-token");
+    world.hub.add_user("mallory", "mallory-token");
+    let seen = world.root().join("seen.md");
+    let run = format!("cat .amaru/context/issue-comments.md > {}", seen.display());
+    world.scenario(&json!({ "turns": [
+        { "when": "implement", "run": [run], "files": { "feature.txt": "done\n" } }
+    ] }));
+    let hub = &world.hub;
+    // Opened by octo, who is not a reviewer: the reporter is trusted only
+    // through the issue's author, which this exercises.
+    let reporter = Item {
+        user: "octo".into(),
+        ..issue("Add it", &["amaru"])
+    };
+    let n = hub.open_issue("me/app", reporter).unwrap();
+    // Both benign, so the guard passes both; only the author filter drops mallory's.
+    hub.add_comment("me/app", n, "octo", "Reporter note: keep it simple")
+        .unwrap();
+    hub.add_comment("me/app", n, "mallory", "Stranger note: me too")
+        .unwrap();
+    world.start();
+    world.wait_for(n, "AWAITING_REVIEW").await;
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    assert!(
+        seen.contains("Reporter note"),
+        "reporter comment dropped: {seen}"
+    );
+    assert!(
+        !seen.contains("mallory"),
+        "stranger comment reached the agent: {seen}"
+    );
+    check_invariants(&world);
+}
+
+/// A reviewer of a pull request reads what the reporter says on the issue it
+/// names, and not what strangers say there. The comments on the pull request
+/// itself are all there, as `review.comments` is not about them.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn a_review_reads_the_reporters_comments_on_the_issue_it_names() {
+    let mut world = World::new(&REVIEWING).await;
+    world.hub.add_user("octo", "octo-token");
+    world.hub.add_user("mallory", "mallory-token");
+    let seen = world.root().join("seen");
+    let mut first = reviewer("approve", "Fine.");
+    let context = ".amaru/context";
+    first["run"] = json!([format!(
+        "cat {context}/referenced-issues/*.md {context}/pr-reviews.md > {}",
+        seen.display()
+    )]);
+    world.scenario(&json!({ "turns": [first, reviewer("approve", "Fine.")] }));
+    let hub = &world.hub;
+    let reported = Item {
+        user: "octo".into(),
+        ..issue("Add it", &[])
+    };
+    let n = hub.open_issue("me/app", reported).unwrap();
+    let say = |on: u64, who: &str, what: &str| hub.add_comment("me/app", on, who, what).unwrap();
+    say(n, "octo", "Reporter note");
+    say(n, "mallory", "Stranger note");
+    let pull = Item {
+        title: "Add a feature".into(),
+        body: format!("Fixes #{n}"),
+        user: "me".into(),
+        ..Item::default()
+    };
+    let head = ("me/app", UPSTREAM_BRANCH);
+    let files = [("feature.txt", "done\n")];
+    let pr = hub.open_pull("me/app", head, pull, &files).await.unwrap();
+    say(pr, "mallory", "Pull request note");
+    hub.add_label("me/app", pr, "needs-review").unwrap();
+    world.start();
+    let reviewed = |w: &World| !reviews_by_the_bot(w, pr).is_empty();
+    world.until("the bot's review", reviewed).await;
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    assert!(seen.contains("Reporter note"), "{seen}");
+    assert!(!seen.contains("Stranger note"), "{seen}");
+    assert!(seen.contains("Pull request note"), "{seen}");
+    check_invariants(&world);
+}
+
 /// The reason of the review of a new pull request, which blocks.
 async fn blocked_review(world: &mut World) -> String {
     let pr = me_opens_a_pull_request(world).await;

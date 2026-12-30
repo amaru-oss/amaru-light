@@ -630,6 +630,9 @@ impl FakeForge {
             title: "Add a feature".into(),
             body: "Please add it".into(),
             open: true,
+            // A reporter, so a comment the tests add as "alice" is trusted
+            // (the reporter), the way the lifecycle now filters comments.
+            author: "alice".into(),
             ..Issue::default()
         })
     }
