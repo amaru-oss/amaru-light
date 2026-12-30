@@ -472,13 +472,13 @@ impl Job<'_> {
             return Ok(State::Analyzing);
         }
         let target = self.target();
-        self.ensure_fork().await?;
-        self.log(&format!("syncing {}", target.upstream));
-        let mirror = self.svc.workspace.sync(&target).await?;
-        self.require_target_branch(&mirror).await?;
+        self.sync_clone(&target).await?;
         let branch = self.ticket.branch.clone().context("ticket has no branch")?;
         self.fetch_foreign_base().await?;
         self.ensure_stacked_base(&target).await?;
+        if self.ticket.is_discussion() {
+            self.restart_discussion_branch(&target, &branch).await?;
+        }
         let path = if self.ticket.origin == Origin::Adopted {
             self.adopt_worktree(&target, &branch).await?
         } else {
@@ -497,6 +497,30 @@ impl Job<'_> {
             // the Default workflow, #29) sets the state it really starts in.
             State::Implementing
         })
+    }
+
+    /// Bring the project's clone up to date with the upstream, after making
+    /// sure of the fork when the ticket pushes to one.
+    async fn sync_clone(&self, target: &Target) -> Result<()> {
+        if self.pushes() {
+            self.ensure_fork().await?;
+        }
+        self.log(&format!("syncing {}", target.upstream));
+        let mirror = self.svc.workspace.sync(target).await?;
+        self.require_target_branch(&mirror).await
+    }
+
+    /// A discussion publishes nothing from its branch: made again, as after
+    /// Resolve and a new message, it reads the base as it is now.
+    async fn restart_discussion_branch(&self, target: &Target, branch: &str) -> Result<()> {
+        let base = self.base_ref()?;
+        let workspace = &self.svc.workspace;
+        if let Some(tip) = workspace.restart_branch(target, branch, &base).await? {
+            self.log(&format!(
+                "{branch} starts again from {base}; its own commits were at {tip}"
+            ));
+        }
+        Ok(())
     }
 
     /// A stacked branch starts from its parent's, or its integration

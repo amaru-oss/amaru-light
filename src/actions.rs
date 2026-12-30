@@ -1062,38 +1062,38 @@ pub async fn start_discussion(
     if let Some(agent) = agent {
         svc.check_agent_account(project, agent)?;
     }
-    let (discuss, version) = discuss_workflow(svc)?;
     let mut ticket = new_discussion(project, title, topic);
     // The opening message the timeline shows: the title is the user's question,
     // the topic any detail they added. The topic is also the ticket body, which
     // the agent's first turn reads.
     let created = serde_json::json!({ "title": title, "topic": topic });
-    let prefix = &project.branch_prefix;
-    svc.store
-        .create_discussion(&mut ticket, &created, |number| {
-            format!("{prefix}discuss-{number}")
-        })?;
-    let id = ticket.id;
-    if let Some(agent) = agent {
-        svc.store
-            .choose_agent(&AgentScope::Ticket(id), Some(agent))?;
-        svc.store
-            .event(id, "AGENT_CHOSEN", &serde_json::json!({ "agent": agent }))?;
-    }
-    start_discussion_run(svc, id, discuss, version)?;
+    let branch = |number| format!("{}discuss-{number}", project.branch_prefix);
+    save_discussion(svc, &mut ticket, &created, branch, agent)?;
     svc.wake.notify_one();
     Ok(ticket)
 }
 
-/// Start the Discuss run of a new discussion.
-fn start_discussion_run(svc: &Services, id: i64, discuss: &str, version: i64) -> Result<()> {
-    match crate::lifecycle::start_run(svc, id, discuss, version) {
-        Ok(_) => Ok(()),
-        // A scheduler poll between the insert and here found the discussion
-        // without a run and started its Discuss run itself (`run_first`).
-        Err(e) if e.downcast_ref::<crate::agents::InUse>().is_some() => Ok(()),
-        Err(e) => Err(e),
-    }
+/// Save a new discussion, the agent the person chose and its Discuss run
+/// together: no poll starts it without them, and a failure leaves nothing.
+fn save_discussion(
+    svc: &Services,
+    ticket: &mut Ticket,
+    created: &serde_json::Value,
+    branch: impl FnOnce(u64) -> String,
+    agent: Option<&str>,
+) -> Result<()> {
+    let (discuss, version) = discuss_workflow(svc)?;
+    svc.store.together(|| {
+        svc.store.create_discussion(ticket, created, branch)?;
+        let id = ticket.id;
+        if let Some(agent) = agent {
+            svc.store
+                .choose_agent(&AgentScope::Ticket(id), Some(agent))?;
+            svc.store
+                .event(id, "AGENT_CHOSEN", &serde_json::json!({ "agent": agent }))?;
+        }
+        crate::lifecycle::start_run(svc, id, discuss, version).map(drop)
+    })
 }
 
 /// The Discuss workflow and its published version, which every discussion
@@ -1598,23 +1598,6 @@ mod tests {
         // A discussion needs a title.
         let untitled = start_discussion(&fake.svc, "me/app", "   ", "", None).await;
         assert!(untitled.is_err());
-    }
-
-    /// The scheduler may start a new discussion's run first (`run_first`):
-    /// starting it then is not an error, and the discussion keeps one run.
-    #[tokio::test]
-    async fn a_discussion_whose_run_the_scheduler_started_starts_once() {
-        let fake = Fake::new("").await;
-        let d = fake.svc.store.test_discussion("Caching?").unwrap();
-        let (discuss, version) = discuss_workflow(&fake.svc).unwrap();
-        crate::lifecycle::start_run(&fake.svc, d.id, discuss, version).unwrap();
-        start_discussion_run(&fake.svc, d.id, discuss, version).unwrap();
-        let query = crate::db::RunQuery {
-            ticket: Some(d.id),
-            limit: 10,
-            ..crate::db::RunQuery::default()
-        };
-        assert_eq!(fake.svc.store.runs(&query).unwrap().0.len(), 1);
     }
 
     #[tokio::test]

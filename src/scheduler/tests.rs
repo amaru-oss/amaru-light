@@ -1893,6 +1893,28 @@ async fn a_claimed_pull_request_starts_with_every_choice() {
     works_as_chosen(&fake, &ticket);
 }
 
+/// A discussion the scheduler starts the moment it is stored has the agent the
+/// person chose and its Discuss run: its first turn runs that agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_started_discussion_runs_the_chosen_agent_at_once() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Manual);
+    let runtime = tokio::runtime::Handle::current();
+    fake.svc.store.after_next_write(move || {
+        tokio::task::block_in_place(|| runtime.block_on(settle(&scheduler)));
+    });
+    let d = crate::actions::start_discussion(&fake.svc, "me/app", "Topic", "", Some("other"))
+        .await
+        .unwrap();
+    let d = fake.svc.store.get(d.id).unwrap().unwrap();
+    assert_eq!(d.state, State::AwaitingReview, "{:?}", d.reason);
+    let turns = fake.turns();
+    assert!(!turns.is_empty(), "no agent ran");
+    assert!(turns.iter().all(|t| t.starts_with("other ")), "{turns:?}");
+    let chosen = events_of(&fake, d.id, "AGENT_CHOSEN");
+    assert_eq!(chosen, [serde_json::json!({ "agent": "other" })]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claimed_review_starts_with_the_chosen_agent() {
     let fake = Fake::new("").await;

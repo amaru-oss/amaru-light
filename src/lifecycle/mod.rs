@@ -674,6 +674,13 @@ impl<'a> Job<'a> {
         Target { upstream, fork }
     }
 
+    /// Whether the ticket ever pushes a branch: a review of another person's
+    /// pull request and a discussion never do, so they need no fork and make
+    /// no GitHub call for one.
+    fn pushes(&self) -> bool {
+        self.ticket.goal() != Goal::Review && !self.ticket.is_discussion()
+    }
+
     /// Make sure the project's fork exists, creating it when it is missing.
     /// The daemon decides this, never the agent: a fork it cannot use stops
     /// the ticket with the reason.
@@ -694,7 +701,7 @@ impl<'a> Job<'a> {
     /// pull requests go to. Runs before every agent turn and every push, so
     /// whatever the agent did to the remotes, the work goes to the same place.
     async fn ensure_remotes(&self) -> Result<()> {
-        if self.ticket.goal() == Goal::Review {
+        if !self.pushes() {
             // It pushes nothing, so it needs no fork; `sync` set the remotes.
             return Ok(());
         }

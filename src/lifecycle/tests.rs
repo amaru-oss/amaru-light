@@ -215,6 +215,47 @@ async fn a_resting_discussion_run_says_it_awaits_a_message() {
     assert_eq!(said, Some(State::AwaitingReview));
 }
 
+/// A discussion pushes nothing: in a project with a fork it neither checks
+/// nor makes the fork, so its turns make no GitHub call for it.
+#[tokio::test]
+async fn a_discussion_needs_no_fork() {
+    let fake = Fake::with_project("", FORK).await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let forge = fake.forge.state();
+    assert!(forge.forks_created.is_empty(), "{:?}", forge.forks_created);
+    assert_eq!(forge.fork_checks, 0);
+}
+
+/// A discussion reopened after its worktree went reads the code as it is
+/// now, not as it was when it started, even with a commit the agent left on
+/// its branch (the scripted agent commits each step): a discussion publishes
+/// none.
+#[tokio::test]
+async fn a_reopened_discussion_reads_the_base_as_it_is_now() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    crate::actions::resolve_discussion(&fake.svc, ticket.id, "op").unwrap();
+    // The sweep removes the worktree of a finished ticket; its branch stays.
+    let worktree = ticket.worktree.clone().unwrap();
+    fake.svc
+        .workspace
+        .remove("me/app", &worktree)
+        .await
+        .unwrap();
+    let mut gone = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    gone.worktree = None;
+    fake.svc.store.save(&mut gone).unwrap();
+    fake.upstream_commit("later.txt", "merged since").await;
+    crate::actions::guide(&fake.svc, ticket.id, "and now?", "op")
+        .await
+        .unwrap();
+    let replied = drive(&fake, fake.svc.store.get(ticket.id).unwrap().unwrap()).await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    let worktree = replied.worktree.unwrap();
+    assert!(worktree.join("later.txt").exists(), "the old code was read");
+}
+
 /// Only a discussion runs a workflow that waits for messages, and a
 /// discussion runs nothing else: an issue would wait forever at
 /// `await_guidance`, and a discussion must never push or open a pull request.

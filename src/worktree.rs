@@ -374,6 +374,42 @@ impl Workspace {
         Ok(path)
     }
 
+    /// Move `branch` back to `base_ref` when no worktree has it out, for a
+    /// branch nothing is published from, such as a discussion's: made again,
+    /// it starts from the base as it is now instead of the base it was made
+    /// from. Gives back the commit it was on when that had commits of its own,
+    /// which the branch's reflog still holds; `None` when there was nothing to
+    /// drop.
+    pub async fn restart_branch(
+        &self,
+        target: &Target,
+        branch: &str,
+        base_ref: &str,
+    ) -> Result<Option<String>> {
+        let mirror = self.mirror(&target.upstream);
+        if self
+            .worktree_path(&target.upstream, branch)
+            .join(".git")
+            .exists()
+        {
+            return Ok(None);
+        }
+        let local = format!("refs/heads/{branch}");
+        let Ok(tip) = git(&mirror, &["rev-parse", "--verify", "--quiet", &local]).await else {
+            // No branch yet: `create` makes it from the base.
+            return Ok(None);
+        };
+        ensure_ref(&mirror, base_ref).await?;
+        let own = git(
+            &mirror,
+            &["rev-list", "--count", &format!("{base_ref}..{local}")],
+        )
+        .await?;
+        git(&mirror, &["worktree", "prune"]).await?;
+        git(&mirror, &["branch", "--force", branch, base_ref]).await?;
+        Ok((own.trim() != "0").then(|| tip.trim().to_owned()))
+    }
+
     /// Create a worktree for an adopted PR: fetch the PR's head from
     /// upstream and check it out as a local branch.
     pub async fn adopt(&self, target: &Target, branch: &str, pr_number: u64) -> Result<PathBuf> {
