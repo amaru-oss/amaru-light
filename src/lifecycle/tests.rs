@@ -8283,6 +8283,20 @@ async fn a_first_turn_that_ran_out_of_time_is_tried_again_with_its_guidance() {
     assert!(fake.prompts()[2].contains("You are working on issue"));
 }
 
+/// A CLI that names its session at the end of a turn, as Kimi Code does, leaves
+/// nothing to resume: the ticket does not say that it was resumed.
+#[tokio::test]
+async fn a_turn_that_ran_out_of_time_without_a_session_says_it_was_not_resumed() {
+    let fake = Fake::with_project("", "step_timeout: 1s\n").await;
+    std::fs::write(fake.dir.path().join("agent/hold"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::Blocked);
+    let reason = ticket.reason.unwrap();
+    assert!(reason.contains("could not be resumed"), "{reason}");
+    assert!(!reason.contains("even after"), "{reason}");
+    assert_eq!(fake.prompts().len(), 1);
+}
+
 /// The resumed turn worked before its agent was signed out: its session stays.
 #[tokio::test]
 async fn a_session_with_work_stays_when_its_agent_is_signed_out() {

@@ -1360,6 +1360,7 @@ fn ours(wt: &Path) {
         "docs/Claude.md",
         ".mcp.json",
         ".omp/mcp.json",
+        ".kimi-code/mcp.json",
         ".agent/SYSTEM.md",
     ] {
         assert!(!wt.join(gone).exists(), "{gone}");
@@ -1375,7 +1376,7 @@ async fn a_pull_request_to_read_configures_no_agent() {
     std::fs::create_dir_all(&elsewhere).unwrap();
     let change = format!(
         "echo theirs > AGENTS.md; mkdir -p docs/.codex; echo x > docs/.codex/config.toml
-         mkdir -p .omp; echo x > .omp/mcp.json
+         for d in .omp .kimi-code; do mkdir -p $d; echo x > $d/mcp.json; done
          mkdir -p .agent; echo x > .agent/SYSTEM.md
          echo x > docs/Claude.md; echo x > .mcp.json; echo x > docs/guide.md
          mkdir -p 'a\"b'; echo x > 'a\"b/CLAUDE.md'

@@ -93,7 +93,7 @@ export function McpServersPage({
       {wanaku ? (
         <Callout icon={ShieldCheck} title="Agents reach these servers through Wanaku">
           Every agent gets every enabled HTTP server, whatever its role, and Wanaku records each
-          call. Stdio servers reach no agent while Wanaku is on.
+          call. Stdio servers reach no agent while Wanaku is on. Kimi Code takes no MCP servers yet.
         </Callout>
       ) : null}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

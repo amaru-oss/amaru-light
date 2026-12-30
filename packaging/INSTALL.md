@@ -8,7 +8,7 @@ at least as new as the build machine's; for older systems build a musl
 target.
 
 Install Git, the GitHub CLI (`gh`) and your agent CLI (`claude`, `codex`,
-`opencode`, oh-my-pi's `omp` (installed with bun), Kimi Code's `kimi`, or IBM Bob's `bob`, with `BOB_API_KEY`) on the target machine and sign in to the
+`opencode`, oh-my-pi's `omp` (installed with bun), Kimi Code's `kimi` (npm package `@moonshot-ai/kimi-code`, which needs Node.js 24.15 or later), or IBM Bob's `bob`, with `BOB_API_KEY`) on the target machine and sign in to the
 agent as the user who will run the daemon. SQLite is compiled into the
 executable. The prompt guard is on by default; its first start downloads a
 model of about 300 MB from Hugging Face.
