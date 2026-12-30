@@ -1006,7 +1006,6 @@ impl Job<'_> {
         }
     }
 
-    /// Placeholders that describe the ticket's issue and branch.
     /// The rules of the project and the branch the agent's commits follow,
     /// as more items of the prompt's list: the project's rule for commit
     /// messages, and on an integration branch, that committing nothing is
@@ -1023,6 +1022,7 @@ impl Job<'_> {
         text
     }
 
+    /// Placeholders that describe the ticket's issue and branch.
     pub(super) fn issue_vars(&self) -> Vec<(String, String)> {
         let t = &self.ticket;
         let subject = t.subject();
