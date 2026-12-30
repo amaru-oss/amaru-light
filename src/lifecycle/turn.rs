@@ -454,10 +454,11 @@ impl Job<'_> {
 
     /// Screen the title and body the context pack shows, as `prepare_input`
     /// does: not every turn that starts a session ran it first, such as the
-    /// first fix turn of an adopted pull request. Text it passed already is
-    /// remembered and costs no second guard run.
+    /// first fix turn of an adopted pull request. A pull request's text, also
+    /// a backport's, is review text; an issue's is issue text. Text it passed
+    /// already is remembered and costs no second guard run.
     async fn screen_subject(&mut self) -> Result<()> {
-        let input = if self.ticket.number_is_pr() {
+        let input = if self.ticket.on_pull() {
             GuardInput::Review
         } else {
             GuardInput::Issue
