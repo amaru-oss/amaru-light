@@ -9,7 +9,6 @@ use crate::{
     process::Exit,
     process::tail,
     settings::GuardInput,
-    ticket::Goal,
 };
 use anyhow::Result;
 use serde_json::json;
@@ -110,13 +109,15 @@ impl Job<'_> {
         Ok(Box::new(resolved))
     }
 
-    /// The variables the agents of this ticket do not get: a review of someone
-    /// else's pull request goes without the daemon's tokens.
+    /// The variables the agents of this ticket do not get. No turn gets the
+    /// daemon's own tokens: Amaru makes every GitHub, Jira and web-page call
+    /// itself, and it pushes the branch and opens the pull request (the prompts
+    /// tell the agent not to), so no turn needs them. Keeping them out of the
+    /// agent's environment means untrusted issue, comment or review text cannot
+    /// drive the agent into reading a token and disclosing it. Secrets stored
+    /// on the web page stay: a project's checks and build may need them.
     fn withheld(&self) -> Vec<String> {
-        match self.ticket.goal() {
-            Goal::Review => self.svc.own_tokens(),
-            _ => Vec::new(),
-        }
+        self.svc.own_tokens()
     }
 
     /// Where a turn of this ticket runs, what it goes without, and who its

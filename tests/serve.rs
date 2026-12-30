@@ -7077,6 +7077,31 @@ async fn a_review_neither_gets_nor_tells_the_bots_token() {
     check_invariants(&world);
 }
 
+/// An implementing agent runs without the daemon's tokens: Amaru pushes the
+/// branch and opens the pull request itself, so no coding turn needs them, and
+/// untrusted issue text cannot drive the agent into reading one. Without the
+/// fix the implement turn inherits the daemon's `GH_TOKEN`.
+#[tokio::test]
+#[ignore = "needs gh and simhub-agent; run with make itest"]
+async fn an_implementing_agent_runs_without_the_daemons_tokens() {
+    let mut world = World::new(&DEFAULT).await;
+    let seen = world.root().join("seen");
+    let run = format!("echo \"${{GH_TOKEN:-none}}\" > {}", seen.display());
+    world.scenario(&json!({ "turns": [
+        { "when": "implement", "run": [run], "files": { "feature.txt": "done\n" } }
+    ] }));
+    let number = world
+        .hub
+        .open_issue("me/app", issue("Add a feature", &["amaru"]))
+        .unwrap();
+    world.start();
+    world.wait_for(number, "AWAITING_REVIEW").await;
+    assert_eq!(std::fs::read_to_string(seen).unwrap(), "none\n");
+    // Amaru still pushed the branch and opened the pull request itself.
+    assert_eq!(world.hub.pulls("me/app").len(), 1, "no pull request");
+    check_invariants(&world);
+}
+
 /// The reason of the review of a new pull request, which blocks.
 async fn blocked_review(world: &mut World) -> String {
     let pr = me_opens_a_pull_request(world).await;
