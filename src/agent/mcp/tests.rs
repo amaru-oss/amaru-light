@@ -179,7 +179,11 @@ fn omp_with_every_server_filtered_passes_no_server_and_writes_no_file() {
     assert_eq!(out.skipped.len(), 2);
     assert!(out.files.is_empty());
     assert_eq!(out.args[0], "--only-mcp");
-    assert!(out.args[1].starts_with("amaru-no-server"), "{}", out.args[1]);
+    assert!(
+        out.args[1].starts_with("amaru-no-server"),
+        "{}",
+        out.args[1]
+    );
 }
 
 #[test]
