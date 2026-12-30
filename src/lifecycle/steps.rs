@@ -576,8 +576,10 @@ impl Job<'_> {
             self.ticket.summary.clone().unwrap_or_default(),
         ));
         vars.push(("plan".into(), self.plan_section()));
-        vars.push(("handover".into(), self.escalation_handover().await?));
-        let prompt = self.svc.prompts.render(name, &as_refs(&vars)) + &brief.notes;
+        let prompt = self.svc.prompts.render(name, &as_refs(&vars));
+        // Appended, not a placeholder, so that an installation's own template
+        // still carries the escalation's note (#31).
+        let prompt = prompt + &self.escalation_handover().await? + &brief.notes;
         self.with_guidance(prompt)
     }
 
@@ -879,14 +881,12 @@ impl Job<'_> {
     /// The prompt that asks to fix `failure`. A fresh session, as after an
     /// escalation, also gets the issue and the branch so far, and the handover.
     async fn fix_prompt(&mut self, failure: &checks::Failure) -> Result<String> {
-        let handover = self.escalation_handover().await?;
         let vars = [
             ("check", failure.command.as_str()),
             ("output", failure.output.as_str()),
-            ("handover", handover.as_str()),
         ];
         let prompt = self.svc.prompts.render("fix_checks", &vars);
-        self.with_context(prompt).await
+        self.fresh_prompt(prompt).await
     }
 
     /// An independent reviewer session looks at the change before it is

@@ -8119,6 +8119,48 @@ fn handed_over(fake: &Fake, worktree: &std::path::Path) {
 }
 
 #[tokio::test]
+async fn an_installations_own_fix_prompt_still_carries_the_handover() {
+    let mut fake = Fake::with_project("test -f fixed.txt", ESCALATE).await;
+    // A `fix_checks.md` written before escalation existed: no placeholder.
+    let own = fake.dir.path().join("own-prompts");
+    std::fs::create_dir_all(&own).unwrap();
+    let text = "The project check `{{check}}` failed:\n\n{{output}}\n\nFix it.\n";
+    std::fs::write(own.join("fix_checks.md"), text).unwrap();
+    let svc = std::sync::Arc::get_mut(&mut fake.svc).unwrap();
+    svc.prompts = crate::prompts::Prompts::new(Some(own));
+    std::fs::write(fake.dir.path().join("agent/weak-cannot-fix"), "").unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    let prompt = first_stronger_prompt(&fake);
+    assert!(prompt.contains("Fix it."), "{prompt}");
+    assert!(prompt.contains("Earlier attempt (handover)"), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_guidance_turn_that_starts_a_session_gets_the_context() {
+    let fake = Fake::with_project("", ESCALATE).await;
+    let mut job = Job::new(&fake.svc, fake.claim(1).await, None).unwrap();
+    job.stop_at("run_checks").await;
+    let mut ticket = job.into_ticket();
+    // No session and no handover note, as after an escalation on a branch
+    // that tracks the note's path.
+    ticket.session_id = None;
+    fake.svc.store.save(&mut ticket).unwrap();
+    crate::actions::guide(&fake.svc, ticket.id, "Use the v2 API", "web")
+        .await
+        .unwrap();
+    let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    drive(&fake, stored).await;
+    let prompts = fake.prompts();
+    let guided = prompts
+        .iter()
+        .find(|p| p.contains("stepped in on your work"))
+        .expect("a guidance turn ran");
+    assert!(guided.contains("can no longer be resumed"), "{guided}");
+    assert!(guided.contains("Use the v2 API"), "{guided}");
+}
+
+#[tokio::test]
 async fn at_the_ceiling_it_takes_a_second_opinion_then_blocks() {
     // The ticket starts at the ceiling (default == max), so it cannot escalate:
     // the second opinion runs, as before, and then the ticket blocks.
@@ -8304,6 +8346,27 @@ async fn a_review_round_without_a_session_gets_the_handover() {
     assert!(review.contains("Use the v2 API."), "{review}");
     assert!(review.contains("can no longer be resumed"), "{review}");
     assert!(!worktree.join(".amaru/handover.md").exists());
+}
+
+#[tokio::test]
+async fn a_question_still_refused_after_the_challenges_escalates() {
+    let fake = Fake::with_project("", ESCALATE).await;
+    // The lite agent keeps asking about a step Amaru does itself.
+    let asks = r#"{"status":"needs_clarification","summary":"Unsure","question":"Should I push the branch?"}"#;
+    std::fs::write(fake.dir.path().join("agent/weak-insists"), asks).unwrap();
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    // The step gave its slot back to start again with the stronger agent.
+    assert_eq!(ticket.state, State::Implementing, "{:?}", ticket.reason);
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(escalations(&fake, &ticket), 1);
+    assert_eq!(prompt_count(&fake, "did not accept your report"), 2);
+    // The question was never posted on the issue.
+    let comments = fake.forge.state().comments.clone();
+    assert!(
+        comments.iter().all(|(_, c)| !c.contains("Should I push")),
+        "{comments:?}"
+    );
 }
 
 #[tokio::test]
