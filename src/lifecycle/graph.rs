@@ -110,6 +110,7 @@ fn start_at(
         .graph;
     let of = svc.store.get(ticket)?.context("no such ticket")?;
     refuse_other_item(&graph, item_of(&of))?;
+    refuse_other_talk(&graph, &of)?;
     let picked = at(&graph);
     let first = picked.as_ref().unwrap_or(&graph.start);
     let run = svc.store.together(|| {
@@ -179,6 +180,22 @@ fn refuse_other_item(graph: &Graph, item: Item) -> Result<()> {
         }
         _ => "this workflow reviews pull requests, and the ticket is not there to review one",
     }))
+}
+
+/// Refuse a workflow that waits for messages on a ticket that is not a
+/// discussion, where no message ever reaches the step, and any other workflow
+/// on a discussion, which must never push, open a pull request or touch an
+/// issue.
+fn refuse_other_talk(graph: &Graph, ticket: &Ticket) -> Result<()> {
+    match (graph.discusses(), ticket.is_discussion()) {
+        (true, false) => Err(blocked(
+            "this workflow waits for messages, which only a discussion gets",
+        )),
+        (false, true) => Err(blocked(
+            "the ticket is a discussion, and this workflow does something else",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The steps of a run as the planner sees them.

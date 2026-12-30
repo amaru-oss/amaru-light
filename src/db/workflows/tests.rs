@@ -255,6 +255,12 @@ fn refuses_a_row_that_could_not_run() {
     assert!(refused(&[row(Item::Backport, "a", default)]).contains("no cherry-pick step"));
     let adopt = row(Item::Issue, "a", builtin::ADOPT_ID);
     assert!(refused(&[adopt]).contains("is not assigned"));
+    // Only discussions get the messages a workflow that waits for one needs.
+    let discuss = row(Item::Issue, "a", builtin::DISCUSS_ID);
+    assert!(refused(&[discuss]).contains("is not assigned"));
+    let talks = published(&store, "Talks", &builtin::discuss_graph());
+    assert_eq!(store.workflow(&talks).unwrap().unwrap().item, None);
+    assert!(refused(&[row(Item::Issue, "a", &talks)]).contains("is not assigned"));
     let twice = [
         row(Item::Issue, "a", default),
         row(Item::Issue, " A ", default),
@@ -308,6 +314,19 @@ fn a_new_version_still_suits_the_rows_of_its_workflow() {
     store.set_mappings("me/app", &[]).unwrap();
     store.publish(&mine, 2).unwrap();
     assert_eq!(item(), Some(Item::Issue));
+    // A version that waits for messages would leave its issues waiting forever.
+    store
+        .set_mappings("me/app", &[row(Item::Issue, "", &mine)])
+        .unwrap();
+    store
+        .save_draft(&mine, &builtin::discuss_graph(), &[], "")
+        .unwrap();
+    let refused = store.publish(&mine, 3).unwrap_err();
+    assert!(refused.is::<InUse>(), "{refused}");
+    assert!(
+        refused.to_string().contains("waits for messages"),
+        "{refused}"
+    );
 }
 
 fn running(store: &Store) -> (i64, Run) {

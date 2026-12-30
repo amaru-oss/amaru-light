@@ -53,11 +53,14 @@ never changes under it. It never touches the pull request.
 
 System actions (`SystemAction`): `implement`, `analyze`, `run_checks`, `self_review`,
 `publish`, `await_review`, `address_review`, `post_analysis`, `review`, `post_review`,
-`retry_build`, `report_build`. `implement` and
+`retry_build`, `report_build`, `await_guidance`. `implement` and
 `analyze` are agent turns (`NodeKind::is_agent_turn`) with the built-in prompts. `publish`,
 `await_review` and `address_review` touch the pull request and may never sit
-on a parallel branch (`is_exclusive`). What a system action reports to
-conditions is `SystemAction::outputs`.
+on a parallel branch (`is_exclusive`). `await_guidance` waits for a person's
+next message; only discussions (`Kind::Discussion`, the built-in Discuss
+workflow) run a workflow with it, and only such workflows run on them
+(`Graph::discusses`). What a system action reports to conditions is
+`SystemAction::outputs`.
 
 ## Invariants
 

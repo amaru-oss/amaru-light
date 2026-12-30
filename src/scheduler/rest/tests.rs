@@ -340,3 +340,28 @@ async fn tells_the_page_when_a_rest_is_over() {
     assert_eq!(told(&mut reader).await, [row]);
     assert!(shown(&fake).await.is_null());
 }
+
+/// A discussion whose turn failed rests like any ticket, but a message ends
+/// the rest at once: the person does not wait an hour for a reply.
+#[tokio::test]
+async fn a_message_ends_the_rest_of_a_discussion() {
+    let fake = Fake::new("").await;
+    std::fs::write(failing(&fake), "").unwrap();
+    let scheduler = patient(&fake);
+    let d = crate::actions::start_discussion(&fake.svc, "me/app", "Caching?", "", None)
+        .await
+        .unwrap();
+    settle(&scheduler).await;
+    assert!(scheduler.resting(d.id));
+    std::fs::remove_file(failing(&fake)).unwrap();
+    crate::actions::guide(&fake.svc, d.id, "Try it again", "web")
+        .await
+        .unwrap();
+    settle(&scheduler).await;
+    assert!(!scheduler.resting(d.id));
+    assert_eq!(rests_ended(&fake), 1);
+    let replied = fake.svc.store.get(d.id).unwrap().unwrap();
+    assert_eq!(replied.state, State::AwaitingReview);
+    assert!(fake.prompts().last().unwrap().contains("Try it again"));
+    assert!(fake.forge.state().comments.is_empty());
+}

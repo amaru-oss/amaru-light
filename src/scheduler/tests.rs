@@ -2168,6 +2168,60 @@ async fn guidance_for_a_workflow_ticket_in_review_runs_a_turn_and_pushes() {
 
 /// A discussion rests at `await_guidance`; a message settles that wait and the
 /// scheduler moves it onto a worker slot for another reply. Its synthetic
+/// Resolve during the agent's turn stops the turn: the job lets go of its
+/// slot at once, the discussion stays DONE, and nothing starts it again.
+#[tokio::test]
+async fn resolving_a_discussion_stops_its_turn() {
+    let (fake, scheduler) = one_slot("", "").await;
+    let hold = fake.dir.path().join("agent/hold");
+    std::fs::write(&hold, "").unwrap();
+    let d = crate::actions::start_discussion(&fake.svc, "me/app", "Topic", "seed", None)
+        .await
+        .unwrap();
+    scheduler.dispatch().unwrap();
+    // The agent holds the turn from here on, until `hold` is gone.
+    eventually(|| fake.prompts().len() == 1).await;
+    assert!(scheduler.is_running(d.id));
+    crate::actions::resolve_discussion(&fake.svc, d.id, "op").unwrap();
+    scheduler.maintain_woken().await;
+    eventually(|| !scheduler.is_running(d.id)).await;
+    assert!(!scheduler.is_running(d.id), "the turn went on");
+    std::fs::remove_file(&hold).unwrap();
+    let after = fake.svc.store.get(d.id).unwrap().unwrap();
+    assert_eq!(after.state, State::Done);
+    assert!(fake.svc.store.active_run(d.id).unwrap().is_none());
+    let kinds = kinds(&fake, d.id);
+    assert!(!kinds.iter().any(|k| k == "INTERRUPTED"), "{kinds:?}");
+    scheduler.dispatch().unwrap();
+    assert!(!scheduler.is_running(d.id));
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+/// A blocked discussion lets its worktree go after `keep_blocked`, as any
+/// blocked ticket does.
+#[tokio::test]
+async fn a_blocked_discussion_lets_its_worktree_go() {
+    let fake = Fake::new("").await;
+    let scheduler = scheduler(&fake, Intake::Autonomous);
+    let d = crate::actions::start_discussion(&fake.svc, "me/app", "Topic", "seed", None)
+        .await
+        .unwrap();
+    crate::lifecycle::Job::new(&fake.svc, fake.svc.store.get(d.id).unwrap().unwrap(), None)
+        .unwrap()
+        .drive()
+        .await
+        .unwrap();
+    let mut blocked = fake.svc.store.get(d.id).unwrap().unwrap();
+    let worktree = blocked.worktree.clone().unwrap();
+    assert!(worktree.exists());
+    blocked.state = State::Blocked;
+    blocked.blocked_at = Some("2020-01-01T00:00:00Z".into());
+    fake.svc.store.save(&mut blocked).unwrap();
+    Box::pin(scheduler.maintain(blocked)).await.unwrap();
+    assert!(!worktree.exists());
+    assert_eq!(fake.svc.store.get(d.id).unwrap().unwrap().worktree, None);
+}
+
 /// number is never looked up as a forge issue (which would 404).
 #[tokio::test]
 async fn a_message_wakes_a_waiting_discussion() {

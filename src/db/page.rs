@@ -85,7 +85,8 @@ fn search(text: &str, args: &mut Vec<Sql>) -> String {
         .replace('_', "\\_");
     let like = bind(args, Sql::Text(format!("%{escaped}%")));
     let mut alternatives: Vec<String> = [
-        "repo || '#' || number",
+        // As `Ticket::reference` names it: `me/app ~ 1` for a discussion.
+        "repo || CASE kind WHEN 'discussion' THEN ' ~ ' ELSE '#' END || number",
         "json_extract(data, '$.key')",
         "json_extract(data, '$.title')",
         "json_extract(data, '$.branch')",
@@ -94,9 +95,19 @@ fn search(text: &str, args: &mut Vec<Sql>) -> String {
     .iter()
     .map(|column| format!("lower(coalesce({column}, '')) LIKE {like} ESCAPE '\\'"))
     .collect();
-    if let Ok(number) = text.trim_start_matches('#').parse::<i64>() {
+    let trimmed = text.trim();
+    // `~1` names discussion 1 only; `#1` or `1` any ticket with that id or number.
+    let (discussion, bare) = match trimmed.strip_prefix('~') {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, trimmed.trim_start_matches('#')),
+    };
+    if let Ok(number) = bare.parse::<i64>() {
         let n = bind(args, Sql::Integer(number));
-        alternatives.push(format!("id = {n} OR number = {n}"));
+        alternatives.push(if discussion {
+            format!("kind = 'discussion' AND number = {n}")
+        } else {
+            format!("id = {n} OR number = {n}")
+        });
     }
     format!("({})", alternatives.join(" OR "))
 }

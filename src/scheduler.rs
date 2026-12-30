@@ -207,12 +207,13 @@ impl Scheduler {
     }
 
     /// Stop the jobs whose tickets a person cancelled, on the page or with
-    /// `amaru cancel`: `poll` updates unfinished tickets only.
+    /// `amaru cancel`, and those of discussions a person resolved: `poll`
+    /// updates unfinished tickets only.
     fn stop_cancelled(&self) {
         let ids: Vec<i64> = lock(&self.running).keys().copied().collect();
         for id in ids {
             match self.svc().store.get(id) {
-                Ok(Some(t)) if t.state == crate::ticket::State::Cancelled => {
+                Ok(Some(t)) if t.state == crate::ticket::State::Cancelled || t.is_resolved() => {
                     if let Some(slot) = lock(&self.running).get(&id) {
                         // The job may have finished meanwhile: nothing to stop.
                         let _ = slot.stop.send(true);

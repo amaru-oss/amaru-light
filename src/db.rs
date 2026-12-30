@@ -2103,6 +2103,35 @@ mod tests {
         assert!(store.was_done("me/app", &Kind::Discussion, 1).unwrap());
     }
 
+    /// A search finds a discussion by the name the page gives it, `~1` or
+    /// `me/app ~ 1`, and `me/app#1` finds the issue only.
+    #[test]
+    fn finds_a_discussion_by_its_reference() {
+        let (_dir, store) = store();
+        let issue = store
+            .claim("me/app", 1, "Issue one", Origin::Manual)
+            .unwrap()
+            .unwrap();
+        let d = store.test_discussion("First").unwrap();
+        let found = |q: &str| -> Vec<i64> {
+            let query = page::TicketQuery {
+                q: Some(q.into()),
+                ..page::TicketQuery::default()
+            };
+            let page = store.tickets_page(&query, 10, 0).unwrap();
+            let mut ids: Vec<i64> = page.iter().map(|l| l.ticket.id).collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(found("~1"), [d.id]);
+        assert_eq!(found("~ 1"), [d.id]);
+        assert_eq!(found("me/app ~ 1"), [d.id]);
+        assert_eq!(found("me/app#1"), [issue.id]);
+        let mut both = vec![issue.id, d.id];
+        both.sort_unstable();
+        assert_eq!(found("#1"), both);
+    }
+
     #[test]
     fn keeps_the_jira_key_of_a_claimed_issue() {
         let (_dir, store) = store();

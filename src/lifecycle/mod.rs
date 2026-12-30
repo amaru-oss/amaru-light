@@ -945,6 +945,11 @@ impl<'a> Job<'a> {
         if stored.state == State::Cancelled {
             return Box::pin(self.end_cancelled()).await;
         }
+        if stored.is_resolved() {
+            // A person resolved the discussion during the turn: their save,
+            // which ended the run, stands, and nothing starts it again.
+            return Box::pin(self.give_way("the discussion was resolved")).await;
+        }
         match ended_pull(self.svc, &self.ticket).await {
             Ok(Some(pr)) => return Box::pin(self.end_with(&pr)).await,
             Ok(None) => {}

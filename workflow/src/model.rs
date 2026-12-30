@@ -142,6 +142,14 @@ impl Graph {
         self.nodes.iter().any(picks)
     }
 
+    /// Whether the workflow waits for a person's next message, as the built-in
+    /// Discuss workflow does. Only such a workflow runs on discussions, and
+    /// only on them: nothing delivers a message to the step on other tickets.
+    pub fn discusses(&self) -> bool {
+        let waits = |n: &Node| n.kind.action() == Some(SystemAction::AwaitGuidance);
+        self.nodes.iter().any(waits)
+    }
+
     /// Whether the workflow retries or reports a failed build. Only such a
     /// workflow runs on the tickets about one, and only on them.
     pub fn runs_on_builds(&self) -> bool {
@@ -438,8 +446,9 @@ pub enum SystemAction {
     /// Open an issue about a failed build, with the step's `labels`, and say
     /// why the step before could not fix it. Outputs `issue`.
     ReportBuild,
-    /// Wait for the user's next message, as a discussion does between turns:
-    /// the run rests until `/api/tickets/{id}/guide` delivers one, then takes
+    /// Wait for the user's next message, as a discussion does between turns.
+    /// Only discussions run a workflow with this step (`Graph::discusses`).
+    /// The run rests until `/api/tickets/{id}/guide` delivers one, then takes
     /// the edge back to the agent step. Outputs `result`: `message` or
     /// `closed`.
     AwaitGuidance,

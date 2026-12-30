@@ -40,7 +40,7 @@ impl Scheduler {
             return Box::pin(self.stop_with_pull(ticket.id)).await;
         }
         if ticket.is_discussion() {
-            return self.maintain_discussion(ticket);
+            return Box::pin(self.maintain_discussion(ticket)).await;
         }
         if ticket.origin == crate::ticket::Origin::Adopted || ticket.number_is_pr() {
             return Box::pin(self.maintain_adopted(ticket)).await;
@@ -225,8 +225,19 @@ impl Scheduler {
     /// sends a message, settle that step so the run loops back to the agent, and
     /// save the ticket in the state the run says (its agent step's, on a worker
     /// slot) in the same transaction, so the scheduler drives the reply.
-    fn maintain_discussion(&self, mut ticket: Ticket) -> Result<()> {
-        if ticket.state != State::AwaitingReview || !self.has_guidance(&ticket)? {
+    ///
+    /// A discussion that rests after an error hears a message as any ticket
+    /// does (`hear`, which makes no forge call for it: it has no item and no
+    /// pull request), and a blocked one lets its worktree go after
+    /// `workspace.keep_blocked`, as `clean_up` does for others.
+    async fn maintain_discussion(&self, mut ticket: Ticket) -> Result<()> {
+        match ticket.state {
+            State::AwaitingReview => {}
+            State::Blocked => return self.clean_up(ticket).await,
+            s if s.needs_slot() => return self.hear(&ticket).await,
+            _ => return Ok(()),
+        }
+        if !self.has_guidance(&ticket)? {
             return Ok(());
         }
         let svc = self.svc();

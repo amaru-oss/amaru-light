@@ -896,7 +896,11 @@ fn reopen_discussion(svc: &Services, ticket: &mut Ticket, by: &str) -> Result<()
     let note = crate::db::Note::of("REOPENED", &reopened);
     svc.store.save_with(ticket, Some(&note), |t| {
         crate::lifecycle::start_run(svc, t.id, discuss, version).map(drop)
-    })
+    })?;
+    // It may have been cancelled, or resolved, while it rested after an
+    // error: the scheduler forgets that rest, as `revive` asks for others.
+    crate::scheduler::lock(&svc.retries).insert(ticket.id);
+    Ok(())
 }
 
 /// Give the ticket's agent directions in its own session. A blocked ticket
@@ -1055,6 +1059,9 @@ pub async fn start_discussion(
         .project(repo.trim())
         .with_context(|| format!("{repo} is not a configured project"))?;
     let agent = agent.map(|a| known_agent(svc, a)).transpose()?;
+    if let Some(agent) = agent {
+        svc.check_agent_account(project, agent)?;
+    }
     let (discuss, version) = discuss_workflow(svc)?;
     let mut ticket = new_discussion(project, title, topic);
     // The opening message the timeline shows: the title is the user's question,
@@ -1791,6 +1798,22 @@ mod tests {
         fake.svc.store.save(&mut cancelled).unwrap();
         let retried = retry(&fake.svc, ticket.id).await.unwrap();
         assert_eq!(retried.state, State::Queued);
+    }
+
+    /// Retry on a cancelled discussion, or a message after Resolve, ends any
+    /// rest it was cancelled in: the scheduler starts it at once.
+    #[tokio::test]
+    async fn retrying_a_cancelled_discussion_ends_its_rest() {
+        let fake = Fake::new("").await;
+        let d = start_discussion(&fake.svc, "me/app", "Caching?", "", None)
+            .await
+            .unwrap();
+        cancel(&fake.svc, d.id).await.unwrap();
+        let retried = retry(&fake.svc, d.id).await.unwrap();
+        assert_eq!(retried.state, State::Implementing);
+        assert!(fake.svc.store.active_run(d.id).unwrap().is_some());
+        let pending: Vec<i64> = fake.svc.retries.lock().unwrap().iter().copied().collect();
+        assert!(pending.contains(&d.id));
     }
 
     #[tokio::test]

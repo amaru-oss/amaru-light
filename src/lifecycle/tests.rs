@@ -215,6 +215,24 @@ async fn a_resting_discussion_run_says_it_awaits_a_message() {
     assert_eq!(said, Some(State::AwaitingReview));
 }
 
+/// Only a discussion runs a workflow that waits for messages, and a
+/// discussion runs nothing else: an issue would wait forever at
+/// `await_guidance`, and a discussion must never push or open a pull request.
+#[tokio::test]
+async fn only_a_discussion_runs_a_workflow_that_waits_for_messages() {
+    use crate::workflow::builtin::{DEFAULT_ID, DISCUSS_ID};
+    let fake = Fake::new("").await;
+    let issue = fake.claim(1).await;
+    let on_issue = crate::lifecycle::start_run(&fake.svc, issue.id, DISCUSS_ID, 1);
+    let error = format!("{:#}", on_issue.unwrap_err());
+    assert!(error.contains("only a discussion gets"), "{error}");
+    let d = fake.svc.store.test_discussion("Caching?").unwrap();
+    let on_discussion = crate::lifecycle::start_run(&fake.svc, d.id, DEFAULT_ID, 1);
+    let error = format!("{:#}", on_discussion.unwrap_err());
+    assert!(error.contains("the ticket is a discussion"), "{error}");
+    assert!(fake.svc.store.active_run(d.id).unwrap().is_none());
+}
+
 /// A discussion the scheduler picks up between its creation and the start of
 /// its Discuss run gets that run: never the Default workflow, which would run
 /// the implementation agent, push its branch and open a pull request.

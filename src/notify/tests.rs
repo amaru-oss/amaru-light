@@ -159,6 +159,8 @@ fn names_each_ticket_as_its_tracker_does() {
         t.origin = Origin::Adopted;
     });
     assert_eq!(adopted, "me/app#7 waits for a review");
+    let discussion = title(&|t| t.kind = Item::Discussion);
+    assert_eq!(discussion, "me/app ~ 7 has a reply");
 }
 
 #[test]

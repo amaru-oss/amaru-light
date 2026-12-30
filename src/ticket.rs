@@ -1057,6 +1057,11 @@ impl Ticket {
         matches!(self.kind, Kind::Discussion)
     }
 
+    /// Whether this is a discussion a person resolved: DONE, its run ended.
+    pub const fn is_resolved(&self) -> bool {
+        self.is_discussion() && matches!(self.state, State::Done)
+    }
+
     /// The pull request this ticket waits for a person to choose babysit or
     /// takeover for, if any.
     pub fn awaiting_mode(&self) -> Option<u64> {
