@@ -17,10 +17,12 @@ import {
   groupStates,
   slotText,
   stateLabel,
+  stateNames,
+  statesText,
   ticketParams,
 } from './tickets'
 import { rangeText } from './pagination'
-import { ticketSearch } from './ticket-search'
+import { searchOf, ticketSearch } from './ticket-search'
 
 function ticket(over: Partial<Ticket> = {}): Ticket {
   return {
@@ -255,6 +257,50 @@ group('ticket pages', () => {
     expect(ticketSearch({ page: 1, per_page: 7 })).toEqual(
       expect.objectContaining({ page: undefined, per_page: undefined }),
     )
+  })
+  it('writes one address for one selection of states', () => {
+    expect(statesText(['QUEUED', 'CHECKING', 'QUEUED'])).toBe('CHECKING,QUEUED')
+    expect(statesText([])).toBeUndefined()
+    expect(stateNames('CHECKING,QUEUED')).toEqual(['CHECKING', 'QUEUED'])
+    expect(stateNames(undefined)).toEqual([])
+    expect(ticketSearch({ state: ' QUEUED,,CHECKING,QUEUED' }).state).toBe('CHECKING,QUEUED')
+    for (const state of ['', ',', 7, null]) expect(ticketSearch({ state }).state).toBeUndefined()
+    const search = searchOf(ticketSearch({ state: 'QUEUED,CHECKING' }))
+    expect(search).toEqual({ state: 'CHECKING,QUEUED' })
+    expect(searchOf(ticketSearch({ ...search }))).toEqual(search)
+  })
+  it('keeps the exact states of an address that also names a group', () => {
+    const both = ticketSearch({ state: 'BLOCKED', group: 'done' })
+    expect(both).toMatchObject({ state: 'BLOCKED', group: undefined })
+    expect(ticketSearch({ state: ',', group: 'done' }).group).toBe('done')
+  })
+  it('asks for exactly the chosen states, with every other filter', () => {
+    const others = {
+      q: 'slow',
+      repo: 'me/app',
+      agent: 'claude',
+      origin: 'manual',
+      goal: 'implement',
+      decision: 'approved',
+      sort: 'title',
+      dir: 'asc',
+    } as const
+    const params = ticketParams(
+      { ...others, state: 'CHECKING,QUEUED', waiting: true, page: 2, per_page: 50 },
+      states,
+    )
+    expect(Object.fromEntries(new URLSearchParams(params))).toEqual({
+      ...others,
+      state: 'CHECKING,QUEUED',
+      waiting: 'true',
+      page: '2',
+      per_page: '50',
+    })
+  })
+  it('passes on a state it does not know as it is', () => {
+    const { state } = ticketSearch({ state: 'REHEARSING' })
+    expect(new URLSearchParams(ticketParams({ state }, states)).get('state')).toBe('REHEARSING')
+    expect(new URLSearchParams(ticketParams({ state })).get('state')).toBe('REHEARSING')
   })
   it('keeps the waiting filter in the address and asks the daemon for it', () => {
     expect(ticketSearch({ waiting: 'true' }).waiting).toBe(true)

@@ -20,7 +20,7 @@ export function ProjectTasksTab({
       <GroupCounters
         counts={counts.data ? countsToGroups(counts.data.by_state, info.states) : null}
         selected={filters.group}
-        onSelect={(group) => onFilters({ ...filters, group, page: undefined })}
+        onSelect={(group) => onFilters({ ...filters, group, state: undefined, page: undefined })}
       />
       <TicketList filters={filters} onFilters={onFilters} fixedRepo />
     </>

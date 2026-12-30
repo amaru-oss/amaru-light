@@ -8,10 +8,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { GROUP_STYLE } from '@/components/app/state-badge'
 import type { Info } from '@/lib/api/types'
 import { DECISION, type TicketFilters } from '@/lib/tickets'
 import { cn } from '@/lib/utils'
+import { StateFacet } from './state-facet'
 
 const ALL = '__all'
 
@@ -19,6 +19,7 @@ const ALL = '__all'
 export const FILTER_KEYS = [
   'q',
   'group',
+  'state',
   'decision',
   'repo',
   'agent',
@@ -64,12 +65,15 @@ function FacetSelect({
 export function TicketFilterBar({
   filters,
   info,
+  infoFailed = false,
   onChange,
   fixedRepo = false,
   waiting = 0,
 }: {
   filters: TicketFilters
   info: Info | undefined
+  /** `/api/info` could not be loaded: the single states cannot be offered. */
+  infoFailed?: boolean
   onChange: (next: TicketFilters) => void
   /** The list belongs to one project: no project filter. */
   fixedRepo?: boolean
@@ -109,17 +113,12 @@ export function TicketFilterBar({
             Waiting for you{waiting ? ` · ${waiting}` : ''}
           </Button>
         ) : null}
-        <FacetSelect
-          label="State"
-          value={filters.group}
-          onChange={(v) => set('group', v as TicketFilters['group'])}
-          options={[
-            { value: 'open', label: 'Open' },
-            ...(['active', 'review', 'blocked', 'done', 'cancelled'] as const).map((g) => ({
-              value: g,
-              label: GROUP_STYLE[g].name,
-            })),
-          ]}
+        <StateFacet
+          group={filters.group}
+          state={filters.state}
+          states={info?.states}
+          failed={infoFailed}
+          onChange={(next) => onChange({ ...filters, ...next })}
         />
         <FacetSelect
           label="Review decision"
