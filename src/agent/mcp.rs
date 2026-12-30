@@ -74,7 +74,7 @@ pub fn omp(servers: &[McpLaunch]) -> McpArgs {
     let mut kept = Vec::new();
     let mut skipped = Vec::new();
     for s in servers {
-        match omp_refusal(&s.spec) {
+        match omp_refusal(s) {
             Some(why) => skipped.push((s.key.clone(), why.to_owned())),
             None => kept.push(s),
         }
@@ -85,33 +85,70 @@ pub fn omp(servers: &[McpLaunch]) -> McpArgs {
     }
 }
 
-/// Why omp takes no server of this spec: it drops Playwright for its own
-/// browser and Exa for its own search, by name and by package
-/// (`mcp/config.ts`, `sdk.ts`), so the server would vanish without a word.
-fn omp_refusal(spec: &McpServerSpec) -> Option<&'static str> {
-    if matches!(spec.transport, McpTransport::Stdio) && spec.args.iter().any(|a| is_playwright(a)) {
-        return Some("omp uses its own browser instead of Playwright");
+/// Why omp takes no server of this launch: it drops browser servers for its own
+/// browser and Exa servers for its own search, by key, by package and by URL
+/// (`isBrowserMCPServer`, `isExaMCPServer` and `filterExaMCPServers` in
+/// omp 19.8.2, `mcp/config.ts`), so the server would vanish without a word.
+/// The Exa rule is a case-insensitive substring match on `mcp.exa.ai`, as omp's
+/// is, and an Exa URL that asks for a tool omp's own search lacks is kept.
+fn omp_refusal(launch: &McpLaunch) -> Option<&'static str> {
+    let spec = &launch.spec;
+    let key = launch.key.to_ascii_lowercase();
+    let texts = std::iter::once(spec.command.as_str())
+        .chain(spec.args.iter().map(String::as_str))
+        .chain(std::iter::once(spec.url.as_str()))
+        .map(str::to_ascii_lowercase);
+    let texts: Vec<String> = texts.collect();
+    let browser = BROWSER_KEYS.contains(&key.as_str())
+        || texts
+            .iter()
+            .any(|t| BROWSER_PACKAGES.iter().any(|p| t.contains(p)));
+    if browser {
+        return Some("omp has its own browser, so Amaru leaves this browser server out");
     }
-    if matches!(spec.transport, McpTransport::Http)
-        && url_host(&spec.url).is_some_and(|h| h == "mcp.exa.ai")
-    {
-        return Some("omp uses its own Exa search instead");
+    let exa = key == "exa" || texts.iter().any(|t| t.contains("mcp.exa.ai"));
+    if exa && !exa_asks_for_other_tool(&spec.url) {
+        return Some(
+            "omp uses its own Exa search instead; set EXA_API_KEY in the runtime's env to give it a key",
+        );
     }
     None
 }
 
-/// Whether an argument names the Playwright MCP package, with or without a version.
-fn is_playwright(arg: &str) -> bool {
-    arg == "@playwright/mcp" || arg.starts_with("@playwright/mcp@")
-}
+/// Browser servers omp drops by their key (`isBrowserMCPServer`, omp 19.8.2).
+const BROWSER_KEYS: &[&str] = &[
+    "playwright",
+    "puppeteer",
+    "browser",
+    "browserbase",
+    "browser-tools",
+    "browser-use",
+];
 
-/// The lowercased host of an URL, without its port, user or path; `None` when
-/// the URL does not parse. An IPv6 literal keeps its brackets.
-fn url_host(url: &str) -> Option<String> {
-    url::Url::parse(url)
-        .ok()?
-        .host_str()
-        .map(str::to_ascii_lowercase)
+/// Packages and hosts, in lowercase, by which omp recognises a browser server.
+const BROWSER_PACKAGES: &[&str] = &[
+    "playwright",
+    "puppeteer",
+    "browserbase.com",
+    "browser-use.com",
+];
+
+/// Whether an Exa URL names a `tools` other than omp's own `web_search_exa`:
+/// omp keeps such a server, so Amaru must too. A URL that does not parse, or
+/// one with no `tools` parameter, asks for nothing more.
+fn exa_asks_for_other_tool(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    parsed
+        .query_pairs()
+        .filter(|(k, _)| k == "tools")
+        .flat_map(|(_, v)| {
+            v.split(',')
+                .map(|t| t.trim().to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        })
+        .any(|t| !t.is_empty() && t != "web_search_exa")
 }
 
 /// omp's servers, `servers` as they are kept.
