@@ -138,6 +138,51 @@ fn omp_leaves_out_playwright_and_exa_and_says_why() {
 }
 
 #[test]
+fn omp_reads_exa_by_its_parsed_host() {
+    // The host is read by a URL parser: an IPv6 literal and a userinfo or port
+    // on the Exa host are not mistaken for another host, and a lookalike host is kept.
+    let http = |key: &str, url: &str| McpLaunch {
+        key: key.into(),
+        spec: McpServerSpec {
+            name: key.into(),
+            transport: McpTransport::Http,
+            url: url.into(),
+            ..McpServerSpec::default()
+        },
+    };
+    let out = omp(&[
+        http("exa", "https://MCP.exa.ai:443/mcp"),
+        http("v6", "https://[2001:db8::1]:443/mcp"),
+        http("lookalike", "https://mcp.exa.ai.example.com/mcp"),
+    ]);
+    let keys: Vec<&str> = out.skipped.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["exa"]);
+    let config: Value = serde_json::from_str(&out.files[0].1).unwrap();
+    assert!(config["mcpServers"]["v6"].is_object());
+    assert!(config["mcpServers"]["lookalike"].is_object());
+}
+
+#[test]
+fn omp_with_every_server_filtered_passes_no_server_and_writes_no_file() {
+    // Every configured server is left out: none is written, the turn reaches
+    // no server, and both are reported with a reason.
+    let exa = McpLaunch {
+        key: "exa".into(),
+        spec: McpServerSpec {
+            name: "exa".into(),
+            transport: McpTransport::Http,
+            url: "https://mcp.exa.ai/mcp".into(),
+            ..McpServerSpec::default()
+        },
+    };
+    let out = omp(&[stdio("playwright", &[]), exa]);
+    assert_eq!(out.skipped.len(), 2);
+    assert!(out.files.is_empty());
+    assert_eq!(out.args[0], "--only-mcp");
+    assert!(out.args[1].starts_with("amaru-no-server"), "{}", out.args[1]);
+}
+
+#[test]
 fn omp_with_no_servers_restricts_to_a_name_no_server_has() {
     // An empty set passes `--only-mcp` with a random name no server has (not the
     // empty string, which omp ignores) and writes no file, so the turn reaches

@@ -93,7 +93,7 @@ fn omp_refusal(spec: &McpServerSpec) -> Option<&'static str> {
         return Some("omp uses its own browser instead of Playwright");
     }
     if matches!(spec.transport, McpTransport::Http)
-        && url_host(&spec.url).is_some_and(|h| h.eq_ignore_ascii_case("mcp.exa.ai"))
+        && url_host(&spec.url).is_some_and(|h| h == "mcp.exa.ai")
     {
         return Some("omp uses its own Exa search instead");
     }
@@ -105,12 +105,13 @@ fn is_playwright(arg: &str) -> bool {
     arg == "@playwright/mcp" || arg.starts_with("@playwright/mcp@")
 }
 
-/// The host of an URL, without its port, user or path.
-fn url_host(url: &str) -> Option<&str> {
-    let (_, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit('@').next()?;
-    host.split(':').next()
+/// The lowercased host of an URL, without its port, user or path; `None` when
+/// the URL does not parse. An IPv6 literal keeps its brackets.
+fn url_host(url: &str) -> Option<String> {
+    url::Url::parse(url)
+        .ok()?
+        .host_str()
+        .map(str::to_ascii_lowercase)
 }
 
 /// omp's servers, `servers` as they are kept.
