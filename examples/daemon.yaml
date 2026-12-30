@@ -82,7 +82,10 @@ runtimes:
   # Secrets). The daemon itself passes `--mode json`, `--model` and `--resume`,
   # and `--only-mcp` on every turn, so omp reaches only the MCP servers Amaru
   # gives it (a profile's, or none) and never the servers in omp's own
-  # `.omp/mcp.json`.
+  # `.omp/mcp.json`. omp has its own browser and its own Exa search, so Amaru
+  # leaves out a Playwright or other browser server and an Exa server even
+  # when omp's browser is turned off; the turn logs `MCP server <key> left
+  # out` with the reason. Set EXA_API_KEY in `env` to give omp's search a key.
   # omp:
   #   driver: omp
   #   command: omp

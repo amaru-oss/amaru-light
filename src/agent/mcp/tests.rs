@@ -138,9 +138,9 @@ fn omp_leaves_out_playwright_and_exa_and_says_why() {
 }
 
 #[test]
-fn omp_reads_exa_by_its_parsed_host() {
-    // The host is read by a URL parser: an IPv6 literal and a userinfo or port
-    // on the Exa host are not mistaken for another host, and a lookalike host is kept.
+fn omp_drops_exa_by_substring_and_keeps_other_hosts() {
+    // omp matches `mcp.exa.ai` anywhere in the URL, case-insensitively, so a
+    // lookalike host is dropped too; an IPv6 literal is not Exa and is kept.
     let http = |key: &str, url: &str| McpLaunch {
         key: key.into(),
         spec: McpServerSpec {
@@ -156,10 +156,47 @@ fn omp_reads_exa_by_its_parsed_host() {
         http("lookalike", "https://mcp.exa.ai.example.com/mcp"),
     ]);
     let keys: Vec<&str> = out.skipped.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(keys, ["exa"]);
+    assert_eq!(keys, ["exa", "lookalike"]);
     let config: Value = serde_json::from_str(&out.files[0].1).unwrap();
     assert!(config["mcpServers"]["v6"].is_object());
-    assert!(config["mcpServers"]["lookalike"].is_object());
+    assert!(out.skipped[0].1.contains("EXA_API_KEY"));
+}
+
+#[test]
+fn omp_keeps_exa_when_it_asks_for_a_tool_its_search_lacks() {
+    let http = |key: &str, url: &str| McpLaunch {
+        key: key.into(),
+        spec: McpServerSpec {
+            name: key.into(),
+            transport: McpTransport::Http,
+            url: url.into(),
+            ..McpServerSpec::default()
+        },
+    };
+    let out = omp(&[
+        http("exa", "https://mcp.exa.ai/mcp?tools=web_search_exa"),
+        http(
+            "fetch",
+            "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa",
+        ),
+    ]);
+    let keys: Vec<&str> = out.skipped.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["exa"]);
+    assert_eq!(out.args, ["--only-mcp", "fetch"]);
+}
+
+#[test]
+fn omp_drops_browser_servers_by_key_and_by_package() {
+    // A server keyed `browser`, or one that runs another browser package, is
+    // dropped by omp too, so Amaru leaves it out rather than let it vanish.
+    let out = omp(&[
+        local("browser", "@example/docs-mcp"),
+        local("docs", "@modelcontextprotocol/server-puppeteer"),
+        local("kept", "@example/docs-mcp"),
+    ]);
+    let keys: Vec<&str> = out.skipped.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["browser", "docs"]);
+    assert_eq!(out.args, ["--only-mcp", "kept"]);
 }
 
 #[test]
