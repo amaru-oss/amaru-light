@@ -164,6 +164,15 @@ fn catalog_leaves_out_an_optional_secret_that_is_not_set() {
 }
 
 #[test]
+fn the_catalog_github_server_uses_its_own_token_not_the_daemons() {
+    let entry = catalog::entry("github").unwrap();
+    let spec = catalog::spec(&entry, &|_| true);
+    let auth = &spec.headers["Authorization"];
+    assert!(auth.contains("GITHUB_MCP_TOKEN"), "{auth}");
+    assert!(!auth.contains("GH_TOKEN"), "{auth}");
+}
+
+#[test]
 fn every_catalog_entry_is_valid() {
     for entry in catalog::entries() {
         let spec = catalog::spec(&entry, &|_| true);

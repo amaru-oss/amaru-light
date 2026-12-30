@@ -332,7 +332,7 @@ export function McpSpecForm({
           <PairsEditor
             server={spec.name}
             label="Headers"
-            hint="Sent with every request. Name a secret as ${NAME}, e.g. Bearer ${GH_TOKEN}."
+            hint="Sent with every request. Name a secret as ${NAME}, e.g. Bearer ${GITHUB_MCP_TOKEN}. Coding agents do not get the daemon's own tokens, so store a separate one for the agent."
             noun="Header"
             pairs={spec.headers}
             onChange={(headers) => set({ headers })}

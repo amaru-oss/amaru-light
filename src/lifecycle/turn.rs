@@ -110,20 +110,17 @@ impl Job<'_> {
     }
 
     /// The variables the agents of this ticket do not get: the daemon's own
-    /// tokens (`own_tokens`), whoever set them, the web page included. Amaru
-    /// makes its GitHub and tracker calls itself, pushes the branch and opens
-    /// the pull request (the prompts tell the agent not to), so a coding turn
-    /// does not need them. A turn that writes tests for another repository is
-    /// the exception: its prompt drives `gh` against that repository, so it
-    /// keeps the tokens. This is no sandbox (see `secrets`): the project's
-    /// checks still run with the daemon's environment, and a failed check's
-    /// output reaches the agent. Other secrets stored on the web page stay,
-    /// since a project's build may need them.
+    /// tokens (`withheld_tokens`), whoever set them, the web page included.
+    /// Amaru makes its GitHub and tracker calls itself, pushes the branch and
+    /// opens the pull request (the prompts tell the agent not to), so a coding
+    /// turn does not need them. A turn that writes tests for another repository
+    /// keeps the GitHub tokens, and only those, to drive `gh`. This is no
+    /// sandbox (see `secrets`): the project's checks still run with the
+    /// daemon's environment, and a failed check's output reaches the agent.
+    /// Other secrets stored on the web page stay, since a project's build may
+    /// need them.
     fn withheld(&self) -> Vec<String> {
-        if self.tested_repo().is_some() {
-            return Vec::new();
-        }
-        self.svc.own_tokens()
+        self.svc.withheld_tokens(self.tested_repo().is_some())
     }
 
     /// Where a turn of this ticket runs, what it goes without, and who its
