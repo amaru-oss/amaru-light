@@ -9,6 +9,11 @@ import { mockApi } from './mock-api'
 /** The screens to capture, as hash addresses. Add a screen a change adds or alters. */
 const SCREENS: Screen[] = [
   { name: 'tickets', path: '/' },
+  {
+    name: 'tickets-state-filter',
+    path: '/#/?state=BLOCKED,IMPLEMENTING',
+    setup: (page) => page.getByRole('button', { name: 'State: Custom: 2 states' }).click(),
+  },
   { name: 'ticket', path: '/#/tickets/1' },
   // Blocked until a workflow approval is answered on the page.
   { name: 'ticket-approval', path: '/#/tickets/6' },

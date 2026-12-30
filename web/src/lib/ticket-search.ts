@@ -1,6 +1,6 @@
 // The ticket list's address: filters, page and order, checked.
 
-import { PAGE_SIZES, SORT_KEYS, type TicketFilters } from './tickets'
+import { PAGE_SIZES, SORT_KEYS, stateNames, statesText, type TicketFilters } from './tickets'
 
 export const GROUPS = ['open', 'active', 'review', 'blocked', 'done', 'cancelled'] as const
 const ORIGINS = ['manual', 'milestone', 'autonomous'] as const
@@ -24,9 +24,12 @@ function count(value: unknown): number | undefined {
 /** The ticket list's address: filters, page and order. */
 export function ticketSearch(search: Record<string, unknown>): TicketFilters {
   const perPage = count(search.per_page)
+  const state = statesText(stateNames(text(search.state)))
   return {
     q: text(search.q),
-    group: pick(search.group, GROUPS),
+    // Exact states say more than a group: an address with both keeps the states.
+    group: state ? undefined : pick(search.group, GROUPS),
+    state,
     repo: text(search.repo),
     agent: text(search.agent),
     origin: pick(search.origin, ORIGINS),

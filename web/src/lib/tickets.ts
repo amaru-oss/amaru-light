@@ -273,6 +273,8 @@ export const DEFAULT_PAGE_SIZE = 25
 export interface TicketFilters {
   q?: string
   group?: Group | 'open'
+  /** Exact states, as `statesText` writes them; takes the place of `group`. */
+  state?: string
   repo?: string
   agent?: string
   origin?: Ticket['origin']
@@ -300,14 +302,27 @@ export function groupStates(group: TicketFilters['group'], states?: StateInfo[])
   })
 }
 
+/** The state names in `text`: `CHECKING,QUEUED`. Names this page does not know stay. */
+export function stateNames(text: string | undefined): string[] {
+  return (text ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean)
+}
+
+/** State names as the address keeps them: each once and sorted, so that one selection has one address. */
+export function statesText(names: readonly string[]): string | undefined {
+  return [...new Set(names)].sort().join(',') || undefined
+}
+
 /** The query string of `GET /api/tickets` for one page of `f`. */
 export function ticketParams(f: TicketFilters, states?: StateInfo[]): string {
   const params = new URLSearchParams({
     page: String(f.page ?? 1),
     per_page: String(f.per_page ?? DEFAULT_PAGE_SIZE),
   })
-  const groups = groupStates(f.group, states)
-  if (groups.length) params.set('state', groups.join(','))
+  const state = f.state ?? groupStates(f.group, states).join(',')
+  if (state) params.set('state', state)
   for (const key of ['q', 'repo', 'agent', 'origin', 'goal', 'decision', 'sort', 'dir'] as const) {
     const value = f[key]?.trim()
     if (value) params.set(key, value)

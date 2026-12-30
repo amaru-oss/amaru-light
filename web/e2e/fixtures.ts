@@ -1882,7 +1882,11 @@ export const READS: Record<string, unknown> = {
 export const ANSWERS: Record<string, Answer> = {
   '/api/info': info,
   '/api/costs': (url: URL) => (url.searchParams.get('project') ? projectCosts : allCosts),
-  '/api/tickets': page,
+  '/api/tickets': (url: URL) => {
+    const states = url.searchParams.get('state')?.split(',')
+    const found = states ? tickets.filter((t) => states.includes(t.state)) : tickets
+    return { ...page, tickets: found, total: found.length }
+  },
   '/api/tickets/counts': counts,
   '/api/projects/events': activity,
   [`/api/runs/${run.id}`]: runDetail,

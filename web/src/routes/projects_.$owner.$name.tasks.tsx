@@ -15,7 +15,12 @@ function TasksRoute() {
     <ProjectTasksTab
       filters={{ ...filters, repo: `${owner}/${name}` }}
       onFilters={({ repo: _repo, ...next }) =>
-        void navigate({ search: searchOf(next), replace: next.page === filters.page })
+        void navigate({
+          search: searchOf(next),
+          replace: next.page === filters.page,
+          // The state menu stays open while states are chosen: keep it in view.
+          resetScroll: next.state === filters.state,
+        })
       }
     />
   )

@@ -42,13 +42,14 @@ export function TicketList({
   fixedRepo?: boolean
 }) {
   const { openClaim } = useShell()
-  const { data: info } = useQuery(infoQuery)
+  const { data: info, isError: infoFailed } = useQuery(infoQuery)
   // Count in the project the list is filtered to, so the numbers match the rows.
   const { data: counts } = useQuery(ticketCountsQuery(filters.repo))
   const page = useQuery({
     ...ticketPageQuery(ticketParams(filters, info?.states)),
-    // The state filter needs the daemon's states; wait for them.
-    enabled: !filters.group || info !== undefined,
+    // A group needs the daemon's states: wait for them, or go by the states
+    // this page knows when they cannot be loaded.
+    enabled: !filters.group || info !== undefined || infoFailed,
   })
   const data = page.data
   const filtered = FILTER_KEYS.some((k) => filters[k] && !(fixedRepo && k === 'repo'))
@@ -58,6 +59,7 @@ export function TicketList({
       <TicketFilterBar
         filters={filters}
         info={info}
+        infoFailed={infoFailed}
         fixedRepo={fixedRepo}
         waiting={counts?.waiting}
         onChange={(next) => onFilters({ ...next, page: undefined })}

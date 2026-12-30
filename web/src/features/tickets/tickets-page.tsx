@@ -25,7 +25,7 @@ export function TicketsPage({
       <GroupCounters
         counts={counts ? countsToGroups(counts.by_state, info?.states) : null}
         selected={filters.group}
-        onSelect={(group) => onFilters({ ...filters, group, page: undefined })}
+        onSelect={(group) => onFilters({ ...filters, group, state: undefined, page: undefined })}
       />
       <TicketList filters={filters} onFilters={onFilters} />
     </>
