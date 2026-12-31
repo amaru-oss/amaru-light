@@ -477,14 +477,14 @@ async fn guidance_takes_the_comments_that_wait_for_reviewers() {
     settle(&scheduler).await;
     let ticket = open(&fake, 1).unwrap();
     assert_eq!(ticket.state, State::AwaitingReview);
-    assert!(ticket.review_wait.is_some());
+    assert!(ticket.review_quiet.wait.is_some());
     crate::actions::guide(&fake.svc, ticket.id, "Also add guided.txt", "web")
         .await
         .unwrap();
     settle(&scheduler).await;
     let ticket = open(&fake, 1).unwrap();
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
-    assert_eq!(ticket.review_wait, None);
+    assert_eq!(ticket.review_quiet.wait, None);
     assert_eq!(ticket.handled_feedback, ["line-7"]);
     let prompts = fake.prompts();
     assert!(prompts.iter().any(|p| p.contains("Also add guided.txt")));

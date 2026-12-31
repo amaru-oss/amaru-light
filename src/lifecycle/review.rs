@@ -950,6 +950,7 @@ async fn handle_feedback(
         verdicts,
         ..
     } = pending(svc, project, &ticket, (own, pr)).await?;
+    let verdicts = note_verdicts(svc, &mut ticket, verdicts)?;
     skip_notices(svc, &mut ticket, notices)?;
     report_ignored(svc, &ticket, &ignored)?;
     approval::keep_notes(svc, &ticket, pr.number, &notes)?;
@@ -958,7 +959,7 @@ async fn handle_feedback(
     if feedback.is_empty() {
         // The comments it waited on are gone: deleted, or no longer from a
         // reviewer. The next ones start a wait of their own.
-        if ticket.review_wait.take().is_some() {
+        if ticket.review_quiet.wait.take().is_some() {
             svc.store.save(&mut ticket)?;
         }
         return Ok(ticket);
@@ -970,7 +971,7 @@ async fn handle_feedback(
         // The same feedback is still open and the agent made no headway on the
         // last round: a human has to step in. `unblock` clears the guard and
         // resets the round count, so it is the way back.
-        ticket.review_wait = None;
+        ticket.review_quiet.wait = None;
         stall(svc, project, &mut ticket, &feedback).await?;
     }
     Ok(ticket)
@@ -988,17 +989,39 @@ fn waits_for_parent(ticket: &Ticket, mut feedback: Vec<Feedback>) -> Vec<Feedbac
     feedback
 }
 
+/// Keep how many reviews of reviewers decide something now, `verdicts`, and
+/// give how many did at the last poll too, if one read them. One write when it
+/// changed.
+fn note_verdicts(
+    svc: &Services,
+    ticket: &mut Ticket,
+    verdicts: usize,
+) -> Result<(Option<usize>, usize)> {
+    let last = ticket.review_quiet.verdicts;
+    if last != Some(verdicts) {
+        ticket.review_quiet.verdicts = Some(verdicts);
+        svc.store.save(ticket)?;
+    }
+    Ok((last, verdicts))
+}
+
 /// Start a round on `feedback`, which is new, unless its failed CI jobs get a
 /// second try first or it waits for reviewers to finish commenting. `verdicts`
-/// is how many reviews of reviewers decide something now.
+/// is how many reviews of reviewers decided something at the last poll, if one
+/// read them, and now.
 async fn take_new(
     svc: &Services,
     project: &ProjectSettings,
     ticket: &mut Ticket,
     head: &str,
-    (feedback, verdicts): (&[Feedback], usize),
+    (feedback, verdicts): (&[Feedback], (Option<usize>, usize)),
 ) -> Result<()> {
     if Box::pin(super::rerun::awaited(svc, ticket, head, feedback)).await? {
+        // The feedback is nothing but failed checks: no comment the wait was
+        // for is pending any more.
+        if ticket.review_quiet.wait.take().is_some() {
+            svc.store.save(ticket)?;
+        }
         return Ok(());
     }
     acknowledge(svc, project, ticket, feedback).await;
@@ -1007,6 +1030,7 @@ async fn take_new(
         return wait_for_reviewers(svc, ticket, until, &new);
     }
     ticket.addressing_feedback = feedback.iter().map(|f| f.id.clone()).collect();
+    ticket.offer(feedback);
     start_addressing(svc, ticket)
 }
 
@@ -1150,7 +1174,8 @@ async fn fetched_tip(
 /// `AwaitingReview` any more.
 pub fn waits_for_reviewers(project: &ProjectSettings, ticket: &Ticket) -> Option<DateTime<Utc>> {
     let wait = ticket
-        .review_wait
+        .review_quiet
+        .wait
         .as_ref()
         .filter(|_| ticket.state == State::AwaitingReview)?;
     let period = quiet_period(project);
@@ -1178,41 +1203,42 @@ enum Hold {
 }
 
 /// Whether the round on `feedback`, which is new, waits for its reviewers to
-/// finish commenting, as `ticket.review_wait` records. It waits while the new
+/// finish commenting, as `ticket.review_quiet.wait` records. It waits while the new
 /// feedback is only comments, a review that decides nothing included, until
 /// none came for `period`, and an hour after the first one at the latest. A
 /// failed check or a conflict does not wait, and neither does a review that
-/// approves or asks for changes, in `feedback` or as one more of the reviewers'
-/// `verdicts`: its author is done. Feedback that only shrank does not start a
-/// wait. Guidance takes its round before the poll (`maintain_states`), with the
-/// waiting comments.
+/// asks for changes, a note a person asked to fix, or one more of the
+/// reviewers' `verdicts` than at the last poll (`(last, now)`): its author is
+/// done. Feedback that a round already had is not new, so feedback that only
+/// shrank or was had before starts no wait. Guidance takes its round before
+/// the poll (`maintain_states`), with the waiting comments.
 fn hold(
     ticket: &mut Ticket,
     feedback: &[Feedback],
-    verdicts: usize,
+    (last, verdicts): (Option<usize>, usize),
     period: chrono::Duration,
     now: DateTime<Utc>,
 ) -> Hold {
-    if period <= chrono::Duration::zero() || feedback.iter().any(ends_a_wait) {
+    let decided = last.is_some_and(|last| verdicts > last);
+    if decided || period <= chrono::Duration::zero() || feedback.iter().any(ends_a_wait) {
+        ticket.review_quiet.wait = None;
         return Hold::Start;
     }
     let pending = |id: &String| feedback.iter().any(|f| &f.id == id);
-    let mut wait = match ticket.review_wait.take() {
-        Some(wait) if verdicts > wait.verdicts => return Hold::Start,
+    let mut wait = match ticket.review_quiet.wait.take() {
         // Only the comments still pending keep the wait: one whose comments
         // are all gone ends, and the new ones start their own.
         Some(mut wait) if wait.seen.iter().any(pending) => {
             wait.seen.retain(pending);
             wait
         }
-        _ => Box::new(ReviewWait {
+        _ => ReviewWait {
             since: now,
             last: now,
             seen: Vec::new(),
-            verdicts,
-        }),
+        },
     };
-    let new = see(&mut wait, feedback, &ticket.addressing_feedback, now);
+    let new = see(&mut wait, feedback, ticket, now);
     if wait.seen.is_empty() {
         return Hold::Start;
     }
@@ -1220,24 +1246,30 @@ fn hold(
     match super::quiet::quiet(wait.since, wait.last, period, limit, now) {
         super::quiet::Quiet::Now => Hold::Start,
         super::quiet::Quiet::Until(until) => {
-            ticket.review_wait = Some(wait);
+            ticket.review_quiet.wait = Some(wait);
             Hold::Wait { until, new }
         }
     }
 }
 
-/// Add to `wait` the ids in `feedback` it did not see yet, and that the last
-/// round did not try (`addressing`), as seen `now`; return them.
+/// Add to `wait` the ids in `feedback` it did not see yet and that are new to
+/// `ticket`: no round had them (`review_quiet.offered`, `addressing_feedback`), and
+/// none left them unanswered to offer them again. Seen `now`; return them.
 fn see(
     wait: &mut ReviewWait,
     feedback: &[Feedback],
-    addressing: &[String],
+    ticket: &Ticket,
     now: DateTime<Utc>,
 ) -> Vec<String> {
+    let had = |id: &String| {
+        ticket.review_quiet.offered.contains(id)
+            || ticket.addressing_feedback.contains(id)
+            || ticket.unanswered_feedback.contains(id)
+    };
     let new: Vec<String> = feedback
         .iter()
         .map(|f| f.id.clone())
-        .filter(|id| !wait.seen.contains(id) && !addressing.contains(id))
+        .filter(|id| !wait.seen.contains(id) && !had(id))
         .collect();
     if !new.is_empty() {
         wait.last = now;
@@ -1246,16 +1278,15 @@ fn see(
     new
 }
 
-/// Whether `item` starts a round at once: a failed check, a conflict, or a
-/// review that approves or asks for changes.
-const fn ends_a_wait(item: &Feedback) -> bool {
+/// Whether `item` starts a round at once: a failed check, a conflict, a review
+/// that asks for changes, or a note of a review that asks for nothing, which is
+/// only here because a person asked to fix it.
+fn ends_a_wait(item: &Feedback) -> bool {
     matches!(
         item.kind,
         FeedbackKind::FailedCheck | FeedbackKind::Conflict
-    ) || matches!(
-        item.review,
-        Some(ReviewState::Approved | ReviewState::ChangesRequested)
-    )
+    ) || item.asks_nothing()
+        || item.review == Some(ReviewState::ChangesRequested)
 }
 
 /// Keep the wait for reviewers on the ticket, so that a restart keeps it, with
@@ -1281,7 +1312,7 @@ fn wait_for_reviewers(
 }
 
 fn start_addressing(svc: &Services, ticket: &mut Ticket) -> Result<()> {
-    ticket.review_wait = None;
+    ticket.review_quiet.wait = None;
     ticket.state = State::AddressingReview;
     super::go_on(svc, ticket, ("STATE", json!({})), |t| {
         super::end_review(svc, t, ReviewEnd::Changes)
@@ -1303,7 +1334,7 @@ impl Job<'_> {
             // The feedback disappeared between the poll and here: clear the
             // guard so the next poll starts fresh instead of skipping it.
             self.ticket.addressing_feedback.clear();
-            self.ticket.review_wait = None;
+            self.ticket.review_quiet.wait = None;
             self.save()?;
             return Ok(StepEnd::NoFeedback);
         }
@@ -1382,6 +1413,7 @@ impl Job<'_> {
             Some(start) => start,
             None => self.head().await?,
         };
+        self.ticket.offer(&feedback);
         self.ticket.review = Some(Box::new(ReviewRound {
             feedback,
             start: Some(start),
@@ -1940,6 +1972,9 @@ mod tests {
 
     const PERIOD: chrono::Duration = chrono::Duration::minutes(10);
 
+    /// No verdict came since the last poll.
+    const SAME: (Option<usize>, usize) = (Some(0), 0);
+
     fn waiting() -> Ticket {
         let mut ticket = Ticket::new(
             1,
@@ -1971,19 +2006,19 @@ mod tests {
         let mut ticket = waiting();
         let one = comments(&["line-1"]);
         assert_eq!(
-            hold(&mut ticket, &one, 0, PERIOD, at(0)),
+            hold(&mut ticket, &one, SAME, PERIOD, at(0)),
             waits(10, &["line-1"])
         );
-        assert_eq!(hold(&mut ticket, &one, 0, PERIOD, at(5)), waits(10, &[]));
+        assert_eq!(hold(&mut ticket, &one, SAME, PERIOD, at(5)), waits(10, &[]));
         let two = comments(&["line-1", "line-2"]);
         assert_eq!(
-            hold(&mut ticket, &two, 0, PERIOD, at(6)),
+            hold(&mut ticket, &two, SAME, PERIOD, at(6)),
             waits(16, &["line-2"])
         );
-        let wait = ticket.review_wait.clone().unwrap();
+        let wait = ticket.review_quiet.wait.clone().unwrap();
         assert_eq!((wait.since, wait.last), (at(0), at(6)));
         assert_eq!(wait.seen, ["line-1", "line-2"]);
-        assert_eq!(hold(&mut ticket, &two, 0, PERIOD, at(16)), Hold::Start);
+        assert_eq!(hold(&mut ticket, &two, SAME, PERIOD, at(16)), Hold::Start);
     }
 
     /// A reviewer who never stops gets the round an hour after the first comment.
@@ -1994,13 +2029,13 @@ mod tests {
         for minute in (0..60).step_by(9) {
             ids.push(format!("line-{minute}"));
             let all: Vec<&str> = ids.iter().map(String::as_str).collect();
-            let hold = hold(&mut ticket, &comments(&all), 0, PERIOD, at(minute));
+            let hold = hold(&mut ticket, &comments(&all), SAME, PERIOD, at(minute));
             assert!(matches!(hold, Hold::Wait { .. }), "{minute}: {hold:?}");
         }
         ids.push("line-60".into());
         let all: Vec<&str> = ids.iter().map(String::as_str).collect();
         assert_eq!(
-            hold(&mut ticket, &comments(&all), 0, PERIOD, at(60)),
+            hold(&mut ticket, &comments(&all), SAME, PERIOD, at(60)),
             Hold::Start
         );
     }
@@ -2012,19 +2047,73 @@ mod tests {
         let mut ticket = waiting();
         let mut review = item("review-1", FeedbackKind::Review, "me", false);
         review.review = Some(ReviewState::ChangesRequested);
-        assert_eq!(hold(&mut ticket, &[review], 0, PERIOD, at(0)), Hold::Start);
+        assert_eq!(
+            hold(&mut ticket, &[review], SAME, PERIOD, at(0)),
+            Hold::Start
+        );
 
         let mut ticket = waiting();
         let one = comments(&["line-1"]);
         assert!(matches!(
-            hold(&mut ticket, &one, 1, PERIOD, at(0)),
+            hold(&mut ticket, &one, (Some(1), 1), PERIOD, at(0)),
             Hold::Wait { .. }
         ));
         assert!(matches!(
-            hold(&mut ticket, &one, 1, PERIOD, at(1)),
+            hold(&mut ticket, &one, (Some(1), 1), PERIOD, at(1)),
             Hold::Wait { .. }
         ));
-        assert_eq!(hold(&mut ticket, &one, 2, PERIOD, at(2)), Hold::Start);
+        assert_eq!(
+            hold(&mut ticket, &one, (Some(1), 2), PERIOD, at(2)),
+            Hold::Start
+        );
+        assert_eq!(ticket.review_quiet.wait, None);
+    }
+
+    /// An approval first seen in the same poll as the comment is one more
+    /// verdict than at the last poll: the round does not wait.
+    #[test]
+    fn a_verdict_seen_with_the_comments_does_not_wait() {
+        let mut ticket = waiting();
+        let one = comments(&["line-1"]);
+        assert_eq!(
+            hold(&mut ticket, &one, (Some(0), 1), PERIOD, at(0)),
+            Hold::Start
+        );
+        assert_eq!(ticket.review_quiet.wait, None);
+        // Without a count from an earlier poll, the current one is the baseline.
+        assert!(matches!(
+            hold(&mut ticket, &one, (None, 1), PERIOD, at(0)),
+            Hold::Wait { .. }
+        ));
+    }
+
+    /// Feedback a round already had, or left unanswered to offer it again, is
+    /// not newly written: it starts no wait.
+    #[test]
+    fn feedback_a_round_had_does_not_wait() {
+        let mut ticket = waiting();
+        ticket.review_quiet.offered = vec!["line-1".into()];
+        ticket.unanswered_feedback = vec!["line-2".into()];
+        let had = comments(&["line-1", "line-2"]);
+        assert_eq!(hold(&mut ticket, &had, SAME, PERIOD, at(0)), Hold::Start);
+        let more = comments(&["line-1", "line-3"]);
+        assert_eq!(
+            hold(&mut ticket, &more, SAME, PERIOD, at(0)),
+            waits(10, &["line-3"])
+        );
+    }
+
+    /// A note of a dismissed review or an approval that a person asked to fix
+    /// starts the round at once.
+    #[test]
+    fn a_note_a_person_asked_to_fix_does_not_wait() {
+        for state in [ReviewState::Dismissed, ReviewState::Approved] {
+            let mut ticket = waiting();
+            let mut note = item("review-1", FeedbackKind::Review, "me", false);
+            note.review = Some(state);
+            let all = [comments(&["line-1"]), vec![note]].concat();
+            assert_eq!(hold(&mut ticket, &all, SAME, PERIOD, at(0)), Hold::Start);
+        }
     }
 
     /// A review that only comments waits like a single comment.
@@ -2034,7 +2123,7 @@ mod tests {
         let mut review = item("review-1", FeedbackKind::Review, "me", false);
         review.review = Some(ReviewState::Commented);
         assert_eq!(
-            hold(&mut ticket, &[review], 0, PERIOD, at(0)),
+            hold(&mut ticket, &[review], SAME, PERIOD, at(0)),
             waits(10, &["review-1"])
         );
     }
@@ -2046,21 +2135,27 @@ mod tests {
         let check = item("check-1", FeedbackKind::FailedCheck, "ci", false);
         let mut ticket = waiting();
         assert_eq!(
-            hold(&mut ticket, std::slice::from_ref(&check), 0, PERIOD, at(0)),
+            hold(
+                &mut ticket,
+                std::slice::from_ref(&check),
+                SAME,
+                PERIOD,
+                at(0)
+            ),
             Hold::Start
         );
         let mut ticket = waiting();
         let mut all = comments(&["line-1"]);
         assert!(matches!(
-            hold(&mut ticket, &all, 0, PERIOD, at(0)),
+            hold(&mut ticket, &all, SAME, PERIOD, at(0)),
             Hold::Wait { .. }
         ));
         all.push(check);
-        assert_eq!(hold(&mut ticket, &all, 0, PERIOD, at(1)), Hold::Start);
+        assert_eq!(hold(&mut ticket, &all, SAME, PERIOD, at(1)), Hold::Start);
         let conflict = item("conflict-abc", FeedbackKind::Conflict, "amaru", false);
         let mut ticket = waiting();
         assert_eq!(
-            hold(&mut ticket, &[conflict], 0, PERIOD, at(0)),
+            hold(&mut ticket, &[conflict], SAME, PERIOD, at(0)),
             Hold::Start
         );
     }
@@ -2072,12 +2167,12 @@ mod tests {
         let mut ticket = waiting();
         let one = comments(&["line-1"]);
         assert_eq!(
-            hold(&mut ticket, &one, 0, chrono::Duration::zero(), at(0)),
+            hold(&mut ticket, &one, SAME, chrono::Duration::zero(), at(0)),
             Hold::Start
         );
         ticket.addressing_feedback = vec!["line-1".into(), "line-2".into()];
-        assert_eq!(hold(&mut ticket, &one, 0, PERIOD, at(0)), Hold::Start);
-        assert_eq!(ticket.review_wait, None);
+        assert_eq!(hold(&mut ticket, &one, SAME, PERIOD, at(0)), Hold::Start);
+        assert_eq!(ticket.review_quiet.wait, None);
     }
 
     /// A wait whose comments are all gone ends: the next comment starts a
@@ -2087,22 +2182,22 @@ mod tests {
     fn a_wait_whose_comments_are_gone_starts_again() {
         let mut ticket = waiting();
         let two = comments(&["line-1", "line-2"]);
-        hold(&mut ticket, &two, 0, PERIOD, at(0));
+        hold(&mut ticket, &two, SAME, PERIOD, at(0));
         let one = comments(&["line-2", "line-3"]);
         assert_eq!(
-            hold(&mut ticket, &one, 0, PERIOD, at(5)),
+            hold(&mut ticket, &one, SAME, PERIOD, at(5)),
             waits(15, &["line-3"])
         );
         assert_eq!(
-            ticket.review_wait.as_ref().unwrap().seen,
+            ticket.review_quiet.wait.as_ref().unwrap().seen,
             ["line-2", "line-3"]
         );
         let later = comments(&["line-9"]);
         assert_eq!(
-            hold(&mut ticket, &later, 0, PERIOD, at(90)),
+            hold(&mut ticket, &later, SAME, PERIOD, at(90)),
             waits(100, &["line-9"])
         );
-        let wait = ticket.review_wait.clone().unwrap();
+        let wait = ticket.review_quiet.wait.clone().unwrap();
         assert_eq!((wait.since, wait.last), (at(90), at(90)));
     }
 
@@ -2115,7 +2210,7 @@ mod tests {
         project.review.quiet_period = crate::settings::Span::secs(600);
         let mut ticket = waiting();
         assert_eq!(waits_for_reviewers(&project, &ticket), None);
-        hold(&mut ticket, &comments(&["line-1"]), 0, PERIOD, at(0));
+        hold(&mut ticket, &comments(&["line-1"]), SAME, PERIOD, at(0));
         assert_eq!(waits_for_reviewers(&project, &ticket), Some(at(10)));
         ticket.state = State::Blocked;
         assert_eq!(waits_for_reviewers(&project, &ticket), None);

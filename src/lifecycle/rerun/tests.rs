@@ -45,6 +45,11 @@ async fn in_review() -> (Fake, Ticket) {
     (fake, ticket)
 }
 
+/// The ticket as stored, as the scheduler reads it for each poll.
+fn stored(fake: &Fake, ticket: &Ticket) -> Ticket {
+    fake.svc.store.get(ticket.id).unwrap().unwrap()
+}
+
 fn events(fake: &Fake, ticket: &Ticket, kind: &str) -> usize {
     let found = fake.svc.store.events_of_kind(ticket.id, kind);
     found.unwrap().len()
@@ -57,7 +62,9 @@ async fn a_job_that_passes_the_second_time_costs_no_turn() {
     fails(&fake, "check-1", RUN, 1);
     // The second poll finds the run going, and nothing failed.
     for _ in 0..2 {
-        let ticket = poll_review(&fake.svc, ticket.clone()).await.unwrap();
+        let ticket = poll_review(&fake.svc, stored(&fake, &ticket))
+            .await
+            .unwrap();
         assert_eq!(ticket.state, State::AwaitingReview);
         assert_eq!(ticket.review_rounds, 0);
     }
@@ -163,12 +170,18 @@ async fn a_request_that_fails_for_a_passing_reason_is_made_again() {
     fake.forge.state().rerun_error = Some("API rate limit exceeded (HTTP 403)".into());
     fails(&fake, "check-1", RUN, 1);
     for _ in 0..2 {
-        assert!(poll_review(&fake.svc, ticket.clone()).await.is_err());
+        assert!(
+            poll_review(&fake.svc, stored(&fake, &ticket))
+                .await
+                .is_err()
+        );
     }
     assert_eq!(events(&fake, &ticket, "CI_RERUN_FAILED"), 1);
     assert_eq!(events(&fake, &ticket, "CI_RERUN_SKIPPED"), 0);
     fake.forge.state().rerun_error = None;
-    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = poll_review(&fake.svc, stored(&fake, &ticket))
+        .await
+        .unwrap();
     assert_eq!(ticket.state, State::AwaitingReview);
     assert_eq!(fake.forge.state().reruns, [RUN]);
     assert_eq!(events(&fake, &ticket, "CI_RERUN"), 1);
@@ -225,4 +238,28 @@ fn each_run_gets_one_second_try() {
     assert_eq!(next(run(CiStatus::Running, 2), long_ago, now), Next::Wait);
     // It waits for a person's approval, maybe for days.
     assert_eq!(next(run(CiStatus::Held, 1), None, now), Next::Fix);
+}
+
+/// A wait for reviewers whose comment is gone ends while a failed job gets its
+/// second try: the page does not say that reviewers are still commenting.
+#[tokio::test]
+async fn a_rerun_ends_a_wait_whose_comments_are_gone() {
+    let fake = Fake::with_project("", "review: {reviewers: [me], quiet_period: 10m}\n").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(Feedback {
+        id: "line-7".into(),
+        kind: FeedbackKind::LineComment,
+        author: "me".into(),
+        ..failed("line-7", None)
+    });
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert!(ticket.review_quiet.wait.is_some());
+    fake.forge.state().feedback.clear();
+    fails(&fake, "check-1", RUN, 1);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert_eq!(fake.forge.state().reruns, [RUN]);
+    assert_eq!(ticket.review_quiet.wait, None);
+    let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    assert_eq!(stored.review_quiet.wait, None);
 }

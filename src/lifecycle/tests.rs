@@ -10709,7 +10709,7 @@ fn round_waits(fake: &Fake, ticket: &Ticket) -> Vec<serde_json::Value> {
 /// Move the ticket's wait for reviewers `minutes` back in time, as if that
 /// long passed since its comments were seen.
 fn age_wait(fake: &Fake, mut ticket: Ticket, minutes: i64) -> Ticket {
-    let wait = ticket.review_wait.as_mut().unwrap();
+    let wait = ticket.review_quiet.wait.as_mut().unwrap();
     wait.since -= chrono::Duration::minutes(minutes);
     wait.last -= chrono::Duration::minutes(minutes);
     fake.svc.store.save(&mut ticket).unwrap();
@@ -10754,7 +10754,7 @@ async fn one_round_on_both(fake: &Fake, ticket: Ticket) {
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     assert_eq!(ticket.state, State::AddressingReview);
     assert_eq!(ticket.addressing_feedback, ["line-7", "line-8"]);
-    assert_eq!(ticket.review_wait, None);
+    assert_eq!(ticket.review_quiet.wait, None);
     let ticket = drive(fake, ticket).await;
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     assert_eq!(ticket.review_rounds, 1);
@@ -10774,12 +10774,12 @@ async fn a_restart_keeps_the_wait_for_reviewers() {
     let ticket = drive(&fake, fake.claim(1).await).await;
     fake.forge.add_feedback(feedback("line-7", "me"));
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    let wait = ticket.review_wait.clone().unwrap();
+    let wait = ticket.review_quiet.wait.clone().unwrap();
     let reloaded = fake.svc.store.get(ticket.id).unwrap().unwrap();
-    assert_eq!(reloaded.review_wait.as_ref(), Some(&wait));
+    assert_eq!(reloaded.review_quiet.wait.as_ref(), Some(&wait));
     let ticket = poll_review(&fake.svc, reloaded).await.unwrap();
     assert_eq!(ticket.state, State::AwaitingReview);
-    assert_eq!(ticket.review_wait, Some(wait));
+    assert_eq!(ticket.review_quiet.wait, Some(wait));
     assert_eq!(round_waits(&fake, &ticket).len(), 1);
     assert_eq!(fake.forge.state().reactions, ["line-7"]);
 }
@@ -10848,7 +10848,7 @@ async fn a_deleted_comment_ends_the_wait_for_reviewers() {
 
     fake.forge.state().feedback.clear();
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
-    assert_eq!(ticket.review_wait, None);
+    assert_eq!(ticket.review_quiet.wait, None);
     let stored = fake.svc.store.get(ticket.id).unwrap().unwrap();
     assert_eq!(
         crate::lifecycle::waits_for_reviewers(&project, &stored),
@@ -10858,7 +10858,110 @@ async fn a_deleted_comment_ends_the_wait_for_reviewers() {
     fake.forge.add_feedback(feedback("line-8", "me"));
     let ticket = poll_review(&fake.svc, stored).await.unwrap();
     assert_eq!(ticket.state, State::AwaitingReview);
-    let wait = ticket.review_wait.clone().unwrap();
+    let wait = ticket.review_quiet.wait.clone().unwrap();
     assert_eq!(wait.seen, ["line-8"]);
     assert!(chrono::Utc::now() - wait.since < chrono::Duration::minutes(1));
+}
+
+/// An approval that came with the comment, both before the same poll, starts
+/// the round at once: the reviewer is done.
+#[tokio::test]
+async fn an_approval_with_the_comments_in_one_poll_does_not_wait() {
+    use crate::forge::{Submitted, Verdict};
+    let fake = Fake::with_project("", QUIET).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    // A poll with nothing new reads the reviews as they are.
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.review_quiet.verdicts, Some(0));
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    fake.forge.state().submitted.push(Submitted {
+        author: "me".into(),
+        body: String::new(),
+        verdict: Verdict::Approve,
+        dismissed: false,
+        commit: "abc".into(),
+    });
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert_eq!(ticket.addressing_feedback, ["line-7"]);
+    assert!(round_waits(&fake, &ticket).is_empty());
+}
+
+/// A ticket that stalled on a comment and was unblocked takes it up at once:
+/// a round had it already, nobody is writing it now.
+#[tokio::test]
+async fn an_unblocked_ticket_does_not_wait_for_reviewers() {
+    let fake = Fake::with_project("", QUIET).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = age_wait(&fake, ticket, 11);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    // The round does not get through: the same feedback stalls the ticket.
+    let mut ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    ticket.state = State::AwaitingReview;
+    fake.svc.store.save(&mut ticket).unwrap();
+    let mut ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::Blocked);
+    // Unblocked back to where it stopped, as `unblock` does.
+    unblock(&mut ticket);
+    fake.svc.store.save(&mut ticket).unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    assert!(ticket.addressing_feedback.is_empty());
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(
+        ticket.state,
+        State::AddressingReview,
+        "{:?}",
+        ticket.review_quiet.wait
+    );
+    assert_eq!(round_waits(&fake, &ticket).len(), 1);
+}
+
+/// With `resolve_threads` on, a comment the agent left unanswered is offered
+/// again at once, not after a wait of its own.
+#[tokio::test]
+async fn a_comment_offered_again_does_not_wait_for_reviewers() {
+    let quiet = "review: {reviewers: [me], resolve_threads: true, quiet_period: 10m}\n";
+    let fake = Fake::with_project("", quiet).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(feedback("line-7", "me"));
+    fake.forge.add_feedback(feedback("line-8", "me"));
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = age_wait(&fake, ticket, 11);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    let ticket = drive(&fake, ticket).await;
+    assert_eq!(ticket.unanswered_feedback, ["line-8"]);
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert_eq!(ticket.addressing_feedback, ["line-8"]);
+    assert_eq!(round_waits(&fake, &ticket).len(), 1);
+}
+
+/// A person who asks to fix a note of a dismissed review gets the round at
+/// once, as for a note of an approval.
+#[tokio::test]
+async fn a_note_a_person_asked_to_fix_does_not_wait_for_reviewers() {
+    use crate::forge::ReviewState;
+    let fake = Fake::with_project("", QUIET).await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    fake.forge.add_feedback(Feedback {
+        kind: FeedbackKind::Review,
+        review: Some(ReviewState::Dismissed),
+        ..feedback("review-1", "me")
+    });
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AwaitingReview);
+    let follow_up = fake.svc.store.follow_ups(ticket.id).unwrap();
+    let id = follow_up
+        .first()
+        .expect("the note is kept as a follow-up")
+        .id;
+    crate::actions::fix_follow_up(&fake.svc, ticket.id, id, "me").unwrap();
+    let ticket = fake.svc.store.get(ticket.id).unwrap().unwrap();
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview);
+    assert_eq!(ticket.addressing_feedback, ["review-1"]);
+    assert!(round_waits(&fake, &ticket).is_empty());
 }

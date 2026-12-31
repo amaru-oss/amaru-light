@@ -1351,7 +1351,7 @@ pub fn unblock(ticket: &mut Ticket) {
         ticket.guard_allowed.push(fingerprint);
     }
     ticket.addressing_feedback.clear();
-    ticket.review_wait = None;
+    ticket.review_quiet.wait = None;
     // A person who unblocks the ticket starts from a clean slate: the
     // comments offered again are no longer tracked as skipped.
     ticket.unanswered_feedback.clear();

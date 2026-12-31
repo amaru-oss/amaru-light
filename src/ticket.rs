@@ -776,10 +776,11 @@ pub struct Ticket {
     /// ADDRESSING_REVIEW.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub addressing_feedback: Vec<String>,
-    /// The review round that waits for reviewers to finish commenting
-    /// (`review.quiet_period`), while the ticket waits for review.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review_wait: Option<Box<ReviewWait>>,
+    /// What a wait for reviewers to finish commenting (`review.quiet_period`)
+    /// needs: the wait itself, and what the polls saw that is not new. Boxed:
+    /// most tickets have none of it.
+    #[serde(default, skip_serializing_if = "ReviewQuiet::is_empty")]
+    pub review_quiet: Box<ReviewQuiet>,
     /// Line comments the agent left unanswered in a round while
     /// `review.resolve_threads` is on: offered once more, then handled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -964,11 +965,35 @@ pub struct ReviewWait {
     pub since: chrono::DateTime<chrono::Utc>,
     /// When the newest one was seen.
     pub last: chrono::DateTime<chrono::Utc>,
-    /// The ids of the items seen, so that each moves `last` once.
+    /// The ids of the items seen and still pending, so that each moves `last`
+    /// once.
     pub seen: Vec<String>,
-    /// The verdicts of reviewers on the pull request when it began: one more
-    /// is a reviewer who is done, even an approval with no text.
-    pub verdicts: usize,
+}
+
+/// What a wait for reviewers to finish commenting (`review.quiet_period`)
+/// keeps on the ticket, so that a restart keeps it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ReviewQuiet {
+    /// The review round that waits, while the ticket waits for review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<ReviewWait>,
+    /// How many reviews of reviewers approve or ask for changes, and are not
+    /// dismissed, as the last poll read them: one more ends a wait for
+    /// reviewers, also when it came in the same poll as the comments. `None`
+    /// until a poll reads them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdicts: Option<usize>,
+    /// The feedback ids a review round already had: a wait for reviewers does
+    /// not take them for newly written when they are pending again, after an
+    /// unblock or when they are offered again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offered: Vec<String>,
+}
+
+impl ReviewQuiet {
+    const fn is_empty(&self) -> bool {
+        self.wait.is_none() && self.verdicts.is_none() && self.offered.is_empty()
+    }
 }
 
 /// The decision of the reviewers, for people: it changes nothing in what the
@@ -1015,6 +1040,16 @@ pub struct ReviewRound {
 }
 
 impl Ticket {
+    /// Remember that a review round had `feedback`: a wait for reviewers does
+    /// not take it for newly written when it is pending again.
+    pub fn offer(&mut self, feedback: &[Feedback]) {
+        for item in feedback {
+            if !self.review_quiet.offered.contains(&item.id) {
+                self.review_quiet.offered.push(item.id.clone());
+            }
+        }
+    }
+
     /// Make `number` the pull request the ticket works on. What the reviewers
     /// decided was about the one before, such as the original of a takeover: another
     /// one waits for a review of its own.

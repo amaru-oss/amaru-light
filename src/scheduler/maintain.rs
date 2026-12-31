@@ -420,7 +420,7 @@ impl Scheduler {
     fn take_guidance(&self, mut ticket: Ticket) -> Result<()> {
         log(&format!("{}: guidance for the agent", ticket.reference()));
         // The comments the round waited on are in the guidance round.
-        ticket.review_wait = None;
+        ticket.review_quiet.wait = None;
         ticket.state = State::AddressingReview;
         let state = (
             "STATE",
