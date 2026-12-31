@@ -4,7 +4,7 @@ IMAGE ?= localhost/amaru-light:latest
 TARGET ?=
 CONFIG ?= amaru.yaml
 
-.PHONY: help web web-dev web-check screenshots attach-screenshots install package image image-check check fmt fmt-check clippy test itest test-postgres doctor serve status clean
+.PHONY: help web web-dev web-check screenshots attach-screenshots install package image image-check check fmt fmt-check clippy test test-fast itest test-postgres doctor serve status clean
 
 help:
 	@echo "Amaru Light"
@@ -17,6 +17,7 @@ help:
 	@echo "  make image                   build the base image (podman or docker)"
 	@echo "  make image-check             build the base image and smoke-test it"
 	@echo "  make check                   format check, lint and test (Rust)"
+	@echo "  make test-fast               the Rust tests without the slow modules (SLOW_TESTS)"
 	@echo "  make itest                   amaru serve end to end against a stand-in GitHub and agent (needs gh)"
 	@echo "  make test-postgres           tests of amaru-runtime that need the PostgreSQL server at AMARU_TEST_POSTGRES"
 	@echo "  make web-check               type check, lint, unused code, format check, test and build the page"
@@ -80,6 +81,18 @@ NO_GIT_IDENTITY = env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_AUTHOR_DATE 
 ## that a test installs, and runs the machine's on each of those commits.
 test:
 	$(NO_GIT_IDENTITY) GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null $(CARGO) test --locked --workspace
+
+## The modules of the main crate whose tests build Git repositories and run
+## git for each commit, fetch and rebase: most of the time of `make test`.
+## `make test-fast` leaves them out; `make test`, `make check` and CI run them.
+SLOW_TESTS = lifecycle scheduler
+
+## `make test` without SLOW_TESTS. The main crate runs apart: another crate
+## may have a module of the same name (amaru-runtime has a scheduler), and
+## `--skip` matches names in every crate it is given to.
+test-fast:
+	$(NO_GIT_IDENTITY) $(CARGO) test --locked --workspace --exclude amaru-light
+	$(NO_GIT_IDENTITY) $(CARGO) test --locked -p amaru-light -- $(foreach m,$(SLOW_TESTS),--skip $(m)::)
 
 ## The tests of amaru-runtime that need PostgreSQL: a server at AMARU_TEST_POSTGRES,
 ## whose user may create databases (it makes some named amaru_test_*).
