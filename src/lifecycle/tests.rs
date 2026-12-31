@@ -2849,6 +2849,64 @@ async fn a_branch_that_cannot_be_rebased_onto_a_moving_base_stops_too() {
     assert_eq!(ticket.review_rounds, 0);
 }
 
+/// Make the agent give up on a rebase conflict (`on`), or get through it.
+fn agent_gives_up(fake: &Fake, on: bool) {
+    for file in ["half-rebase", "stubborn"] {
+        let path = fake.dir.path().join("agent").join(file);
+        if on {
+            std::fs::write(&path, "").unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+}
+
+/// `main` moves under `ticket` and the next conflict round runs to its end,
+/// with the agent giving up on the rebase or not as `gave_up` says.
+async fn conflict_round(fake: &Fake, ticket: Ticket, sha: &str, gave_up: bool) -> Ticket {
+    conflict_again(fake, sha).await;
+    let ticket = poll_review(&fake.svc, ticket).await.unwrap();
+    assert_eq!(ticket.state, State::AddressingReview, "{sha}");
+    let ticket = drive(fake, ticket).await;
+    assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
+    assert_eq!(ticket.rebase_given_up_at.is_some(), gave_up, "{sha}");
+    ticket
+}
+
+/// Give-ups count in a row only until the branch sits on its base again: a
+/// rebase the agent got through starts the count afresh, although the daemon
+/// records no `BRANCH_REBASED` for it. With a success between them, give-ups
+/// on a moving base do not stop the next conflict round.
+#[tokio::test]
+async fn a_rebase_the_agent_gets_through_starts_the_give_ups_afresh() {
+    let fake = Fake::new("").await;
+    let mut ticket = drive(&fake, fake.claim(1).await).await;
+    let branch = ticket.branch.clone().unwrap();
+    // One give-up, a rebase the agent gets through, and two give-ups more:
+    // as many as stop the ticket, without the success between them.
+    agent_gives_up(&fake, true);
+    ticket = Box::pin(conflict_round(&fake, ticket, "sha-1", true)).await;
+    agent_gives_up(&fake, false);
+    ticket = Box::pin(conflict_round(&fake, ticket, "sha-2", false)).await;
+    assert!(pushed_onto_main(&fake, &branch).await);
+    agent_gives_up(&fake, true);
+    ticket = Box::pin(conflict_round(&fake, ticket, "sha-3", true)).await;
+    ticket = Box::pin(conflict_round(&fake, ticket, "sha-4", true)).await;
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let give_ups = events.iter().filter(|e| e.kind == "REBASE_GIVEN_UP");
+    assert_eq!(
+        give_ups.count(),
+        crate::lifecycle::history::MAX_REBASE_GIVE_UPS
+    );
+    assert!(has_event(&fake, &ticket, "REBASE_GIVE_UP_CLEARED"));
+    assert!(!has_event(&fake, &ticket, "BRANCH_REBASED"));
+    // `main` moves again: two give-ups since the success, so the round runs.
+    let prompts = fake.prompts().len();
+    let ticket = Box::pin(conflict_round(&fake, ticket, "sha-5", true)).await;
+    assert!(fake.prompts().len() > prompts, "a turn ran");
+    assert_eq!(ticket.review_rounds, 0);
+}
+
 /// A person rebases `branch` onto `main` by hand, resolving the conflict with
 /// the branch's files, and force-pushes it.
 async fn rebase_by_hand(fake: &Fake, branch: &str) {

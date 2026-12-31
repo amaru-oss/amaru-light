@@ -710,11 +710,14 @@ pub struct Ticket {
     /// contains it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_point: Option<String>,
-    /// For a stacked ticket: the base commit a rebase was last given up on,
-    /// the parent's tip or the integration commit. While the base still
-    /// points here, the ticket is not republished for maintenance again (the
-    /// rebase would only conflict the same way); it waits for a parent to
-    /// move past it. Cleared once the branch sits on its base.
+    /// The base commit a rebase was last given up on: for a stacked ticket
+    /// the parent's tip or the integration commit, otherwise the project
+    /// base. A stacked ticket is not republished for maintenance again while
+    /// the base still points here (the rebase would only conflict the same
+    /// way); it waits for a parent to move past it. On any ticket, a review
+    /// round that only asks for a rebase stops on it
+    /// (`Job::require_rebase_left`). Cleared once the branch sits on its
+    /// base, when the pull request moves to another base, and by `unblock`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebase_given_up_at: Option<String>,
     /// The branch still to be deleted from the repository it was pushed to,

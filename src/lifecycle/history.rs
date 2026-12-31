@@ -36,6 +36,10 @@ pub const MAX_REBASE_TURNS: u32 = 2;
 /// the ticket (`Job::rebase_spent`).
 pub const MAX_REBASE_GIVE_UPS: usize = 3;
 
+/// The event saved when the base commit a rebase was given up on is
+/// forgotten: the branch sits on its base again.
+const GIVE_UP_CLEARED: &str = "REBASE_GIVE_UP_CLEARED";
+
 /// The commit of its one parent that a stacked ticket's branch was put on.
 const PARENT_TIP: &str = "PARENT_TIP";
 
@@ -130,12 +134,15 @@ impl Job<'_> {
     }
 
     /// How many times in a row the agent gave up rebasing the branch: the
-    /// `REBASE_GIVEN_UP` events since the last clean rebase (`BRANCH_REBASED`)
-    /// or unblock (`UNBLOCKED`), after which it starts afresh.
+    /// `REBASE_GIVEN_UP` events since the branch last sat on its base again
+    /// (`REBASE_GIVE_UP_CLEARED`, whoever rebased it), moved to another base
+    /// (`RETARGETED`) or was unblocked (`UNBLOCKED`), after which it starts
+    /// afresh. Not since `BRANCH_REBASED`: that is only the daemon's own
+    /// rebases, and also the contributor's commits it took in.
     fn give_ups_in_a_row(&self) -> Result<usize> {
         let store = &self.svc.store;
         let mut since = 0;
-        for kind in ["BRANCH_REBASED", "UNBLOCKED"] {
+        for kind in [GIVE_UP_CLEARED, "RETARGETED", "UNBLOCKED"] {
             if let Some(event) = store.last_event(self.ticket.id, kind)? {
                 since = since.max(event.id);
             }
@@ -632,11 +639,20 @@ impl Job<'_> {
         Ok(())
     }
 
+    /// Forget the base commit a rebase was given up on, once the branch sits
+    /// on its base again (the daemon or the agent rebased it, or a person did)
+    /// or the give-up turns out to say nothing about a real conflict. Saved
+    /// with a `REBASE_GIVE_UP_CLEARED` event, from which
+    /// [`Job::give_ups_in_a_row`] counts afresh.
     fn clear_given_up(&mut self) -> Result<()> {
-        if self.ticket.rebase_given_up_at.take().is_some() {
-            self.save()?;
-        }
-        Ok(())
+        let Some(at) = self.ticket.rebase_given_up_at.take() else {
+            return Ok(());
+        };
+        let run = self.step.map(|(run, step)| (run, Some(step)));
+        let payload = json!({ "at": at });
+        self.svc
+            .store
+            .save_with_event(&mut self.ticket, run, GIVE_UP_CLEARED, &payload)
     }
 
     /// Take commits someone else pushed to the branch into the worktree
