@@ -471,6 +471,18 @@ impl Job<'_> {
     }
 
     fn before(&self, t: &Task<'_>) -> Result<String> {
+        // A discussion with a session has its earlier replies already: a
+        // resumed session in its transcript, a new one under "The conversation
+        // so far". Listing them here again would grow every prompt with each
+        // reply. A turn without a session, as after an escalation, does not get
+        // that context, so it keeps the reports.
+        if self.ticket.is_discussion() && self.ticket.session_id.is_some() {
+            return Ok(
+                "Your earlier replies in this discussion are part of the conversation, \
+                       and are not repeated here."
+                    .into(),
+            );
+        }
         let mut reports = self.reports(t)?;
         if reports.is_empty() {
             reports = self.nothing_before(t)?;
