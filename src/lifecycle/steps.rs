@@ -1101,7 +1101,7 @@ impl Job<'_> {
 
     /// What the review prompt says about the project's checks: that they all
     /// passed on the commit under review, when they did, so that the reviewer
-    /// does not run them again (#121).
+    /// does not run them again (#812).
     async fn checks_passed(&self) -> Result<String> {
         let Some(progress) = self.ticket.checks.as_deref() else {
             return Ok(String::new());

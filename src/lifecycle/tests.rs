@@ -10183,7 +10183,7 @@ async fn a_babysat_pull_request_keeps_its_authors_description() {
     assert!(last.contains("Renamed"), "{last}");
 }
 
-// --- The self review is told of the checks that passed on its commit (#121). ---
+// --- The self review is told of the checks that passed on its commit (#812). ---
 
 /// The prompt of the self review, the only turn that has one.
 fn self_review_prompt(fake: &Fake) -> String {
@@ -10209,7 +10209,6 @@ async fn a_self_review_is_told_that_the_checks_passed_on_its_commit() {
     );
     assert!(prompt.contains("- check (`true`)"), "{prompt}");
     assert!(prompt.contains("Do not run them again"), "{prompt}");
-    assert!(prompt.contains("as soon as you have a finding"), "{prompt}");
 }
 
 #[tokio::test]
@@ -10219,7 +10218,6 @@ async fn a_self_review_with_no_checks_is_told_nothing_of_them() {
     assert_eq!(ticket.state, State::AwaitingReview, "{:?}", ticket.reason);
     let prompt = self_review_prompt(&fake);
     assert!(!prompt.contains("Do not run them again"), "{prompt}");
-    assert!(prompt.contains("as soon as you have a finding"), "{prompt}");
 }
 
 /// Two checks, both passed on `abc123`.

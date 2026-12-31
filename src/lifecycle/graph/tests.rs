@@ -4538,7 +4538,7 @@ async fn a_workflow_driven_ticket_drops_a_cancelled_parent_when_it_publishes() {
 }
 
 /// The Default workflow's review step is told of the checks its checks step
-/// just passed on the same commit (#121).
+/// just passed on the same commit (#812).
 #[tokio::test]
 async fn the_review_step_is_told_that_the_checks_passed_on_its_commit() {
     let fake = Fake::with_project("true", "review: {self: same_agent}\n").await;

@@ -1580,7 +1580,7 @@ async fn reviews_by_risk() {
 #[tokio::test]
 #[ignore = "needs gh and simhub-agent; run with make itest"]
 async fn a_self_review_after_passing_checks_is_told_not_to_run_them_again() {
-    // The checks passed on the commit the self review looks at (#121): its
+    // The checks passed on the commit the self review looks at (#812): its
     // prompt names them and the commit, so the reviewer does not spend its
     // time running the suite again.
     let setup = Setup {
