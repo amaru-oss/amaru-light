@@ -3,9 +3,11 @@
 ARG RIPWIRE_VERSION=v0.7.0
 ARG RIPWIRE_SHA256_X64=480494c9a0606088bec95f9fcceca82add9e5c9e3e98b60961fba012773117a3
 ARG RIPWIRE_SHA256_ARM64=127e79428f0f0b7eeffedeee7b462c041c7066e8c645702999be8903ea659f6d
-# The Wanaku release to bundle; a tag of quay.io/wanaku/wanaku-server, the
-# full variant (with its Admin UI), built for x86_64 and aarch64.
-ARG WANAKU_VERSION=0.3.1
+# The Wanaku build to bundle; a tag of quay.io/wanaku/wanaku-server, the full
+# variant (with its Admin UI), built for x86_64 and aarch64. `early-access` is
+# the rolling build of the next release: it moves, so pull it again before a
+# local build, and set a release (such as 0.3.1) to go back to a fixed one.
+ARG WANAKU_VERSION=early-access
 
 # The web page, embedded into the daemon by the backend stage.
 FROM docker.io/library/node:22-bookworm-slim AS web

@@ -106,7 +106,8 @@ Container images are published to `ghcr.io/amaru-oss/amaru-light`:
 `latest` for the newest release, `nightly` for `main` and `early-access`
 for the rolling early-access build. See [releasing](https://github.com/amaru-oss/amaru-docs/blob/main/08%20Engineering/amaru-light/releasing.md).
 
-The image runs Wanaku 0.3.1, the MCP gateway, next to the daemon. Its Admin
+The image runs the early-access build of Wanaku, the MCP gateway, next to the
+daemon (`--build-arg WANAKU_VERSION=0.3.1` builds it with a release). Its Admin
 UI and management API listen on port 8080 with no authentication: publish
 it only where you publish the web page (`-p 127.0.0.1:8080:8080`), and set
 `AMARU_WANAKU_UI_PORT` when the host port is not 8080, so that the web
