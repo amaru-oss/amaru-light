@@ -17,13 +17,15 @@ pub(super) fn scheduler(fake: &Fake, intake: Intake) -> Arc<Scheduler> {
 }
 
 /// Run one poll and wait for the tickets it started. The poll fails when its
-/// tickets do not move for 10 s, or run for more than a minute in all: a
-/// poll that runs tickets one after the other for a worker slot may take
-/// longer than 10 s on a busy machine while each of them goes on.
+/// tickets do not move for 30 s, or run for more than two minutes in all:
+/// only a hang takes that long. A step records nothing while it works, and
+/// publishing (a push and the pull request) takes more than 10 s on a busy
+/// machine; a poll that runs tickets one after the other for a worker slot
+/// takes longer still.
 pub(crate) async fn settle(scheduler: &Arc<Scheduler>) {
     const LOOK: Duration = Duration::from_millis(50);
-    const STILL: u32 = 200;
-    const ALL: u32 = 1_200;
+    const STILL: u32 = 600;
+    const ALL: u32 = 2_400;
     scheduler.tick().await.unwrap();
     let mut seen = progress(scheduler);
     let (mut still, mut all) = (0, 0);
