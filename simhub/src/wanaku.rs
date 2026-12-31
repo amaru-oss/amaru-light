@@ -1,8 +1,8 @@
 //! A stand-in for the routes of Wanaku's management API that Amaru uses,
-//! under `/wanaku`, as Wanaku 0.3.1 answers them: the `{data, error}`
-//! envelope, `409` for a forward that exists unless `replace=true`,
-//! `label.<key>` preconditions on delete, names in a path compared as they
-//! were sent, without decoding them, and a discovery that fails for an
+//! under `/wanaku`, as Wanaku 0.3.1 and the 0.4.0 early-access build answer
+//! them: the `{data, error}` envelope, `409` for a forward that exists unless
+//! `replace=true`, `label.<key>` preconditions on delete, names in a path
+//! compared as they were sent, without decoding them, and a discovery that fails for an
 //! address on the host `unreachable.test` or one that is
 //! [down](crate::Simhub::set_down): a new forward is stored unavailable, a
 //! replacement answers `502` and changes nothing, and a refresh keeps the
