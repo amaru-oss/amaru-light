@@ -332,6 +332,42 @@ async fn refreshing_a_discussion_leaves_another_branch_it_checked_out() {
     assert!(!worktree.join("fix.txt").exists());
 }
 
+/// A discussion whose branch the agent deleted, from a detached `HEAD`, still
+/// replies to the next message, back on its own branch at the base.
+#[tokio::test]
+async fn a_discussion_whose_branch_was_deleted_still_replies() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    let own = ticket.branch.clone().unwrap();
+    run_git(&worktree, &["checkout", "-q", "--detach"]).await;
+    run_git(&worktree, &["branch", "-q", "-D", &own]).await;
+    fake.upstream_commit("later.txt", "merged since").await;
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    assert_eq!(fake.prompts().len(), 2, "the message got no reply");
+    let head = run_git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    assert_eq!(head, own);
+    assert!(worktree.join("later.txt").exists(), "the old code was read");
+}
+
+/// A checkout git refuses, here for an untracked directory where the base
+/// now has a file, keeps the code the worktree has instead of failing the
+/// turn: the person still gets a reply.
+#[tokio::test]
+async fn a_discussion_git_cannot_move_still_replies() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::create_dir(worktree.join("notes")).unwrap();
+    std::fs::write(worktree.join("notes/a.md"), "a sketch").unwrap();
+    fake.upstream_commit("notes", "a file now").await;
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    assert_eq!(fake.prompts().len(), 2, "the message got no reply");
+    assert!(worktree.join("notes/a.md").exists(), "the note was lost");
+}
+
 /// Only a discussion runs a workflow that waits for messages, and a
 /// discussion runs nothing else: an issue would wait forever at
 /// `await_guidance`, and a discussion must never push or open a pull request.
@@ -399,6 +435,21 @@ async fn a_message_loops_the_discussion_and_resolving_ends_it() {
     let resolved = crate::actions::resolve_discussion(&fake.svc, again.id, "op").unwrap();
     assert_eq!(resolved.state, State::Done);
     assert!(fake.svc.store.active_run(again.id).unwrap().is_none());
+}
+
+/// A discussion's later turns do not list its earlier replies again under
+/// "What came before": the session has them, so the prompt does not grow
+/// with every reply.
+#[tokio::test]
+async fn a_discussion_does_not_repeat_its_replies_in_each_prompt() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    message_and_reply(&fake, ticket.id, "what about eviction?").await;
+    message_and_reply(&fake, ticket.id, "and the TTLs?").await;
+    let prompts = fake.prompts();
+    let last = prompts.last().unwrap();
+    assert!(!last.contains("- **Respond**"), "{last}");
+    assert!(last.contains("are not repeated here"), "{last}");
 }
 
 /// Send `text` to a resting discussion and drive its reply.
