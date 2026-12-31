@@ -14,6 +14,7 @@ import type {
   Runtime,
   Runtimes,
   Info,
+  Insights,
   LoginStatus,
   Notification,
   NotificationPage,
@@ -684,6 +685,67 @@ const projectCosts: CostsOverview = {
   ],
   by_model: [keyed('opus', 17.6, 24), keyed('sonnet', 6.5, 16)],
   by_runtime: [keyed('claude', 21.6, 36), keyed('codex', 2.5, 4)],
+}
+
+/** What the bot did in the period asked for: a longer one has more of it, and each week differs. */
+function insights(url: URL): Insights {
+  const time = (name: string) => Date.parse(url.searchParams.get(name) ?? '')
+  const days = Math.round((time('to') - time('from')) / 86_400_000)
+  const back = Math.round((NOW.getTime() - time('to')) / 86_400_000)
+  // The longer ago, the less got merged, and the more help it needed.
+  const merged = Math.max(2, Math.round((days * (24 - (back / 7) * 2 + ((back / 7) % 3))) / 14))
+  const unattended = Math.round(merged * Math.max(0.3, 0.72 - back / 140))
+  const hours = (...values: number[]) => values.map((h) => Math.round(h * 3_600))
+  const blocked = Math.round(merged * 0.35)
+  return {
+    merged,
+    unattended,
+    cancelled: [31, 36],
+    blocked,
+    blocks: [
+      { reason: 'The checks still fail after 3 fix rounds: cargo test', count: blocked - 5 },
+      { reason: 'The agent asks which of the two date formats to keep', count: 3 },
+      { reason: 'The agent reached its time limit', count: 1 },
+      { reason: null, count: 1 },
+    ].filter((b) => b.count > 0),
+    answers_secs: hours(0.4, 1.9 + back / 30, 6.5),
+    pull_request_secs: hours(0.6, 0.9, 1.4),
+    merged_secs: hours(3, 7.2 + back / 20, 28),
+    checks_first_time: { passed: Math.round(merged * 0.64), of: merged },
+    time_secs: {
+      agent: merged * 4_100,
+      checks: merged * 1_500,
+      person: merged * 17_800,
+      other: merged * 1_900,
+    },
+    cost: { usd: merged * 1.84, sessions: merged * 3, unpriced: 6, cancelled_usd: 4.2 },
+    agents: [
+      {
+        profile: 'Engineer',
+        runtime: 'claude',
+        model: 'opus',
+        usd: merged * 1.31,
+        sessions: merged,
+        unpriced: 0,
+      },
+      {
+        profile: 'Reviewer',
+        runtime: 'claude',
+        model: 'sonnet',
+        usd: merged * 0.53,
+        sessions: merged * 2 - 6,
+        unpriced: 0,
+      },
+      { profile: null, runtime: 'codex', model: 'gpt-5', usd: 0, sessions: 6, unpriced: 6 },
+    ],
+    costly: tickets.slice(0, 3).map((t, i) => ({
+      ticket_id: t.id,
+      reference: t.reference,
+      title: t.title,
+      url: t.pr_url ?? t.issue_url,
+      usd: 9.4 - i * 2.3,
+    })),
+  }
 }
 
 const activity: ProjectEvents = {
@@ -1884,6 +1946,7 @@ export const READS: Record<string, unknown> = {
 export const ANSWERS: Record<string, Answer> = {
   '/api/info': info,
   '/api/costs': (url: URL) => (url.searchParams.get('project') ? projectCosts : allCosts),
+  '/api/insights': insights,
   '/api/tickets': (url: URL) => {
     const states = url.searchParams.get('state')?.split(',')
     const found = states ? tickets.filter((t) => states.includes(t.state)) : tickets

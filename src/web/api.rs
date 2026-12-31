@@ -139,7 +139,7 @@ pub(super) struct TicketView {
 
 /// The page of what the ticket works on; for a Jira issue without the
 /// project's tracker, the forge page of its forge item.
-fn issue_url(svc: &Services, t: &crate::ticket::Ticket, web: &str) -> String {
+pub(super) fn issue_url(svc: &Services, t: &crate::ticket::Ticket, web: &str) -> String {
     let provider = svc.settings.project(&t.repo).map(ProjectSettings::provider);
     t.subject()
         .link(&t.repo, provider.as_deref(), web)
@@ -185,7 +185,7 @@ fn waits_for_slot(svc: &Services, t: &crate::ticket::Ticket) -> Option<Place> {
 }
 
 /// The page of the ticket's pull request, once it has one.
-fn pr_url(t: &crate::ticket::Ticket, web: &str) -> Option<String> {
+pub(super) fn pr_url(t: &crate::ticket::Ticket, web: &str) -> Option<String> {
     t.pr()
         .map(|pr| format!("{web}/{}/pull/{}", pr.repo, pr.number))
 }

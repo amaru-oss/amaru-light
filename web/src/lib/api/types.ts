@@ -1256,3 +1256,44 @@ export interface NotificationPage {
   /** All that nobody read, whatever the filter. */
   unread: number
 }
+
+/** What one agent cost in a period: a profile, or a bare runtime, on a model. */
+export interface AgentCost {
+  /** Null for a bare runtime and for a deleted profile. */
+  profile: string | null
+  runtime: string
+  model: string | null
+  usd: number
+  sessions: number
+  /** Sessions whose CLI does not say what they cost. */
+  unpriced: number
+}
+
+export interface CostlyTicket {
+  ticket_id: number
+  reference: string
+  title: string
+  url: string
+  usd: number
+}
+
+/** What the bot did in a period. Times are in seconds, one per ticket or stop. */
+export interface Insights {
+  merged: number
+  /** Merged tickets that never stopped, and that nobody guided or tried again. */
+  unattended: number
+  /** The ids of the tickets cancelled. */
+  cancelled: number[]
+  /** How often a ticket stopped for a person. */
+  blocked: number
+  /** Null for stops from before their reason was recorded. */
+  blocks: { reason: string | null; count: number }[]
+  answers_secs: number[]
+  pull_request_secs: number[]
+  merged_secs: number[]
+  checks_first_time: { passed: number; of: number }
+  time_secs: { agent: number; checks: number; person: number; other: number }
+  cost: { usd: number; sessions: number; unpriced: number; cancelled_usd: number }
+  agents: AgentCost[]
+  costly: CostlyTicket[]
+}

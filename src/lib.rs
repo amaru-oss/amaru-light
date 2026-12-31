@@ -43,6 +43,7 @@ pub mod db;
 pub mod diagnostics;
 pub mod guard;
 pub mod init;
+pub mod insights;
 pub mod install;
 pub mod lifecycle;
 pub mod live;

@@ -16,6 +16,7 @@ mod config;
 pub mod costs;
 mod cron;
 mod follow_ups;
+mod insights;
 mod marketplaces;
 mod mcp;
 mod migrate;
@@ -31,6 +32,7 @@ pub use costs::{
 };
 pub use cron::{CronJob, CronJobSpec, CronLog, CronLogSummary};
 pub use follow_ups::{FollowUp, FollowUpStatus};
+pub use insights::{AgentCost, History, Move, Span};
 pub use notifications::{Notification, NotificationFilter};
 pub use page::{ProjectEvent, SortBy, TicketQuery};
 pub use workflows::{Finish, RunQuery};

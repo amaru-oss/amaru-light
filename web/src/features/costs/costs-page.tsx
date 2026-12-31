@@ -2,13 +2,6 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
 import { Card } from '@/components/ui/card'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
@@ -19,9 +12,10 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { EmptyState, ErrorState, PageHeader } from '@/components/app/page'
-import { costsOverviewQuery, infoQuery } from '@/lib/api/queries'
+import { PeriodSelect, ProjectSelect, Tile } from '@/components/app/figures'
+import { costsOverviewQuery } from '@/lib/api/queries'
 import type { CostSummary } from '@/lib/api/types'
-import { profileLabel, projectOptions } from '@/lib/costs'
+import { profileLabel } from '@/lib/costs'
 import { duration, tokens, usd } from '@/lib/format'
 import { DollarSign } from 'lucide-react'
 
@@ -33,63 +27,6 @@ const PERIODS: { value: Period; label: string }[] = [
   { value: 'month', label: 'Last 30 days' },
   { value: 'all', label: 'All time' },
 ]
-
-function Tile({ value, label }: { value: string; label: string }) {
-  return (
-    <Card className="flex flex-col gap-1 p-4">
-      <span className="text-heading tabular-nums">{value}</span>
-      <span className="text-label text-muted-foreground">{label}</span>
-    </Card>
-  )
-}
-
-function PeriodSelect({ value, onChange }: { value: Period; onChange: (p: Period) => void }) {
-  return (
-    <div className="flex gap-1 rounded-lg border border-border bg-muted p-0.5">
-      {PERIODS.map((p) => (
-        <button
-          key={p.value}
-          onClick={() => onChange(p.value)}
-          className={`rounded-md px-3 py-1 text-label transition-colors ${
-            value === p.value
-              ? 'bg-background text-foreground shadow-sm'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          {p.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-const ALL = '__all'
-
-function ProjectSelect({
-  value,
-  onChange,
-}: {
-  value: string | undefined
-  onChange: (project: string | undefined) => void
-}) {
-  const info = useQuery(infoQuery).data
-  const repos = projectOptions(info, value)
-  return (
-    <Select value={value ?? ALL} onValueChange={(v) => onChange(v === ALL ? undefined : v)}>
-      <SelectTrigger aria-label="Project" className="w-auto min-w-44">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value={ALL}>All projects</SelectItem>
-        {repos.map((repo) => (
-          <SelectItem key={repo} value={repo}>
-            {repo}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  )
-}
 
 /** One breakdown of the costs: a row per key, the costliest first. */
 function BreakdownTable<T extends CostSummary>({
@@ -174,7 +111,7 @@ export function CostsPage({
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <ProjectSelect value={project} onChange={onProject} />
-            <PeriodSelect value={period} onChange={setPeriod} />
+            <PeriodSelect periods={PERIODS} value={period} onChange={setPeriod} />
           </div>
         }
         stackActions

@@ -1,5 +1,6 @@
 import {
   Calendar,
+  ChartColumn,
   DollarSign,
   HardDrive,
   ListTodo,
@@ -14,7 +15,16 @@ import {
 /** A page of this web interface. */
 export interface NavPage {
   to:
-    '/' | '/projects' | '/agents' | '/mcp' | '/plugins' | '/costs' | '/cron' | '/disk' | '/settings'
+    | '/'
+    | '/projects'
+    | '/agents'
+    | '/mcp'
+    | '/plugins'
+    | '/insights'
+    | '/costs'
+    | '/cron'
+    | '/disk'
+    | '/settings'
   label: string
   icon: LucideIcon
   description: string
@@ -47,6 +57,12 @@ export const NAV: NavPage[] = [
     label: 'Plugins',
     icon: Puzzle,
     description: 'Extra workflow steps and where they come from',
+  },
+  {
+    to: '/insights',
+    label: 'Insights',
+    icon: ChartColumn,
+    description: 'What got merged, how fast, and what it needed',
   },
   { to: '/costs', label: 'Costs', icon: DollarSign, description: 'Agent session costs' },
   { to: '/cron', label: 'Cron', icon: Calendar, description: 'Periodic tasks on a schedule' },

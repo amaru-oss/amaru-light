@@ -1055,7 +1055,7 @@ fn save_blocked(
         ));
     }
     ticket.state = State::Blocked;
-    let payload = json!({ "from": from, "to": State::Blocked });
+    let payload = json!({ "from": from, "to": State::Blocked, "reason": why.reason });
     let note = Note {
         run,
         ..Note::of("STATE", &payload)
