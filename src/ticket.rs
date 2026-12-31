@@ -714,7 +714,8 @@ pub struct Ticket {
     /// the parent's tip or the integration commit, otherwise the project
     /// base. A stacked ticket is not republished for maintenance again while
     /// the base still points here (the rebase would only conflict the same
-    /// way); it waits for a parent to move past it. On any ticket, a review
+    /// way); it waits for a parent to move past it, and a merge conflict
+    /// GitHub reports meanwhile starts no round. On any other ticket, a review
     /// round that only asks for a rebase stops on it
     /// (`Job::require_rebase_left`). Cleared once the branch sits on its
     /// base, when the pull request moves to another base, and by `unblock`.

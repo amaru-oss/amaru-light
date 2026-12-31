@@ -932,6 +932,7 @@ async fn handle_feedback(
     report_ignored(svc, &ticket, &ignored)?;
     approval::keep_notes(svc, &ticket, pr.number, &notes)?;
     approval::note_decision(svc, &mut ticket, decision)?;
+    let feedback = waits_for_parent(&ticket, feedback);
     if feedback.is_empty() {
         return Ok(ticket);
     }
@@ -949,6 +950,18 @@ async fn handle_feedback(
         stall(svc, project, &mut ticket, &feedback).await?;
     }
     Ok(ticket)
+}
+
+/// The feedback without its merge conflict while a stacked ticket waits for a
+/// parent to move past the commit its rebase was given up on
+/// (`rebase_given_up_at`): `poll_review` publishes it again once one does
+/// (`stacked_base_moved`), and a conflict round would only try the same
+/// rebase and stop the ticket on it (`require_rebase_left`).
+fn waits_for_parent(ticket: &Ticket, mut feedback: Vec<Feedback>) -> Vec<Feedback> {
+    if ticket.is_stacked() && ticket.rebase_given_up_at.is_some() {
+        feedback.retain(|f| f.kind != FeedbackKind::Conflict);
+    }
+    feedback
 }
 
 /// Whether a stacked ticket's base moved since its branch last sat on it: a

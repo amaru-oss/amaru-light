@@ -6109,23 +6109,7 @@ async fn stacked_ticket_freshens_after_a_babysit_moved_origin() {
 #[tokio::test]
 async fn a_given_up_stacked_rebase_is_not_republished_every_poll() {
     let fake = Fake::new("").await;
-    let first = drive(&fake, fake.claim(1).await).await;
-    let first_branch = first.branch.clone().unwrap();
-    fake.forge.set_blocked_by(2, vec![1]);
-    let second = drive(&fake, fake.claim(2).await).await;
-    assert_eq!(second.stacked_on, [1]);
-    // The parent branch gets a commit that conflicts with the dependent, and
-    // the agent cannot resolve it: the rebase is given up.
-    fake.push_commit(&first_branch, "feature.txt", "parent\n")
-        .await;
-    std::fs::write(fake.dir.path().join("agent/half-rebase"), "").unwrap();
-    std::fs::write(fake.dir.path().join("agent/stubborn"), "").unwrap();
-    let second = poll_review(&fake.svc, second).await.unwrap();
-    assert_eq!(second.state, State::Publishing);
-    let second = drive(&fake, second).await;
-    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
-    assert!(has_event(&fake, &second, "REBASE_GIVEN_UP"));
-    assert!(second.rebase_given_up_at.is_some());
+    let (second, first_branch) = Box::pin(stacked_give_up(&fake)).await;
     // The next poll must not republish it: the parent hasn't moved past the
     // commit the rebase was given up on, so it stays in AWAITING_REVIEW with
     // no new PUBLISHING transition.
@@ -6138,6 +6122,47 @@ async fn a_given_up_stacked_rebase_is_not_republished_every_poll() {
         "the ticket was republished again"
     );
     // Once the parent moves past that commit, it publishes again.
+    fake.push_commit(&first_branch, "feature.txt", "parent2\n")
+        .await;
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Publishing);
+}
+
+/// A ticket stacked on #1 whose rebase onto #1's branch, which got a commit
+/// that conflicts with it, was given up on; and #1's branch.
+async fn stacked_give_up(fake: &Fake) -> (Ticket, String) {
+    let first = drive(fake, fake.claim(1).await).await;
+    let first_branch = first.branch.clone().unwrap();
+    fake.forge.set_blocked_by(2, vec![1]);
+    let second = drive(fake, fake.claim(2).await).await;
+    assert_eq!(second.stacked_on, [1]);
+    // The parent branch gets a commit that conflicts with the dependent, and
+    // the agent cannot resolve it: the rebase is given up.
+    fake.push_commit(&first_branch, "feature.txt", "parent\n")
+        .await;
+    std::fs::write(fake.dir.path().join("agent/half-rebase"), "").unwrap();
+    std::fs::write(fake.dir.path().join("agent/stubborn"), "").unwrap();
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::Publishing);
+    let second = drive(fake, second).await;
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(has_event(fake, &second, "REBASE_GIVEN_UP"));
+    assert!(second.rebase_given_up_at.is_some());
+    (second, first_branch)
+}
+
+/// GitHub reports the pull request of a stacked ticket that gave up on its
+/// parent as conflicting. The ticket keeps waiting for the parent to move,
+/// instead of a conflict round that would stop it on the same rebase, where
+/// a parent that moves later could no longer get it going.
+#[tokio::test]
+async fn a_stacked_ticket_that_gave_up_waits_for_its_parent_through_a_conflict() {
+    let fake = Fake::new("").await;
+    let (second, first_branch) = Box::pin(stacked_give_up(&fake)).await;
+    fake.forge.set_mergeable(Some(false));
+    let second = poll_review(&fake.svc, second).await.unwrap();
+    assert_eq!(second.state, State::AwaitingReview, "{:?}", second.reason);
+    assert!(second.addressing_feedback.is_empty());
     fake.push_commit(&first_branch, "feature.txt", "parent2\n")
         .await;
     let second = poll_review(&fake.svc, second).await.unwrap();
