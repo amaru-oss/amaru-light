@@ -20,8 +20,10 @@ use crate::{
         Effort, EffortSource, Goal, Kind, Origin, Owed, PrTarget, ReviewEffort, State, Subject,
         slug,
     },
+    worktree::Refresh,
 };
 use anyhow::{Context, Result};
+use std::path::Path;
 
 impl Job<'_> {
     /// Read the issue, pick the branch and its base, and announce the work.
@@ -519,6 +521,26 @@ impl Job<'_> {
             self.log(&format!(
                 "{branch} starts again from {base}; its own commits were at {tip}"
             ));
+        }
+        Ok(())
+    }
+
+    /// Before a discussion's turn, bring its worktree to the base as it is
+    /// now: a discussion publishes nothing from its branch, and a message sent
+    /// weeks after the last one is answered from the code of today. A worktree
+    /// with uncommitted changes stays as it is. One `git fetch`, no forge call.
+    pub(super) async fn refresh_discussion(&self, worktree: &Path) -> Result<()> {
+        let target = self.target();
+        self.sync_clone(&target).await?;
+        let base = self.base_ref()?;
+        match self.svc.workspace.move_to_base(worktree, &base).await? {
+            Refresh::Moved => {}
+            Refresh::Dropped(tip) => self.log(&format!(
+                "reads {base} as it is now; its own commits were at {tip}"
+            )),
+            Refresh::Dirty => self.log(&format!(
+                "keeps the code it has: its worktree has uncommitted changes, so it does not move to {base}"
+            )),
         }
         Ok(())
     }

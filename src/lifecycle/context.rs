@@ -46,7 +46,9 @@ impl Job<'_> {
         if self.ticket.is_discussion() {
             // A discussion has no forge issue to fetch or screen: the agent
             // works from the topic (the ticket body, user-authored like
-            // guidance) and the conversation so far. Just clear stale context.
+            // guidance) and the conversation so far, on the code as it is now.
+            // Just clear stale context.
+            self.refresh_discussion(&worktree).await?;
             return self.clear_context(&worktree).map(drop);
         }
         if self.ticket.backport_to().is_some() {

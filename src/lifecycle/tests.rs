@@ -193,7 +193,7 @@ async fn a_discussion_rests_without_touching_the_forge() {
     let run = fake.svc.store.active_run(ticket.id).unwrap().unwrap();
     let steps = fake.svc.store.steps(run.id).unwrap();
     assert!(steps.iter().any(|s| s.node == "await_guidance"));
-    assert_eq!(ticket.pr_number, None);
+    assert_eq!(ticket.pr_number(), None);
     let events = fake.svc.store.events(ticket.id, 0).unwrap();
     assert!(events.iter().any(|e| e.kind == "AGENT_TURN"));
     assert!(!fake.upstream_has(&ticket.branch.clone().unwrap()).await);
@@ -254,6 +254,38 @@ async fn a_reopened_discussion_reads_the_base_as_it_is_now() {
     assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
     let worktree = replied.worktree.unwrap();
     assert!(worktree.join("later.txt").exists(), "the old code was read");
+}
+
+/// A discussion that stays open reads the code as it is at each turn, not as
+/// it was when its worktree was made: `main` moves between two messages,
+/// without Resolve, and the next reply sees the new file.
+#[tokio::test]
+async fn an_open_discussion_reads_the_base_as_it_is_at_each_turn() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    fake.upstream_commit("later.txt", "merged since").await;
+    assert!(!worktree.join("later.txt").exists());
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    assert_eq!(replied.worktree.as_ref(), Some(&worktree));
+    assert_eq!(fake.prompts().len(), 2, "the message got no reply");
+    assert!(worktree.join("later.txt").exists(), "the old code was read");
+}
+
+/// A discussion whose worktree has uncommitted changes keeps them, and the
+/// code they were made on, rather than losing them to the move to the base.
+#[tokio::test]
+async fn an_open_discussion_with_uncommitted_changes_stays_where_it_is() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::write(worktree.join("scratch.txt"), "a sketch").unwrap();
+    fake.upstream_commit("later.txt", "merged since").await;
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    assert!(worktree.join("scratch.txt").exists(), "the change was lost");
+    assert!(!worktree.join("later.txt").exists());
 }
 
 /// Only a discussion runs a workflow that waits for messages, and a

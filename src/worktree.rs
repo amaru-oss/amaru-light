@@ -40,6 +40,18 @@ pub fn kept_base(branch: &str) -> String {
 /// The fork remote of clones made before `origin` was the fork.
 const OLD_FORK_REMOTE: &str = "fork";
 
+/// What [`Workspace::move_to_base`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refresh {
+    /// The worktree is at the base.
+    Moved,
+    /// The worktree is at the base; its branch had commits of its own at this
+    /// commit, which the branch's reflog still holds.
+    Dropped(String),
+    /// The worktree has uncommitted changes and stays where it was.
+    Dirty,
+}
+
 /// Mirrors under `<state>/repos/<owner>/<name>/mirror`, worktrees next to them.
 #[derive(Clone, Debug)]
 pub struct Workspace {
@@ -408,6 +420,27 @@ impl Workspace {
         git(&mirror, &["worktree", "prune"]).await?;
         git(&mirror, &["branch", "--force", branch, base_ref]).await?;
         Ok((own.trim() != "0").then(|| tip.trim().to_owned()))
+    }
+
+    /// Move the worktree at `path`, with its branch, to `base_ref` when it has
+    /// no uncommitted changes, for a branch nothing is published from, such as
+    /// a discussion's: its next turn reads the base as it is now.
+    pub async fn move_to_base(&self, path: &Path, base_ref: &str) -> Result<Refresh> {
+        if !git(path, &["status", "--porcelain"])
+            .await?
+            .trim()
+            .is_empty()
+        {
+            return Ok(Refresh::Dirty);
+        }
+        let tip = git(path, &["rev-parse", "HEAD"]).await?;
+        let own = git(path, &["rev-list", "--count", &format!("{base_ref}..HEAD")]).await?;
+        git(path, &["reset", "--quiet", "--hard", base_ref]).await?;
+        Ok(if own.trim() == "0" {
+            Refresh::Moved
+        } else {
+            Refresh::Dropped(tip.trim().to_owned())
+        })
     }
 
     /// Create a worktree for an adopted PR: fetch the PR's head from
