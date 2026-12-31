@@ -527,19 +527,26 @@ impl Job<'_> {
 
     /// Before a discussion's turn, bring its worktree to the base as it is
     /// now: a discussion publishes nothing from its branch, and a message sent
-    /// weeks after the last one is answered from the code of today. A worktree
-    /// with uncommitted changes stays as it is. One `git fetch`, no forge call.
+    /// weeks after the last one is answered from the code of today. Only the
+    /// discussion's own branch moves. A worktree with changes to tracked files,
+    /// or a new file the base has too, stays as it is. One `git fetch`, no
+    /// forge call.
     pub(super) async fn refresh_discussion(&self, worktree: &Path) -> Result<()> {
         let target = self.target();
         self.sync_clone(&target).await?;
         let base = self.base_ref()?;
-        match self.svc.workspace.move_to_base(worktree, &base).await? {
+        let branch = self
+            .ticket
+            .branch
+            .as_deref()
+            .context("ticket has no branch")?;
+        match self.svc.workspace.move_to_base(worktree, branch, &base).await? {
             Refresh::Moved => {}
             Refresh::Dropped(tip) => self.log(&format!(
                 "reads {base} as it is now; its own commits were at {tip}"
             )),
             Refresh::Dirty => self.log(&format!(
-                "keeps the code it has: its worktree has uncommitted changes, so it does not move to {base}"
+                "keeps the code it has: its worktree has uncommitted changes, or a new file {base} has too, so it does not move to {base}"
             )),
         }
         Ok(())

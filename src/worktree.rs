@@ -48,7 +48,8 @@ pub enum Refresh {
     /// The worktree is at the base; its branch had commits of its own at this
     /// commit, which the branch's reflog still holds.
     Dropped(String),
-    /// The worktree has uncommitted changes and stays where it was.
+    /// The worktree has changes to tracked files, or an untracked file the
+    /// base has too, and stays where it was.
     Dirty,
 }
 
@@ -422,20 +423,27 @@ impl Workspace {
         Ok((own.trim() != "0").then(|| tip.trim().to_owned()))
     }
 
-    /// Move the worktree at `path`, with its branch, to `base_ref` when it has
-    /// no uncommitted changes, for a branch nothing is published from, such as
-    /// a discussion's: its next turn reads the base as it is now.
-    pub async fn move_to_base(&self, path: &Path, base_ref: &str) -> Result<Refresh> {
-        if !git(path, &["status", "--porcelain"])
-            .await?
-            .trim()
-            .is_empty()
-        {
+    /// Check out `branch` in the worktree at `path`, moved to `base_ref`, for
+    /// a branch nothing is published from, such as a discussion's: its next
+    /// turn reads the base as it is now. Only `branch` moves, even when the
+    /// agent left the worktree on another branch, which may hold another
+    /// ticket's unpushed work. The worktree stays as it is when it has changes
+    /// to tracked files, or an untracked file the base would overwrite; other
+    /// untracked files stay in place.
+    pub async fn move_to_base(&self, path: &Path, branch: &str, base_ref: &str) -> Result<Refresh> {
+        let tracked = git(path, &["status", "--porcelain", "--untracked-files=no"]).await?;
+        if !tracked.trim().is_empty() || overwritten_by(path, base_ref).await? {
             return Ok(Refresh::Dirty);
         }
-        let tip = git(path, &["rev-parse", "HEAD"]).await?;
-        let own = git(path, &["rev-list", "--count", &format!("{base_ref}..HEAD")]).await?;
-        git(path, &["reset", "--quiet", "--hard", base_ref]).await?;
+        let local = format!("refs/heads/{branch}");
+        let tip = git(path, &["rev-parse", "--verify", "--quiet", &local]).await?;
+        let own = git(
+            path,
+            &["rev-list", "--count", &format!("{base_ref}..{local}")],
+        )
+        .await?;
+        let checkout = ["checkout", "--quiet", "-B", branch, base_ref];
+        git(path, &[&NO_HOOKS, &checkout[..]].concat()).await?;
         Ok(if own.trim() == "0" {
             Refresh::Moved
         } else {
@@ -1166,6 +1174,26 @@ pub fn disk_usage(path: &Path) -> u64 {
             .map(|e| disk_usage(&e.path()))
             .sum()
     })
+}
+
+/// Whether an untracked file of the worktree at `path` is a file `base_ref`
+/// has, which moving to it would overwrite.
+async fn overwritten_by(path: &Path, base_ref: &str) -> Result<bool> {
+    let untracked = git(path, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;
+    let files: Vec<&str> = untracked.split('\0').filter(|f| !f.is_empty()).collect();
+    if files.is_empty() {
+        return Ok(false);
+    }
+    let list = [
+        "--literal-pathspecs",
+        "ls-tree",
+        "-r",
+        "--name-only",
+        base_ref,
+        "--",
+    ];
+    let known = git(path, &[&list[..], &files[..]].concat()).await?;
+    Ok(!known.trim().is_empty())
 }
 
 /// When `git_ref` does not resolve locally, fetch it from `origin` so that a

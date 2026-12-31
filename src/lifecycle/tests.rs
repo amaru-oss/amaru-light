@@ -273,10 +273,10 @@ async fn an_open_discussion_reads_the_base_as_it_is_at_each_turn() {
     assert!(worktree.join("later.txt").exists(), "the old code was read");
 }
 
-/// A discussion whose worktree has uncommitted changes keeps them, and the
-/// code they were made on, rather than losing them to the move to the base.
+/// A new file the agent left in a discussion's worktree, such as a note, does
+/// not keep it on old code: the file stays and the base still arrives.
 #[tokio::test]
-async fn an_open_discussion_with_uncommitted_changes_stays_where_it_is() {
+async fn an_open_discussion_with_an_untracked_file_still_moves_to_the_base() {
     let fake = Fake::new("").await;
     let ticket = start_and_drive_discussion(&fake).await;
     let worktree = ticket.worktree.clone().unwrap();
@@ -284,8 +284,52 @@ async fn an_open_discussion_with_uncommitted_changes_stays_where_it_is() {
     fake.upstream_commit("later.txt", "merged since").await;
     let replied = message_and_reply(&fake, ticket.id, "and now?").await;
     assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
-    assert!(worktree.join("scratch.txt").exists(), "the change was lost");
-    assert!(!worktree.join("later.txt").exists());
+    assert!(worktree.join("scratch.txt").exists(), "the note was lost");
+    assert!(worktree.join("later.txt").exists(), "the old code was read");
+}
+
+/// A new file that the base has too is not overwritten: the worktree stays
+/// where it is, and the file keeps what was written in it.
+#[tokio::test]
+async fn an_open_discussion_keeps_a_new_file_the_base_would_overwrite() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    std::fs::write(worktree.join("later.txt"), "a sketch").unwrap();
+    fake.upstream_commit("later.txt", "merged since").await;
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    let kept = std::fs::read_to_string(worktree.join("later.txt")).unwrap();
+    assert_eq!(kept, "a sketch");
+}
+
+/// The refresh moves only the discussion's own branch. An agent that checked
+/// out another ticket's branch to read it leaves that branch, with its
+/// unpushed commit, as it was, and the worktree goes back to its own branch.
+#[tokio::test]
+async fn refreshing_a_discussion_leaves_another_branch_it_checked_out() {
+    let fake = Fake::new("").await;
+    let ticket = start_and_drive_discussion(&fake).await;
+    let worktree = ticket.worktree.clone().unwrap();
+    let own = ticket.branch.clone().unwrap();
+    run_git(&worktree, &["checkout", "-q", "-b", "amaru/5-fix"]).await;
+    std::fs::write(worktree.join("fix.txt"), "work of ticket 5").unwrap();
+    run_git(&worktree, &["add", "fix.txt"]).await;
+    let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    run_git(
+        &worktree,
+        &[&id[..], &["commit", "-qm", "unpushed"]].concat(),
+    )
+    .await;
+    let fix = run_git(&worktree, &["rev-parse", "amaru/5-fix"]).await;
+    fake.upstream_commit("later.txt", "merged since").await;
+    let replied = message_and_reply(&fake, ticket.id, "and now?").await;
+    assert_eq!(replied.state, State::AwaitingReview, "{:?}", replied.reason);
+    assert_eq!(run_git(&worktree, &["rev-parse", "amaru/5-fix"]).await, fix);
+    let head = run_git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    assert_eq!(head, own);
+    assert!(worktree.join("later.txt").exists(), "the old code was read");
+    assert!(!worktree.join("fix.txt").exists());
 }
 
 /// Only a discussion runs a workflow that waits for messages, and a
