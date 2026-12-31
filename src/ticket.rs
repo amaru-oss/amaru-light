@@ -484,6 +484,13 @@ impl Default for TicketData {
 /// Fields that only a `Goal::Implement` ticket uses.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ImplementationData {
+    /// The summary of the whole change, which the pull request's description
+    /// shows: from the last turn that described the change (an implement turn,
+    /// a review round, guidance, a workflow step that changed the branch), and
+    /// not from one that only fixed the checks. `None` on tickets from before
+    /// it was kept, which show `Ticket::summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub described: Option<String>,
     /// How an adopted PR is handled: chosen by a person when they claim,
     /// or when the ticket asks them to (`awaiting_mode`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -971,6 +978,16 @@ pub struct ReviewRound {
     /// Choices the agent made in this round, for the reviewer.
     #[serde(default)]
     pub assumptions: Vec<String>,
+    /// What the round did, in the words of its review turn (or of guidance
+    /// that changed the branch during it): `Ticket::summary` is overwritten
+    /// by every later turn, such as a check fix before the push.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// The commit the branch was on when the round started, so that a turn
+    /// that runs again after an interruption still sees the commits it made
+    /// the first time. `None` on a round from before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
 }
 
 impl Ticket {

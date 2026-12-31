@@ -2,6 +2,7 @@
 
 use super::{Job, Phase, ReviewEnd, Services, StepEnd, approval, blocked, turn::Session};
 use crate::{
+    contract::Report,
     db::{FollowUpStatus, Note},
     forge::{Feedback, FeedbackKind, PullRequest, Received, Target},
     settings::{GuardInput, ProjectSettings},
@@ -14,6 +15,30 @@ use std::collections::BTreeSet;
 /// For the agent of a project with co-authors: they are named in its commits
 /// after the turn (`name_co_authors`), and a new message is a new id.
 const NEW_IDS: &str = "\nAmaru adds co-author lines to your new commits after this turn, which changes their ids: give no commit id in a reply.\n";
+
+/// The decisions of a round, for its note: only those it adds.
+fn round_decisions(assumptions: &[String]) -> String {
+    if assumptions.is_empty() {
+        return String::new();
+    }
+    let items: Vec<String> = assumptions
+        .iter()
+        .map(|a| format!("- {}", a.trim()))
+        .collect();
+    format!("\n\n## Decisions made in this round\n{}", items.join("\n"))
+}
+
+/// The decisions in `reported` that `known` does not list yet: an agent tends
+/// to report the earlier ones again.
+fn new_decisions(known: &[String], reported: &[String]) -> Vec<String> {
+    let mut new: Vec<String> = Vec::new();
+    for a in reported {
+        if !known.contains(a) && !new.contains(a) {
+            new.push(a.clone());
+        }
+    }
+    new
+}
 
 /// What a pull request's open feedback asks of the daemon.
 #[derive(Default)]
@@ -1015,21 +1040,49 @@ impl Job<'_> {
         }
         let prompt = self.start_round(&pr, feedback, &notes).await?;
         let agent = self.phase_agent(Phase::Implement)?;
+        let before = self.ticket.review.as_ref().and_then(|r| r.start.clone());
+        let before = before.context("the review round has no start")?;
         let report = self.turn(&agent, &prompt, Session::Ticket).await?;
         // Before anything else takes in more commits: it knows of these.
         self.ticket.taken_in.clear();
         let (report, challenges) = self.settle(report).await?;
-        if let Some(round) = self.ticket.review.as_mut() {
-            round.replies.clone_from(&report.replies);
-            round.assumptions.clone_from(&report.assumptions);
-        }
-        self.conclude(report, challenges).await?;
+        self.conclude_round(report, challenges, true).await?;
+        // The review turn's own words: a repair turn below concludes with its
+        // report too, which says how it put the branch in order.
+        let summary = self.ticket.summary.clone();
         Box::pin(self.repair_history()).await?;
         self.commit_leftovers("Address review feedback").await?;
+        self.describe_if_moved(&before, summary).await?;
         self.ticket.fix_rounds = 0;
         self.count_round();
         self.save()?;
         Ok(StepEnd::Changed)
+    }
+
+    /// Keep the replies and the new decisions of a turn that answers the
+    /// round on it, and record the report. The review turn (`own`) is the
+    /// round's: its replies, decisions and summary are the round's. A guidance turn adds to them, and keeps the
+    /// round's replies when it gives none. What `conclude` returns: the
+    /// state of an escalation (#31).
+    pub(super) async fn conclude_round(
+        &mut self,
+        report: Report,
+        challenges: u32,
+        own: bool,
+    ) -> Result<Option<State>> {
+        let new = new_decisions(&self.ticket.assumptions, &report.assumptions);
+        if let Some(round) = self.ticket.review.as_mut() {
+            if own || !report.replies.is_empty() {
+                round.replies.clone_from(&report.replies);
+            }
+            if own {
+                round.assumptions = new;
+                round.summary = Some(report.summary.clone());
+            } else {
+                round.assumptions.extend(new);
+            }
+        }
+        self.conclude(report, challenges).await
     }
 
     /// Fetch the base and write the agent's context, then keep the round on
@@ -1054,10 +1107,16 @@ impl Job<'_> {
         self.acknowledge(&feedback).await?;
         self.require_round_left(&feedback)?;
         let prompt = self.review_prompt(pr, &feedback, notes)?;
+        // A round that runs again after an interruption keeps where it
+        // started: the commits its first turn made are the round's.
+        let start = match self.ticket.review.as_ref().and_then(|r| r.start.clone()) {
+            Some(start) => start,
+            None => self.head().await?,
+        };
         self.ticket.review = Some(Box::new(ReviewRound {
             feedback,
-            replies: Vec::new(),
-            assumptions: Vec::new(),
+            start: Some(start),
+            ..ReviewRound::default()
         }));
         self.save()?;
         // The first turn of a fresh session, as after an escalation (#31),
@@ -1115,6 +1174,7 @@ impl Job<'_> {
         if !self.project.attribution.co_authors.is_empty() {
             prompt.push_str(NEW_IDS);
         }
+        prompt.push_str(self.description_note(Some(&pr.body)));
         Ok(prompt)
     }
 
@@ -1361,7 +1421,13 @@ impl Job<'_> {
     /// `review.resolve_threads` on, a line comment the agent left unanswered
     /// is offered once more instead of being handled (see `answer_round`).
     /// `own` is the ticket's pull request, and `pr` the forge's view of it.
-    pub(super) async fn answer_review(&mut self, (own, pr): (&PrRef, &PullRequest)) -> Result<()> {
+    /// `described` says whether the pull request's description shows the
+    /// change as it is now (`update_description`).
+    pub(super) async fn answer_review(
+        &mut self,
+        (own, pr): (&PrRef, &PullRequest),
+        described: bool,
+    ) -> Result<()> {
         let Some(round) = self.ticket.review.take() else {
             return Ok(());
         };
@@ -1381,7 +1447,8 @@ impl Job<'_> {
         self.ticket.addressing_feedback.clear();
         self.record_round(&left_open)?;
         self.post_replies(own, &round).await?;
-        self.post_feedback_note(own, &round.assumptions).await?;
+        self.post_feedback_note((own, pr), &round, described)
+            .await?;
         if self.project.review.rerequest {
             self.rerequest((own, pr), &round).await;
         }
@@ -1389,17 +1456,29 @@ impl Job<'_> {
     }
 
     /// Post the "Amaru addressed the latest feedback" note on the pull request,
-    /// with the agent's decisions and a line when the checks were skipped.
-    async fn post_feedback_note(&self, own: &PrRef, assumptions: &[String]) -> Result<()> {
-        let summary = self.ticket.summary.clone().unwrap_or_default();
+    /// with the decisions the agent made in this round and a line when the
+    /// checks were skipped. When the description is up to date it has the
+    /// summary of the change, so the note links to it instead of repeating it;
+    /// otherwise, or when the round changed nothing and so is not in the
+    /// description, the note carries the agent's summary. It names the commit the
+    /// round pushed, so that two rounds do not leave the same note.
+    async fn post_feedback_note(
+        &self,
+        (own, pr): (&PrRef, &PullRequest),
+        round: &ReviewRound,
+        described: bool,
+    ) -> Result<()> {
         let skipped = if self.ticket.checks_skipped_by.is_some() {
             "\n\nThe person who runs Amaru skipped the project checks for this change."
         } else {
             ""
         };
-        let decisions = super::steps::decisions(assumptions);
+        let decisions = round_decisions(&round.assumptions);
+        let what = self.round_summary(pr, round, described);
+        let head = self.head().await?;
+        let commit = head.get(..7).unwrap_or(&head);
         let note = format!(
-            "{}:\n\n{summary}{decisions}{skipped}",
+            "{} in {commit}{what}{decisions}{skipped}",
             crate::forge::notice::ADDRESSED
         );
         // On the pull request, through the forge: the ticket source would read
@@ -1412,6 +1491,28 @@ impl Job<'_> {
             .forge
             .comment_on_pr(&own.repo, own.number, &note)
             .await
+    }
+
+    /// What the note says the round did: a link to the description when it
+    /// is up to date (`described`) and shows this round's summary, otherwise
+    /// the round's summary itself. A round that changed nothing left the
+    /// summary of the change as it was: what it did is in its own summary
+    /// only. The round's summary, not `Ticket::summary`: a check fix or a
+    /// rebase turn between the round and the push overwrote that. A round
+    /// from before the round kept its summary falls back on it.
+    fn round_summary(&self, pr: &PullRequest, round: &ReviewRound, described: bool) -> String {
+        let t = &self.ticket;
+        let own = round.summary.as_ref().or(t.summary.as_ref());
+        let shown = t.impl_data().and_then(|d| d.described.as_ref());
+        if described && shown.is_none_or(|s| Some(s) == own) {
+            format!(
+                ". The [description]({}) says what the change does now.",
+                pr.url
+            )
+        } else {
+            let summary = own.cloned().unwrap_or_default();
+            format!(":\n\n{summary}")
+        }
     }
 
     /// Re-request a review from each person whose review feedback the agent
@@ -1593,6 +1694,7 @@ mod tests {
                 })
                 .collect(),
             assumptions: Vec::new(),
+            ..ReviewRound::default()
         }
     }
 
@@ -1613,6 +1715,7 @@ mod tests {
             updated_at: String::new(),
             review_comments: 0,
             requested_reviewers: Vec::new(),
+            body: String::new(),
         };
         let mut ticket = Ticket::default();
         ticket.branch = Some("b".into());
