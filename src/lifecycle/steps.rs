@@ -548,6 +548,9 @@ impl Job<'_> {
             Refresh::Dirty => self.log(&format!(
                 "keeps the code it has: its worktree has uncommitted changes, or a new file {base} has too, so it does not move to {base}"
             )),
+            Refresh::Refused(why) => self.log(&format!(
+                "keeps the code it has: git refused to move it to {base}: {why}"
+            )),
         }
         Ok(())
     }

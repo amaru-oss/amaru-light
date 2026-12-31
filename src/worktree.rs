@@ -51,6 +51,9 @@ pub enum Refresh {
     /// The worktree has changes to tracked files, or an untracked file the
     /// base has too, and stays where it was.
     Dirty,
+    /// Git refused the checkout, with this error, and left the worktree as
+    /// it was: an untracked directory where the base has a file, for one.
+    Refused(String),
 }
 
 /// Mirrors under `<state>/repos/<owner>/<name>/mirror`, worktrees next to them.
@@ -436,14 +439,25 @@ impl Workspace {
             return Ok(Refresh::Dirty);
         }
         let local = format!("refs/heads/{branch}");
-        let tip = git(path, &["rev-parse", "--verify", "--quiet", &local]).await?;
-        let own = git(
-            path,
-            &["rev-list", "--count", &format!("{base_ref}..{local}")],
-        )
-        .await?;
+        // Empty when the agent deleted or renamed the branch: `checkout -B`
+        // makes it again, and it had no commits to drop.
+        let tip = git(path, &["for-each-ref", "--format=%(objectname)", &local]).await?;
+        let own = if tip.trim().is_empty() {
+            "0".to_owned()
+        } else {
+            git(
+                path,
+                &["rev-list", "--count", &format!("{base_ref}..{local}")],
+            )
+            .await?
+        };
         let checkout = ["checkout", "--quiet", "-B", branch, base_ref];
-        git(path, &[&NO_HOOKS, &checkout[..]].concat()).await?;
+        if let Err(e) = git(path, &[&NO_HOOKS, &checkout[..]].concat()).await {
+            // A refused checkout changes nothing in the worktree, and the move
+            // is only there to read newer code: answering from the code the
+            // worktree has beats failing the turn.
+            return Ok(Refresh::Refused(format!("{e:#}")));
+        }
         Ok(if own.trim() == "0" {
             Refresh::Moved
         } else {
