@@ -646,13 +646,9 @@ impl Store {
     /// adds it but without its Discuss run.
     #[cfg(test)]
     pub(crate) fn test_discussion(&self, title: &str) -> Result<Ticket> {
-        let mut d = Ticket {
-            repo: "me/app".into(),
-            title: title.into(),
-            state: State::Implementing,
-            base: Some("main".into()),
-            ..Ticket::default()
-        };
+        let mut d = Ticket::new(0, "me/app".into(), 0, title.into(), Origin::Manual);
+        d.state = State::Implementing;
+        d.base = Some("main".into());
         let created = serde_json::json!({ "title": title });
         self.create_discussion(&mut d, &created, |n| format!("amaru/discuss-{n}"))?;
         Ok(d)
