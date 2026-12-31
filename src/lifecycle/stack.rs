@@ -854,6 +854,8 @@ impl Job<'_> {
         let old = self.ticket.base.replace(base.clone());
         self.ticket.unstack();
         self.ticket.rebase_turns = 0;
+        // A give-up on a parent says nothing about the base.
+        self.ticket.rebase_given_up_at = None;
         self.ticket.retarget_pending = self.pending_retarget(old.clone());
         self.log(&format!("{because}: retargeted to {base}"));
         self.event(

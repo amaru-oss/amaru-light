@@ -2834,6 +2834,7 @@ async fn a_branch_that_cannot_be_rebased_onto_a_moving_base_stops_too() {
     let events = fake.svc.store.events(ticket.id, 0).unwrap();
     let give_ups = events.iter().filter(|e| e.kind == "REBASE_GIVEN_UP");
     assert_eq!(give_ups.count(), rounds);
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 2, 3]);
     conflict_again(&fake, "sha-last").await;
     let ticket = poll_review(&fake.svc, ticket).await.unwrap();
     let prompts = fake.prompts().len();
@@ -2892,19 +2893,47 @@ async fn a_rebase_the_agent_gets_through_starts_the_give_ups_afresh() {
     agent_gives_up(&fake, true);
     ticket = Box::pin(conflict_round(&fake, ticket, "sha-3", true)).await;
     ticket = Box::pin(conflict_round(&fake, ticket, "sha-4", true)).await;
-    let events = fake.svc.store.events(ticket.id, 0).unwrap();
-    let give_ups = events.iter().filter(|e| e.kind == "REBASE_GIVEN_UP");
-    assert_eq!(
-        give_ups.count(),
-        crate::lifecycle::history::MAX_REBASE_GIVE_UPS
-    );
-    assert!(has_event(&fake, &ticket, "REBASE_GIVE_UP_CLEARED"));
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [1, 1, 2]);
     assert!(!has_event(&fake, &ticket, "BRANCH_REBASED"));
     // `main` moves again: two give-ups since the success, so the round runs.
     let prompts = fake.prompts().len();
     let ticket = Box::pin(conflict_round(&fake, ticket, "sha-5", true)).await;
     assert!(fake.prompts().len() > prompts, "a turn ran");
     assert_eq!(ticket.review_rounds, 0);
+}
+
+/// The `in_a_row` of each `REBASE_GIVEN_UP` of `ticket`, in order: 0 for one
+/// without it.
+fn give_ups_in_a_row(fake: &Fake, ticket: &Ticket) -> Vec<u64> {
+    let events = fake.svc.store.events(ticket.id, 0).unwrap();
+    let give_ups = events.iter().filter(|e| e.kind == "REBASE_GIVEN_UP");
+    give_ups
+        .map(|e| e.payload["in_a_row"].as_u64().unwrap_or(0))
+        .collect()
+}
+
+/// An older daemon recorded give-ups, but no event when the branch later sat
+/// on its base again: it only cleared the marker. Those give-ups do not count
+/// in a row with one after the upgrade, so the next conflict round still runs.
+#[tokio::test]
+async fn give_ups_an_older_daemon_recorded_do_not_count_in_a_row() {
+    let fake = Fake::new("").await;
+    let ticket = drive(&fake, fake.claim(1).await).await;
+    let old = serde_json::json!({ "onto": "upstream/main" });
+    for _ in 0..2 {
+        fake.svc
+            .store
+            .event(ticket.id, "REBASE_GIVEN_UP", &old)
+            .unwrap();
+    }
+    assert_eq!(ticket.rebase_given_up_at, None);
+    agent_gives_up(&fake, true);
+    let ticket = Box::pin(conflict_round(&fake, ticket, "sha-1", true)).await;
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [0, 0, 1]);
+    let prompts = fake.prompts().len();
+    let ticket = Box::pin(conflict_round(&fake, ticket, "sha-2", true)).await;
+    assert!(fake.prompts().len() > prompts, "a turn ran");
+    assert_eq!(give_ups_in_a_row(&fake, &ticket), [0, 0, 1, 2]);
 }
 
 /// A person rebases `branch` onto `main` by hand, resolving the conflict with

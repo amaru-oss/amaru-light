@@ -445,11 +445,6 @@ export function describe(e: TicketEvent, zone: string): EventView {
     }
     case 'PARENT_TIP':
       return v('quiet', `Builds on commit ${str(p.tip).slice(0, 7)} of ${str(p.base)}`)
-    case 'REBASE_GIVE_UP_CLEARED':
-      return v(
-        'quiet',
-        'The branch sits on its base again; the earlier rebase give-ups no longer count',
-      )
     case 'RETARGETED':
       return v(
         'quiet',

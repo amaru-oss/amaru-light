@@ -51,14 +51,6 @@ it('says what a counted review round was about', () => {
   expect(describe(event('REVIEW_ROUND_COUNTED', { round: 1 })).text).toBe('Review round 1 counted')
 })
 
-it('says that the rebase give-ups start afresh', () => {
-  const v = describe(event('REBASE_GIVE_UP_CLEARED', { at: 'abc1234' }))
-  expect(v).toMatchObject({
-    tone: 'quiet',
-    text: 'The branch sits on its base again; the earlier rebase give-ups no longer count',
-  })
-})
-
 it('shows tool name without input', () => {
   const v = describe(event('AGENT_TOOL', { tool: 'Bash' }))
   expect(v).toMatchObject({ tone: 'tool', text: 'Bash', code: true })
