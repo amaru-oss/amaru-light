@@ -192,7 +192,11 @@ fn links(svc: &Services, t: &crate::ticket::Ticket) -> (String, Option<String>, 
         return (String::new(), None, None);
     }
     let web = svc.settings.daemon.github_url();
-    (issue_url(svc, t, &web), pr_url(t, &web), branch_url(svc, t, &web))
+    (
+        issue_url(svc, t, &web),
+        pr_url(t, &web),
+        branch_url(svc, t, &web),
+    )
 }
 
 /// The page of the ticket's pull request, once it has one.
